@@ -71,7 +71,10 @@ pub const SingletonDeps = packed struct(u8) {
     /// It asked how large a query container is, in a query or in a unit
     /// (container_sizes.zig): another size of one around it may make it another.
     container_size: bool = false,
-    _pad: u2 = 0,
+    /// A length in it is made of the figures of a font, its own, its parent's or
+    /// the root element's (font_figures.zig): another font may make it another.
+    font_figures: bool = false,
+    _pad: u1 = 0,
 };
 
 pub const Cached = struct {
@@ -226,8 +229,9 @@ pub const SiblingCounts = struct {
 /// The presentational hints an element's style keeps, by kind: HTML §15's
 /// background hint (eight HTML table and body tags), HTML 15.3.4's font
 /// hint (the HTML font element), SVG 2 §6.6's presentation attributes (SVG
-/// elements) and HTML 15's dimension, pixel length and aspect-ratio hints
-/// (dimension_hints.zig: body, tables, hr, embedded content). One slot - a
+/// elements), HTML 15's dimension, pixel length and aspect-ratio hints
+/// (dimension_hints.zig: body, tables, hr, embedded content) and those of
+/// lists for counters (list_hints.zig: li, ol). One slot - a
 /// pointer on every styled element instead of four (lane quick1 b4) - holds
 /// a short chain, at most one hint of each kind: the background and the
 /// dimension hints land on the same table and body elements (GitHub #522).
@@ -239,7 +243,7 @@ pub const Hint = struct {
     /// The next hint of the element's chain.
     next: ?*Hint = null,
 
-    pub const Kind = enum(u8) { background, font, svg, dimension };
+    pub const Kind = enum(u8) { background, font, svg, dimension, list };
 };
 
 /// HTML §15's dynamic background hint. Allocated only for the eight
@@ -410,7 +414,16 @@ pub const ElementStyle = struct {
         /// below it and goes there no more while it is not
         /// (engine.UpdateWalk.update).
         below_hidden: bool = false,
-        _: u4 = 0,
+        /// Nothing in the element or below it had a part in the last count of the
+        /// document's counters and quotation marks, which passes it by from then
+        /// on (generated_text.zig `unsettle` ends it).
+        uncounted: bool = false,
+        _: u3 = 0,
+
+        /// The marks of the invalidation are taken off.
+        pub fn updated(self: Walk) Walk {
+            return .{ .uncounted = self.uncounted };
+        }
     };
 
     /// Blink's dynamic restyle flags (ContainerNode::
@@ -614,6 +627,12 @@ pub const ElementStyle = struct {
         return @alignCast(@fieldParentPtr("header", hint));
     }
 
+    /// The hint of a list or of its item, if the slot holds one (list_hints.zig).
+    pub fn listHint(self: *const ElementStyle) ?*@import("list_hints.zig").ListHint {
+        const hint = self.hintOf(.list) orelse return null;
+        return @alignCast(@fieldParentPtr("header", hint));
+    }
+
     /// Keep `hint` in the slot: in place of the chain's hint of its kind
     /// (destroyed), else linked at the chain's head. An element alone in
     /// its kind writes no `next`: a shared SVG hint is never linked.
@@ -666,6 +685,10 @@ pub const ElementStyle = struct {
         self.dropKind(.dimension);
     }
 
+    pub fn dropListHint(self: *ElementStyle) void {
+        self.dropKind(.list);
+    }
+
     /// Drop the slot's hints, whatever their kinds.
     pub fn dropHint(self: *ElementStyle) void {
         while (self.hint) |hint| {
@@ -681,6 +704,7 @@ pub const ElementStyle = struct {
             .font => @as(*@import("font_hints.zig").FontHint, @alignCast(@fieldParentPtr("header", hint))).destroy(),
             .svg => @as(*@import("svg_hints.zig").SvgHint, @alignCast(@fieldParentPtr("header", hint))).destroy(),
             .dimension => @as(*@import("dimension_hints.zig").DimensionHint, @alignCast(@fieldParentPtr("header", hint))).destroy(),
+            .list => @as(*@import("list_hints.zig").ListHint, @alignCast(@fieldParentPtr("header", hint))).destroy(),
         }
     }
 
@@ -688,6 +712,7 @@ pub const ElementStyle = struct {
     pub fn dropCache(self: *ElementStyle) void {
         // Unknown from here: what the layout read is compared with nothing.
         self.layout = .{ .state = self.layout.state };
+        self.walk.uncounted = false;
         if (self.cached) |c| c.release();
         self.cached = null;
         for (self.pseudo.items) |p| {
@@ -716,6 +741,8 @@ pub const ElementStyle = struct {
     /// would find nothing changed.
     pub fn markRemoved(self: *ElementStyle) void {
         self.layout = .{ .state = self.layout.state };
+        // What changes in it from here on nobody says.
+        self.walk.uncounted = false;
         if (self.cached) |*c| c.rendered = false;
         for (self.pseudo.items) |*p| p.cached.rendered = false;
     }

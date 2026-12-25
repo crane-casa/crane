@@ -1555,14 +1555,15 @@ pub const WorkerHost = struct {
         thread.loop.inspector = relay.channel();
     }
 
-    /// On the worker's thread, its script about to run: DevTools hears it,
-    /// and when a session asked to wait for the debugger the loop runs only
+    /// On the worker's thread, its script about to run: DevTools hears it
+    /// with the script's text, which its sessions are told of once the worker
+    /// is let go, and when a session asked to wait for the debugger the loop runs only
     /// the inspector channel until it is let go (WorkerEventLoop.
     /// waitForDebugger). Whether the worker still runs - false when it was
     /// terminated meanwhile: its script must not run.
-    fn waitForDebuggerIfHeld(self: *Self, thread: *WorkerThread) bool {
+    fn waitForDebuggerIfHeld(self: *Self, thread: *WorkerThread, script: worker_inspection.Script) bool {
         const relay = self.inspection orelse return true;
-        if (!relay.starting(self.script_url)) return true;
+        if (!relay.starting(script)) return true;
         return thread.loop.waitForDebugger(relay);
     }
 
@@ -2999,6 +3000,7 @@ const SharedConnect = struct {
             // request's same-site mode (Fetch "determine the same-site
             // mode" step 4).
             .client_has_cross_site_ancestor = creatorHasCrossSiteAncestor(self.owner_realm),
+            .client_reach = @import("dom").local_network.reachOfRealm(self.owner_realm) catch return self.fireError(),
             .shared = true,
             // The outside settings' policy container: its CSP decides
             // whether the script may be fetched at all.
@@ -3062,6 +3064,7 @@ const SharedConnect = struct {
         } else {
             fetched = workers.fetchWorkerScript(allocator, self.url, fetch_options) catch return self.fireError();
             start.source = fetched.?.source;
+            start.source_type = fetched.?.content_type;
             start.script_url = fetched.?.final_url;
             start.module_fetch_options.response_referrer_policy = if (fetched.?.policy_container) |policy| policy.referrer_policy else .empty;
             // The global scope's policy container: the creator's, for a
@@ -3168,6 +3171,7 @@ fn startSharedWorker(
     // Its sink a reference from here on: the end's, which releases it.
     _ = owner_end.owner.retainSink();
     errdefer owner_end.owner.releaseSink();
+    thread_host.tellOfScript(start);
     try WorkerThread.spawn(allocator, link, thread_host.asHost(), owner_end.asOwner(), registry);
     // The thread has them now.
     start.policy_container = null;
@@ -4472,6 +4476,9 @@ pub const WorkerStart = struct {
     /// The classic script's source, or a module graph's root's. BORROWED
     /// (copied).
     source: []const u8,
+    /// The MIME type of a `source` that is here already, a data: or blob:
+    /// URL's: DevTools names it. BORROWED (copied).
+    source_type: []const u8 = "",
     /// The script's response URL: the worker global scope's URL. BORROWED
     /// (copied).
     script_url: []const u8,
@@ -4545,6 +4552,7 @@ pub fn startDedicatedWorker(allocator: Allocator, start: *WorkerStart) !*WorkerL
     errdefer allocator.destroy(owner_end);
     owner_end.* = .{ .allocator = allocator, .owner = start.owner_worker, .registry = registry };
 
+    thread_host.tellOfScript(start);
     try WorkerThread.spawn(allocator, link, thread_host.asHost(), owner_end.asOwner(), registry);
     // The thread has them now.
     start.policy_container = null;
@@ -4744,11 +4752,23 @@ const ThreadHost = struct {
         /// `devtools_frame`, which a dedicated worker it starts would take.
         /// 0 for other workers.
         shared_creator_frame: u64 = 0,
+        /// The MIME type of a `source` that came with the start
+        /// (WorkerStart.source_type). OWNED.
+        source_type: []u8,
+        /// The id that DevTools gave the script as it was asked for
+        /// (`tellOfScript`): its target's.
+        target: ?worker_inspection.TargetId = null,
+        /// A Window owner's Browser's network, read on its thread: where its
+        /// DevTools hears of a script that never came
+        /// (worker_inspection.Opening.network).
+        owner_network: ?*fetch_mod.network.NetworkContext = null,
     };
 
     fn create(allocator: Allocator, start: *const WorkerStart) !*ThreadHost {
         const source = try allocator.dupe(u8, start.source);
         errdefer allocator.free(source);
+        const source_type = try allocator.dupe(u8, start.source_type);
+        errdefer allocator.free(source_type);
         const script_url = try allocator.dupe(u8, start.script_url);
         errdefer allocator.free(script_url);
         const name = try allocator.dupe(u8, start.name);
@@ -4789,6 +4809,7 @@ const ThreadHost = struct {
             .allocator = allocator,
             .start = .{
                 .source = source,
+                .source_type = source_type,
                 .script_url = script_url,
                 .worker_type = start.worker_type,
                 .module_fetch_options = start.module_fetch_options,
@@ -4838,6 +4859,31 @@ const ThreadHost = struct {
         return self;
     }
 
+    /// On the owner's thread, as the last step before the worker's starts:
+    /// DevTools hears that the script is asked for, on the owner's sessions,
+    /// and gives the id that the worker's target takes. Told here, not by the
+    /// worker's thread: what its own sessions hear of the script comes after
+    /// it then, however busy the owner's thread is (GitHub #1233).
+    fn tellOfScript(self: *ThreadHost, start: *const WorkerStart) void {
+        const owner = ownerDevtools(start.owner_realm);
+        if (owner.parent == 0) self.start.owner_network = @import("dom").browser_state.networkOf(start.owner_realm);
+        self.start.target = worker_inspection.Slot.askedFor(self.start.browser_scope, .{
+            .tab = owner.tab,
+            .frame = owner.frame,
+            .parent = owner.parent,
+            .network = self.start.owner_network,
+            .url = self.start.script_url,
+            .request = start.request,
+        });
+    }
+
+    /// The script as DevTools is told of it, about to run.
+    fn inspectedScript(self: *const ThreadHost, worker_host: *const WorkerHost) worker_inspection.Script {
+        var script: worker_inspection.Script = .{ .url = worker_host.script_url, .text = self.start.source };
+        if (self.start.source_type.len > 0) script.mime_type = self.start.source_type;
+        return script;
+    }
+
     /// A thread host whose thread never started: what it copied goes; what
     /// it would have taken stays the caller's.
     fn destroyUnstarted(self: *ThreadHost) void {
@@ -4853,6 +4899,7 @@ const ThreadHost = struct {
 
     fn freeStart(self: *ThreadHost) void {
         self.allocator.free(self.start.source);
+        self.allocator.free(self.start.source_type);
         self.allocator.free(self.start.script_url);
         self.allocator.free(self.start.name);
         if (self.start.policy_container) |*container| container.deinit();
@@ -4919,9 +4966,10 @@ const ThreadHost = struct {
         // The implicit port, until the realm's end.
         worker_host.inside_end = self.start.inside_end;
         self.start.inside_end = null;
-        if (!runs) return false;
         // Its DevTools target, before its script is fetched (Chrome's
-        // targetCreated comes first: CDP worker targets, GH #87).
+        // targetCreated comes first: CDP worker targets, GH #87) - and for a
+        // worker that ends before that too: its script was asked for
+        // (`tellOfScript`), and whoever heard so hears that it is over.
         worker_host.devtools_tab = self.start.devtools.tab;
         worker_host.devtools_frame = self.start.devtools.frame;
         worker_host.openInspection(thread, .{
@@ -4934,7 +4982,10 @@ const ThreadHost = struct {
             .link = thread.link,
             // A shared worker's creator's loop, wherever its link posts.
             .report_sink = if (worker_host.shared != null) self.start.owner_worker.sink else null,
+            .target = self.start.target,
+            .network = self.start.owner_network,
         });
+        if (!runs) return false;
 
         // 12. A script fetched over the network is fetched here, on the
         // worker's own thread (a data: or blob: one came with the start).
@@ -4973,7 +5024,7 @@ const ThreadHost = struct {
         // meanwhile: it runs nothing. The time zone of its tab is its own from
         // its first line, and from what a session evaluates before that.
         thread.link.takeTimeZone();
-        if (!worker_host.waitForDebuggerIfHeld(thread)) return false;
+        if (!worker_host.waitForDebuggerIfHeld(thread, self.inspectedScript(worker_host))) return false;
         thread.link.takeTimeZone();
 
         // onComplete 10: run the script.
@@ -5099,6 +5150,7 @@ const ThreadHost = struct {
         defer fetched_result.deinit();
         var script = workers.script_fetch.scriptFromResponse(allocator, self.start.script_url, .{ .worker_type = self.start.worker_type }, fetched_result.response) catch |err| {
             log.debug("worker script: {}", .{err});
+            self.showNoScript(worker_host, thread, fetched_result.response);
             self.reportStartFailure(thread.link);
             return false;
         };
@@ -5108,6 +5160,26 @@ const ThreadHost = struct {
             return false;
         };
         return true;
+    }
+
+    /// A response that is no script - a status that is no success, a MIME
+    /// type that is not JavaScript's - for a DevTools session that waits for
+    /// the worker: Chrome hands the response to the worker's thread all the
+    /// same, so the worker has its target, its session hears what came, and
+    /// `error` is fired at the Worker once the debugger lets it go (Chrome
+    /// 160.0.8195.19, GitHub #1233). The worker has its realm meanwhile, in
+    /// which a session's commands are answered. With no session waiting there
+    /// is nothing to do.
+    fn showNoScript(self: *ThreadHost, worker_host: *WorkerHost, thread: *WorkerThread, response: *fetch_mod.internal.InternalResponse) void {
+        const relay = worker_host.inspection orelse return;
+        if (response.response_type == .@"error") return;
+        if (!relay.starting(.{
+            .url = response.url() orelse self.start.script_url,
+            .text = if (response.body) |body| body.getBytes() else "",
+            .failed = response.status < 200 or response.status >= 300,
+        })) return;
+        worker_host.setupWorkerGlobalScope() catch return;
+        _ = thread.loop.waitForDebugger(relay);
     }
 
     /// The fetched script becomes the start's: its source, its response URL
@@ -5319,6 +5391,11 @@ fn serviceHostOf(ctx: runtime.Context) ?*WorkerHost {
 pub const ServiceWorkerStart = struct {
     /// The script resource (the main script's body). BORROWED (copied).
     source: []const u8,
+    /// Its MIME type. BORROWED (copied).
+    source_type: []const u8 = "",
+    /// Whether its script was fetched for this start, a new worker's, or it
+    /// is an installed worker's that starts again (what DevTools is told).
+    script_is_new: bool = true,
     /// The service worker's script url: its global scope's URL and API base
     /// URL. BORROWED (copied).
     script_url: []const u8,
@@ -5455,6 +5532,8 @@ const ServiceThreadHost = struct {
 
     const Start = struct {
         source: []u8,
+        source_type: []u8,
+        script_is_new: bool,
         script_url: []u8,
         worker_type: WorkerType,
         policy_container: ?fetch_mod.internal.PolicyContainer,
@@ -5470,6 +5549,8 @@ const ServiceThreadHost = struct {
     fn create(allocator: Allocator, start: *const ServiceWorkerStart) !*ServiceThreadHost {
         const source = try allocator.dupe(u8, start.source);
         errdefer allocator.free(source);
+        const source_type = try allocator.dupe(u8, start.source_type);
+        errdefer allocator.free(source_type);
         const script_url = try allocator.dupe(u8, start.script_url);
         errdefer allocator.free(script_url);
         const top_level_site: ?[]u8 = if (start.top_level_site) |site| try allocator.dupe(u8, site) else null;
@@ -5479,6 +5560,8 @@ const ServiceThreadHost = struct {
             .allocator = allocator,
             .start = .{
                 .source = source,
+                .source_type = source_type,
+                .script_is_new = start.script_is_new,
                 .script_url = script_url,
                 .worker_type = start.worker_type,
                 .policy_container = start.policy_container,
@@ -5503,6 +5586,7 @@ const ServiceThreadHost = struct {
 
     fn freeStart(self: *ServiceThreadHost) void {
         self.allocator.free(self.start.source);
+        self.allocator.free(self.start.source_type);
         self.allocator.free(self.start.script_url);
         if (self.start.top_level_site) |site| self.allocator.free(site);
         self.start.top_level_site = null;
@@ -5551,7 +5635,9 @@ const ServiceThreadHost = struct {
         try worker_host.setupWorkerGlobalScope();
         // Held for the debugger: its script waits, and with it the job that
         // started it (registration settles after it ran).
-        if (!worker_host.waitForDebuggerIfHeld(thread)) return false;
+        var script: worker_inspection.Script = .{ .url = self.start.script_url, .text = self.start.source, .fetched = self.start.script_is_new };
+        if (self.start.source_type.len > 0) script.mime_type = self.start.source_type;
+        if (!worker_host.waitForDebuggerIfHeld(thread, script)) return false;
         switch (self.start.worker_type) {
             // 9.4: run the classic script. An abrupt completion - a throw, a
             // parse error, an abort - fails the start (Update step 16).

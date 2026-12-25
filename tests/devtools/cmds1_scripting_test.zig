@@ -19,7 +19,8 @@ const disable = "Emulation.setScriptExecutionDisabled";
 /// A page that counts how often each kind of its callbacks runs (`n`): what a click, a
 /// timer, a frame, a message, a mutation and the rest call. `poke()` gives cause for each
 /// that needs one, and `went(before, kinds)` says which ran since `before`, once `kinds`
-/// have.
+/// have. The idle callback has a timeout: a slow machine has no idle moment between the
+/// page's timers, and nobody promises one (GitHub #1365).
 const live =
     \\<!doctype html><title>live</title><body><button id=b onclick="n.attribute++">b</button><div id=box style="width: 10px; height: 10px">x</div><noscript><p id=n>no</p></noscript><iframe src=/frame></iframe>
     \\<style>@media (scripting: none) { #box { color: rgb(1, 1, 1) } } @media (scripting: enabled) { #box { color: rgb(2, 2, 2) } }</style>
@@ -29,7 +30,7 @@ const live =
     \\  setInterval(() => { n.interval++; n.inner = frames[0].ticks || 0 }, 5);
     \\  setInterval('n.text++', 5);
     \\  (function next() { n.frame++; requestAnimationFrame(next) })();
-    \\  (function next() { n.idle++; requestIdleCallback(next) })();
+    \\  (function next() { n.idle++; requestIdleCallback(next, { timeout: 50 }) })();
     \\  new MutationObserver(() => { n.mutation++ }).observe(box, { attributes: true });
     \\  new ResizeObserver(() => { n.resize++ }).observe(box);
     \\  addEventListener('message', () => { n.message++ });
@@ -96,7 +97,7 @@ test "no script of the page that is there runs once a client has switched them o
     const world = cdp.at(try page.ok("Page.createIsolatedWorld", .{ .frameId = cdp.stringAt(tree, "frameTree.frame.id").?, .worldName = "client" }), "executionContextId").?.integer;
     try testing.expectEqualStrings("true", try page.saysIn(world, "(heard => (b.addEventListener('click', () => { heard = true }), b.click(), heard))(false)"));
     try testing.expectEqualStrings("a frame", try page.saysIn(world, "new Promise(there => requestAnimationFrame(() => there('a frame')))"));
-    try testing.expectEqualStrings("idle", try page.saysIn(world, "new Promise(there => requestIdleCallback(() => there('idle')))"));
+    try testing.expectEqualStrings("idle", try page.saysIn(world, "new Promise(there => requestIdleCallback(() => there('idle'), { timeout: 50 }))"));
 
     _ = try page.ok(disable, .{ .value = false });
     // A frame and an idle callback that were dropped ask for no next one.

@@ -31,6 +31,7 @@ const fetch_timing = @import("fetch_timing.zig");
 const UserAgentMetadata = @import("user_agent.zig").Metadata;
 const load_priority = @import("load_priority.zig");
 const InternalResponse = @import("response.zig").InternalResponse;
+const address_space = @import("../network/address_space.zig");
 
 /// What a request's client hears of the request's timing once its response
 /// is over: the arguments Fetch "fetch response handover" step 4.2's report
@@ -586,6 +587,19 @@ pub const InternalRequest = struct {
     /// navigation from its source snapshot params' fetch client. Kept across
     /// clones and redirects; false for a request with no client.
     client_has_cross_site_ancestor: bool = false,
+
+    /// What of the network around it and of this machine the request's
+    /// client may reach (Local Network Access 3.1.1 "Local Network Access
+    /// check", steps 3 and 5): captured by value, as the two above, for the
+    /// connection's address is known where no client is
+    /// (network/address_space.zig). Everything for a request with no client.
+    client_reach: address_space.Reach = .all,
+
+    /// "Target IP address space" (3.1.1): where the page said the request
+    /// goes (`targetAddressSpace`), or where its URL says so
+    /// (mixed_content.zig `nameLocalTarget`). Null for neither, and for
+    /// "public".
+    target_address_space: ?address_space.AddressSpace = null,
 
     /// Not a spec field (GitHub #560, [ruling net10-3]): the request's
     /// client was handling user input when it was populated
@@ -1337,6 +1351,8 @@ pub const InternalRequest = struct {
             .client = self.client,
             .prohibits_mixed_security_contexts = self.prohibits_mixed_security_contexts,
             .client_has_cross_site_ancestor = self.client_has_cross_site_ancestor,
+            .client_reach = self.client_reach,
+            .target_address_space = self.target_address_space,
             .urgent_start = self.urgent_start,
             .local_file_access = self.local_file_access,
             .reserved_client = self.reserved_client,

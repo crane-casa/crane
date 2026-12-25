@@ -170,6 +170,19 @@ pub const BrowserConfig = struct {
     proxy: Proxy = .system,
     /// WebDriver's acceptInsecureCerts: TLS certificates are not verified.
     accept_insecure_certs: bool = false,
+    /// Whether a page of the public web may ask the network around this
+    /// machine, and the machine itself, only with a permission (Local Network
+    /// Access, GitHub #1168; dom.local_network): `permission`, the default,
+    /// as the browsers do, or `allow`, every page. Nobody is asked: a client
+    /// of the Browser grants the permission, or it is refused.
+    local_network: NetworkContext.LocalNetworkPolicy = .permission,
+    /// What the host knows of the addresses of its network better than the
+    /// table of Local Network Access 2.1, in the form of Chrome's
+    /// --ip-address-space-overrides: "203.0.113.0/24=local" for an intranet on
+    /// public addresses, "127.0.0.1:8446=public" for a test's server. A list
+    /// that is none makes `init` fail with error.InvalidAddressSpaceOverrides.
+    /// Copied.
+    address_space_overrides: []const u8 = "",
     /// Which tabs have system focus (HTML 6.6.2; the user's ruling
     /// 2026-11-19, "Host decides, headless default"): every one, as headless
     /// Chrome's (the default), or only the tab the host activates - a host
@@ -263,7 +276,10 @@ pub const BrowserConfig = struct {
     downloads: ?DownloadFolder = null,
 
     pub const DownloadFolder = @import("html").downloads.Store.Own;
-    pub const HttpCacheConfig = @import("fetch").network.NetworkContext.HttpCacheConfig;
+    const NetworkContext = @import("fetch").network.NetworkContext;
+    pub const HttpCacheConfig = NetworkContext.HttpCacheConfig;
+    /// One of `address_space_overrides`.
+    pub const AddressSpaceOverride = @import("fetch").network.address_space.Override;
 
     /// `focus`: every tab has system focus, or only the active one.
     pub const FocusModel = enum { every_tab, active_tab };
@@ -496,6 +512,7 @@ pub const Browser = struct {
             .pac, .autodetect => return error.NotSupported,
             else => {},
         }
+        if (!BrowserConfig.AddressSpaceOverride.valid(config.address_space_overrides)) return error.InvalidAddressSpaceOverrides;
         // A Profile's profile directory is the Profile's - its lock, stores,
         // writer and timers (lane conc1 B5c-1): a Browser of it names that
         // directory or none.
@@ -705,6 +722,8 @@ pub const Browser = struct {
                 .pac, .autodetect => invariant.fail(@src(), "init refused pac and autodetect proxies"),
             },
             .accept_insecure_certs = config.accept_insecure_certs,
+            .local_network = config.local_network,
+            .address_space_overrides = config.address_space_overrides,
             .http_cache = config.http_cache,
         };
     }
@@ -1555,7 +1574,18 @@ pub const Browser = struct {
         /// The traversable whose page opened it, while it lives and the popup
         /// was not opened with noopener; null otherwise.
         opener: ?u64,
+        /// Who opened it, noopener or not; null for one the host made.
+        opened_by: ?host_events.OpenedBy,
     };
+
+    /// The open tab that `bc`, a tab, can reach as its opener: whose page
+    /// opened it, or a frame of whose page did.
+    fn openerTab(bc: *html_mod.BrowsingContext) ?u64 {
+        const opener = bc.opener orelse return null;
+        if (bc.disowned) return null;
+        const top = opener.getTop();
+        return if (isOpenTopLevel(top)) top.id else null;
+    }
 
     /// Every top-level traversable of this Browser that is not closed: the
     /// host page's first, then the popups in the order they were made.
@@ -1593,13 +1623,13 @@ pub const Browser = struct {
             errdefer allocator.free(url);
             const title = try documentTitle(allocator, document);
             errdefer allocator.free(title);
-            const opener: ?u64 = if (bc.opener) |o| (if (!bc.disowned and isOpenTopLevel(o)) o.id else null) else null;
             try list.append(allocator, .{
                 .id = bc.id,
                 .url = url,
                 .title = title,
                 .made_by = if (self.isHostTraversable(bc)) .host else .page,
-                .opener = opener,
+                .opener = openerTab(bc),
+                .opened_by = bc.opened_by,
             });
         }
         return list.toOwnedSlice(allocator);
@@ -2531,11 +2561,10 @@ pub const Browser = struct {
                 try children.append(allocator, try navigableInfoOf(allocator, child, if (depth_left) |left| left - 1 else null));
             }
         }
-        const opener: ?u64 = if (bc.parent == null) (if (bc.opener) |o| (if (!bc.disowned and isOpenTopLevel(o)) o.id else null) else null) else null;
         return .{
             .id = bc.id,
             .parent = if (bc.parent) |p| p.id else null,
-            .opener = opener,
+            .opener = if (bc.parent == null) openerTab(bc) else null,
             .url = url,
             .children = try children.toOwnedSlice(allocator),
         };
@@ -2864,6 +2893,7 @@ pub const Browser = struct {
                 self.listeners.emit(.{ .tab_created = .{
                     .tab = id,
                     .opener = created.opener_id,
+                    .opened_by = created.opened_by,
                     .made_by = switch (created.created_by) {
                         .host => .host,
                         .page => .page,

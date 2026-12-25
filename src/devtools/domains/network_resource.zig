@@ -194,6 +194,7 @@ fn numberOf(why: NetError) f64 {
         .internet_disconnected => -106,
         .ssl_protocol_error => -107,
         .address_unreachable => -109,
+        .tunnel_connection_failed => -111,
         .connection_timed_out => -118,
         .cert_authority_invalid => -202,
         .invalid_url => -300,
@@ -202,8 +203,10 @@ fn numberOf(why: NetError) f64 {
         .invalid_chunked_encoding => -321,
         .empty_response => -324,
         .content_decoding_failed => -330,
+        .invalid_auth_credentials => -338,
         .content_length_mismatch => -354,
         .incomplete_chunked_encoding => -355,
         .invalid_http_response => -370,
+        .blocked_by_local_network_access_checks => -385,
     };
 }

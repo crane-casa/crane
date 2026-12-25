@@ -695,6 +695,10 @@ fn createNavigationDocument(
             integration.next_persisted_state = null;
             html_module.forms.form_state.setStateForNewControls(document_instance, bytes);
         }
+        if (integration.next_beginning) |beginning| {
+            integration.next_beginning = null;
+            dom_module.fragment_scroll.beginAt(document_instance, beginning);
+        }
         // The host page's traversable: the host's names for the page's
         // document follow it now, before its parser runs.
         if (integration.host_realms) |host| if (host.document_created) |notify| notify(host.context, document_instance);
@@ -703,6 +707,7 @@ fn createNavigationDocument(
     // header's URL is parsed against, is the navigation's from then on.
     giveRefresh(document_instance, browsing_ctx_ptr);
     giveRobotsTag(document_instance, browsing_ctx_ptr);
+    giveLanguage(document_instance, browsing_ctx_ptr);
     // The navigable already owns this document.
     wrapInOwnRealm(document_instance);
     return document_instance;
@@ -715,8 +720,7 @@ fn createNavigationDocument(
 /// scripting support is enabled unless the navigable's sandbox blocks
 /// scripts. Errors are "reported inline by mutating the Document": the tree
 /// up to the first error stays and Chrome's and Safari's message block goes
-/// in (xml_document_parser.insertErrorMessageBlock says why that shape). Its
-/// "the end" runs once the commit returns (finishParserlessNavigation).
+/// in (xml_document_parser.insertErrorMessageBlock says why that shape).
 fn parseXmlForIframe(
     runtime_ctx_ptr: ?*anyopaque,
     browsing_ctx_ptr: *html_core.BrowsingContext,
@@ -743,15 +747,12 @@ fn parseXmlForIframe(
         xml_parser.insertErrorMessageBlock(document, failure) catch {};
         return document;
     };
-    defer allocator.free(decoded.text);
     document_internals.setEncoding(document, sniffing.canonicalName(decoded.encoding)) catch {};
-    const failure = xml_parser.parseInto(document, decoded.text, .{
-        .scripting = dom_module.document_scripts.scriptingEnabled(document),
-    }) catch |err| {
+    // The document has its parser until its end, which may wait for scripts
+    // and style sheets: "the end" is the parser's then.
+    scripted_parser.parseXMLWithScripting(document, decoded.text, dom_module.document_scripts.scriptingEnabled(document)) catch |err| {
         log.warn("[parseXmlForIframe] parsing stopped: {}", .{err});
-        return document;
     };
-    if (failure) |found| xml_parser.insertErrorMessageBlock(document, found) catch {};
     return document;
 }
 
@@ -1236,6 +1237,9 @@ const Navigation = struct {
     /// Mixed Content 4.3 for the source snapshot's fetch client. Captured
     /// by value; a later document must not change this navigation's policy.
     prohibits_mixed_security_contexts: bool = false,
+    /// What the source snapshot params' fetch client may reach of the local
+    /// network (dom.local_network), by value.
+    client_reach: fetch_mod.network.address_space.Reach = .all,
     /// Whether the request is cross-site for cookies whatever its URL
     /// (InternalRequest.client_has_cross_site_ancestor), by value: for a
     /// child navigable, HTML's "has cross-site ancestor" of an environment of
@@ -1265,6 +1269,14 @@ const Navigation = struct {
     /// document's, and step 8 makes it the String's document's origin. It
     /// outlives the source document. Null with no source document.
     initiator_origin: ?*OriginRecord = null,
+    /// Which opaque origin the URL is of, for a blob's that one made: "URL's
+    /// origin" is that of the environment of its entry, and the new document
+    /// is of it. Read as the navigation starts, while the entry is there: a
+    /// page lets go of such a URL as soon as it has used it. (Firefox 162
+    /// has the page reach the document of its own blob, as the standard
+    /// does; Chrome 160 gives the document an opaque origin of its own,
+    /// 2026-12-24.)
+    blob_origin_nonce: ?u128 = null,
     /// Navigate step 4's initiatorOriginSnapshot for a navigation that is
     /// fetched: the source document's origin, serialized - the request's
     /// origin ("create navigation params by fetching" step 3, startFetch).
@@ -2076,6 +2088,12 @@ pub const SourceSnapshot = struct {
     /// Mixed Content 4.3's "prohibits mixed security contexts" of the fetch
     /// client; null when its settings have no answer.
     prohibits_mixed_security_contexts: ?bool = null,
+    /// What the fetch client may reach of the local network
+    /// (dom.local_network), for a frame's navigation. A top-level page goes
+    /// where it is sent: "Chromium only applies LNA restrictions to iframe
+    /// navigations currently" (Local Network Access 3), and WPT
+    /// navigate.tentative.https.window.js expects no more.
+    reach: fetch_mod.network.address_space.Reach = .all,
     /// What the navigation's request carries for its cookies' same-site
     /// mode: `crossSiteForCookies` of the target and sourceDocument's origin.
     has_cross_site_ancestor: bool = false,
@@ -2120,6 +2138,23 @@ const SnapshotOptions = struct {
     about_base_url: bool = false,
 };
 
+/// The document whose settings say whether a navigation of `target` by
+/// `source` is mixed content.
+///
+/// Deviation, stated (golden rule 2; docs/deviations.md): Mixed Content 4.4
+/// asks the settings of the request's client, which are `source`'s (HTML
+/// "snapshot source snapshot params" step 2). For a frame Crane asks the
+/// document around it, and with it those around that one (4.3 step 2.2.1): the
+/// new page is shown in them, and `source` may be the very page that goes. An
+/// http page's frame could not leave an https page for an http one, which
+/// every browser lets it (WPT clear-site-data/resource.html), and an http
+/// page could send the frame of an https page to an http address. Blink:
+/// MixedContentNavigationThrottle, the parent and the outermost main frame.
+fn mixedContentJudge(source: *runtime.Instance, target: *const html_core.BrowsingContext) *runtime.Instance {
+    const container: *runtime.Instance = @ptrCast(@alignCast(target.container orelse return source));
+    return (interfaces.Node.get_ownerDocument(container) catch null) orelse source;
+}
+
 /// Take `source`'s snapshot for navigating `target` to `url` (serialized).
 /// What could not be read is left out and the snapshot is not `complete`:
 /// the navigation then does not start, at the step that records the source
@@ -2154,10 +2189,11 @@ fn fillSourceSnapshot(snapshot: *SourceSnapshot, source: *runtime.Instance, targ
     }
     if (options.has_transient_activation) |activated| snapshot.has_transient_activation = activated;
     snapshot.allows_downloading = !dom_module.document_scripts.activeSandboxingFlags(source).downloads;
-    if (windowOfRealm(source.ctx)) |global| {
+    if (windowOfRealm(mixedContentJudge(source, target).ctx)) |global| {
         if (dom_module.global_settings.of(global)) |settings| {
             if (settings.prohibits_mixed_security_contexts) |prohibits| snapshot.prohibits_mixed_security_contexts = try prohibits(global);
         }
+        if (target.parent != null) snapshot.reach = try dom_module.local_network.reachOf(global);
     }
     if (!options.about_base_url and (options.srcdoc or navigate_steps.matchesAboutBlank(url) or navigate_steps.matchesAboutSrcdoc(url))) {
         snapshot.base_url = documentBaseUrl(source, allocator);
@@ -2567,6 +2603,7 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
         // Step 2's fetch client: Mixed Content 4.3, snapshotted while the
         // source document's settings still described this navigation.
         if (snapshot.prohibits_mixed_security_contexts) |prohibits| record.prohibits_mixed_security_contexts = prohibits;
+        record.client_reach = snapshot.reach;
         // ... and its "has cross-site ancestor", the same way.
         record.client_has_cross_site_ancestor = snapshot.has_cross_site_ancestor;
     }
@@ -3632,6 +3669,7 @@ fn startFetch(record: *Navigation) void {
         // destroy terminates it.
         if (record.csp_reporter) |*reporter| request.csp_violation_reporter = reporter.reporter();
         request.prohibits_mixed_security_contexts = record.prohibits_mixed_security_contexts;
+        request.client_reach = record.client_reach;
         request.client_has_cross_site_ancestor = record.client_has_cross_site_ancestor;
         // UIR 4.1 step 2.1: GET and POST form navigations both qualify.
         request.form_submission = record.csp_navigation_type == .form_submission;
@@ -3749,7 +3787,13 @@ fn startFetch(record: *Navigation) void {
         // navigation client's key ("- -" identity, BlobURLStore.
         // legacyKeysEqual), which moves with streamnav's captured entries
         // (row 115 Q18).
-        const blob_storage_key = if (destination == .document) null else reservedBlobStorageKey(allocator, record.integration, url) catch {
+        if (navigableContext(record.integration)) |realm| {
+            if (dom_module.global_settings.captureBlobURL(realm, url)) |entry| {
+                defer entry.release();
+                record.blob_origin_nonce = entry.origin_nonce;
+            }
+        }
+        const blob_storage_key = if (destination == .document) null else reservedBlobStorageKey(allocator, record.integration, url, record.blob_origin_nonce) catch {
             record.response = navigation_fetch.networkErrorResult(allocator, url) catch return endNavigation(record.navigables, record.id);
             return queueCommit(record);
         };
@@ -5093,6 +5137,8 @@ fn commitAfterFinalize(integration: *IFrameIntegration, record: *Navigation, wai
     // And its X-Robots-Tag, a crawl signal the document keeps (#465).
     integration.setNextRobotsTag(if (response.headers) |h| h.get("x-robots-tag") else null);
     defer integration.setNextRobotsTag(null);
+    integration.setNextContentLanguage(if (response.headers) |h| h.get("content-language") else null);
+    defer integration.setNextContentLanguage(null);
     integration.next_last_modified = response.last_modified;
     defer integration.next_last_modified = null;
     commitNavigation(integration, record, response);
@@ -5228,7 +5274,11 @@ fn determinePolicyContainer(integration: *IFrameIntegration, record: *Navigation
     const PolicyContainer = fetch_mod.internal.PolicyContainer;
     // The inline PDF viewer document's policy container is "a new policy
     // container" (HTML 7.5.7 step 4): the PDF response's headers make none.
-    if (integration.responseIsPdfViewer(response)) return PolicyContainer.init(allocator);
+    if (integration.responseIsPdfViewer(response)) {
+        var viewer = PolicyContainer.init(allocator);
+        viewer.address_space = response.address_space orelse .public;
+        return viewer;
+    }
     const response_url = if (response.final_url.len > 0) response.final_url else record.url;
     // 1. "If historyPolicyContainer is not null": assert that responseURL
     // requires storing the policy container in history, and return a clone
@@ -5305,6 +5355,9 @@ fn determinePolicyContainer(integration: *IFrameIntegration, record: *Navigation
             .coep = cross_origin.coep,
             .coep_report_only = cross_origin.coep_report_only,
             .environment_secure = secure,
+            // Step 3 gave a data: document of a page that page's, and a host's
+            // own markup comes from no server, whatever address it is given.
+            .address_space = if (is_local or record.markup != null) null else response.address_space orelse .public,
         });
         errdefer fetched.deinit();
         // "Create navigation params by fetching" step 21.12.1: a top-level
@@ -6033,15 +6086,17 @@ fn blobForcesNoopener(document: *runtime.Instance, url: []const u8) bool {
 
 /// The storage key, serialized, of the reserved environment a frame's
 /// navigation to the blob URL `url` fetches for: the blob URL's origin,
-/// under its container document's environment (dom.blob_partition). OWNED
-/// (`allocator`); null when the container has no storage key (no window,
-/// or a realm no Browser made) - the blob is then not obtained.
-fn reservedBlobStorageKey(allocator: std.mem.Allocator, integration: *IFrameIntegration, url: []const u8) error{OutOfMemory}!?[]u8 {
+/// under its container document's environment (dom.blob_partition).
+/// `origin_nonce` says which opaque origin that is (`Navigation.
+/// blob_origin_nonce`). OWNED (`allocator`); null when the container has no
+/// storage key (no window, or a realm no Browser made) - the blob is then
+/// not obtained.
+fn reservedBlobStorageKey(allocator: std.mem.Allocator, integration: *IFrameIntegration, url: []const u8, origin_nonce: ?u128) error{OutOfMemory}!?[]u8 {
     const origin = dom_module.blob_partition.blobURLOrigin(url) orelse return null;
     const document = containerDocumentOf(integration) orelse return null;
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return null;
     const container_key = (try dom_module.global_settings.storageKeyForNonStoragePurposesOf(window)) orelse return null;
-    return try dom_module.blob_partition.nestedStorageKey(allocator, container_key, origin);
+    return try dom_module.blob_partition.nestedStorageKey(allocator, container_key, origin, origin_nonce);
 }
 
 /// Fetch "determine the network partition key" for a top-level
@@ -6213,6 +6268,25 @@ fn giveRobotsTag(document: *runtime.Instance, browsing_context: *html_core.Brows
     const integration = integrationOfBrowsingContext(browsing_context) orelse return;
     const value = integration.next_robots_tag orelse return;
     dom_module.document_rare_data.setRobotsTag(document, value) catch {};
+}
+
+/// The language that the response's `Content-Language` says, which is the
+/// document's where no `lang` attribute and no pragma says another (HTML
+/// 3.2.6.2): "if there is no pragma-set default language set, then language
+/// information from a higher-level protocol (such as HTTP), if any, must be
+/// used as the final fallback language instead". It stands where the pragma's
+/// does, and the pragma, which comes later, replaces it.
+///
+/// Of several languages the first: "in cases where the higher-level protocol
+/// reports multiple languages, the language of the node is unknown", says the
+/// text, and all three browsers take the first one, as WPT has it
+/// (the-lang-attribute-011.html; Blink's DocumentLoader, whose
+/// "Content-Language" ends at the first comma). docs/deviations.md.
+fn giveLanguage(document: *runtime.Instance, browsing_context: *html_core.BrowsingContext) void {
+    const integration = integrationOfBrowsingContext(browsing_context) orelse return;
+    const value = integration.next_content_language orelse return;
+    const language = std.mem.trim(u8, value[0 .. std.mem.indexOfScalar(u8, value, ',') orelse value.len], " \t");
+    if (language.len != 0) dom_module.document_language.set(document, language) catch {};
 }
 
 /// `document`'s document base URL, serialized, owned by `allocator`; null
@@ -6452,6 +6526,8 @@ fn commitInRealm(integration: *IFrameIntegration, record: *Navigation, response:
     defer integration.next_document_state = null;
     integration.next_persisted_state = persistedStateOf(integration, record);
     defer integration.next_persisted_state = null;
+    integration.next_beginning = beginningOf(integration, record);
+    defer integration.next_beginning = null;
     // The navigation observer's `committed`, told by the document factory
     // when the new document is made (`reportCommitted`): this navigation's.
     integration.committing_navigation_id = record.id;
@@ -6523,12 +6599,26 @@ fn savePersistedState(integration: *IFrameIntegration, record: *const Navigation
 /// The states go to the document when it is made, before its parser runs
 /// (createNavigationDocument takes `next_persisted_state`), so that a load
 /// completed at the end of the parse restores them; this gives them to a
-/// document made with no parser, which did not take them.
+/// document made with no parser, which did not take them. So with step 1's
+/// scroll position.
 fn restorePersistedState(integration: *IFrameIntegration) void {
+    const document = activeDocumentOf(integration) orelse return;
+    if (integration.next_beginning) |beginning| {
+        integration.next_beginning = null;
+        dom_module.fragment_scroll.beginAt(document, beginning);
+    }
     const bytes = integration.next_persisted_state orelse return;
     integration.next_persisted_state = null;
-    const document = activeDocumentOf(integration) orelse return;
     html_module.forms.form_state.setStateForNewControls(document, bytes);
+}
+
+/// Where the document that `record` makes begins, for a traversal or a reload
+/// (JointHistory.beginningOf); null for any other navigation.
+fn beginningOf(integration: *IFrameIntegration, record: *const Navigation) ?dom_module.fragment_scroll.Beginning {
+    if (record.traversal_entry == 0) return null;
+    const bc = integration.browsing_context orelse return null;
+    const history = bc.jointHistory() catch return null;
+    return history.beginningOf(record.traversal_entry, record.traversal_entry != record.traversal_from);
 }
 
 /// The persisted form control states `record`'s traversal restores
@@ -6810,7 +6900,8 @@ fn navigationParamsOrigin(integration: *IFrameIntegration, flags: SandboxingFlag
 ///   itself (a popup's: its active document's), shared - so a domain set
 ///   in either document is both documents'
 ///   (windows/document-domain-nested-navigate.window.js);
-/// - otherwise a new origin, `serialized`.
+/// - otherwise a new origin, `serialized`; for a blob URL that an opaque
+///   origin made, that one (GitHub #1211).
 fn navigationParamsOriginRecord(
     integration: *IFrameIntegration,
     record: *const Navigation,
@@ -6844,7 +6935,9 @@ fn navigationParamsOriginRecord(
         const shared = (dom_module.document_origin.shareable(from) catch null) orelse return null;
         return shared.retain();
     }
-    return OriginRecord.create(allocator, serialized) catch null;
+    const origin = OriginRecord.create(allocator, serialized) catch return null;
+    if (origin.isOpaque()) if (record.blob_origin_nonce) |nonce| origin.importOpaqueNonce(nonce);
+    return origin;
 }
 
 /// `window`'s origin, serialized ("null" without one). Owned.
@@ -6936,9 +7029,9 @@ fn traversalInFlight(list: *const Navigables, integration: *IFrameIntegration, w
     return wait.token == w.token and wait.traversable_id == w.traversable_id;
 }
 
-/// HTML §14.2: XML EOF uses the same "the end" as HTML. The XML parser is
-/// not implemented yet, but its received document still needs completion.
-/// Loading HTML may instead own a suspended parser; leave its EOF to it.
+/// HTML §14.2: XML EOF uses the same "the end" as HTML. An XML document that
+/// never had a parser - its bytes are of no encoding, or there was no memory -
+/// needs its completion too. One that has its parser is left to it.
 fn finishParserlessNavigation(integration: *IFrameIntegration) void {
     const content_type = integration.getLoadedContentType() orelse return;
     if (html_module.navigation.document_type.classify(content_type) != .xml) return;
@@ -6973,6 +7066,20 @@ fn unloadDocumentAndDescendantsKeeping(document: *runtime.Instance, integration:
 /// of `document`'s iframes (`destroyChildNavigables`).
 fn unloadDocumentAndDescendantsSwapping(document: *runtime.Instance, integration: *IFrameIntegration, page_swap: ?*const PageSwapStep) bool {
     return unloadDocumentTree(document, integration, page_swap, null, .discarded, null);
+}
+
+/// HTML 7.4.6.5 "save persisted state" step 1 for the entry that `document`, of
+/// `navigable`, shows: where it is scrolled to. Before its unload, which ends its
+/// layout and whose listeners may scroll it (Blink's FrameLoader::SaveScrollState,
+/// before the document's unload events). One that the back/forward cache keeps has
+/// its place itself, and is loaded again when the cache lets it go.
+fn saveScrollPosition(document: *runtime.Instance, navigable: ?*html_core.BrowsingContext) void {
+    const bc = navigable orelse return;
+    const history = bc.getTop().joint_history orelse return;
+    if (document_lifecycle.isInitialAboutBlank(document)) return;
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
+    const at = dom_module.window_globals.scrollPosition(window);
+    history.saveScrollPosition(bc.id, at[0], at[1]);
 }
 
 /// The unload of `unloadDocumentAndDescendantsSwapping`, keeping `document`
@@ -7061,6 +7168,7 @@ fn unloadDocumentTree(document: *runtime.Instance, integration: *IFrameIntegrati
         if (i == 0) if (page_swap) |step| {
             if (!firePageSwapAt(entry.document, entry.generation, integration, step)) return false;
         };
+        saveScrollPosition(entry.document, if (i == 0) integration.browsing_context else entry.browsing_context);
         // The intent is given right before the unload that consumes it -
         // after pageswap, whose listeners may end this unload early - for
         // every document of a page that may be kept.
@@ -11208,7 +11316,7 @@ fn activeWindowRealm(bc: *html_core.BrowsingContext) ?runtime.Context {
 /// dom.auxiliary_navigables: window.open()'s new navigable - an auxiliary
 /// browsing context opened by `opener_bc_ptr`, whose context, Window and
 /// initial about:blank document are made exactly as an iframe's are, minus
-/// the container. With `noopener`, a new top-level traversable "given null"
+/// the container. But for `.opener`, a new top-level traversable "given null"
 /// opener ("the rules for choosing a navigable" step 8.7): its initial
 /// about:blank document has no creator. The integration is the caller's to
 /// deinit and destroy.
@@ -11217,9 +11325,10 @@ fn createAuxiliaryNavigable(
     opener_bc_ptr: *anyopaque,
     is_popup: bool,
     popup_sandboxing_flags: SandboxingFlagSet,
-    noopener: bool,
+    opening: dom_module.auxiliary_navigables.Opening,
     first_url: []const u8,
 ) ?dom_module.auxiliary_navigables.Created {
+    const noopener = opening != .opener;
     const opener_bc: *html_core.BrowsingContext = @ptrCast(@alignCast(opener_bc_ptr));
     // The new realm's creator - its window operations, agent and Browser -
     // and no more: the popup is its Browser's (dom.auxiliary_navigables.
@@ -11291,11 +11400,13 @@ fn createAuxiliaryNavigable(
     // A new top-level traversable's system visibility state, the platform's
     // for its tab (HTML 6.2).
     initialSystemVisibility(opener_realm, browsing_context);
+    if (opening == .user) browsing_context.opened_by = null;
     // The Browser's navigation observer: a top-level traversable the page
     // made, with its opener unless noopener, and where its first navigation
     // goes.
     observer.notify(browsing_context.navigables, .{ .navigable_id = browsing_context.id, .event = .{ .navigable_created = .{
-        .opener_id = if (noopener) null else opener_bc.id,
+        .opener_id = if (noopener) null else opener_bc.getTop().id,
+        .opened_by = browsing_context.opened_by,
         .created_by = .page,
         .url = first_url,
     } } });

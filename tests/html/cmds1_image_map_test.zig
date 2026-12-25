@@ -15,7 +15,8 @@ const user_input = html.user_input;
 const pointer_point = html.pointer_point;
 
 /// show(areas, style, attributes): an image of 200 by 40 at the corner with a map of `areas`. at(x, y): what is there, and all that is,
-/// topmost first.
+/// topmost first. shadow(markup): what the root of a shadow tree of `markup` has at (10, 10), beside a map of the document's, and what the
+/// document has.
 const script =
     \\document.body.style = 'margin:0;font:10px/12px monospace';
     \\globalThis.called = e => e ? e.id || e.localName : 'null';
@@ -24,6 +25,7 @@ const script =
     \\globalThis.image = (style = '', extra = 'usemap="#m"') => `<img id=i src="${gif}" style="display:block;width:200px;height:40px;${style}" ${extra}>`;
     \\globalThis.show = (areas, style, extra) => { document.body.innerHTML = `<map name=m>${areas}</map>${image(style, extra)}`; };
     \\globalThis.shapes = '<area id=r shape=rect coords="0,0,60,40" href=#r><area id=c shape=circle coords="100,20,15" href=#c><area id=p shape=poly coords="140,0,200,0,170,40" href=#p>';
+    \\globalThis.shadow = markup => { document.body.innerHTML = `<map name=m>${shapes}</map><div id=h></div>`; h.attachShadow({ mode: 'open' }).innerHTML = markup; return called(h.shadowRoot.elementFromPoint(10, 10)) + ' ' + at(10, 10); };
 ;
 
 const Case = struct { source: []const u8, expected: []const u8 };
@@ -51,6 +53,9 @@ const cases = [_]Case{
     // What is over the image, and what is behind one that no pointer finds.
     .{ .source = "show(shapes); document.body.insertAdjacentHTML('beforeend', '<b id=o style=\"position:absolute;left:0;top:0;width:20px;height:20px\"></b>'); at(10, 10) + ' ' + at(30, 10)", .expected = "o o>i>body>html r i>body>html" },
     .{ .source = "show(shapes, 'pointer-events:none'); at(10, 10)", .expected = "body body>html" },
+    // An image in a shadow tree has the maps of that tree, and not the document's.
+    .{ .source = "shadow(image())", .expected = "i h h>body>html" },
+    .{ .source = "shadow(`<map name=m><area id=s shape=default></map>${image()}`)", .expected = "s h h>body>html" },
 };
 
 fn points() !void {

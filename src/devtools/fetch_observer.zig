@@ -599,7 +599,7 @@ fn responseHeadReceived(context: *anyopaque, request: *const InternalRequest, ne
             .requestId = requestIdText(s, request.request_id, &id_buffer),
             .blockedCookies = &.{},
             .headers = .{ .object = headers },
-            .resourceIPAddressSpace = addressSpaceOf(network_response.remote_ip),
+            .resourceIPAddressSpace = addressSpaceOf(network_response.address_space),
             .statusCode = network_response.status,
         });
     }
@@ -793,10 +793,9 @@ test "hostOf is a URL's host and port" {
     try std.testing.expect(hostOf("about:blank") == null);
 }
 
-test "addressSpaceOf: loopback, private ranges, public" {
-    try std.testing.expectEqual(N.IPAddressSpace.Loopback, addressSpaceOf("127.0.0.1"));
-    try std.testing.expectEqual(N.IPAddressSpace.Local, addressSpaceOf("192.168.1.2"));
-    try std.testing.expectEqual(N.IPAddressSpace.Local, addressSpaceOf("172.20.0.1"));
-    try std.testing.expectEqual(N.IPAddressSpace.Public, addressSpaceOf("172.32.0.1"));
+test "addressSpaceOf: loopback, the local network, public, and nobody knows" {
+    try std.testing.expectEqual(N.IPAddressSpace.Loopback, addressSpaceOf(.loopback));
+    try std.testing.expectEqual(N.IPAddressSpace.Local, addressSpaceOf(.local));
+    try std.testing.expectEqual(N.IPAddressSpace.Public, addressSpaceOf(.public));
     try std.testing.expectEqual(N.IPAddressSpace.Unknown, addressSpaceOf(null));
 }

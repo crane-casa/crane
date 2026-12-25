@@ -872,6 +872,8 @@ pub const protocol = struct {
     pub const clipAround = layout_ops.clipAround;
     pub const textPlace = layout_ops.textPlace;
     pub const textRects = layout_ops.textRects;
+    pub const textMetrics = layout_ops.textMetrics;
+    pub const measureText = layout_ops.measureText;
     pub const clientRects = layout_ops.clientRects;
     pub const scrollPosition = layout_ops.scrollPosition;
     pub const setScrollPosition = layout_ops.setScrollPosition;
@@ -1229,6 +1231,12 @@ pub const protocol = struct {
     /// a box reads changed.
     pub fn layoutStyleRechecks(browser: *platform.BrowserPlatform) html_layout.Rechecks {
         return State.of(browser).extra.layout.rechecks;
+    }
+
+    /// Test control: how often the metrics of a font were asked for: never for a
+    /// page that has no length in a unit of one (GitHub #1207).
+    pub fn textMetricsAsked(browser: *platform.BrowserPlatform) u64 {
+        return State.of(browser).extra.layout.metrics_asked;
     }
 
     /// Test control: how often the text of a text area or a field of this Browser

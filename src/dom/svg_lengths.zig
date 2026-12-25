@@ -172,6 +172,12 @@ fn rootFontSize(element: ?*runtime.Instance) f64 {
     return fontSize(root);
 }
 
+/// What a length in one of its units is made of (CSS Values 4 6.1.1), in ems, of the font of `element` or of the root element; `assumed` for an
+/// element without a style, as the style engine has it for one of a font that nobody knows.
+fn figure(element: ?*runtime.Instance, of_root: bool, metric: @import("css").font_size_adjust.Metric, assumed: f64) f64 {
+    return style_engine.fontFigureOf(element orelse return assumed, of_root, metric) orelse assumed;
+}
+
 /// The document's viewport, for the viewport-percentage units.
 fn viewportUnits(element: ?*runtime.Instance) [2]f64 {
     const el = element orelse return .{ 0, 0 };
@@ -187,12 +193,14 @@ fn unitPixels(unit: LengthUnit, ctx: Context, depth: u8) ?f64 {
         .percentage => (viewportBasis(ctx, depth) orelse return null) / 100,
         .em => fontSize(ctx.element),
         .rem => rootFontSize(ctx.element),
-        .ex, .ch => fontSize(ctx.element) * 0.5,
-        .rex, .rch => rootFontSize(ctx.element) * 0.5,
+        .ex => fontSize(ctx.element) * figure(ctx.element, false, .ex_height, 0.5),
+        .ch => fontSize(ctx.element) * figure(ctx.element, false, .ch_width, 0.5),
+        .rex => rootFontSize(ctx.element) * figure(ctx.element, true, .ex_height, 0.5),
+        .rch => rootFontSize(ctx.element) * figure(ctx.element, true, .ch_width, 0.5),
         .ic => fontSize(ctx.element),
         .ric => rootFontSize(ctx.element),
-        .cap => fontSize(ctx.element) * 0.7,
-        .rcap => rootFontSize(ctx.element) * 0.7,
+        .cap => fontSize(ctx.element) * figure(ctx.element, false, .cap_height, 0.9),
+        .rcap => rootFontSize(ctx.element) * figure(ctx.element, true, .cap_height, 0.9),
         .lh => fontSize(ctx.element) * 1.2,
         .rlh => rootFontSize(ctx.element) * 1.2,
         .vw, .vi, .svw, .svi, .lvw, .lvi, .dvw, .dvi => viewportUnits(ctx.element)[0] / 100,

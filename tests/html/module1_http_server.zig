@@ -114,6 +114,14 @@ pub const Server = struct {
         }
     }
 
+    /// A held route that was released holds again what is asked for from now
+    /// on.
+    pub fn hold(self: *Server, path: []const u8) void {
+        for (self.routes, 0..) |route, i| {
+            if (std.mem.eql(u8, route.path, path)) self.released[i].store(false, .release);
+        }
+    }
+
     fn serve(self: *Server) void {
         // Null once stop() began.
         while (self.listener.accept()) |stream| {

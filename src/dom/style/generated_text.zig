@@ -1,0 +1,953 @@
+//! What stands in a box that CSS generates, where the `content` of the box does not say it: the values of counters (CSS Lists 3 4), the marks of
+//! a quotation (CSS Content 3 4) and the number of a list item in its marker (CSS Lists 3 3.4). GitHub #1187.
+//!
+//! A counter's value, and how deep a quotation is in others, is what every box before it in the document makes of it. So one walk over the
+//! elements that have boxes, in the order of the flat tree, counts them all and writes each text; it is made when the layout of a document asks
+//! for the first of them, and a document that has none never makes one. From there on the texts are kept. A change of what a count reads - an
+//! element that comes or goes, a style that counts or that shows a counter - makes it `outdated`, and the next layout counts again: it is told
+//! of the texts that are others now, and of no other box.
+//!
+//! What the browsers do: Blink walks its layout tree in the same way once a counter's use or a directive for one changed (StyleEngine::
+//! UpdateCounters, CountersAttachmentContext) and keeps the depth of quotations by scopes (StyleContainmentScopeTree); Gecko keeps a list of
+//! uses and changes for each counter in the order of the tree (nsCounterManager) and one of the quotation marks (nsQuoteList), and goes over
+//! the list from its beginning; WebKit has a tree of nodes for each counter (CounterNode, RenderCounter). A walk needs nothing kept beside the
+//! elements while they change, and what it reads of each is in a style that is there.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const css = @import("css");
+const runtime = @import("runtime");
+const bridge = @import("../instance_bridge.zig");
+const details_contents = @import("../details_contents.zig");
+const element_style = @import("element_style.zig");
+const engine_mod = @import("engine.zig");
+const hooks = @import("hooks.zig");
+const invariant = @import("invariant");
+const layout_source = @import("../layout_source.zig");
+const NodeBase = @import("../node_base.zig").NodeBase;
+const selector_matching = @import("../selector_matching.zig");
+const slot_helpers = @import("../slot_helpers.zig");
+
+const Allocator = std.mem.Allocator;
+const ComputedStyle = css.computed_style.ComputedStyle;
+const Error = engine_mod.Error;
+const Instance = runtime.Instance;
+const Longhand = css.properties.Longhand;
+const Reader = engine_mod.TreeStyleReader;
+const Styles = css.counter_representation.Styles;
+const Value = css.counter_representation.Value;
+
+const none = std.math.maxInt(u32);
+
+/// What a count reads of a style. (The marks of `quotes: auto` are its element's language as well.)
+const read_longhands = [_]Longhand{
+    .display,             .counter_reset, .counter_increment,  .counter_set, .content,        .quotes,
+    .list_style_type,     .contain,       .content_visibility, .appearance,  .container_type, .list_style_image,
+    .list_style_position,
+};
+
+/// Whether a count may find something else where the style of an element, or of one of its pseudo-elements, is `new` and was `old`.
+pub fn readsDiffer(old: *const ComputedStyle, new: *const ComputedStyle) bool {
+    if (old == new) return false;
+    inline for (read_longhands) |l| if (!old.get(l).eql(new.get(l))) return true;
+    return false;
+}
+
+/// Whether an element or a pseudo-element of the style `style` counts, or shows what is counted.
+pub fn takesPart(style: *const ComputedStyle) bool {
+    if (style.display().list_item or style.get(.counter_reset) == .counters or style.get(.counter_increment) == .counters or style.get(.counter_set) == .counters) return true;
+    return isCounted(style.get(.content));
+}
+
+/// Whether a computed `content` has a counter or a quotation mark in it.
+pub fn isCounted(content: css.style_values.Value) bool {
+    if (content != .content) return false;
+    for (shownItems(content.content)) |item| if (item.kind == .counter or item.kind == .quote) return true;
+    return false;
+}
+
+fn shownItems(content: *const css.style_values.Content) @FieldType(css.style_values.Content, "items") {
+    return if (content.alternate) |alternate| content.items[0..alternate] else content.items;
+}
+
+/// What the marker of a list item has in it, where its own `content` is `normal` (CSS Lists 3 3.2). An image counts as what `list-style-type`
+/// says, as where it could not be loaded: Crane has no size of it (APPROXIMATION).
+pub const Marker = union(enum) {
+    nothing,
+    /// A symbol, which is drawn and not written: a disc, a circle or a square.
+    bullet,
+    /// The triangle of a summary.
+    disclosure,
+    /// A string, in its CSS form.
+    string: []const u8,
+    /// The item's number in a counter style, which a declaration in the tree `scope` names.
+    number: struct { style: []const u8, scope: u64 },
+
+    pub fn of(style: *const ComputedStyle) Marker {
+        return switch (style.get(.list_style_type)) {
+            .keyword => |word| if (word == .none) (if (isKeyword(style.get(.list_style_image), .none)) .nothing else .bullet) else .bullet,
+            .scoped_name => |named| .{ .number = .{ .style = named.name.bytes, .scope = named.scope.serial } },
+            .text => |text| named: {
+                const name = text.bytes;
+                if (name.len != 0 and name[0] == '"') break :named .{ .string = name };
+                for ([_][]const u8{ "circle", "square" }) |bullet| if (std.mem.eql(u8, name, bullet)) break :named .bullet;
+                for ([_][]const u8{ "disclosure-open", "disclosure-closed" }) |triangle| if (std.mem.eql(u8, name, triangle)) break :named .disclosure;
+                break :named .{ .number = .{ .style = name, .scope = 0 } };
+            },
+            else => .nothing,
+        };
+    }
+};
+
+fn isKeyword(value: css.style_values.Value, word: css.style_values.Keyword) bool {
+    return value == .keyword and value.keyword == word;
+}
+
+/// Whether the marker of a list item is in its line (CSS Lists 3 3.5): of an inline one it always is.
+pub fn isInside(style: *const ComputedStyle) bool {
+    return style.keyword(.list_style_position) == .inside or style.display().outer == .inline_;
+}
+
+/// The texts of one document, kept by its style engine from the first count on.
+pub const GeneratedText = struct {
+    allocator: Allocator,
+    /// By the number that the renderer has for the pseudo-element (layout_source.idOf).
+    texts: Texts = .empty,
+    characters: std.ArrayList(u8) = .empty,
+    /// A count for who reads the texts and not where they stand (`read`): the number of every list item has its text, also of one whose marker is
+    /// beside it, and `ends` has where each item of a `content` ends.
+    parts: bool = false,
+    ends: std.ArrayList(u32) = .empty,
+    /// Something that a count reads has changed.
+    outdated: bool = true,
+    /// The last count did not find every style: some wait for the size of a container.
+    lacking: bool = false,
+    /// It goes into what is not shown as well: the contents of a closed details, of `content-visibility: hidden` and of a replaced element, in
+    /// which the layout asked for a text.
+    everywhere: bool = false,
+    /// The marks of a language are in a text.
+    by_language: bool = false,
+    /// The elements in which nothing counts are marked (ElementStyle.Walk.uncounted), and the next count passes them by. The document's own
+    /// texts alone keep the marks: whoever counts for itself reads everything, and leaves none.
+    marks: Marks = .none,
+    /// The texts that the layout has as they were, and is still to be told of.
+    waiting: std.ArrayList(u64) = .empty,
+    inputs: Inputs = .{},
+    words: Words,
+    styles: Styles,
+    /// Debug builds, and tests: the counts, and the elements that they came to.
+    counts: usize = 0,
+    visits: usize = 0,
+
+    const Texts = std.AutoHashMapUnmanaged(u64, Text);
+
+    const Marks = enum { none, made, trusted };
+
+    const Text = struct {
+        now: Range,
+        /// What the layout has, where that is another one.
+        had: Range = .{},
+        is: enum(u8) {
+            /// No layout has asked for it.
+            unread,
+            read,
+            /// `had` was read, and the layout has not been told.
+            waits,
+        } = .unread,
+        /// Its first item's place in `ends`.
+        ends: u32 = 0,
+    };
+
+    const Range = struct { start: u32 = 0, end: u32 = 0 };
+
+    /// What moves without a word to the layout about an element.
+    const Inputs = struct { rules: u64 = 0, slots: u64 = 0, everywhere: bool = false };
+
+    pub fn create(allocator: Allocator) Allocator.Error!*GeneratedText {
+        const self = try allocator.create(GeneratedText);
+        self.* = .{ .allocator = allocator, .words = .init(allocator), .styles = .init(allocator, null) };
+        return self;
+    }
+
+    pub fn destroy(self: *GeneratedText) void {
+        const allocator = self.allocator;
+        self.texts.deinit(allocator);
+        self.characters.deinit(allocator);
+        self.ends.deinit(allocator);
+        self.waiting.deinit(allocator);
+        self.words.deinit();
+        self.styles.deinit();
+        allocator.destroy(self);
+    }
+
+    fn bytes(self: *const GeneratedText, range: Range) []const u8 {
+        return self.characters.items[range.start..range.end];
+    }
+
+    /// The text of the pseudo-element whose number is `number` (layout_source.idOf); nothing for one that has none.
+    pub fn textOf(self: *const GeneratedText, number: u64) []const u8 {
+        return self.bytes((self.texts.get(number) orelse return "").now);
+    }
+
+    /// What the item `item` of its `content` says of it, in a count with `parts`.
+    pub fn partOf(self: *const GeneratedText, number: u64, item: usize) []const u8 {
+        const text = self.texts.get(number) orelse return "";
+        const ends = self.ends.items[text.ends..];
+        return self.bytes(.{ .start = if (item == 0) text.now.start else ends[item - 1], .end = ends[item] });
+    }
+
+    /// Count again: the layout is told of what is another text now at the next `report`.
+    fn count(self: *GeneratedText, engine: *engine_mod.StyleEngine, document: *Instance, reader: *Reader) Error!void {
+        const inputs: Inputs = .{ .rules = engine.rulesEpoch(), .slots = engine.slotVersion(), .everywhere = self.everywhere };
+        if (self.counts == 0 or inputs.rules != self.inputs.rules) {
+            self.styles.deinit();
+            self.styles = .init(self.allocator, .{ .context = engine, .find = engine_mod.counterStyleOf });
+        }
+        // Rules of other names, or a slot with other nodes, are no change of an element that says so.
+        if (self.marks == .trusted and !std.meta.eql(inputs, self.inputs)) self.marks = .made;
+        self.words.trim();
+        self.counts += 1;
+        var scratch: std.heap.ArenaAllocator = .init(self.allocator);
+        defer scratch.deinit();
+        var walk: Walk = .{ .kept = self, .reader = reader, .scratch = scratch.allocator() };
+        errdefer walk.texts.deinit(self.allocator);
+        errdefer walk.characters.deinit(self.allocator);
+        errdefer walk.ends.deinit(self.allocator);
+        // (Half a count leaves half of the marks.)
+        walk.marks = self.marks;
+        if (self.marks == .trusted) self.marks = .made;
+        try walk.run(document);
+        if (self.marks != .none) self.marks = .trusted;
+        if (walk.starts.items.len != 0) {
+            // A reversed counter without a first value has one that what is counted in it says (CSS Lists 3 4.4.2): known now.
+            walk.known = true;
+            walk.marks = self.marks;
+            try walk.run(document);
+        }
+        try self.compare(&walk);
+        self.texts.deinit(self.allocator);
+        self.characters.deinit(self.allocator);
+        self.ends.deinit(self.allocator);
+        self.texts = walk.texts;
+        self.characters = walk.characters;
+        self.ends = walk.ends;
+        self.lacking = walk.lacking;
+        self.by_language = walk.by_language;
+        self.outdated = false;
+        // (The walk may have had the sheets compiled, or a slot's nodes found.)
+        self.inputs = .{ .rules = engine.rulesEpoch(), .slots = engine.slotVersion(), .everywhere = self.everywhere };
+    }
+
+    /// What counts in the element `node` or below it may be something else: the next count goes there.
+    pub fn unsettle(self: *GeneratedText, node: *NodeBase) void {
+        self.outdated = true;
+        var at: ?*NodeBase = node;
+        while (at) |each| : (at = engine_mod.whatItIsIn(each)) {
+            const state = (if (each.node_type == NodeBase.ELEMENT_NODE) element_style.existingOfNode(each) else null) orelse continue;
+            // One that is not passed by is in none that is.
+            if (!state.walk.uncounted and each != node) return;
+            state.walk.uncounted = false;
+        }
+    }
+
+    /// What the layout has of the texts that `walk` made goes over to them.
+    fn compare(self: *GeneratedText, walk: *Walk) Error!void {
+        self.waiting.clearRetainingCapacity();
+        if (self.texts.count() == 0) return;
+        var made = walk.texts.iterator();
+        while (made.next()) |entry| {
+            const old = self.texts.get(entry.key_ptr.*) orelse continue;
+            if (old.is == .unread) continue;
+            const had = self.bytes(if (old.is == .waits) old.had else old.now);
+            const text = entry.value_ptr;
+            if (std.mem.eql(u8, had, walk.characters.items[text.now.start..text.now.end])) {
+                text.is = .read;
+                continue;
+            }
+            const start = walk.characters.items.len;
+            try walk.characters.appendSlice(self.allocator, had);
+            text.had = .{ .start = @intCast(start), .end = @intCast(walk.characters.items.len) };
+            text.is = .waits;
+            try self.waiting.append(self.allocator, entry.key_ptr.*);
+        }
+    }
+
+    fn isStale(self: *const GeneratedText, engine: *const engine_mod.StyleEngine) bool {
+        return self.outdated or self.lacking or self.inputs.rules != engine.rulesEpoch() or self.inputs.slots != engine.slotVersion();
+    }
+
+    /// Tell the layout of the texts that are others now. Whether there are any.
+    fn report(self: *GeneratedText, document: *Instance) bool {
+        if (self.waiting.items.len == 0) return false;
+        const document_node = bridge.getNodeBase(document) orelse return false;
+        while (self.waiting.pop()) |number| {
+            if (self.texts.getPtr(number)) |text| text.is = .unread;
+            const resolved = layout_source.resolve(document, .{ .id = number }) orelse continue;
+            if (element_style.existingOf(resolved.node)) |state| state.layout.markPseudo(@tagName(resolved.pseudo));
+            layout_source.changedIn(document_node, resolved.node, .style);
+        }
+        return true;
+    }
+};
+
+/// The texts of `document` as they are now, with `parts`, for who reads them and not where they stand: a count of its own, which keeps nothing at
+/// the elements and tells nobody. The caller's to `destroy`. Null for a document without a style engine.
+pub fn read(allocator: Allocator, document: *Instance) Error!?*GeneratedText {
+    const engine = hooks.engineOf(document) orelse return null;
+    const self = try GeneratedText.create(allocator);
+    errdefer self.destroy();
+    self.parts = true;
+    self.everywhere = true;
+    var reader: Reader = .init(allocator);
+    defer reader.deinit();
+    const scope = reader.open(document);
+    defer scope.close();
+    try self.count(engine, document, scope.reader() orelse return error.OutOfMemory);
+    return self;
+}
+
+// ---------------------------------------------------------------------------
+// What the layout's source asks (dom.layout_source)
+// ---------------------------------------------------------------------------
+
+/// The text of the pseudo-element whose number is `number`, one that is counted, for the layout of `document`: valid until the next count.
+/// Null for one that no count finds. In a pass, what the pass has read already stands until the layout is told of it.
+pub fn textFor(document: *Instance, number: u64, reader: *Reader) Error!?[]const u8 {
+    const engine = hooks.engineOf(document) orelse return null;
+    const rare = try engine.ensureRare();
+    const kept = rare.generated_text orelse made: {
+        const made = try GeneratedText.create(engine.allocator);
+        made.marks = .made;
+        rare.generated_text = made;
+        break :made made;
+    };
+    if (kept.texts.getPtr(number) == null) {
+        if (kept.isStale(engine)) try kept.count(engine, document, reader);
+        if (kept.texts.getPtr(number) == null and !kept.everywhere) {
+            kept.everywhere = true;
+            try kept.count(engine, document, reader);
+        }
+    }
+    const text = kept.texts.getPtr(number) orelse return null;
+    if (text.is == .waits) return kept.bytes(text.had);
+    text.is = .read;
+    return kept.bytes(text.now);
+}
+
+/// Whether texts of `document` are kept, which a pass of its layout has to settle.
+pub fn isKept(document: *Instance) bool {
+    const engine = hooks.engineOf(document) orelse return false;
+    const rare = engine.rare orelse return false;
+    return rare.generated_text != null;
+}
+
+/// The texts of `document` are counted again if they have to be, and its open layout is told of those that are others now. Whether there are any.
+/// `ends`: the layout has nothing else to read.
+pub fn settle(document: *Instance, reader: *Reader, ends: bool) Error!bool {
+    const engine = hooks.engineOf(document) orelse return false;
+    const rare = engine.rare orelse return false;
+    const kept = rare.generated_text orelse return false;
+    // With none kept there is nothing to tell of: the next one that is asked for is counted then (`textFor`).
+    if (kept.texts.count() == 0) return false;
+    if (kept.isStale(engine)) try kept.count(engine, document, reader);
+    if (builtin.mode == .debug and ends) try check(engine, kept, document, reader);
+    return kept.report(document);
+}
+
+/// Debug builds: the kept texts are what a count makes now, or a change of one was missed.
+fn check(engine: *engine_mod.StyleEngine, kept: *GeneratedText, document: *Instance, reader: *Reader) Error!void {
+    if (kept.visits > 4096 * kept.counts) return;
+    const other: *GeneratedText = try .create(kept.allocator);
+    defer other.destroy();
+    other.everywhere = kept.everywhere;
+    const was = kept.outdated;
+    try other.count(engine, document, reader);
+    // (A style that the count made may be another one, which says so.)
+    if (kept.outdated and !was) return;
+    if (other.lacking) return;
+    if (other.texts.count() != kept.texts.count()) invariant.fail(@src(), "a generated text came or went, and the count of before was kept");
+    var texts = other.texts.iterator();
+    while (texts.next()) |entry| {
+        const text = kept.texts.getPtr(entry.key_ptr.*) orelse invariant.fail(@src(), "a generated text came, and the count of before was kept");
+        if (!std.mem.eql(u8, kept.bytes(text.now), other.bytes(entry.value_ptr.now))) invariant.fail(@src(), "a generated text is another one, and the count of before was kept");
+    }
+}
+
+/// A child of `node`, of `document`, came or went, or it shows other children: what is counted may be something else.
+pub fn treeMoved(document: *Instance, node: *NodeBase) void {
+    const engine = hooks.engineOf(document) orelse return;
+    const rare = engine.rare orelse return;
+    if (rare.generated_text) |kept| kept.unsettle(node);
+}
+
+/// How many elements the counts of `document` came to: for the tests that count what a change costs.
+pub fn visitsOf(document: *Instance) usize {
+    const engine = hooks.engineOf(document) orelse return 0;
+    const rare = engine.rare orelse return 0;
+    return if (rare.generated_text) |kept| kept.visits else 0;
+}
+
+/// The language of `element` and of what is in it is another one. Whether the marks of some quotation may be, which its layout is told of.
+pub fn languageMoved(engine: *engine_mod.StyleEngine) bool {
+    const rare = engine.rare orelse return false;
+    const kept = rare.generated_text orelse return false;
+    if (kept.by_language) kept.outdated = true;
+    return kept.by_language;
+}
+
+// ---------------------------------------------------------------------------
+// The names and the functions of the texts
+// ---------------------------------------------------------------------------
+
+/// The names of the counters, each with a number, and the counter() and counters() that were read.
+const Words = struct {
+    arena: std.heap.ArenaAllocator,
+    names: std.StringHashMapUnmanaged(u32) = .empty,
+    uses: std.StringHashMapUnmanaged(Use) = .empty,
+
+    /// `list-item`'s number.
+    const list_item = 0;
+
+    fn init(allocator: Allocator) Words {
+        return .{ .arena = .init(allocator) };
+    }
+
+    fn deinit(self: *Words) void {
+        self.arena.deinit();
+    }
+
+    /// Between two counts: a page that makes names without end does not make this grow so.
+    fn trim(self: *Words) void {
+        if (self.names.count() + self.uses.count() < 4096) return;
+        self.names = .empty;
+        self.uses = .empty;
+        _ = self.arena.reset(.free_all);
+    }
+
+    fn numberOf(self: *Words, name: []const u8) Allocator.Error!u32 {
+        if (std.mem.eql(u8, name, "list-item")) return list_item;
+        if (self.names.get(name)) |number| return number;
+        const a = self.arena.allocator();
+        const number: u32 = @intCast(self.names.count() + 1);
+        try self.names.put(a, try a.dupe(u8, name), number);
+        return number;
+    }
+
+    /// The function that `text`, an item of a computed `content`, is.
+    fn useOf(self: *Words, text: []const u8) Allocator.Error!Use {
+        if (self.uses.get(text)) |use| return use;
+        const a = self.arena.allocator();
+        const use = try self.read(a, text);
+        try self.uses.put(a, try a.dupe(u8, text), use);
+        return use;
+    }
+
+    fn read(self: *Words, a: Allocator, text: []const u8) Allocator.Error!Use {
+        const all = std.mem.startsWith(u8, text, "counters(");
+        // A symbol's name by itself: it is drawn as that symbol, whatever the value.
+        if (!all and !std.mem.startsWith(u8, text, "counter(")) return .{ .counter = list_item, .style = try a.dupe(u8, text) };
+        var inner = text[if (all) "counters(".len else "counter(".len..];
+        if (std.mem.endsWith(u8, inner, ")")) inner = inner[0 .. inner.len - 1];
+        var stream = css.properties.Stream.init(inner);
+        const name = try css.tokenizer.decode(a, stream.next().value);
+        var use: Use = .{ .counter = try self.numberOf(name), .all = all };
+        if (all) {
+            _ = stream.next();
+            use.separator = try css.tokenizer.decode(a, stream.next().stringContents());
+        }
+        if (stream.atEnd()) return use;
+        _ = stream.next();
+        _ = stream.peek();
+        const style = std.mem.trim(u8, inner[stream.peeked_offset..], " ");
+        // (A page's own name is as it is written, and a predefined one in any case of its letters.)
+        const lower = try std.ascii.allocLowerString(a, style);
+        use.predefined = css.counter_style_descriptors.isPredefined(lower);
+        use.style = if (use.predefined) lower else try a.dupe(u8, style);
+        return use;
+    }
+};
+
+const Use = struct {
+    counter: u32,
+    /// counters(): the values of all the counters of the name, with `separator` between them.
+    all: bool = false,
+    separator: []const u8 = "",
+    style: []const u8 = "decimal",
+    predefined: bool = true,
+};
+
+// ---------------------------------------------------------------------------
+// The count
+// ---------------------------------------------------------------------------
+
+/// A counter that is in scope (CSS Lists 3 4.4).
+const Counter = struct {
+    name: u32,
+    /// The one of the same name that it is nested in: its place, or `none`.
+    outer: u32,
+    /// How many boxes the element is in that made it.
+    depth: u32,
+    value: Value,
+    reversed: bool = false,
+    /// Which one it is of those whose first value was not said, or `none`.
+    start: u32 = none,
+};
+
+/// The first value of a reversed counter that is not said, as far as what counts in it was met (4.4.2).
+const Start = struct { sum: i64 = 0, last: i64 = 0, set: bool = false };
+
+/// An element whose contents the walk is in.
+const Open = struct {
+    element: *Instance,
+    node: *NodeBase,
+    children: Children = .none,
+    /// Its ::after is still to come.
+    after: bool,
+    /// It has a box.
+    boxed: bool,
+    /// It made a counter for list items.
+    numbers: bool = false,
+    /// Something in it or below it counts, or could not be asked.
+    counts: bool,
+    /// Around it, where what counts in it stays in it (CSS Contain 2 3.4).
+    around: ?struct { floor: u32, quotes: u32 } = null,
+
+    const Children = union(enum) {
+        none,
+        /// The next one.
+        listed: ?*NodeBase,
+        assigned: struct { slot: *slot_helpers.SlotState, at: usize },
+        /// A details': its first summary comes before the rest, wherever it stands.
+        summary: *NodeBase,
+        /// ... which are `shown` while the element is open.
+        contents: struct { next: ?*NodeBase, summary: ?*NodeBase = null, shown: bool },
+    };
+};
+
+const Walk = struct {
+    kept: *GeneratedText,
+    reader: *Reader,
+    scratch: Allocator,
+    texts: GeneratedText.Texts = .empty,
+    characters: std.ArrayList(u8) = .empty,
+    ends: std.ArrayList(u32) = .empty,
+    lacking: bool = false,
+    by_language: bool = false,
+
+    /// The counters in scope, in the order in which they were made: those of an element's contents end with it, and stand at the end.
+    counters: std.ArrayList(Counter) = .empty,
+    /// By the number of a name, the place of its innermost counter, or `none`.
+    innermost: std.ArrayList(u32) = .empty,
+    /// How many boxes the walk is in.
+    depth: u32 = 0,
+    /// The counters before this place are around an element with style containment that the walk is in: nothing in it changes them.
+    floor: u32 = 0,
+    /// How many quotations are open.
+    quotes: u32 = 0,
+    /// The language that was asked for last, and its marks: most quotations of a page are in one.
+    language: ?struct { tag: []const u8, marks: *const css.quote_marks.Marks } = null,
+    open: std.ArrayList(Open) = .empty,
+    /// The reversed counters without a first value that were met, and which is met next.
+    starts: std.ArrayList(Start) = .empty,
+    met: u32 = 0,
+    /// Every one of `starts` is known: the walk before this one counted them.
+    known: bool = false,
+    marks: GeneratedText.Marks = .none,
+
+    fn run(self: *Walk, document: *Instance) Error!void {
+        self.texts.clearRetainingCapacity();
+        self.characters.clearRetainingCapacity();
+        self.ends.clearRetainingCapacity();
+        self.counters.clearRetainingCapacity();
+        self.innermost.clearRetainingCapacity();
+        self.open.clearRetainingCapacity();
+        self.depth = 0;
+        self.floor = 0;
+        self.quotes = 0;
+        self.met = 0;
+        var root = (bridge.getNodeBase(document) orelse return).firstElementChild();
+        while (root) |node| : (root = node.nextElementSibling()) {
+            try self.enter(node);
+            while (self.open.items.len != 0) {
+                const child = self.nextIn(&self.open.items[self.open.items.len - 1]) orelse {
+                    try self.leave();
+                    continue;
+                };
+                if (child.node_type == NodeBase.ELEMENT_NODE) try self.enter(child);
+            }
+        }
+    }
+
+    /// The next of the flat tree's children of `open`.
+    fn nextIn(self: *Walk, open: *Open) ?*NodeBase {
+        while (true) switch (open.children) {
+            .none => return null,
+            .listed => |child| {
+                const node = child orelse return null;
+                open.children = .{ .listed = node.next_sibling };
+                return node;
+            },
+            .assigned => |*in| {
+                if (in.at == in.slot.assigned_nodes.items.len) return null;
+                defer in.at += 1;
+                return in.slot.assigned_nodes.items[in.at].get() orelse continue;
+            },
+            .summary => |summary| {
+                open.children = .{ .contents = .{ .next = open.node.firstChild(), .summary = summary, .shown = details_contents.isOpen(open.node) } };
+                return summary;
+            },
+            .contents => |*in| {
+                // What a closed one skips has `content-visibility: hidden` around it.
+                if (!in.shown) {
+                    if (!self.kept.everywhere) return null;
+                    in.shown = true;
+                    if (open.around == null) self.contain(open);
+                }
+                const node = in.next orelse return null;
+                in.next = node.next_sibling;
+                if (node == in.summary) continue;
+                return node;
+            },
+        };
+    }
+
+    /// What counts in `open` stays in it from here on.
+    fn contain(self: *Walk, open: *Open) void {
+        open.around = .{ .floor = self.floor, .quotes = self.quotes };
+        self.floor = @intCast(self.counters.items.len);
+    }
+
+    fn enter(self: *Walk, node: *NodeBase) Error!void {
+        if (self.marks == .trusted) if (element_style.existingOfNode(node)) |state| if (state.walk.uncounted) return;
+        const element = bridge.getInstanceTyped(Instance, node) orelse return;
+        self.kept.visits += 1;
+        const style = (try self.reader.walkStyle(element)) orelse {
+            // Not to be had yet: this count is not the last one.
+            self.lacking = true;
+            return self.countsIn();
+        };
+        const display = style.display();
+        const generated = generated: {
+            const state = element_style.existingOf(element) orelse return self.countsIn();
+            const cached = if (state.cached) |*cached| cached else return self.countsIn();
+            if (display.box == .none or !cached.rendered) {
+                // Nothing in it has a box. (It says so when it is shown.)
+                if (self.marks != .none) state.walk.uncounted = true;
+                return;
+            }
+            break :generated cached.generated;
+        };
+        // 4.5: an element without a box counts nothing. What is in it does, in the place of the element itself.
+        const boxed = display.box != .contents;
+        var open: Open = .{ .element = element, .node = node, .after = generated.after, .boxed = boxed, .counts = boxed and takesPart(style) };
+        const skipped = layout_source.skipsContents(element, node, style);
+        // (`style` is another's from the next read on.)
+        const numbered = self.kept.parts or isInside(style);
+        const marked = boxed and display.list_item and (generated.marker or numbered and Marker.of(style) == .number);
+        if (boxed) {
+            open.numbers = try self.change(style, display.list_item);
+            if (layout_source.containsStyle(style)) self.contain(&open);
+            self.depth += 1;
+        }
+        if (marked) try self.marker(element, numbered);
+        if (generated.before and try self.pseudo(element, .before)) open.counts = true;
+        if (skipped and self.kept.everywhere and open.around == null) self.contain(&open);
+        if (!skipped or self.kept.everywhere) open.children = self.childrenOf(element, node);
+        try self.open.append(self.scratch, open);
+    }
+
+    fn childrenOf(self: *Walk, element: *Instance, node: *NodeBase) Open.Children {
+        return switch (layout_source.listOf(element, node)) {
+            .children_of => |parent| list: {
+                // What was read here is told of again when it changes, where a count is kept.
+                if (self.marks != .none) layout_source.readNow(parent);
+                if (parent != node or !details_contents.isDetails(node)) break :list .{ .listed = parent.firstChild() };
+                if (details_contents.firstSummary(node)) |first| break :list .{ .summary = first };
+                break :list .{ .contents = .{ .next = node.firstChild(), .shown = details_contents.isOpen(node) } };
+            },
+            .assigned_to => |slot| .{ .assigned = .{ .slot = slot, .at = 0 } },
+            .nothing => .none,
+        };
+    }
+
+    fn leave(self: *Walk) Error!void {
+        const open = self.open.items[self.open.items.len - 1];
+        const counts = open.after and try self.pseudo(open.element, .after) or open.counts;
+        _ = self.open.pop();
+        if (counts) self.countsIn();
+        if (self.marks != .none) if (element_style.existingOf(open.element)) |state| {
+            state.walk.uncounted = !counts;
+        };
+        if (!open.boxed) return;
+        self.depth -= 1;
+        self.end();
+        if (open.around) |around| {
+            self.floor = around.floor;
+            self.quotes = around.quotes;
+        }
+        if (!open.numbers) return;
+        // By 4.4.1 a counter goes on in the siblings after the element that made it. A list in another one, and beside its items as many
+        // pages have it, would count those that come after it: the number of a list item is that of its own list (HTML 4.4.8), so the
+        // counter of an inner list ends with it. Firefox 162 does it for `list-item` alone too (Gecko's nsCounterList::SetScope), Chrome 160
+        // for every counter (https://github.com/w3c/csswg-drafts/issues/5477 and 9076).
+        const at = self.innermost.items[Words.list_item];
+        if (at == none) return;
+        const outer = self.counters.items[at].outer;
+        if (outer != none and outer >= self.floor) self.innermost.items[Words.list_item] = outer;
+    }
+
+    /// Something in the innermost of the elements that the walk is in counts.
+    fn countsIn(self: *Walk) void {
+        if (self.open.items.len != 0) self.open.items[self.open.items.len - 1].counts = true;
+    }
+
+    /// The counters that were made in the element whose contents end here are out of scope.
+    fn end(self: *Walk) void {
+        while (self.counters.items.len != 0) {
+            const at = self.counters.items.len - 1;
+            const counter = self.counters.items[at];
+            if (counter.depth <= self.depth) return;
+            if (self.innermost.items[counter.name] == at) self.innermost.items[counter.name] = counter.outer;
+            self.counters.items.len = at;
+        }
+    }
+
+    /// What a box of `style` does to the counters (4.4: new ones, then what is added, then what is set). Whether it made one for list items.
+    fn change(self: *Walk, style: *const ComputedStyle, list_item: bool) Error!bool {
+        var numbers = false;
+        const reset = style.get(.counter_reset);
+        if (reset == .counters) for (reset.counters.entries, 0..) |entry, i| {
+            // 4.1: of several of one name the last.
+            const again = for (reset.counters.entries[i + 1 ..]) |later| {
+                if (std.mem.eql(u8, later.name, entry.name)) break true;
+            } else false;
+            if (again) continue;
+            const name = try self.nameOf(entry.name);
+            try self.begin(name, if (entry.number) |number| integerOf(number) else null, entry.reversed);
+            if (name == Words.list_item) numbers = true;
+        };
+        const set = style.get(.counter_set);
+        const increment = style.get(.counter_increment);
+        var named = false;
+        if (increment == .counters) for (increment.counters.entries) |entry| {
+            const name = try self.nameOf(entry.name);
+            if (name == Words.list_item) named = true;
+            try self.add(name, integerOf(entry.number.?), sets(set, entry.name));
+        };
+        // 4.6: a list item counts itself, unless it says otherwise.
+        if (list_item and !named) {
+            const reversed = (try self.counterOf(Words.list_item)).reversed;
+            try self.add(Words.list_item, if (reversed) -1 else 1, sets(set, "list-item"));
+        }
+        if (set == .counters) for (set.counters.entries) |entry| {
+            const counter = try self.counterOf(try self.nameOf(entry.name));
+            const value = integerOf(entry.number.?);
+            if (self.startOf(counter)) |start| {
+                start.sum += value;
+                start.set = true;
+            }
+            counter.value = value;
+        };
+        return numbers;
+    }
+
+    fn sets(set: css.style_values.Value, name: []const u8) bool {
+        if (set == .counters) for (set.counters.entries) |entry| if (std.mem.eql(u8, entry.name, name)) return true;
+        return false;
+    }
+
+    fn integerOf(value: css.style_values.Value) Value {
+        return if (value == .integer) std.math.lossyCast(Value, value.integer) else 0;
+    }
+
+    fn nameOf(self: *Walk, name: []const u8) Error!u32 {
+        const number = try self.kept.words.numberOf(name);
+        try self.reach(number);
+        return number;
+    }
+
+    fn reach(self: *Walk, number: u32) Error!void {
+        while (self.innermost.items.len <= number) try self.innermost.append(self.scratch, none);
+    }
+
+    /// 4.4.2, "instantiate a counter": in the place of one that this box made, or a sibling before it.
+    fn begin(self: *Walk, name: u32, value: ?Value, reversed: bool) Error!void {
+        try self.reach(name);
+        var counter: Counter = .{ .name = name, .outer = self.innermost.items[name], .depth = self.depth, .value = value orelse 0, .reversed = reversed };
+        if (value == null) {
+            // Its first value is for the walk after this one to know.
+            defer self.met += 1;
+            if (self.known) {
+                if (self.met < self.starts.items.len) {
+                    const start = self.starts.items[self.met];
+                    counter.value = std.math.lossyCast(Value, start.sum + start.last);
+                }
+            } else {
+                try self.starts.append(self.scratch, .{});
+                counter.start = self.met;
+            }
+        }
+        if (counter.outer != none and self.counters.items[counter.outer].depth == self.depth) {
+            const place = counter.outer;
+            counter.outer = self.counters.items[place].outer;
+            self.counters.items[place] = counter;
+            return;
+        }
+        self.innermost.items[name] = @intCast(self.counters.items.len);
+        try self.counters.append(self.scratch, counter);
+    }
+
+    /// The counter that a box changes: a new one, where it has none or only one that is around the containment that it is in.
+    fn counterOf(self: *Walk, name: u32) Error!*Counter {
+        try self.reach(name);
+        const at = self.innermost.items[name];
+        if (at == none or at < self.floor) try self.begin(name, 0, false);
+        return &self.counters.items[self.innermost.items[name]];
+    }
+
+    fn startOf(self: *Walk, counter: *const Counter) ?*Start {
+        if (counter.start == none) return null;
+        const start = &self.starts.items[counter.start];
+        return if (start.set) null else start;
+    }
+
+    fn add(self: *Walk, name: u32, by: Value, then_set: bool) Error!void {
+        const counter = try self.counterOf(name);
+        if (self.startOf(counter)) |start| {
+            if (by != 0) start.last = -@as(i64, by);
+            // (Step 3.3 leaves the element that sets it before it adds what that one counts.)
+            if (!then_set) start.sum -= by;
+        }
+        counter.value +|= by;
+    }
+
+    /// The style of the pseudo-element `name` of `element`, whose own was read last; null for one without a box.
+    fn styleOf(self: *Walk, element: *Instance, name: []const u8) Error!?*const ComputedStyle {
+        const style = (try self.reader.pseudoStyle(element, name)) orelse {
+            self.lacking = true;
+            return null;
+        };
+        return if (style.display().box == .none) null else style;
+    }
+
+    /// The ::marker of a list item. Its number has a text where that is wanted, `numbered`: in the item's line. Of one beside it only what a page's
+    /// own rule says is met, which could open a quotation.
+    fn marker(self: *Walk, element: *Instance, numbered: bool) Error!void {
+        const style = (try self.styleOf(element, "marker")) orelse return;
+        const content = style.get(.content);
+        if (content == .content) return self.write(element, .marker, style, content.content);
+        if (!numbered or isKeyword(content, .none)) return;
+        const number = switch (Marker.of(style)) {
+            .number => |number| number,
+            else => return,
+        };
+        try self.reach(Words.list_item);
+        const at = self.innermost.items[Words.list_item];
+        const start = self.characters.items.len;
+        try self.kept.styles.writeMarker(&self.characters, self.kept.allocator, if (at == none) 0 else self.counters.items[at].value, number.style, number.scope);
+        try self.keep(element, .marker, start, self.ends.items.len);
+    }
+
+    /// The ::before or the ::after of `element`. Whether it counts, or shows what is counted.
+    fn pseudo(self: *Walk, element: *Instance, comptime which: layout_source.Pseudo) Error!bool {
+        const style = (try self.styleOf(element, @tagName(which))) orelse return self.lacking;
+        const content = style.get(.content);
+        // `none` and `normal`: no box (4.5).
+        if (content != .content) return false;
+        const counts = takesPart(style);
+        const display = style.display();
+        if (display.box != .contents) _ = try self.change(style, display.list_item);
+        try self.write(element, which, style, content.content);
+        return counts;
+    }
+
+    /// The text of the pseudo-element `which` of `element`, whose style is `style` and whose content is `content`, kept where it is counted.
+    fn write(self: *Walk, element: *Instance, which: layout_source.Pseudo, style: *const ComputedStyle, content: *const css.style_values.Content) Error!void {
+        const a = self.kept.allocator;
+        const start = self.characters.items.len;
+        const ends = self.ends.items.len;
+        var counted = false;
+        for (shownItems(content)) |item| {
+            switch (item.kind) {
+                .text => try self.characters.appendSlice(a, item.text),
+                .counter => {
+                    counted = true;
+                    try self.writeCounter(element, item.text);
+                },
+                .quote => {
+                    counted = true;
+                    try self.writeQuote(element, style, item.text);
+                },
+                else => {},
+            }
+            if (self.kept.parts) try self.ends.append(a, @intCast(self.characters.items.len));
+        }
+        if (counted) return self.keep(element, which, start, ends);
+        self.characters.items.len = start;
+        self.ends.items.len = ends;
+    }
+
+    fn keep(self: *Walk, element: *Instance, which: layout_source.Pseudo, start: usize, ends: usize) Error!void {
+        try self.texts.put(self.kept.allocator, layout_source.idOf(element, which).id, .{ .now = .{ .start = @intCast(start), .end = @intCast(self.characters.items.len) }, .ends = @intCast(ends) });
+    }
+
+    /// 4.7: "Outputting Counters".
+    fn writeCounter(self: *Walk, element: *Instance, text: []const u8) Error!void {
+        const use = try self.kept.words.useOf(text);
+        try self.reach(use.counter);
+        // "If no counter named <counter-name> exists on an element where counter() or counters() is used, one is first instantiated with a
+        // starting value of 0": from here on what is in the element counts in it.
+        if (self.innermost.items[use.counter] == none) try self.begin(use.counter, 0, false);
+        const a = self.kept.allocator;
+        // (A page's own style is looked for from the tree that the element is in.)
+        const scope = if (use.predefined) 0 else engine_mod.treeScopeOf(element);
+        const innermost = self.innermost.items[use.counter];
+        if (!use.all) return self.kept.styles.write(&self.characters, a, self.counters.items[innermost].value, use.style, scope);
+        var values: std.ArrayList(Value) = .empty;
+        var at = innermost;
+        while (at != none) : (at = self.counters.items[at].outer) try values.append(self.scratch, self.counters.items[at].value);
+        var i = values.items.len;
+        while (i != 0) {
+            i -= 1;
+            try self.kept.styles.write(&self.characters, a, values.items[i], use.style, scope);
+            if (i != 0) try self.characters.appendSlice(a, use.separator);
+        }
+    }
+
+    /// CSS Content 3 4.2: "Inserting Quotation Marks".
+    fn writeQuote(self: *Walk, element: *Instance, style: *const ComputedStyle, keyword: []const u8) Error!void {
+        const opens = std.mem.endsWith(u8, keyword, "open-quote");
+        // A mark that closes nothing is an error, and nothing is written for it.
+        if (!opens and self.quotes == 0) return;
+        const depth = if (opens) self.quotes else self.quotes - 1;
+        self.quotes = if (opens) self.quotes + 1 else depth;
+        if (std.mem.startsWith(u8, keyword, "no-")) return;
+        const a = self.kept.allocator;
+        switch (style.get(.quotes)) {
+            .text => |text| {
+                var stream = css.properties.Stream.init(text.bytes);
+                // "If the depth is greater than the number of pairs, the last pair is repeated."
+                var mark: []const u8 = "";
+                var pair: u32 = 0;
+                while (!stream.atEnd() and pair <= depth) : (pair += 1) {
+                    const first = stream.next();
+                    const second = stream.next();
+                    mark = (if (opens) first else second).stringContents();
+                }
+                const decoded = try css.tokenizer.decode(self.scratch, mark);
+                try self.characters.appendSlice(a, decoded);
+            },
+            .keyword => |word| if (word != .none) {
+                // `auto`: by the language of the text around the element, not by its own (4.1, and Gecko's nsQuoteNode; Blink takes the
+                // element's own).
+                self.by_language = true;
+                const node = bridge.getNodeBase(element) orelse return;
+                const tag = selector_matching.languageAround(node);
+                const known = if (self.language) |last| last.tag.ptr == tag.ptr and last.tag.len == tag.len else false;
+                if (!known) self.language = .{ .tag = tag, .marks = css.quote_marks.of(tag) };
+                try self.characters.appendSlice(a, self.language.?.marks[(if (depth == 0) @as(usize, 0) else 2) + @intFromBool(!opens)]);
+            },
+            else => {},
+        }
+    }
+};

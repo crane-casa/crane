@@ -213,12 +213,36 @@ const snapshot_only_flags = "--hash-seed=0 --predictable";
 /// Pinned by tests/v8/v8_flags_test.zig, and by its effect in
 /// tests/v8/wr10_young_drop_thread_test.zig.
 ///
+/// `--no-maglev-build-code-on-background`, `--no-maglev-deopt-data-on-background`
+/// and `--no-concurrent-sparkplug`: the object that has a function's compiled code
+/// is made on the agent's thread (GitHub #1231). V8 compiles with Maglev on threads
+/// of its own, and goes on doing so. But it made the code's object there too, on the
+/// agent's heap (15.7.112.43 src/maglev/maglev-code-generator.cc
+/// MaglevCodeGenerator::BuildCodeObject), and compiled for Sparkplug there, which
+/// makes one for each function (src/baseline/baseline-batch-compiler.cc). Where that
+/// heap is at its limit, V8 does one of two things from such a thread:
+/// - it calls the agent's near-heap-limit callback (src/heap/heap-allocator.cc
+///   RetryCustomAllocateLight, Heap::CheckHeapLimitReached), inside a HandleScope of
+///   the isolate. The agent's own thread opens and closes scopes of it meanwhile, and
+///   nothing orders the two: the isolate's record of its handles is wrong from then on;
+/// - it ends the process ("CALL_AND_RETRY_LAST"), if the agent's thread cannot collect
+///   for that allocation: it is parked, waiting for a lock.
+/// Of 800 agents that reached their limit in a loop, 91 came to the first.
+/// Chrome leaves V8's defaults, and its renderers end at the limit in any case
+/// (memory_limit.zig); V8 turns the three off itself for `--predictable` and
+/// `--single-threaded`. Pinned by tests/v8/v8_flags_test.zig, and by the callback's
+/// check of its thread in tests/v8/oom418_memory_limit_test.zig. What they cost,
+/// counted on x86-64 Linux: the performance suite takes 0.998 of the instructions
+/// without them (389 rows, three launches each); a page that loads takes up to 0.6
+/// percent more on its own thread, and fewer in all.
+///
 /// `measurement_v8_flags` come last: nothing in a default build.
 pub const RUNTIME_V8_FLAGS = "--harmony-shadow-realm" ++
     (if (compilation_cache_measurement) "" else " --no-compilation-cache") ++
     " --no-handle-weak-ref-weakly-in-minor-gc" ++
     " --max-valid-polymorphic-map-count=10" ++
     " --no-parallel-reclaim-unmodified-wrappers" ++
+    " --no-maglev-build-code-on-background --no-maglev-deopt-data-on-background --no-concurrent-sparkplug" ++
     (if (adapter_options.jitless) " --jitless" else "") ++
     memory_pool.flag ++ // -Dv8-memory-pool-timeout-s (memory_pool.zig): empty unless the build gives it
     (if (measurement_v8_flags.len != 0) " " ++ measurement_v8_flags else "");

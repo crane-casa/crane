@@ -2571,8 +2571,8 @@ pub fn getNodeForLocation(session: *PageSession, params: D.getNodeForLocation.Pa
 pub fn scrollIntoViewIfNeeded(session: *PageSession, params: D.scrollIntoViewIfNeeded.Params) !D.scrollIntoViewIfNeeded.Result {
     const node = try nodeNamed(session, params.nodeId, params.backendNodeId, params.objectId);
     if (!(interfaces.Node.get_isConnected(node) catch false)) return session.fail("Node is detached from document");
-    if (!scrolling.reveal(node, .{ .x = .if_needed, .y = .if_needed, .across_origins = true, .part = if (params.rect) |part| .{ .x = part.x, .y = part.y, .width = part.width, .height = part.height } else null }))
-        return session.fail("Node does not have a layout object");
+    const seen = scrolling.reveal(node, .{ .x = .if_needed, .y = .if_needed, .across_origins = true, .part = if (params.rect) |part| .{ .x = part.x, .y = part.y, .width = part.width, .height = part.height } else null });
+    if (seen == .no_box) return session.fail("Node does not have a layout object");
     return .{};
 }
 

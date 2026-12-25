@@ -472,7 +472,20 @@ pub const Scanner = struct {
     /// fetch: a classic or module script with a src.
     fn script(self: *Scanner, tag: *const TagToken, sink: Sink) !void {
         const src = attr(tag, "src") orelse return;
-        const script_type = @import("script_execution.zig").scriptTypeAtPrepare(attr(tag, "type"), attr(tag, "language") orelse "");
+        return self.scriptAt(tag, src, false, sink);
+    }
+
+    /// SVG 2 15.9: an SVG script is an HTML one with its href (or xlink:href)
+    /// for the src, and without HTML's old attributes
+    /// (script_execution.zig `hasHtmlsAttributes`).
+    fn svgScript(self: *Scanner, tag: *const TagToken, sink: Sink) !void {
+        const href = attr(tag, "href") orelse attr(tag, "xlink:href") orelse return;
+        return self.scriptAt(tag, href, true, sink);
+    }
+
+    fn scriptAt(self: *Scanner, tag: *const TagToken, src: []const u8, is_svg: bool, sink: Sink) !void {
+        const language = if (is_svg) "" else attr(tag, "language") orelse "";
+        const script_type = @import("script_execution.zig").scriptTypeAtPrepare(attr(tag, "type"), language);
         const module = switch (script_type) {
             .classic => false,
             .module => true,
@@ -480,7 +493,7 @@ pub const Scanner = struct {
         };
         // Step 20: "If el has a nomodule content attribute and its type is
         // "classic", then return."
-        if (!module and attr(tag, "nomodule") != null) return;
+        if (!module and !is_svg and attr(tag, "nomodule") != null) return;
         var f = self.found(if (module) .module_script else .classic_script, src);
         f.cors = script_request.corsSettingFromAttribute(attr(tag, "crossorigin"));
         f.referrer_policy = self.referrerPolicyOf(tag);
@@ -498,19 +511,6 @@ pub const Scanner = struct {
             hasRenderToken(attr(tag, "blocking"))
         else
             !self.in_body;
-        report(sink, &f);
-    }
-
-    /// SVG 2 15.2: an SVG script's href (or xlink:href) is a classic script's
-    /// src.
-    fn svgScript(self: *Scanner, tag: *const TagToken, sink: Sink) !void {
-        const href = attr(tag, "href") orelse attr(tag, "xlink:href") orelse return;
-        const script_type = @import("script_execution.zig").scriptTypeAtPrepare(attr(tag, "type"), "");
-        if (script_type != .classic) return;
-        var f = self.found(.classic_script, href);
-        f.cors = script_request.corsSettingFromAttribute(attr(tag, "crossorigin"));
-        f.initiator_type = .script;
-        f.render_blocking = !self.in_body;
         report(sink, &f);
     }
 
@@ -777,7 +777,7 @@ test "nothing is fetched from a template's contents, except a declarative shadow
 
 test "SVG's script and image load from href or xlink:href, MathML's script loads nothing, and a breakout tag ends foreign content" {
     try expectScan(.{ .input =
-        \\<svg><script href=s1.js></script><script xlink:href=s2.js></script><image href=i1.png></image><image xlink:href=i2.png /></svg>
+        \\<svg><script href=s1.js nomodule language=vbscript></script><script xlink:href=s2.js></script><image href=i1.png></image><image xlink:href=i2.png /></svg>
         \\<math><script src=m.js></script><font><script src=mf.js></script></font></math>
         \\<math><p><script src=after-breakout.js></script></math>
     }, "classic_script s1.js\nclassic_script s2.js\nimage i1.png\nimage i2.png\nclassic_script after-breakout.js\n");

@@ -305,7 +305,7 @@ fn statusOf(err: anyerror) Status {
     return switch (err) {
         error.OutOfMemory => .out_of_memory,
         error.NoSuchTab, error.NoSuchTraversable => .no_such_tab,
-        error.InvalidUrl => .invalid_argument,
+        error.InvalidUrl, error.InvalidAddressSpaceOverrides => .invalid_argument,
         error.WrongThread => .wrong_thread,
         error.NotSupported => .unsupported,
         error.Timeout => .timeout,
@@ -414,9 +414,11 @@ pub export fn crane_browser_create(options: ?*const BrowserOptions, out: ?*?*CBr
         // The testing APIs (GitHub #601): off unless the embedder asks.
         config.enable_test_utils = o.enable_test_utils;
         config.enable_automation = o.enable_automation;
+        config.local_network = if (o.allow_local_network) .allow else .permission;
         // Kept for the Browser's life, as every string the options borrow.
         config.profile_dir = self.keep(o.profile_dir) catch break :blk .out_of_memory;
         config.user_agent = self.keep(o.user_agent) catch break :blk .out_of_memory;
+        if (self.keep(o.address_space_overrides) catch break :blk .out_of_memory) |list| config.address_space_overrides = list;
         if (o.proxy) |proxy| config.proxy = switch (std.enums.fromInt(ProxyKind, proxy.kind) orelse break :blk .invalid_argument) {
             .system => .system,
             .direct => .direct,

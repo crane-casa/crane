@@ -57,8 +57,9 @@ const log = std.log.scoped(.devtools);
 
 /// What the devtools thread hears about a Browser's tabs.
 pub const TargetEvent = union(enum) {
-    /// `held`: it waits until the remote end releases it.
-    tab_created: struct { tab: host_bridge.TabId, opener: ?host_bridge.TabId, opened_by_page: bool, held: bool = false },
+    /// `has_opener`: it can reach who opened it, as `window.opener`. `held`: it waits
+    /// until the remote end releases it.
+    tab_created: struct { tab: host_bridge.TabId, opened_by: ?host_bridge.OpenedBy, has_opener: bool, held: bool = false },
     tab_destroyed: struct { tab: host_bridge.TabId },
     /// A navigable's URL changed (a commit, or a same-document navigation):
     /// the devtools thread updates the target whose tab it is
@@ -380,7 +381,7 @@ pub const BrowserSide = struct {
         const tabs = try host_bridge.listTabs(browser, self.allocator);
         defer host_bridge.freeTabs(self.allocator, tabs);
         for (tabs) |t| {
-            self.sink.post(self.sink.context, self, .{ .tab_created = .{ .tab = t.id, .opener = t.opener, .opened_by_page = t.opened_by_page } });
+            self.sink.post(self.sink.context, self, .{ .tab_created = .{ .tab = t.id, .opened_by = t.opened_by, .has_opener = t.has_opener } });
             // It has committed its document already: its URL and title.
             self.postNavigated(t.id, t.url, true);
             if (t.title.len > 0) self.postTitle(t.id, t.title);
@@ -439,8 +440,8 @@ pub const BrowserSide = struct {
         switch (event.*) {
             .tab_created => |created| self.sink.post(self.sink.context, self, .{ .tab_created = .{
                 .tab = created.tab,
-                .opener = created.opener,
-                .opened_by_page = openedByPage(created),
+                .opened_by = created.opened_by,
+                .has_opener = created.opener != null,
                 .held = created.held,
             } }),
             .tab_destroyed => |destroyed| {
@@ -494,11 +495,6 @@ pub const BrowserSide = struct {
                 }
             },
         }
-    }
-
-    fn openedByPage(created: anytype) bool {
-        if (@hasField(@TypeOf(created), "made_by")) return created.made_by == .page;
-        return created.opener != null;
     }
 
     /// Every attached page session's handlers hear the milestone, in order.

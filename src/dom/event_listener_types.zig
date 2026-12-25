@@ -1,5 +1,6 @@
 //! EventTarget's read-only event listener queries: whether a target holds a
-//! listener of a type (Service Workers), and snapshotting a target's active
+//! listener of a type (Service Workers), whether one of them is not passive,
+//! and snapshotting a target's active
 //! listeners for CDP `DOMDebugger.getEventListeners`.
 //! The list is EventTarget's state, so EventTarget installs the steps once, at
 //! process start (its installHooks), and every caller asks here.
@@ -50,6 +51,8 @@ pub const CountListeners = *const fn (instance: *runtime.Instance) usize;
 
 pub const Implementation = struct {
     has_listeners_of_type: HasListenersOfType,
+    /// The same, of the listeners that are not passive.
+    has_blocking_listeners: HasListenersOfType,
     has_capturing_listeners_of_type: HasListenersOfType,
     snapshot_listeners: SnapshotListeners,
     count_listeners: CountListeners,
@@ -73,6 +76,13 @@ pub fn hasListenersOfType(target: *runtime.Instance, event_type: []const u8) boo
 pub inline fn hears(target: *runtime.Instance, event_type: *const Key) bool {
     const impl = implementation.get() orelse return false;
     return impl.has_listeners_of_type(target, event_type);
+}
+
+/// Whether `target` has a listener of the type that may cancel its event: one
+/// whose passive is false.
+pub inline fn blocks(target: *runtime.Instance, event_type: *const Key) bool {
+    const impl = implementation.get() orelse return false;
+    return impl.has_blocking_listeners(target, event_type);
 }
 
 /// Whether one of `target`'s listeners of `event_type` captures: only those hear
