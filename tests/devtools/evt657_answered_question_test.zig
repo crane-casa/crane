@@ -55,12 +55,18 @@ const Asker = struct {
 
 const told_methods = [_][]const u8{ "Network.requestWillBeSent", "Network.requestWillBeSentExtraInfo", "Fetch.authRequired", "Network.responseReceivedExtraInfo", "Network.responseReceived" };
 
-/// What the session has heard of the page's request since `from`: each event's name, with its status.
+/// What the session has heard of the page's request since `from`: each event's name, with its status. (The page asks for its icon too.)
 fn heard(tab: Tab, from: usize, buffer: []u8) ![]const u8 {
     var out: std.Io.Writer = .fixed(buffer);
+    var request: []const u8 = "";
     for (from..tab.fx.rec.log.items.len) |i| {
         const event = tab.fx.rec.at(i);
         const method = cdp.stringAt(event, "method") orelse continue;
+        if (std.mem.startsWith(u8, method, "Network.")) {
+            const id = cdp.stringAt(event, "params.requestId") orelse continue;
+            if (request.len == 0) request = id;
+            if (!std.mem.eql(u8, request, id)) continue;
+        }
         for (told_methods) |told| if (std.mem.eql(u8, method, told)) {
             const status = cdp.at(event, "params.statusCode") orelse cdp.at(event, "params.response.status");
             try out.print("{s}{s}", .{ if (out.end == 0) "" else " ", method[std.mem.indexOfScalar(u8, method, '.').? + 1 ..] });
