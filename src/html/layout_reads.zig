@@ -849,7 +849,7 @@ const Drawings = struct {
             const one = (try self.ask(island.svg)) orelse continue;
             while (one.told < one.found.items.len) : (one.told += 1) {
                 const node = one.found.items[one.told];
-                if (dom.boundary_points.sideInTree(dom.boundary_points.Links, island.foreign, node) != .after) break;
+                if (node == island.foreign or dom.boundary_points.sideInTree(dom.boundary_points.Links, island.foreign, node) != .after) break;
                 try self.tell(node, out);
             }
         }

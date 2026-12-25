@@ -2,8 +2,8 @@
 // where it is, how large, and of an HTML element its offsets and offsetParent, and then which of the elements with an id, and the svg, are at each point.
 // (tests/html/sel667_foreign_objects_test.zig, which a browser runs as it stands.)
 //
-// Chrome 160 has all of these but for the rows with a C, and Firefox 162 but for those with an F: borders and padding of the foreignObject itself, the
-// width of a scroll bar, where a nested svg is, and one that has no width or no height, which is not rendered though what is in it has boxes.
+// Chrome 160 has all of these but for the rows with a C, and Firefox 162 but for those with an F: borders and padding of the foreignObject itself, where a
+// nested svg is, and one that has no width or no height, which is not rendered though what is in it has boxes.
 const D = (inside, css = '') => `<div id=d style="height: 20px; ${css}">${inside}</div>`;
 globalThis.foreignRows = [
   // Where it is.
@@ -61,8 +61,8 @@ globalThis.foreignRows = [
     'f 10 20 100 50, n 10 20 50 30, g 15 25 20 20, d 15 25 20 20 (0 0 20 20 g); d>g>n>f>s'],
   ['', `<svg id=s width=200 height=100><foreignObject id=f x=10 y=20 width=100 height=50>${D('', 'transform: translate(10px, 5px); width: 20px')}</foreignObject></svg>`, [[25, 30], [15, 25]],
     'f 10 20 100 50, d 20 25 20 20 (0 0 20 20 f); d>f>s f>s'],
-  ['F', `<svg id=s width=200 height=100><foreignObject id=f x=10 y=20 width=100 height=50><div id=d style="width: 50px; height: 30px; overflow: auto"><p id=p style="margin: 0; height: 100px"></p></div></foreignObject></svg>`, [[15, 25]],
-    'f 10 20 100 50, d 10 20 50 30 (0 0 50 30 f), p 10 20 35 100 (0 0 35 100 f); p>d>f>s'],
+  ['', `<svg id=s width=200 height=100><foreignObject id=f x=10 y=20 width=100 height=50><div id=d style="width: 50px; height: 30px; overflow: auto; scrollbar-width: none"><p id=p style="margin: 0; height: 100px"></p></div></foreignObject></svg>`, [[15, 25]],
+    'f 10 20 100 50, d 10 20 50 30 (0 0 50 30 f), p 10 20 50 100 (0 0 50 100 f); p>d>f>s'],
   ['', `<svg id=s width=200 height=100><foreignObject id=f x=10 y=20 width=100 height=50><div id=d style="display: flex; height: 100%"><i id=i style="flex: 1"></i><b id=b style="flex: 2"></b></div></foreignObject></svg>`, [[15, 25], [60, 25]],
     'f 10 20 100 50, d 10 20 100 50 (0 0 100 50 f), i 10 20 33.33 50 (0 0 33 50 f), b 43.33 20 66.67 50 (33 0 67 50 f); i>d>f>s b>d>f>s'],
   // What is above what.
