@@ -4258,6 +4258,40 @@ test "an item that was measured at two widths is asked again when a block in it 
     try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
 }
 
+test "an item in which something is another one is measured again where a change that is deeper in the tree has its container laid out first (GitHub #512)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var style = flexbox(.column);
+    style.width = LayoutLength.fixed(100);
+    style.height = LayoutLength.fixed(100);
+    const column = try f.tree.element(body, "div", style);
+    var grows = itemStyle();
+    grows.flex_grow = 1;
+    // (A container itself: its contents are laid out where it gets another height.)
+    var row = grows;
+    row.display.inner = .flex;
+    const first = try f.tree.element(column, "div", row);
+    const text = try f.tree.text(try f.tree.element(first, "p", test_tree.block()), "XXX");
+    const second = try f.tree.element(column, "div", grows);
+    var deep = second;
+    for (0..3) |_| deep = try f.tree.element(deep, "div", test_tree.block());
+    const deeper = try f.tree.text(deep, "XXX");
+    try f.start();
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 50), (try f.rect(first)).height);
+    // Two lines in the first, four in the second: 20 and 40 of the 100px, and a half each
+    // of what is left. The second one's text is laid out first, and with it the column,
+    // which makes the first item less high and so lays that text out too.
+    f.tree.at(text).text = "XXXXXXXX XXXXXXXX";
+    f.tree.at(deeper).text = "XXXXXXXX XXXXXXXX XXXXXXXX XXXXXXXX";
+    f.mutated(text, .text);
+    f.mutated(deeper, .text);
+    try f.expectWhole();
+    try testing.expectEqual([2]f64{ 40, 60 }, [2]f64{ (try f.rect(first)).height, (try f.rect(second)).height });
+    try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
+}
+
 test "an item that is a size container and has another text in its ::before, laid out with that in a round that does not read it yet: its container hears how high it is (GitHub #512)" {
     var f = try Fixture.init();
     defer f.deinit();
