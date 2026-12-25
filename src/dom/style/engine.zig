@@ -3121,7 +3121,7 @@ fn flatParent(node: *NodeBase, slotted: *bool) FlatParent {
         NodeBase.ELEMENT_NODE => {
             // A host's light child is in the flat tree only through a slot.
             if (parent.is_shadow_host) return .none;
-            if (showsAssignedNodes(parent)) return .none;
+            if (hidesItsChildren(parent)) return .none;
             return .{ .element = parent };
         },
         NodeBase.DOCUMENT_FRAGMENT_NODE => {
@@ -3133,11 +3133,20 @@ fn flatParent(node: *NodeBase, slotted: *bool) FlatParent {
     }
 }
 
-/// Whether `element` is a slot with a node assigned to it, which it shows in place of its own children.
-inline fn showsAssignedNodes(element: *NodeBase) bool {
-    const instance = instanceOf(element) orelse return false;
-    if (instance.vtable != &interfaces.HTMLSlotElement.vtable) return false;
-    return (slot_helpers.slotState(element) orelse return false).hasAssignedNodes();
+/// Whether `element` shows something else in place of its own children: a slot the nodes that are assigned to it, and a video, an
+/// audio, a progress or a meter itself, as if it were the host of a shadow tree that has no slot (what is in one is for a browser
+/// that does not know it: HTML 4.8.8, 4.8.9, 4.10.13, 4.10.14; GitHub #1411). Blink has such a tree in each of the four, and Gecko
+/// in the first two.
+inline fn hidesItsChildren(element: *NodeBase) bool {
+    const vtable = (instanceOf(element) orelse return false).vtable;
+    if (vtable == &interfaces.HTMLSlotElement.vtable) return (slot_helpers.slotState(element) orelse return false).hasAssignedNodes();
+    return vtable == &interfaces.HTMLVideoElement.vtable or vtable == &interfaces.HTMLAudioElement.vtable or
+        vtable == &interfaces.HTMLProgressElement.vtable or vtable == &interfaces.HTMLMeterElement.vtable;
+}
+
+/// Whether `element` is an object that shows its resource, and so not what is in it (HTML 4.8.7), which has a style all the same.
+inline fn showsResource(element: *runtime.Instance) bool {
+    return element.vtable == &interfaces.HTMLObjectElement.vtable and !@import("../embedded_rendering.zig").representsNestedContent(element);
 }
 
 /// Whether `node`, an element of a document, is in its flat tree.
@@ -10911,6 +10920,7 @@ fn ancestorsRendered(selection: ?*ResourceSelection, node: *NodeBase, comptime c
                 if (closed_details == .skipped and details_contents.skips(p, current)) return false;
                 current = p;
                 const e = instanceOf(current) orelse return false;
+                if (showsResource(e)) return false;
                 ResourceSelection.noteRead(selection);
                 const st = element_style.existingOf(e) orelse return false;
                 const c = st.cached orelse return false;
@@ -11041,6 +11051,7 @@ fn sharedLineage(selection: *ResourceSelection, node: *NodeBase) Error!bool {
             .element => |parent| {
                 if (details_contents.skips(parent, current)) break false;
                 const e = instanceOf(parent) orelse break false;
+                if (showsResource(e)) break false;
                 ResourceSelection.noteRead(selection);
                 const st = element_style.existingOf(e) orelse break false;
                 const c = st.cached orelse break false;
