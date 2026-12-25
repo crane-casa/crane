@@ -39,6 +39,8 @@ pub const BrowserHost = if (have_host_api) browser.BrowserHost else StubHost;
 
 /// A top-level traversable: its top-level BrowsingContext's id.
 pub const TabId = u64;
+/// Who opened a tab: the tab whose page did, and the navigable in it.
+pub const OpenedBy = @import("html").window.browsing_context.OpenedBy;
 
 pub const RunFn = *const fn (?*anyopaque, *Browser) void;
 pub const DropFn = *const fn (?*anyopaque) void;
@@ -214,9 +216,10 @@ pub const TabInfo = struct {
     url: []u8,
     /// OWNED by the list.
     title: []u8,
-    /// Whether a page opened it (window.open, a target=_blank link).
-    opened_by_page: bool,
-    opener: ?TabId,
+    /// Who opened it (window.open, a target=_blank link); null: the host.
+    opened_by: ?OpenedBy,
+    /// Whether it can reach who opened it, as `window.opener`.
+    has_opener: bool,
 };
 
 /// Browser thread. Every open tab, in the host's order. Free with `freeTabs`.
@@ -240,8 +243,8 @@ pub fn listTabs(b: *Browser, allocator: std.mem.Allocator) ![]TabInfo {
                 .id = t.id,
                 .url = url,
                 .title = try allocator.dupe(u8, t.title),
-                .opened_by_page = t.made_by == .page,
-                .opener = t.opener,
+                .opened_by = t.opened_by,
+                .has_opener = t.opener != null,
             };
             made += 1;
         }
@@ -262,7 +265,7 @@ pub fn listTabs(b: *Browser, allocator: std.mem.Allocator) ![]TabInfo {
     for (ids[0..count], 0..) |id, i| {
         const url = try b.traversableUrl(allocator, id);
         errdefer allocator.free(url);
-        out[i] = .{ .id = id, .url = url, .title = try allocator.alloc(u8, 0), .opened_by_page = false, .opener = null };
+        out[i] = .{ .id = id, .url = url, .title = try allocator.alloc(u8, 0), .opened_by = null, .has_opener = false };
         made += 1;
     }
     return out;
@@ -288,7 +291,7 @@ pub const MilestoneEvent = @import("html").navigation.observer.Event;
 pub const MilestoneDocument = @import("html").navigation.observer.DocumentRef;
 
 const StubEvent = union(enum) {
-    tab_created: struct { tab: TabId, opener: ?TabId },
+    tab_created: struct { tab: TabId, opener: ?TabId, opened_by: ?OpenedBy },
     tab_destroyed: struct { tab: TabId },
     frame_created: struct { navigable: u64, parent: ?u64 },
     frame_destroyed: struct { navigable: u64 },

@@ -164,7 +164,7 @@ fn scrollPage(document: *Instance, way: Way, does: Does) Outcome {
         // Clamped to what there is to scroll.
         const after = switch (does) {
             .move => after: {
-                dom.window_globals.performScroll(window, to_x, to_y);
+                dom.window_globals.performScroll(window, to_x, to_y, .user);
                 break :after layout_reads.viewportScrollPosition(document);
             },
             .ask => after: {

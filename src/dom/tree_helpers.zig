@@ -730,7 +730,7 @@ pub fn templateContentsOf(node: *const NodeBase) ?*NodeBase {
 }
 
 /// The host of the shadow root `node`, or null for any other node.
-fn hostOfShadowRoot(node: *const NodeBase) ?*NodeBase {
+pub fn hostOfShadowRoot(node: *const NodeBase) ?*NodeBase {
     if (node.node_type != NodeBase.DOCUMENT_FRAGMENT_NODE) return null;
     const object = instance_bridge.getInstance(@constCast(node)) orelse return null;
     const instance: *runtime.Instance = @ptrCast(@alignCast(object));

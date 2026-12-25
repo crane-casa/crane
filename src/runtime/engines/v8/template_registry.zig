@@ -123,15 +123,17 @@ pub fn register(
     // are isolate-scoped and cannot be shared, and each isolate's entries are
     // in its own storage. Registering the same interface again in the same
     // isolate replaces its entry.
+    // Out of memory the template has no entry, a warning as an agent's other
+    // steps give it (protocol_agents): the realm that is being made fails.
     const storage = isolate_templates.storageFor(isolate) orelse {
-        log.err("template registry: out of memory registering '{s}'", .{interface_name});
+        log.warn("template registry: out of memory registering '{s}'", .{interface_name});
         return;
     };
     // A new name takes the next registration index (isolate_templates.
     // Registered); a re-registration keeps its own. Nothing is ever removed,
     // so the indices of an isolate are 0 to its count - 1.
     const slot = storage.registered.getOrPut(storage.allocator, interface_name) catch {
-        log.err("template registry: out of memory registering '{s}'", .{interface_name});
+        log.warn("template registry: out of memory registering '{s}'", .{interface_name});
         return;
     };
     if (!slot.found_existing) slot.value_ptr.index = @intCast(storage.registered.count() - 1);

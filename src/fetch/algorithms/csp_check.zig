@@ -12,7 +12,11 @@
 //! Deviation, stated: a request whose destination is "document" - a
 //! top-level navigation - is not checked. CSP 6.8.1 would make its effective
 //! directive connect-src, which no browser applies to a navigation; a
-//! frame's navigation (destination "iframe" or "frame") is frame-src's.
+//! frame's navigation (destination "iframe" or "frame") is frame-src's. Nor
+//! is a hyperlink's download (initiator "download"), whose destination is
+//! empty: CSP 6.8.1 would make it connect-src's too, and to every browser it
+//! is what the user asked for by the link, a navigation's request
+//! (docs/deviations.md).
 //!
 //! Spec: https://w3c.github.io/webappsec-csp/#should-block-request
 //! Spec: https://w3c.github.io/webappsec-csp/#should-block-response
@@ -188,15 +192,15 @@ pub fn isBlockedFor(container: *const internal_request.PolicyContainer, url: []c
 }
 
 /// The policy container whose CSP list main fetch checks `request` against:
-/// none for a request still on "client", one with an empty list, or a
-/// top-level navigation (stated above).
+/// none for a request still on "client", one with an empty list, a top-level
+/// navigation or a hyperlink's download (stated above).
 fn checkedContainer(request: *const InternalRequest) ?*const internal_request.PolicyContainer {
     const container = switch (request.policy_container) {
         .client => return null,
         .container => |*c| c,
     };
     if (container.csp_list.isEmpty()) return null;
-    if (request.destination == .document) return null;
+    if (request.destination == .document or request.initiator == .download) return null;
     return container;
 }
 

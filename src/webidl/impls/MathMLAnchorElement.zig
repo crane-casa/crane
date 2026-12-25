@@ -63,7 +63,9 @@ fn runActivationBehavior(target: *runtime.Instance, event: *runtime.Instance, _:
     // HTML 4.6.6: following it sends the element's pings, before the
     // navigation starts (Blink HTMLAnchorElement::NavigateToHyperlink).
     @import("html").hyperlink_auditing.audit(target);
-    const user_involvement = @import("html").user_activation.userNavigationInvolvement(event);
+    const user_activation = @import("html").user_activation;
+    if (user_activation.prefersDownload(event)) return dom.navigables.downloadHyperlink(target, .browser_ui);
+    const user_involvement = user_activation.userNavigationInvolvement(event);
     if (element_data.getAttributeByNamespaceAndLocalName(data, null, "download") != null) return dom.navigables.downloadHyperlink(target, user_involvement);
     dom.navigables.followHyperlink(target, user_involvement);
 }

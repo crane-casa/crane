@@ -1909,9 +1909,10 @@ pub const InterruptCallback = *const fn (agent: *Agent, data: ?*anyopaque) callc
 /// The callback runs between two steps of the script, inside it: it must
 /// not run script, enter or leave a realm, or allocate on the engine's
 /// heap, and it must not wait for anything another thread holds while it
-/// waits on this one. It may read `entryRealm`, call
+/// waits on this one. It may read `entryRealm` and `hasRunningScript`, call
 /// `abortInterruptedScript` and request another interrupt; nothing else of
-/// the protocol. It is how a host
+/// the protocol. An engine may run it in a call of the host's as well, with
+/// no script there: `hasRunningScript` says so. It is how a host
 /// outside the agent's thread reaches script that will not return - CDP's
 /// Target.closeTarget, Page.navigate and Runtime.terminateExecution on a
 /// tab whose script never ends (GH #130) - as Blink's InspectorTaskRunner
@@ -2389,6 +2390,10 @@ pub const InspectorClient = struct {
     /// Null: the engine resumes at once.
     runMessageLoopOnPause: ?*const fn (host: ?*anyopaque, group: InspectorGroup) void = null,
     quitMessageLoopOnPause: ?*const fn (host: ?*anyopaque) void = null,
+    /// A client's script is about to run in `realm` as if the user had just acted on its
+    /// page (Runtime.evaluate and Runtime.callFunctionOn with `userGesture`; V8's
+    /// V8InspectorClient::beginUserGesture). On the agent's thread.
+    beginUserGesture: ?*const fn (host: ?*anyopaque, realm: Context) void = null,
     /// The RemoteObject `subtype` the host gives a platform object (V8's
     /// V8InspectorClient::valueSubtype; Blink's ThreadDebuggerCommonImpl):
     /// "node", "array", "error", "blob" or "trustedtype" - STATIC text - or

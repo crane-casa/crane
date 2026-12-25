@@ -102,6 +102,7 @@ pub const SVGScriptElement = struct {
             .{ "type", "get_type", "set_type" },
             .{ "crossOrigin", "get_crossOrigin", "set_crossOrigin" },
             .{ "referrerPolicy", "get_referrerPolicy", "set_referrerPolicy" },
+            .{ "async", "get_async", "set_async" },
             .{ "href", "get_href", null },
         });
 
@@ -238,6 +239,7 @@ pub const SVGScriptElement = struct {
             .{ "type", "get_type", "set_type" },
             .{ "crossOrigin", "get_crossOrigin", "set_crossOrigin" },
             .{ "referrerPolicy", "get_referrerPolicy", "set_referrerPolicy" },
+            .{ "async", "get_async", "set_async" },
             .{ "href", "get_href", null },
         });
 
@@ -258,11 +260,13 @@ pub const SVGScriptElement = struct {
     );
 
     const delegates = .{
+        .get_async = if (implemented.get_async) &get_async else null,
         .get_crossOrigin = if (implemented.get_crossOrigin) &get_crossOrigin else null,
         .get_href = if (implemented.get_href) &get_href else null,
         .get_referrerPolicy = if (implemented.get_referrerPolicy) &get_referrerPolicy else null,
         .get_type = if (implemented.get_type) &get_type else null,
 
+        .set_async = if (implemented.set_async) &set_async else null,
         .set_crossOrigin = if (implemented.set_crossOrigin) &set_crossOrigin else null,
         .set_referrerPolicy = if (implemented.set_referrerPolicy) &set_referrerPolicy else null,
         .set_type = if (implemented.set_type) &set_type else null,
@@ -394,6 +398,22 @@ pub const SVGScriptElement = struct {
         try SVGScriptElementImpl.set_referrerPolicy(instance, value);
     }
 
+    /// Extended attributes: [CEReactions]
+    pub fn get_async(instance: *runtime.Instance) anyerror!bool {
+        if (comptime !implemented.get_async) @compileError("SVGScriptElementImpl declares no get_async: SVGScriptElement.async is not implemented");
+        return try SVGScriptElementImpl.get_async(instance);
+    }
+
+    /// Extended attributes: [CEReactions]
+    pub fn set_async(instance: *runtime.Instance, value: bool) anyerror!void {
+        if (comptime !implemented.set_async) @compileError("SVGScriptElementImpl declares no set_async: SVGScriptElement.async is not implemented");
+        // [CEReactions] - Trigger Custom Element lifecycle callbacks
+        const ce_scope = runtime.CEReactions.begin(instance);
+        defer runtime.CEReactions.end(ce_scope);
+
+        try SVGScriptElementImpl.set_async(instance, value);
+    }
+
     /// Extended attributes: [SameObject]
     pub inline fn kept_href(state: *const State) ?*runtime.Instance {
         const cached = state.own.cached_href orelse return null;
@@ -415,6 +435,14 @@ pub const SVGScriptElement = struct {
     /// writeReflectingSetters).
     pub const direct_set_type = reflection.directSetter(runtime.DOMString, .{ .name = "type" }, @hasDecl(SVGScriptElementImpl, "set_type"));
 
+    /// HTML [CEReactions]: the functions that run a custom element reactions
+    /// bracket - the binding dispatches each in a catch scope, where
+    /// engine.withPendingExceptionSetAside sets aside what the member leaves
+    /// pending.
+    pub const ce_reactions = .{
+        "set_async",
+    };
+
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
@@ -426,6 +454,8 @@ pub const SVGScriptElement = struct {
         .set_crossOrigin = @hasDecl(SVGScriptElementImpl, "set_crossOrigin"),
         .get_referrerPolicy = @hasDecl(SVGScriptElementImpl, "get_referrerPolicy"),
         .set_referrerPolicy = @hasDecl(SVGScriptElementImpl, "set_referrerPolicy"),
+        .get_async = @hasDecl(SVGScriptElementImpl, "get_async"),
+        .set_async = @hasDecl(SVGScriptElementImpl, "set_async"),
         .get_href = mixins.SVGURIReference.implemented.get_href,
     };
 };

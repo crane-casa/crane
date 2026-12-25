@@ -777,7 +777,9 @@ fn endOf(from: Letters, right: f64, style: *const LayoutStyle) usize {
         const letter = letters.next() orelse return before.at;
         const byte = letters.text[letter.from];
         if (isLineBreak(byte) and keepsLineBreaks(style)) return before.at;
-        if (letter.right <= right + slack or letter.right == letter.left) continue;
+        // One that begins before the line's end is on it. (The text's last letter may reach beyond it, where the one that comes after it in
+        // another element stands closer.)
+        if (letter.left < right - slack or letter.right == letter.left) continue;
         if (!hangs or !isSpace(byte)) return before.at;
         letters.x = @max(before.x, right);
     }

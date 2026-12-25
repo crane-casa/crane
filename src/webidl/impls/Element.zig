@@ -2667,7 +2667,7 @@ pub fn set_scrollTop(instance: *runtime.Instance, value: f64) anyerror!void {
         return;
     };
     // Step 2: "Normalize non-finite values for y."
-    dom.window_globals.performScroll(window, try interfaces.Window.get_scrollX(window), normalizeNonFinite(value));
+    dom.window_globals.performScroll(window, try interfaces.Window.get_scrollX(window), normalizeNonFinite(value), .script);
 }
 
 /// Setter for scrollLeft: as scrollTop, the x axis.
@@ -2677,7 +2677,7 @@ pub fn set_scrollLeft(instance: *runtime.Instance, value: f64) anyerror!void {
         _ = @import("html").scrolling.scrollElement(instance, normalizeNonFinite(value), null);
         return;
     };
-    dom.window_globals.performScroll(window, normalizeNonFinite(value), try interfaces.Window.get_scrollY(window));
+    dom.window_globals.performScroll(window, normalizeNonFinite(value), try interfaces.Window.get_scrollY(window), .script);
 }
 
 /// Operation: getAttributeNS
@@ -3520,7 +3520,7 @@ pub fn call_scrollIntoView(instance: *runtime.Instance, arg: webidl.Opt(typedefs
     // available to user-agent features, return a resolved Promise" - and 8.
     // "Scroll the element into view with behavior, block, inline, and
     // container."
-    @import("html").scrolling.intoView(instance, alignOf(block), alignOf(@"inline"), nearest_only);
+    @import("html").scrolling.intoView(instance, alignOf(block), alignOf(@"inline"), nearest_only, .script);
     // The promise of either step, settled in a DOM manipulation task
     // ([ruling codegen1-5], dom.scroll_promises).
     return dom.scroll_promises.settled(instance);

@@ -77,7 +77,7 @@ test "SVG script cloning copies already started without copying parser insertion
     dom.script_elements.markAlreadyStarted(source);
     const copy = try dom.node_creation.clone(source, fixture.document, true, null);
     defer dom.node_creation.destroyUninserted(copy);
-    const flags = dom.script_elements.svgFlags(copy).?;
-    try std.testing.expect(flags.already_started);
-    try std.testing.expect(!flags.parser_inserted);
+    const state = @import("html").script_element.of(copy).?;
+    try std.testing.expect(state.already_started);
+    try std.testing.expect(state.parser_document == null);
 }

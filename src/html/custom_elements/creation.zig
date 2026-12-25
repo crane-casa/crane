@@ -128,6 +128,8 @@ pub fn construct(document: *dom.NodeBase, definition: *ce.Definition) !*runtime.
 /// The caller holds `found`; `keeper` keeps what is answered (engine.ElementKeeper).
 fn constructElement(options: Creation, registry: ?*runtime.Instance, found: *ce.Definition, keeper: engine.ElementKeeper) !*runtime.Instance {
     const realm = options.document.ctx;
+    // A client has switched the page's scripts off, its classes too (html.emulated_scripting): as for one that throws, as in Blink.
+    if (runtime.TabScope.scriptingDisabled(realm)) return failedElement(options);
     const completion = constructed: {
         // Steps 5.1.1-5.1.3.
         var construction: Construction = undefined;
@@ -169,8 +171,12 @@ fn constructElement(options: Creation, registry: ?*runtime.Instance, found: *ce.
             }
         },
     }
-    // Step 5.1.4, exception substep 2: a fresh failed unknown element.
     if (!realm.hasEngine()) return error.InvalidStateError;
+    return failedElement(options);
+}
+
+/// Step 5.1.4, exception substep 2: a fresh failed unknown element.
+fn failedElement(options: Creation) !*runtime.Instance {
     var fallback = options;
     fallback.is_value = null;
     return createInternal(fallback, .failed, .unknown);

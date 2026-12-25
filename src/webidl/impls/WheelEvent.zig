@@ -75,6 +75,33 @@ pub fn direct_constructor(realm: runtime.Context, event_type: *const @import("do
     return event_construction.startOfType(WheelEvent, realm, event_type);
 }
 
+/// Getter for wheelDeltaX (specs/supplementary/wheel-delta.idl).
+pub fn get_wheelDeltaX(instance: *runtime.Instance) anyerror!i32 {
+    return wheelDelta(instance, instance.getState(State).own.deltaX);
+}
+
+/// Getter for wheelDeltaY.
+pub fn get_wheelDeltaY(instance: *runtime.Instance) anyerror!i32 {
+    return wheelDelta(instance, instance.getState(State).own.deltaY);
+}
+
+/// Getter for wheelDelta: the turn down the page, or across it where there is
+/// none down.
+pub fn get_wheelDelta(instance: *runtime.Instance) anyerror!i32 {
+    const down = try get_wheelDeltaY(instance);
+    return if (down != 0) down else get_wheelDeltaX(instance);
+}
+
+/// `delta` as `mousewheel` counted it: the other way round, and three for each
+/// pixel of the user's own turn, where a notch of a wheel, 40 pixels then, was
+/// 120 (Gecko's kTrustedDeltaToWheelDelta in dom/events/WheelEvent.cpp, WebKit's
+/// WheelEvent, and Chrome's of a trackpad). Of an event that a page made it is
+/// what the page said.
+fn wheelDelta(instance: *runtime.Instance, delta: f64) i32 {
+    const pixel: f64 = if (interfaces.Event.get_isTrusted(instance) catch false) 3 else 1;
+    return std.math.lossyCast(i32, -@round(delta * pixel));
+}
+
 /// Getter for momentum
 pub fn get_momentum(instance: *runtime.Instance) anyerror!bool {
     _ = instance;
