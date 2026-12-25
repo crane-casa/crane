@@ -444,10 +444,10 @@ fn repeats(box: *const Box, s: usize) bool {
 }
 
 /// ... and how many those are is of how large the box is on that side that it is in: a limit
-/// of its own is in percent.
+/// of its own is in percent. (Of a width that size containment holds nothing in it is a part.)
 pub fn isByRoom(box: *const Box, s: usize) bool {
     const style = box.style;
-    return (if (s == 0) style.min_width.has_percent or style.max_width.has_percent else style.min_height.has_percent or style.max_height.has_percent) and repeats(box, s);
+    return !style_mod.holdsWidth(style) and (if (s == 0) style.min_width.has_percent or style.max_width.has_percent else style.min_height.has_percent or style.max_height.has_percent) and repeats(box, s);
 }
 
 /// Whether `index` is an item that is as high as its area where nothing else says how high
