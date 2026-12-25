@@ -281,6 +281,19 @@ pub fn usedBox(element: *runtime.Instance, pseudo: dom.layout_source.Pseudo) ?pl
     }
 }
 
+/// The tracks of the grid container that the element's box is, or its pseudo-element's
+/// (protocol 6.9 gridTracks; CSS Grid 2 7.2.6), with sizes that are the caller's. Null when it
+/// has no such box, as `usedBox`.
+pub fn gridTracks(element: *runtime.Instance, pseudo: dom.layout_source.Pseudo, axis: platform.GridAxis, allocator: std.mem.Allocator) std.mem.Allocator.Error!?platform.GridTracks {
+    if (platform.capabilities.layout == .unsupported) {
+        return null;
+    } else {
+        const browser, const document = laidOut(element, .size) orelse return null;
+        if (isDrawn(element)) return null;
+        return platform.gridTracks(browser, dom.layout_source.nodeId(document), dom.layout_source.idOf(element, pseudo), axis, allocator) catch error.OutOfMemory;
+    }
+}
+
 /// `layoutBox`, saying why there is none (`readLayoutBox`).
 pub const BoxRead = union(enum) {
     box: BoxMetrics,

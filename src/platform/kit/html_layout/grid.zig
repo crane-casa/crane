@@ -254,9 +254,10 @@ fn rowsFar(style: *const LayoutStyle) bool {
     return style.writing_mode == .vertical_rl or style.writing_mode == .sideways_rl;
 }
 
-/// Where the lines of a grid container are, kept by the tree with its box: for the
-/// positioned boxes that it is the containing block of (10.1), and for how far it is
-/// scrolled, which is to the end of its tracks whatever is in them (5.3).
+/// Where the lines of a grid container are, kept by the tree with its box: for who asks how
+/// large its tracks are (`tracksOf`), for the positioned boxes that it is the containing
+/// block of (10.1), and for how far it is scrolled, which is to the end of its tracks
+/// whatever is in them (5.3).
 pub const Kept = struct {
     sides: [2]Edges,
 
@@ -264,9 +265,12 @@ pub const Kept = struct {
         axis: Axis,
         /// The first line is the one farthest to the right, or down.
         far: bool,
+        /// (The lines with a name only of one that is the containing block of something.)
         names: Names,
         /// The number of the first line.
         first: i32,
+        /// How often the tracks repeat that fill it (`Side.times`).
+        times: u32,
         /// Where each track begins and ends, from the left or the top of the content box.
         tracks: []const [2]f64,
 
@@ -304,6 +308,16 @@ pub const Kept = struct {
         }
     }
 };
+
+/// Protocol 6.9 gridTracks: the tracks of box `index` on that axis, if it is a grid
+/// container that was laid out.
+pub fn tracksOf(tree: *const Tree, index: Index, axis: platform.GridAxis, allocator: Allocator) Allocator.Error!?platform.GridTracks {
+    const kept = tree.grid_lines.getPtr(index) orelse return null;
+    const side = &kept.sides[@intFromBool((kept.sides[0].axis == .columns) != (axis == .columns))];
+    const sizes = try allocator.alloc(f64, side.tracks.len);
+    for (sizes, side.tracks) |*size, edges| size.* = @abs(edges[1] - edges[0]);
+    return .{ .sizes = sizes, .before = @intCast(-side.first), .repeats = side.times };
+}
 
 /// `room`, the padding box of grid container `container`, as the containing block of
 /// positioned box `index`: the area that its placement names. "auto" is the padding edge
@@ -1909,11 +1923,11 @@ const Grid = struct {
         }
     }
 
-    /// Where its lines are, is kept while somebody asks for that (`Kept`).
+    /// Where its lines are (`Kept`).
     fn keepLines(self: *const Grid) Allocator.Error!void {
         const tree = self.ctx.tree;
         const allocator = self.ctx.allocator;
-        if (!tree.get(self.index).holdsPositioned() and !style_mod.isScrollContainer(self.style)) return tree.dropGridLines(allocator, self.index);
+        const has_names = tree.get(self.index).holdsPositioned();
         var kept: Kept = undefined;
         var count: usize = 0;
         errdefer for (kept.sides[0..count]) |*side| {
@@ -1929,7 +1943,14 @@ const Grid = struct {
                     edge.* = side.size.? - edge.*;
                 };
             }
-            to.* = .{ .axis = side.axis, .far = side.far, .first = -@as(i32, @intCast(side.before)), .tracks = tracks, .names = .{ .explicit = side.names.explicit, .named = try allocator.dupe(Names.Named, side.names.named) } };
+            to.* = .{
+                .axis = side.axis,
+                .far = side.far,
+                .first = -@as(i32, @intCast(side.before)),
+                .times = side.times,
+                .tracks = tracks,
+                .names = .{ .explicit = side.names.explicit, .named = try allocator.dupe(Names.Named, if (has_names) side.names.named else &.{}) },
+            };
             count += 1;
         }
         try tree.keepGridLines(allocator, self.index, kept);

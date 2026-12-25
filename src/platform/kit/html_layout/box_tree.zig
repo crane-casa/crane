@@ -722,8 +722,7 @@ pub const Tree = struct {
     /// context begins, by its block container: what is on one line is not in the
     /// order of the page there (page_text.zig).
     line_tops: std.AutoArrayHashMapUnmanaged(Index, []f64) = .empty,
-    /// Where the lines of each grid container are that is the containing block of positioned
-    /// boxes: such a box may name some (grid.zig `narrow`).
+    /// Where the lines of each grid container are that was laid out (grid.zig `Kept`).
     grid_lines: std.AutoArrayHashMapUnmanaged(Index, grid_mod.Kept) = .empty,
     /// How many layouts there were of it, or of a part of it.
     passes: u32 = 0,

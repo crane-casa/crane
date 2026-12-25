@@ -858,7 +858,7 @@ noinline fn nearReach(comptime side: Near, tree: *const Tree, index: Index, scro
 /// scrolls, from its content box: "the grid container's scrollable overflow area includes"
 /// them (CSS Grid 2 5.3).
 fn tracksOf(tree: *const Tree, index: Index, side: Near) ?[2]f64 {
-    if (tree.grid_lines.count() == 0) return null;
+    if (tree.grid_lines.count() == 0 or !style_mod.isScrollContainer(tree.get(index).style)) return null;
     const kept = tree.grid_lines.getPtr(index) orelse return null;
     return kept.sides[if (side == .left) 0 else 1].ends();
 }

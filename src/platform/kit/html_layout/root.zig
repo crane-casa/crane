@@ -44,6 +44,7 @@ pub const inline_layout = @import("inline.zig");
 pub const text_metrics = @import("text_metrics.zig");
 pub const replaced = @import("replaced.zig");
 pub const fragments = @import("fragments.zig");
+const grid = @import("grid.zig");
 pub const hit_test = @import("hit_test.zig");
 pub const scroll = @import("scroll.zig");
 pub const source = @import("source.zig");
@@ -1086,6 +1087,13 @@ pub const Layout = struct {
         return fragments.usedBox(&doc.tree, self.frameOf(document, doc), index);
     }
 
+    /// Protocol 6.9 gridTracks (grid.tracksOf).
+    pub fn gridTracks(self: *Layout, document: LayoutNode, node: LayoutNode, axis: platform.GridAxis, allocator: Allocator) platform.Error!?platform.GridTracks {
+        const doc, const index = self.boxOf(document, node) orelse return null;
+        self.size_reads += 1;
+        return grid.tracksOf(&doc.tree, index, axis, allocator) catch error.OutOfMemory;
+    }
+
     pub fn clientRects(self: *Layout, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.Rect {
         const doc, const index = self.boxOf(document, node) orelse return allocator.alloc(platform.Rect, 0);
         return fragments.clientRects(&doc.tree, self.frameOf(document, doc), index, allocator) catch error.OutOfMemory;
@@ -1374,6 +1382,10 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
 
         pub fn usedBox(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?platform.UsedBox {
             return layoutOf(browser).usedBox(document, node);
+        }
+
+        pub fn gridTracks(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, axis: platform.GridAxis, allocator: Allocator) platform.Error!?platform.GridTracks {
+            return layoutOf(browser).gridTracks(document, node, axis, allocator);
         }
 
         pub fn clientRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.Rect {

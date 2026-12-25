@@ -1120,6 +1120,13 @@ pub const ComputedStyle = struct {
         }
     }
 
+    /// The resolved value of `grid-template-columns` or `-rows` of a grid container with
+    /// those tracks (used_values.asksForTracks).
+    pub fn serializeUsedTracks(self: *const ComputedStyle, l: Longhand, tracks: *const used_values.UsedTracks, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
+        const value = self.get(l);
+        return @import("grid_tracks.zig").Tracks.serializeUsed(if (value == .grid_tracks) value.grid_tracks else null, tracks, out, allocator);
+    }
+
     noinline fn serializeResolvedLonghand(self: *const ComputedStyle, l: Longhand, box: ?*const used_values.UsedBox, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
         if (box) |b| {
             if (used_values.valueOf(self, l, b)) |used| {

@@ -369,6 +369,7 @@ pub const protocol = struct {
     pub const currentLayout = layout_ops.currentLayout;
     pub const contentBox = layout_ops.contentBox;
     pub const usedBox = layout_ops.usedBox;
+    pub const gridTracks = layout_ops.gridTracks;
     pub const clipAround = layout_ops.clipAround;
     pub const textPlace = layout_ops.textPlace;
     pub const textRects = layout_ops.textRects;

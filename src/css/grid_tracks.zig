@@ -8,6 +8,7 @@ const tokens = @import("tokenizer.zig");
 const math = @import("math_values.zig");
 const values = @import("style_values.zig");
 const Allocator = std.mem.Allocator;
+const UsedTracks = @import("used_values.zig").UsedTracks;
 const Error = Allocator.Error || error{Invalid};
 const Stream = properties.Stream;
 
@@ -15,6 +16,14 @@ pub const Mode = enum { template, automatic, explicit };
 pub const Scalar = union(enum) {
     numeric: math.Numeric,
     calculation: *math.Expression,
+
+    /// A number, or a calculation of one.
+    pub fn number(self: Scalar) f64 {
+        return switch (self) {
+            .numeric => |n| n.value,
+            .calculation => |expression| if (expression.computedNumber()) |computed| computed.value else 1,
+        };
+    }
 
     fn eql(a: Scalar, b: Scalar) bool {
         if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
@@ -235,6 +244,21 @@ pub const Tracks = struct {
         try serializeItems(self.items, out, allocator);
     }
 
+    /// CSS Grid 2 7.2.6.1: "every track listed individually, whether implicitly or
+    /// explicitly created, without using the repeat() notation; every track size given as a
+    /// length in pixels, regardless of sizing function; adjacent line names collapsed into
+    /// a single bracketed set". `self`: null for a template of `none`.
+    pub fn serializeUsed(self: ?*const Tracks, used: *const UsedTracks, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
+        if (used.sizes.len == 0) return out.appendSlice(allocator, "none");
+        var list: UsedList = .{ .used = used, .out = out, .allocator = allocator, .start = out.items.len };
+        for (0..@min(used.before, used.sizes.len)) |_| try list.track();
+        if (self) |tracks| try list.items(tracks.items);
+        // (The names of the last line that has any are before the tracks that the template
+        // does not size.)
+        try list.endNames();
+        while (list.next < used.sizes.len) try list.track();
+    }
+
     pub fn consume(options: properties.ParseOptions, stream: *Stream, mode: Mode) Allocator.Error!?*Tracks {
         const self = try create(options.allocator);
         errdefer self.unref();
@@ -251,6 +275,60 @@ pub const Tracks = struct {
             error.OutOfMemory => return error.OutOfMemory,
         };
         return self;
+    }
+};
+
+/// `Tracks.serializeUsed` as it goes along the template.
+const UsedList = struct {
+    used: *const UsedTracks,
+    out: *std.ArrayList(u8),
+    allocator: Allocator,
+    /// Where the list begins in `out`.
+    start: usize,
+    /// The next track.
+    next: usize = 0,
+    /// Names of the line that it begins at were written, and their bracket is open.
+    in_names: bool = false,
+
+    fn items(self: *UsedList, of: []const Item) Allocator.Error!void {
+        for (of) |item| switch (item) {
+            .names => |names| for (names) |name| {
+                if (!self.in_names) try self.separate();
+                try self.out.append(self.allocator, if (self.in_names) ' ' else '[');
+                self.in_names = true;
+                const escaped = try @import("serialize.zig").serializeIdentifier(self.allocator, name);
+                defer self.allocator.free(escaped);
+                try self.out.appendSlice(self.allocator, escaped);
+            },
+            .track => {
+                if (self.next == self.used.sizes.len) return;
+                try self.track();
+            },
+            .repeat => |r| for (0..switch (r.count) {
+                .integer => |count| @trunc(std.math.clamp(count.number(), 1, @as(f64, @floatFromInt(self.used.sizes.len)))),
+                .auto_fill, .auto_fit => self.used.repeats,
+            }) |_| {
+                if (self.next == self.used.sizes.len) return;
+                try self.items(r.items);
+            },
+        };
+    }
+
+    fn track(self: *UsedList) Allocator.Error!void {
+        try self.endNames();
+        try self.separate();
+        try values.appendNumber(self.used.sizes[self.next], self.out, self.allocator);
+        try self.out.appendSlice(self.allocator, "px");
+        self.next += 1;
+    }
+
+    fn endNames(self: *UsedList) Allocator.Error!void {
+        if (self.in_names) try self.out.append(self.allocator, ']');
+        self.in_names = false;
+    }
+
+    fn separate(self: *UsedList) Allocator.Error!void {
+        if (self.out.items.len != self.start) try self.out.append(self.allocator, ' ');
     }
 };
 

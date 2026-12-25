@@ -2706,7 +2706,7 @@ fn tracksOf(template: Value, automatic: Value, calculations: Calculations) std.m
             .repeat => |repeat| {
                 // A subgrid's names alone, however often: `repeat()` has no tracks there.
                 const times: usize = switch (repeat.count) {
-                    .integer => |count| @trunc(std.math.clamp(numberOf(count), 1, most_tracks)),
+                    .integer => |count| @trunc(std.math.clamp(count.number(), 1, most_tracks)),
                     .auto_fill, .auto_fit => once: {
                         out.repeat_first = @intCast(tracks.items.len);
                         out.fits = repeat.count == .auto_fit;
@@ -2757,7 +2757,7 @@ fn trackOf(track: css.grid_tracks.Track, calculations: Calculations) std.mem.All
 
 fn flexOf(breadth: css.grid_tracks.Breadth) ?f64 {
     if (breadth != .numeric or !breadth.numeric.flex) return null;
-    return @max(0, numberOf(breadth.numeric.scalar));
+    return @max(0, breadth.numeric.scalar.number());
 }
 
 fn breadthOf(breadth: css.grid_tracks.Breadth, calculations: Calculations) std.mem.Allocator.Error!LayoutLength {
@@ -2778,14 +2778,6 @@ fn scalarOf(scalar: css.grid_tracks.Scalar, calculations: Calculations) std.mem.
             else => LayoutLength.fixed(bounded(n.value)),
         },
         .calculation => |expression| calculations.calculated(expression.root),
-    };
-}
-
-/// A number, or a calculation of one.
-fn numberOf(scalar: css.grid_tracks.Scalar) f64 {
-    return switch (scalar) {
-        .numeric => |n| n.value,
-        .calculation => |expression| if (expression.computedNumber()) |number| number.value else 1,
     };
 }
 

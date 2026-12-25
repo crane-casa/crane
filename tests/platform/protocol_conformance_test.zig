@@ -128,8 +128,9 @@ test "conformance: the bound platform matches every operation" {
     // the metrics of the font that a text is measured with; GitHub #1207); 287 since
     // mapRect (6.9: a part of the viewport in a box that is transformed, and back;
     // GitHub #513); 288 since textBoxes (6.9: the pieces of a text on its lines; GitHub
-    // #1191).
-    try testing.expectEqual(@as(usize, 288), count);
+    // #1191); 289 since gridTracks (6.9: how large the tracks of a grid container are;
+    // GitHub #512).
+    try testing.expectEqual(@as(usize, 289), count);
 }
 
 test "address space (6.11): this platform reserves, commits, decommits and releases" {
@@ -883,6 +884,8 @@ test "every built-in platform lays out through the source it is handed: the HTML
     for ([_][4]f64{ used.margin, used.border, used.padding, used.inset }) |sides| try testing.expectEqual(@as([4]f64, @splat(0)), sides);
     try testing.expect(!used.inline_box);
     try testing.expectEqual(@as(?platform.UsedBox, null), platform.adapter.usedBox(browser, document, .{ .id = 3 }));
+    // gridTracks: none of a box that is no grid container (GitHub #512).
+    try testing.expect(try platform.adapter.gridTracks(browser, document, root, .columns, allocator) == null);
     const rects = try platform.adapter.clientRects(browser, document, root, allocator);
     defer allocator.free(rects);
     try testing.expectEqual(@as(usize, 1), rects.len);

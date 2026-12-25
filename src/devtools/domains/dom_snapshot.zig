@@ -411,6 +411,7 @@ fn propertiesOf(session: *PageSession, arena: Allocator, names: []const []const 
 /// has no value.
 fn resolvedValue(arena: Allocator, element: *runtime.Instance, pseudo: ?[]const u8, style: *const css.computed_style.ComputedStyle, property: css.properties.Property) !?[]const u8 {
     var buf: std.ArrayList(u8) = .empty;
+    if (try dom.style.used_values.serializeTracks(element, pseudo, style, property, &buf, arena, arena)) return buf.items;
     const used = dom.style.used_values.boxFor(element, pseudo, style, property);
     const box = if (used) |*b| b else null;
     switch (property) {

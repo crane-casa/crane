@@ -1155,7 +1155,8 @@ pub fn getComputedStyleForNode(session: *PageSession, params: C.getComputedStyle
     var buf: std.ArrayList(u8) = .empty;
     for (css.properties.lexicographic) |l| {
         buf.clearRetainingCapacity();
-        style.serializeResolvedProperty(.{ .longhand = l }, if (box) |*b| b else null, &buf, arena, arena) catch continue;
+        const is_tracks = dom.style.used_values.serializeTracks(element, null, style, .{ .longhand = l }, &buf, arena, arena) catch continue;
+        if (!is_tracks) style.serializeResolvedProperty(.{ .longhand = l }, if (box) |*b| b else null, &buf, arena, arena) catch continue;
         try out.append(arena, .{ .name = l.name(), .value = try arena.dupe(u8, buf.items) });
     }
     // Then its custom properties (GetVariables).

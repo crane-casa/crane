@@ -16,6 +16,13 @@
 //! A transform and the two origins are of the box as well (CSS Transforms 1 3.2,
 //! 4, 5; Transforms 2 10): a percentage in one is of its reference box.
 //!
+//! The two templates of a grid container are its tracks, each with its size (CSS
+//! Grid 2 7.2.6), which a reader asks for by themselves (`UsedTracks`). Their
+//! shorthands say what the longhands were computed to, as in Firefox 162: that a
+//! page may set again. Chrome 160 mixes the two in `grid-template` (`repeat(2, [a]
+//! 20px [b])` comes back as `[a] repeat(2, [a] 20px [b a]) [b]`), and has the sizes
+//! of implicit rows among what `grid` says.
+//!
 //! Spec: https://drafts.csswg.org/cssom-1/#resolved-values
 
 const std = @import("std");
@@ -41,8 +48,18 @@ pub const UsedBox = struct {
     inline_box: bool,
 };
 
+/// The tracks of a grid container on one axis, as they are laid out.
+pub const UsedTracks = struct {
+    /// How large each is, in px, implicit ones too.
+    sizes: []const f64,
+    /// How many of them are before the explicit grid.
+    before: usize,
+    /// How often what the template repeats to fill the container is there.
+    repeats: usize,
+};
+
 /// What a physical longhand reads of a box.
-const Part = union(enum) { none, width, height, margin: u2, padding: u2, inset: u2, transform, transform_origin, perspective_origin };
+const Part = union(enum) { none, width, height, margin: u2, padding: u2, inset: u2, transform, transform_origin, perspective_origin, tracks };
 
 fn partOf(l: Longhand) Part {
     return switch (l) {
@@ -63,6 +80,7 @@ fn partOf(l: Longhand) Part {
         .transform => .transform,
         .transform_origin => .transform_origin,
         .perspective_origin => .perspective_origin,
+        .grid_template_columns, .grid_template_rows => .tracks,
         else => .none,
     };
 }
@@ -88,7 +106,7 @@ const shorthands: [std.enums.values(Shorthand).len]bool = blk: {
     var out: [std.enums.values(Shorthand).len]bool = @splat(false);
     for (std.enums.values(Shorthand)) |s| {
         if (s == .all) continue;
-        for (s.longhands()) |l| if (longhands[@backingInt(l)]) {
+        for (s.longhands()) |l| if (longhands[@backingInt(l)] and partOf(l) != .tracks) {
             out[@backingInt(s)] = true;
         };
     }
@@ -154,7 +172,20 @@ fn asks(style: *const ComputedStyle, l: Longhand) bool {
             const value = style.get(l);
             break :of value.isKeyword(.center) or (value == .image_position and transforms.perspectiveNeedsBox(value.image_position));
         },
+        // Asked for by `asksForTracks`.
+        .tracks => false,
     };
+}
+
+/// Whether only the tracks of the element's grid can tell the resolved value of `l` of
+/// `style`: "when an element generates a grid container box" (CSS Grid 2 7.2.6.1). The lines
+/// of a subgrid are its parent's, and it has no track of its own on that axis.
+pub fn asksForTracks(style: *const ComputedStyle, l: Longhand) bool {
+    if (partOf(l) != .tracks or style.flags.box_context == .suppressed) return false;
+    const display = style.display();
+    if (display.box != .normal or display.inner != .grid) return false;
+    const value = style.get(l);
+    return value != .grid_tracks or !value.grid_tracks.subgrid;
 }
 
 fn isLength(value: values.Value) bool {
@@ -173,7 +204,7 @@ fn isOfContainer(value: values.Value) bool {
 pub fn valueOf(style: *const ComputedStyle, l: Longhand, box: *const UsedBox) ?f64 {
     if (!asks(style, l)) return null;
     return switch (partOf(style.physical(l))) {
-        .none, .transform, .transform_origin, .perspective_origin => null,
+        .none, .transform, .transform_origin, .perspective_origin, .tracks => null,
         // Of the box that `box-sizing` names, as all three browsers have it
         // (Blink's UsedBoxSize, Gecko's GetAdjustedValuesForBoxSizing).
         .width => if (box.inline_box) null else box.width + sides(style, box, 1),

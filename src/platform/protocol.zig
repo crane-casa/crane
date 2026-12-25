@@ -1832,6 +1832,22 @@ pub const UsedBox = extern struct {
     inline_box: bool,
 };
 
+/// The tracks of a grid container on one of its axes, as they are laid out (`gridTracks`;
+/// CSS Grid 2 7.2.6).
+pub const GridTracks = struct {
+    /// How large each is, in px and in the order of the grid's lines: implicit ones too,
+    /// and 0 for one that `auto-fit` collapsed. OWNED.
+    sizes: []f64,
+    /// How many of them are before the explicit grid.
+    before: u32,
+    /// How often that is there which `repeat(auto-fill, ...)` or `repeat(auto-fit, ...)`
+    /// repeats; 1 where the template has neither.
+    repeats: u32,
+};
+
+/// `GridTracks` of `grid-template-columns`, or of `grid-template-rows`.
+pub const GridAxis = enum(u8) { columns, rows };
+
 /// Which way a rectangle goes between a viewport and a box (`mapRect`).
 pub const BoxWay = enum(u8) { into, out_of, laid_out };
 
@@ -3019,6 +3035,18 @@ pub inline fn contentBox(browser: *BrowserPlatform, document: LayoutNode, node: 
 pub inline fn usedBox(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?UsedBox {
     comptime gate(.layout, "usedBox");
     return impl.usedBox(browser, document, node);
+}
+
+/// The tracks of the grid container that the node's box is (CSS Grid 2 7.2.6; GitHub
+/// #512), whose sizes are the caller's: getComputedStyle() answers for the two templates
+/// with them, and a page counts the columns that `repeat(auto-fill, ...)` made so. Null: no
+/// layout box, or none of a grid container, and the computed value stands. (Blink's
+/// ComputedStyleUtils::ValueForGridTrackList asks LayoutGrid::TrackSizesForComputedStyle,
+/// Gecko's nsComputedDOMStyle::GetGridTemplateColumnsRows the frame's ComputedGridTrackInfo,
+/// WebKit's Style::Extractor RenderGrid::trackSizesForComputedStyle.)
+pub inline fn gridTracks(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, axis: GridAxis, allocator: std.mem.Allocator) Error!?GridTracks {
+    comptime gate(.layout, "gridTracks");
+    return impl.gridTracks(browser, document, node, axis, allocator);
 }
 
 /// getClientRects (CSSOM View 6): the border box of each of the node's box
