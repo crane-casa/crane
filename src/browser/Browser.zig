@@ -433,7 +433,7 @@ pub const Browser = struct {
             const most = probe.held_ms orelse ofTheRun();
             if (most == 0 or timeout_ms == 0 or probe.held == most_held) return;
             probe.held += 1;
-            clock.sleep((@min(timeout_ms, most) + 2) * std.time.ns_per_ms);
+            platform.sleepThread((@min(timeout_ms, most) + 2) * std.time.ns_per_ms);
         }
 
         /// What the test runner says of the whole run: 0 but with -Dheld-loop
