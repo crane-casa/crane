@@ -206,6 +206,9 @@ pub const Fixture = struct {
             whole.setSource(source);
         }
         self.tree.all_told = true;
+        // (Of this layout alone: the next pass is held to it again that every size is said
+        // before what it decides is read.)
+        defer self.tree.all_told = false;
         const fresh = whole.ensure(TestTree.document) orelse return error.NoLayout;
         if (self.doc().tree.lays_out_skipped) {
             // What is skipped has boxes too, once one was asked for.
