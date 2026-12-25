@@ -16,14 +16,18 @@ pub const ImplError = error{
     NotImplemented,
 };
 
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
 pub const InternalState = struct {
     /// Nothing to end (dom.plain_teardown).
     pub const plain_teardown: @import("dom").plain_teardown.Level = .nothing;
+    /// Its document has HTML in a drawing from now on (dom.svg_geometry `isDrawable`).
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionSteps };
 };
+
+fn insertionSteps(node: *dom.NodeBase) bool {
+    if (node.node_type != dom.NodeBase.ELEMENT_NODE or node.instance().vtable != &SVGForeignObjectElement.vtable) return false;
+    node.noteInDocument("foreign_objects_seen");
+    return true;
+}
 
 /// SVG 2 embedded.html 12.4.1: x reflects the x attribute, an SVGAnimatedLength (SVG 2 types.html
 /// 4.6; dom.svg_reflection.lengths_of.x), one object per element kept by the generated [SameObject]
