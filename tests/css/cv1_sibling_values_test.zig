@@ -45,7 +45,8 @@ test "cascade asks for counts once and only for a winning permitted value" {
         .{ "opacity:.5;left:2px", true, 0, "2px" },
         .{ "left:calc(1px * sibling-index());left:2px", true, 0, "2px" },
         .{ "left:calc(1px * sibling-index());top:calc(1px * sibling-count())", true, 1, "3px" },
-        .{ "left:calc(1px * sibling-index());top:calc(1px * sibling-count())", false, 0, "0px" },
+        // (Of an element that the sheet may not look at the counts are 1, and nobody is asked: docs/deviations.md, GitHub #1438.)
+        .{ "left:calc(1px * sibling-index());top:calc(1px * sibling-count())", false, 0, "1px" },
         .{ "left:max(1px,calc(1px * sibling-index()));animation-duration:calc(1s * sibling-count());grid-template-columns:repeat(sibling-index(),1px)", true, 1, "3px" },
     };
     inline for (cases) |c| {

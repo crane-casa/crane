@@ -1025,7 +1025,7 @@ const Breaker = struct {
         fn behind(self: *const Opened, tree: *const Tree, pieces: []const Piece, kind: enum { atomic, word }) ?usize {
             const at = self.content orelse return null;
             const p = &pieces[at];
-            if (p.kind != (if (kind == .atomic) Piece.Kind.atomic else .word)) return null;
+            if (p.kind != (if (kind == .atomic) PieceKind.atomic else .word)) return null;
             const style = tree.get(if (kind == .atomic) tree.get(p.box).parent else p.box).style;
             return if (style.text_wrap_mode == .wrap and (kind == .atomic or style.overflow_wrap != .normal)) at else null;
         }
