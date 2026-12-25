@@ -63,6 +63,7 @@ const mcp = @import("mcp.zig");
 const webdriver = @import("webdriver.zig");
 
 const Collector = collector_mod.Collector;
+const standing = @import("standing.zig");
 
 pub const Config = struct {
     suite: suite_mod.Suite,
@@ -88,6 +89,19 @@ pub const Config = struct {
     only: ?[]const u8 = null,
     /// Pages an engine is not launched on (`--skip=<engine>:<page>`).
     skips: []const Skip = &.{},
+    /// The rows of the rounds before this one (`--series=<journals dir>`): a
+    /// browser is not launched on a page whose figures stand there
+    /// (standing.zig, GitHub #1162), and the journal has no row of it. Null:
+    /// every engine runs on every page. Of the default pass alone, whose
+    /// flags and settings the rows carry.
+    before: ?[]const journal.Record = null,
+    /// What `before` says: the pages on which a browser is not launched. The
+    /// run writes it.
+    standing: []const Skip = &.{},
+    /// With `before`: a run that would make more than so many launches makes
+    /// fewer runs, `least_runs` at least (standing.zig `runsOf`; 0: `runs`).
+    max_launches: u32 = 0,
+    least_runs: u32 = 1,
     iterations: u32 = 10,
     warmup: u32 = 3,
     /// The least time a timed workload's warm-up runs, beside its `warmup`
@@ -446,6 +460,56 @@ const Live = struct {
     /// end waits for none).
     mcp: ?*McpLink = null,
     mcp_users: u32 = 0,
+    /// The files that the launch's page has been served, each once (the
+    /// server's threads add to them). Their lock is their own: the sampler
+    /// holds `mutex` while it reads every process of the engine, and a page
+    /// that asks for a file inside a time that is measured would wait for it.
+    served_mutex: Io.Mutex = .init,
+    served: [max_served][]const u8 = undefined,
+    served_count: usize = 0,
+    served_buf: [8 * 1024]u8 = undefined,
+    served_len: usize = 0,
+
+    /// The most files a page of the suite is served, with room to spare: a
+    /// page that asks for more has rows without `inputs`, so none of them
+    /// stands.
+    const max_served = 64;
+
+    fn onServed(ctx: *anyopaque, file: []const u8) void {
+        const self: *Live = @ptrCast(@alignCast(ctx));
+        self.served_mutex.lockUncancelable(self.io);
+        defer self.served_mutex.unlock(self.io);
+        if (self.served_count > max_served) return;
+        for (self.served[0..self.served_count]) |s| if (std.mem.eql(u8, s, file)) return;
+        if (self.served_count == max_served or self.served_len + file.len > self.served_buf.len) {
+            self.served_count = max_served + 1;
+            return;
+        }
+        const kept = self.served_buf[self.served_len..][0..file.len];
+        @memcpy(kept, file);
+        self.served[self.served_count] = kept;
+        self.served_len += file.len;
+        self.served_count += 1;
+    }
+
+    /// A launch begins: nothing has been served to it.
+    fn forgetServed(self: *Live) void {
+        self.served_mutex.lockUncancelable(self.io);
+        defer self.served_mutex.unlock(self.io);
+        self.served_count = 0;
+        self.served_len = 0;
+    }
+
+    /// What the launch's page has been served, each file by its digest; null
+    /// when it was too much to keep.
+    fn inputs(self: *Live, arena: Allocator, digests: *Digests) !?[]const journal.Input {
+        self.served_mutex.lockUncancelable(self.io);
+        defer self.served_mutex.unlock(self.io);
+        if (self.served_count > max_served) return null;
+        const out = try arena.alloc(journal.Input, self.served_count);
+        for (self.served[0..self.served_count], out) |file, *in| in.* = .{ .file = try arena.dupe(u8, file), .sha = digests.of(file) orelse return null };
+        return out;
+    }
 
     fn reading(self: *Live) proc.Reading {
         return self.readingOf(true, true);
@@ -819,6 +883,72 @@ fn freePort(io: Io) !u16 {
     return s.socket.address.getPort();
 }
 
+/// The digest of each file below the root (`journal.Input`), read once: a
+/// round's tree does not change under it.
+const Digests = struct {
+    gpa: Allocator,
+    io: Io,
+    root: []const u8,
+    /// Each digest beside its file's name, in one allocation: what `of` gives
+    /// stays where it is while the map grows.
+    known: std.StringHashMapUnmanaged([]const u8) = .empty,
+
+    fn deinit(self: *Digests) void {
+        var all = self.known.iterator();
+        while (all.next()) |e| self.gpa.free(e.key_ptr.ptr[0 .. e.key_ptr.len + e.value_ptr.len]);
+        self.known.deinit(self.gpa);
+    }
+
+    /// Null for a file that is not there.
+    fn of(self: *Digests, file: []const u8) ?[]const u8 {
+        return self.known.get(file) orelse self.read(file) catch null;
+    }
+
+    fn read(self: *Digests, file: []const u8) ![]const u8 {
+        var root = try Io.Dir.cwd().openDir(self.io, self.root, .{});
+        defer root.close(self.io);
+        const bytes = try root.readFileAlloc(self.io, file, self.gpa, .limited(server_mod.max_file));
+        defer self.gpa.free(bytes);
+        var sha: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(bytes, &sha, .{});
+        try self.known.ensureUnusedCapacity(self.gpa, 1);
+        const both = try std.mem.concat(self.gpa, u8, &.{ file, &std.fmt.bytesToHex(sha[0..8].*, .lower) });
+        self.known.putAssumeCapacity(both[0..file.len], both[file.len..]);
+        return both[file.len..];
+    }
+
+    fn digest(ctx: *anyopaque, file: []const u8) ?[]const u8 {
+        const self: *Digests = @ptrCast(@alignCast(ctx));
+        return self.of(file);
+    }
+};
+
+/// The code that reads a launch's counters and its memory, and that serves its
+/// page. A change of it changes what a figure means, as one of the harness
+/// does, and no file of a page shows it: its own bytes are among the settings.
+const measuring = [_][]const u8{
+    @embedFile("collector.zig"),
+    @embedFile("perf_event_linux.zig"),
+    @embedFile("proc.zig"),
+    @embedFile("proc_darwin.zig"),
+    @embedFile("proc_linux.zig"),
+    @embedFile("server.zig"),
+};
+
+/// The run's settings for a page, as its rows say them: what a figure rests
+/// on beside the page's files. What the suite asks of the page itself (its
+/// steps, its count) is among them, its time limit, for a test that ran into
+/// it, and the code that measures.
+pub fn settingsOf(arena: Allocator, config: Config, page: suite_mod.Page) ![]const u8 {
+    var sha: std.crypto.hash.sha2.Sha256 = .init(.{});
+    for (measuring) |file| sha.update(file);
+    return std.fmt.allocPrint(arena, "{t} iterations={d} warmup={d}/{d} settle={d}/{d} sample={d} steps={d} count={d} instances={d} limit={d} pass={t} code={s}", .{
+        page.kind,      config.iterations,                         config.warmup,                                         config.warmup_ms, config.settle_ms,
+        page.settle_ms, config.sample_ms,                          page.steps,                                            page.count,       page.instances,
+        page.timeout_s, passOf(config.collected, config.pressure), std.fmt.bytesToHex(sha.finalResult()[0..8].*, .lower),
+    });
+}
+
 pub const Runner = struct {
     gpa: Allocator,
     io: Io,
@@ -841,6 +971,7 @@ pub const Runner = struct {
     profile_abs: []const u8 = "",
     /// What this run's workers share; a run of one worker has its own.
     shared: *Shared = undefined,
+    digests: Digests = undefined,
 
     pub fn init(gpa: Allocator, io: Io, config: Config) Runner {
         return .{ .gpa = gpa, .io = io, .config = config, .live = .{ .io = io } };
@@ -869,12 +1000,68 @@ pub const Runner = struct {
         };
         defer self.journal_file.close(self.io);
         self.journal_writer = self.journal_file.writer(self.io, &self.journal_buf);
+        var plan_arena: std.heap.ArenaAllocator = .init(self.gpa);
+        defer plan_arena.deinit();
+        if (self.config.before) |before| try self.planRound(plan_arena.allocator(), before);
+        defer self.config.standing = &.{};
         var shared: Shared = .{};
         self.shared = &shared;
         const outcome = if (self.config.at_once == 1) try self.work() else try self.workers();
         try self.journal_writer.interface.flush();
         std.debug.print("perf_bench: {d} launches, {d} records -> {s}/journal.jsonl\n", .{ self.launches, self.records, self.config.out_dir });
         return outcome;
+    }
+
+    /// What the round makes, from the rows of the rounds before
+    /// (standing.zig): on which pages a browser's figures stand, and how many
+    /// runs that leaves room for. Said in the log and in plan.txt.
+    fn planRound(self: *Runner, arena: Allocator, before: []const journal.Record) !void {
+        const c = &self.config;
+        std.debug.assert(!c.collected and !c.pressure);
+        var pages: std.ArrayList(standing.Today.Page) = .empty;
+        var left_out: std.ArrayList(standing.Today.LeftOut) = .empty;
+        var browsers: std.ArrayList(standing.Browser) = .empty;
+        var cranes: usize = 0;
+        for (c.pins) |pin| if (pin.name.isCrane()) {
+            cranes += 1;
+        } else {
+            // The flags do not hang on the page, its URL or its profile (`launchWith`).
+            const launch = try engines.launchWith(arena, pin, "http://127.0.0.1/", "profile", 1, .{});
+            try browsers.append(arena, .{ .name = pin.name, .version = pin.version, .binary_sha256 = pin.sha256, .flags = launch.flags });
+        };
+        for (c.suite.pages) |page| {
+            if (!self.selected(page)) continue;
+            try pages.append(arena, .{ .page = page.page, .settings = try settingsOf(arena, c.*, page) });
+            for (browsers.items) |b| if (page.mcp or isSkipped(c.skips, b.name, page.page)) try left_out.append(arena, .{ .browser = b.name, .page = page.page });
+        }
+        var digests: Digests = .{ .gpa = self.gpa, .io = self.io, .root = c.root };
+        defer digests.deinit();
+        const today: standing.Today = .{
+            .round = c.round,
+            .day = standing.easternDay(try self.nowRfc3339(arena)).?,
+            .host = c.host,
+            .pages = pages.items,
+            .browsers = browsers.items,
+            .files = .{ .ctx = &digests, .digest = Digests.digest },
+            .left_out = left_out.items,
+        };
+        const plans = try standing.plan(arena, before, &today);
+        var stands: std.ArrayList(Skip) = .empty;
+        var launches = cranes * pages.items.len;
+        for (plans) |*p| {
+            launches += p.again();
+            for (p.pages) |v| if (v.why == null) try stands.append(arena, .{ .engine = p.browser, .page = v.page });
+        }
+        c.standing = stands.items;
+        const runs = standing.runsOf(c.runs, c.least_runs, c.max_launches, launches);
+        var said: Io.Writer.Allocating = .init(arena);
+        try standing.write(&said.writer, plans);
+        try said.writer.print("{d} run{s} of {d} launches", .{ runs, if (runs == 1) "" else "s", launches });
+        if (runs < c.runs) try said.writer.print(" ({d} runs would be more than {d} launches)", .{ c.runs, c.max_launches });
+        try said.writer.writeAll(".\n");
+        c.runs = runs;
+        std.debug.print("{s}", .{said.written()});
+        try self.out.writeFile(self.io, .{ .sub_path = "plan.txt", .data = said.written() });
     }
 
     /// `Config.at_once` workers over the run's units, each a Runner of its
@@ -968,10 +1155,13 @@ pub const Runner = struct {
         try linkConsoles(self.io, names_arena.allocator(), self.profile_abs, self.config.pins);
         defer unlinkConsoles(self.io, names_arena.allocator(), self.profile_abs, self.config.pins);
 
+        self.digests = .{ .gpa = self.gpa, .io = self.io, .root = self.config.root };
+        defer self.digests.deinit();
         self.server = try server_mod.Server.start(self.gpa, self.io, .{
             .root = self.config.root,
             .port = self.config.port,
             .sink = .{ .ctx = &self.live, .onMark = Live.onMark },
+            .listener = .{ .ctx = &self.live, .onServed = Live.onServed },
         });
         defer self.server.stop();
         std.debug.print("perf_bench: serving {s} on http://127.0.0.1:{d}/\n", .{ self.config.root, self.server.port() });
@@ -1005,6 +1195,8 @@ pub const Runner = struct {
                     try self.writeSkipped(pin, page, r);
                     continue;
                 }
+                // Its figures stand: no launch, and no row to hide them.
+                if (isSkipped(self.config.standing, pin.name, page.page)) continue;
                 const end = try self.launchOne(pin, labels[k], k, page, @intCast(pi), r);
                 if (end == .stopped) {
                     outcome = .stopped;
@@ -1154,6 +1346,7 @@ pub const Runner = struct {
         defer std.crypto.secureZero(u8, &mcp_link.token);
 
         // The launch is live from here: marks and samples reach the collector.
+        self.live.forgetServed();
         {
             self.live.mutex.lockUncancelable(self.io);
             defer self.live.mutex.unlock(self.io);
@@ -1361,6 +1554,12 @@ pub const Runner = struct {
         };
         if (collector.log.items.len > 0) log_file.writeStreamingAll(self.io, collector.log.items) catch {};
         self.live.mutex.unlock(self.io);
+        const inputs = try self.live.inputs(arena, &self.digests);
+        const settings = try settingsOf(arena, self.config, page);
+        for (collector.records.items) |*r| {
+            r.inputs = inputs;
+            r.settings = settings;
+        }
         try self.writeRecords(records);
         std.debug.print("perf_bench: {s} {s} run {d}: {d} records ({s})\n", .{ @tagName(pin.name), page.page, run_index, records.len, @tagName(ending) });
         // Its text before the arenas go (the guard's line reads it).
@@ -2612,4 +2811,109 @@ test "at once: two pages' consoles are alive together, never more than asked for
     defer profiles.close(io);
     var left = profiles.iterate();
     try testing.expectEqual(@as(?Io.Dir.Entry, null), try left.next(io));
+}
+
+test "a page's settings: what the run and the suite ask of it, and the code that measures it" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const none: std.process.Environ.Map = .init(a);
+    var config: Config = .{ .suite = .{ .format = suite_mod.format_name, .pages = &.{} }, .root = "", .out_dir = "", .profile_root = "", .round = 1, .runs = 5, .pins = &.{}, .host = .{ .name = "h", .os = "o", .arch = "a", .cpu = "c", .cores = 1, .memory_bytes = 1 }, .environ = &none };
+    const page: suite_mod.Page = .{ .page = "load/news.html", .kind = .chain, .steps = 10, .timeout_s = 300, .workloads = &.{"load.news"} };
+    const settings = try settingsOf(a, config, page);
+    const before_code = "chain iterations=10 warmup=3/200 settle=500/0 sample=50 steps=10 count=0 instances=0 limit=300 pass=default code=";
+    try testing.expect(std.mem.startsWith(u8, settings, before_code));
+    try testing.expectEqual(before_code.len + 16, settings.len);
+    // The number of runs is no setting: a figure is one run's. A longer settle time is.
+    config.runs = 3;
+    try testing.expectEqualStrings(settings, try settingsOf(a, config, page));
+    config.settle_ms = 600;
+    try testing.expect(!std.mem.eql(u8, settings, try settingsOf(a, config, page)));
+}
+
+/// A made-up engine: it asks for the page it is given and for the page's
+/// script, says so in `launches`, and ends without a mark.
+fn fetchingEngine(a: Allocator, dir: Io.Dir, root: []const u8, name: []const u8) ![]const u8 {
+    const script = try std.fmt.allocPrint(a,
+        \\#!/bin/bash
+        \\for word in "$@"; do case "$word" in http://*) url=$word ;; esac; done
+        \\rest=${{url#http://}}; at=${{rest%%/*}}; path=/${{rest#*/}}
+        \\get() {{
+        \\  exec 3<>"/dev/tcp/${{at%:*}}/${{at#*:}}"
+        \\  printf 'GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' "$1" "$at" >&3
+        \\  cat <&3 > /dev/null
+        \\  exec 3>&-
+        \\}}
+        \\get "$path"; get /shared.js
+        \\echo "{s} ${{path%%\?*}}" >> "{s}/launches"
+        \\
+    , .{ name, root });
+    try dir.createDirPath(testing.io, try std.fmt.allocPrint(a, "bins/{s}", .{name}));
+    const path = try std.fmt.allocPrint(a, "bins/{s}/crane", .{name});
+    try dir.writeFile(testing.io, .{ .sub_path = path, .data = script, .flags = .{ .permissions = .executable_file } });
+    return std.fmt.allocPrint(a, "{s}/{s}", .{ root, path });
+}
+
+test "a series: a browser runs again on the page that changed and its other figures stand; a changed browser runs on every page; Crane always does (GitHub #1162)" {
+    if (!proc.supported) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const crane = try fetchingEngine(a, tmp.dir, root, "ours");
+    const chrome = try fetchingEngine(a, tmp.dir, root, "theirs");
+    try tmp.dir.createDirPath(io, "pages");
+    for ([_][2][]const u8{ .{ "pages/one.html", "one" }, .{ "pages/two.html", "two" }, .{ "pages/shared.js", "shared" } }) |f| try tmp.dir.writeFile(io, .{ .sub_path = f[0], .data = f[1] });
+    const pages = [_]suite_mod.Page{
+        .{ .page = "one.html", .kind = .timed, .timeout_s = 20, .workloads = &.{ "t.a", "t.b" } },
+        .{ .page = "two.html", .kind = .timed, .timeout_s = 20, .workloads = &.{"t.c"} },
+    };
+    var environ: std.process.Environ.Map = .init(a);
+    try environ.put("PATH", "/usr/bin:/bin");
+    const sha_a = "abababababababababababababababababababababababababababababababab";
+    const sha_b = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+    var series: std.ArrayList(journal.Record) = .empty;
+    // Three rounds: the first; one with another two.html; one with another browser.
+    for ([_][]const u8{
+        "ours /one.html\ntheirs /one.html\nours /two.html\ntheirs /two.html\n",
+        "ours /one.html\nours /two.html\ntheirs /two.html\n",
+        "ours /one.html\ntheirs /one.html\nours /two.html\ntheirs /two.html\n",
+    }, 1..) |expected, round| {
+        if (round == 2) try tmp.dir.writeFile(io, .{ .sub_path = "pages/two.html", .data = "another two" });
+        try tmp.dir.writeFile(io, .{ .sub_path = "launches", .data = "" });
+        const out_dir = try std.fmt.allocPrint(a, "{s}/out{d}", .{ root, round });
+        var runner: Runner = .init(testing.allocator, io, .{
+            .suite = .{ .format = suite_mod.format_name, .pages = &pages },
+            .root = try std.fmt.allocPrint(a, "{s}/pages", .{root}),
+            .out_dir = out_dir,
+            .profile_root = try std.fmt.allocPrint(a, "{s}/profiles", .{out_dir}),
+            .round = @intCast(round),
+            .runs = 1,
+            .pins = &.{
+                .{ .name = .crane, .version = "t", .build = "b", .binary = crane, .sha256 = sha_a, .commit = "t", .optimize = "o", .v8 = "v" },
+                .{ .name = .chrome, .version = if (round < 3) "160" else "161", .build = "b", .binary = chrome, .sha256 = if (round < 3) sha_a else sha_b },
+            },
+            .host = .{ .name = "h", .os = "Linux", .arch = "x86_64", .cpu = "c", .cores = 32, .memory_bytes = 1 },
+            .environ = &environ,
+            .before = series.items,
+            .max_failed_in_a_row = 0,
+        });
+        try testing.expectEqual(Outcome.complete, try runner.run());
+        try testing.expectEqualStrings(expected, try tmp.dir.readFileAlloc(io, "launches", a, .limited(1 << 20)));
+        var failure: journal.Failure = .{};
+        const records = try journal.parseJournal(a, try tmp.dir.readFileAlloc(io, try std.fmt.allocPrint(a, "out{d}/journal.jsonl", .{round}), a, .limited(1 << 20)), &failure);
+        // Each row says what its page was served, and under which settings.
+        for (records) |r| {
+            const inputs = r.inputs orelse return error.NoInputs;
+            try testing.expectEqual(@as(usize, 2), inputs.len);
+            try testing.expectEqualStrings(r.page, inputs[0].file);
+            try testing.expectEqualStrings(if (std.mem.eql(u8, r.page, "one.html")) "7692c3ad3540bb80" else if (round == 1) "3fc4ccfe745870e2" else "9909a70a3e97b3fb", inputs[0].sha);
+            try testing.expectEqualStrings("shared.js", inputs[1].file);
+            try testing.expect(r.settings != null);
+        }
+        try series.appendSlice(a, records);
+    }
 }
