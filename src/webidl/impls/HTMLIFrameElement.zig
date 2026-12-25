@@ -785,23 +785,6 @@ fn wrapInOwnRealm(document: *runtime.Instance) void {
     held.release();
 }
 
-/// HTML "report an exception" for the global of the realm the engine names,
-/// or else the frame's (`host`).
-fn reportException(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
-    const fallback: runtime.Context = @ptrCast(@alignCast(host orelse return));
-    const realm = info.realm orelse fallback;
-    const global = windowOfRealm(realm) orelse return;
-    const extracted: runtime.ErrorInfo = .{
-        .message = info.message,
-        .filename = info.filename,
-        .lineno = info.lineno,
-        .colno = info.colno,
-        .error_value = if (info.error_value == .undefined) null else info.error_value,
-        .muted = info.muted,
-    };
-    _ = html_module.report_exception.reportErrorInfo(global, &extracted, .{});
-}
-
 /// `realm`'s global object, when it is a Window: the realm record's.
 fn windowOfRealm(realm: runtime.Context) ?*runtime.Instance {
     const record = realm.getRealm() orelse return null;
@@ -7853,7 +7836,7 @@ fn evaluateJavascriptUrl(integration: *IFrameIntegration, url: []const u8) ?[]u8
 
     // Step 7: run it (engine.evaluateClassicScript). A throw is reported, and
     // is not a String.
-    const completion = engine.evaluateClassicScript(realm, .{ .utf8 = source }, "", null, .{ .report = reportException, .host = realm }) catch return null;
+    const completion = engine.evaluateClassicScript(realm, .{ .utf8 = source }, "", null, html_module.report_exception.realmReporter(realm)) catch return null;
     defer completion.release();
     // Step 9: only a String replaces the document.
     if (engine.typeOf(realm, completion.value) != .string) return null;

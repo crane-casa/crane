@@ -1544,14 +1544,7 @@ const ClassicScriptReport = struct {
 fn reportClassicScriptError(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
     const report: *const ClassicScriptReport = @ptrCast(@alignCast(host orelse return));
     const window = windowOfRealm(report.realm) orelse return;
-    const extracted: runtime.ErrorInfo = .{
-        .message = info.message,
-        .filename = info.filename,
-        .lineno = info.lineno,
-        .colno = info.colno,
-        .error_value = if (info.error_value == .undefined) null else info.error_value,
-        .muted = info.muted,
-    };
+    const extracted = report_exception.errorInfoOf(info, info.realm);
     _ = report_exception.reportErrorInfo(window, &extracted, .{});
 }
 

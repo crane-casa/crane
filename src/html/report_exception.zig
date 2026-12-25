@@ -66,6 +66,43 @@ pub fn reportErrorInfo(global: *runtime.Instance, info: *const runtime.ErrorInfo
     return not_handled;
 }
 
+/// `info`, which an engine operation hands its `engine.Reporter`, as
+/// `reportErrorInfo` takes it, with `realm` the one whose script threw. Every
+/// field is BORROWED from `info`.
+pub fn errorInfoOf(info: *const engine.ErrorInfo, realm: ?runtime.Context) runtime.ErrorInfo {
+    return .{
+        .message = info.message,
+        .filename = info.filename,
+        .lineno = info.lineno,
+        .colno = info.colno,
+        // A thrown undefined is a handle: this is the engine without a value.
+        .error_value = if (info.error_value == .undefined) null else info.error_value,
+        .muted = info.muted,
+        .realm = realm,
+    };
+}
+
+/// An `engine.Reporter.report` whose host is a realm: "report an exception"
+/// for the global of the realm that the engine names - the callback's
+/// associated realm - or else of the host. Its script threw, so the error is
+/// told to the listeners of that realm's world alone, and to a DevTools client
+/// as that world's: what a client's own script in an isolated world throws in
+/// an observer is no error of the page (GitHub #1353).
+pub fn reportForRealm(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
+    const fallback: runtime.Context = @ptrCast(@alignCast(host orelse return));
+    const realm = info.realm orelse fallback;
+    if (!realm.hasEngine()) return;
+    const record = realm.getRealm() orelse return;
+    const global: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return));
+    const extracted = errorInfoOf(info, realm);
+    _ = reportErrorInfo(global, &extracted, .{});
+}
+
+/// The reporter of the callbacks that objects of `realm` run.
+pub fn realmReporter(realm: runtime.Context) engine.Reporter {
+    return .{ .report = reportForRealm, .host = realm };
+}
+
 /// Step 4: what script is shown of `info` - an ErrorEvent's fields. "If
 /// script is a classic script and script's muted errors is true, then set
 /// errorInfo[error] to null, errorInfo[message] to "Script error.",
@@ -117,15 +154,7 @@ pub fn shownToScript(info: *const runtime.ErrorInfo) runtime.ErrorInfo {
 pub fn promiseJobHook(_: ?*anyopaque, realm: runtime.Context, info: *const engine.ErrorInfo) void {
     const record = realm.getRealm() orelse return;
     const global: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return));
-    const extracted: runtime.ErrorInfo = .{
-        .message = info.message,
-        .filename = info.filename,
-        .lineno = info.lineno,
-        .colno = info.colno,
-        .error_value = info.error_value,
-        .muted = info.muted,
-        .realm = realm,
-    };
+    const extracted = errorInfoOf(info, realm);
     _ = reportErrorInfo(global, &extracted, .{});
 }
 
