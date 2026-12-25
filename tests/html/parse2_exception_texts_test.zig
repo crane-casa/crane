@@ -173,7 +173,22 @@ const rows_of_modules = [_]Row{
     .{ "ofWorker(\"import('https://parse2-texts.test/none.css', { with: { type: 'css' } })\")", "TypeError: 'css' is not a type of module that can be imported here." },
 };
 
-const ask_modules =
+/// A request that a page cannot make, and a body that cannot be read: fetch() and the readers give a promise.
+const rows_of_requests = [_]Row{
+    .{ "fetch('http://[')", "TypeError: Failed to execute 'fetch' on 'Window': Invalid URL: 'http://['." },
+    .{ "fetch('/', { method: 'TRACE' })", "TypeError: Failed to execute 'fetch' on 'Window': 'TRACE' is not a method that a request can have." },
+    .{ "fetch('/', { body: 'x' })", "TypeError: Failed to execute 'fetch' on 'Window': A request with the method 'GET' has no body." },
+    .{ "fetch('http://a:b@c/')", "TypeError: Failed to execute 'fetch' on 'Window': A URL with a user name or a password in it cannot be requested: 'http://a:b@c/'." },
+    .{ "ofWorker(\"fetch('http://[')\")", "TypeError: Failed to execute 'fetch' on 'WorkerGlobalScope': Invalid URL: 'http://['." },
+    .{ "(async () => { const r = new Response('x'); await r.text(); await r.text(); })()", "TypeError: Failed to execute 'text' on 'Response': The body was already read." },
+    .{ "(async () => { const r = new Request('/', { method: 'POST', body: '1' }); await r.json(); await r.json(); })()", "TypeError: Failed to execute 'json' on 'Request': The body was already read." },
+    .{ "(async () => { const r = new Response('x'); r.body.getReader(); await r.blob(); })()", "TypeError: Failed to execute 'blob' on 'Response': The body's stream is locked: it has a reader." },
+    .{ "(async () => { const r = new Response('x'); await r.text(); r.clone(); })()", "TypeError: Failed to execute 'clone' on 'Response': The body was already read." },
+    .{ "(async () => { const r = new Response('x'); await r.text(); r.textStream(); })()", "TypeError: Failed to execute 'textStream' on 'Response': The body was already read." },
+    .{ "(async () => { const r = new Request('/', { method: 'POST', body: 'x' }); await r.text(); new Request(r); })()", "TypeError: Failed to construct 'Request': The body was already read." },
+};
+
+const ask_promises =
     \\globalThis.answers = [];
     \\// One after another: the report of a module's error is the window's.
     \\let last = Promise.resolve();
@@ -182,7 +197,7 @@ const ask_modules =
     \\globalThis.ofWorker = (source) => new Promise((_, fail) => { new Worker(URL.createObjectURL(new Blob([source + '.catch((e) => postMessage([e.name, e.message]))']))).onmessage = (e) => fail({ name: e.data[0], message: e.data[1] }); });
 ;
 
-fn textsOfModules() !void {
+fn expectPromises(comptime expected: []const Row) !void {
     const url = "https://parse2-texts.test/page";
     const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "" });
     defer browser.deinit();
@@ -190,9 +205,9 @@ fn textsOfModules() !void {
     const page = browser.current_context orelse return error.NoPage;
     try page.loadHTML("<!doctype html><body></body>", .{ .base_url = url });
     try loop_settle.settle(browser);
-    try page.runScript(ask_modules);
+    try page.runScript(ask_promises);
     var wrong: usize = 0;
-    for (rows_of_modules, 0..) |row, index| {
+    for (expected, 0..) |row, index| {
         const source = try std.fmt.allocPrint(testing.allocator, "ask({d}, () => {s});", .{ index, row[0] });
         defer testing.allocator.free(source);
         try page.runScript(source);
@@ -233,6 +248,14 @@ fn expectRows(comptime url: []const u8, comptime expected: []const Row) !void {
     try testing.expectEqual(0, wrong);
 }
 
+fn textsOfModules() !void {
+    try expectPromises(&rows_of_modules);
+}
+
+fn textsOfRequests() !void {
+    try expectPromises(&rows_of_requests);
+}
+
 fn texts() !void {
     try expectRows("https://parse2-texts.test/page", &rows);
 }
@@ -251,4 +274,8 @@ test "parse2_exception_texts: a document of an opaque origin says why it has no 
 
 test "parse2_exception_texts: a module that cannot be had says which one" {
     try helpers.onFreshThread(textsOfModules);
+}
+
+test "parse2_exception_texts: a request that cannot be made and a body that cannot be read say why" {
+    try helpers.onFreshThread(textsOfRequests);
 }
