@@ -30,7 +30,7 @@ fn asksAgain() !void {
     try page.settle();
     try page.run("mediaMathWatches()");
     try page.settle();
-    for ([_]u32{ 600, 640, 639, 1200 }, [_][]const u8{
+    for ([_]i32{ 600, 640, 639, 1200 }, [_][]const u8{
         "600: 10px 0px false false [] []",
         "640: 20px 20px true true [true] [true]",
         "639: 10px 0px false false [true,false] [true,false]",
