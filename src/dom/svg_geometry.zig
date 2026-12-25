@@ -25,6 +25,8 @@ const invariant = @import("invariant");
 const runtime = @import("runtime");
 const NodeBase = @import("node_base.zig").NodeBase;
 const canvas_path = @import("canvas_path.zig");
+const document_animations = @import("smil/document_animations.zig");
+const motion = @import("smil/motion.zig");
 const character_data = @import("character_data.zig");
 const document_internals = @import("document_internals.zig");
 const element_data = @import("element_data.zig");
@@ -39,6 +41,7 @@ const svg_lengths = @import("svg_lengths.zig");
 const svg_reflection = @import("svg_reflection.zig");
 const svg_resources = @import("style/svg_resources.zig");
 const svg_text = @import("svg_text.zig");
+const svg_conditions = @import("svg_conditions.zig");
 const svg_use_shadow = @import("svg_use_shadow.zig");
 const svg_values = @import("svg_values.zig");
 const tree_ordered_map = @import("tree_ordered_map.zig");
@@ -69,8 +72,6 @@ pub const Targets = enum { pointer, all };
 
 /// What a drawing asks of the page that it is on.
 pub const Host = struct {
-    /// Whether one of the languages of `svg`'s user is the language tag `tag`, or begins it with a hyphen after.
-    prefersLanguage: *const fn (svg: *runtime.Instance, tag: []const u8) bool,
     /// platform.measureText for the Browser of `svg`.
     measureText: *const fn (svg: *runtime.Instance, style: *const platform.LayoutStyle, text: []const u8, advances: []f64) ?platform.TextMeasure,
 };
@@ -270,6 +271,14 @@ const Kind = enum {
     fn isText(self: Kind) bool {
         return self == .text or self == .span;
     }
+
+    /// SVG 2 10.1, "shape element".
+    fn isShape(self: Kind) bool {
+        return switch (self) {
+            .circle, .ellipse, .line, .path, .polygon, .polyline, .rect => true,
+            else => false,
+        };
+    }
 };
 
 /// The outermost svg element of the drawing that `element` is in: itself for one. Null for an element that is in none.
@@ -414,6 +423,8 @@ pub const Drawing = struct {
     unsettled: bool = false,
     /// The texts that no memo has: this read's own.
     texts: ?*OwnTexts = null,
+    /// An `animateMotion` moves an element of the document (`motionOf`).
+    moves: bool = false,
 
     const OwnTexts = struct { arena: std.heap.ArenaAllocator, known: Memo.Texts = .empty };
 
@@ -547,7 +558,15 @@ pub const Drawing = struct {
 
     fn of(allocator: Allocator, svg: *NodeBase, place: Rect, host: *const Host) ?Drawing {
         const reader = NodeReader.of(runtime.BrowserScope.ofInstance(svg.instance())) orelse return null;
-        return .{ .allocator = allocator, .reader = reader, .svg = svg, .place = place, .host = host };
+        const document = if (svg.documentIsLive()) svg.documentInstance() else null;
+        return .{
+            .allocator = allocator,
+            .reader = reader,
+            .svg = svg,
+            .place = place,
+            .host = host,
+            .moves = if (document) |its| document_animations.hasMotions(its) else false,
+        };
     }
 
     // ------------------------------------------------------------------------------------------------------------------------------------
@@ -674,7 +693,7 @@ pub const Drawing = struct {
                 .container, .svg, .symbol => true,
                 // Its instances, and none of its own children.
                 .use => node.parent_node != holder,
-                .@"switch" => (try self.chosenOf(holder)) == node,
+                .@"switch" => svg_conditions.chosenOf(holder, &self.unsettled) == node,
                 .text, .span => self.isPartOf(node, holder),
                 else => false,
             };
@@ -891,7 +910,7 @@ pub const Drawing = struct {
         while (true) {
             const child = switch (level.kind) {
                 .use => if (level.child == null) try self.shownBy(level.node) else null,
-                .@"switch" => if (level.child == null) try self.chosenOf(level.node) else null,
+                .@"switch" => if (level.child == null) svg_conditions.chosenOf(level.node, &self.unsettled) else null,
                 else => switch (order) {
                     .first_last => if (level.child) |seen| seen.next_sibling else level.node.firstChild(),
                     .last_first => if (level.child) |seen| seen.previousSibling() else level.node.lastChild(),
@@ -940,29 +959,9 @@ pub const Drawing = struct {
         return kind != .none and (kind != .symbol or useOf(node) != null);
     }
 
-    /// The child of a `switch` that is drawn: "the first child for which these attributes evaluate to true" (5.6.3).
-    fn chosenOf(self: *Drawing, node: *NodeBase) Error!?*NodeBase {
-        var child = node.firstChild();
-        while (child) |one| : (child = one.next_sibling) {
-            if (self.kindOf(one) != .none and self.conditionsHold(one)) return one;
-        }
-        return null;
-    }
-
-    /// The conditional processing attributes. Crane has none of the extensions that `requiredExtensions` could name, and an empty list of
-    /// them is false (5.6.4); one of the tags of `systemLanguage` is to be a language that the user prefers, or to begin with one (5.6.5).
+    /// Whether what the conditional processing attributes of `node` ask holds.
     fn conditionsHold(self: *Drawing, node: *const NodeBase) bool {
-        const view = self.reader.viewOf(node);
-        if (view.findValue(null, "requiredExtensions") != null) return false;
-        const languages = view.findValue(null, "systemLanguage") orelse return true;
-        // The user's languages may be others with nothing changed.
-        self.unsettled = true;
-        var tags = std.mem.splitScalar(u8, languages, ',');
-        while (tags.next()) |one| {
-            const tag = std.mem.trim(u8, one, " \t\n\r\x0c");
-            if (tag.len > 0 and self.host.prefersLanguage(self.svg.instance(), tag)) return true;
-        }
-        return false;
+        return svg_conditions.hold(self.reader.viewOf(node), node.instance(), &self.unsettled);
     }
 
     /// The computed style of `node`, HELD.
@@ -1021,6 +1020,9 @@ pub const Drawing = struct {
         } else if (kind == .symbol) return matrix;
         // What is in a text is where the text has it: no `transform` is for it.
         if (kind == .none or kind == .span) return matrix;
+        if (self.moves) if (try self.motionOf(node)) |moved| {
+            matrix = matrix.multiply(moved);
+        };
         if (style) |computed| {
             if (displayed(computed, kind) == .stripped) return matrix;
             if (css.used_transform.transforms(computed)) {
@@ -1034,6 +1036,59 @@ pub const Drawing = struct {
         const at = try self.placeIn(node);
         const size = try self.sizeOf(node);
         return matrix.translate(at.x, at.y).multiply(self.viewBoxOf(node, size[0], size[1]));
+    }
+
+    /// What the `animateMotion` elements that move `node` make of its place now: "a supplemental transformation matrix [...] applied on top of
+    /// any transformations due to the target element's transform property" (SVG Animations 2 2.15). Null where none does.
+    fn motionOf(self: *Drawing, node: *NodeBase) Error!?Matrix {
+        const element = node.registeredInstance() orelse return null;
+        const document = if (node.documentIsLive()) node.documentInstance() else null;
+        const borrowed = document_animations.motionsOf(document orelse return null, element);
+        if (borrowed.len == 0) return null;
+        // A path may be found by a read of a style, which may look at the animations again.
+        const layers = try self.allocator.dupe(document_animations.MotionLayer, borrowed);
+        defer self.allocator.free(layers);
+        const lengths: Lengths = .{ .element = element };
+        var moved: ?Matrix = null;
+        for (layers) |layer| {
+            var attributes = document_animations.motionAttributes(layer) orelse continue;
+            var room: Path = .{};
+            defer room.deinit(self.allocator);
+            attributes.path = try self.motionPath(layer.animation.instance, &room);
+            if (try motion.matrixAt(self.allocator, attributes, lengths, layer.moment, moved orelse .identity)) |m| moved = m;
+        }
+        return moved;
+    }
+
+    /// A length of a motion's `values`, `from`, `to` or `by`, in the coordinates of the element that it moves.
+    const Lengths = struct {
+        element: *runtime.Instance,
+
+        pub fn x(self: Lengths, length: svg_values.Length) f64 {
+            return svg_lengths.toUserUnits64(length, .{ .element = self.element, .direction = .horizontal });
+        }
+        pub fn y(self: Lengths, length: svg_values.Length) f64 {
+            return svg_lengths.toUserUnits64(length, .{ .element = self.element, .direction = .vertical });
+        }
+    };
+
+    /// The path that `animation`, an `animateMotion`, goes along, if it is not one of points: the outline of the shape that an `mpath` in it
+    /// names, displayed or not, or that of its `path`. BORROWED: the memo's, or what is in `room` now. An `mpath` that names no shape says
+    /// nothing, as in Chrome.
+    fn motionPath(self: *Drawing, animation: *runtime.Instance, room: *Path) Error!?[]const canvas_path.Command {
+        const base = instance_bridge.getNodeBase(animation) orelse return null;
+        var at = base.firstChild();
+        while (at) |child| : (at = child.next_sibling) {
+            if (child.node_type != NodeBase.ELEMENT_NODE) continue;
+            const name = element_data.ofElement(child).name;
+            if (name.namespace != .svg or !std.mem.eql(u8, name.local_name, "mpath")) continue;
+            const target = (try svg_use_shadow.targetInDocument(self.allocator, child.instance())) orelse continue;
+            if (!self.kindOf(target).isShape()) continue;
+            return try self.outlineFor(target, room) orelse &.{};
+        }
+        const data = svg_reflection.baseText(animation, "path") orelse return null;
+        try canvas_path.buildFromPathData(self.allocator, room, data);
+        return room.commands.items;
     }
 
     /// The box that `transform-box` names (CSS Transforms 1 7), the nearest viewport's where nothing is written.

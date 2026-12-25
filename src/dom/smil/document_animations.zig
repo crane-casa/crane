@@ -20,8 +20,12 @@
 //!
 //! - A connected animation element is scheduled on that timeline, with its
 //!   target element (SVG Animations 2 2.5: its href's element, else its
-//!   parent) and its syncbase conditions connected to the timed elements
-//!   their ids name.
+//!   parent), its syncbase conditions connected to the timed elements their
+//!   ids name, and a listener at each eventbase element (`EventCondition`).
+//!   The ids are watched (dom.svg_use_shadow `watchId`): when an element with
+//!   one comes or goes, whoever names it looks again (`idMoved`), at once, so
+//!   that a click at a base that was just inserted is heard. One that
+//!   conditional processing excludes is on no timeline (`playOrNot`).
 //!
 //! - HTML "update the rendering" step 11 moves every started timeline of the
 //!   document to the document's animation time (Blink runs SMIL in the same
@@ -48,6 +52,12 @@
 //!   is the element's style too (`buildStyles`), and a class's is the class
 //!   that selectors match (`giveClasses`).
 //!
+//! - An <animateMotion> gives no attribute a value: it moves its target
+//!   (motion.zig). Which ones do, and where each is in time, is kept beside
+//!   the values (`DocumentState.motions`); the matrix is made when somebody
+//!   asks where the element is (dom.svg_geometry), because the path may be
+//!   that of another element, whose style it is made of.
+//!
 //! Lifetimes. The per-element states are their impls' (SVGAnimationElement
 //! owns an `AnimationState`, SVGSVGElement a `Timeline`), reached through
 //! the hooks the impls install. Elements are held weakly - a document's
@@ -64,6 +74,7 @@ const interfaces = @import("interfaces");
 const webidl = @import("webidl");
 const dictionaries = @import("dictionaries");
 const Hook = @import("process").hook.Hook;
+const attribute_change_steps = @import("../attribute_change_steps.zig");
 const attribute_values = @import("../attribute_values.zig");
 const element_data = @import("../element_data.zig");
 const element_references = @import("../element_references.zig");
@@ -80,6 +91,7 @@ const refcount = @import("../refcount.zig");
 const fire_event = @import("../fire_event.zig");
 const reflected_with_fallback = @import("../reflected_with_fallback.zig");
 const event_handlers = @import("../event_handlers.zig");
+const event_listener_list = @import("../event_listener_list.zig");
 const css = @import("css");
 const infra = @import("infra");
 const resource_loading = @import("../style/resource_loading.zig");
@@ -92,14 +104,18 @@ const timed = @import("timed_element.zig");
 const animation_function = @import("animation_function.zig");
 const attribute_types = @import("attribute_types.zig");
 const css_values = @import("css_values.zig");
+const motion = @import("motion.zig");
 const svg_animation_values = @import("../svg_animation_values.zig");
+const svg_conditions = @import("../svg_conditions.zig");
 const svg_lengths = @import("../svg_lengths.zig");
+const svg_use_shadow = @import("../svg_use_shadow.zig");
 const effect_stack = @import("../animations/effect_stack.zig");
 const TimeContainer = @import("time_container.zig").TimeContainer;
 
 const Time = time_mod.Time;
 const TimedElement = timed.TimedElement;
 const Link = same_object.Link;
+const ValueId = attribute_values.ValueId;
 const Allocator = std.mem.Allocator;
 const log = std.log.scoped(.smil);
 
@@ -139,25 +155,123 @@ pub const AnimationState = struct {
     /// SVG Animations 2 2.5: the element this animation modifies, while it
     /// is connected. A weak link.
     target: ?Link = null,
-    /// The outermost svg element whose timeline schedules `timed`.
+    /// The outermost svg element whose timeline this animation is on, while it
+    /// is connected: `timed` is scheduled there, unless conditional processing
+    /// excludes it.
     timeline_svg: ?Link = null,
+    /// The event values of its begin and its end attribute. Each slice OWNED,
+    /// and never moved: they listen.
+    events: [2][]EventCondition = .{ &.{}, &.{} },
+    /// The ids that its attributes name, while it is connected: watched in its
+    /// document (`nameIds`).
+    named: std.ArrayListUnmanaged(ValueId) = .empty,
+    /// The animation element that this one was made of, for the tree of a `use`
+    /// element (`instanceMade`). A weak link.
+    original: ?Link = null,
+    /// It is the original of one.
+    has_instances: bool = false,
 
     pub fn init(allocator: Allocator, element: *runtime.Instance) AnimationState {
         return .{ .allocator = allocator, .timed = TimedElement.init(allocator), .element = element };
     }
 
-    /// Off the timeline and the syncbases (the element's own teardown).
+    /// Off the timeline, the syncbases and the eventbases (the element's own
+    /// teardown).
     pub fn detach(self: *AnimationState) void {
         self.timed.detach();
+        self.stopListening();
     }
 
     /// What the state owns (dom.orphan_states: no instance is read).
     pub fn deinit(self: *AnimationState) void {
         self.timed.deinit();
+        for (self.events) |events| self.freeEvents(events);
+        self.named.deinit(self.allocator);
     }
 
     fn fromTimed(timed_element: *TimedElement) *AnimationState {
         return @fieldParentPtr("timed", timed_element);
+    }
+
+    /// The event values of the begin or the end attribute are those among
+    /// `conditions` now, whose strings are taken. None is heard before
+    /// `connectEvents`.
+    fn setEvents(self: *AnimationState, which: parse.BeginOrEnd, conditions: []parse.Condition) Allocator.Error!void {
+        const slot = &self.events[@backingInt(which)];
+        for (slot.*) |*event| event.stop();
+        self.freeEvents(slot.*);
+        slot.* = &.{};
+        var count: usize = 0;
+        for (conditions) |condition| count += @intFromBool(condition.kind == .event);
+        if (count == 0) return;
+        const events = try self.allocator.alloc(EventCondition, count);
+        var made: usize = 0;
+        for (conditions) |*condition| if (condition.kind == .event) {
+            events[made] = .{ .state = self, .which = which, .offset = condition.offset, .base_id = condition.base_id, .name = condition.name };
+            condition.base_id = &.{};
+            condition.name = &.{};
+            made += 1;
+        };
+        slot.* = events;
+    }
+
+    fn freeEvents(self: *AnimationState, events: []EventCondition) void {
+        for (events) |event| {
+            self.allocator.free(event.base_id);
+            self.allocator.free(event.name);
+        }
+        self.allocator.free(events);
+    }
+
+    fn stopListening(self: *AnimationState) void {
+        for (self.events) |events| for (events) |*event| event.stop();
+    }
+};
+
+/// An event value of an animation's begin or end attribute (SMIL Animation
+/// 3.6.7, "Event values"): "each time the event happens, the condition yields a
+/// single instance time" (3.6.8).
+const EventCondition = struct {
+    native: event_listener_list.Native = .{ .heard = &heard },
+    state: *AnimationState,
+    which: parse.BeginOrEnd,
+    offset: Time,
+    /// The id of the eventbase element; empty for the animation's target. Owned.
+    base_id: []u8,
+    /// The type of the event. Owned.
+    name: []u8,
+    /// Where it listens, and as what.
+    base: ?Link = null,
+    listener: event_listener_list.Id = 0,
+
+    /// It listens at `base` from now on, or nowhere.
+    fn listenAt(self: *EventCondition, base: ?*runtime.Instance) void {
+        if (self.base) |link| if (link.isLive() and link.instance == base) return;
+        self.stop();
+        const target = base orelse return;
+        self.listener = event_handlers.listen(target, self.name, &self.native) catch return;
+        self.base = Link.to(target);
+    }
+
+    fn stop(self: *EventCondition) void {
+        const link = self.base orelse return;
+        self.base = null;
+        // (The listeners of one that has ended went with it.)
+        if (link.isLive()) event_handlers.unlisten(link.instance, self.listener);
+    }
+
+    /// The event has come to the base: the instance time is the timeline's time
+    /// now, and the offset (Blink's ConditionEventListener::Invoke and Gecko's
+    /// SMILTimeValueSpec::HandleEvent take that, not the event's timestamp).
+    fn heard(native: *const event_listener_list.Native, _: *runtime.Instance) void {
+        const self: *const EventCondition = @fieldParentPtr("native", native);
+        const state = self.state;
+        const document = documentOf(state.element) orelse return;
+        const now = documentNow(document) orelse return;
+        const origin: timed.Origin = if (self.base_id.len == 0) .event else .named_event;
+        state.timed.addInstanceTimeAndUpdate(self.which, state.timed.elapsed(now).add(self.offset), origin) catch return;
+        markValuesDirty(state.element);
+        requestFrameIfNeeded(document);
     }
 };
 
@@ -204,6 +318,9 @@ var svg_steps: Hook(?SvgElementSteps) = .init(null);
 /// Called by SVGAnimationElement's installHooks, once, at process start.
 pub fn installAnimationElement(steps: AnimationElementSteps) void {
     animation_steps.install(steps);
+    for ([_][]const u8{ "requiredExtensions", "systemLanguage" }) |attribute| {
+        attribute_change_steps.installForAttribute(svg_namespace, attribute, .{ .change = &conditionChanged, .in_document_alone = true });
+    }
 }
 
 /// Called by SVGSVGElement's installHooks, once, at process start.
@@ -277,8 +394,8 @@ pub const LateBegin = struct {
 
 /// A document's SVG animation state, in its rare data: the outermost svg
 /// elements with a timeline, and the animated values computed last. `values`,
-/// `styles` and `computed` are each in the order of their targets' addresses
-/// (`entriesOf`).
+/// `styles`, `computed` and `motions` are each in the order of their targets'
+/// addresses (`entriesOf`).
 pub const DocumentState = struct {
     timelines: std.ArrayListUnmanaged(Link) = .empty,
     values: std.ArrayListUnmanaged(AnimatedValue) = .empty,
@@ -288,6 +405,8 @@ pub const DocumentState = struct {
     /// has one, lowest priority first. The style engine folds them over the
     /// target's style without SMIL (computedOverrideBlock).
     computed: std.ArrayListUnmanaged(ComputedLayer) = .empty,
+    /// The <animateMotion> elements that move their targets, lowest priority first at each.
+    motions: std.ArrayListUnmanaged(MotionLayer) = .empty,
     /// A hash of what `styles` declared at the last computation: a change
     /// re-keys the document's cached styles.
     style_signature: u64 = 0,
@@ -298,6 +417,11 @@ pub const DocumentState = struct {
     /// What an animation makes of a class may be another than `giveClasses`
     /// left: the next frame gives the classes again.
     classes_dirty: bool = false,
+    /// The animations that conditional processing excludes: a change of an
+    /// attribute may let them play.
+    excluded: std.ArrayListUnmanaged(Link) = .empty,
+    /// The animations that name an ID, by the ID (`idMoved`).
+    named: std.AutoArrayHashMapUnmanaged(ValueId, std.ArrayListUnmanaged(Link)) = .empty,
     /// The time the document's timelines began at its load: the begin of
     /// every outermost svg element connected then that has no timeline yet.
     loaded_at: ?Time = null,
@@ -321,7 +445,11 @@ pub const DocumentState = struct {
         for (self.styles.items) |*style| style.block.deinit();
         self.styles.deinit(allocator);
         self.computed.deinit(allocator);
+        self.motions.deinit(allocator);
         self.classes.deinit(allocator);
+        self.excluded.deinit(allocator);
+        for (self.named.values()) |*links| links.deinit(allocator);
+        self.named.deinit(allocator);
     }
 };
 
@@ -340,6 +468,14 @@ pub const ComputedLayer = struct {
     /// The animation's simple-time fraction and iteration at the sample.
     fraction: f64,
     repeat: u32,
+};
+
+/// An <animateMotion> element that moves its target, at the sample (SVG
+/// Animations 2 2.15).
+pub const MotionLayer = struct {
+    target: Link,
+    animation: Link,
+    moment: motion.Moment,
 };
 
 fn documentState(document: *runtime.Instance, create: bool) ?*DocumentState {
@@ -389,14 +525,23 @@ pub fn outermostSvgElement(element: *runtime.Instance) ?*runtime.Instance {
     while (current) |node| {
         const name = svgName(node) orelse break;
         if (std.mem.eql(u8, name, "svg")) outermost = node;
-        current = interfaces.Node.get_parentElement(node) catch null;
+        current = elementAround(node);
     }
     return outermost;
 }
 
 fn isOutermost(svg: *runtime.Instance) bool {
-    const parent = (interfaces.Node.get_parentElement(svg) catch null) orelse return true;
+    const parent = elementAround(svg) orelse return true;
     return svgName(parent) == null;
+}
+
+/// The parent of `element`; for the root of what a `use` element shows, that
+/// element: "all animations within a use-element shadow tree operate in the same
+/// document timeline as for the host use element" (SVG 2 5.5.4).
+fn elementAround(element: *runtime.Instance) ?*runtime.Instance {
+    const parent = (instance_bridge.getNodeBase(element) orelse return null).parent_node orelse return null;
+    if (parent.node_type == NodeBase.ELEMENT_NODE) return parent.instance();
+    return svg_use_shadow.useHostOfRoot(parent);
 }
 
 /// The timeline `svg` (an outermost svg element) defines, listed in its
@@ -572,35 +717,195 @@ fn animationInserted(state: *AnimationState) void {
     // the element was inserted; script may have set them while it was out).
     readTimingAttributes(state);
     const outermost = outermostSvgElement(element) orelse return;
-    const timeline = registeredTimeline(outermost) orelse return;
+    if (registeredTimeline(outermost) == null) return;
     const document = documentOf(element) orelse return;
+    state.timeline_svg = Link.to(outermost);
     resolveTarget(state);
-    connectSyncBases(state);
-    if (state.timed.container == null) {
-        const now = documentNow(document) orelse Time.zero;
-        timeline.container.schedule(&state.timed, now) catch return;
-        state.timeline_svg = Link.to(outermost);
-        if (state.timed.addedToTimeContainer()) queueEvents(element, .{ .begin = true }, 0);
-        connectPendingSyncBases(&timeline.container);
-    }
+    nameIds(state, document);
+    playOrNot(state, document);
     markValuesDirty(element);
     requestFrameIfNeeded(document);
 }
 
 fn animationRemoved(state: *AnimationState) void {
     const container = state.timed.container;
-    if (container) |c| {
-        // An active element raises its end as it leaves its timeline
-        // (Blink SVGSMILElement::RemovedFromTimeContainer).
-        if (state.timed.active_state == .active and c.started) queueEvents(state.element, .{ .end = true }, 0);
-        c.unschedule(&state.timed);
-    }
+    const document = documentOf(state.element);
+    if (container != null) stopPlaying(state);
+    if (state.timeline_svg != null) if (document) |its| {
+        forgetIds(state, its);
+        if (documentState(its, false)) |known| removeLink(&known.excluded, state.element);
+    };
     state.timeline_svg = null;
-    state.timed.disconnectSyncBases();
     const target = state.target;
     state.target = null;
     markValuesDirty(state.element);
     if (target) |link| if (link.isLive()) classAnimationRemoved(state.element, link.instance, container);
+}
+
+/// The animation, connected and on a timeline, is scheduled there and looks for
+/// its bases - or not, where conditional processing excludes it: "if the
+/// conditional statement on the requiredExtensions and systemLanguage attributes
+/// on animation elements fails, the animation will never be triggered" (SVG
+/// Animations 2 4.2), and it "prevents animation elements from playing" (SVG 2
+/// 5.6.1) where an element around it fails, or a `switch` has chosen another.
+fn playOrNot(state: *AnimationState, document: *runtime.Instance) void {
+    const element = state.element;
+    if (!mayPlay(element)) {
+        if (state.timed.container != null) {
+            stopPlaying(state);
+            state.timed.exclude();
+        }
+        const known = documentState(document, true) orelse return;
+        for (known.excluded.items) |link| if (link.instance == element and link.isLive()) return;
+        known.excluded.append(document.ctx.allocator, Link.to(element)) catch {};
+        return;
+    }
+    if (state.timed.container != null) return;
+    if (documentState(document, false)) |known| removeLink(&known.excluded, element);
+    const timeline = timelineOfAnimation(state) orelse return;
+    connectSyncBases(state);
+    connectEvents(state);
+    const now = documentNow(document) orelse Time.zero;
+    if (state.original) |link| if (link.isLive()) if (stateOf(link.instance)) |original| {
+        state.timed.takeShared(&original.timed, timeline.container.elapsed(now).sub(original.timed.elapsed(now)));
+    };
+    timeline.container.schedule(&state.timed, now) catch return;
+    if (state.timed.addedToTimeContainer()) queueEvents(element, .{ .begin = true }, 0);
+}
+
+/// Off the timeline: it hears no base any more.
+fn stopPlaying(state: *AnimationState) void {
+    const container = state.timed.container.?;
+    // An active element raises its end as it leaves its timeline
+    // (Blink SVGSMILElement::RemovedFromTimeContainer).
+    if (state.timed.active_state == .active and container.started) queueEvents(state.element, .{ .end = true }, 0);
+    container.unschedule(&state.timed);
+    state.timed.disconnectSyncBases();
+    state.stopListening();
+}
+
+/// Whether what the conditional processing attributes of `element` and of the
+/// elements around it in its drawing ask holds, and each `switch` among them
+/// has chosen the one that it is in.
+///
+/// Gecko asks the same (SVGAnimationElement::IsDisabled), but does not look
+/// again when an attribute of an element around the animation changes, and Blink
+/// (SVGAnimationElement::IsValid) does not ask the `switch`. A change of which
+/// children a `switch` has is not looked at here either.
+fn mayPlay(element: *runtime.Instance) bool {
+    var asks_languages = false;
+    var at = element;
+    while (true) {
+        const view = element_data.of(at) orelse return true;
+        if (view.name.namespace != .svg) return true;
+        if (!svg_conditions.hold(view, at, &asks_languages)) return false;
+        const around = elementAround(at) orelse return true;
+        if (svgName(around)) |name| if (std.mem.eql(u8, name, "switch")) {
+            const holder = instance_bridge.getNodeBase(around).?;
+            if (svg_conditions.chosenOf(holder, &asks_languages) != instance_bridge.getNodeBase(at)) return false;
+        };
+        at = around;
+    }
+}
+
+/// The attribute change steps of `requiredExtensions` and `systemLanguage`, of
+/// any element of SVG: the animations of the document play now, or not, as they
+/// say.
+fn conditionChanged(element: *runtime.Instance, _: []const u8, _: ?[]const u8, _: ?[]const u8, _: ?[]const u8) void {
+    if (!isConnected(element)) return;
+    const document = documentOf(element) orelse return;
+    const state = documentState(document, false) orelse return;
+    var animations: std.ArrayListUnmanaged(*AnimationState) = .empty;
+    const allocator = document.ctx.allocator;
+    defer animations.deinit(allocator);
+    for (state.timelines.items) |link| {
+        const timeline = if (link.isLive()) timelineOf(link.instance, false) orelse continue else continue;
+        for (timeline.container.elements.items) |timed_element| animations.append(allocator, .fromTimed(timed_element)) catch return;
+    }
+    for (state.excluded.items) |link| if (link.isLive()) animations.append(allocator, stateOf(link.instance) orelse continue) catch return;
+    if (animations.items.len == 0) return;
+    for (animations.items) |animation| playOrNot(animation, document);
+    markValuesDirty(element);
+    requestFrameIfNeeded(document);
+}
+
+/// `element` is not among `links` any more, nor is any that has ended.
+fn removeLink(links: *std.ArrayListUnmanaged(Link), element: *runtime.Instance) void {
+    var kept: usize = 0;
+    for (links.items) |link| {
+        if (!link.isLive() or link.instance == element) continue;
+        links.items[kept] = link;
+        kept += 1;
+    }
+    links.shrinkRetainingCapacity(kept);
+}
+
+// ============================================================================
+// The ids that animations name
+// ============================================================================
+
+/// The ids that the attributes of `state`'s element name - its target's, and its
+/// bases' - are watched in `document` from now on, and no other.
+fn nameIds(state: *AnimationState, document: *runtime.Instance) void {
+    forgetIds(state, document);
+    if (hrefId(state.element)) |id| nameId(state, document, id);
+    for (state.timed.sync_conditions.items) |condition| nameId(state, document, condition.base_id);
+    for (state.events) |events| for (events) |event| nameId(state, document, event.base_id);
+}
+
+fn nameId(state: *AnimationState, document: *runtime.Instance, text: []const u8) void {
+    if (text.len == 0) return;
+    const known = documentState(document, true) orelse return;
+    const id = svg_use_shadow.watchId(document, text) orelse return;
+    if (std.mem.indexOfScalar(ValueId, state.named.items, id) != null) return svg_use_shadow.unwatchId(document, id);
+    const allocator = document.ctx.allocator;
+    const named = known.named.getOrPutValue(allocator, id, .empty) catch return svg_use_shadow.unwatchId(document, id);
+    state.named.ensureUnusedCapacity(state.allocator, 1) catch return svg_use_shadow.unwatchId(document, id);
+    named.value_ptr.append(allocator, Link.to(state.element)) catch return svg_use_shadow.unwatchId(document, id);
+    state.named.appendAssumeCapacity(id);
+}
+
+fn forgetIds(state: *AnimationState, document: *runtime.Instance) void {
+    const known = documentState(document, false) orelse return state.named.clearRetainingCapacity();
+    for (state.named.items) |id| {
+        if (known.named.getPtr(id)) |links| {
+            removeLink(links, state.element);
+            if (links.items.len == 0) {
+                links.deinit(document.ctx.allocator);
+                _ = known.named.swapRemove(id);
+            }
+        }
+        svg_use_shadow.unwatchId(document, id);
+    }
+    state.named.clearRetainingCapacity();
+}
+
+/// An element with the ID `id` came to a tree of `document` or left it, or has
+/// it now or no more (dom.svg_use_shadow): the animations that name it look for
+/// their targets and their bases again (Blink observes the ids,
+/// IdTargetObserver).
+pub fn idMoved(document: *runtime.Instance, id: ValueId) void {
+    const known = documentState(document, false) orelse return;
+    const links = (known.named.get(id) orelse return).items;
+    // (None of them names another ID by this.)
+    for (links) |link| {
+        const state = if (link.isLive()) stateOf(link.instance) orelse continue else continue;
+        if (state.timeline_svg == null) continue;
+        lookAgain(state);
+    }
+    requestFrameIfNeeded(document);
+}
+
+/// The target and the bases of `state` are looked for again.
+fn lookAgain(state: *AnimationState) void {
+    const before = state.target;
+    resolveTarget(state);
+    const same = if (before) |link| if (state.target) |now| link.instance == now.instance and link.isLive() else false else state.target == null;
+    if (!same) markValuesDirty(state.element);
+    if (state.timed.container == null) return;
+    connectSyncBases(state);
+    connectEvents(state);
+    state.timed.instanceListsMayHaveChanged();
 }
 
 /// An animation of `target` left `container`: the class it gave goes with it,
@@ -634,7 +939,8 @@ fn readTimingAttributes(state: *AnimationState) void {
 
 fn setBeginOrEnd(state: *AnimationState, which: parse.BeginOrEnd, text: ?[]const u8) void {
     var list = state.timed.setBeginOrEnd(which, text) catch return;
-    list.deinit(state.allocator);
+    defer list.deinit(state.allocator);
+    state.setEvents(which, list.conditions.items) catch {};
 }
 
 /// The attribute change steps of an animation element (installed for the
@@ -649,9 +955,11 @@ pub fn attributeChanged(element: *runtime.Instance, local_name: []const u8, old_
     }
     if (std.mem.eql(u8, local_name, "begin") or std.mem.eql(u8, local_name, "end")) {
         setBeginOrEnd(state, if (local_name[0] == 'b') .begin else .end, value);
+        if (state.timeline_svg != null) if (documentOf(element)) |document| nameIds(state, document);
         if (state.timed.container != null) {
             connectSyncBases(state);
-            state.timed.instanceListsChanged();
+            connectEvents(state);
+            state.timed.instanceListsMayHaveChanged();
         }
     } else if (std.mem.eql(u8, local_name, "dur")) {
         state.timed.setDur(value);
@@ -684,10 +992,10 @@ pub fn attributeChanged(element: *runtime.Instance, local_name: []const u8, old_
 }
 
 /// The attributes that decide an animation's values: its target attribute
-/// (SVG Animations 2 2.6) and the animation value and addition attributes
-/// (2.10, 2.11).
+/// (SVG Animations 2 2.6), the animation value and addition attributes
+/// (2.10, 2.11), and a motion's own (2.15).
 fn isAnimationValueAttribute(local_name: []const u8) bool {
-    const names = [_][]const u8{ "attributeName", "attributeType", "to", "from", "by", "values", "calcMode", "keyTimes", "keySplines", "additive", "accumulate" };
+    const names = [_][]const u8{ "attributeName", "attributeType", "to", "from", "by", "values", "calcMode", "keyTimes", "keySplines", "additive", "accumulate", "path", "keyPoints", "rotate" };
     for (names) |name| {
         if (std.mem.eql(u8, local_name, name)) return true;
     }
@@ -722,9 +1030,20 @@ fn handlerAttributeChanged(element: *runtime.Instance, event_type: []const u8, v
 }
 
 fn targetChanged(state: *AnimationState) void {
-    if (state.timed.container == null) return;
+    if (state.timeline_svg == null) return;
+    if (documentOf(state.element)) |document| nameIds(state, document);
     resolveTarget(state);
+    if (state.timed.container != null) connectEvents(state);
     markValuesDirty(state.element);
+}
+
+/// The id that `element`'s href names; null for no href, and for one that is not
+/// "a same-document reference".
+fn hrefId(element: *runtime.Instance) ?[]const u8 {
+    const reference = (reflected_with_fallback.value(element, "href", xlink_namespace) catch null) orelse return null;
+    const hash = std.mem.indexOfScalar(u8, reference, '#') orelse return null;
+    // Only a reference into this document names a target.
+    return if (std.mem.trim(u8, reference[0..hash], " \t\r\n").len == 0) reference[hash + 1 ..] else null;
 }
 
 /// SVG Animations 2 2.5: the href's element (a same-document reference),
@@ -732,16 +1051,26 @@ fn targetChanged(state: *AnimationState) void {
 fn resolveTarget(state: *AnimationState) void {
     state.target = null;
     const element = state.element;
-    const href = reflected_with_fallback.value(element, "href", xlink_namespace) catch null;
-    const target: ?*runtime.Instance = if (href) |reference| blk: {
-        const hash = std.mem.indexOfScalar(u8, reference, '#') orelse break :blk null;
-        // Only a reference into this document names a target.
-        if (std.mem.trim(u8, reference[0..hash], " \t\r\n").len != 0) break :blk null;
-        break :blk element_references.byId(element, reference[hash + 1 ..]);
-    } else interfaces.Node.get_parentElement(element) catch null;
+    const target: ?*runtime.Instance = if (reflected_with_fallback.value(element, "href", xlink_namespace) catch null) |_|
+        if (hrefId(element)) |id| element_references.byId(element, id) else null
+    else
+        interfaces.Node.get_parentElement(element) catch null;
     const resolved = target orelse return;
     if (svgName(resolved) == null or !isConnected(resolved)) return;
     state.target = Link.to(resolved);
+}
+
+/// The element that a base's `id` names for `element`: one of its own tree; and
+/// for an instance in the tree of a `use` element, where that has none, the one
+/// that its original names ("all animation elements, in the document or in the
+/// shadow trees, which are timed to begin or end in response to an event on
+/// another element identified by its id attribute", SVG 2 5.5.4).
+fn baseById(element: *runtime.Instance, id: []const u8) ?*runtime.Instance {
+    var at = element;
+    while (true) {
+        if (element_references.byId(at, id)) |found| return found;
+        at = svg_use_shadow.useHostOfRoot((instance_bridge.getNodeBase(at) orelse return null).getRoot()) orelse return null;
+    }
 }
 
 /// Connect each syncbase condition to the animation element its id names
@@ -749,23 +1078,18 @@ fn resolveTarget(state: *AnimationState) void {
 /// ConnectSyncBase).
 fn connectSyncBases(state: *AnimationState) void {
     for (state.timed.sync_conditions.items, 0..) |condition, i| {
-        const base_element = element_references.byId(state.element, condition.base_id);
+        const base_element = baseById(state.element, condition.base_id);
         const base_state: ?*AnimationState = if (base_element) |b| stateOf(b) else null;
         state.timed.connectSyncBase(i, if (base_state) |b| &b.timed else null) catch continue;
     }
 }
 
-/// An animation element joined `container`: the syncbase conditions of its
-/// other elements that named no element yet look again - the id may be the
-/// new element's (Blink observes the ids, IdTargetObserver).
-fn connectPendingSyncBases(container: *TimeContainer) void {
-    for (container.elements.items) |timed_element| {
-        for (timed_element.sync_conditions.items) |condition| {
-            if (condition.base != null) continue;
-            connectSyncBases(AnimationState.fromTimed(timed_element));
-            break;
-        }
-    }
+/// Listen at the eventbase element of each event value: the element that its id
+/// names, of any namespace, or the target element.
+fn connectEvents(state: *AnimationState) void {
+    for (state.events) |events| for (events) |*event| {
+        event.listenAt(if (event.base_id.len != 0) baseById(state.element, event.base_id) else targetElement(state));
+    };
 }
 
 // ============================================================================
@@ -911,22 +1235,81 @@ fn fireRepeatN(element: *runtime.Instance) void {
 
 /// The current time of `state`'s timeline, in seconds (0 off any).
 pub fn currentTime(state: *AnimationState) f32 {
-    const container = state.timed.container orelse return 0;
+    const container = &(timelineOfAnimation(state) orelse return 0).container;
     const document = documentOf(state.element) orelse return 0;
     const now = documentNow(document) orelse return @floatCast(container.latest_update_time.seconds());
     return @floatCast(container.elapsed(now).seconds());
 }
 
 /// beginElementAt(offset) / endElementAt(offset): an instance time at the
-/// current time plus `offset`.
+/// current time plus `offset`, for the instances of the element too, which no
+/// script reaches (Blink's PropagateInstanceTimeToInstances; Firefox leaves them
+/// as they are).
 pub fn addScriptInstanceTime(state: *AnimationState, which: parse.BeginOrEnd, offset: f32) void {
-    const document = documentOf(state.element);
-    const at = state.timed.elapsed(nowOf(state.element)).add(Time.fromSeconds(offset));
-    state.timed.addInstanceTimeAndUpdate(which, at, .script) catch return;
-    if (document) |d| {
-        refreshValues(d);
-        requestFrameIfNeeded(d);
+    const document = documentOf(state.element) orelse return;
+    const now = documentNow(document) orelse Time.zero;
+    addSharedTime(state, document, which, .fromSeconds(offset), .script, now);
+    refreshValues(document);
+    requestFrameIfNeeded(document);
+}
+
+/// An instance time of `state`'s element `offset` from now, and of its instances.
+fn addSharedTime(state: *AnimationState, document: *runtime.Instance, which: parse.BeginOrEnd, offset: Time, origin: timed.Origin, now: Time) void {
+    state.timed.addInstanceTimeAndUpdate(which, state.timed.elapsed(now).add(offset), origin) catch return;
+    if (!state.has_instances) return;
+    const known = documentState(document, false) orelse return;
+    for (known.timelines.items) |link| {
+        const timeline = if (link.isLive()) timelineOf(link.instance, false) orelse continue else continue;
+        // (Nothing that this does takes an element off a timeline.)
+        for (timeline.container.elements.items) |timed_element| {
+            const original = AnimationState.fromTimed(timed_element).original orelse continue;
+            if (original.instance != state.element or !original.isLive()) continue;
+            timed_element.addInstanceTimeAndUpdate(which, timed_element.elapsed(now).add(offset), origin) catch return;
+        }
     }
+}
+
+/// `copy` was made of `element` for the tree of a `use` element
+/// (dom.svg_use_shadow): an instance of the animation, if it is one, that plays
+/// in that tree.
+///
+/// DEPARTURE (docs/deviations.md): SVG 2 5.5.4 has the user agent "generate an
+/// element instance" of an animation that is not in what the `use` element shows
+/// and targets an element of it. There is none here, as in Chrome 159 and
+/// Firefox 162: the original moves and its picture does not.
+pub fn instanceMade(copy: *runtime.Instance, element: *runtime.Instance) void {
+    const original = stateOf(element) orelse return;
+    const state = stateOf(copy) orelse return;
+    state.original = Link.to(element);
+    original.has_instances = true;
+}
+
+/// The timeline that `state`'s element is on, whether it plays or not.
+fn timelineOfAnimation(state: *AnimationState) ?*Timeline {
+    const link = state.timeline_svg orelse return null;
+    return if (link.isLive()) timelineOf(link.instance, false) else null;
+}
+
+/// A hyperlink to `element` was followed: nothing where it is no animation
+/// element. SMIL Animation 3.6.5, which SVG Animations 2 2.3 makes SVG's: the
+/// timeline goes to where the animation begins, and if that is not known it
+/// begins now.
+///
+/// So in Firefox, by any link and at any navigation to the fragment
+/// (PresShell::GoToAnchor -> SVGAnimationElement::ActivateByHyperlink). Chrome
+/// and Safari know it of an `a` element of SVG, and begin the animation now
+/// whatever its begin says.
+pub fn followLink(element: *runtime.Instance) void {
+    const state = stateOf(element) orelse return;
+    const container = state.timed.container orelse return;
+    const document = documentOf(element) orelse return;
+    const now = documentNow(document) orelse return;
+    if (state.timed.hyperlinkTime()) |begin| {
+        container.setElapsed(now, .max(begin, .zero));
+        dispatchQueued(container);
+    } else addSharedTime(state, document, .begin, .zero, .link_activation, now);
+    refreshValues(document);
+    requestFrameIfNeeded(document);
 }
 
 /// The target element, while it is still the one resolved and connected.
@@ -1078,6 +1461,7 @@ fn recomputeValues(document: *runtime.Instance, state: *DocumentState) void {
     for (state.styles.items) |*style| style.block.deinit();
     state.styles.clearRetainingCapacity();
     state.computed.clearRetainingCapacity();
+    state.motions.clearRetainingCapacity();
     state.values_dirty = false;
     var attribute_candidates: std.ArrayListUnmanaged(AttributeCandidate) = .empty;
     defer {
@@ -1086,6 +1470,8 @@ fn recomputeValues(document: *runtime.Instance, state: *DocumentState) void {
     }
     var css_candidates: std.ArrayListUnmanaged(CssCandidate) = .empty;
     defer css_candidates.deinit(allocator);
+    var motion_candidates: std.ArrayListUnmanaged(MotionCandidate) = .empty;
+    defer motion_candidates.deinit(allocator);
     for (state.timelines.items) |link| {
         if (!link.isLive()) continue;
         const timeline = timelineOf(link.instance, false) orelse continue;
@@ -1098,8 +1484,10 @@ fn recomputeValues(document: *runtime.Instance, state: *DocumentState) void {
             const target = targetElement(animation) orelse continue;
             const view = element_data.of(animation.element) orelse continue;
             const kind = kindOf(view.name.local_name) orelse continue;
-            // TODO(animateMotion): no value of its own here yet.
-            if (kind == .animate_motion) continue;
+            if (kind == .animate_motion) {
+                motion_candidates.append(allocator, .{ .target = target, .source = timed_element, .time = time }) catch {};
+                continue;
+            }
             const attribute_name = view.findValue(null, "attributeName") orelse continue;
             // SVG Animations 2 2.6: "the implementation must first search
             // through the list of CSS properties for a matching property
@@ -1167,6 +1555,7 @@ fn recomputeValues(document: *runtime.Instance, state: *DocumentState) void {
         }
     }
     foldAttributes(allocator, state, attribute_candidates.items);
+    orderMotions(allocator, state, motion_candidates.items);
     const specified = splitComputed(allocator, state, css_candidates.items);
     var declared: std.ArrayListUnmanaged(Declared) = .empty;
     defer declared.deinit(allocator);
@@ -1181,6 +1570,53 @@ fn recomputeValues(document: *runtime.Instance, state: *DocumentState) void {
         }
     }.lessThan);
     buildStyles(document, state, declared.items);
+}
+
+/// An <animateMotion> that contributes, before they are in order.
+const MotionCandidate = struct { target: *runtime.Instance, source: *TimedElement, time: Time };
+
+fn orderMotions(allocator: Allocator, state: *DocumentState, candidates: []MotionCandidate) void {
+    sorting.stable(MotionCandidate, candidates, {}, struct {
+        fn lessThan(_: void, a: MotionCandidate, b: MotionCandidate) bool {
+            if (a.target != b.target) return @intFromPtr(a.target) < @intFromPtr(b.target);
+            return b.source.isHigherPriorityThan(a.source, a.time);
+        }
+    }.lessThan);
+    for (candidates) |candidate| {
+        const progress = candidate.source.calculateProgress(candidate.time);
+        state.motions.append(allocator, .{
+            .target = Link.to(candidate.target),
+            .animation = Link.to(AnimationState.fromTimed(candidate.source).element),
+            .moment = .{ .fraction = progress.fraction, .repeat = progress.repeat },
+        }) catch return;
+    }
+}
+
+/// Whether a motion moves any element of `document` now.
+pub fn hasMotions(document: *runtime.Instance) bool {
+    const state = documentState(document, false) orelse return false;
+    if (state.timelines.items.len == 0) return false;
+    if (state.values_dirty) recomputeValues(document, state);
+    return state.motions.items.len != 0;
+}
+
+/// The motions that move `element` of `document`, the lowest priority first: BORROWED until the animations next change.
+pub fn motionsOf(document: *runtime.Instance, element: *runtime.Instance) []const MotionLayer {
+    const state = documentState(document, false) orelse return &.{};
+    return entriesOf(MotionLayer, state.motions.items, element);
+}
+
+/// What the attributes of `layer`'s element say, but for its path (motion.Attributes): BORROWED from them.
+pub fn motionAttributes(layer: MotionLayer) ?motion.Attributes {
+    if (!layer.animation.isLive()) return null;
+    const view = element_data.of(layer.animation.instance) orelse return null;
+    const state = stateOf(layer.animation.instance) orelse return null;
+    return .{
+        .spec = valueAttributes(view),
+        .key_points = view.findValue(null, "keyPoints"),
+        .rotate = view.findValue(null, "rotate"),
+        .simple_duration_indefinite = state.timed.simpleDuration().isIndefinite(),
+    };
 }
 
 /// Whether `name` is a presentation attribute of the transform property.
@@ -1386,6 +1822,7 @@ fn layerValue(allocator: Allocator, layer: AttributeCandidate, below: ?[]const u
             const progress = layer.source.calculateProgress(layer.time);
             return svg_animation_values.animateTransformValue(allocator, view.findValue(null, "type"), &function, progress.fraction, progress.repeat, below);
         },
+        // It has no attribute to give a value to.
         .animate_motion => return null,
     }
 }
@@ -1446,7 +1883,15 @@ fn splitComputed(allocator: Allocator, state: *DocumentState, candidates: []CssC
 /// <animate> element) describe, for a target type with or without addition;
 /// null when the animation has no effect (SMIL Animation 3.4).
 fn animationFunction(allocator: Allocator, view: anytype, timed_element: *const TimedElement, supports_addition: bool) ?animation_function.Function {
-    return animation_function.Function.init(allocator, .{
+    return animation_function.Function.init(allocator, valueAttributes(view), .{
+        .supports_addition = supports_addition,
+        .simple_duration_indefinite = timed_element.simpleDuration().isIndefinite(),
+    }) catch null;
+}
+
+/// The animation value and addition attributes of an animation element, BORROWED from them.
+fn valueAttributes(view: anytype) animation_function.Spec {
+    return .{
         .values = view.findValue(null, "values"),
         .from = view.findValue(null, "from"),
         .to = view.findValue(null, "to"),
@@ -1456,10 +1901,7 @@ fn animationFunction(allocator: Allocator, view: anytype, timed_element: *const 
         .key_splines = view.findValue(null, "keySplines"),
         .additive = view.findValue(null, "additive"),
         .accumulate = view.findValue(null, "accumulate"),
-    }, .{
-        .supports_addition = supports_addition,
-        .simple_duration_indefinite = timed_element.simpleDuration().isIndefinite(),
-    }) catch null;
+    };
 }
 
 /// The animation value and addition attributes (SVG Animations 2 2.10, 2.11).
@@ -1826,11 +2268,11 @@ const ValueComputer = struct {
     is_color: bool,
     cascader: effect_stack.Cascader,
 
-    /// The property's value in `style` as SMIL combines it, OWNED; null for
-    /// a color property whose value is no color.
-    fn fromStyle(self: ValueComputer, style: *const css.computed_style.ComputedStyle) ?css_values.Value {
+    /// The property's value in `style` as SMIL combines it, OWNED: a color as
+    /// one, unless it is none (`fill="none"`).
+    fn fromStyle(self: ValueComputer, style: *const css.computed_style.ComputedStyle) css_values.Value {
         const value = style.get(self.longhand);
-        if (self.is_color) return css_values.colorOf(value, style.get(.color));
+        if (self.is_color) if (css_values.colorOf(value, style.get(.color))) |color| return color;
         value.retain();
         return .{ .css = value };
     }
@@ -1878,15 +2320,23 @@ fn refreshValues(document: *runtime.Instance) void {
 /// Number `container`'s elements in tree order (the sandwich's tie-break).
 fn numberInTreeOrder(svg: *runtime.Instance, container: *TimeContainer) void {
     container.document_order_dirty = false;
-    const root = instance_bridge.getNodeBase(svg) orelse return;
     var index: u32 = 0;
+    numberBelow(instance_bridge.getNodeBase(svg) orelse return, &index);
+}
+
+/// The animation elements below `root` have the numbers from `index` on, those
+/// of what a `use` element shows among them.
+fn numberBelow(root: *NodeBase, index: *u32) void {
     var at: ?*NodeBase = root.firstChild();
     while (at) |node| : (at = nextInTree(node, root)) {
         if (node.node_type != 1) continue;
         const element = instanceOf(node) orelse continue;
-        const state = stateOf(element) orelse continue;
-        state.timed.document_order_index = index;
-        index += 1;
+        if (stateOf(element)) |state| {
+            state.timed.document_order_index = index.*;
+            index.* += 1;
+        } else if (std.mem.eql(u8, svgName(element) orelse continue, "use")) {
+            if (svg_use_shadow.presentRootOf(node)) |shown| numberBelow(shown.parent_node.?, index);
+        }
     }
 }
 

@@ -214,6 +214,7 @@ pub fn installHooks() void {
         .revision = &environmentRevision,
     });
     dom.style.hooks.install(.{ .layout_changed = &layoutChanged, .layout_of = &@import("layout_reads.zig").forStyles, .text_metrics = &textMetrics });
+    dom.svg_conditions.install(&@import("layout_reads.zig").prefersLanguage);
 }
 
 /// Protocol 6.9 textMetrics, for the lengths that are made of a font's figures (dom.style.font_figures; GitHub #1207).

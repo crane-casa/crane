@@ -98,7 +98,12 @@ pub fn parse(options: properties.ParseOptions, namespace: []const u8, element: [
         // command containing the first error".
         const valid = try @import("path_values.zig").parsePrefix(options.allocator, text);
         defer options.allocator.free(valid);
-        if (valid.len == 0) return false;
+        if (valid.len == 0) {
+            // An empty one is the value none (Chrome 159, Firefox 162), which an animation can come from or go to; one that begins with an
+            // error is no value.
+            if (std.mem.trim(u8, text, " \t\n\r\x0c").len != 0) return false;
+            return properties.parseDeclaration(context, property, "none", out);
+        }
         var wrapped: std.ArrayList(u8) = .empty;
         defer wrapped.deinit(options.allocator);
         try wrapped.appendSlice(options.allocator, "path(");

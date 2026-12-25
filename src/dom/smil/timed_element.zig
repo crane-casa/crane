@@ -40,11 +40,36 @@ pub const BeginOrEnd = parse.BeginOrEnd;
 /// Where an instance time came from (SMIL Animation 3.6.8: event values,
 /// DOM method calls and syncbase values are cleared or kept by different
 /// rules).
-pub const Origin = enum(u3) { attribute, script, event, syncbase, repeat, link_activation };
+pub const Origin = enum(u3) {
+    attribute,
+    script,
+    /// An event at the element's own target.
+    event,
+    /// One at an element that the attribute names.
+    named_event,
+    syncbase,
+    repeat,
+    link_activation,
+
+    /// Whether the instances of the animation in the trees of `use` elements
+    /// have such a time too (`TimedElement.takeShared`). An event at the target is
+    /// that element's alone: "each animation element is only triggered by its own
+    /// target" (SVG 2 5.5.4).
+    fn isShared(self: Origin) bool {
+        return switch (self) {
+            .script, .named_event, .link_activation => true,
+            .attribute, .event, .syncbase, .repeat => false,
+        };
+    }
+};
 
 pub const InstanceTime = struct {
     time: Time,
     origin: Origin,
+    /// The syncbase condition (`SyncBaseCondition.id`) that has this time of
+    /// the current interval of its base, and moves it when that changes; 0 for
+    /// a time that stands.
+    condition: u32 = 0,
 };
 
 /// A begin or end instance time list, kept sorted ("The lists are maintained
@@ -67,9 +92,43 @@ pub const InstanceTimeList = struct {
         while (position < self.items.items.len and self.items.items[position].time.lessThan(time)) position += 1;
         var i = position;
         while (i < self.items.items.len and self.items.items[i].time.eql(time)) : (i += 1) {
-            if (self.items.items[i].origin == origin) return;
+            if (self.items.items[i].origin == origin and self.items.items[i].condition == 0) return;
         }
         try self.items.insert(allocator, position, .{ .time = time, .origin = origin });
+    }
+
+    /// The time that the syncbase condition `condition` has of its base's
+    /// current interval is `time` now, or none. Whether it was another.
+    fn move(self: *InstanceTimeList, allocator: Allocator, condition: u32, time: ?Time) Allocator.Error!bool {
+        const before = self.indexOf(condition);
+        if (before) |index| {
+            if (time) |to| if (to.eql(self.items.items[index].time)) return false;
+            _ = self.items.orderedRemove(index);
+        }
+        const to = time orelse return before != null;
+        var position: usize = 0;
+        while (position < self.items.items.len and self.items.items[position].time.lessThan(to)) position += 1;
+        try self.items.insert(allocator, position, .{ .time = to, .origin = .syncbase, .condition = condition });
+        return true;
+    }
+
+    /// The interval that `condition` has its time of is over: the time stands.
+    fn settle(self: *InstanceTimeList, condition: u32) void {
+        const index = self.indexOf(condition) orelse return;
+        const settled = self.items.items[index];
+        for (self.items.items) |item| {
+            // (One time is enough.)
+            if (item.condition == 0 and item.origin == settled.origin and item.time.eql(settled.time)) {
+                _ = self.items.orderedRemove(index);
+                return;
+            }
+        }
+        self.items.items[index].condition = 0;
+    }
+
+    fn indexOf(self: *const InstanceTimeList, condition: u32) ?usize {
+        for (self.items.items, 0..) |item, index| if (item.condition == condition) return index;
+        return null;
     }
 
     pub fn removeWithOrigin(self: *InstanceTimeList, origin: Origin) void {
@@ -147,6 +206,8 @@ pub const IncludeRepeats = enum { include, exclude };
 /// connected to.
 pub const SyncBaseCondition = struct {
     which: BeginOrEnd,
+    /// Its number among those that its element ever had (`InstanceTime.condition`).
+    id: u32,
     /// "begin", "end" or "repeat".
     symbol: Symbol,
     offset: Time,
@@ -158,6 +219,8 @@ pub const SyncBaseCondition = struct {
     pub const Symbol = enum(u2) { begin, end, repeat };
 };
 
+/// The most instance times that a list keeps of those that are past, but for
+/// those that its attribute says: Blink's and Gecko's figure.
 const max_instance_times = 100;
 
 pub const TimedElement = struct {
@@ -166,6 +229,7 @@ pub const TimedElement = struct {
     end_times: InstanceTimeList = .{},
     /// The syncbase and repeat conditions of the begin and end lists.
     sync_conditions: std.ArrayListUnmanaged(SyncBaseCondition) = .empty,
+    last_condition: u32 = 0,
     /// The timed elements whose conditions name this one as syncbase.
     dependents: std.ArrayListUnmanaged(*TimedElement) = .empty,
     has_end_event_conditions: bool = false,
@@ -269,7 +333,8 @@ pub const TimedElement = struct {
             const symbol: SyncBaseCondition.Symbol = if (condition.repeat != null) .repeat else if (std.mem.eql(u8, condition.name, "begin")) .begin else .end;
             const base_id = try self.allocator.dupe(u8, condition.base_id);
             errdefer self.allocator.free(base_id);
-            try self.sync_conditions.append(self.allocator, .{ .which = which, .symbol = symbol, .offset = condition.offset, .repeat = condition.repeat orelse 0, .base_id = base_id });
+            self.last_condition += 1;
+            try self.sync_conditions.append(self.allocator, .{ .which = which, .id = self.last_condition, .symbol = symbol, .offset = condition.offset, .repeat = condition.repeat orelse 0, .base_id = base_id });
         }
         self.instance_lists_have_changed = true;
         return list;
@@ -431,14 +496,9 @@ pub const TimedElement = struct {
         return .unresolved;
     }
 
-    fn setNewInterval(self: *TimedElement, interval: Interval) void {
-        self.interval = interval;
-        self.notifyDependents(.{ .origin = .syncbase, .begin = interval.begin, .end = interval.end });
-    }
-
     fn setNewIntervalEnd(self: *TimedElement, end: Time) void {
         self.interval.end = end;
-        self.notifyDependents(.{ .origin = .syncbase, .begin = self.interval.begin, .end = end });
+        self.notifyDependents(.{ .interval = .{ .is = self.interval } });
     }
 
     /// The end of the interval this element played last, to find the next
@@ -454,22 +514,23 @@ pub const TimedElement = struct {
     /// An instance list changed or a duration attribute did: a current
     /// interval that has not begun is resolved again; one that is playing
     /// gets its end re-evaluated (3.6.8 "Waiting to begin the interval",
-    /// "Active time - playing an interval").
-    fn discardOrRevalidateCurrentInterval(self: *TimedElement, presentation_time: Time) void {
-        if (!self.interval.isResolved()) return;
+    /// "Active time - playing an interval"). Whether there is none any more.
+    fn discardOrRevalidateCurrentInterval(self: *TimedElement, presentation_time: Time) bool {
+        if (!self.interval.isResolved()) return false;
         if (self.interval.beginsAfter(presentation_time)) {
             self.interval = .unresolved;
-            return;
+            return true;
         }
         if (self.interval.endsAfter(presentation_time)) {
             const new_end = self.resolveActiveEnd(self.interval.begin);
             if (new_end.isUnresolved()) {
                 self.interval = .unresolved;
                 if (!self.previous_interval.isResolved()) self.is_waiting_for_first_interval = true;
-                return;
+                return true;
             }
             if (!new_end.eql(self.interval.end)) self.setNewIntervalEnd(new_end);
         }
+        return false;
     }
 
     /// "Interaction with restart semantics" case 1: while playing with
@@ -492,41 +553,53 @@ pub const TimedElement = struct {
     /// after a change, end it for a restart, and find the next one when it
     /// ended (3.6.8 "End of an interval").
     pub fn updateInterval(self: *TimedElement, presentation_time: Time) void {
+        self.updateIntervalOnce(presentation_time);
+        // What came back while it told its dependents: with `end="b.begin"`,
+        // where `b` begins with this element, it has an end now. Once: a cycle
+        // that goes on goes on as its times come (3.6.8, "Cyclic dependencies
+        // in the timegraph").
+        if (self.instance_lists_have_changed) self.updateIntervalOnce(presentation_time);
+    }
+
+    fn updateIntervalOnce(self: *TimedElement, presentation_time: Time) void {
+        var discarded = false;
         if (self.instance_lists_have_changed or self.interval_needs_revalidation) {
             self.instance_lists_have_changed = false;
             self.interval_needs_revalidation = false;
-            self.discardOrRevalidateCurrentInterval(presentation_time);
+            discarded = self.discardOrRevalidateCurrentInterval(presentation_time);
         }
-        if (!self.handleIntervalRestart(presentation_time)) return;
-        const begin_after = self.lastIntervalEndTime();
-        const next = self.resolveInterval(begin_after, presentation_time);
-        if (next.eql(self.interval)) return;
-        self.interval_has_changed = true;
-        if (self.interval.isResolved()) self.previous_interval = self.interval;
-        // No more intervals: wait for an event to give a new instance time.
-        if (!next.isResolved()) {
-            self.interval = next;
+        const next = if (self.handleIntervalRestart(presentation_time)) self.resolveInterval(self.lastIntervalEndTime(), presentation_time) else self.interval;
+        if (next.eql(self.interval)) {
+            // "The interval must be deleted and all dependent instance times
+            // must be removed".
+            if (discarded) self.notifyDependents(.{ .interval = .{ .is = .unresolved } });
             return;
         }
-        self.setNewInterval(next);
+        self.interval_has_changed = true;
+        const over = self.interval.isResolved();
+        if (over) self.previous_interval = self.interval;
+        self.interval = next;
+        self.notifyDependents(.{ .interval = .{ .is = next, .follows = over } });
+        // No more intervals: wait for an event to give a new instance time.
+        if (!next.isResolved()) return;
         self.pruneOldInstanceTimes(&self.begin_times);
         self.pruneOldInstanceTimes(&self.end_times);
     }
 
     /// Script-made instance times before the last interval's end can no
-    /// longer begin or end anything; the lists keep at most 100 of them.
+    /// longer begin or end anything. Of the others that are past, an event's
+    /// at every move of the pointer or one of each interval of a base, the
+    /// lists keep the last 100: a seek back finds them.
     fn pruneOldInstanceTimes(self: *TimedElement, times: *InstanceTimeList) void {
         if (self.previous_interval.isResolved()) times.removeBeforeWithOrigin(self.previous_interval.end, .script);
         while (times.items.items.len > max_instance_times) {
-            var removed = false;
-            for (times.items.items, 0..) |item, i| {
-                if (item.origin != .script) continue;
-                if (item.time.eql(self.interval.begin) or item.time.eql(self.previous_interval.begin) or item.time.eql(self.previous_interval.end)) continue;
-                _ = times.items.orderedRemove(i);
-                removed = true;
-                break;
-            }
-            if (!removed) break;
+            const oldest = for (times.items.items, 0..) |item, i| {
+                if (!item.time.lessThan(self.interval.begin)) return;
+                if (item.origin == .attribute or item.condition != 0) continue;
+                if (item.time.eql(self.previous_interval.begin) or item.time.eql(self.previous_interval.end)) continue;
+                break i;
+            } else return;
+            _ = times.items.orderedRemove(oldest);
         }
     }
 
@@ -570,7 +643,7 @@ pub const TimedElement = struct {
             if (!skip_repeat) {
                 const progress = self.calculateProgress(time);
                 if (progress.repeat != 0 and progress.repeat != self.last_progress.repeat) {
-                    self.notifyDependents(.{ .origin = .repeat, .repeat = progress.repeat, .begin = time, .end = .unresolved });
+                    self.notifyDependents(.{ .repeat = .{ .count = progress.repeat, .time = time } });
                     events.repeat = true;
                 }
                 self.last_progress = progress;
@@ -669,6 +742,16 @@ pub const TimedElement = struct {
         self.last_progress = .{};
     }
 
+    /// Off the timeline because conditional processing excludes the element: it
+    /// has played nothing, and what a dependent has of it never comes ("if the
+    /// element referenced by the Idref is ignored [...] (e.g. if it specifies
+    /// test attributes that evaluate false), the associated time value [...] will
+    /// be considered invalid", SMIL 3.0, "ID-Reference values").
+    pub fn exclude(self: *TimedElement) void {
+        self.reset();
+        self.notifyDependents(.{ .interval = .{ .is = .unresolved } });
+    }
+
     // ------------------------------------------------------------------
     // Instance times from outside: DOM methods, events, syncbases
     // ------------------------------------------------------------------
@@ -690,12 +773,29 @@ pub const TimedElement = struct {
         self.instanceListChanged();
     }
 
+    /// This element is an instance of `original`, whose timeline is `shift`
+    /// behind this one's: what script, a hyperlink or an event at an element that
+    /// it names has made of the one counts for the other (Blink
+    /// SVGSMILElement::ImportInstanceTimes).
+    pub fn takeShared(self: *TimedElement, original: *const TimedElement, shift: Time) void {
+        for ([_]BeginOrEnd{ .begin, .end }) |which| {
+            const times = if (which == .begin) &original.begin_times else &original.end_times;
+            for (times.items.items) |item| if (item.origin.isShared()) {
+                self.addInstanceTime(which, item.time.add(shift), item.origin) catch return;
+            };
+        }
+    }
+
     /// The instance lists changed: update the interval now, and have the
     /// container's next update raise the events.
     fn instanceListChanged(self: *TimedElement) void {
         const current = if (self.container) |container| container.latest_update_time else Time.zero;
         const was_active = self.active_state == .active;
+        const played = self.interval;
         self.updateInterval(current);
+        // It goes on as it did: the update of this very time may have been, and
+        // what it raised is not raised again.
+        if (was_active and self.interval.eql(played)) return;
         // The state just before the current time, so that the next update
         // sees the transition and raises its events.
         const previous_time = current.sub(.epsilon);
@@ -706,19 +806,22 @@ pub const TimedElement = struct {
         if (self.container) |container| {
             const next = if (self.previous_interval.isResolved() and self.previous_interval.endsAfter(previous_time))
                 self.previous_interval.end
+            else if (self.interval_has_changed and !(self.interval.isResolved() and self.interval.beginsAfter(current)))
+                // It began before now, as at an event with an offset back (SMIL
+                // Animation 3.6.4), or was over by now: it is active, or frozen,
+                // from now on, as in Firefox. In Chrome nothing comes of it.
+                current
             else
                 self.computeNextIntervalTime(previous_time, .include);
             container.reschedule(self, next);
         }
     }
 
-    /// The begin or end attribute changed (`setBeginOrEnd`): the interval is
-    /// re-evaluated now, on a timeline (Blink ParseAttribute's
-    /// InstanceListChanged).
-    pub fn instanceListsChanged(self: *TimedElement) void {
-        if (self.container == null) return;
-        self.instance_lists_have_changed = true;
-        self.instanceListChanged();
+    /// The begin or end attribute may have changed (`setBeginOrEnd`), or a
+    /// syncbase: the interval is re-evaluated now, on a timeline (Blink
+    /// ParseAttribute's InstanceListChanged).
+    pub fn instanceListsMayHaveChanged(self: *TimedElement) void {
+        if (self.container != null and self.instance_lists_have_changed) self.instanceListChanged();
     }
 
     /// A duration attribute changed: the container re-evaluates the interval
@@ -743,14 +846,13 @@ pub const TimedElement = struct {
         return self.active_state == .active and container.started;
     }
 
-    /// What a notice to dependents carries (3.6.8: a new interval, or a
-    /// repeat).
-    pub const Notice = struct {
-        origin: Origin,
-        repeat: u32 = 0,
-        /// The interval's begin, or the repeat's time.
-        begin: Time,
-        end: Time,
+    /// What is told to dependents (SMIL Animation 3.6.8).
+    pub const Notice = union(enum) {
+        /// The current interval, `.unresolved` for none, is a new one or
+        /// another than it was. `follows`: the one before it is over.
+        interval: struct { is: Interval, follows: bool = false },
+        /// The element repeats for the `count`-th time, at `time`.
+        repeat: struct { count: u32, time: Time },
     };
 
     fn notifyDependents(self: *TimedElement, notice: Notice) void {
@@ -759,53 +861,82 @@ pub const TimedElement = struct {
         if (self.is_notifying_dependents) return;
         self.is_notifying_dependents = true;
         defer self.is_notifying_dependents = false;
-        for (self.dependents.items) |dependent| dependent.createInstanceTimesFromSyncBase(self, notice);
+        for (self.dependents.items) |dependent| dependent.hearSyncBase(self, notice);
     }
 
-    /// A syncbase this element depends on got a new interval or repeated:
-    /// an instance time for each condition that names it.
-    fn createInstanceTimesFromSyncBase(self: *TimedElement, base: *TimedElement, notice: Notice) void {
-        var added = false;
+    /// A syncbase of this element has another interval, or repeats: each
+    /// condition that names it has an instance time of that.
+    ///
+    /// "If an instance time was defined as syncbase-values, the instance time
+    /// will maintain a time dependency relationship to the associated interval
+    /// for the syncbase element. This means that if the associated begin or end
+    /// time of the syncbase current interval changes, then the dependent instance
+    /// time for this element will change as well." So in Firefox; in Chrome and
+    /// Safari the time that was said before stays beside the new one, and the
+    /// element begins at a time that nothing says any more.
+    fn hearSyncBase(self: *TimedElement, base: *TimedElement, notice: Notice) void {
         for (self.sync_conditions.items) |condition| {
             if (condition.base != base) continue;
-            var time: Time = .unresolved;
-            if (notice.origin == .syncbase) {
-                time = switch (condition.symbol) {
-                    .begin => notice.begin.add(condition.offset),
-                    .end => notice.end.add(condition.offset),
-                    .repeat => .unresolved,
-                };
-            } else {
-                if (condition.symbol != .repeat or notice.repeat != condition.repeat) continue;
-                time = notice.begin.add(condition.offset);
-            }
-            if (!time.isFinite()) continue;
-            self.addInstanceTime(condition.which, time, notice.origin) catch continue;
-            added = true;
+            const times = self.timesOf(condition.which);
+            const changed = switch (notice) {
+                .interval => |told| changed: {
+                    if (told.follows) times.settle(condition.id);
+                    const time = switch (condition.symbol) {
+                        .begin => told.is.begin,
+                        .end => told.is.end,
+                        .repeat => continue,
+                    }.add(condition.offset);
+                    break :changed times.move(self.allocator, condition.id, if (time.isFinite()) time else null) catch continue;
+                },
+                .repeat => |told| changed: {
+                    const time = told.time.add(condition.offset);
+                    if (condition.symbol != .repeat or told.count != condition.repeat or !time.isFinite()) continue;
+                    times.insertSortedAndUnique(self.allocator, time, .repeat) catch continue;
+                    break :changed true;
+                },
+            };
+            if (changed) self.instance_lists_have_changed = true;
         }
-        if (!added or self.is_notifying_dependents) return;
-        self.instanceListChanged();
+        // An element that is telling its own dependents is being updated: that
+        // update reads the lists again (`updateInterval`).
+        if (self.instance_lists_have_changed and !self.is_notifying_dependents) self.instanceListChanged();
+    }
+
+    fn timesOf(self: *TimedElement, which: BeginOrEnd) *InstanceTimeList {
+        return if (which == .begin) &self.begin_times else &self.end_times;
     }
 
     /// Connect the syncbase condition at `index` to `base`, the timed
-    /// element its id names (null: none), as it changed.
+    /// element its id names (null: none), as it changed. An element may be its
+    /// own base: `begin="0s; a.end + 1s"` on `a` begins again for ever.
     pub fn connectSyncBase(self: *TimedElement, index: usize, base: ?*TimedElement) Allocator.Error!void {
         const condition = &self.sync_conditions.items[index];
         if (condition.base == base) return;
         if (condition.base != null) self.disconnectSyncBaseAt(index);
         const target = base orelse return;
-        if (target == self) return;
-        condition.base = target;
         if (std.mem.indexOfScalar(*TimedElement, target.dependents.items, self) == null) try target.dependents.append(target.allocator, self);
+        condition.base = target;
         // A syncbase with a current interval gives its time at once.
-        if (target.interval.isResolved()) self.createInstanceTimesFromSyncBase(target, .{ .origin = .syncbase, .begin = target.interval.begin, .end = target.interval.end });
+        if (target.interval.isResolved()) self.hearSyncBase(target, .{ .interval = .{ .is = target.interval } });
     }
 
+    /// What has happened to the base stands, and what it was to do does not come
+    /// from an element that is gone, or that is no base any more: as in Firefox.
+    /// In Chrome and Safari it does.
     fn disconnectSyncBaseAt(self: *TimedElement, index: usize) void {
-        const base = self.sync_conditions.items[index].base orelse return;
-        self.sync_conditions.items[index].base = null;
+        const condition = &self.sync_conditions.items[index];
+        const base = condition.base orelse return;
+        condition.base = null;
+        const times = self.timesOf(condition.which);
+        const happened = !base.interval.isResolved() or (condition.symbol == .begin and base.active_state == .active);
+        if (happened) {
+            times.settle(condition.id);
+        } else if (times.move(self.allocator, condition.id, null) catch unreachable) {
+            // (Nothing is inserted, so nothing can fail.)
+            self.instance_lists_have_changed = true;
+        }
         // Still a dependent through another condition?
-        for (self.sync_conditions.items) |condition| if (condition.base == base) return;
+        for (self.sync_conditions.items) |other| if (other.base == base) return;
         if (std.mem.indexOfScalar(*TimedElement, base.dependents.items, self)) |i| _ = base.dependents.swapRemove(i);
     }
 
@@ -817,6 +948,15 @@ pub const TimedElement = struct {
 
     pub fn disconnectSyncBases(self: *TimedElement) void {
         for (0..self.sync_conditions.items.len) |i| self.disconnectSyncBaseAt(i);
+    }
+
+    /// Where a hyperlink to this element takes its timeline (SMIL Animation
+    /// 3.6.5): "to the (current) begin time of the element" that is active, else
+    /// "to the earliest resolved begin time"; null where none is resolved.
+    pub fn hyperlinkTime(self: *const TimedElement) ?Time {
+        if (self.active_state == .active) return self.interval.begin;
+        for (self.begin_times.items.items) |item| if (item.time.isFinite()) return item.time;
+        return null;
     }
 
     /// The current presentation time of this element's timeline (0 when it

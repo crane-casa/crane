@@ -16,6 +16,13 @@
 //! - <number>, <length-percentage>, the length list and path data: CSS
 //!   Values 4 3's combinations of the computed values (css.interpolation),
 //!   scaled by extrapolating the interpolation (it is linear in p).
+//! - Two values that have nothing between them - paths of other commands, a
+//!   path, a dash array or a color and `none` - are the first until the middle
+//!   and the second from there (SVG 2 9.3.2, of path data: "the values must be
+//!   interpolated using the discrete animation type"), as CSS's own animations
+//!   have them and Firefox. In Chrome a paint and a dash array of `none` are no
+//!   value, and the animation has no effect. Nothing is added to one: such an
+//!   animation "must not produce an effect value".
 //!
 //! Every Value here is OWNED by whoever holds it (`Ops.release`); the `css`
 //! case holds one reference.
@@ -36,9 +43,7 @@ pub const Value = union(enum) {
 
 /// A computed color value of `longhand` as SMIL combines it; `current` is
 /// the target's computed `color`, for currentcolor. Null when `computed` is
-/// no color (a paint server, `none`): Chrome's and Safari's color type does
-/// not parse it, and the layer has no effect (Blink SVGColorProperty::
-/// SetValueAsString).
+/// no color (a paint server, `none`): a value that no other combines with.
 pub fn colorOf(computed: CssValue, current: CssValue) ?Value {
     if (computed != .color) return null;
     const color = if (computed.color == .current) blk: {
@@ -90,10 +95,9 @@ pub fn distance(a: Value, b: Value) ?f64 {
 }
 
 pub const Error = Allocator.Error || error{
-    /// Two values that do not combine - path data of different commands,
-    /// a path and an empty one: the layer has no effect, as in Chrome
-    /// (Blink SVGPath: "blending and addition both fail", svg/animations/
-    /// animate-path-*-mismatch.tentative.html and -empty-base).
+    /// Two values that have no sum - path data of different commands, a path
+    /// and an empty one: the layer has no effect (svg/animations/
+    /// animate-path-by-*-mismatch.tentative.html and -empty-base).
     NotCombinable,
 };
 
@@ -103,7 +107,10 @@ pub const Ops = struct {
     longhand: Longhand,
 
     pub fn interpolate(self: Ops, a: Value, b: Value, t: f64) Error!Value {
-        return self.mix(a, 1 - t, b, t, t);
+        if (a == .color and b == .color) return colorMix(a.color, 1 - t, b.color, t);
+        // (Discrete where the pair has no smooth combination.)
+        if (a == .css and b == .css) return .{ .css = try interpolation.interpolate(self.allocator, self.longhand, a.css, b.css, t) };
+        return self.retain(if (t < 0.5) a else b);
     }
 
     pub fn add(self: Ops, underlying: Value, value: Value) Error!Value {
@@ -138,19 +145,8 @@ pub const Ops = struct {
         if (v == .css) v.css.release();
     }
 
-    /// `a` * `ka` + `b` * `kb`, with `t` the interpolation's p for CSS values.
-    fn mix(self: Ops, a: Value, ka: f64, b: Value, kb: f64, t: f64) Error!Value {
-        if (a == .color and b == .color) return colorMix(a.color, ka, b.color, kb);
-        if (a == .css and b == .css) {
-            try self.requireCombinable(a.css, b.css);
-            return .{ .css = try interpolation.interpolate(self.allocator, self.longhand, a.css, b.css, t) };
-        }
-        return error.NotCombinable;
-    }
-
-    /// Numbers and lengths always combine; any other pair (path data, a
-    /// dash array) only when CSS gives it a smooth interpolation - never by
-    /// the discrete fallback css.interpolation would take.
+    /// What can be added: numbers and lengths always, any other pair (path
+    /// data, a dash array) only when CSS gives it a smooth interpolation.
     fn requireCombinable(self: Ops, a: CssValue, b: CssValue) Error!void {
         if (simple(a) and simple(b)) return;
         if (!try interpolation.transitionable(self.allocator, self.longhand, a, b)) return error.NotCombinable;
