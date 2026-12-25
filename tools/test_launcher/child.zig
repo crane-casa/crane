@@ -488,6 +488,11 @@ pub const malloc_scribble: ?[2][]const u8 = switch (builtin.os.tag) {
 /// thread of every test process.
 pub const many_browsers_variable = "CRANE_TEST_MANY_BROWSERS";
 
+/// The variable that turns on the Crane test runner's held-loop variant
+/// (tests/test_runner/runner.zig `held_loop_ms`), and says how long, in
+/// milliseconds, a call is held at most.
+pub const held_loop_variable = "CRANE_TEST_HELD_LOOP";
+
 /// What a run adds to every test child's environment.
 pub const EnvironmentOptions = struct {
     /// The test executable is built with ThreadSanitizer (-Dsanitize-thread):
@@ -498,6 +503,8 @@ pub const EnvironmentOptions = struct {
     sanitize_thread: ?SanitizeThread = null,
     /// The many-Browsers variant (`many_browsers_variable`).
     many_browsers: bool = false,
+    /// The held-loop variant (`held_loop_variable`), in milliseconds.
+    held_loop_ms: ?u32 = null,
     /// `--child-env` pairs: set last, so each wins.
     child_env: []const [2][]const u8 = &.{},
 
@@ -967,6 +974,18 @@ test "the test environment under ThreadSanitizer: a race halts the child, with t
     try testing.expectEqualStrings("1", many.get(many_browsers_variable).?);
 }
 
+test "the test environment with the loop held: how long a call is held at most, and nothing without the variant (GitHub #1447)" {
+    const gpa = testing.allocator;
+    var base: std.process.Environ.Map = .init(gpa);
+    defer base.deinit();
+    var plain = try testEnvironment(gpa, &base, .{});
+    defer plain.deinit();
+    try testing.expect(plain.get(held_loop_variable) == null);
+    var held = try testEnvironment(gpa, &base, .{ .held_loop_ms = 500 });
+    defer held.deinit();
+    try testing.expectEqualStrings("500", held.get(held_loop_variable).?);
+}
+
 test "real processes: under ThreadSanitizer a data race halts the test child, and the launcher blames the test that raced" {
     // build.zig compiles tools/test_launcher/tsan_fixture_test.zig with
     // sanitize_thread and passes its path.
@@ -1036,6 +1055,39 @@ test "real processes: a race's report has its functions and lines from the symbo
     try testing.expect(std.mem.indexOf(u8, report, "tsan_fixture_test.zig:") != null);
     try testing.expect(std.mem.indexOf(u8, report, "tsan_fixture_test.test.races") != null);
     try testing.expect(std.mem.indexOf(u8, report, "<null>") == null);
+}
+
+test "real processes: a test child knows for how long the run holds each call of an event loop (GitHub #1447)" {
+    // tests/test_runner_fixture/held_loop_fixture.zig: it passes where the
+    // Crane test runner says 500 ms, and nowhere else.
+    const fixture = @import("launcher_fixture");
+    const gpa = testing.allocator;
+    const io = testing.io;
+    const argv = [_][]const u8{ fixture.held_loop_path, "--listen=-", "--seed=0x1" };
+    const md = try queryMetadata(gpa, io, &argv);
+    defer md.deinit(gpa);
+    try testing.expectEqual(@as(usize, 1), md.names.len);
+    var base: std.process.Environ.Map = .init(gpa);
+    defer base.deinit();
+    for ([_]struct { held: ?u32, want: sched.Status }{
+        .{ .held = null, .want = .fail },
+        .{ .held = 20, .want = .fail },
+        .{ .held = 500, .want = .pass },
+    }) |case| {
+        var env = try testEnvironment(gpa, &base, .{ .held_loop_ms = case.held });
+        defer env.deinit();
+        var all = [_]u32{0};
+        var plan = try @import("plan.zig").make(gpa, &all, .{ .seed = 1, .shuffle = false, .batch_size = 1 });
+        defer plan.deinit(gpa);
+        var exec = try Executor.init(gpa, io, &argv, 60 * std.time.ns_per_s, 1);
+        defer exec.deinit();
+        exec.environ_map = &env;
+        var run = try sched.Run.init(gpa, io, &plan, md.names.len, exec.executor(), .{ .jobs = 1, .alone_runs = 0 });
+        defer run.deinit();
+        try run.execute();
+        errdefer std.debug.print("held {?d}: {t}\n{s}\n", .{ case.held, run.records[0].first, run.records[0].output });
+        try testing.expectEqual(case.want, run.records[0].first);
+    }
 }
 
 test "real processes: the many-Browsers variant runs a busy Browser beside each test, and only with it does a test that assumes it is alone fail" {

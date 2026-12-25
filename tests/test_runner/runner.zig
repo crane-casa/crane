@@ -141,6 +141,11 @@ const runner_threaded_io: Io = Io.Threaded.global_single_threaded.io();
 var neighbour: neighbour_mod.Neighbour = .init(runner_threaded_io, .{ .iterate = busy_browser.iterate });
 var neighbour_wanted = false;
 
+/// The held-loop variant: how long, in milliseconds, a call that turns a
+/// Browser's event loop is held at most, before its first turn. 0: no call is.
+/// src/browser/Browser.zig reads it in a test build (`RunProbe`).
+pub var held_loop_ms: u64 = 0;
+
 comptime {
     // Zig's backends that need the simple runner (std's `need_simple`) are
     // not Crane's: every Crane test executable is built by LLVM.

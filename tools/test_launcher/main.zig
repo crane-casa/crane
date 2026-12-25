@@ -130,6 +130,10 @@ const Args = struct {
     /// budget is fixed to wait on its condition instead (build.zig
     /// suite_configs `tsan_skip`).
     tsan_skip: []const Declared = &.{},
+    /// The held-loop variant (-Dheld-loop=MS; `--held-loop=MS`): each call
+    /// that turns a Browser's event loop loses its own time before its first
+    /// turn, this many milliseconds at most (child.zig `held_loop_variable`).
+    held_loop: ?u32 = null,
     /// Report every non-pass without failing (server.Session.report_only).
     report_only: bool = false,
     /// Verify mode (verify.zig): the tests whose names start with any of
@@ -541,6 +545,16 @@ test "args: a test declared alone carries its reason, and one without a reason i
     try std.testing.expectEqualStrings("its subject is real time", t.tsan_skip[0].reason);
     try std.testing.expectError(error.TsanSkipWithoutReason, Args.parse(arena, &.{ "x", "--tsan-skip=f.test.t" }));
     try std.testing.expectError(error.TsanSkipReasonWithoutTsanSkip, Args.parse(arena, &.{ "x", "--tsan-skip-reason=why" }));
+}
+
+test "args: how long the held loop holds a call at most, and that a hold of no time is refused (GitHub #1447)" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try std.testing.expectEqual(@as(?u32, null), (try Args.parse(arena, &.{"x"})).held_loop);
+    try std.testing.expectEqual(@as(?u32, 500), (try Args.parse(arena, &.{ "x", "--held-loop=500" })).held_loop);
+    // A hold of no time is none: it is asked for by mistake.
+    try std.testing.expectError(error.HeldLoopWithoutTime, Args.parse(arena, &.{ "x", "--held-loop=0" }));
 }
 
 test "args: groups keep their own batch size, and plain prefixes are listed" {

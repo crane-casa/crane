@@ -3607,6 +3607,17 @@ pub fn build(b: *std.Build) void {
         });
         _ = useCraneTestRunner(b, poison_fixture, &engine, "test_poison_fixture", .fail, .per_test, &.{}, false, test_log_level);
         launcher_fixture_options.addOptionPath("poison_path", poison_fixture.getEmittedBin());
+        // What a test build reads of the held-loop variant (tests/
+        // test_runner_fixture/held_loop_fixture.zig; GitHub #1447).
+        const held_fixture = b.addTest(.{
+            .name = "test_held_loop_fixture",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tests/test_runner_fixture/held_loop_fixture.zig"),
+                .target = target,
+            }),
+        });
+        _ = useCraneTestRunner(b, held_fixture, &engine, "test_held_loop_fixture", .fail, .per_test, &.{}, false, test_log_level);
+        launcher_fixture_options.addOptionPath("held_loop_path", held_fixture.getEmittedBin());
         // A test that races, built with ThreadSanitizer: child.zig's tests
         // check that the launcher's TSAN_OPTIONS make the race a crash of
         // its process, blamed on that test (-Dsanitize-thread's contract).
