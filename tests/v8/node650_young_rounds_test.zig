@@ -10,6 +10,7 @@
 const std = @import("std");
 const testing = std.testing;
 const engine = @import("engine");
+const give_up = @import("give_up");
 const v8 = @import("v8");
 const ffi = v8.ffi;
 const Page = @import("evt657_page.zig").Page;
@@ -199,6 +200,39 @@ test "node650: objects that are no nodes count as nodes do" {
     try testing.expect(!ffi.v8_Isolate_RunYoungCollection(isolate, 0, v8.young_rounds.most_grown, null));
     try testing.expect(ffi.v8_Isolate_RunYoungCollection(isolate, 0, 200_000, null));
     try testing.expectEqual(before + 1, collections(&page));
+}
+
+/// The event loop turns, and waits for as long as the engine says, until the engine has had a young collection. False: it says that it has
+/// nothing to come back for, and the loop sleeps.
+fn collectsAtRest(page: *Page) !bool {
+    const before = collections(page);
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the collection of an agent that rests")) {
+        _ = engine.runEngineTasks(page.agent);
+        if (collections(page) != before) return true;
+        if (engine.nextEngineTaskDelay(page.agent) == null) return false;
+    }
+    return error.NoCollection;
+}
+
+test "node650: what an agent's objects hold is collected when its loop has had nothing to do for a while, though it is less than brings one between two tasks" {
+    var page = try Page.make();
+    defer page.end();
+    try ok(page.realm, "for (let i = 0; i < 100; i++) new Event('x'); 'ok'");
+    for (0..3) |_| {
+        try collected(&page);
+        try loopWaits(&page);
+        // (An event holds hundreds of bytes.)
+        try ok(page.realm, "for (let i = 0; i < 4000; i++) new Event('x'); 'ok'");
+        const before = collections(&page);
+        try testing.expect(try collectsAtRest(&page));
+        try testing.expectEqual(before + 1, collections(&page));
+        // Once: the loop is not woken again for the same.
+        try testing.expect(!try collectsAtRest(&page));
+        // Nor for a little.
+        try ok(page.realm, "new Event('x'); 'ok'");
+        try testing.expect(!try collectsAtRest(&page));
+    }
 }
 
 /// What `collectNow()` answered, called by script.

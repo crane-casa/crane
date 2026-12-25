@@ -132,6 +132,34 @@ fn keptAndThenDropped() !void {
     try Tasks.expectOneForFour(try tasks.run(40), 40, "elements again");
 }
 
+/// What the last tasks of a page dropped, less than brings a collection between two of them, and then nothing more to do.
+fn droppedAndRested() !void {
+    var tasks: Tasks = undefined;
+    try tasks.open("{ " ++ kinds[0].make ++ " }");
+    defer tasks.page.close();
+    const page = tasks.page;
+    const agent = page.browser.getAgent() orelse return error.NoAgent;
+    const memory = &page.browser.scope.dom_memory;
+    // counted wait: a round is one more when V8 had a full collection of its own in the last, for what the page kept before.
+    for (0..8) |_| {
+        // (Behind a collection that they brought, two tasks' worth waits.)
+        while ((try tasks.run(1)).youngs == 0) {}
+        const start = memory.held();
+        const seen = try tasks.run(2);
+        const fulls = try number(page, "fullCollections()");
+        const youngs = try number(page, "minorCollections()");
+        if (seen.youngs + seen.fulls != 0 or memory.held() < start + mb) continue;
+        const waiting: give_up.Deadline = .default();
+        while (memory.held() > start + mb / 4) {
+            if (h.engine.nextEngineTaskDelay(agent) == null and try number(page, "minorCollections()") == youngs) return error.TheLoopSleepsOnWhatThePageDropped;
+            if (!waiting.on("what the page dropped")) return error.WhatThePageDroppedStays;
+            _ = try page.browser.runEventLoopBlocking(20);
+        }
+        if (try number(page, "fullCollections()") == fulls) return;
+    }
+    return error.FullCollectionsAlone;
+}
+
 fn number(page: h.Page, source: []const u8) !usize {
     const context = page.browser.current_context orelse return error.NoPage;
     const text = try context.evaluateScriptToString(source, testing.allocator);
@@ -192,6 +220,10 @@ test "node650: elements that the page has changed, and those of a class that it 
 
 test "node650: a page that keeps its elements has few young collections for them, and has them back when it drops the next" {
     try h.onFreshThread(keptAndThenDropped);
+}
+
+test "node650: what the last tasks of a page dropped goes when the page rests, by a young collection" {
+    try h.onFreshThread(droppedAndRested);
 }
 
 /// How many young collections come in twenty turns of the event loop, in each of which the page makes some garbage of the engine's own.
