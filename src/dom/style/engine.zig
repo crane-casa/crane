@@ -3406,6 +3406,24 @@ fn singletonStateWith(engine: *const StyleEngine, document: *runtime.Instance, f
     return .{ .key = key, .focused = focused };
 }
 
+/// Whether `element` matches `:focus`, `focused` what its document designates (`SingletonState`): that element may, and a
+/// shadow host that has it in its shadow tree, or in one inside that. Only they are asked: the answer needs the focus chain
+/// of the whole tab, 3,000 instructions, and a page of custom elements has a host for one element in six.
+fn hasFocus(focused: ?*runtime.Instance, element: *runtime.Instance, node: *const NodeBase) bool {
+    const area = focused orelse return false;
+    if (element == area or node.is_shadow_host and holdsInItsTrees(node, area)) return @import("../focus_matching.zig").matchesFocus(element);
+    if (builtin.mode == .debug and node.is_shadow_host and @import("../node_steps.zig").auditingNow())
+        invariant.assert(!@import("../focus_matching.zig").matchesFocus(element), @src());
+    return false;
+}
+
+/// Whether `element` is in `host`'s shadow tree, or in one inside it.
+fn holdsInItsTrees(host: *const NodeBase, element: *runtime.Instance) bool {
+    var at = instance_bridge.getNodeBase(element) orelse return false;
+    while (@import("../tree_helpers.zig").hostOfShadowRoot(treeRoot(at))) |of| : (at = of) if (of == host) return true;
+    return false;
+}
+
 /// The place of `state` among a document's singletons.
 fn singletonOf(state: pointer_states.State) usize {
     return switch (state) {
@@ -3608,13 +3626,9 @@ const Resolution = struct {
         return if (self.engine.rare) |rare| rare.containers != null else false;
     }
 
-    /// Whether `element` currently matches `:focus` (including a shadow host
-    /// containing the focused element). O(1) when the document has no focused
-    /// element or `element` is neither the focused element nor a shadow host.
+    /// Whether `element` currently matches `:focus` (`hasFocus`).
     fn isFocused(self: *const Resolution, element: *runtime.Instance, node: *const NodeBase) bool {
-        const focused = self.focused_element orelse return false;
-        if (element != focused and !node.is_shadow_host) return false;
-        return @import("../focus_matching.zig").matchesFocus(element);
+        return hasFocus(self.focused_element, element, node);
     }
 
     /// Values 4 §6.1.1: copy available root metrics at the existing root
@@ -5990,11 +6004,7 @@ fn explainInvalid(p: *const Prepared, element: *runtime.Instance, node: *NodeBas
     const state = element_style.existingOf(element) orelse return .has_cache;
     const cached = state.cached orelse return .has_cache;
     if (cached.@"volatile") return .cache_volatile;
-    const is_focused_now = if (p.focused_element) |focused|
-        (element == focused or node.is_shadow_host) and @import("../focus_matching.zig").matchesFocus(element)
-    else
-        false;
-    if (!cached.validFor(p.key, is_focused_now)) return .key_and_focus;
+    if (!cached.validFor(p.key, hasFocus(p.focused_element, element, node))) return .key_and_focus;
     if (cached.animations != animations.effect_stack.reader(element).component(element, null)) return .animations;
     var slotted = false;
     switch (flatParent(node, &slotted)) {
@@ -6054,11 +6064,7 @@ inline fn readerCachedReadCheck(r: *const TreeStyleReader, prepared: *const Prep
     const state = element_style.existingOf(element) orelse return null;
     const cached = state.cached orelse return null;
     if (cached.@"volatile") return null;
-    const is_focused_now = if (prepared.focused_element) |focused|
-        (element == focused or node.is_shadow_host) and @import("../focus_matching.zig").matchesFocus(element)
-    else
-        false;
-    if (!cached.validFor(prepared.key, is_focused_now)) return null;
+    if (!cached.validFor(prepared.key, hasFocus(prepared.focused_element, element, node))) return null;
     if (cached.animations != preparedComponent(prepared, element)) return null;
     if (cached.parent_serial != above.parent_serial) return null;
     // The entry the loop appends after taking the cache: the state below
@@ -10102,8 +10108,7 @@ pub fn isKnownRenderedForFocus(element: *runtime.Instance) bool {
         const e = instanceOf(current) orelse return false;
         const state = element_style.existingOf(e) orelse return false;
         const cached = if (state.cached) |*c| c else return false;
-        const focused = if (singletons.focused) |f| (e == f or current.is_shadow_host) and @import("../focus_matching.zig").matchesFocus(e) else false;
-        if (cached.@"volatile" or !cached.validFor(key, focused) or cached.animations != effects.component(e, null)) return false;
+        if (cached.@"volatile" or !cached.validFor(key, hasFocus(singletons.focused, e, current)) or cached.animations != effects.component(e, null)) return false;
         if (child) |below| {
             if (below.parent_serial != cached.serial) return false;
             if (@import("content_visibility.zig").contentsSkipped(e, cached.style)) return false;
