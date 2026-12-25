@@ -58,8 +58,8 @@ const font_decoding = for (platform_options.platform_without) |capability| {
 } else true;
 const fonts = if (font_decoding) @import("fonts.zig") else headless;
 
-/// kit/image_decoding's built-in decoders - PNG, BMP and GIF in Zig, JPEG, WebP
-/// and SVG through kit/image_codecs (D1, the user 2026-11-09) - unless
+/// kit/image_decoding's built-in decoders - PNG, BMP and GIF in Zig, JPEG, WebP,
+/// AVIF and SVG through kit/image_codecs (D1, the user 2026-11-09) - unless
 /// image_decoding is compiled out: then kit/headless's answers, every image
 /// broken, as the testing platform does.
 const image_decoding_built_in = for (platform_options.platform_without) |capability| {
@@ -219,7 +219,7 @@ pub const protocol = struct {
         // dismissed with `cancel`, and only host-chosen files are selected.
         c.file_picker = .emulated;
         // kit/image_decoding, built in (D1, the user 2026-11-09): PNG, BMP,
-        // GIF, JPEG, WebP and SVG, the testing platform's decoders.
+        // GIF, JPEG, WebP, AVIF and SVG, the testing platform's decoders.
         if (image_decoding_built_in) c.image_decoding = .native;
         // kit/image_encoding, built in: PNG, the testing platform's encoder.
         if (image_encoding_built_in) c.image_encoding = .native;

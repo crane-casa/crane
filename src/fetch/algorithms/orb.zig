@@ -601,24 +601,13 @@ fn couldStartBom(bytes: []const u8) bool {
 }
 
 /// Gecko's AVIF and JPEG XL image signatures (image/imgLoader.cpp
-/// GetMimeTypeFromContent, reproduced): an ISO BMFF `ftyp` box whose major
-/// brand or one of its compatible brands is "avif" or "avis" (its
-/// nsMediaSniffer MatchesMP4 answering image/avif); a JPEG XL codestream (FF
-/// 0A) or the JPEG XL container's 12-byte signature box.
+/// GetMimeTypeFromContent, reproduced): an AVIF's by its `ftyp` box
+/// (`pattern_matching.isAvif`); a JPEG XL codestream (FF 0A) or the JPEG XL
+/// container's 12-byte signature box.
 fn isAvifOrJxl(bytes: []const u8) bool {
     if (std.mem.startsWith(u8, bytes, "\xff\x0a")) return true;
     if (std.mem.startsWith(u8, bytes, "\x00\x00\x00\x0cJXL \x0d\x0a\x87\x0a")) return true;
-    // The ftyp box: its size (big-endian), "ftyp", the major brand, the minor
-    // version, then compatible brands to the box's end.
-    if (bytes.len < 16 or !std.mem.eql(u8, bytes[4..8], "ftyp")) return false;
-    const box_size = std.mem.readInt(u32, bytes[0..4], .big);
-    if (box_size < 16 or box_size > bytes.len or box_size % 4 != 0) return false;
-    if (isAvifBrand(bytes[8..12])) return true;
-    var at: usize = 16;
-    while (at + 4 <= box_size) : (at += 4) {
-        if (isAvifBrand(bytes[at..][0..4])) return true;
-    }
-    return false;
+    return mimesniff.pattern_matching.isAvif(bytes);
 }
 
 /// `isAvifOrJxl` on a prefix of the first bytes (see MIME Sniffing's prefix
@@ -638,10 +627,6 @@ fn avifOrJxlPrefix(prefix: []const u8) Sniff {
     if (prefix.len >= 8 and !std.mem.eql(u8, prefix[4..8], "ftyp")) return .no_match;
     if (prefix.len >= box_size) return .no_match;
     return .need_more;
-}
-
-fn isAvifBrand(brand: []const u8) bool {
-    return std.mem.eql(u8, brand, "avif") or std.mem.eql(u8, brand, "avis");
 }
 
 // =============================================================================

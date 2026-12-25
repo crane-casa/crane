@@ -220,7 +220,12 @@ pub fn sweepAllocations(format: Format, bytes: []const u8) !usize {
             return error.TestUnexpectedResult;
         } else |err| try testing.expectEqual(error.OutOfMemory, err);
         var all: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = at });
-        try testing.expectError(error.OutOfMemory, format.decode(all.allocator(), bytes, limits));
+        if (format.decode(all.allocator(), bytes, limits)) |image| {
+            testing.allocator.free(image.pixels.slice());
+            // A block may grow where it stands, by what was in the memory before, and
+            // then this decode asked for one less.
+            try testing.expect(!all.has_induced_failure);
+        } else |err| try testing.expectEqual(error.OutOfMemory, err);
     }
     return at;
 }
