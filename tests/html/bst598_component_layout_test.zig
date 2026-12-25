@@ -88,6 +88,27 @@ test "what a box reads reaches the boxes of a slot's contents, and a slot that s
     , "ok");
 }
 
+// What is told of a child with no box asks the slot above it what it shows, and the slot's own report may come after that: it still finds that
+// the slot is another one than its level was made with.
+test "a slot that comes to show nothing, or something, is taken so whether a child of it is told of before or after it" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const browser = try open();
+    defer browser.deinit();
+    try expectAnswer(browser,
+        \\(() => {
+        \\  const c = host.children[7].children[1], width = () => c.offsetWidth, first = width(), child = document.createElement('i'), said = [];
+        \\  child.textContent = 'and more'; child.style.display = 'none'; c.append(child); said.push(width() === first);
+        \\  child.style.display = 'inline'; slot(7).className = 'off'; said.push(width() < first);
+        \\  child.style.display = 'none'; slot(7).className = ''; said.push(width() === first);
+        \\  slot(7).className = 'off'; child.style.display = 'inline'; said.push(width() < first);
+        \\  slot(7).className = ''; child.style.color = 'red'; said.push(width() > first);
+        \\  child.style.display = 'contents'; slot(7).className = 'off'; said.push(width() < first);
+        \\  child.style.display = 'none'; slot(7).style.color = 'red'; slot(7).className = ''; said.push(width() === first);
+        \\  return said.every((it) => it === true) ? 'ok' : said.join();
+        \\})()
+    , "ok");
+}
+
 test "to mark a box that is to be laid out again looks at none of the others" {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
     const browser = try open();
