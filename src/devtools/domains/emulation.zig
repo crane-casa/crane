@@ -507,6 +507,21 @@ fn disableScripting(session: *PageSession, bc: *frames.BrowsingContext, disabled
     @import("html").emulated_scripting.setDisabled(bc, disabled);
 }
 
+/// Puppeteer's and Playwright's screenshots with `omitBackground` send a transparent
+/// colour, and none after them. Crane draws no page (GitHub #717), and says so: a client
+/// that was answered with success would take the background for the page's.
+pub fn setDefaultBackgroundColorOverride(session: *PageSession, params: E.setDefaultBackgroundColorOverride.Params) !E.setDefaultBackgroundColorOverride.Result {
+    if (params.color != null) return session.fail("Crane does not draw pages: there is no background to give a color to");
+    return .{};
+}
+
+/// Puppeteer's `page.emulateVisionDeficiency()`, for the screenshots that come after it;
+/// as with the background, nothing here would show it.
+pub fn setEmulatedVisionDeficiency(session: *PageSession, params: E.setEmulatedVisionDeficiency.Params) !E.setEmulatedVisionDeficiency.Result {
+    if (params.type != .none) return session.fail("Crane does not draw pages: there are no colors to show as a vision deficiency has them");
+    return .{};
+}
+
 /// Blink's InspectorEmulationAgent::setCPUThrottlingRate
 /// (third_party/blink/renderer/core/inspector/inspector_emulation_agent.cc)
 /// and ThreadCPUThrottler::SetThrottlingRate
