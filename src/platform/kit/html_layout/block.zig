@@ -1654,7 +1654,7 @@ const Beside = struct {
 
     fn of(style: *const LayoutStyle) Beside {
         const in_a_row = style.display.inner == .flex and (style.flex_direction == .row or style.flex_direction == .row_reverse);
-        return .{ .in_a_row = in_a_row, .wraps = style.flex_wraps, .gap = if (in_a_row) style_mod.resolve(style, style.column_gap, 0) orelse 0 else 0 };
+        return .{ .in_a_row = in_a_row, .wraps = style.flex_wrap != .nowrap, .gap = if (in_a_row) style_mod.resolve(style, style.column_gap, 0) orelse 0 else 0 };
     }
 
     fn add(self: *const Beside, out: *Intrinsic, outer: Intrinsic, first: bool) void {

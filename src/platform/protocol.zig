@@ -1930,7 +1930,8 @@ pub const LayoutLength = extern struct {
     px: f64 = 0,
     percent: f64 = 0,
 
-    pub const Kind = enum(u8) { auto = 0, none = 1, length = 2, min_content = 3, max_content = 4, fit_content = 5, stretch = 6 };
+    /// (`content` is `flex-basis`'s alone.)
+    pub const Kind = enum(u8) { auto = 0, none = 1, length = 2, min_content = 3, max_content = 4, fit_content = 5, stretch = 6, content = 7 };
 
     pub fn fixed(px: f64) LayoutLength {
         return .{ .kind = .length, .px = px };
@@ -1995,6 +1996,36 @@ pub const LayoutVerticalAlign = extern struct {
     length: LayoutLength = .{},
 
     pub const Kind = enum(u8) { baseline = 0, sub = 1, super = 2, text_top = 3, text_bottom = 4, middle = 5, top = 6, bottom = 7, length = 8 };
+};
+
+/// An alignment, computed (CSS Box Alignment 3 4, 5, 6): where a box, or all that a
+/// container has, stands in the room there is for it. `flex_start` and `flex_end`
+/// are what `flow-start` and `flow-end` are called too.
+pub const LayoutAlign = extern struct {
+    position: Position = .normal,
+    /// Where it does not fit, it stands at the start (4.4, `safe`).
+    safe: bool = false,
+
+    pub const Position = enum(u8) {
+        normal = 0,
+        /// `align-self`: what the container's `align-items` says.
+        auto = 1,
+        stretch = 2,
+        baseline = 3,
+        last_baseline = 4,
+        center = 5,
+        start = 6,
+        end = 7,
+        self_start = 8,
+        self_end = 9,
+        flex_start = 10,
+        flex_end = 11,
+        left = 12,
+        right = 13,
+        space_between = 14,
+        space_around = 15,
+        space_evenly = 16,
+    };
 };
 
 /// CSS's computed values of one box, typed, as a layout implementation reads
@@ -2126,13 +2157,27 @@ pub const LayoutStyle = extern struct {
     /// `table-layout: fixed` (CSS Tables 3 3.5.1): a table with it and with a width
     /// is as wide as that says, however wide what is in it is.
     table_layout_fixed: bool = false,
-    /// A flex container's main axis, whether its items go on on another line where
-    /// one is full (CSS Flexbox 1 5.1, 5.2), and the room between two items that are
-    /// beside one another (CSS Box Alignment 3 8.1: `normal` is 0). The initial
-    /// values for any other box.
+    /// A flex container's main axis, and whether its items go on on another line
+    /// where one is full (CSS Flexbox 1 5.1, 5.2). The initial values for any other
+    /// box.
     flex_direction: FlexDirection = .row,
-    flex_wraps: bool = false,
+    flex_wrap: FlexWrap = .nowrap,
+    /// How a flex container places its items and its lines, and what is between
+    /// them (CSS Box Alignment 3 5, 6 and 8; `normal` gaps are 0): the initial
+    /// values for any other box.
+    justify_content: LayoutAlign = .{},
+    align_content: LayoutAlign = .{},
+    align_items: LayoutAlign = .{},
     column_gap: LayoutLength = LayoutLength.fixed(0),
+    row_gap: LayoutLength = LayoutLength.fixed(0),
+    /// What an item says to its container (CSS Flexbox 1 7.2, 8.3; CSS Display 4
+    /// 4.1), whatever the box is in: who lays it out as anything else reads none of
+    /// it. `flex_basis` alone may be `.content`.
+    align_self: LayoutAlign = .{ .position = .auto },
+    flex_grow: f32 = 0,
+    flex_shrink: f32 = 1,
+    order: i32 = 0,
+    flex_basis: LayoutLength = .{},
     /// An HTML details element: its first summary child is laid out first, and the rest in a block of their own (the two slots of
     /// its shadow tree, HTML 15.5.5). `details_open` while it has its `open` attribute: without it that block skips its contents,
     /// as `content-visibility: hidden` does.
@@ -2192,6 +2237,7 @@ pub const LayoutStyle = extern struct {
     pub const BaselineSource = enum(u8) { auto = 0, first = 1, last = 2 };
 
     pub const FlexDirection = enum(u8) { row = 0, row_reverse = 1, column = 2, column_reverse = 3 };
+    pub const FlexWrap = enum(u8) { nowrap = 0, wrap = 1, wrap_reverse = 2 };
 
     pub const Position = enum(u8) { static = 0, relative = 1, absolute = 2, fixed = 3, sticky = 4 };
     pub const Float = enum(u8) { none = 0, left = 1, right = 2 };
