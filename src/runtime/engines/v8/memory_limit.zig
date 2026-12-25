@@ -166,6 +166,8 @@ pub const State = struct {
 /// killed and tells no one.
 pub fn markKilled(state: *State) void {
     state.exceeded.store(true, .release);
+    // It may be in the middle of a wait for the budget (`takeOfTheOthers`).
+    cage_budget.process().wake();
 }
 
 /// What the callback needs of the agent, found from its data: the record's
@@ -290,8 +292,8 @@ fn chargeYoung(budget: *cage_budget.Budget, state: *State, semispace: usize, for
 /// another agent needs for its collection.
 fn takeOfTheOthers(state: *const State, isolate: *ffi.Isolate, want: usize, at_least: usize) usize {
     const budget = cage_budget.process();
-    const got = budget.takeOfTheOthers(want, at_least, .{ .nudge = protocol_agents.nudgeAgents, .except = isolate }, cage_budget.wait_ns);
-    if (got == 0) {
+    const got = budget.takeOfTheOthers(want, at_least, .{ .nudge = protocol_agents.nudgeAgents, .except = isolate, .ended = &state.exceeded }, cage_budget.wait_ns);
+    if (got == 0 and !state.isExceeded()) {
         var heap_size_limit: usize = 0;
         var used: usize = 0;
         ffi.v8_Isolate_HeapSizeLimit(isolate, &heap_size_limit, &used);

@@ -307,8 +307,8 @@ pub const Budget = struct {
     asks: std.atomic.Value(usize) = .init(0),
     /// Nudges sent (each to every other live agent), cumulative.
     nudges: std.atomic.Value(usize) = .init(0),
-    /// Moves at every give, for the futex wait of an admission and of an agent
-    /// that needs more.
+    /// Moves at every give (`wake`), for the futex wait of an admission and of an
+    /// agent that needs more.
     changes: std.atomic.Value(u32) = .init(0),
     /// What those miss who wait now, together.
     missing: std.atomic.Value(usize) = .init(0),
@@ -428,6 +428,12 @@ pub const Budget = struct {
     pub fn give(self: *Budget, bytes: usize) void {
         if (bytes == 0) return;
         _ = self.granted.fetchSub(bytes, .acq_rel);
+        self.wake();
+    }
+
+    /// Whoever waits looks again: something was given, or the host of one that
+    /// waits has ended it (`Others.ended`).
+    pub fn wake(self: *Budget) void {
         _ = self.changes.fetchAdd(1, .release);
         futexIo().futexWake(u32, &self.changes.raw, std.math.maxInt(u32));
     }
@@ -447,6 +453,9 @@ pub const Budget = struct {
 pub const Others = struct {
     nudge: *const fn (except: ?*ffi.Isolate) bool,
     except: ?*ffi.Isolate,
+    /// Whether the agent that waits is ended meanwhile, which its host may do from
+    /// any thread: then it waits no longer.
+    ended: ?*const std.atomic.Value(bool) = null,
 };
 
 /// Someone waits for what the others give back: `ns` from `begin` on. What it
@@ -471,6 +480,7 @@ pub const Wait = struct {
     }
 
     pub fn isOver(self: *const Wait) bool {
+        if (self.others.ended) |ended| if (ended.load(.acquire)) return true;
         return platform.monotonicNow().ns >= self.until;
     }
 
@@ -668,6 +678,11 @@ test "who waits in vain has nudged the others, and gets nothing when the time is
     try std.testing.expectEqual(@as(usize, 0), some.takeOfTheOthers(6 * mib, 6 * mib, others, 2 * between_nudges_ns));
     try std.testing.expect(some.nudges.load(.monotonic) >= 1);
     try std.testing.expectEqual(@as(usize, 32 * mib), some.grantedBytes());
+    // One whose host has ended it does not wait, however long it may.
+    const ended: std.atomic.Value(bool) = .init(true);
+    const nudged = some.nudges.load(.monotonic);
+    try std.testing.expectEqual(@as(usize, 0), some.takeOfTheOthers(6 * mib, 6 * mib, .{ .nudge = nudgeNobody, .except = null, .ended = &ended }, std.time.ns_per_hour));
+    try std.testing.expectEqual(nudged, some.nudges.load(.monotonic));
     // One nudge is for all who wait then: a second one right after it is not sent.
     some.nudged_at.store(0, .monotonic);
     const sent = some.nudges.load(.monotonic);
