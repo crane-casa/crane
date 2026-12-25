@@ -24,8 +24,8 @@ pub const ImplError = error{
 };
 
 /// A DOMException's own state, kept by value in its State (runtime.OwnState):
-/// its name, message and legacy code. What it owns is its Browser's
-/// (runtime.allocatorOf) and goes with it (lane leak3).
+/// its name, message and legacy code, and where a script made it. What it owns
+/// is its Browser's (runtime.allocatorOf) and goes with it (lane leak3).
 pub const InternalState = struct {
     pub const embedded_in_state = true;
 
@@ -33,13 +33,18 @@ pub const InternalState = struct {
     message: []const u8 = "",
     /// One of `names`, by the text there, or OWNED (`name_owned`): a script's.
     name: []const u8 = "Error",
+    /// The calls that led to `new DOMException()`, which its `stack` tells of:
+    /// COUNTED, as many exceptions have one. Null for an exception that the
+    /// browser made, whose `stack` the engine writes, and for one with no calls
+    /// to tell of (GitHub #928).
+    trace: ?*runtime.ScriptTrace = null,
     code: u16 = 0,
     message_owned: bool = false,
     name_owned: bool = false,
     /// A message of this many bytes or fewer - "The operation was aborted.",
     /// a line of a page's own - has no block beside the exception's. As many
     /// as fill the block the State is in.
-    room: [44]u8 = undefined,
+    room: [36]u8 = undefined,
 
     comptime {
         // With the engine's word and `_internal`, two words, a block of 96 bytes.
@@ -49,6 +54,8 @@ pub const InternalState = struct {
     fn release(self: *InternalState, allocator: std.mem.Allocator) void {
         if (self.message_owned) allocator.free(self.message);
         if (self.name_owned) allocator.free(self.name);
+        if (self.trace) |trace| trace.release();
+        self.trace = null;
         self.message = "";
         self.message_owned = false;
         self.name = "Error";
@@ -57,18 +64,18 @@ pub const InternalState = struct {
     }
 
     /// runtime.VTable.ends_plainly: all it may hold are the two texts, each
-    /// in a block that nothing else names (`letGo`).
+    /// in a block that nothing else names, and its count of a trace (`letGo`).
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{});
-            runtime.endKnowsFields(InternalState, &.{ "message", "name", "code", "message_owned", "name_owned", "room" });
+            runtime.endKnowsFields(InternalState, &.{ "message", "name", "trace", "code", "message_owned", "name_owned", "room" });
         }
         return true;
     }
 
     pub fn letGo(state: anytype, _: ?*runtime.gc.DeferredTeardown, instance: *runtime.Instance) void {
         const self: *InternalState = &state._embedded;
-        if (self.message_owned or self.name_owned) self.release(runtime.allocatorOf(instance));
+        if (self.message_owned or self.name_owned or self.trace != null) self.release(runtime.allocatorOf(instance));
     }
 };
 
@@ -99,7 +106,7 @@ pub fn call_constructor(instance: *runtime.Instance, message: webidl.Opt(runtime
 /// `new DOMException(message, name)` of a page's, whose arguments are none or
 /// strings: the same object, made of their texts where the binding has them
 /// (codegen direct_members.zig `constructors`). The binding gives it its
-/// `stack`.
+/// trace (`keepTrace`).
 pub fn direct_constructor(realm: runtime.Context, message: ?*const dom.CallText, name: ?*const dom.CallText) error{AskGeneric}!*runtime.Instance {
     const instance = DOMException.init(realm.allocator, realm) catch return error.AskGeneric;
     initializeException(instance, if (name) |given| given.bytes() else "Error", if (message) |given| given.bytes() else "") catch {
@@ -110,7 +117,21 @@ pub fn direct_constructor(realm: runtime.Context, message: ?*const dom.CallText,
 }
 
 pub fn installHooks() void {
-    dom.dom_exceptions.install(.{ .initialize = initializeException });
+    dom.dom_exceptions.install(.{ .initialize = initializeException, .keepTrace = keepTrace, .textsOf = textsOf });
+}
+
+/// `trace`, whose COUNT comes with it, is where a script made `instance`: once,
+/// as its constructor returns.
+fn keepTrace(instance: *runtime.Instance, trace: *runtime.ScriptTrace) void {
+    const internal = Own.get(instance) orelse return trace.release();
+    if (internal.trace) |before| before.release();
+    internal.trace = trace;
+}
+
+/// What the `stack` of `instance` tells of: BORROWED, the exception's own.
+fn textsOf(instance: *runtime.Instance) ?dom.dom_exceptions.Texts {
+    const internal = Own.get(instance) orelse return null;
+    return .{ .name = internal.name, .message = internal.message, .trace = internal.trace };
 }
 
 /// Set `instance`'s name and message (and so its legacy code): the

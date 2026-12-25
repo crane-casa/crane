@@ -109,14 +109,19 @@ pub fn cookies(remote: *RemoteEnd, command: CookieCommand, name: []const u8, com
             .delete_all => remote_end.succeedWith(completion, "null"),
         };
     };
+    // The document's own partition of it: a partitioned cookie of the page is
+    // one of the page's, as in Chrome and Firefox (WPT cookies/partitioned-
+    // cookies/partitioned-cookies-samesite-attribute).
+    const global = interfaces.Document.get_defaultView(document) catch null;
+    const partition = if (global) |its| dom.global_settings.cookiePartitionOf(its) catch null else null;
     switch (command) {
         // 14.5 step 3: delete cookies, no filter.
         .delete_all => {
-            _ = cookiestore.webdriverDeleteCookies(jar, url, null);
+            _ = cookiestore.webdriverDeleteCookies(jar, url, null, partition);
             remote_end.succeedWith(completion, "null");
         },
         .get_all, .get_named => {
-            var found = cookiestore.webdriverAssociatedCookies(jar, url, if (command == .get_named) name else null) catch return remote_end.failWith(completion, out_of_memory);
+            var found = cookiestore.webdriverAssociatedCookies(jar, url, if (command == .get_named) name else null, partition) catch return remote_end.failWith(completion, out_of_memory);
             defer {
                 for (found.items) |*c| c.deinit();
                 found.deinit(jar.allocator);

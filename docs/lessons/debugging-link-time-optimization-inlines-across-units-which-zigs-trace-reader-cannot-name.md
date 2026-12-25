@@ -9,4 +9,6 @@
 
 **Fix**: tools/crash_symbols.zig, set as `root.debug.SelfInfo` by crane and the WPT runner: std's reader first, and where it answers "invalid debug information", the functions and units read again with each reference's own unit's table (1.5 million functions in 0.65 s). Its first test pins std's failure, and fails the day std is fixed.
 
+**Status** (2026-12-24, GitHub #1213): the last sentence of "What Happened" was wrong. The trace that a shipped program prints comes from the same reader, by way of the debug file beside it. For a refused file std answers "missing" there, not "invalid", since it finds no symbol table to fall back on; so the second reader never began, and with the nightlies of December 23 and 24 a crash on x86-64 Linux named nothing at all. It asks now whether std has refused the file, whatever std answers (testing-prove-a-tool-for-shipped-files-on-a-file-as-it-ships.md).
+
 **Takeaway**: **A trace that has names can still have lost its lines. Compare a deliberate crash's frames before and after a change to the link, not only its exit code.**

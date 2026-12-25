@@ -21,7 +21,10 @@
 //! inputs of the custom-property sub-cascade: elements whose ordinary
 //! declarations differ still share their custom properties. On the saved
 //! nytimes.com copy a style walk resolves ~644 elements' custom properties
-//! (184 declarations each) under 69 distinct keys (lane cprop1 M2).
+//! (184 declarations each) under 69 distinct keys (lane cprop1 M2). And the
+//! instances of a component share them: which tree a block's rule is of (Source.
+//! tree_scope) is no part of the key, for only a function is found by it, and
+//! what calls one is not kept (`noteCustomCandidate`'s list; GitHub #1086).
 //!
 //! Who looks up: css.cascade.cascade, when its Context carries
 //! `custom_store` - the style engine's matched-properties miss path only -
@@ -347,7 +350,6 @@ pub const StoreCache = struct {
                 (@as(u64, s.scope_proximity) << 3) | (@as(u64, @intFromBool(s.per_element)) << 2) |
                 (@as(u64, @intFromBool(s.element_attached)) << 1) | @intFromBool(s.tree_count_allowed));
             h = mix(h, (@as(u64, s.order) << 32) ^ (@as(u64, s.specificity.a) << 20) ^ (@as(u64, s.specificity.b) << 10) ^ s.specificity.c);
-            h = mix(h, s.tree_scope.serial);
         }
         return h;
     }
@@ -358,8 +360,8 @@ pub const StoreCache = struct {
 
     /// Whether `e` was made for exactly these inputs: the same parent
     /// records and registrations, and the same custom-declaring blocks in
-    /// the same order, each with an equal Source (every field: priority()
-    /// and the cascade's tie-breaks read them).
+    /// the same order, each with a Source that stands for its (every field but the
+    /// tree: priority() and the cascade's tie-breaks read them).
     fn matches(e: *const Entry, parent: *const ComputedStyle, registered: ?*const Snapshot, matched: []const Matched) bool {
         if (e.parent_custom != parent.custom or e.parent_own != parent.custom_own or e.registered != registered) return false;
         var i: usize = 0;
@@ -367,7 +369,7 @@ pub const StoreCache = struct {
             if (m.block.custom_count == 0) continue;
             if (i == e.blocks.len) return false;
             const k = &e.blocks[i];
-            if (k.block != m.block or !std.meta.eql(k.source, m.source)) return false;
+            if (k.block != m.block or !k.source.standsFor(&m.source)) return false;
             i += 1;
         }
         return i == e.blocks.len;

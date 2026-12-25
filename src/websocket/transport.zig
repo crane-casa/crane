@@ -100,6 +100,11 @@ pub const WebSocketTransport = struct {
     /// it is true (RFC 6265bis 5.2: the client's site for cookies is opaque).
     client_has_cross_site_ancestor: bool = false,
 
+    /// The site of the document at the top of the client's (Fetch "determine
+    /// the network partition key"): the handshake's cookies are of the
+    /// partition below it. OWNED.
+    client_top_level_site: ?[]const u8 = null,
+
     /// The handshake's `User-Agent`: the client's Browser's user agent
     /// string (its network context's, BORROWED for the connection's life).
     /// HTTP-network-or-cache fetch step 8.15 appends it to the request the
@@ -135,6 +140,9 @@ pub const WebSocketTransport = struct {
 
         /// The client's "has cross-site ancestor" (`client_has_cross_site_ancestor`).
         client_has_cross_site_ancestor: bool = false,
+
+        /// The site at the top of the client's (`client_top_level_site`). COPIED.
+        client_top_level_site: ?[]const u8 = null,
     };
 
     /// Initialize a new WebSocket backend.
@@ -174,6 +182,8 @@ pub const WebSocketTransport = struct {
 
         const origin_copy: ?[]const u8 = if (options.origin) |o| try allocator.dupe(u8, o) else null;
         errdefer if (origin_copy) |o| allocator.free(o);
+        const site_copy: ?[]const u8 = if (options.client_top_level_site) |site| try allocator.dupe(u8, site) else null;
+        errdefer if (site_copy) |site| allocator.free(site);
 
         self.* = .{
             .allocator = allocator,
@@ -183,6 +193,7 @@ pub const WebSocketTransport = struct {
             .cert_options = options.cert_options orelse if (options.network) |network| network.certOptions() else .{},
             .origin = origin_copy,
             .client_has_cross_site_ancestor = options.client_has_cross_site_ancestor,
+            .client_top_level_site = site_copy,
             .user_agent = if (options.network) |network| network.userAgent() else null,
             .proxy = if (options.network) |network| network.proxyFor(url) else null,
         };
@@ -207,6 +218,7 @@ pub const WebSocketTransport = struct {
         if (self.origin) |o| {
             self.allocator.free(o);
         }
+        if (self.client_top_level_site) |site| self.allocator.free(site);
 
         self.allocator.free(self.url);
         self.allocator.destroy(self);
@@ -335,12 +347,18 @@ pub const WebSocketTransport = struct {
             // A cross-site handshake sends only SameSite=None cookies: a cookie
             // without SameSite is Lax (Lax-by-default, the user's ruling 2026-10-20).
             .same_site = if (same_site) .strict_or_less else .none,
+            .partition_key = try self.partition(),
         });
         if (value.len == 0) {
             self.allocator.free(value);
             return null;
         }
         return value;
+    }
+
+    /// The partition of the handshake's cookies (cookiestore.partitionOf).
+    fn partition(self: *const Self) !?cookiestore.PartitionKey {
+        return cookiestore.partitionOf(self.allocator, self.client_top_level_site, self.url, self.client_has_cross_site_ancestor);
     }
 
     /// Fetch stores Set-Cookie even when the opening handshake fails.
@@ -355,6 +373,7 @@ pub const WebSocketTransport = struct {
                 .host = url.host,
                 .http_only_allowed = true,
                 .same_site_strict_or_lax_allowed = same_site,
+                .partition = self.partition() catch null,
                 // Its source scheme and port: the handshake's URL (ws, wss),
                 // as Chromium's CanonicalCookie::Create records them.
                 .source = url.source(.network),

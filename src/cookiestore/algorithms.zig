@@ -71,7 +71,7 @@ pub const SetCookieOptions = struct {
     same_site: SameSite = .strict,
     /// Whether this is a partitioned cookie
     partitioned: bool = false,
-    /// Partition key for partitioned cookies
+    /// The caller's partition, where that puts it.
     partition_key: ?PartitionKey = null,
     /// The caller has a cross-site ancestor (`queryCookies`' `.none`): what it sets
     /// with another SameSite than None is ignored (RFC 6265bis 5.7 step 18.1).
@@ -95,6 +95,8 @@ pub const DeleteCookieOptions = struct {
     path: []const u8 = "/",
     /// Whether this is a partitioned cookie
     partitioned: bool = false,
+    /// The caller's partition, where one is looked for (`SetCookieOptions.partition_key`).
+    partition_key: ?PartitionKey = null,
     /// The caller has a cross-site ancestor (`SetCookieOptions.cross_site`).
     cross_site: bool = false,
 };
@@ -107,7 +109,7 @@ pub const DeleteCookieOptions = struct {
 ///
 /// `same_site`: `.none` for a caller with a cross-site ancestor, whose "site for
 /// cookies" is not same-site with the top-level origin (RFC 6265bis 5.8.2), else
-/// `.strict_or_less`.
+/// `.strict_or_less`. `partition`: the caller's, whose cookies are among them.
 pub fn queryCookies(
     allocator: std.mem.Allocator,
     jar: *CookieJar,
@@ -115,6 +117,7 @@ pub fn queryCookies(
     url_path: []const u8,
     name: ?[]const u8,
     same_site: SameSiteMode,
+    partition: ?PartitionKey,
 ) !std.ArrayListUnmanaged(CookieListItem) {
     var result: std.ArrayListUnmanaged(CookieListItem) = .empty;
     errdefer {
@@ -138,6 +141,7 @@ pub fn queryCookies(
             .is_http = false, // CookieStore API is non-HTTP
             .is_secure = true, // Assume secure context (required by spec)
             .same_site = same_site,
+            .partition_key = partition,
             .name = normalized_name,
         });
     };
@@ -294,11 +298,9 @@ pub fn setCookieObserved(
     cookie.host_only = host_only;
     try cookie.setPath(path);
     cookie.has_path = true;
-    if (partitioned) {
-        if (options.partition_key) |pk| {
-            try cookie.setPartitionKey(pk);
-        }
-    }
+    parsed.partitioned = partitioned;
+    // The store gives it its partition; the look at what it displaces, below, is before that.
+    if (partitioned) if (options.partition_key) |partition| try cookie.setPartitionKey(partition);
 
     // The check below and the store after it, under one hold of the jar: a
     // worker's fetch can store on another thread between them otherwise.
@@ -328,6 +330,7 @@ pub fn setCookieObserved(
         .host = host,
         .http_only_allowed = false,
         .same_site_strict_or_lax_allowed = !options.cross_site,
+        .partition = options.partition_key,
         .source = options.source,
     });
     jar_held = false;
@@ -441,6 +444,7 @@ pub fn deleteCookieObserved(
         .path = options.path,
         .same_site = if (options.cross_site) .none else .strict,
         .partitioned = options.partitioned,
+        .partition_key = options.partition_key,
         .cross_site = options.cross_site,
         .replaces_only = if (options.cross_site) .none else null,
     });
@@ -483,7 +487,7 @@ test "queryCookies - basic" {
     try jar.store(cookie);
 
     // Query
-    var items = try queryCookies(allocator, &jar, "example.com", "/", null, .strict_or_less);
+    var items = try queryCookies(allocator, &jar, "example.com", "/", null, .strict_or_less, null);
     defer {
         for (items.items) |*item| item.deinit();
         items.deinit(allocator);
@@ -512,7 +516,7 @@ test "queryCookies - with name filter" {
     try jar.store(cookie2);
 
     // Query with name filter
-    var items = try queryCookies(allocator, &jar, "example.com", "/", "a", .strict_or_less);
+    var items = try queryCookies(allocator, &jar, "example.com", "/", "a", .strict_or_less, null);
     defer {
         for (items.items) |*item| item.deinit();
         items.deinit(allocator);
@@ -549,7 +553,7 @@ test "setCookie - with domain" {
     });
 
     // Should match subdomain
-    var items = try queryCookies(allocator, &jar, "sub.example.com", "/", null, .strict_or_less);
+    var items = try queryCookies(allocator, &jar, "sub.example.com", "/", null, .strict_or_less, null);
     defer {
         for (items.items) |*item| item.deinit();
         items.deinit(allocator);

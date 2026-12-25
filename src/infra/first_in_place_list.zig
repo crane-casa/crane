@@ -1,4 +1,5 @@
-//! Not Infra's: a list for the many lists that almost always have one entry.
+//! Not Infra's: a list for the many lists that almost always have one entry,
+//! or a few (`InPlaceList`).
 //!
 //! Its first entry is stored in the list itself; a second one moves them all
 //! to a block of their own. So a list of one costs no allocation, and an
@@ -22,6 +23,9 @@
 //! allocator is the caller's to pass, never kept, as std's unmanaged lists
 //! take it. A list that had more entries than one keeps its block until
 //! `clearAndFree` or `deinit`, whatever its length becomes.
+//!
+//! The signals that one signal follows, or that follow it, are most often one
+//! or two (`AbortSignal.any([a, b])`, GitHub #1179): `InPlaceList(T, 2)`.
 //! `ListWithCapacity` (list.zig) is the general one: four entries in place,
 //! beside an allocator and a second list, in every list.
 
@@ -29,22 +33,27 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 pub fn FirstInPlaceList(comptime T: type) type {
+    return InPlaceList(T, 1);
+}
+
+/// The same list with room for its first `most` entries in itself.
+pub fn InPlaceList(comptime T: type, comptime most: u32) type {
     return struct {
         const Self = @This();
 
         len: u32 = 0,
         /// How many entries `storage.block` has room for; 0 while there is no
-        /// block and the entry, if any, is in place.
+        /// block and the entries, if any, are in place.
         block_capacity: u32 = 0,
         storage: Storage = .{ .in_place = undefined },
 
         const Storage = union {
-            in_place: [1]T,
+            in_place: [most]T,
             block: [*]T,
         };
 
-        /// What a second entry allocates room for; each later block has room
-        /// for twice what the one before had.
+        /// What the first entry with no room in place allocates room for; each
+        /// later block has room for twice what the one before had.
         const first_block_capacity = 4;
 
         /// The entries, in order. Valid until the list is changed; an entry
@@ -58,13 +67,21 @@ pub fn FirstInPlaceList(comptime T: type) type {
             return if (self.block_capacity != 0) self.storage.block[0..self.len] else self.storage.in_place[0..self.len];
         }
 
+        /// How many entries it has room for, where they are now.
+        pub inline fn capacity(self: *const Self) u32 {
+            return if (self.block_capacity != 0) self.block_capacity else most;
+        }
+
         /// Room for `count` entries more: `appendAssumeCapacity` cannot fail
         /// that many times.
-        pub fn ensureUnusedCapacity(self: *Self, allocator: Allocator, count: usize) Allocator.Error!void {
+        pub inline fn ensureUnusedCapacity(self: *Self, allocator: Allocator, count: usize) Allocator.Error!void {
             const needed = @as(usize, self.len) + count;
-            const capacity: usize = @max(self.block_capacity, 1);
-            if (needed <= capacity) return;
-            const grown = std.math.cast(u32, @max(needed, capacity * 2, first_block_capacity)) orelse return error.OutOfMemory;
+            if (needed > self.capacity()) try self.grow(allocator, needed);
+        }
+
+        noinline fn grow(self: *Self, allocator: Allocator, needed: usize) Allocator.Error!void {
+            const room: usize = self.capacity();
+            const grown = std.math.cast(u32, @max(needed, room * 2, first_block_capacity)) orelse return error.OutOfMemory;
             const block = try allocator.alloc(T, grown);
             @memcpy(block[0..self.len], self.items());
             self.freeBlock(allocator);
@@ -72,12 +89,12 @@ pub fn FirstInPlaceList(comptime T: type) type {
             self.storage = .{ .block = block.ptr };
         }
 
-        pub fn appendAssumeCapacity(self: *Self, item: T) void {
+        pub inline fn appendAssumeCapacity(self: *Self, item: T) void {
             self.len += 1;
             self.items()[self.len - 1] = item;
         }
 
-        pub fn append(self: *Self, allocator: Allocator, item: T) Allocator.Error!void {
+        pub inline fn append(self: *Self, allocator: Allocator, item: T) Allocator.Error!void {
             try self.ensureUnusedCapacity(allocator, 1);
             self.appendAssumeCapacity(item);
         }
@@ -133,6 +150,26 @@ test "FirstInPlaceList - a list is its entry and one word more" {
         const checked = if (std.debug.runtime_safety) word else 0;
         try comptime testing.expect(@sizeOf(FirstInPlaceList(T)) <= bound + checked);
     }
+}
+
+test "InPlaceList - as many as have room in place allocate nothing, and one more moves them all" {
+    inline for (.{ 1, 2, 3 }) |most| {
+        var list: InPlaceList(u64, most) = .{};
+        for (0..most) |i| try list.append(testing.failing_allocator, i);
+        try testing.expectEqual(most, list.capacity());
+        try testing.expectError(error.OutOfMemory, list.append(testing.failing_allocator, most));
+        try testing.expectEqual(most, list.len);
+        try list.append(testing.allocator, most);
+        try testing.expect(list.capacity() > most);
+        for (list.constItems(), 0..) |item, i| try testing.expectEqual(i, item);
+        // It keeps its block when most of them go.
+        while (list.len > 1) _ = list.orderedRemove(list.len - 1);
+        try list.append(testing.failing_allocator, 7);
+        try testing.expectEqualSlices(u64, &.{ 0, 7 }, list.items());
+        list.deinit(testing.allocator);
+    }
+    const word = @sizeOf(usize);
+    try comptime testing.expect(@sizeOf(InPlaceList([2]u64, 2)) <= 5 * word + (if (std.debug.runtime_safety) word else 0));
 }
 
 test "FirstInPlaceList - one entry allocates nothing" {

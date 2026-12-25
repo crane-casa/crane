@@ -14,7 +14,7 @@ const okp = @import("okp.zig");
 const rsa = @import("rsa.zig");
 
 pub const Format = keys.Format;
-pub const Operation = enum { generate_key, import_key, export_key, encrypt, decrypt, sign, verify, derive_bits, derive_key, wrap_key, unwrap_key };
+pub const Operation = enum { generate_key, import_key, export_key, encrypt, decrypt, sign, verify, derive_bits, derive_key, wrap_key, unwrap_key, get_public_key };
 
 /// No JS values or live platform objects. Every allocation has one owner.
 pub const Request = struct {
@@ -115,6 +115,8 @@ pub const Request = struct {
             },
             .wrap_key, .unwrap_key => if (self.algorithm.?.id == .aes_kw) .in_the_call else .from_a_task,
             .encrypt, .decrypt, .sign, .verify, .derive_bits, .derive_key => .from_a_task,
+            // Chrome alone has it (getPublicKey(), 3.2.5): as the text says, after a multiplication on the curve.
+            .get_public_key => .from_a_task,
         };
     }
 
@@ -138,6 +140,7 @@ pub const Request = struct {
             },
             .import_key => .{ .key = try importKey(allocator, self.format, &self.algorithm.?, self.bytes orelse "", if (self.dictionary) |data| data.data else null, self.extractable, self.usages) },
             .export_key => try exportKey(allocator, &self.key.?, self.format),
+            .get_public_key => .{ .key = try asymmetric.publicKeyOf(allocator, &self.key.?, self.usages) },
             .encrypt, .decrypt => blk: {
                 // §§14.3.1/2 steps 9-11: name, usage, then operation checks.
                 const direction: aes.Direction = if (self.operation == .encrypt) .encrypt else .decrypt;
@@ -222,8 +225,19 @@ pub fn access(key: *const keys.Slots, id: registry.Id, usage: keys.Usage) !void 
     if (key.algorithm.id != id or !key.usages.contains(usage)) return error.InvalidAccessError;
 }
 
-pub fn importKey(allocator: std.mem.Allocator, format: Format, algorithm: *const normalize.Algorithm, bytes: []const u8, dictionary: ?jwk.Data, extractable: bool, usages: keys.Usages) !keys.Slots {
+/// The format that `given` is for the keys of `id`: ""raw-secret" acts as an alias of "raw"" for the symmetric algorithms, and "raw-public"
+/// for the asymmetric ones (Modern Algorithms in the Web Cryptography API 3.1.1). Neither is a format of the other kind.
+fn formatFor(given: Format, id: registry.Id) Format {
+    return switch (given) {
+        .raw_secret => if (asymmetric.isAsymmetric(id)) .unsupported else .raw,
+        .raw_public => if (asymmetric.isAsymmetric(id)) .raw else .unsupported,
+        else => given,
+    };
+}
+
+pub fn importKey(allocator: std.mem.Allocator, given_format: Format, algorithm: *const normalize.Algorithm, bytes: []const u8, dictionary: ?jwk.Data, extractable: bool, usages: keys.Usages) !keys.Slots {
     const key_algorithm = try metadata(algorithm);
+    const format = formatFor(given_format, key_algorithm.id);
     // Algorithm-specific steps run before §14's empty-usages check.
     var key = if (asymmetric.isAsymmetric(key_algorithm.id)) try asymmetric.importKey(allocator, format, key_algorithm, bytes, dictionary, extractable, usages) else switch (format) {
         .raw => try secret_keys.importRaw(allocator, key_algorithm, bytes, extractable, usages),
@@ -239,7 +253,8 @@ pub fn importKey(allocator: std.mem.Allocator, format: Format, algorithm: *const
     return key;
 }
 
-pub fn exportKey(allocator: std.mem.Allocator, key: *const keys.Slots, format: Format) !tasks.Result {
+pub fn exportKey(allocator: std.mem.Allocator, key: *const keys.Slots, given_format: Format) !tasks.Result {
+    const format = formatFor(given_format, key.algorithm.id);
     // §14.3.10 steps 6-8; wrapping uses the identical ordered checks.
     _ = try registry.lookup(key.algorithm.id.name(), .export_key);
     if (!key.extractable) return error.InvalidAccessError;
@@ -272,10 +287,7 @@ fn derive(allocator: std.mem.Allocator, algorithm: *const normalize.Algorithm, k
         .ecdh, .x25519 => blk: {
             // §§24.4.2/26.3.1 steps 1–8: peer checks, length, private base key,
             // then matching algorithms/curves, before performing agreement.
-            const peer = &(algorithm.public_key orelse return error.TypeError);
-            if (peer.kind != .public or peer.algorithm.id != algorithm.id) return error.InvalidAccessError;
-            const maximum: u32 = if (algorithm.id == .x25519) 256 else @intCast(ec.byteLength(peer.algorithm.named_curve.?) * 8);
-            if (length != null and length.? > maximum) return error.OperationError;
+            const peer = try checkedPeer(algorithm, length);
             if (key.kind != .private or key.algorithm.id != peer.algorithm.id) return error.InvalidAccessError;
             if (algorithm.id == .ecdh) {
                 if (key.algorithm.named_curve != peer.algorithm.named_curve) return error.InvalidAccessError;
@@ -285,6 +297,15 @@ fn derive(allocator: std.mem.Allocator, algorithm: *const normalize.Algorithm, k
         },
         else => error.NotSupportedError,
     };
+}
+
+/// §§24.4.2/26.3.1 steps 1-5: the public key that `length` bits are agreed on with.
+pub fn checkedPeer(algorithm: *const normalize.Algorithm, length: ?u32) !*const keys.Slots {
+    const peer = if (algorithm.public_key) |*slots| slots else return error.TypeError;
+    if (peer.kind != .public or peer.algorithm.id != algorithm.id) return error.InvalidAccessError;
+    const maximum: u32 = if (algorithm.id == .x25519) 256 else @intCast(ec.byteLength(peer.algorithm.named_curve.?) * 8);
+    if (length != null and length.? > maximum) return error.OperationError;
+    return peer;
 }
 
 pub fn metadata(algorithm: *const normalize.Algorithm) !keys.Algorithm {

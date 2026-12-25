@@ -1986,6 +1986,10 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 ///   pointer-compression cage (cage_budget.zig; GH #422) - its capacity, what
 ///   the live agents' grants hold of it, and the asks it refused,
 ///   cumulative;
+/// - `script_traces_made`, `script_traces_shared`, `script_traces_alive`: the
+///   traces that V8 made for exceptions of the current isolate's scripts, the
+///   exceptions that took one that was there (both counted in the builds that
+///   test alone), and the traces that live (v8_wrapper.cpp ScriptTraces);
 /// - `flag_writes`: how many times V8 flags were set outside the start
 ///   (v8_SetFlagsFromString) - V8 cannot read its flags back, and they
 ///   freeze when it starts, so a write before the start is the one way to
@@ -2091,6 +2095,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "lean_member_calls", .value = @intCast(protocol_agents.readPathCountsOfCurrent().lean_member_calls) },
         .{ .name = "direct_member_calls", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().direct_member_calls) },
         .{ .name = "maker_lookups", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().maker_lookups) },
+        .{ .name = "overloads_told_at_once", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().overloads_told_at_once) },
         .{ .name = "fast_member_calls", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().fast_member_calls) },
         .{ .name = "receiver_type_checks", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().receiver_type_checks) },
         .{ .name = "direct_writes", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().direct_writes) },
@@ -2105,6 +2110,9 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         // and the shapes of such objects learned.
         .{ .name = "dictionary_member_gets", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_DictionaryMemberGets(isolate)) else 0 },
         .{ .name = "dictionary_members_in_place", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_DictionaryMembersInPlace(isolate)) else 0 },
+        .{ .name = "script_traces_made", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_ScriptTraces(isolate, 0)) else 0 },
+        .{ .name = "script_traces_shared", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_ScriptTraces(isolate, 1)) else 0 },
+        .{ .name = "script_traces_alive", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_ScriptTraces(isolate, 2)) else 0 },
         .{ .name = "plain_pairs_read", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_PlainPairsRead(isolate)) else 0 },
         .{ .name = "dictionary_shapes_learned", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_DictionaryShapesLearned(isolate)) else 0 },
         .{ .name = "current_global_calls", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().current_global_calls) },
@@ -2112,6 +2120,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "kept_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_reads) },
         .{ .name = "kept_objects_made", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_objects_made) },
         .{ .name = "number_objects_bound", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().number_objects_bound) },
+        .{ .name = "young_name_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().young_name_reads) },
         .{ .name = "kept_property_writes", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_property_writes) },
         .{ .name = "kept_property_numbers", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_property_numbers) },
         .{ .name = "direct_property_writes", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().direct_property_writes) },

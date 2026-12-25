@@ -32,7 +32,7 @@ test "cookie query releases retrieved list through the jar allocator" {
     try seed(&jar);
     var output = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer output.deinit();
-    var values = try cookiestore.queryCookies(output.allocator(), &jar, "example.com", "/", null, .strict_or_less);
+    var values = try cookiestore.queryCookies(output.allocator(), &jar, "example.com", "/", null, .strict_or_less, null);
     defer {
         for (values.items) |*value| value.deinit();
         values.deinit(output.allocator());

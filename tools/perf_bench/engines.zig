@@ -238,6 +238,9 @@ pub fn parsePin(arena: Allocator, text: []const u8) (PinError || Allocator.Error
             if (pin.name != .crane and pin.name != .crane_base) return error.PinCountingConsole;
             modes = std.mem.cutPrefix(u8, modes, counting_modes_prefix) orelse return error.PinWrongBuild;
         }
+        // The release build with a counted profile is the release build: a
+        // round times what ships. A lane's pair refuses it (window.zig).
+        if (journal.hasCountedProfile(modes)) modes = modes[0 .. modes.len - ", ".len - journal.counted_profile.len];
         if (!std.mem.eql(u8, modes, craneModes(pin.name))) return error.PinWrongBuild;
     }
     if ((pin.name == .safari or pin.name == .ladybird) and pin.webdriver == null) return error.PinMissingWebDriver;
@@ -750,6 +753,19 @@ test "Crane ReleaseFast's pin: Crane's build identity, in its own mode" {
     try testing.expectError(error.PinWrongBuild, parsePin(a, named_fast));
     try testing.expectError(error.PinWrongBuild, parsePin(a, try std.mem.replaceOwned(u8, a, crane_pin_text, safe_modes, fast_modes)));
     try testing.expectError(error.PinWrongBuild, parsePin(a, try std.mem.replaceOwned(u8, a, crane_pin_text, safe_modes, "optimize=root ReleaseSafe, Crane modules Debug, C libraries ReleaseSafe, sanitize_c full")));
+}
+
+test "a release with a counted profile is a round's Crane (#790)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const safe = craneModes(.crane);
+    const pin = try parsePin(a, try std.mem.replaceOwned(u8, a, crane_pin_text, safe, comptime craneModes(.crane) ++ ", counted profile"));
+    try testing.expectEqual(Name.crane, pin.name);
+    try testing.expect(journal.hasCountedProfile(pin.optimize.?));
+    try testing.expect(!journal.hasCountedProfile(safe));
+    // The rest is still the release build's.
+    try testing.expectError(error.PinWrongBuild, parsePin(a, try std.mem.replaceOwned(u8, a, crane_pin_text, safe, "root Debug, counted profile")));
 }
 
 test "a counting console's pin is read as Crane's or its base's, never as a round's control; a set holds counting consoles or releases, not both (#805)" {

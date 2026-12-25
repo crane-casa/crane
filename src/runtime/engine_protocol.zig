@@ -4288,12 +4288,14 @@ pub const ObservableArrayElement = union(enum) {
 /// steps. An error a set step returns throws in the realm - a DOMException
 /// of its name (error.NotAllowedError is a NotAllowedError) - and stores
 /// nothing. `changed` runs after every change of the backing list, given
-/// its values now (BORROWED for the call): what a host that keeps its own
-/// view of the list reads.
+/// its values now (BORROWED for the call) - what a host that keeps its own
+/// view of the list reads - and how many of them, from the first on, the
+/// change left as they were: all but the last for a value that was appended,
+/// none for the attribute's setter.
 pub const ObservableArrayHooks = struct {
     set_indexed_value: ?*const fn (owner: *Instance, index: usize, value: *Instance) anyerror!void = null,
     delete_indexed_value: ?*const fn (owner: *Instance, index: usize, value: *Instance) void = null,
-    changed: ?*const fn (owner: *Instance, values: []const *Instance) void = null,
+    changed: ?*const fn (owner: *Instance, values: []const *Instance, first: usize) void = null,
     /// The array is gone: the collector found that nothing it traces has it.
     /// Told once, INSIDE the collection, of an owner that is there: the owner
     /// forgets the array's name and does no more - no engine operation, no
