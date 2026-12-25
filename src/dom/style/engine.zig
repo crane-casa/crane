@@ -10938,7 +10938,18 @@ pub fn flushForAnimations(root: *runtime.Instance, subtree: bool) void {
     // The document's, as in the browsers (Blink's Document::UpdateStyleAndLayoutTreeForSubtree, WebKit's Document::updateStyleIfNeeded, Gecko's
     // FlushPendingNotifications). One of this tree alone took the marks off a slot in it, and no later one came to what is slotted there
     // (GitHub #1454).
-    @import("engine").runInRealm(document.ctx, recalculateForRead, document) catch {};
+    @import("engine").runInRealm(document.ctx, recalculateForAnimations, document) catch {};
+}
+
+/// The update of `flushForAnimations`. Which rules hold is asked first, as a read of a style asks: where the document's frame has another size than the active
+/// sheets were built for, nothing in the document says so, and the resize steps that would (`StyleEngine.viewportMoved`) run at the next rendering. The browsers
+/// lay the document around the frame out before they update the one in it, whose rules may ask for its size (Blink's ParentLayoutUpgrade in
+/// core/css/layout_upgrade.h, WebKit's Document::matchingAnimations, Gecko's Document::FlushPendingNotifications).
+fn recalculateForAnimations(context: ?*anyopaque) void {
+    const document: *runtime.Instance = @ptrCast(@alignCast(context orelse return));
+    const engine = hooks.engineOf(document) orelse return;
+    _ = engine.ensureActive(document) catch {};
+    recalculate(document, .forced_read);
 }
 
 /// CSS View Transitions 1 §7.1.1: `document`'s view transition state, made
