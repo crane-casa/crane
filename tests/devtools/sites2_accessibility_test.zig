@@ -253,3 +253,32 @@ test "an object tells what it shows: its picture and nothing in it, or what is i
         \\
     , read.out.items);
 }
+
+test "a box with the display of a cell or a row, and no row or table around it, is neither" {
+    // gov.uk writes its icons and buttons side by side with it. (CSS 2 17.2.1 puts an anonymous table around such a box.)
+    var h: Harness = undefined;
+    try h.init(testing.allocator);
+    defer h.deinit();
+    const read = try Reader.of(&h, head ++ "<style>.t { display: table } .r { display: table-row } .c { display: table-cell } .g { display: table-row-group }</style>" ++
+        "<section aria-label=alone><div class=c><a href=%23>one</a></div><div class=c>two</div></section><section aria-label=row><div class=r>three</div></section>" ++
+        "<section aria-label=table><div class=t><div class=r><div class=c>four</div></div><div class=g><div class=r><div class=c>five</div></div></div></div></section>");
+    try testing.expectEqualStrings(
+        \\region "alone"
+        \\ generic ""
+        \\  link "one"
+        \\   StaticText "one"
+        \\ generic ""
+        \\  StaticText "two"
+        \\region "row"
+        \\ StaticText "three"
+        \\region "table"
+        \\ LayoutTable ""
+        \\  LayoutTableRow ""
+        \\   LayoutTableCell "four"
+        \\    StaticText "four"
+        \\  LayoutTableRow ""
+        \\   LayoutTableCell "five"
+        \\    StaticText "five"
+        \\
+    , read.out.items);
+}
