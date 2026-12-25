@@ -60,7 +60,9 @@ const Page = struct {
     browser: *Browser,
 
     fn open(allocator: std.mem.Allocator) !Page {
-        const browser = try Browser.init(allocator, .{ .snapshot_path = "" });
+        // On a clock that stands while a script runs: one that takes 50 ms or more, on a loaded machine, is a long task, whose entry and
+        // its attribution are two objects more (dom.long_tasks; GitHub #1409).
+        const browser = try Browser.init(allocator, .{ .snapshot_path = "", .platform = .{ .virtual_clock = true } });
         errdefer browser.deinit();
         try browser.navigateWithOptions(page_url, .window, .{ .skip_load = true });
         const page = browser.current_context orelse return error.NoPage;

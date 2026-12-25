@@ -387,7 +387,10 @@ pub const Animation = struct {
             if (effect.animationModel()) |previous| if (previous != self) previous.setEffect(null);
         };
         // The old effect no longer has an associated animation.
-        if (self.effectModel()) |effect| effect.animation = null;
+        if (self.effectModel()) |effect| {
+            registry.targetMoves(effect);
+            effect.animation = null;
+        }
         // 6.
         if (new_effect) |instance| {
             // traced-edges: leak-shape: the effect is a generation Link (Link.get answers null once it is freed), so a lost edge never reads a freed effect
@@ -848,6 +851,7 @@ pub const Animation = struct {
         // Every change to an animation ends here: the effect values may
         // have moved (effect_stack.component).
         registry.valuesChanged(self.instance.ctx);
+        if (self.effectModel()) |effect| registry.targetMoves(effect);
         const needs_frame = self.hasPendingTask() or self.queued_events > 0 or self.playState() == .running;
         const document = self.documentForTiming();
         if (needs_frame) if (document) |d| registry.requestFrameFor(d);

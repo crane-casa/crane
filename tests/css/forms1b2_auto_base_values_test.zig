@@ -242,7 +242,8 @@ test "an argument the grammar rejects is invalid at computed-value time, in eith
         defer style.destroy();
         const value = try resolved(allocator, style, .min_width);
         defer allocator.free(value);
-        try testing.expectEqualStrings("auto", value);
+        // (auto, as it is told: Sizing 3 3.2.)
+        try testing.expectEqualStrings("0px", value);
     }
 }
 

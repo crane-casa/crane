@@ -1475,7 +1475,7 @@ pub fn getOrCreateTemplateByName(
     }
 
     // Not in cache, create and cache it
-    return createTemplateOnDemandByName(interface_name, isolate);
+    return createTemplateOnDemandByName(interface_name, isolate) catch null;
 }
 
 /// What an internal state says of itself when its object is wrapped (`StateBlock.outside`).
@@ -1858,10 +1858,13 @@ pub inline fn installConditionalUnforgeablesByName(interface_name: []const u8, i
 /// fresh with all accessors correctly installed.
 ///
 /// Uses inline for to match interface name at runtime and create the appropriate template.
+///
+/// Null for an interface that has no template here. Out of memory none was made
+/// (template_registry.makeRoom).
 pub fn createTemplateOnDemandByName(
     interface_name: []const u8,
     isolate: *v8.Isolate,
-) ?*v8.FunctionTemplate {
+) error{OutOfMemory}!?*v8.FunctionTemplate {
     @setEvalBranchQuota(10_000_000);
     const template_registry = @import("template_registry.zig");
     const iface_decls = zig017DeclsOf(@typeInfo(interfaces).@"struct".decl_names);
@@ -1892,8 +1895,9 @@ pub fn createTemplateOnDemandByName(
                 log.debug("[createTemplateOnDemandByName] Creating template for: {s}\n", .{interface_name});
             }
 
-            // Create the template
+            // Create the template, once there is a place for it and for those that it inherits from.
             const Binding = V8Interface(InterfaceType);
+            try template_registry.makeRoom(isolate, Binding.inheritance);
             const template = Binding.createTemplate(isolate);
 
             // Register it in the template registry for future use

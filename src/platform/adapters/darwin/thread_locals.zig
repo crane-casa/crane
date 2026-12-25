@@ -5,7 +5,7 @@
 //! the block where it lies in the image, counted from that start: the count is written in its descriptor. So the start has to be a multiple of
 //! the greatest alignment that any thread-local of the program asks for, and that is the linker's to see to.
 //!
-//! Zig's own Mach-O linker (0.17.1-dev+77c319a0f0) does not. It aligns `__thread_data` for what is in it and no more. Where that is one `int`,
+//! Zig's own Mach-O linker (0.17.1) does not. It aligns `__thread_data` for what is in it and no more. Where that is one `int`,
 //! as in a program with V8's archives of December 24, 2026, the start may be a multiple of four alone, and then every pointer, map and handle
 //! in `__thread_bss` is four bytes off its place, on every thread. An arm64 processor reads most of them all the same. What stopped the
 //! program were the checks that its C++ is compiled with, at a map that was used at such an address: SIGTRAP, in the collection that ended the

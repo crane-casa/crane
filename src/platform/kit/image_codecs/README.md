@@ -8,6 +8,9 @@ unmodified; this directory contains only Crane's adapters and licence texts.
 | Dependency | Version / commit | Licence |
 |---|---|---|
 | libjpeg-turbo | 3.1.3 / af9c1c268520a29adf98cad5138dafe612b3d318 | IJG and BSD-style; see licenses/libjpeg-turbo-LICENSE.md and licenses/README.ijg |
+| libwebp | 1.6.0 and later, c24a727bd26d5d02c9869eaf9d3683a2b5bceeb7 | BSD-3-Clause, and a patent grant; licenses/libwebp-COPYING.txt and licenses/libwebp-PATENTS.txt |
+| dav1d | 1.5.5, its release archive | BSD-2-Clause, and a patent licence; licenses/dav1d-COPYING.txt and licenses/dav1d-PATENTS.txt |
+| NASM, for the build alone | 2.16.03, its release archive | BSD-2-Clause; in no program that is shipped |
 | NanoSVG | 239e102ec2c691f2902e20ace2ed36ee4a35cfe6 | zlib; licenses/nanosvg-LICENSE.txt |
 | Expat | 2.9.0 / a76b1174c1ea52abb639a4c69d52b630a8a106a2 | MIT; licenses/expat-LICENSE.txt |
 
@@ -29,6 +32,35 @@ input. Its design follows
 [Blink's JPEGImageReader and OutputRows](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/platform/image-decoders/jpeg/jpeg_image_decoder.cc),
 independently implemented. No browser source is copied.
 
+WebP uses libwebp's demuxer and incremental decoder, asked as Chrome and
+Firefox ask them (`webp.c`, `webp.zig`): lossy and lossless pictures, with and
+without transparency, and the first frame of an animation. Its vector code is
+C with intrinsics - SSE2, SSE4.1 and AVX2, or NEON - and the library picks once
+in a process, under a lock of its own; no target needs an assembler. The pin is
+the commit that Chromium's main has, not a release: the last one, 1.6.0, is a year
+and a half old, and libwebp has repaired since what its decoders do with damaged
+pictures. Its pixels are Chrome's, byte for byte
+(tests/platform/img171_webp_test.zig).
+
+AVIF is read in Zig but for its AV1 data. `avif_file.zig` reads the boxes, by the
+rules that Chrome's parser has; `av1.c` gives the data of each coded picture to
+dav1d, one thread and one frame at a time; `avif.zig` puts a grid's tiles together,
+cuts, turns and mirrors; and `avif_colors.zig` makes RGBA of the planes with the
+arithmetic of libyuv, so that the pixels are Chrome's, sample for sample
+(tests/platform/img171_avif_test.zig). libavif and libyuv are not used: a parser of
+a stranger's boxes stands better in a language that checks its bounds, and of
+libyuv a dozen functions would do.
+
+dav1d's hot loops are assembly, `.S` for arm64 and NASM's for x86-64, so the
+checks for undefined behaviour, which stay on, cost its C alone. The build
+(`av1_build.zig`) makes NASM from its pinned source for the machine that builds
+and asks nothing of the host; NASM is in no program that is shipped.
+
+Neither libwebp nor dav1d takes an allocator, so their malloc is Crane's
+(`codec_memory.h`, `codec_memory.zig`): each block comes from the allocator of the
+decode that runs on the thread, and says whose it is. A failed allocation is
+OutOfMemory.
+
 SVG uses Expat's namespace-aware parser to feed NanoSVG's pinned private parser
 entry points, followed by its rasterizer. Malformed XML and a non-SVG root fail.
 It supports NanoSVG's paths, shapes, fills, strokes, transforms and gradients;
@@ -40,8 +72,9 @@ NanoSVG uses signed fixed-point raster edges. Coordinates or flattened edge
 slopes outside that representation return a corrupt, transparent partial
 image with its known dimensions; they never reach its float-to-int conversion.
 
-Native library contexts use their own malloc/free and are destroyed on every
-return; the returned RGBA8 storage uses the platform caller's allocator. Tests
+The native contexts of libjpeg-turbo, Expat and NanoSVG use their own malloc/free
+and are destroyed on every return; the returned RGBA8 storage uses the platform
+caller's allocator. Tests
 check size limits before pixel allocation and cleanup when that allocation
 fails. Native allocations additionally require `leaks --atExit` verification.
 

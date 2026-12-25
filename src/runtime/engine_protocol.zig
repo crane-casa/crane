@@ -1121,6 +1121,16 @@ pub const HTMLConstructorHooks = struct {
     /// before `resolve`: HostHooks.htmlConstructor). Runs no script and
     /// leaves nothing pending. Errors: `error.TypeError` (step 13), and as `resolve`'s.
     finish: *const fn (host: ?*anyopaque, realm: Context, resolution: HTMLConstructorResolution, interface: []const u8) Error!HTMLConstructed,
+    /// Steps 2-9 at once, for a call whose every answer the host has already:
+    /// `new_target`, BORROWED for the call, is a class that `constructsPlainly`
+    /// in its realm - so step 1 finds nothing, and steps 10-11 found what the
+    /// class's `prototype` always is - and `realm`'s document has made an
+    /// element of its definition before, an autonomous custom element's, with
+    /// no construction of the class under way. The new element, held as
+    /// `HTMLConstructed.created` is. Null, with nothing done, for any other
+    /// call: `resolve` and `finish` are asked. Runs no script, leaves nothing
+    /// pending and starts no collection. Not installed: they always are.
+    another: ?*const fn (host: ?*anyopaque, realm: Context, new_target: JSValue, interface: *const runtime.VTable) ?*Instance = null,
 };
 
 /// What HTMLConstructorHooks.resolve decided (steps 2-8), handed back to
@@ -4055,7 +4065,10 @@ pub inline fn parseTextAsScript(agent: *Agent, source_text: []const u8) error{ N
 /// platform thread, which waits for text inside V8's parked region, so a
 /// parse waiting for text never holds up a collection), and at most four run
 /// in the process: a fifth `scriptStreamBegin` is Busy until one is
-/// released. No stream outlives its agent: the agent's end ends every parse
+/// released, which may be another agent's and tells nobody. The end of a
+/// parse, whatever it is, wakes the agent's loop from that thread
+/// (AgentOptions.engine_task_sink), as a task of the engine's does: who waits
+/// for it asks `scriptStreamState` at each turn. No stream outlives its agent: the agent's end ends every parse
 /// still running and waits for it, a bounded wait; a stream its owner holds
 /// past that is a shell, rejected, that only `scriptStreamRelease` frees.
 pub const ScriptStream = opaque {};

@@ -117,6 +117,9 @@ pub const Content = struct {
     /// again (joint_history.NestedHistory).
     place: html_core.navigation.joint_history.FramePlace = .by_script,
     represents: Represents = .nothing,
+    /// (object) What it represents is what its steps made of it, with no
+    /// resource on its way that may change that (`showsContents`).
+    decided: bool = false,
     /// (object) Its last (re)determination failed - an error event fired
     /// and it fell back (steps 3.3, 3.5 and 7) - and no data or type change
     /// has asked again since: a move of the element does not fetch again
@@ -279,7 +282,20 @@ pub fn removed(content: *Content) void {
     advanceProcessing(content);
     terminateFetch(content);
     destroyNavigable(content);
+    // One that showed its resource asks for it again where it is put next.
+    if (content.represents != .fallback) content.decided = false;
     setRepresents(content, if (content.kind == .object) .fallback else .nothing);
+}
+
+/// Whether the contents of `content`, an object, are text of the page's
+/// (innerText): it represents them, and nothing else is to come. They have a
+/// box before that - step 3.6 shows them while the resource is fetched, and the
+/// markup that a script has just written is laid out before the steps have run -
+/// but they are no text yet: Chrome 160 and Firefox 162 have none of them while
+/// the resource is fetched, and web-platform-tests ask the same before the steps
+/// have run (getter.html; GitHub #1411).
+pub fn showsContents(content: *const Content) bool {
+    return content.represents == .fallback and content.decided;
 }
 
 /// Set what the element represents. An object's layout box follows it - a
@@ -572,6 +588,7 @@ fn processObject(content: *Content, id: u64) void {
     // source once the resource is available must restart this algorithm
     // from this step."
     fallback(content);
+    content.decided = false;
 }
 
 /// Steps 7-11, in the networking task the fetch's response queued.
@@ -651,6 +668,7 @@ fn loadFailed(content: *Content) void {
 /// children. This is the element's fallback content. Destroy a child
 /// navigable given the element."
 fn fallback(content: *Content) void {
+    content.decided = true;
     setRepresents(content, .fallback);
     destroyNavigable(content);
 }

@@ -38,6 +38,10 @@ pub const InternalState = struct {
     parser: eventsource.Parser,
     request: ?*fetch.internal.InternalRequest = null,
     active_fetch: ?*fetch.algorithms.AsyncFetch = null,
+    /// What the fetch's observer calls the connection's request
+    /// (InternalRequest.request_id): its last messages are read when the fetch
+    /// is over. 0: nobody watches.
+    observed_id: u64 = 0,
     outcome: ?(fetch.algorithms.FetchError!fetch.algorithms.FetchResult) = null,
     response: ?fetch.algorithms.FetchResult = null,
     pipe: ?*fetch.internal.BodyPipe = null,
@@ -119,13 +123,26 @@ pub const InternalState = struct {
             };
         }
         // Owns request even on failure; no client callback runs inline.
-        self.active_fetch = try fetch.algorithms.AsyncFetch.startStreaming(
+        const started = try fetch.algorithms.AsyncFetch.startStreaming(
             self.allocator,
             request,
             .{},
             if (self.instance) |instance| dom.agent_fetches.of(instance.ctx) else null,
             .{ .context = self, .done = fetched, .alive = alive, .gone = gone, .finished = finished },
         );
+        self.active_fetch = started;
+        self.observed_id = started.observedId();
+    }
+
+    /// `message` is about to be dispatched: the fetch's observer hears it (CDP's
+    /// Network.eventSourceMessageReceived).
+    fn observe(self: *InternalState, instance: *runtime.Instance, message: *const eventsource.Message) void {
+        if (self.observed_id == 0) return;
+        const fetches = dom.agent_fetches.of(instance.ctx);
+        const request = self.request.?;
+        const o = fetch.network.observer.forAgent(request, if (fetches) |f| &f.observer else null) orelse return;
+        const tell = o.event_source_message orelse return;
+        tell(o.context, request, &.{ .request_id = self.observed_id, .event_type = message.event_type, .last_event_id = message.last_event_id, .data = message.data });
     }
 
     fn alive(context: *anyopaque) bool {
@@ -269,6 +286,7 @@ pub const InternalState = struct {
         try self.parser.feed(bytes, &messages);
         const instance = self.instance orelse return;
         for (messages.toSlice()) |message| {
+            self.observe(instance, &message);
             // 9.2.6 dispatch steps 4–6 precede step 8's task: the event's
             // creation time and this response's origin are captured now.
             // MessageEvent takes its own copies of the parser's strings.
@@ -482,6 +500,7 @@ pub fn call_constructor(instance: *runtime.Instance, url: runtime.USVString, eve
     try request.header_list.set("Accept", "text/event-stream");
     request.cache_mode = .no_store;
     request.initiator_type = .other;
+    request.is_event_source = true;
     const sources = liveSources(ctx) orelse return error.NotSupportedError;
     try sources.add(instance, ctx);
     // Before wrapping: a Pin here would create a competing wrapper.

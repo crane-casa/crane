@@ -29,6 +29,7 @@ const runtime = @import("runtime");
 const css = @import("css");
 const style_engine = @import("style/engine.zig");
 const element_data = @import("element_data.zig");
+const Effects = @import("layout_source.zig").Effects;
 
 const Instance = runtime.Instance;
 const ComputedStyle = css.computed_style.ComputedStyle;
@@ -111,29 +112,22 @@ fn positionOf(element: *Instance) ?Position {
 }
 
 /// ComputeIsAbsoluteContainer: a fixed-position container, a positioned
-/// box, or one whose will-change names position (CSS Will Change 1 3: a
-/// property whose non-initial value would make a containing block makes
-/// one when will-change names it).
+/// box, or one that `will-change` says may be positioned (CSS Will Change 1 3).
 fn containsAbsolute(element: *Instance, style: *const ComputedStyle) bool {
     if (containsFixed(element, style)) return true;
     if (svgContent(element)) return false;
-    if (style.keyword(.position) != .static) return true;
-    return willChangeNames(style, &.{"position"});
+    return style.keyword(.position) != .static or Effects.of(style, isDocumentElement(element)).holds == .absolute;
 }
 
 /// ComputeIsFixedContainer, for an element's own box:
-/// - a non-initial filter or backdrop-filter, except on the document
-///   element (Filter Effects 1 5; Filter Effects 2 3);
 /// - SVG's foreignObject (Blink: its descendants cannot escape it);
-/// - on a transformable box (CSS Transforms 1 3, "transformable element";
-///   Blink: IsBox()), a transform-related property - transform, translate,
-///   rotate, scale, offset-path, perspective - or transform-style:
-///   preserve-3d (Transforms 2), by its computed value as Blink reads it;
+/// - what a filter, a transform and their like make of a box, or `will-change`
+///   (layout_source.Effects): the transform's on a transformable box only (CSS
+///   Transforms 1 3, "transformable element"; Blink: IsBox());
 /// - on a box layout and paint containment apply to (CSS Contain 2 3.2,
 ///   3.3; Blink IsEligibleForPaintOrLayoutContainment), contain: layout or
 ///   paint (content, strict included) or a content-visibility other than
-///   visible, which implies both (Blink EffectiveContainment);
-/// - will-change naming any of those properties (CSS Will Change 1 3).
+///   visible, which implies both (Blink EffectiveContainment).
 fn containsFixed(element: *Instance, style: *const ComputedStyle) bool {
     const data = element_data.of(element) orelse return false;
     if (data.name.namespace == .svg) {
@@ -143,21 +137,16 @@ fn containsFixed(element: *Instance, style: *const ComputedStyle) bool {
         // here (Blink: LayoutSVGModelObject is no LayoutBox).
         if (svgContent(element)) return false;
     }
-    const is_document_element = isDocumentElement(element);
-    if (!is_document_element and (nonInitial(style, .filter) or nonInitial(style, .backdrop_filter))) return true;
-    if (!is_document_element and willChangeNames(style, &.{ "filter", "backdrop-filter" })) return true;
     const display = style.display();
-    if (transformable(element, display)) {
-        if (nonInitial(style, .transform) or nonInitial(style, .translate) or nonInitial(style, .rotate) or
-            nonInitial(style, .scale) or nonInitial(style, .offset_path) or nonInitial(style, .perspective) or
-            style.keyword(.transform_style) == .preserve_3d) return true;
-        if (willChangeNames(style, &.{ "transform", "translate", "rotate", "scale", "offset-path", "perspective", "transform-style" })) return true;
+    switch (Effects.of(style, isDocumentElement(element)).holds) {
+        .nothing, .absolute => {},
+        .transformable => if (transformable(element, display)) return true,
+        .any => return true,
     }
     if (containable(element, display)) {
         const contain = style.get(.contain);
         if (contain == .containment and (contain.containment.layout or contain.containment.paint)) return true;
         if (style.keyword(.content_visibility) != .visible) return true;
-        if (willChangeNames(style, &.{ "contain", "content-visibility" })) return true;
     }
     return false;
 }
@@ -229,20 +218,4 @@ fn documentElementOf(element: *Instance) ?*Instance {
     const interfaces = @import("interfaces");
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return null;
     return interfaces.Document.get_documentElement(document) catch null;
-}
-
-fn nonInitial(style: *const ComputedStyle, longhand: css.properties.Longhand) bool {
-    return !css.computed_style.identical(style.get(longhand), css.computed_style.initialComputed(longhand));
-}
-
-/// Whether the computed will-change list (its text, "a, b") names one of
-/// `names`.
-fn willChangeNames(style: *const ComputedStyle, names: []const []const u8) bool {
-    const value = style.get(.will_change);
-    if (value != .text) return false;
-    var items = std.mem.splitSequence(u8, value.text.bytes, ", ");
-    while (items.next()) |item| {
-        for (names) |name| if (std.ascii.eqlIgnoreCase(item, name)) return true;
-    }
-    return false;
 }

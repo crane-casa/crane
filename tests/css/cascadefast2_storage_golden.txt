@@ -92,10 +92,10 @@ max-block-size: none
 max-height: none
 max-inline-size: none
 max-width: none
-min-block-size: auto
-min-height: auto
-min-inline-size: auto
-min-width: auto
+min-block-size: 0px
+min-height: 0px
+min-inline-size: 0px
+min-width: 0px
 opacity: 1
 overflow-x: visible
 overflow-y: visible
@@ -621,6 +621,10 @@ display: block
 inline-size: 42px
 margin-block-start: 5px
 margin-top: 5px
+min-block-size: auto
+min-height: auto
+min-inline-size: auto
+min-width: auto
 width: 42px
 cursor: url("c.png") 2 3, pointer
 list-style-image: url("l.png")
@@ -667,8 +671,6 @@ color: rgb(0, 128, 0)
 display: none
 caret-color: rgb(0, 128, 0)
 outline-color: rgb(0, 128, 0)
-min-height: 0px
-min-width: 0px
 text-decoration-color: rgb(0, 128, 0)
 text-emphasis-color: rgb(0, 128, 0)
 column-rule-color: rgb(0, 128, 0)
@@ -689,8 +691,6 @@ display: grid
 grid-template-columns: subgrid
 caret-color: rgb(0, 128, 0)
 outline-color: rgb(0, 128, 0)
-min-height: 0px
-min-width: 0px
 text-decoration-color: rgb(0, 128, 0)
 text-emphasis-color: rgb(0, 128, 0)
 column-rule-color: rgb(0, 128, 0)
@@ -715,8 +715,6 @@ font-size: 30px
 caret-color: rgb(0, 128, 0)
 outline-color: rgb(0, 128, 0)
 justify-items: legacy center
-min-height: 0px
-min-width: 0px
 padding-inline-start: 3px
 padding-left: 3px
 text-decoration-color: rgb(0, 128, 0)
@@ -742,6 +740,10 @@ grid-template-rows: subgrid
 caret-color: rgb(0, 128, 0)
 outline-color: rgb(0, 128, 0)
 justify-items: legacy center
+min-block-size: auto
+min-height: auto
+min-inline-size: auto
+min-width: auto
 padding-inline-start: 3px
 padding-left: 3px
 text-decoration-color: rgb(0, 128, 0)
@@ -765,6 +767,10 @@ font-size: 30px
 caret-color: rgb(0, 128, 0)
 outline-color: rgb(0, 128, 0)
 justify-items: legacy center
+min-block-size: auto
+min-height: auto
+min-inline-size: auto
+min-width: auto
 text-decoration-color: rgb(0, 128, 0)
 text-emphasis-color: rgb(0, 128, 0)
 column-rule-color: rgb(0, 128, 0)

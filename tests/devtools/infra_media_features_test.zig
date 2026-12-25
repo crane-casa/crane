@@ -200,3 +200,54 @@ test "CDP Emulation.setEmulatedMedia supports color-gamut and dynamic-range asce
     try testing.expect(!try page.evalBool("matchMedia('(color-gamut: p3)').matches"));
     try testing.expect(!try page.evalBool("matchMedia('(color-gamut: rec2020)').matches"));
 }
+
+/// A list for each value of the features that say what the user points with, each heard when it changes; `now()` says which match, what the style sheets
+/// make of them, and how many changes were heard since it was asked last.
+const pointing_page = "data:text/html,<style>p{width:1px}@media(hover:hover){p{width:2px}}@media(pointer:coarse){p{height:3px}}</style><p id=p></p><script>" ++
+    "heard=[];all=['(hover: hover)','(hover: none)','(any-hover: hover)','(any-hover: none)','(pointer: fine)','(pointer: coarse)','(pointer: none)'," ++
+    "'(any-pointer: fine)','(any-pointer: coarse)','(any-pointer: none)','(hover)','(pointer)'].map(q=>{const l=matchMedia(q);l.onchange=()=>heard.push(q);return l});" ++
+    "now=()=>new Promise(r=>requestAnimationFrame(()=>setTimeout(()=>r(all.map(l=>l.matches?1:0).join('')+' '+getComputedStyle(p).width+' '+getComputedStyle(p).height+', heard '+heard.splice(0).length),0)))</script>";
+
+fn expectPointing(page: *CdpPage, expected: []const u8) !void {
+    var answer = try page.client.call("Runtime.evaluate", "{\"expression\":\"now()\",\"awaitPromise\":true,\"returnByValue\":true}", page.session);
+    defer answer.deinit();
+    try testing.expectEqualStrings(expected, cdp.stringAt(answer.value, "result.result.value") orelse return error.MissingResult);
+}
+
+fn setTouch(page: *CdpPage, params: []const u8) !void {
+    var answer = try page.client.call("Emulation.setTouchEmulationEnabled", params, page.session);
+    defer answer.deinit();
+    try testing.expect(cdp.at(answer.value, "error") == null);
+}
+
+test "a page is pointed at with a mouse, and with a touch screen alone where a client emulates one: hover, pointer and their listeners (GitHub #1310)" {
+    var gpa = LeakChecked.init;
+    defer testing.expectEqual(.ok, gpa.deinit()) catch {};
+    const allocator = gpa.allocator();
+
+    var page = try CdpPage.open(allocator, pointing_page);
+    defer page.close();
+    // What Chrome 160 says at each step. The rules of a style sheet that are behind `(hover: hover)` had no part in a page.
+    try expectPointing(&page, "101010010011 2px 0px, heard 0");
+    try setTouch(&page, "{\"enabled\":true}");
+    try expectPointing(&page, "010101001001 1px 3px, heard 9");
+    try setTouch(&page, "{\"enabled\":true,\"maxTouchPoints\":5}");
+    try expectPointing(&page, "010101001001 1px 3px, heard 0");
+    try setTouch(&page, "{\"enabled\":false}");
+    try expectPointing(&page, "101010010011 2px 0px, heard 9");
+    // A phone's size has no part in it.
+    var phone = try page.client.call("Emulation.setDeviceMetricsOverride", "{\"width\":390,\"height\":844,\"deviceScaleFactor\":3,\"mobile\":true}", page.session);
+    phone.deinit();
+    try expectPointing(&page, "101010010011 2px 0px, heard 0");
+    // It ends with the client that emulates it.
+    try setTouch(&page, "{\"enabled\":true}");
+    try expectPointing(&page, "010101001001 1px 3px, heard 9");
+    var buffer: [128]u8 = undefined;
+    var detached = try page.client.call("Target.detachFromTarget", try std.fmt.bufPrint(&buffer, "{{\"sessionId\":\"{s}\"}}", .{page.session}), "");
+    detached.deinit();
+    var attached = try page.client.call("Target.attachToTarget", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\",\"flatten\":true}}", .{page.target_id}), "");
+    defer attached.deinit();
+    allocator.free(page.session);
+    page.session = try allocator.dupe(u8, cdp.stringAt(attached.value, "result.sessionId").?);
+    try expectPointing(&page, "101010010011 2px 0px, heard 9");
+}

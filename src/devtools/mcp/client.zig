@@ -52,37 +52,56 @@ pub const TextResponse = struct {
 pub const EventSink = struct {
     context: *anyopaque,
     on_event: *const fn (context: *anyopaque, method: []const u8, params: std.json.Value, session_id: []const u8) void,
-    /// Whether the tab of `session_id` has crashed and is not back, as the
-    /// events so far say.
-    has_crashed: ?*const fn (context: *anyopaque, session_id: []const u8) bool = null,
+    /// What has become of the tab of `session_id`, as the events so far say.
+    fate: ?*const fn (context: *anyopaque, session_id: []const u8) Fate = null,
 };
+
+/// A tab, for who waits on it: it may have crashed, and not be back, or be
+/// closed.
+pub const Fate = enum { open, crashed, closed };
 
 /// The tab a call waits on. One that crashes answers nothing any more: its
 /// browser holds the command that was running, and most that come after it,
 /// until the tab is reloaded (`held_commands.waitsForReload`; GitHub #831).
+/// Nor does one that is closed, with whatever waited in it (GitHub #1346).
 const Tab = struct {
     sink: ?EventSink,
     session_id: []const u8,
-    crashed: bool = false,
+    fate: Fate = .open,
 
     fn of(client: *const Client, session_id: []const u8) Tab {
         var tab: Tab = .{ .sink = client.sink, .session_id = session_id };
-        tab.crashed = tab.isCrashed();
+        tab.fate = tab.fateNow();
         return tab;
     }
 
-    fn isCrashed(self: *const Tab) bool {
-        if (self.session_id.len == 0) return false;
-        const sink = self.sink orelse return false;
-        const has_crashed = sink.has_crashed orelse return false;
-        return has_crashed(sink.context, self.session_id);
+    fn fateNow(self: *const Tab) Fate {
+        if (self.session_id.len == 0) return .open;
+        const sink = self.sink orelse return .open;
+        const fate = sink.fate orelse return .open;
+        return fate(sink.context, self.session_id);
     }
 
-    /// Whether the tab crashed since the last look, with the command there.
-    fn crashedNow(self: *Tab) bool {
-        const before = self.crashed;
-        self.crashed = self.isCrashed();
-        return self.crashed and !before;
+    /// Whether a command that is sent now is answered.
+    fn takes(self: *const Tab, method: []const u8) error{ PageCrashed, PageClosed }!void {
+        switch (self.fate) {
+            .open => {},
+            .crashed => if (held_commands.waitsForReload(method)) return error.PageCrashed,
+            .closed => return error.PageClosed,
+        }
+    }
+
+    /// The tab crashed or was closed since the last look, with the command
+    /// there.
+    fn check(self: *Tab) error{ PageCrashed, PageClosed }!void {
+        const before = self.fate;
+        self.fate = self.fateNow();
+        if (self.fate == before) return;
+        return switch (self.fate) {
+            .open => {},
+            .crashed => error.PageCrashed,
+            .closed => error.PageClosed,
+        };
     }
 };
 
@@ -107,8 +126,8 @@ pub const Client = struct {
     };
 
     /// PageCrashed: the tab of the call's session crashed, before it or in it,
-    /// and would answer only at its reload.
-    pub const Error = error{ Timeout, Closed, OutOfMemory, PageCrashed };
+    /// and would answer only at its reload. PageClosed: the tab is closed.
+    pub const Error = error{ Timeout, Closed, OutOfMemory, PageCrashed, PageClosed };
 
     /// Send `method` with `params_json` (an object's text; "{}" when none)
     /// on `session_id` (empty: the browser session) and wait up to
@@ -118,7 +137,7 @@ pub const Client = struct {
     /// that counted only its quiet 10 ms slices from ever ending).
     pub fn call(self: *Client, method: []const u8, params_json: []const u8, session_id: []const u8, timeout_ms: u32) Error!Response {
         var tab: Tab = .of(self, session_id);
-        if (tab.crashed and held_commands.waitsForReload(method)) return error.PageCrashed;
+        try tab.takes(method);
         const id = try self.send(method, params_json, session_id);
         const deadline = Deadline.after(timeout_ms);
         while (deadline.leftNs()) |left_ns| {
@@ -127,7 +146,7 @@ pub const Client = struct {
                 continue;
             };
             if (try self.take(text, id)) |response| return response;
-            if (tab.crashedNow()) return error.PageCrashed;
+            try tab.check();
         }
         return error.Timeout;
     }
@@ -139,7 +158,7 @@ pub const Client = struct {
     /// snapshot's cost over the tree).
     pub fn callText(self: *Client, method: []const u8, params_json: []const u8, session_id: []const u8, timeout_ms: u32) Error!TextResponse {
         var tab: Tab = .of(self, session_id);
-        if (tab.crashed and held_commands.waitsForReload(method)) return error.PageCrashed;
+        try tab.takes(method);
         const id = try self.send(method, params_json, session_id);
         const deadline = Deadline.after(timeout_ms);
         while (deadline.leftNs()) |left_ns| {
@@ -148,7 +167,7 @@ pub const Client = struct {
                 continue;
             };
             if (try self.takeText(text, id)) |answer| return .{ .allocator = self.allocator, .text = answer };
-            if (tab.crashedNow()) return error.PageCrashed;
+            try tab.check();
         }
         return error.Timeout;
     }
@@ -160,7 +179,7 @@ pub const Client = struct {
     /// interactive action). Any reply that arrives later is ignored by `take`.
     pub fn callOrAbort(self: *Client, method: []const u8, params_json: []const u8, session_id: []const u8, timeout_ms: u32, abort: *const bool) (Error || error{Aborted})!Response {
         var tab: Tab = .of(self, session_id);
-        if (tab.crashed and held_commands.waitsForReload(method)) return error.PageCrashed;
+        try tab.takes(method);
         const id = try self.send(method, params_json, session_id);
         const deadline = Deadline.after(timeout_ms);
         while (deadline.leftNs()) |left_ns| {
@@ -172,7 +191,7 @@ pub const Client = struct {
             };
             if (try self.take(text, id)) |response| return response;
             if (abort.*) return error.Aborted;
-            if (tab.crashedNow()) return error.PageCrashed;
+            try tab.check();
         }
         return error.Timeout;
     }

@@ -63,10 +63,12 @@
 //! 1. its own promise: a young generation's step comes off the ceiling of the
 //!    agent's old one, as far as that has no use for it (`spareOld`);
 //! 2. the overdraft (`overdraftOf`);
-//! 3. the others. While anyone waits, or the budget is overdrawn (`wanted`),
+//! 3. for a step, its own promise once more, now down to the least that V8 can
+//!    work in (`Keep.least`): that costs it collections, and nobody has to wait;
+//! 4. the others. While anyone waits, or the budget is overdrawn (`wanted`),
 //!    every agent gives what it has to spare back at its next collection, a
 //!    young one too, of which a busy agent has many in a second; an idle one
-//!    is nudged. The agent waits for them, `wait_ns` at most: its page stands
+//!    is nudged. The agent waits for them, `waitNs` at most: its page stands
 //!    still for that moment in the middle of its script, and goes on.
 //! An agent that gets nothing of all this is the asker that the budget cannot
 //! hold: what the others have, they use.
@@ -141,8 +143,8 @@ pub const reclaim_above: usize = 8;
 /// ... to this many times it.
 pub const reclaim_to: usize = 4;
 /// How long an admission waits for the budget before it refuses the agent,
-/// and an agent that needs more before it is ended.
-pub const wait_ns: u64 = 2 * std.time.ns_per_s;
+/// and an agent that needs more before it is ended (`Budget.waitNs`).
+pub const production_wait_ns: u64 = 2 * std.time.ns_per_s;
 /// How often the agents are nudged at most, and how long who waits leaves it to
 /// the collections that the others make by themselves.
 const between_nudges_ns: u64 = 100 * std.time.ns_per_ms;
@@ -225,15 +227,25 @@ pub fn reclaimTarget(ceiling: usize, live: usize, cap: usize) ?usize {
     return @max(floor, live *| reclaim_to);
 }
 
+/// What an old generation keeps of its ceiling when it gives of it.
+/// - `twice` its heap leaves V8 room to work in: it collects at the latest
+///   halfway to a ceiling (15.7.112.43 src/heap/heap-controller.cc
+///   BoundAllocationLimit), so here when the heap has grown by a half.
+/// - `least`, a quarter above its heap, is as low as V8 itself lets a ceiling go
+///   (Heap::RestoreHeapLimit). It collects when the heap has grown by an eighth.
+pub const Keep = enum { twice, least };
+
 /// What an agent's old generation was promised, `ceiling`, and has no use for:
-/// what that has above twice the heap, `used` bytes of objects, above the pages
-/// that hold them, `pages`, and above the floor. Twice leaves V8 room to work in:
-/// it collects at the latest halfway to a ceiling (15.7.112.43
-/// src/heap/heap-controller.cc BoundAllocationLimit), so here when the heap has
-/// grown by a half. The pages are in the cage whatever is promised: what they
-/// fill is not there for another agent.
-pub fn spareOld(ceiling: usize, used: usize, pages: usize, cap: usize) usize {
-    return ceiling -| @max(@min(cap, floor_old_bytes), used *| 2, pages);
+/// what that has above the heap, `used` bytes of objects, and what it keeps
+/// beside them, above the pages that hold them, `pages`, and above the floor. The
+/// pages are in the cage whatever is promised: what they fill is not there for
+/// another agent.
+pub fn spareOld(ceiling: usize, used: usize, pages: usize, cap: usize, keep: Keep) usize {
+    const kept = switch (keep) {
+        .twice => used *| 2,
+        .least => used +| used / 4,
+    };
+    return ceiling -| @max(@min(cap, floor_old_bytes), kept, pages);
 }
 
 /// The most that an agent's young generation may ever come to, settled at its
@@ -300,6 +312,7 @@ pub fn idleAdmission(capacity: usize, max_young: usize) usize {
 /// a grant is one compare-and-swap; an admission waits on `changes`.
 pub const Budget = struct {
     capacity: std.atomic.Value(usize),
+    wait_ns: std.atomic.Value(u64) = .init(production_wait_ns),
     granted: std.atomic.Value(usize) = .init(0),
     /// Asks and admissions it could not answer in full, cumulative.
     refusals: std.atomic.Value(usize) = .init(0),
@@ -307,8 +320,8 @@ pub const Budget = struct {
     asks: std.atomic.Value(usize) = .init(0),
     /// Nudges sent (each to every other live agent), cumulative.
     nudges: std.atomic.Value(usize) = .init(0),
-    /// Moves at every give, for the futex wait of an admission and of an agent
-    /// that needs more.
+    /// Moves at every give (`wake`), for the futex wait of an admission and of an
+    /// agent that needs more.
     changes: std.atomic.Value(u32) = .init(0),
     /// What those miss who wait now, together.
     missing: std.atomic.Value(usize) = .init(0),
@@ -334,6 +347,11 @@ pub const Budget = struct {
 
     pub fn capacityBytes(self: *const Budget) usize {
         return self.capacity.load(.monotonic);
+    }
+
+    /// How long who needs more waits for what the others give back.
+    pub fn waitNs(self: *const Budget) u64 {
+        return self.wait_ns.load(.monotonic);
     }
 
     /// What the agents are to give back of what they have to spare, at their next
@@ -428,6 +446,12 @@ pub const Budget = struct {
     pub fn give(self: *Budget, bytes: usize) void {
         if (bytes == 0) return;
         _ = self.granted.fetchSub(bytes, .acq_rel);
+        self.wake();
+    }
+
+    /// Whoever waits looks again: something was given, or the host of one that
+    /// waits has ended it (`Others.ended`).
+    pub fn wake(self: *Budget) void {
         _ = self.changes.fetchAdd(1, .release);
         futexIo().futexWake(u32, &self.changes.raw, std.math.maxInt(u32));
     }
@@ -447,6 +471,9 @@ pub const Budget = struct {
 pub const Others = struct {
     nudge: *const fn (except: ?*ffi.Isolate) bool,
     except: ?*ffi.Isolate,
+    /// Whether the agent that waits is ended meanwhile, which its host may do from
+    /// any thread: then it waits no longer.
+    ended: ?*const std.atomic.Value(bool) = null,
 };
 
 /// Someone waits for what the others give back: `ns` from `begin` on. What it
@@ -471,6 +498,7 @@ pub const Wait = struct {
     }
 
     pub fn isOver(self: *const Wait) bool {
+        if (self.others.ended) |ended| if (ended.load(.acquire)) return true;
         return platform.monotonicNow().ns >= self.until;
     }
 
@@ -503,14 +531,17 @@ pub fn process() *Budget {
     return &budget;
 }
 
-// The test-build hook (the ruling's): two tests run the budget at a small
-// capacity, so they fill it without filling 4 GiB, and restore it after;
-// every other test, and every build that is not a test, keeps the production
+// The test-build hook (the ruling's): some tests run the budget at a small
+// capacity, so they fill it without filling 4 GiB, and with a wait that is only
+// a limit to give up at, so that what they see hangs on what the agents do and
+// not on how soon a busy machine lets them; they restore both after. Every
+// other test, and every build that is not a test, keeps the production
 // budget. C symbols, so a test of the Browser - which reaches no adapter
 // module - can call them; nothing but a test build has them.
 comptime {
     if (builtin.is_test) {
         @export(&testSetCapacity, .{ .name = "crane_test_set_cage_budget_capacity" });
+        @export(&testSetWait, .{ .name = "crane_test_set_cage_budget_wait" });
         @export(&testGranted, .{ .name = "crane_test_cage_budget_granted" });
         @export(&testIdleAdmission, .{ .name = "crane_test_cage_budget_idle_admission" });
         @export(&testAsks, .{ .name = "crane_test_cage_budget_asks" });
@@ -523,6 +554,12 @@ comptime {
 /// Set the budget's capacity; the one it had. 0: the production capacity.
 fn testSetCapacity(bytes: usize) callconv(.c) usize {
     return budget.capacity.swap(if (bytes == 0) production_capacity else bytes, .acq_rel);
+}
+
+/// Set how long who needs more waits for the others; the time it was. 0: the
+/// production one.
+fn testSetWait(ns: u64) callconv(.c) u64 {
+    return budget.wait_ns.swap(if (ns == 0) production_wait_ns else ns, .acq_rel);
 }
 
 /// What is granted now.
@@ -569,11 +606,12 @@ test "an agent starts at its share of what is free - the first at V8's own ceili
 }
 
 test "an agent has to spare what its ceiling has above twice its heap, above its pages and above the floor" {
-    try std.testing.expectEqual(@as(usize, 80 * mib), spareOld(100 * mib, 10 * mib, 15 * mib, v8_default_old_bytes));
-    try std.testing.expectEqual(@as(usize, 60 * mib), spareOld(100 * mib, 10 * mib, 40 * mib, v8_default_old_bytes));
-    try std.testing.expectEqual(@as(usize, 94 * mib), spareOld(100 * mib, 0, 0, v8_default_old_bytes));
-    try std.testing.expectEqual(@as(usize, 0), spareOld(100 * mib, 60 * mib, 70 * mib, v8_default_old_bytes));
-    try std.testing.expectEqual(@as(usize, 0), spareOld(2 * mib, 0, 0, 2 * mib));
+    try std.testing.expectEqual(@as(usize, 80 * mib), spareOld(100 * mib, 10 * mib, 15 * mib, v8_default_old_bytes, .twice));
+    try std.testing.expectEqual(@as(usize, 60 * mib), spareOld(100 * mib, 10 * mib, 40 * mib, v8_default_old_bytes, .twice));
+    try std.testing.expectEqual(@as(usize, 94 * mib), spareOld(100 * mib, 0, 0, v8_default_old_bytes, .twice));
+    try std.testing.expectEqual(@as(usize, 0), spareOld(100 * mib, 60 * mib, 70 * mib, v8_default_old_bytes, .twice));
+    try std.testing.expectEqual(@as(usize, 25 * mib), spareOld(100 * mib, 60 * mib, 70 * mib, v8_default_old_bytes, .least));
+    try std.testing.expectEqual(@as(usize, 0), spareOld(2 * mib, 0, 0, 2 * mib, .least));
 }
 
 test "how large a young generation may grow: the build's while sixteen agents could have as much of what is free, then half and half again, never under 24 MiB" {
@@ -654,7 +692,7 @@ test "who finds nothing free takes of the overdraft at once, without a nudge; pa
         }
     };
     const thread = try std.Thread.spawn(.{}, Giver.run, .{&some});
-    try std.testing.expectEqual(@as(usize, 12 * mib), some.takeOfTheOthers(12 * mib, 12 * mib, others, wait_ns));
+    try std.testing.expectEqual(@as(usize, 12 * mib), some.takeOfTheOthers(12 * mib, 12 * mib, others, 60 * std.time.ns_per_s));
     thread.join();
     try std.testing.expectEqual(@as(usize, 0), some.missing.load(.monotonic));
     try std.testing.expectEqual(@as(usize, 320 * mib), some.grantedBytes());
@@ -668,6 +706,11 @@ test "who waits in vain has nudged the others, and gets nothing when the time is
     try std.testing.expectEqual(@as(usize, 0), some.takeOfTheOthers(6 * mib, 6 * mib, others, 2 * between_nudges_ns));
     try std.testing.expect(some.nudges.load(.monotonic) >= 1);
     try std.testing.expectEqual(@as(usize, 32 * mib), some.grantedBytes());
+    // One whose host has ended it does not wait, however long it may.
+    const ended: std.atomic.Value(bool) = .init(true);
+    const nudged = some.nudges.load(.monotonic);
+    try std.testing.expectEqual(@as(usize, 0), some.takeOfTheOthers(6 * mib, 6 * mib, .{ .nudge = nudgeNobody, .except = null, .ended = &ended }, std.time.ns_per_hour));
+    try std.testing.expectEqual(nudged, some.nudges.load(.monotonic));
     // One nudge is for all who wait then: a second one right after it is not sent.
     some.nudged_at.store(0, .monotonic);
     const sent = some.nudges.load(.monotonic);

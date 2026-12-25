@@ -85,7 +85,7 @@ pub fn call_updateTiming(instance: *runtime.Instance, timing: webidl.Opt(diction
     // CSS Animations 2 section 2: on a CSSAnimation's effect, the members
     // set here are no longer taken from animation-*.
     animations.css_animations.timingUpdated(effect, input);
-    animations.registry.valuesChanged(instance.ctx);
+    animations.registry.effectChanged(effect);
 }
 
 pub fn call_replace(instance: *runtime.Instance, effects: []const *runtime.Instance) anyerror!void {

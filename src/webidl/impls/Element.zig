@@ -3990,7 +3990,7 @@ pub fn call_checkVisibility(instance: *runtime.Instance, options: webidl.Opt(dic
     while (at) |ancestor| : (at = dom.style.engine.flatTreeParentElement(ancestor)) {
         const held = (try dom.style.engine.computedStyle(ancestor, null)) orelse break;
         defer held.release();
-        if (held.style.keyword(.content_visibility) == .hidden) return false;
+        if (dom.style.content_visibility.contentsSkipped(ancestor, held.style)) return false;
         if (check_opacity and opacityOf(held.style) == 0) return false;
     }
     // Step 6.

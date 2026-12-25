@@ -284,7 +284,7 @@ pub fn insertText(session: *PageSession, params: I.insertText.Params) !I.insertT
 fn insert(document: *runtime.Instance, text: []const u8) void {
     const target = user_input.keyTarget(document) orelse return;
     const focused = (interfaces.Node.get_ownerDocument(target) catch null) orelse document;
-    if (user_input.execInsertIntoTextControl(focused, text, "insertText") != null) return;
+    if (user_input.insertIntoTextControl(focused, text) != null) return;
     if (html.execcommand.isEditableTarget(target)) html.execcommand.typeByKey(target, text);
 }
 

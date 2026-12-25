@@ -28,6 +28,7 @@
 //!   web-locks/, compression/, permissions/
 //! - approved expansion (2026-10-22): accname/, html-aam/, wai-aria/,
 //!   mathml/, css/, editing/, quirks/
+//! - the textInput event (2026-12-25, GitHub #1342): uievents/textInput/
 //! - lane a11y1's accessibility files (2026-11-24): core-aam/, dpub-aam/,
 //!   graphics-aria/, svg-aam/
 //! - the page's own scheduler (2026-12-24, GitHub #58): scheduler/,
@@ -230,6 +231,7 @@ pub const in_scope_categories: []const TestCategory = &.{
     .{ .name = "mathml", .description = "MathML DOM integration and focus" },
     .{ .name = "css", .description = "CSS syntax, selectors, values and CSSOM" },
     .{ .name = "editing", .description = "Editing commands and DOM mutations" },
+    .{ .name = "uievents", .description = "UI Events: textInput" },
     .{ .name = "quirks", .description = "Quirks parsing and DOM behavior" },
     // The integrator, 2026-11-23 (lane vtt1): WebVTT's API and parsing joins the worklist.
     .{ .name = "webvtt", .description = "WebVTT: VTTCue, VTTRegion, file and cue text parsing" },

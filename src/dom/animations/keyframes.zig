@@ -7,8 +7,9 @@
 //! specified for that property ... If the property value is invalid, discard
 //! the property-value pair"): the CSS module parses and serializes them
 //! (css.declarations), so getKeyframes() returns the serialization of the
-//! specified value, as the browsers do. Applying them to style (5.3.2-5.3.4,
-//! the effect stack) is a later piece.
+//! specified value, as the browsers do. What the effect stack applies to a style
+//! (5.3.2-5.3.4, effect_stack.zig) is the same values as declarations, parsed
+//! once (`Keyframe.declarations`).
 //!
 //! Spec: https://drafts.csswg.org/web-animations-1/#processing-a-keyframes-argument
 const std = @import("std");
@@ -33,6 +34,36 @@ pub const Property = struct {
     value: []u8,
 };
 
+/// A keyframe's values as declarations. A copy of the effect shares them, with
+/// the base URL that they were given with.
+const Parsed = struct {
+    allocator: Allocator,
+    references: u32 = 1,
+    block: css.declarations.DeclarationBlock,
+
+    fn release(self: *Parsed) void {
+        self.references -= 1;
+        if (self.references != 0) return;
+        self.block.deinit();
+        self.allocator.destroy(self);
+    }
+};
+
+/// Where keyframes come from, which the URLs in their values are resolved against (CSS Values 4 4.5.1): the style sheet of a
+/// @keyframes rule, or, for those that script gives, the document of `node`.
+pub const Origin = struct {
+    /// The effect's target, or the document where it has none.
+    node: *runtime.Instance,
+    sheet: ?*@import("../style/sheet.zig").SheetRecord = null,
+
+    fn context(self: Origin, allocator: Allocator, text: []const u8) Allocator.Error!resource_loading.ParseContext {
+        if (self.sheet) |record| return .forSheet(record, self.node, text);
+        return resource_loading.inlineParseContext(self.node, allocator, false, text);
+    }
+};
+
+const resource_loading = @import("../style/resource_loading.zig");
+
 pub const Keyframe = struct {
     /// 5.3.1 the keyframe offset; null for one spaced automatically.
     offset: ?f64 = null,
@@ -43,8 +74,12 @@ pub const Keyframe = struct {
     /// The keyframe-specific composite operation; `.auto` is unset.
     composite: CompositeOrAuto = .auto,
     properties: std.ArrayListUnmanaged(Property) = .empty,
+    /// `properties`, parsed: by `List.resolve` where they name a resource, and
+    /// else by the first sample (`declarations`).
+    parsed: ?*Parsed = null,
 
-    fn deinit(self: *Keyframe, allocator: Allocator) void {
+    pub fn deinit(self: *Keyframe, allocator: Allocator) void {
+        self.changed();
         self.easing.deinit(allocator);
         for (self.properties.items) |property| {
             allocator.free(property.name);
@@ -64,13 +99,53 @@ pub const Keyframe = struct {
             const value = try allocator.dupe(u8, property.value);
             copy.properties.appendAssumeCapacity(.{ .name = name, .value = value });
         }
+        if (self.parsed) |parsed| {
+            parsed.references += 1;
+            copy.parsed = parsed;
+        }
         return copy;
     }
+
+    /// The keyframe's values, to cascade above a style. Borrowed: they stand as
+    /// long as the keyframe does and is not `changed`.
+    pub fn declarations(self: *Keyframe, allocator: Allocator) Allocator.Error!*const css.declarations.DeclarationBlock {
+        if (self.parsed == null) try self.parse(allocator, null);
+        return &self.parsed.?.block;
+    }
+
+    fn parse(self: *Keyframe, allocator: Allocator, origin: ?Origin) Allocator.Error!void {
+        const parsed = try allocator.create(Parsed);
+        errdefer allocator.destroy(parsed);
+        parsed.* = .{ .allocator = allocator, .block = try declarationBlock(allocator, self, origin) };
+        self.changed();
+        self.parsed = parsed;
+    }
+
+    /// `properties` are others: what was parsed of them goes.
+    pub fn changed(self: *Keyframe) void {
+        if (self.parsed) |parsed| parsed.release();
+        self.parsed = null;
+    }
+};
+
+/// What the values of an effect's keyframes can bring to a style that has it not by itself.
+pub const Brings = packed struct(u8) {
+    /// An image, or a document that an SVG reference names.
+    images: bool = false,
+    /// Another face of a web font.
+    fonts: bool = false,
+    /// A custom property takes numbers or colours. None of them names an image or a font, but what a style makes of one may
+    /// change with it (`font-weight: var(--w)`).
+    numbers: bool = false,
+    _: u5 = 0,
 };
 
 /// A keyframe effect's keyframes, loosely sorted by offset.
 pub const List = struct {
     frames: std.ArrayListUnmanaged(Keyframe) = .empty,
+    /// What the values can bring, once it was asked of the finished list
+    /// (dom.style animated_resources `broughtBy`).
+    brings: ?Brings = null,
 
     pub fn deinit(self: *List, allocator: Allocator) void {
         for (self.frames.items) |*frame| frame.deinit(allocator);
@@ -84,6 +159,18 @@ pub const List = struct {
         try copy.frames.ensureTotalCapacity(allocator, self.frames.items.len);
         for (self.frames.items) |*frame| copy.frames.appendAssumeCapacity(try frame.clone(allocator));
         return copy;
+    }
+
+    /// The URLs in the values are those of `origin`, as it is now, whatever
+    /// becomes of it: each keyframe that names one is parsed here (as Blink parses
+    /// every one, StringKeyframe::SetCSSPropertyValue).
+    pub fn resolve(self: *List, allocator: Allocator, origin: Origin) Allocator.Error!void {
+        for (self.frames.items) |*frame| {
+            const names = for (frame.properties.items) |property| {
+                if (resource_loading.mayHaveResources(property.value)) break true;
+            } else false;
+            if (names) try frame.parse(allocator, origin);
+        }
     }
 };
 
@@ -611,8 +698,8 @@ pub fn parsedValue(allocator: Allocator, property: []const u8, value: []const u8
 /// Every declaration is normal: a keyframe value never carries !important
 /// (6.6.3 step 8.1 parsed it with the property's grammar, which rejects the
 /// annotation; CSS Animations 1 4: important declarations in a keyframe are
-/// ignored). OWNED by the caller.
-pub fn declarationBlock(allocator: Allocator, frame: *const Keyframe) Allocator.Error!css.declarations.DeclarationBlock {
+/// ignored). `origin`: what a url() in a value is resolved against. OWNED by the caller.
+fn declarationBlock(allocator: Allocator, frame: *const Keyframe, origin: ?Origin) Allocator.Error!css.declarations.DeclarationBlock {
     var block = css.declarations.DeclarationBlock.init(allocator);
     errdefer block.deinit();
     const order = try allocator.alloc(usize, frame.properties.items.len);
@@ -621,7 +708,9 @@ pub fn declarationBlock(allocator: Allocator, frame: *const Keyframe) Allocator.
     sorting.stable(usize, order, frame, conflictOrderLessThan);
     for (order) |index| {
         const property = frame.properties.items[index];
-        _ = try block.setProperty(.{ .allocator = allocator }, property.name, property.value, "");
+        var context: resource_loading.ParseContext = if (origin) |known| try known.context(allocator, property.value) else .{ .parse = .{ .allocator = allocator } };
+        defer context.deinit();
+        _ = try block.setProperty(context.options(), property.name, property.value, "");
     }
     return block;
 }
