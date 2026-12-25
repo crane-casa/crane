@@ -387,6 +387,16 @@ pub const AsyncFetch = struct {
         return self.job.request.keepalive and !self.delivered and self.race_owner == null and self.kept_since_ms == null;
     }
 
+    /// Whether this is a keepalive request that has not left yet: it waits
+    /// for what comes before it - a slot, a connection, a preflight's
+    /// answer, a service worker's - or part of it is still being written.
+    /// One that the Browser's fetch observer holds waits for a person.
+    fn isToBeSent(self: *const AsyncFetch) bool {
+        if (!self.job.request.keepalive or self.outcome != null or self.delivered or self.held != null or self.race_owner != null) return false;
+        const transfer = self.transfer orelse return true;
+        return self.job.isPreflight() or !self.fetches.scheduler.requestHasLeft(transfer);
+    }
+
     /// The fetch's client is gone and the fetch goes on without it, its
     /// response ignored, on its agent's network side (`fetches`), from
     /// `now_ms`. The client hears nothing more: the caller tells it it is
@@ -1797,6 +1807,30 @@ pub const AgentFetches = struct {
             client.gone(client.context);
         }
         return changed;
+    }
+
+    /// The agent's process ends behind it (Browser.leave): what its pages
+    /// want sent whatever becomes of them - a beacon, a ping, a report, a
+    /// fetch with keepalive - leaves first, to the last byte of each
+    /// request, for at most `limit_ms`. Nobody waits for an answer. Returns
+    /// at once when there is none.
+    pub fn sendKept(self: *AgentFetches, limit_ms: u32) void {
+        const began = platform.monotonicMillis();
+        while (self.hasToBeSent()) {
+            const gone = platform.monotonicMillis() - began;
+            if (gone >= limit_ms) return;
+            // The next step of one may be the agent's: a request behind its
+            // preflight.
+            if (!self.pump()) self.scheduler.waitForSockets(@intCast(@as(i64, limit_ms) - gone));
+        }
+    }
+
+    /// Whether a keepalive request of the agent's has not left yet.
+    pub fn hasToBeSent(self: *const AgentFetches) bool {
+        for (self.live.items) |f| {
+            if (f.isToBeSent()) return true;
+        }
+        return false;
     }
 
     /// The agent's global is ending - a worker's, whose agent has that one

@@ -75,6 +75,8 @@ crane --html-dump=markdown --json URL1 URL2 URL3          # several pages, one J
 
 With `--html-dump=<formats>` (`html`, `markdown` and/or `links`, comma-separated; `--dump-dom` is `--html-dump=html`) Crane opens no listener: it loads the page, waits for its load event, prints the document in each format, in the order given, and exits. With two formats each starts with a line `<!-- crane html-dump: <format> -->`. Several URLs each load in a tab of their own, all at once, and print in the order given, each dump under a line `<!-- crane html-dump: <format> <url> -->`; a page that fails to load is named on stderr and the others still print.
 
+A run ends when its output is written. What the page stored is in the profile by then (`--user-data-dir`), and what it wants sent whatever becomes of it has left: `navigator.sendBeacon()`, a `fetch()` with `keepalive`, a `fetchLater()`. The run waits for such a request, not for its answer, and for one second at most. Everything else is given back with the process; `--check-leaks` takes the page apart first and says what is left. A browser that serves ends the same way, by SIGTERM, SIGINT or `Browser.close`.
+
 The exit status is 1 when any page failed to load.
 
 ### When and how

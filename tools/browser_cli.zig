@@ -32,7 +32,26 @@ pub const max_filesystem_roots = 16;
 /// takes.
 pub const max_url_patterns = 64;
 
+/// How a run ends the Browser that it made.
+pub const Ending = enum {
+    /// It is taken apart, every page of it, and all of its memory given back: for a caller that goes on after the run, and for one that
+    /// looks for leaks, which is what that shows.
+    apart,
+    /// The process ends right behind the run (platform.endProcess, the program's `main`): what outlives it is written, and the rest is
+    /// left as it stands (Browser.leave; GitHub #1106).
+    with_the_process,
+
+    pub fn ofProfile(self: Ending, profile: *browser_mod.Profile) void {
+        switch (self) {
+            .apart => profile.release(),
+            .with_the_process => profile.leave(),
+        }
+    }
+};
+
 pub const Options = struct {
+    /// How the run ends its Browser: no argument says so, but the program that the run is all of.
+    ending: Ending = .apart,
     /// The first tab's URL.
     url: []const u8 = "about:blank",
     /// A positional URL was given.
@@ -1912,14 +1931,17 @@ pub fn runDump(allocator: std.mem.Allocator, program: []const u8, options: Optio
     var proxy_rules = try chromeProxyRules(allocator, options);
     defer if (proxy_rules) |*rules| rules.deinit();
     const default_profile = try defaultProfile(allocator, options);
-    defer if (default_profile) |p| p.release();
+    defer if (default_profile) |p| options.ending.ofProfile(p);
     const config = browserConfigWith(options, if (proxy_rules) |*rules| rules else null, default_profile);
     const browser = Browser.init(allocator, config) catch |err| {
         try err_out.print("{s}: the browser could not start: {t}\n", .{ program, err });
         try err_out.flush();
         return 1;
     };
-    defer browser.deinit();
+    defer switch (options.ending) {
+        .apart => browser.deinit(),
+        .with_the_process => browser.leave(),
+    };
     countTabs(browser);
     const first_tab = browser.hostTraversableId() orelse {
         try err_out.print("{s}: the first window could not open\n", .{program});
@@ -2311,7 +2333,7 @@ pub fn serveMcpStdio(allocator: std.mem.Allocator, program: []const u8, options:
     defer if (proxy_rules) |*rules| rules.deinit();
     // Let go after the server and the Browser below have stopped.
     const default_profile = try defaultProfile(allocator, options);
-    defer if (default_profile) |p| p.release();
+    defer if (default_profile) |p| options.ending.ofProfile(p);
     const config = browserConfigWith(options, if (proxy_rules) |*rules| rules else null, default_profile);
     const host = browser_mod.BrowserHost.start(allocator, config) catch |err| {
         try err_out.print("{s}: the browser could not start: {t}\n", .{ program, err });
@@ -2359,6 +2381,13 @@ pub fn serveMcpStdio(allocator: std.mem.Allocator, program: []const u8, options:
         return 1;
     };
     defer server.stop();
+    // The end, whichever way: as the daemon's (crane.stopServing).
+    defer if (options.ending == .with_the_process) {
+        host.endsWithProcess();
+        server.endsWithProcess();
+        host.endPages();
+        server.endPages();
+    };
     devtools.mcp.server.serveStdio(allocator, server, stdio, options.mcpOptions()) catch |err| {
         try err_out.print("{s}: --mcp: {t}\n", .{ program, err });
         try err_out.flush();

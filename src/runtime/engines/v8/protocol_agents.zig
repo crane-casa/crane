@@ -242,6 +242,8 @@ pub const ReadPathCounts = struct {
     /// frame's words come to (direct_members.zig tryAnswerMade): the node and
     /// the table of the receiver, the tag of the name.
     maker_lookups: DebugCount = debug_zero,
+    /// Calls of overloaded operations whose overload the type of one argument told, with no handle of it (interface.chooseOverload).
+    overloads_told_at_once: DebugCount = debug_zero,
     /// GitHub #653: those of them that wrote: the change of one attribute that
     /// nothing is told of.
     direct_writes: DebugCount = debug_zero,
@@ -1374,6 +1376,7 @@ pub fn createAgentWithYoungGeneration(options: engine.AgentOptions, young_genera
     // wrapper (Chrome 157 and Firefox 160 pass
     // webidl/ecmascript-binding/es-exceptions/DOMException-is-error.any.js).
     ffi.v8_Isolate_SetNativeErrorInstancePredicate(isolate, &@import("conversions.zig").isDOMExceptionInstance);
+    ffi.v8_Isolate_SetExceptionTexts(isolate, &@import("exception_stacks.zig").textsOf);
     // An object of an interface that has no state asks its realm for the instance that stands for all of them.
     @import("stateless_objects.zig").install(isolate);
     // One whose state is numbers becomes an instance's wrapper when something asks for the platform object itself.

@@ -421,6 +421,7 @@ pub const entries = [_]Entry{
     // What it reads of a node and of the parts of a tree beside its elements.
     of("Node", &.{ "baseURI", "isEqualNode" }) ++
     of("Attr", &.{ "namespaceURI", "prefix", "localName", "name", "value", "ownerElement" }) ++
+    [_]Entry{.{ .definer = "Attr", .member = "value", .setter = true }} ++
     of("ShadowRoot", &.{ "host", "mode" }) ++
     of("AbstractRange", &.{ "startContainer", "startOffset", "endContainer", "endOffset", "collapsed" }) ++
     of("Range", &.{ "setStart", "setEnd", "setStartBefore", "setStartAfter", "setEndBefore", "setEndAfter", "selectNode", "selectNodeContents", "collapse", "commonAncestorContainer", "serialize" }) ++
