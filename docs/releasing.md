@@ -105,8 +105,10 @@ zig build --fetch=all -j2
 #    Zig 0.17's global cache keeps each package as the FILE p/<hash>.tar.gz (the extracted
 #    trees go to the project's zig-pkg/), so the mirror is those files, copied unchanged:
 mkdir -p deps && cp "$ZIG_GLOBAL_CACHE_DIR"/p/*.tar.gz deps/
-#    Each tarball must give back its own hash (an empty cache each time):
-for f in deps/*.tar.gz; do h=$(basename "$f" .tar.gz); got=$(ZIG_GLOBAL_CACHE_DIR=$(mktemp -d) zig fetch "$f"); [ "$got" = "$h" ] || echo "MISMATCH $f: $got"; done
+#    Each tarball must give back its own hash. One cache does for all of them, without its
+#    packages each time: in a new one Zig first compiles its fetch program, for 90 s.
+one=$(mktemp -d)
+for f in deps/*.tar.gz; do h=$(basename "$f" .tar.gz); rm -rf "$one/p"; got=$(ZIG_GLOBAL_CACHE_DIR=$one zig fetch "$f"); [ "$got" = "$h" ] || echo "MISMATCH $f: $got"; done
 (cd deps && sha256sum *.tar.gz > SHA256SUMS)
 gh release create deps-v$V deps/*.tar.gz deps/SHA256SUMS --repo crane-casa/crane --target $SHA \
   --title "Crane $V dependencies" --latest=false \
