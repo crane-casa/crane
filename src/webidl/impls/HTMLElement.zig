@@ -390,9 +390,8 @@ pub fn get_scrollParent(instance: *runtime.Instance) anyerror!?*runtime.Instance
 /// Getter for offsetParent (CSSOM View 7): the renderer's answer
 /// (layoutBox's offset_parent, docs/platform-protocol.md 6.9) - null with no
 /// box, for the root, the body and a fixed box, and always with no
-/// renderer. Steps 1-2's closed-shadow-hidden test is the DOM's: an ancestor
-/// in a shadow tree the element cannot see is not its offsetParent
-/// (dom.retarget, as Blink's HTMLElement::unclosedOffsetParent).
+/// renderer. Which ancestors are hidden from the element is the DOM's to say
+/// (`placeOf`).
 /// Spec: https://drafts.csswg.org/cssom-view/#dom-htmlelement-offsetparent
 pub fn get_offsetParent(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
@@ -435,15 +434,50 @@ pub fn get_offsetHeight(instance: *runtime.Instance) anyerror!i32 {
 }
 
 fn offsetParentOf(instance: *runtime.Instance) ?*runtime.Instance {
-    const box = @import("html").layout_reads.layoutBox(instance) orelse return null;
-    const parent = dom.layout_source.nodeOf(instance, box.offset_parent) orelse return null;
-    return dom.retarget.retargetAgainst(parent, instance);
+    return placeOf(instance).parent;
 }
 
-/// Where the border edge is from the offsetParent, the renderer's; 0 with no box.
+/// Where the border edge is from the offsetParent; 0 with no box.
 fn offsetFrom(instance: *runtime.Instance, comptime axis: enum { x, y }) i32 {
+    const hides = if (dom.instance_bridge.getNodeBase(instance)) |node| (if (node.getNodeDocument()) |document| document.documentBitsConst().shadow_trees_seen else false) else false;
+    // Nothing is hidden from an element where no shadow tree is.
+    if (hides) return rounded(@field(placeOf(instance), @tagName(axis)));
     const box = @import("html").layout_reads.layoutBox(instance) orelse return 0;
     return rounded(@field(box.offset, @tagName(axis)));
+}
+
+/// The offsetParent, and where the border edge is from its padding edge.
+const Place = struct { parent: ?*runtime.Instance = null, x: f64 = 0, y: f64 = 0 };
+
+/// CSSOM View 7, `offsetParent` step 2, "Let ancestor be the parent of the
+/// element in the flat tree": a slotted element stands in the boxes of the
+/// shadow tree that it is shown in, and is hidden from what they are. Such an
+/// ancestor is no offsetParent: the search goes on from it, and the distance
+/// grows by its own and by its border, which lies between the two. (Blink's
+/// HTMLElement::OffsetTopOrLeft adds up the distances and leaves the borders
+/// out.)
+///
+/// DEPARTURE: the text hides what is in a closed shadow tree
+/// ("closed-shadow-hidden") and so gives a page an element that is in an open
+/// one, where nothing else that starts from the element leads. The three
+/// browsers hide both (WPT shadow-dom/offsetParent-across-shadow-
+/// boundaries.html). docs/deviations.md.
+fn placeOf(instance: *runtime.Instance) Place {
+    const layoutBox = @import("html").layout_reads.layoutBox;
+    var box = layoutBox(instance) orelse return .{};
+    var place: Place = .{ .x = box.offset.x, .y = box.offset.y };
+    while (dom.layout_source.nodeOf(instance, box.offset_parent)) |ancestor| {
+        // DOM "retarget" answers with the ancestor itself where the element
+        // is in its tree, or in one below it.
+        if (dom.retarget.retargetAgainst(ancestor, instance) == ancestor) {
+            place.parent = ancestor;
+            break;
+        }
+        box = layoutBox(ancestor) orelse break;
+        place.x += box.client.x + box.offset.x;
+        place.y += box.client.y + box.offset.y;
+    }
+    return place;
 }
 
 /// A size of the border box, the renderer's; 0 with no box. It alone: no
