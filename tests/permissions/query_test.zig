@@ -2,12 +2,12 @@ const std = @import("std");
 const permissions = @import("permissions");
 
 test "permission query support is an allowlist with unsupported default" {
-    const names = [_][]const u8{ "geolocation", "notifications", "push", "persistent-storage", "midi", "storage-access", "screen-wake-lock", "camera", "microphone" };
+    const names = [_][]const u8{ "geolocation", "notifications", "push", "persistent-storage", "midi", "storage-access", "screen-wake-lock", "camera", "microphone", "local-network", "loopback-network" };
     for (names) |name| {
         const supported = permissions.query.supportedName(name) orelse return error.TestExpectedSupportedName;
         try std.testing.expectEqualStrings(name, supported.toString());
     }
-    for ([_][]const u8{ "", "not-a-permission", "accelerometer", "clipboard-read", "clipboard-write", "device-info", "bluetooth", "xr-spatial-tracking", "local-network", "loopback-network", "Geolocation", "geolocation\x00" }) |name| {
+    for ([_][]const u8{ "", "not-a-permission", "accelerometer", "clipboard-read", "clipboard-write", "device-info", "bluetooth", "xr-spatial-tracking", "local-network-access", "Geolocation", "geolocation\x00" }) |name| {
         try std.testing.expectEqual(null, permissions.query.supportedName(name));
     }
 }

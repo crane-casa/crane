@@ -70,7 +70,7 @@ pub const ReadEnvironment = struct {
         if (self.layout_inputs.* != self.media.layout_inputs) return false;
         // HTML 8.1.3.4 "scripting is enabled", as Document.isScriptingEnabled
         // for a document with a view.
-        if ((state.scripting_enabled and !state.active_sandboxing_flags.scripts) != self.media.scripting) return false;
+        if ((state.scripting_enabled and !state.active_sandboxing_flags.scripts and tab.scripting_disabled == 0) != self.media.scripting) return false;
         const browser = self.browser orelse return true;
         if (!MediaStamp.samePreferences(self.media.preferences, platform.userPreferences(browser))) return false;
         const screen = self.media.screen orelse return true;

@@ -1,0 +1,15 @@
+// Crane supplementary IDL - not in webref.
+// SVGScriptElement's `async`. SVG 2's interface has no such member, though its
+// 15.9 says that "SVG 2 will allow async/defer on 'script'" (w3c/svgwg#918) and that an SVG
+// script "must be processed as an HTML script element is". All three browsers
+// have it, as HTML 4.12.1's attribute of HTMLScriptElement (GitHub #1196):
+//
+// - Blink, third_party/blink/renderer/core/svg/svg_script_element.idl
+// - Gecko, dom/webidl/SVGScriptElement.webidl
+// - WebKit, Source/WebCore/svg/SVGScriptElement.idl
+//
+// WPT's svg/interact/scripted/async-04.html reads it.
+
+partial interface SVGScriptElement {
+  [CEReactions] attribute boolean async;
+};

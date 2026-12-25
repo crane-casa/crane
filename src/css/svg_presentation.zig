@@ -29,10 +29,19 @@ fn oneOf(name: []const u8, choices: []const []const u8) bool {
     return false;
 }
 
+/// What `lookup` and `parse` call the attribute `space` of the XML namespace: a
+/// name that no attribute without a namespace has, since a space ends one.
+pub const xml_space = "xml space";
+
 /// The CSS property of a SUPPORTED presentation attribute. Attribute and
 /// element names remain case-sensitive, unlike CSS property names.
 pub fn lookup(namespace: []const u8, element: []const u8, attribute: []const u8) ?properties.Property {
     if (!std.mem.eql(u8, namespace, svg_namespace)) return null;
+    // SVG 2 11.10.3.2: "for compatibility", of a text and of what is in it. The
+    // style sheet of 6.8 has a rule for any element, which says nothing of one
+    // that has no text of its own; Blink's
+    // SVGTextContentElement::CollectStyleForPresentationAttribute maps it here.
+    if (std.mem.eql(u8, attribute, xml_space)) return if (oneOf(element, &.{ "text", "tspan", "textPath" })) properties.lookup("white-space-collapse") else null;
     if (universal.has(attribute)) return properties.lookup(attribute);
     if (std.mem.eql(u8, attribute, "fill")) {
         if (oneOf(element, &.{ "animate", "animateMotion", "animateTransform", "set", "discard" })) return null;
@@ -66,6 +75,12 @@ pub fn lookup(namespace: []const u8, element: []const u8, attribute: []const u8)
 /// SVG2 §4.2's older initial-value prose under the browser-majority rule.
 pub fn parse(options: properties.ParseOptions, namespace: []const u8, element: []const u8, attribute: []const u8, text: []const u8, out: *std.ArrayList(properties.Assignment)) Allocator.Error!bool {
     const property = lookup(namespace, element, attribute) orelse return false;
+    if (std.mem.eql(u8, attribute, xml_space)) {
+        // "The CSS Text 4 specification's preserve-spaces value ... is intended to
+        // match xml:space=preserve"; `default` in one of those takes it back.
+        const value = if (std.mem.eql(u8, text, "preserve")) "preserve-spaces" else if (std.mem.eql(u8, text, "default")) "collapse" else return false;
+        return properties.parseDeclaration(options, property, value, out);
+    }
     var context = options;
     context.svg_presentation = true;
     if (oneOf(attribute, &.{ "transform", "gradientTransform", "patternTransform" })) {

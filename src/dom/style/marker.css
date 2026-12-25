@@ -1,0 +1,15 @@
+/* CSS Lists 3 3.1.1: "UAs must add the following rule to their default style
+   sheet" (its first four declarations). The indent of the item's first line is
+   the line's and not the marker's too: the three browsers have it so
+   (css/css-pseudo/marker-default-styles.html), and no page may set it.
+
+   A sheet of its own, matched where the style of a ::marker is asked for and
+   nowhere else, as Blink's marker.css is: in html.css its rule would be one
+   that every element is asked for whose pseudo-elements are looked for. */
+*|*::marker {
+ unicode-bidi: isolate;
+ font-variant-numeric: tabular-nums;
+ white-space: pre;
+ text-transform: none;
+ text-indent: 0 !important;
+}

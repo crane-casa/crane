@@ -1,5 +1,5 @@
 {
-  "_source": "Crane's own MCP tools (GitHub #465): additions to chrome-devtools-mcp's set, which has no tool that returns a page's content as Markdown or lists its links. Category 'content', on by default (--no-category-content turns it off). Crane's own text, MIT, as the rest of Crane.",
+  "_source": "Crane's own MCP tools (GitHub #465): additions to chrome-devtools-mcp's set, which has no tool that returns a page's content as Markdown, lists its links or lists what it downloads. Category 'content', on by default (--no-category-content turns it off). Crane's own text, MIT, as the rest of Crane.",
   "tools": [
     {
       "name": "get_page_markdown",
@@ -152,6 +152,72 @@
           "robots",
           "links",
           "truncated"
+        ]
+      },
+      "annotations": {
+        "category": "content",
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "list_downloads",
+      "description": "List the files that pages have downloaded, each with its path on this machine, its size and the URL it came from, and those still on their way. What a page downloads is saved without asking; a file that is there is never overwritten, and a folder has room for a number of files and of bytes. Read a file with your own tools, or give its path to upload_file.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "downloads": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "inProgress",
+                    "completed",
+                    "canceled"
+                  ]
+                },
+                "receivedBytes": {
+                  "type": "integer"
+                },
+                "totalBytes": {
+                  "type": "integer"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "limit": {
+                  "type": "string",
+                  "enum": [
+                    "files",
+                    "bytes"
+                  ]
+                }
+              },
+              "required": [
+                "name",
+                "url",
+                "state",
+                "receivedBytes"
+              ]
+            }
+          }
+        },
+        "required": [
+          "downloads"
         ]
       },
       "annotations": {

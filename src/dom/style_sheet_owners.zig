@@ -54,6 +54,8 @@ pub const ParserSteps = struct {
     link_created: ?*const fn (element: *runtime.Instance) void = null,
     /// The SVG style element's steps, installed by its own type.
     svg_style: ?SvgStyleParserSteps = null,
+    /// The XML parser of a page made a processing instruction.
+    instruction_created: ?*const fn (instruction: *runtime.Instance) void = null,
 };
 
 var load_delay: Hook(?LoadDelay) = .init(null);
@@ -94,6 +96,7 @@ pub fn installParserSteps(steps: ParserSteps) void {
     if (parser_steps.installing().*) |old| {
         if (combined.link_created == null) combined.link_created = old.link_created;
         if (combined.svg_style == null) combined.svg_style = old.svg_style;
+        if (combined.instruction_created == null) combined.instruction_created = old.instruction_created;
     }
     parser_steps.install(combined);
 }
@@ -110,6 +113,13 @@ pub fn installSvgStyleParserSteps(steps: SvgStyleParserSteps) void {
 pub fn installLinkParserSteps(created: *const fn (element: *runtime.Instance) void) void {
     var combined = parser_steps.installing().* orelse ParserSteps{ .created = &ignoreCreatedStep, .popped = &ignoreParserStep };
     combined.link_created = created;
+    parser_steps.install(combined);
+}
+
+/// Called by the processing instruction. Keeps the elements' parser hooks.
+pub fn installInstructionParserSteps(created: *const fn (instruction: *runtime.Instance) void) void {
+    var combined = parser_steps.installing().* orelse ParserSteps{ .created = &ignoreCreatedStep, .popped = &ignoreParserStep };
+    combined.instruction_created = created;
     parser_steps.install(combined);
 }
 
@@ -146,6 +156,12 @@ pub fn createdByParser(element: *runtime.Instance, start: ?Position) void {
     if (steps.svg_style) |svg| svg.created(element, start);
     steps.created(element, start);
     if (steps.link_created) |created| created(element);
+}
+
+/// The XML parser of a page made `instruction`, and is about to insert it.
+pub fn instructionCreatedByParser(instruction: *runtime.Instance) void {
+    const steps = parser_steps.get() orelse return;
+    if (steps.instruction_created) |created| created(instruction);
 }
 
 /// The HTML parser popped `element`, a style element it created (HTML's or

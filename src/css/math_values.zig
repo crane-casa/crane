@@ -336,6 +336,16 @@ pub const ContainerInput = struct {
     note: *UnavailableNote,
 };
 
+/// The figures of a font that its units are made of (§6.1.1), in ems, asked for by a length in one of them and by no other: of the element's
+/// font - of its parent's for a property that the font itself is made of - or of the root element's. Null for a font that nobody can say it of.
+pub const FontInput = struct {
+    context: *const anyopaque,
+    get: *const fn (*const anyopaque, Whose, Metric) ?f64,
+
+    pub const Whose = enum { own, root };
+    pub const Metric = @import("font_size_adjust.zig").Metric;
+};
+
 pub const Context = struct {
     font_size: f64 = 16,
     root_font_size: f64 = 16,
@@ -354,6 +364,8 @@ pub const Context = struct {
     /// Pending substitution keys ask lazily, after branch selection. The
     /// borrowed provider caches at the cascade boundary and never escapes.
     tree_count_provider: ?struct { context: *anyopaque, get: *const fn (*anyopaque) TreeCounts } = null,
+    /// Null for a caller without an element: ex and ch are half an em then, and cap stays as it is.
+    font: ?FontInput = null,
     /// Borrowed only for compute(); resulting leaves own their scalar value.
     symbols: ?*const SymbolValues = null,
     /// Q83/Q84: callers preflight needsRandomBase(). Missing input skips a
@@ -406,6 +418,11 @@ pub const Context = struct {
         } / 100;
     }
 
+    fn figure(self: Context, whose: FontInput.Whose, metric: FontInput.Metric, assumed: f64) f64 {
+        const font = self.font orelse return assumed;
+        return font.get(font.context, whose, metric) orelse assumed;
+    }
+
     pub fn resolve(self: Context, number: Numeric) Numeric {
         return self.resolveTyped(number, true);
     }
@@ -414,15 +431,18 @@ pub const Context = struct {
         const scale: f64 = switch (number.unit) {
             .em => self.font_size,
             .rem => self.root_font_size,
-            .ex => self.font_size * 0.5,
-            .rex => self.root_font_size * 0.5,
-            .ch => self.font_size * (if (self.vertical and self.upright) @as(f64, 1) else 0.5),
-            .rch => self.root_font_size * (if (self.root_vertical and self.root_upright) @as(f64, 1) else 0.5),
+            .ex => self.font_size * self.figure(.own, .ex_height, 0.5),
+            .rex => self.root_font_size * self.figure(.root, .ex_height, 0.5),
+            // A "0" that is set upright takes its height, "1em tall" where the font has none for it.
+            .ch => self.font_size * (if (self.vertical and self.upright) 1 else self.figure(.own, .ch_width, 0.5)),
+            .rch => self.root_font_size * (if (self.root_vertical and self.root_upright) 1 else self.figure(.root, .ch_width, 0.5)),
             .ic => self.font_size,
             .ric => self.root_font_size,
             .lh => self.line_height,
             .rlh => self.root_line_height,
-            .cap, .rcap => return number, // Needs the host's cap-height/ascent, Q17.
+            // "the font's ascent must be used" where there is no cap-height: Times New Roman's is 0.89 em.
+            .cap => if (self.font != null) self.font_size * self.figure(.own, .cap_height, 0.9) else return number,
+            .rcap => if (self.font != null) self.root_font_size * self.figure(.root, .cap_height, 0.9) else return number,
             .vw, .svw, .lvw, .dvw => self.viewport_width / 100,
             .vh, .svh, .lvh, .dvh => self.viewport_height / 100,
             .vi, .svi, .lvi, .dvi => (if (self.viewport_vertical) self.viewport_height else self.viewport_width) / 100,
@@ -1927,4 +1947,41 @@ fn serializeRandom(root: *const Node, out: *std.ArrayList(u8), allocator: Alloca
         try serializeTree(child, false, out, allocator);
     }
     try out.append(allocator, ')');
+}
+
+test "a length in ex, cap or ch is made of the figures of its font, and of half an em without them" {
+    const Font = struct {
+        asked: usize = 0,
+
+        fn get(raw: *const anyopaque, whose: FontInput.Whose, metric: FontInput.Metric) ?f64 {
+            const self: *@This() = @ptrCast(@alignCast(@constCast(raw)));
+            self.asked += 1;
+            return switch (metric) {
+                .ex_height => if (whose == .own) 0.4 else 0.6,
+                .ch_width => if (whose == .own) 0.55 else 0.45,
+                .cap_height => if (whose == .own) 0.7 else null,
+                else => null,
+            };
+        }
+    };
+    var font: Font = .{};
+    const context: Context = .{ .font_size = 10, .root_font_size = 100, .font = .{ .context = &font, .get = Font.get } };
+    for ([_]struct { Unit, f64 }{ .{ .ex, 4 }, .{ .ch, 5.5 }, .{ .cap, 7 }, .{ .rex, 60 }, .{ .rch, 45 }, .{ .rcap, 90 } }) |case| {
+        const length = context.resolve(.{ .value = 1, .unit = case[0] });
+        try std.testing.expectEqual(Unit.px, length.unit);
+        try std.testing.expectApproxEqAbs(case[1], length.value, 1e-9);
+    }
+    try std.testing.expectEqual(@as(usize, 6), font.asked);
+    // No other unit asks, nor a "0" that is set upright.
+    for ([_]Unit{ .px, .em, .rem, .lh, .ic, .vw, .percent }) |unit| _ = context.resolve(.{ .value = 1, .unit = unit });
+    var upright = context;
+    upright.vertical = true;
+    upright.upright = true;
+    try std.testing.expectEqual(@as(f64, 10), upright.resolve(.{ .value = 1, .unit = .ch }).value);
+    try std.testing.expectEqual(@as(usize, 6), font.asked);
+    // A caller without an element.
+    const alone: Context = .{ .font_size = 10 };
+    try std.testing.expectEqual(@as(f64, 5), alone.resolve(.{ .value = 1, .unit = .ex }).value);
+    try std.testing.expectEqual(@as(f64, 5), alone.resolve(.{ .value = 1, .unit = .ch }).value);
+    try std.testing.expectEqual(Unit.cap, alone.resolve(.{ .value = 1, .unit = .cap }).unit);
 }

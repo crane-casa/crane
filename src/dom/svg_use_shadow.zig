@@ -97,6 +97,7 @@ const attribute_values = @import("attribute_values.zig");
 const work_counts = @import("work_counts.zig");
 const ValueId = attribute_values.ValueId;
 const svg_resources = @import("style/svg_resources.zig");
+const tree_ordered_map = @import("tree_ordered_map.zig");
 
 const Instance = runtime.Instance;
 const Allocator = std.mem.Allocator;
@@ -471,6 +472,24 @@ fn resolveTarget(allocator: Allocator, use: *Instance, document: *Instance) !Res
     if (id.len == 0) return .{ .target = null, .id = id, .same_document = true };
     const found = try interfaces.NonElementParentNode.call_getElementById(originatingScope(use), runtime.DOMString.initInterned(id));
     return .{ .target = found, .id = id, .same_document = true };
+}
+
+/// The element of its own document that the href of `element` names, found as a use element's referenced element is: a `textPath`'s path
+/// (SVG 2 11.8.2). Null for none, and for one of another document.
+pub fn targetInDocument(allocator: Allocator, element: *Instance) Allocator.Error!?*NodeBase {
+    const written = std.mem.trim(u8, svg_resources.href(element) orelse return null, " \t\n\r\x0C");
+    // An id alone needs no URL to be parsed.
+    if (std.mem.startsWith(u8, written, "#") and std.mem.indexOfScalar(u8, written, '%') == null) {
+        const root = instance_bridge.getNodeBase(originatingScope(element)) orelse return null;
+        return if (written.len > 1) tree_ordered_map.firstInTree(root, written[1..]) else null;
+    }
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return null;
+    const resolved = resolveTarget(allocator, element, document) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => null,
+    };
+    defer allocator.free(resolved.id);
+    return if (resolved.same_document) instance_bridge.getNodeBase(resolved.target orelse return null) else null;
 }
 
 fn urlWithoutFragment(url: []const u8) []const u8 {

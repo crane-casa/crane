@@ -470,8 +470,11 @@ pub const HistoryEntries = struct {
 
     /// The entries of `from`, a navigable that has gone, are `to`'s from now
     /// on, and so is its nested history. `to` has pending entries, and no
-    /// other.
-    pub fn handOver(self: *HistoryEntries, from: u64, to: u64) void {
+    /// other. They are listed later, with no way to fail (`add`): the list that
+    /// it takes has room for them too (GitHub #1297). Out of memory nothing has
+    /// changed.
+    pub fn handOver(self: *HistoryEntries, from: u64, to: u64) !void {
+        try self.navigables.getPtr(from).?.listed.ensureUnusedCapacity(self.allocator, self.navigables.getPtr(to).?.pending.items.len);
         var given = self.navigables.fetchSwapRemove(from).?.value;
         const own = self.navigables.getPtr(to).?;
         invariant.assert(given.pending.items.len == 0 and own.listed.items.len == 0, @src());

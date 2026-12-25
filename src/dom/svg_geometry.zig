@@ -8,7 +8,8 @@
 //! About 250 cases were asked of Chrome 160, Firefox 162 and Safari 27.3 on 2026-12-24. They agree on nearly all; where they do not, the
 //! place says what each does and why this one was taken.
 //!
-//! TEXT HAS NO GEOMETRY YET: a `text` element has a matrix, and a box and a place of nothing. Its glyphs are the layout's to measure.
+//! The letters of a `text` element are the renderer's to measure (`Host.measureText`), and svg_text.zig says where each one is. `getBBox()`
+//! and a pointer take each as a box, its glyph cell: 8.10 has the em box for it, and 15.6 "character cells".
 //!
 //! A read finds all of this anew, and the browsers' layout keeps it: Blink's LayoutSVGModelObject its matrix and its boxes, WebKit's
 //! RenderSVGShape and Gecko's SVGGeometryFrame theirs, each told what changed. Here the drawing that is read twice with nothing changed
@@ -24,17 +25,20 @@ const invariant = @import("invariant");
 const runtime = @import("runtime");
 const NodeBase = @import("node_base.zig").NodeBase;
 const canvas_path = @import("canvas_path.zig");
+const character_data = @import("character_data.zig");
 const document_internals = @import("document_internals.zig");
 const element_data = @import("element_data.zig");
 const image_sources = @import("image_sources.zig");
 const instance_bridge = @import("instance_bridge.zig");
 const layout_source = @import("layout_source.zig");
 const path_length = @import("path_length.zig");
+const platform = @import("platform");
 const style_engine = @import("style/engine.zig");
 const svg_fragments = @import("svg_fragments.zig");
 const svg_lengths = @import("svg_lengths.zig");
 const svg_reflection = @import("svg_reflection.zig");
 const svg_resources = @import("style/svg_resources.zig");
+const svg_text = @import("svg_text.zig");
 const svg_use_shadow = @import("svg_use_shadow.zig");
 const svg_values = @import("svg_values.zig");
 const tree_ordered_map = @import("tree_ordered_map.zig");
@@ -62,6 +66,14 @@ pub const Parts = struct {
 
 /// Whose elements a hit test asks for: a pointer's, or every one, for a debugger.
 pub const Targets = enum { pointer, all };
+
+/// What a drawing asks of the page that it is on.
+pub const Host = struct {
+    /// Whether one of the languages of `svg`'s user is the language tag `tag`, or begins it with a hyphen after.
+    prefersLanguage: *const fn (svg: *runtime.Instance, tag: []const u8) bool,
+    /// platform.measureText for the Browser of `svg`.
+    measureText: *const fn (svg: *runtime.Instance, style: *const platform.LayoutStyle, text: []const u8, advances: []f64) ?platform.TextMeasure,
+};
 
 /// A box by its sides. `Bounds` below is one that may still be of nothing.
 pub const Box = struct {
@@ -220,6 +232,8 @@ const Kind = enum {
     foreign_object,
     image,
     text,
+    /// A part of a text: a `tspan`, a `textPath`, and an `a` in a text.
+    span,
 
     const names = std.StaticStringMap(Kind).initComptime(.{
         .{ "a", .container },
@@ -238,6 +252,8 @@ const Kind = enum {
         .{ "foreignObject", .foreign_object },
         .{ "image", .image },
         .{ "text", .text },
+        .{ "tspan", .span },
+        .{ "textPath", .span },
     });
 
     fn hasChildren(self: Kind) bool {
@@ -249,6 +265,10 @@ const Kind = enum {
 
     fn hasViewport(self: Kind) bool {
         return self == .svg or self == .symbol;
+    }
+
+    fn isText(self: Kind) bool {
+        return self == .text or self == .span;
     }
 };
 
@@ -270,10 +290,13 @@ pub const Kept = struct {
     version: u64 = 0,
     drawing: ?*Drawing = null,
 
-    /// The drawing at `place`, if what it says is of `epoch`.
-    fn standing(self: *Kept, epoch: u32, place: Rect) ?*Drawing {
+    /// The drawing at `place`, if what it says is of `epoch`, and of the document's tree at `version` where it says something of a text:
+    /// the characters of a text are in no style.
+    fn standing(self: *Kept, epoch: u32, version: u64, place: Rect) ?*Drawing {
         const drawing = self.drawing.?;
-        if (drawing.memo.?.epoch != epoch) return null;
+        const memo = drawing.memo.?;
+        if (memo.epoch != epoch or memo.version != version and memo.texts.count() != 0) return null;
+        memo.version = version;
         drawing.place = place;
         return drawing;
     }
@@ -304,7 +327,8 @@ pub const Kept = struct {
     }
 };
 
-/// What the reads of a drawing found: true for as long as no style and no attribute of the document changes, and the svg element is as large.
+/// What the reads of a drawing found: true for as long as no style, no attribute and no text of the document changes, and the svg element is
+/// as large.
 const Memo = struct {
     /// What `epoch` calls that time (style.engine.provenEpoch), and the version of the document's tree in it.
     epoch: u32,
@@ -319,9 +343,14 @@ const Memo = struct {
     bounds: std.AutoHashMapUnmanaged(Asked, ?Box) = .empty,
     outlines: std.AutoHashMapUnmanaged(*const NodeBase, ?[]const canvas_path.Command) = .empty,
     measured: std.AutoHashMapUnmanaged(*const NodeBase, path_length.Measured) = .empty,
+    texts: Texts = .empty,
     items: ?[]const Item = null,
 
     const Asked = struct { node: *const NodeBase, parts: Parts, placed: bool };
+
+    /// By their `text` elements, and by whether a transform waits for them (`Drawing.finding`).
+    const Texts = std.AutoHashMapUnmanaged(TextAsked, *const svg_text.Text);
+    const TextAsked = struct { *const NodeBase, bool };
 
     /// Nothing is known any more. (What was handed out stays until the end.)
     fn forget(self: *Memo) void {
@@ -331,6 +360,7 @@ const Memo = struct {
         self.bounds.clearRetainingCapacity();
         self.outlines.clearRetainingCapacity();
         self.measured.clearRetainingCapacity();
+        self.texts.clearRetainingCapacity();
         self.items = null;
     }
 
@@ -341,6 +371,7 @@ const Memo = struct {
         self.bounds.deinit(self.allocator);
         self.outlines.deinit(self.allocator);
         self.measured.deinit(self.allocator);
+        self.texts.deinit(self.allocator);
         self.arena.deinit();
     }
 };
@@ -368,8 +399,7 @@ pub const Drawing = struct {
     svg: *NodeBase,
     /// Its content box on the page, in the coordinates of the page's viewport.
     place: Rect,
-    /// Whether one of the languages of `svg`'s user is the language tag `tag`, or begins it with a hyphen after.
-    prefersLanguage: *const fn (svg: *runtime.Instance, tag: []const u8) bool,
+    host: *const Host,
     /// The boxes that the transforms of elements turn around (`referenceBox`), where those are the elements' own: each is found once.
     boxes: std.AutoHashMapUnmanaged(*const NodeBase, css.used_transform.Reference) = .empty,
     /// While one of them is being found.
@@ -382,6 +412,10 @@ pub const Drawing = struct {
     readers: u8 = 0,
     /// This read met something that changes with no change of a style or of an attribute: what it finds is not kept.
     unsettled: bool = false,
+    /// The texts that no memo has: this read's own.
+    texts: ?*OwnTexts = null,
+
+    const OwnTexts = struct { arena: std.heap.ArenaAllocator, known: Memo.Texts = .empty };
 
     /// One reader for all of them: it looks once at what every style depends on, and knows the elements above the one that it read last
     /// (style.engine.TreeStyleReader). No script runs in a read.
@@ -395,17 +429,17 @@ pub const Drawing = struct {
     ///
     /// The second read with nothing changed between the two makes it one that the document keeps: a page asks for the boxes of a hundred bars
     /// in a row, and for what is under the mouse at each of its moves. What is read once costs no more than the read.
-    pub fn begin(allocator: Allocator, svg: *NodeBase, place: Rect, prefersLanguage: *const fn (svg: *runtime.Instance, tag: []const u8) bool) Error!?*Drawing {
-        if (try keptOf(svg, place, prefersLanguage)) |drawing| {
+    pub fn begin(allocator: Allocator, svg: *NodeBase, place: Rect, host: *const Host) Error!?*Drawing {
+        if (try keptOf(svg, place, host)) |drawing| {
             drawing.readers += 1;
             return drawing;
         }
-        return beginWith(allocator, of(allocator, svg, place, prefersLanguage));
+        return beginWith(allocator, of(allocator, svg, place, host));
     }
 
     /// `begin` where no layout places `svg`, in no document or not displayed: as large as its `width` and `height` say, if they need no box.
-    pub fn beginAlone(allocator: Allocator, svg: *NodeBase, prefersLanguage: *const fn (svg: *runtime.Instance, tag: []const u8) bool) Error!?*Drawing {
-        const self = (try beginWith(allocator, of(allocator, svg, .{}, prefersLanguage))) orelse return null;
+    pub fn beginAlone(allocator: Allocator, svg: *NodeBase, host: *const Host) Error!?*Drawing {
+        const self = (try beginWith(allocator, of(allocator, svg, .{}, host))) orelse return null;
         errdefer self.end();
         if (self.kindOf(svg) == .svg) for ([_]*f64{ &self.place.width, &self.place.height }, [_][]const u8{ "width", "height" }) |side, name| {
             side.* = (try self.attribute(svg, name, .{ .length = 0 })) orelse 0;
@@ -429,26 +463,35 @@ pub const Drawing = struct {
             if (self.readers != 0) return;
             if (self.unsettled) self.boxes.clearRetainingCapacity();
             self.unsettled = false;
+            self.dropOwnTexts();
             return self.closeStyles();
         }
         const allocator = self.allocator;
         self.closeStyles();
+        self.dropOwnTexts();
         self.boxes.deinit(allocator);
         allocator.destroy(self);
     }
 
+    fn dropOwnTexts(self: *Drawing) void {
+        const texts = self.texts orelse return;
+        self.texts = null;
+        texts.arena.deinit();
+        self.allocator.destroy(texts);
+    }
+
     /// The drawing of `svg` that its document keeps, if it stands, or from now on; null for one that is read for the first time since a change.
-    fn keptOf(svg: *NodeBase, place: Rect, prefersLanguage: *const fn (svg: *runtime.Instance, tag: []const u8) bool) Error!?*Drawing {
+    fn keptOf(svg: *NodeBase, place: Rect, host: *const Host) Error!?*Drawing {
         const document = (if (svg.documentIsLive()) svg.documentInstance() else null) orelse return null;
         const element = svg.registeredInstance() orelse return null;
         const state = document_internals.getInternal(document) orelse return null;
         const rare = try state.ensureRareData(document);
         const slot = &rare.drawing;
         const as_large = if (slot.drawing) |drawing| drawing.svg == svg and drawing.place.width == place.width and drawing.place.height == place.height else false;
-        if (as_large) if (try style_engine.provenEpoch(element)) |epoch| if (slot.standing(epoch, place)) |drawing| return drawing;
+        const version = state.refcounts.version.tree;
+        if (as_large) if (try style_engine.provenEpoch(element)) |epoch| if (slot.standing(epoch, version, place)) |drawing| return drawing;
         // A read inside of another one leaves that its drawing.
         if (slot.drawing) |drawing| if (drawing.readers != 0) return null;
-        const version = state.refcounts.version.tree;
         if (slot.asked != svg or slot.version != version) {
             slot.asked = svg;
             slot.version = version;
@@ -458,10 +501,10 @@ pub const Drawing = struct {
         if (rare.smil.timelines.items.len != 0) return null;
         const epoch = (try epochOf(element)) orelse return null;
         // The proof had forgotten the svg element, for others that script read.
-        if (as_large) if (slot.standing(epoch, place)) |drawing| return drawing;
+        if (as_large) if (slot.standing(epoch, version, place)) |drawing| return drawing;
         slot.deinit();
         const allocator = state.allocator;
-        const drawing = (try beginWith(allocator, of(allocator, svg, place, prefersLanguage))) orelse return null;
+        const drawing = (try beginWith(allocator, of(allocator, svg, place, host))) orelse return null;
         errdefer drawing.end();
         const memo = try allocator.create(Memo);
         memo.* = .{ .epoch = epoch, .version = version, .allocator = allocator, .arena = .init(allocator) };
@@ -502,9 +545,9 @@ pub const Drawing = struct {
         self.allocator.destroy(styles);
     }
 
-    fn of(allocator: Allocator, svg: *NodeBase, place: Rect, prefersLanguage: *const fn (svg: *runtime.Instance, tag: []const u8) bool) ?Drawing {
+    fn of(allocator: Allocator, svg: *NodeBase, place: Rect, host: *const Host) ?Drawing {
         const reader = NodeReader.of(runtime.BrowserScope.ofInstance(svg.instance())) orelse return null;
-        return .{ .allocator = allocator, .reader = reader, .svg = svg, .place = place, .prefersLanguage = prefersLanguage };
+        return .{ .allocator = allocator, .reader = reader, .svg = svg, .place = place, .host = host };
     }
 
     // ------------------------------------------------------------------------------------------------------------------------------------
@@ -563,8 +606,7 @@ pub const Drawing = struct {
     /// element, whose `x` and `y` are a translation, at those (Chrome, Safari; Firefox: 0, 0).
     pub fn pageBoxOf(self: *Drawing, element: *NodeBase, parts: Parts) Error!?Rect {
         const placed = (try self.placedOf(element)) orelse return null;
-        // TODO(SVG text): where its glyphs are, nobody asks the layout yet. A range in it has no rectangle either.
-        if (placed.stripped or self.kindOf(element) == .text) return null;
+        if (placed.stripped) return null;
         const asked: Memo.Asked = .{ .node = element, .parts = parts, .placed = true };
         const known = if (self.memo) |memo| memo.bounds.get(asked) else null;
         if (builtin.mode != .debug) if (known) |box| return self.placedRect(box.?);
@@ -633,6 +675,7 @@ pub const Drawing = struct {
                 // Its instances, and none of its own children.
                 .use => node.parent_node != holder,
                 .@"switch" => (try self.chosenOf(holder)) == node,
+                .text, .span => self.isPartOf(node, holder),
                 else => false,
             };
             if (!holds) return null;
@@ -678,7 +721,7 @@ pub const Drawing = struct {
             for (items) |item| {
                 if (!item.reach.has(its)) continue;
                 if (item.clipped and !try self.isSeenAt(item.node, at)) continue;
-                if (try self.isHit(item.node, item.kind, self.onPage(item.matrix), at, targets)) try found(allocator, item.node, first, out);
+                try self.hit(allocator, item.node, item.kind, self.onPage(item.matrix), at, targets, first, out);
             }
             if (builtin.mode != .debug) return;
             var again: std.ArrayList(*NodeBase) = .empty;
@@ -699,7 +742,7 @@ pub const Drawing = struct {
             const top = &levels.items[levels.items.len - 1];
             const child = (try self.nextDrawn(top, .last_first)) orelse {
                 const done = levels.pop().?;
-                if (done.node != self.svg and try self.isHit(done.node, done.kind, self.onPage(done.matrix), at, targets)) try found(allocator, done.node, first, out);
+                if (done.node != self.svg) try self.hit(allocator, done.node, done.kind, self.onPage(done.matrix), at, targets, first, out);
                 continue;
             };
             const kind = self.kindOf(child);
@@ -708,16 +751,17 @@ pub const Drawing = struct {
             if (!try self.isUnclipped(child, kind, self.onPage(top.matrix), at, own_point, 0)) continue;
             if (kind.hasChildren()) {
                 try levels.append(self.allocator, .{ .node = child, .kind = kind, .matrix = matrix });
-            } else if (try self.isHit(child, kind, self.onPage(matrix), at, targets)) {
-                try found(allocator, child, first, out);
-            }
+            } else try self.hit(allocator, child, kind, self.onPage(matrix), at, targets, first, out);
         }
     }
 
-    /// Whether `node`, whose coordinates `matrix` takes to the page, is hit at `at`: a shape, or a container by its box.
-    fn isHit(self: *Drawing, node: *NodeBase, kind: Kind, matrix: Matrix, at: Point, targets: Targets) Error!bool {
-        const own_point = (matrix.invert() orelse return false).apply(at);
-        return if (kind.hasChildren()) self.boxTakes(node, kind, own_point) else self.takes(node, kind, matrix, at, own_point, targets);
+    /// Append what of `node`, whose coordinates `matrix` takes to the page, is hit at `at`: a shape, a container by its box, and of a text
+    /// the elements whose letters are there.
+    fn hit(self: *Drawing, allocator: Allocator, node: *NodeBase, kind: Kind, matrix: Matrix, at: Point, targets: Targets, first: usize, out: *std.ArrayList(*NodeBase)) Error!void {
+        const own_point = (matrix.invert() orelse return).apply(at);
+        if (kind == .text) return self.hitText(allocator, node, own_point, targets, first, out);
+        const is_hit = if (kind.hasChildren()) try self.boxTakes(node, kind, own_point) else try self.takes(node, kind, matrix, at, own_point, targets);
+        if (is_hit) try found(allocator, node, first, out);
     }
 
     /// Whether `element` shows what it has at `at`, a point of the page, and each element around it.
@@ -784,6 +828,12 @@ pub const Drawing = struct {
             all.mapped((try self.bounds(node, .identity, .{})) orelse return null, matrix);
         } else {
             if (kind.hasChildren()) return null;
+            if (kind == .text) {
+                var out = (try self.textBounds(node, matrix, .{})) orelse return null;
+                // A pixel for what counts as on an edge.
+                out = .{ .left = out.left - 1, .top = out.top - 1, .right = out.right + 1, .bottom = out.bottom + 1 };
+                return out;
+            }
             var room: Path = .{};
             defer room.deinit(self.allocator);
             var box: Bounds = .{};
@@ -831,7 +881,9 @@ pub const Drawing = struct {
     fn kindOf(self: *const Drawing, node: *const NodeBase) Kind {
         if (node.node_type != NodeBase.ELEMENT_NODE) return .none;
         const name = self.reader.viewOf(node).name;
-        return if (name.namespace == .svg) Kind.names.get(name.local_name) orelse .none else .none;
+        if (name.namespace != .svg) return .none;
+        const kind = Kind.names.get(name.local_name) orelse return .none;
+        return if (kind == .container and std.mem.eql(u8, name.local_name, "a") and self.textAbove(node) != null) .span else kind;
     }
 
     /// The next child of `level` that is drawn, in the order that it is drawn or from the last one back.
@@ -846,7 +898,9 @@ pub const Drawing = struct {
                 },
             } orelse return null;
             level.child = child;
-            if (try self.isDrawn(child, self.kindOf(child))) return child;
+            const kind = self.kindOf(child);
+            // (A part of a text is drawn by its text alone.)
+            if (kind != .span and try self.isDrawn(child, kind)) return child;
         }
     }
 
@@ -862,7 +916,7 @@ pub const Drawing = struct {
     fn displayed(style: *const ComputedStyle, kind: Kind) Standing {
         return switch (style.display().box) {
             .none => .away,
-            .contents => if (kind.hasChildren()) .stripped else .away,
+            .contents => if (kind.hasChildren() or kind == .span) .stripped else .away,
             else => .drawn,
         };
     }
@@ -906,7 +960,7 @@ pub const Drawing = struct {
         var tags = std.mem.splitScalar(u8, languages, ',');
         while (tags.next()) |one| {
             const tag = std.mem.trim(u8, one, " \t\n\r\x0c");
-            if (tag.len > 0 and self.prefersLanguage(self.svg.instance(), tag)) return true;
+            if (tag.len > 0 and self.host.prefersLanguage(self.svg.instance(), tag)) return true;
         }
         return false;
     }
@@ -951,7 +1005,7 @@ pub const Drawing = struct {
     /// From the coordinates of what is in `node` to those of what is around it: `transform` and its kin, and for an element with a viewport
     /// its place and its `viewBox` (8.2). The outermost svg element's is from its `viewBox` to its content box.
     fn own(self: *Drawing, node: *NodeBase, kind: Kind) Error!Matrix {
-        const held = if (node == self.svg or kind == .none) null else try self.styleOf(node);
+        const held = if (node == self.svg or kind == .none or kind == .span) null else try self.styleOf(node);
         defer if (held) |style| style.release();
         return self.ownWith(node, kind, if (held) |style| style.style else null);
     }
@@ -965,7 +1019,8 @@ pub const Drawing = struct {
             const at = try self.placeIn(use);
             matrix = matrix.translate(at.x, at.y);
         } else if (kind == .symbol) return matrix;
-        if (kind == .none) return matrix;
+        // What is in a text is where the text has it: no `transform` is for it.
+        if (kind == .none or kind == .span) return matrix;
         if (style) |computed| {
             if (displayed(computed, kind) == .stripped) return matrix;
             if (css.used_transform.transforms(computed)) {
@@ -1453,6 +1508,10 @@ pub const Drawing = struct {
     fn shapeBounds(self: *Drawing, node: *NodeBase, kind: Kind, matrix: Matrix, parts: Parts) Error!?Box {
         const held = (try self.styleOf(node)) orelse return null;
         defer held.release();
+        if (kind.isText()) {
+            const box = try self.textBounds(node, matrix, parts);
+            return if (parts.clipped and kind == .text) self.clippedBox(node, kind, matrix, box) else box;
+        }
         var path: Path = .{};
         defer path.deinit(self.allocator);
         if (!try self.outline(node, kind, held.style, &path)) return null;
@@ -1493,6 +1552,250 @@ pub const Drawing = struct {
             self.box.circle(at, radius, self.matrix);
         }
     };
+
+    // ------------------------------------------------------------------------------------------------------------------------------------
+    // Text (11)
+    // ------------------------------------------------------------------------------------------------------------------------------------
+
+    /// The `text` element that `node` is in, with nothing but parts of a text between them.
+    fn textAbove(self: *const Drawing, node: *const NodeBase) ?*NodeBase {
+        var at = node.parent_node;
+        while (at) |parent| : (at = parent.parent_node) {
+            if (parent.node_type != NodeBase.ELEMENT_NODE) return null;
+            const name = self.reader.viewOf(parent).name;
+            if (name.namespace != .svg) return null;
+            switch (Kind.names.get(name.local_name) orelse return null) {
+                .text => return parent,
+                .span => {},
+                else => if (!std.mem.eql(u8, name.local_name, "a")) return null,
+            }
+        }
+        return null;
+    }
+
+    /// Whether `node` is a part of the text that `holder`, a `text` element or a part of one, holds. A `textPath` in a `tspan` is none (11.8.1:
+    /// it is no text content child element of that; so in all three browsers).
+    fn isPartOf(self: *const Drawing, node: *const NodeBase, holder: *const NodeBase) bool {
+        if (self.kindOf(node) != .span) return false;
+        if (!std.mem.eql(u8, self.reader.viewOf(node).name.local_name, "textPath")) return true;
+        const around = self.reader.viewOf(holder).name.local_name;
+        return std.mem.eql(u8, around, "text") or std.mem.eql(u8, around, "a");
+    }
+
+    /// The shape whose outline the `textPath` element `node` names (11.8.2 `href`: "a path or a basic shape"); null for none.
+    fn shapeNamedBy(self: *const Drawing, node: *const NodeBase) Error!?*NodeBase {
+        const target = (try svg_use_shadow.targetInDocument(self.allocator, node.instance())) orelse return null;
+        return switch (self.kindOf(target)) {
+            .circle, .ellipse, .line, .path, .polygon, .polyline, .rect => target,
+            else => null,
+        };
+    }
+
+    /// The text of the `text` element `node`, set (11.5): there until the read is over.
+    fn textOf(self: *Drawing, node: *NodeBase) Error!*const svg_text.Text {
+        // In a box that a transform turns around it is measured with no place on the page (`TextCollector.scaleOf`).
+        const asked: Memo.TextAsked = .{ node, self.finding };
+        if (self.memo) |memo| if (memo.texts.get(asked)) |known| return known;
+        if (self.texts) |its| if (its.known.get(asked)) |known| return known;
+        var collector: TextCollector = .init(self);
+        defer collector.deinit();
+        try collector.collect(node);
+        if (self.keeping()) |memo| {
+            const made = try collector.finish(memo.arena.allocator());
+            try memo.texts.put(memo.allocator, asked, made);
+            return made;
+        }
+        const its = self.texts orelse made: {
+            const its = try self.allocator.create(OwnTexts);
+            its.* = .{ .arena = .init(self.allocator) };
+            self.texts = its;
+            break :made its;
+        };
+        const made = try collector.finish(its.arena.allocator());
+        try its.known.put(its.arena.allocator(), asked, made);
+        return made;
+    }
+
+    /// The letters of `element`, a `text` element or a part of one, for the DOM's methods (11.13.1): there until the read is over. Null for one
+    /// that is no text, and for one that is not displayed.
+    pub fn lettersOf(self: *Drawing, element: *NodeBase) Error!?svg_text.Letters {
+        const text = switch (self.kindOf(element)) {
+            .text => element,
+            .span => self.textAbove(element) orelse return null,
+            else => return null,
+        };
+        return (try self.textOf(text)).in(element);
+    }
+
+    /// The box around the letters of `node`, a `text` element or a part of one, in the coordinates that `matrix` takes its own to: each with its
+    /// glyph cell, the box "of the glyph cells" (8.10), and with the stroke as wide around it. Null for none that is shown.
+    fn textBounds(self: *Drawing, node: *NodeBase, matrix: Matrix, parts: Parts) Error!?Box {
+        if (!parts.fill and !parts.stroke) return null;
+        const its = (try self.lettersOf(node)) orelse return null;
+        var box: Bounds = .{};
+        var run: ?*const svg_text.Text.Run = null;
+        var beyond: f64 = 0;
+        for (its.first..its.end) |i| {
+            if (its.text.letters[i].hidden) continue;
+            if (parts.stroke and run != its.text.runOf(i)) {
+                run = its.text.runOf(i);
+                const held = (try self.styleOf(run.?.element)) orelse continue;
+                defer held.release();
+                beyond = if (try self.strokeOf(run.?.element, held.style)) |stroke| stroke.width / 2 else 0;
+            }
+            if (!parts.fill and beyond == 0) continue;
+            for (its.text.cornersOf(i, beyond)) |corner| box.point(matrix.apply(.{ .x = corner[0], .y = corner[1] }));
+        }
+        return box.box;
+    }
+
+    /// Append the elements of the text `node` that take a pointer at `p`, a point in its coordinates: each whose own letter is there, "character
+    /// cells" (15.6), the last one first. With `pointer-events: bounding-box` it is the text, wherever its box is (Chrome).
+    fn hitText(self: *Drawing, allocator: Allocator, node: *NodeBase, p: Point, targets: Targets, first: usize, out: *std.ArrayList(*NodeBase)) Error!void {
+        const text = try self.textOf(node);
+        var run: ?*const svg_text.Text.Run = null;
+        var takes_it = false;
+        var i = text.letters.len;
+        while (i > 0) {
+            i -= 1;
+            if (!text.isOn(i, p.x, p.y)) continue;
+            if (run != text.runOf(i)) {
+                run = text.runOf(i);
+                takes_it = try self.letterTakes(run.?.element, targets);
+            }
+            if (takes_it) try found(allocator, run.?.element, first, out);
+        }
+        const held = (try self.styleOf(node)) orelse return;
+        defer held.release();
+        if (held.style.keyword(.pointer_events) != .bounding_box) return;
+        const box = (try self.textBounds(node, .identity, .{})) orelse return;
+        if (box.has(p)) try found(allocator, node, first, out);
+    }
+
+    /// Whether the letters of `element` take a pointer.
+    fn letterTakes(self: *Drawing, element: *NodeBase, targets: Targets) Error!bool {
+        const held = (try self.styleOf(element)) orelse return false;
+        defer held.release();
+        const asked = Asked.of(held.style, targets) orelse return false;
+        return switch (asked.fill) {
+            .any => true,
+            .painted => self.paints(element, held.style.get(.fill)),
+            .no => false,
+        } or switch (asked.stroke) {
+            .any => true,
+            .painted => self.paints(element, held.style.get(.stroke)),
+            .no => false,
+        };
+    }
+
+    /// Whether a letter of the text `node` that is visible is at `p`: what a clip path leaves that has the text in it.
+    fn isOnText(self: *Drawing, node: *NodeBase, p: Point) Error!bool {
+        const text = try self.textOf(node);
+        for (0..text.letters.len) |i| {
+            if (!text.isOn(i, p.x, p.y)) continue;
+            const held = (try self.styleOf(text.runOf(i).element)) orelse continue;
+            defer held.release();
+            if (held.style.keyword(.visibility) == .visible) return true;
+        }
+        return false;
+    }
+
+    /// The text that the Text node `node` is in, and where the drawing shows it; null for one that is in none, or in one that is not shown.
+    fn shownTextOf(self: *Drawing, node: *NodeBase) Error!?struct { *const svg_text.Text, Matrix } {
+        const holder = node.parent_node orelse return null;
+        const text = if (self.kindOf(holder) == .text) holder else self.textAbove(holder) orelse return null;
+        const placed = (try self.placedOf(text)) orelse return null;
+        return .{ try self.textOf(text), placed.matrix };
+    }
+
+    /// Where the characters of the Text node `node` from `first` to `last`, in bytes of its data, are on the page: a rectangle for each stretch
+    /// of letters that stand side by side, the smallest around them; one of no width where the two are one place (CSSOM View 9). OWNED. None
+    /// where the node is in no text that is shown.
+    pub fn rectsIn(self: *Drawing, allocator: Allocator, node: *NodeBase, first: usize, last: usize) Error![]Rect {
+        var out: std.ArrayList(Rect) = .empty;
+        errdefer out.deinit(allocator);
+        const text, const matrix = (try self.shownTextOf(node)) orelse return out.toOwnedSlice(allocator);
+        // The stretch that the walk is in, and its last letter.
+        var stretch: Bounds = .{};
+        var before: ?usize = null;
+        for (text.from, 0..) |from, i| {
+            if (text.runs[from.run].node != node or text.letters[i].hidden) continue;
+            if (first == last) {
+                // In front of the letter that begins there or has the place in it, or behind the last one.
+                before = i;
+                if (from.end <= first) continue;
+                try out.append(allocator, self.placedRect(sideOf(text, i, false, matrix) orelse break));
+                return out.toOwnedSlice(allocator);
+            }
+            if (from.end <= first or from.first >= last) continue;
+            if (before) |other| if (!goesOn(text, other, i)) {
+                if (stretch.box) |box| try out.append(allocator, self.placedRect(box));
+                stretch = .{};
+            };
+            before = i;
+            for (text.cornersOf(i, 0)) |corner| stretch.point(matrix.apply(.{ .x = corner[0], .y = corner[1] }));
+        }
+        if (first == last) if (before) |i| {
+            if (sideOf(text, i, true, matrix)) |side| try out.append(allocator, self.placedRect(side));
+        };
+        if (stretch.box) |box| try out.append(allocator, self.placedRect(box));
+        return out.toOwnedSlice(allocator);
+    }
+
+    /// Whether the letter `i` stands where the letter `before` ends, turned as that one is.
+    fn goesOn(text: *const svg_text.Text, before: usize, i: usize) bool {
+        const next = text.letters[i];
+        const its_end = text.letters[before].endOf(text.mode);
+        return before + 1 == i and next.turn == text.letters[before].turn and @abs(its_end[0] - next.x) < 1e-6 and @abs(its_end[1] - next.y) < 1e-6;
+    }
+
+    /// The box around a side of a letter's glyph cell, where a caret stands: before it, or behind it.
+    fn sideOf(text: *const svg_text.Text, i: usize, is_behind: bool, matrix: Matrix) ?Box {
+        var side: Bounds = .{};
+        for (text.sideOf(i, is_behind)) |corner| side.point(matrix.apply(.{ .x = corner[0], .y = corner[1] }));
+        return side.box;
+    }
+
+    /// A place between two letters of a text, for a caret.
+    pub const TextPlace = struct {
+        node: *NodeBase,
+        /// In bytes of the node's data.
+        offset: usize,
+        caret: Rect,
+        /// All of the text.
+        line: Rect,
+        /// Behind the last letter of the node.
+        last: usize,
+    };
+
+    /// The one of `element`, a `text` element or a part of one, that is nearest to the point (`x`, `y`) of the page; null where it shows no
+    /// letter.
+    pub fn placeNear(self: *Drawing, element: *NodeBase, x: f64, y: f64) Error!?TextPlace {
+        const its = (try self.lettersOf(element)) orelse return null;
+        const text = its.text;
+        const placed = (try self.placedOf(if (self.kindOf(element) == .text) element else self.textAbove(element).?)) orelse return null;
+        const p = (self.onPage(placed.matrix).invert() orelse return null).apply(.{ .x = x, .y = y });
+        var nearest: ?struct { usize, f64 } = null;
+        for (its.first..its.end) |i| {
+            if (text.letters[i].hidden) continue;
+            const away = if (text.isOn(i, p.x, p.y)) -1 else text.distanceTo(i, p.x, p.y);
+            if (nearest == null or away <= nearest.?[1]) nearest = .{ i, away };
+        }
+        const letter, _ = nearest orelse return null;
+        const is_behind = text.isBehindMiddle(letter, p.x, p.y);
+        const from = text.from[letter];
+        var last = from.end;
+        for (text.from) |other| {
+            if (other.run == from.run) last = @max(last, other.end);
+        }
+        return .{
+            .node = text.runs[from.run].node,
+            .offset = if (is_behind) from.end else from.first,
+            .caret = self.placedRect(sideOf(text, letter, is_behind, placed.matrix) orelse return null),
+            .line = self.placedRect((try self.textBounds(element, placed.matrix, .{})) orelse return null),
+            .last = last,
+        };
+    }
 
     // ------------------------------------------------------------------------------------------------------------------------------------
     // Clipping (CSS Masking 1)
@@ -1557,12 +1860,17 @@ pub const Drawing = struct {
             const own_point = ((try self.childMatrix(one, drawn)).invert() orelse continue).apply(inner);
             const held = (try self.styleOf(drawn)) orelse continue;
             defer held.release();
-            if (held.style.keyword(.visibility) != .visible) continue;
-            var path: Path = .{};
-            defer path.deinit(self.allocator);
-            if (!try self.outline(drawn, self.kindOf(drawn), held.style, &path)) continue;
-            const rule: canvas_path.FillRule = if (held.style.keyword(.clip_rule) == .evenodd) .evenodd else .nonzero;
-            if (!try canvas_path.contains(self.allocator, path.commands.items, own_point, rule)) continue;
+            const kind = self.kindOf(drawn);
+            if (kind == .text) {
+                if (!try self.isOnText(drawn, own_point)) continue;
+            } else {
+                if (held.style.keyword(.visibility) != .visible) continue;
+                var path: Path = .{};
+                defer path.deinit(self.allocator);
+                if (!try self.outline(drawn, kind, held.style, &path)) continue;
+                const rule: canvas_path.FillRule = if (held.style.keyword(.clip_rule) == .evenodd) .evenodd else .nonzero;
+                if (!try canvas_path.contains(self.allocator, path.commands.items, own_point, rule)) continue;
+            }
             if (try self.isInClip(drawn, held.style, own_point, depth + 1)) return true;
         }
         return false;
@@ -1573,10 +1881,10 @@ pub const Drawing = struct {
     fn clipChild(self: *Drawing, one: *NodeBase) Error!?*NodeBase {
         const kind = self.kindOf(one);
         if (!try self.isDrawn(one, kind)) return null;
-        if (kind != .use) return if (kind.hasChildren()) null else one;
+        if (kind != .use) return if (kind.hasChildren() or kind == .span) null else one;
         const shown = (try self.shownBy(one)) orelse return null;
         const shown_kind = self.kindOf(shown);
-        return if (shown_kind.hasChildren() or !try self.isDrawn(shown, shown_kind)) null else shown;
+        return if (shown_kind.hasChildren() or shown_kind == .span or !try self.isDrawn(shown, shown_kind)) null else shown;
     }
 
     /// From the coordinates of what `clipChild` gave to those of the clipPath element.
@@ -1740,32 +2048,43 @@ pub const Drawing = struct {
     // Hits (15.6)
     // ------------------------------------------------------------------------------------------------------------------------------------
 
+    /// What of an element takes a pointer, by its `pointer-events` (15.6).
+    const Asked = struct {
+        fill: Painted,
+        stroke: Painted,
+
+        const Painted = enum { no, painted, any };
+
+        /// Null for one that takes none.
+        fn of(style: *const ComputedStyle, targets: Targets) ?Asked {
+            const visible = style.keyword(.visibility) == .visible;
+            const is_asked: bool, const asked: Asked = switch (style.keyword(.pointer_events)) {
+                .none => .{ visible and targets == .all, .{ .fill = .painted, .stroke = .painted } },
+                // On an SVG element `auto` is visiblePainted.
+                .auto, .visiblepainted => .{ visible, .{ .fill = .painted, .stroke = .painted } },
+                .visiblefill => .{ visible, .{ .fill = .any, .stroke = .no } },
+                .visiblestroke => .{ visible, .{ .fill = .no, .stroke = .any } },
+                .visible => .{ visible, .{ .fill = .any, .stroke = .any } },
+                .painted => .{ true, .{ .fill = .painted, .stroke = .painted } },
+                .fill => .{ true, .{ .fill = .any, .stroke = .no } },
+                .stroke => .{ true, .{ .fill = .no, .stroke = .any } },
+                .all => .{ true, .{ .fill = .any, .stroke = .any } },
+                else => return null,
+            };
+            return if (is_asked) asked else null;
+        }
+    };
+
     /// Whether the shape `node` is what a pointer at `at` is on: `at` is `own_point` in its coordinates, which `matrix` takes to the page.
     fn takes(self: *Drawing, node: *NodeBase, kind: Kind, matrix: Matrix, at: Point, own_point: Point, targets: Targets) Error!bool {
         const held = (try self.styleOf(node)) orelse return false;
         defer held.release();
         const style = held.style;
-        const events = style.keyword(.pointer_events);
-        const visible = style.keyword(.visibility) == .visible;
-        const Asked = struct { visible: bool, fill: enum { no, painted, any }, stroke: enum { no, painted, any } };
-        const asked: Asked = switch (events) {
-            .none => if (targets == .all) .{ .visible = true, .fill = .painted, .stroke = .painted } else return false,
-            // On an SVG element `auto` is visiblePainted.
-            .auto, .visiblepainted => .{ .visible = true, .fill = .painted, .stroke = .painted },
-            .visiblefill => .{ .visible = true, .fill = .any, .stroke = .no },
-            .visiblestroke => .{ .visible = true, .fill = .no, .stroke = .any },
-            .visible => .{ .visible = true, .fill = .any, .stroke = .any },
-            .painted => .{ .visible = false, .fill = .painted, .stroke = .painted },
-            .fill => .{ .visible = false, .fill = .any, .stroke = .no },
-            .stroke => .{ .visible = false, .fill = .no, .stroke = .any },
-            .all => .{ .visible = false, .fill = .any, .stroke = .any },
-            .bounding_box => {
-                const box = (try self.bounds(node, .identity, .{})) orelse return false;
-                return box.has(own_point);
-            },
-            else => return false,
-        };
-        if (asked.visible and !visible) return false;
+        if (style.keyword(.pointer_events) == .bounding_box) {
+            const box = (try self.bounds(node, .identity, .{})) orelse return false;
+            return box.has(own_point);
+        }
+        const asked = Asked.of(style, targets) orelse return false;
         var room: Path = .{};
         defer room.deinit(self.allocator);
         const commands = (try self.commandsOf(node, kind, style, &room)) orelse return false;
@@ -1907,6 +2226,406 @@ pub const Drawing = struct {
         var tile: Bounds = .{};
         tile.mapped(.{ .left = 0, .top = 0, .right = size[0], .bottom = size[1] }, placed);
         box.add(drawn.within(tile.box orelse return));
+    }
+};
+
+/// What is in a `text` element on its way to be set: the letters of the characters that white space processing leaves, how wide each is, and
+/// what the elements around them say of their places. The elements are gone through by a list and no frame a level, as in all walks here.
+const TextCollector = struct {
+    drawing: *Drawing,
+    mode: svg_text.Mode = .horizontal,
+    /// `scaleOf` the text element, once a letter was measured.
+    scale: ?f64 = null,
+    letters: std.ArrayList(svg_text.Letter) = .empty,
+    from: std.ArrayList(svg_text.Text.From) = .empty,
+    /// How many code units are before each of the letters.
+    units: std.ArrayList(u32) = .empty,
+    unit: u32 = 0,
+    runs: std.ArrayList(svg_text.Text.Run) = .empty,
+    spans: std.ArrayList(svg_text.Text.Span) = .empty,
+    parts: std.ArrayList(svg_text.Part) = .empty,
+    levels: std.ArrayList(Level) = .empty,
+    /// The lists of the attributes, and the paths.
+    said: std.heap.ArenaAllocator,
+    /// A space that may collapse does so with what the last character was: another such space, or the start of the text.
+    after_space: bool = true,
+    /// The last letter is such a space: where the text ends behind it, it is taken away.
+    hangs: bool = false,
+
+    /// An element that the walk is in.
+    const Level = struct {
+        node: *NodeBase,
+        held: style_engine.HeldStyle,
+        part: u32,
+        /// Null for one that is stripped (`display: contents`).
+        span: ?u32,
+        /// How far its letters stand over the line (`baseline-shift`), and how large its font is.
+        raise: f64,
+        size: f64,
+        child: ?*NodeBase = null,
+    };
+
+    fn init(drawing: *Drawing) TextCollector {
+        return .{ .drawing = drawing, .said = .init(drawing.allocator) };
+    }
+
+    fn deinit(self: *TextCollector) void {
+        const allocator = self.drawing.allocator;
+        for (self.levels.items) |level| level.held.release();
+        inline for (.{ "letters", "from", "units", "runs", "spans", "parts", "levels" }) |name| @field(self, name).deinit(allocator);
+        self.said.deinit();
+    }
+
+    /// All of the `text` element `node`: nothing where it, or an element around it, is not displayed.
+    fn collect(self: *TextCollector, node: *NodeBase) Error!void {
+        var around = node;
+        while (around != self.drawing.svg) {
+            around = svg_fragments.elementAbove(around) orelse break;
+            const held = (try self.drawing.styleOf(around)) orelse return;
+            defer held.release();
+            if (held.style.display().box == .none) return;
+        }
+        try self.enter(node, .text);
+        while (self.levels.items.len > 0) {
+            const level = &self.levels.items[self.levels.items.len - 1];
+            const child = (if (level.child) |seen| seen.next_sibling else level.node.firstChild()) orelse {
+                const done = self.levels.pop().?;
+                done.held.release();
+                const end: u32 = @intCast(self.letters.items.len);
+                self.parts.items[done.part].end = end;
+                if (done.span) |span| self.spans.items[span].end = end;
+                continue;
+            };
+            level.child = child;
+            switch (child.node_type) {
+                NodeBase.TEXT_NODE, NodeBase.CDATA_SECTION_NODE => try self.addText(level.*, child),
+                // What is no part of a text is not rendered in it: a `title`, an element of a name that SVG has not (11.2, 5.10).
+                NodeBase.ELEMENT_NODE => if (self.drawing.isPartOf(child, level.node)) try self.enter(child, .span),
+                else => {},
+            }
+        }
+        if (!self.hangs) return;
+        // "A sequence of collapsible spaces at the end of a line is removed" (CSS Text 3 4.1.2).
+        _ = self.letters.pop();
+        _ = self.from.pop();
+        self.unit = self.units.pop().?;
+        const end: u32 = @intCast(self.letters.items.len);
+        inline for (.{ self.parts.items, self.spans.items }) |items| for (items) |*item| {
+            item.first = @min(item.first, end);
+            item.end = @min(item.end, end);
+        };
+    }
+
+    /// The text of the letters that were collected, set, in memory of `arena`.
+    fn finish(self: *TextCollector, arena: Allocator) Error!*const svg_text.Text {
+        try svg_text.set(self.drawing.allocator, self.letters.items, self.parts.items, self.mode);
+        try self.units.append(self.drawing.allocator, self.unit);
+        const text = try arena.create(svg_text.Text);
+        text.* = .{
+            .mode = self.mode,
+            .letters = try arena.dupe(svg_text.Letter, self.letters.items),
+            .from = try arena.dupe(svg_text.Text.From, self.from.items),
+            .units = try arena.dupe(u32, self.units.items),
+            .runs = try arena.dupe(svg_text.Text.Run, self.runs.items),
+            .spans = try arena.dupe(svg_text.Text.Span, self.spans.items),
+        };
+        return text;
+    }
+
+    /// Begin with what is in `node`, unless it is not displayed.
+    fn enter(self: *TextCollector, node: *NodeBase, kind: Kind) Error!void {
+        const allocator = self.drawing.allocator;
+        try self.levels.ensureUnusedCapacity(allocator, 1);
+        const held = (try self.drawing.styleOf(node)) orelse return;
+        errdefer held.release();
+        const stands = Drawing.displayed(held.style, kind);
+        if (stands == .away or !self.drawing.conditionsHold(node)) return held.release();
+        const around = self.levels.getLastOrNull();
+        if (around == null) self.mode = modeOf(held.style);
+        const size = lengthOf(held.style, .font_size);
+        const first: u32 = @intCast(self.letters.items.len);
+        var part: svg_text.Part = .{
+            .first = first,
+            .around = if (around) |its| its.part else 0,
+            .anchor = switch (held.style.keyword(.text_anchor)) {
+                .middle => .middle,
+                .end => .end,
+                else => .start,
+            },
+            .rtl = held.style.keyword(.direction) == .rtl,
+        };
+        // One that is stripped says nothing of what is in it, but what its style hands down.
+        if (stands == .drawn) try self.read(node, kind, &part);
+        try self.parts.append(allocator, part);
+        if (stands == .drawn) try self.spans.append(allocator, .{ .element = node, .first = first, .end = first });
+        self.levels.appendAssumeCapacity(.{
+            .node = node,
+            .held = held,
+            .part = @intCast(self.parts.items.len - 1),
+            .span = if (stands == .drawn) @intCast(self.spans.items.len - 1) else null,
+            .raise = (if (around) |its| its.raise else 0) + try self.raiseOf(held.style, if (around) |its| its.size else size),
+            .size = size,
+        });
+    }
+
+    /// What the attributes of `node` say of its letters (11.2.1, 11.8.2).
+    fn read(self: *TextCollector, node: *NodeBase, kind: Kind, part: *svg_text.Part) Error!void {
+        const name = self.drawing.reader.viewOf(node).name.local_name;
+        if (kind == .span and std.mem.eql(u8, name, "a")) return;
+        var around: Drawing.Around = .{ .drawing = self.drawing, .node = node };
+        if (std.mem.eql(u8, name, "textPath")) {
+            part.on_path = try self.pathOf(node);
+        } else {
+            part.x = try self.lengths(node, "x", .{ .across = &around });
+            part.y = try self.lengths(node, "y", .{ .down = &around });
+            part.dx = try self.lengths(node, "dx", .{ .across = &around });
+            part.dy = try self.lengths(node, "dy", .{ .down = &around });
+            const text = svg_reflection.text(node.instance(), "rotate", .animated) orelse "";
+            if (try svg_values.parseList(f32, self.said.allocator(), text, svg_values.numberAt)) |list| {
+                const angles = try self.said.allocator().alloc(f64, list.len);
+                for (angles, list) |*angle, given| angle.* = given;
+                part.rotate = angles;
+            }
+        }
+        const length = (try self.drawing.attribute(node, "textLength", .{ .across = &around })) orelse return;
+        // A text as long as nothing would stand on one point; Chrome 160 leaves it as it is.
+        if (!(length > 0)) return;
+        part.length = length;
+        part.stretches = std.mem.eql(u8, svg_reflection.text(node.instance(), "lengthAdjust", .animated) orelse "", "spacingAndGlyphs");
+    }
+
+    /// A list of lengths in the units of `node`; none for one that is not there or has an error.
+    fn lengths(self: *TextCollector, node: *NodeBase, name: []const u8, whole: Drawing.Whole) Error![]const f64 {
+        const arena = self.said.allocator();
+        const text = svg_reflection.text(node.instance(), name, .animated) orelse return &.{};
+        const list = (try svg_values.parseList(svg_values.Length, arena, text, svg_values.lengthAt)) orelse return &.{};
+        const out = try arena.alloc(f64, list.len);
+        for (out, list) |*value, length| value.* = if (length.unit == .percentage)
+            try whole.get() * length.value / 100
+        else
+            svg_lengths.toUserUnits64(length, .{ .element = node.instance() });
+        return out;
+    }
+
+    /// The path of the `textPath` element `node` (11.8.2): its `path` attribute, up to an error in it, or the outline of the shape that its
+    /// `href` names, turned as that shape is.
+    fn pathOf(self: *TextCollector, node: *NodeBase) Error!svg_text.OnPath {
+        const arena = self.said.allocator();
+        var path: Path = .{};
+        var by_author: ?f64 = null;
+        if (svg_reflection.text(node.instance(), "path", .animated)) |data| try canvas_path.buildFromPathData(arena, &path, data);
+        if (path.commands.items.len == 0) {
+            const target = (try self.drawing.shapeNamedBy(node)) orelse return .{ .path = null };
+            var room: Path = .{};
+            defer room.deinit(self.drawing.allocator);
+            const commands = (try self.drawing.outlineFor(target, &room)) orelse return .{ .path = null };
+            try path.appendTransformed(arena, commands, try self.drawing.own(target, self.drawing.kindOf(target)));
+            if (svg_reflection.text(target.instance(), "pathLength", .animated)) |said| if (svg_values.parseNumber(said)) |given| {
+                by_author = given;
+            };
+        }
+        const way = try arena.create(Way);
+        way.* = .{
+            .measured = try path_length.Measured.of(arena, path.commands.items),
+            .is_reversed = std.mem.eql(u8, svg_reflection.text(node.instance(), "side", .animated) orelse "", "right"),
+        };
+        const whole = way.measured.total;
+        var offset: f64 = 0;
+        if (self.drawing.lengthOf(node, "startOffset")) |length| {
+            offset = (try self.drawing.attribute(node, "startOffset", .{ .length = whole })) orelse 0;
+            // "The author's computation of the total length of the path" scales what is no percentage; 0 scales it infinitely, but for a 0 (9.6.1).
+            if (length.unit != .percentage and offset != 0) if (by_author) |given| if (given >= 0) {
+                offset = offset * whole / given;
+                if (std.math.isNan(offset)) offset = 0;
+            };
+        }
+        return .{ .path = .{ .context = way, .at = &Way.at, .length = whole, .closed = isClosed(path.commands.items) }, .offset = offset };
+    }
+
+    /// A path that letters stand on.
+    const Way = struct {
+        measured: path_length.Measured,
+        /// `side="right"`: they go the other way, on its other side.
+        is_reversed: bool,
+
+        fn at(context: *const anyopaque, distance: f64) svg_text.Place {
+            const self: *const Way = @ptrCast(@alignCast(context));
+            const place = self.measured.placeAt(if (self.is_reversed) self.measured.total - distance else distance) orelse return .{};
+            return .{ .x = place.point.x, .y = place.point.y, .angle = if (self.is_reversed) place.angle + 180 else place.angle };
+        }
+    };
+
+    /// "A single closed subpath".
+    fn isClosed(commands: []const canvas_path.Command) bool {
+        var is_drawn = false;
+        var is_closed = false;
+        for (commands) |command| switch (command) {
+            .move => if (is_drawn and !is_closed) return false,
+            .close => is_closed = true,
+            else => {
+                if (is_closed) return false;
+                is_drawn = true;
+            },
+        };
+        return is_drawn and is_closed;
+    }
+
+    /// The letters of the Text node `node`, a child of `level`'s.
+    fn addText(self: *TextCollector, level: Level, node: *NodeBase) Error!void {
+        const allocator = self.drawing.allocator;
+        const style = level.held.style;
+        const data = character_data.dataOf(node.registeredInstance() orelse return) orelse return;
+        // The characters that are left (CSS Text 3 4.1), and where each of their bytes is in the data. There is one line, so that a line break
+        // that is preserved is a space, as with `preserve-spaces`, `xml:space="preserve"`.
+        var shown: std.ArrayList(u8) = .empty;
+        defer shown.deinit(allocator);
+        var places: std.ArrayList(u32) = .empty;
+        defer places.deinit(allocator);
+        const spaces: enum { collapse, keep, discard } = switch (style.keyword(.white_space_collapse)) {
+            .preserve, .preserve_spaces, .break_spaces => .keep,
+            .discard => .discard,
+            else => .collapse,
+        };
+        for (data, 0..) |byte, at| {
+            const is_space = switch (byte) {
+                ' ', '\t', '\n', '\r' => true,
+                else => false,
+            };
+            if (is_space and (spaces == .discard or spaces == .collapse and self.after_space)) continue;
+            try shown.append(allocator, if (is_space) ' ' else byte);
+            try places.append(allocator, @intCast(at));
+            self.after_space = is_space and spaces == .collapse;
+            self.hangs = self.after_space;
+        }
+        const text = shown.items;
+        if (text.len == 0) return;
+        const advances = try allocator.alloc(f64, text.len);
+        defer allocator.free(advances);
+        var asked = layout_source.textStyle(style);
+        const scale = try self.scaleOf(style);
+        asked.font_size *= scale;
+        asked.letter_spacing *= scale;
+        asked.word_spacing *= scale;
+        const measured = self.drawing.host.measureText(self.drawing.svg.instance(), &asked, text, advances) orelse {
+            self.hangs = false;
+            return;
+        };
+        const ascent = measured.ascent / scale;
+        const descent = measured.descent / scale;
+        try self.runs.append(allocator, .{
+            .node = node,
+            .element = level.node,
+            .ascent = ascent,
+            .descent = descent,
+            .size = level.size,
+            .drop = self.dropOf(style, ascent, descent, measured.x_height / scale),
+        });
+        var at: usize = 0;
+        while (at < text.len) {
+            var letter: svg_text.Letter = .{ .characters = 0, .advance = advances[at] / scale, .raise = level.raise };
+            const start = at;
+            var units: u32 = 0;
+            var first_character: u21 = 0xFFFD;
+            while (at < text.len and (at == start or std.math.isNan(advances[at]))) {
+                const length = @min(std.unicode.utf8ByteSequenceLength(text[at]) catch 1, text.len - at);
+                const character = std.unicode.utf8Decode(text[at..][0..length]) catch 0xFFFD;
+                if (at == start) first_character = character;
+                letter.characters += 1;
+                units += if (character > 0xFFFF) 2 else 1;
+                at += length;
+            }
+            if (self.mode == .vertical) {
+                letter.upright = switch (style.keyword(.text_orientation)) {
+                    .upright => true,
+                    .sideways => false,
+                    else => svg_text.standsUpright(first_character),
+                };
+                // The next one is as far under it as the letters are high (T1 has no vertical metrics: APPROXIMATION).
+                if (letter.upright) letter.advance = level.size + lengthOf(style, .letter_spacing) + if (first_character == ' ' or first_character == 0xA0) lengthOf(style, .word_spacing) else 0;
+            }
+            try self.letters.append(allocator, letter);
+            try self.from.append(allocator, .{ .run = @intCast(self.runs.items.len - 1), .first = places.items[start], .end = places.items[at - 1] + 1 });
+            try self.units.append(allocator, self.unit);
+            self.unit += units;
+        }
+    }
+
+    /// How much larger than in its own coordinates the text is on the page. Its letters are measured as large as they are there: a renderer has
+    /// whole pixels for the height of a font (Blink's LayoutSVGInlineText::ComputeNewScaledFontForStyle, WebKit's RenderSVGInlineText the
+    /// same; Gecko's SVGTextFrame keeps the size between 8 and 200). 1 with `text-rendering: geometricPrecision`, and in a box that a
+    /// transform turns around: that has no place on the page yet.
+    fn scaleOf(self: *TextCollector, style: *const ComputedStyle) Error!f64 {
+        if (self.drawing.finding or style.keyword(.text_rendering) == .geometricprecision) return 1;
+        if (self.scale) |known| return known;
+        const m = try self.drawing.matrixOf(self.levels.items[0].node, .page);
+        const scale = @sqrt((m.a * m.a + m.b * m.b + m.c * m.c + m.d * m.d) / 2);
+        self.scale = if (scale > 0 and std.math.isFinite(scale)) scale else 1;
+        return self.scale.?;
+    }
+
+    /// The way that the lines of a text go (CSS Writing Modes 4 3.1, and the values of SVG 1.1: 11.10.2.3).
+    fn modeOf(style: *const ComputedStyle) svg_text.Mode {
+        return switch (style.keyword(.writing_mode)) {
+            .vertical_rl, .vertical_lr, .tb, .tb_rl => .vertical,
+            .sideways_rl => .sideways_right,
+            .sideways_lr => .sideways_left,
+            else => .horizontal,
+        };
+    }
+
+    /// How far under the point that `x` and `y` place the alphabetic baseline of a letter is (`dominant-baseline`, or what the element's own
+    /// `alignment-baseline` says instead, as in Chrome and WebKit). A font of T1 has no baselines of its own but the alphabetic one: the
+    /// others are where all three browsers have them for a font that says nothing of them.
+    fn dropOf(self: *const TextCollector, style: *const ComputedStyle, ascent: f64, descent: f64, x_height: f64) f64 {
+        const own = style.keyword(.alignment_baseline);
+        return switch (if (own == .baseline) style.keyword(.dominant_baseline) else own) {
+            .text_before_edge, .text_top => ascent,
+            .text_after_edge, .text_bottom, .ideographic => -descent,
+            .hanging => ascent * 0.8,
+            .mathematical => ascent / 2,
+            .middle => x_height / 2,
+            .central => (ascent - descent) / 2,
+            // "For compatibility" a vertical text of letters that stand upright or may do so stands on its middle.
+            .auto => if (self.mode == .vertical and style.keyword(.text_orientation) != .sideways) (ascent - descent) / 2 else 0,
+            else => 0,
+        };
+    }
+
+    /// How far `baseline-shift` raises an element that is in one whose font is `size_around` large (CSS Inline 3 4.2.3): "one fifth", "one
+    /// third" of that for `sub` and `super`. The values that ask for the line's box say nothing: there is none.
+    fn raiseOf(self: *TextCollector, style: *const ComputedStyle, size_around: f64) Error!f64 {
+        const value = style.get(.baseline_shift);
+        return switch (value) {
+            .keyword => |keyword| switch (keyword) {
+                .super => size_around / 3,
+                .sub => -size_around / 5,
+                else => 0,
+            },
+            .length => |length| if (length.unit == .percent) length.value / 100 * self.lineHeightOf(style) else length.value,
+            else => (try self.drawing.used(value, .{ .length = self.lineHeightOf(style) })) orelse 0,
+        };
+    }
+
+    fn lineHeightOf(self: *TextCollector, style: *const ComputedStyle) f64 {
+        return switch (style.get(.line_height)) {
+            .number => |number| number * lengthOf(style, .font_size),
+            .length => |length| length.value,
+            // `normal`: as high as the font is, without the gap that it wants between two lines.
+            else => {
+                const asked = layout_source.textStyle(style);
+                const measured = self.drawing.host.measureText(self.drawing.svg.instance(), &asked, "", &.{}) orelse return 0;
+                return measured.ascent + measured.descent;
+            },
+        };
+    }
+
+    /// A computed length that is one of px.
+    fn lengthOf(style: *const ComputedStyle, comptime name: css.properties.Longhand) f64 {
+        return switch (style.get(name)) {
+            .length => |length| if (length.unit == .px) length.value else 0,
+            .number => |number| number,
+            else => 0,
+        };
     }
 };
 

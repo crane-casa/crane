@@ -148,6 +148,11 @@ pub fn textRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNo
     return allocator.alloc(platform.Rect, 0);
 }
 
+pub fn textMetrics(browser: *BrowserPlatform, family: Str, generic: platform.LayoutGenericFamily, request: platform.FontRequest) ?platform.FontMetrics {
+    _ = .{ browser, family, generic, request };
+    return null;
+}
+
 pub fn clipAround(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, within: LayoutNode) ?platform.Clip {
     _ = .{ browser, document, node, within };
     return null;
@@ -155,6 +160,11 @@ pub fn clipAround(browser: *BrowserPlatform, document: LayoutNode, node: LayoutN
 
 pub fn textPlace(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, at: platform.TextAt) ?platform.TextPlace {
     _ = .{ browser, document, node, at };
+    return null;
+}
+
+pub fn measureText(browser: *BrowserPlatform, style: *const platform.LayoutStyle, text: []const u8, advances: []f64) ?platform.TextMeasure {
+    _ = .{ browser, style, text, advances };
     return null;
 }
 

@@ -988,6 +988,7 @@ fn applySameDocumentEntry(window: *runtime.Instance, old_url: []const u8, entry:
     defer allocator.free(new_url);
     const scroll_position = entry.scroll_position;
     const scroll_restoration_manual = entry.scroll_restoration_manual;
+    const entry_id = entry.id;
 
     setDocumentUrl(window, new_url);
     // The Browser's navigation observer: a same-document traversal (CDP
@@ -1023,16 +1024,25 @@ fn applySameDocumentEntry(window: *runtime.Instance, old_url: []const u8, entry:
     // entry" - the viewport goes back where the entry's scroll position
     // data says (JointHistory.saveScrollPosition saved it as a
     // same-document navigation left the entry; "has been scrolled by the
-    // user" never holds here). The popstate handlers may have navigated: the
-    // entry's position was copied first.
-    if (!scroll_restoration_manual and !@import("dom").navigation_api.suppressesNormalScrollRestoration(window)) {
-        if (scroll_position) |position| @import("dom").window_globals.performScroll(window, position[0], position[1]);
+    // user" never holds here: the user could not since the navigation began).
+    // The entry's position was copied first: the page may have gone on to
+    // another entry, in a popstate listener or when `finished` was settled
+    // above, and is then where that one put it.
+    if (!scroll_restoration_manual and isAtEntry(window, entry_id) and !@import("dom").navigation_api.suppressesNormalScrollRestoration(window)) {
+        if (scroll_position) |position| @import("dom").window_globals.performScroll(window, position[0], position[1], .nobody);
     }
 
     // 6.4.5: hashchange, when the fragment changed.
     const old_fragment = navigate_steps.fragmentOf(old_url) orelse "";
     const new_fragment = navigate_steps.fragmentOf(new_url) orelse "";
     if (!std.mem.eql(u8, old_fragment, new_fragment)) queueHashChange(window, old_url, new_url);
+}
+
+/// Whether the document of `window` still shows the entry `entry_id`.
+fn isAtEntry(window: *runtime.Instance, entry_id: u64) bool {
+    const bc = @import("dom").browser_state.browsingContextOf(window) orelse return false;
+    const history = bc.jointHistory() catch return false;
+    return (history.displayedEntry(bc.id) orelse return false).id == entry_id;
 }
 
 /// A queued hashchange at a window, held with its slab generation.
