@@ -348,7 +348,7 @@ const Waiting = struct {
         return self.page.browser.getAgent().?;
     }
 
-    /// Turns the loop until the server has answered for `path` and the page has what it answered.
+    /// Turns the loop until `count` scripts have been handed to a parse.
     fn turnUntilHandedOver(self: Waiting, count: u32) !void {
         try self.gate.turnUntilReached(self.page.browser, count);
     }
@@ -367,6 +367,15 @@ const Waiting = struct {
     fn goOn(self: Waiting) !void {
         self.page.server.release("/first.js");
         try loop_settle.settle(self.page.browser);
+    }
+
+    /// Turns the loop until the agent keeps no parse. The loop does not wait for one that was let go of while it ran, and which goes when its thread is through.
+    fn turnUntilNoneIsKept(self: Waiting) !void {
+        const waiting: give_up.Deadline = .default();
+        while (crane_test_live_script_streams(self.agent()) != 0) {
+            if (!waiting.on("the last parse to be let go of")) return error.TestUnexpectedResult;
+            _ = try self.page.browser.runEventLoopBlocking(5);
+        }
     }
 
     fn said(self: Waiting, expression: []const u8) ![]u8 {
@@ -428,7 +437,7 @@ test "a script that the speculative parser fetched is parsed before the parser c
         try loop_settle.settle(page.browser);
         // No second parse, and none that is kept.
         try testing.expectEqual(case.begun, gate.reached.load(.acquire));
-        try testing.expectEqual(@as(usize, 0), crane_test_live_script_streams(waiting.agent()));
+        try waiting.turnUntilNoneIsKept();
     }
 }
 
@@ -474,7 +483,7 @@ test "what was parsed for a script that never comes, or that comes otherwise, is
         defer testing.allocator.free(said);
         try testing.expectEqualStrings(case.says, said);
         try testing.expectEqual(case.begun, gate.reached.load(.acquire));
-        try testing.expectEqual(@as(usize, 0), crane_test_live_script_streams(waiting.agent()));
+        try waiting.turnUntilNoneIsKept();
     };
 }
 
