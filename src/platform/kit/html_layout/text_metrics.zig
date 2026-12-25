@@ -82,10 +82,14 @@ pub const Font = struct {
 
     /// The face for `style`'s family list, weight and size (the family list
     /// is LayoutStyle.font_family: its names, lowercased, comma-separated):
-    /// the first name a table knows, else the generic family.
+    /// the first name a table knows, else the generic family. A style that the
+    /// source gave has the first already (`settleFamilies`).
     pub fn of(style: *const platform.LayoutStyle) Font {
+        const families = style.family();
+        const bold = style.font_weight >= 600;
+        const settled: ?u8 = if (families.len == 1 and families[0] -% 1 < names.len) families[0] - 1 else null;
         return .{
-            .face = faceFor(style.family(), style.font_generic, style.font_weight >= 600),
+            .face = if (settled) |number| names[number].face(bold) else if (families.len == 0) genericFace(style.font_generic, bold) else faceFor(families, style.font_generic, bold),
             .size = style.font_size,
             .letter_spacing = style.letter_spacing,
             .word_spacing = style.word_spacing,
@@ -357,11 +361,29 @@ fn isWide(cp: u21) bool {
 /// The face Chrome on Linux would use: the first family in `families` a
 /// table knows, else `generic`'s default, else Times New Roman's.
 pub fn faceFor(families: []const u8, generic: platform.LayoutGenericFamily, bold: bool) *const Face {
+    return if (firstNamed(families)) |known| known.face(bold) else genericFace(generic, bold);
+}
+
+/// The style that a source gave just now, `style`, with a list of families that is taken apart here, once for as long as it stands: the number in `names` of the first family
+/// that a table knows, or nothing. Nearly every page's list begins with names that none does, and each text, line and strut asked for its face by all of them
+/// (GitHub #1367). Blink keeps the font with the computed style (Font, FontFallbackList), Gecko its gfxFontGroup and WebKit its FontCascade; read for the design.
+pub fn settleFamilies(style: *platform.LayoutStyle) void {
+    if (style.font_family_len == 0) return;
+    const known = firstNamed(style.family());
+    style.font_family = @splat(0);
+    style.font_family_len = 0;
+    const one = known orelse return;
+    style.font_family[0] = @intCast(one - &names[0] + 1);
+    style.font_family_len = 1;
+}
+
+fn firstNamed(families: []const u8) ?*const Name {
     var it = std.mem.splitScalar(u8, families, ',');
-    while (it.next()) |raw| {
-        const name = std.mem.trim(u8, raw, " \"'");
-        if (named(name, bold)) |face| return face;
-    }
+    while (it.next()) |raw| if (named(std.mem.trim(u8, raw, " \"'"))) |known| return known;
+    return null;
+}
+
+fn genericFace(generic: platform.LayoutGenericFamily, bold: bool) *const Face {
     return switch (generic) {
         .sans_serif, .ui_sans_serif, .system_ui, .ui_rounded => if (bold) &liberation_sans_bold else &liberation_sans,
         .monospace, .ui_monospace => &dejavu_sans_mono,
@@ -372,7 +394,7 @@ pub fn faceFor(families: []const u8, generic: platform.LayoutGenericFamily, bold
 
 /// The metrics of the face for `family`, or of `generic`'s where it is empty (platform.textMetrics): null for a family that no table knows.
 pub fn metricsOf(family: []const u8, generic: platform.LayoutGenericFamily, bold: bool) ?platform.FontMetrics {
-    const face = if (family.len != 0) named(family, bold) orelse return null else faceFor("", generic, bold);
+    const face = if (family.len != 0) (named(family) orelse return null).face(bold) else genericFace(generic, bold);
     return .{
         .units_per_em = 2048,
         .ascent = @floatFromInt(face.ascent),
@@ -387,27 +409,41 @@ pub fn metricsOf(family: []const u8, generic: platform.LayoutGenericFamily, bold
     };
 }
 
-fn named(name: []const u8, bold: bool) ?*const Face {
-    const Entry = struct { []const u8, *const Face, *const Face };
-    const table = [_]Entry{
-        .{ "ahem", &ahem, &ahem },
-        .{ "times new roman", &liberation_serif, &liberation_serif_bold },
-        .{ "times", &liberation_serif, &liberation_serif_bold },
-        .{ "liberation serif", &liberation_serif, &liberation_serif_bold },
-        .{ "arial", &liberation_sans, &liberation_sans_bold },
-        .{ "helvetica", &liberation_sans, &liberation_sans_bold },
-        .{ "liberation sans", &liberation_sans, &liberation_sans_bold },
-        .{ "courier new", &liberation_mono, &liberation_mono },
-        .{ "courier", &liberation_mono, &liberation_mono },
-        .{ "liberation mono", &liberation_mono, &liberation_mono },
-        .{ "dejavu serif", &dejavu_serif, &dejavu_serif_bold },
-        .{ "dejavu sans", &dejavu_sans, &dejavu_sans_bold },
-        .{ "dejavu sans mono", &dejavu_sans_mono, &dejavu_sans_mono },
-        .{ "verdana", &dejavu_sans, &dejavu_sans_bold },
-    };
-    for (table) |entry| {
-        if (std.ascii.eqlIgnoreCase(entry[0], name)) return if (bold) entry[2] else entry[1];
+/// A family that a table knows.
+const Name = struct {
+    name: []const u8,
+    regular: *const Face,
+    bold: *const Face,
+
+    fn face(self: *const Name, bold: bool) *const Face {
+        return if (bold) self.bold else self.regular;
     }
+};
+
+const names = [_]Name{
+    .{ .name = "ahem", .regular = &ahem, .bold = &ahem },
+    .{ .name = "times new roman", .regular = &liberation_serif, .bold = &liberation_serif_bold },
+    .{ .name = "times", .regular = &liberation_serif, .bold = &liberation_serif_bold },
+    .{ .name = "liberation serif", .regular = &liberation_serif, .bold = &liberation_serif_bold },
+    .{ .name = "arial", .regular = &liberation_sans, .bold = &liberation_sans_bold },
+    .{ .name = "helvetica", .regular = &liberation_sans, .bold = &liberation_sans_bold },
+    .{ .name = "liberation sans", .regular = &liberation_sans, .bold = &liberation_sans_bold },
+    .{ .name = "courier new", .regular = &liberation_mono, .bold = &liberation_mono },
+    .{ .name = "courier", .regular = &liberation_mono, .bold = &liberation_mono },
+    .{ .name = "liberation mono", .regular = &liberation_mono, .bold = &liberation_mono },
+    .{ .name = "dejavu serif", .regular = &dejavu_serif, .bold = &dejavu_serif_bold },
+    .{ .name = "dejavu sans", .regular = &dejavu_sans, .bold = &dejavu_sans_bold },
+    .{ .name = "dejavu sans mono", .regular = &dejavu_sans_mono, .bold = &dejavu_sans_mono },
+    .{ .name = "verdana", .regular = &dejavu_sans, .bold = &dejavu_sans_bold },
+};
+
+// A settled list is one byte: a number of `names`, and no name that is one letter long.
+comptime {
+    if (names.len >= 0x20) @compileError("the number of a name in a settled list of families could be a letter");
+}
+
+fn named(name: []const u8) ?*const Name {
+    for (&names) |*known| if (std.ascii.eqlIgnoreCase(known.name, name)) return known;
     return null;
 }
 
@@ -878,4 +914,20 @@ test "the family list picks the first face a table knows, else the generic famil
     try testing.expectEqual(&dejavu_sans_mono, faceFor("", .monospace, false));
     try testing.expectEqual(&liberation_serif_bold, faceFor("", .none, true));
     try testing.expectEqual(&ahem, faceFor("ahem", .none, false));
+}
+
+test "a style whose families are settled has the face that its list means" {
+    const lists = [_][]const u8{ "", "arial", "nobody", "nobody,arial", "helvetica neue,\"dejavu sans\",arial", "x", "x,verdana", "\x01", "\x05,courier", "ahem", "times,arial", ",,", "nobody, times new roman" };
+    for (lists) |list| for (std.enums.values(platform.LayoutGenericFamily)) |generic| for ([_]f32{ 400, 599, 600, 900 }) |weight| {
+        var style: platform.LayoutStyle = .{ .font_generic = generic, .font_weight = weight };
+        @memcpy(style.font_family[0..list.len], list);
+        style.font_family_len = @intCast(list.len);
+        const want = faceFor(list, generic, weight >= 600);
+        settleFamilies(&style);
+        try testing.expectEqual(want, Font.of(&style).face);
+        try testing.expect(style.font_family_len <= 1);
+        // A copy of another weight has that family's.
+        style.font_weight = 700;
+        try testing.expectEqual(faceFor(list, generic, true), Font.of(&style).face);
+    };
 }
