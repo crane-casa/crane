@@ -1890,22 +1890,21 @@ pub const StyleEngine = struct {
     /// sheet candidates the same way - StyleEngine's TreeOrderedList (third_
     /// party/blink/renderer/core/dom/tree_ordered_list.h, TreeOrderedList::
     /// Add, read for the design: it walks back from the end comparing
-    /// document positions, shadow trees as composed). Here the end is tried
-    /// first - a parser's sheets and appended ones follow the last owner -,
-    /// or, before that, the place beside a sibling's (`besideSibling`), and
-    /// any other place is searched for (`placeAmong`), each comparison
-    /// costing the distance between two nodes (`precedes`), so a sheet a
-    /// script puts at the front of n siblings costs O(n) steps, not the
-    /// O(n) comparisons of a walk back from the end.
+    /// document positions, shadow trees as composed). Here it is the place
+    /// beside a sibling's (`besideSibling`), or it is searched for from where
+    /// the last one was put (`placeAmong`), each comparison costing the
+    /// distance between two nodes (`precedes`), so a sheet a script puts at
+    /// the front of n siblings costs O(n) steps, not the O(n) comparisons of
+    /// a walk back from the end.
     /// The root of the tree that it is in.
     fn insertOwner(self: *StyleEngine, record: *SheetRecord) Error!?*NodeBase {
         self.orderOwners();
         const node = instance_bridge.getNodeBase(record.owner_node orelse return null) orelse return null;
         const at = self.besideSibling(node) orelse place: {
-            const steps = self.orderSteps();
             const items = self.owners.items;
-            if (items.len == 0 or ownerPrecedes(items[items.len - 1], node, steps)) break :place items.len;
-            break :place placeAmong(items, node, if (self.rare) |rare| rare.last_owner_at else items.len, steps);
+            if (items.len == 0) break :place 0;
+            const last = items.len - 1;
+            break :place placeAmong(items, node, if (self.rare) |rare| @min(rare.last_owner_at, last) else last, self.orderSteps());
         };
         try self.owners.ensureUnusedCapacity(self.allocator, 1);
         if (self.rare) |rare| rare.last_owner_at = at;
@@ -1917,28 +1916,27 @@ pub const StyleEngine = struct {
         return root;
     }
 
-    /// Where among `items`, whose last one does not precede it, `node` comes: looked for from `from` outwards, twice as far each time, and then between the two
-    /// that it is known to be between. Components are made one after the other, each behind the last one, and each of 3,600 on a page went by twelve others when
-    /// it was looked for from the middle (GitHub #1121).
+    /// Where among `items`, which are some, `node` comes: looked for from `items[from]` outwards, twice as far each time, and then between the two that it is
+    /// known to be between. A parser's sheets each follow the last one, and components are made one after the other: each of 3,600 on a page went by twelve
+    /// others when it was looked for from the middle (GitHub #1121).
     fn placeAmong(items: []const SheetOwner, node: *NodeBase, from: usize, steps: ?*usize) usize {
-        // items[hi] does not precede `node`; every item before lo does.
+        // Every item before `lo` precedes `node`; `items[hi]`, where there is one, does not.
         var lo: usize = 0;
-        var hi: usize = items.len - 1;
+        var hi: usize = items.len;
         var far: usize = 1;
-        if (from < hi and ownerPrecedes(items[from], node, steps)) {
+        if (ownerPrecedes(items[from], node, steps)) {
             lo = from + 1;
-            while (lo + far - 1 < hi) : (far *= 2) {
-                const at = lo + far - 1;
-                if (ownerPrecedes(items[at], node, steps)) {
-                    lo = at + 1;
-                } else {
+            while (lo < hi) : (far *= 2) {
+                const at = @min(lo + far, hi) - 1;
+                if (!ownerPrecedes(items[at], node, steps)) {
                     hi = at;
                     break;
                 }
+                lo = at + 1;
             }
         } else {
-            hi = @min(from, hi);
-            while (hi > 0) : (far *= 2) {
+            hi = from;
+            while (lo < hi) : (far *= 2) {
                 const at = hi -| far;
                 if (ownerPrecedes(items[at], node, steps)) {
                     lo = at + 1;
