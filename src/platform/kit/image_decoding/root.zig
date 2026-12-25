@@ -16,6 +16,7 @@
 //! | image/bmp | bmp.zig (Windows and OS/2 bitmaps, as Blink reads them; decision 19a) |
 //! | image/gif | gif.zig (GIF87a and GIF89a, the first frame; decision 19c) |
 //! | image/jpeg | pinned libjpeg-turbo, through kit/image_codecs |
+//! | image/webp | pinned libwebp, through kit/image_codecs |
 //! | image/svg+xml | pinned Expat + NanoSVG, through kit/image_codecs |
 //!
 //! Anything else is `UnsupportedFormat`: the image is broken.
@@ -43,6 +44,7 @@ const decoders = [_]Decoder{
     .{ .essence = "image/x-ms-bmp", .decode = bmp.decode, .metadata = bmp.metadata },
     .{ .essence = "image/gif", .decode = gif.decode, .metadata = gif.metadata },
     .{ .essence = "image/jpeg", .decode = image_codecs.jpeg, .metadata = image_codecs.jpegMetadata },
+    .{ .essence = "image/webp", .decode = image_codecs.webp.decode, .metadata = image_codecs.webp.metadata },
     .{ .essence = "image/svg+xml", .decode = image_codecs.svg, .metadata = image_codecs.svgMetadata },
 };
 

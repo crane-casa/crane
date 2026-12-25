@@ -1,0 +1,159 @@
+//! The memory of the C decoders that take no allocator of their caller's
+//! ([ruling img171-1]): their malloc, calloc and free (codec_memory.h) are the
+//! functions here, and take each block from the allocator of the decode that
+//! runs on this thread. So a page's picture is decoded in its Browser's memory
+//! and under its limits, and a test sees a block that is left, and fails any
+//! one of them.
+//!
+//! A block says whose it is, so one that is freed when its decode is over, or
+//! below another decode, goes back to where it came from.
+
+const std = @import("std");
+
+/// One decode's memory. `begin` before the library is called, `end` after:
+///
+///     var memory: CodecMemory = .{ .allocator = allocator };
+///     memory.begin();
+///     defer memory.end();
+pub const CodecMemory = struct {
+    allocator: std.mem.Allocator,
+    /// An allocation failed: what the library answers is no word of the file.
+    failed: bool = false,
+    /// Whose decode ran on this thread before: one below another leaves the
+    /// outer one's as it was.
+    outer: ?*CodecMemory = null,
+
+    pub fn begin(self: *CodecMemory) void {
+        self.outer = of_this_call;
+        of_this_call = self;
+    }
+
+    pub fn end(self: *CodecMemory) void {
+        of_this_call = self.outer;
+    }
+};
+
+// per-thread: a call-stack extent - the memory of the C decoder that runs on this thread's stack now, whose library asks for a block with no word of whose it is; set by `CodecMemory.begin` for the length of one call of it and put back by `end`, and null wherever no decoder runs.
+threadlocal var of_this_call: ?*CodecMemory = null;
+
+/// What stands before a block that a library was given.
+const Header = struct {
+    allocator: std.mem.Allocator,
+    /// The allocation: its length, and how far into it the block is.
+    len: usize,
+    offset: usize,
+};
+
+/// malloc's: a block fits any type.
+const block_alignment = 16;
+
+/// `size` bytes for a library, the block at a multiple of `alignment`. The
+/// allocation is asked for as bytes are, not as what holds pointers, for it is
+/// what a page's file says that fills it (the heap's two partitions:
+/// kit/brotli's own memory has the reasons), and with `rawAlloc`, which writes
+/// nothing to it.
+fn allocate(size: usize, alignment: usize) ?*anyopaque {
+    const memory = of_this_call orelse return null;
+    const taken = add: {
+        const with_header = std.math.add(usize, size, @sizeOf(Header) + alignment) catch break :add null;
+        const bytes = memory.allocator.rawAlloc(with_header, .@"1", @returnAddress()) orelse break :add null;
+        break :add bytes[0..with_header];
+    } orelse {
+        memory.failed = true;
+        return null;
+    };
+    const start = @intFromPtr(taken.ptr);
+    const block = std.mem.alignForward(usize, start + @sizeOf(Header), alignment);
+    headerOf(block).* = .{ .allocator = memory.allocator, .len = taken.len, .offset = block - start };
+    return @ptrFromInt(block);
+}
+
+/// The header of the block at `block`, which is aligned as a header is.
+fn headerOf(block: usize) *Header {
+    return @ptrFromInt(block - @sizeOf(Header));
+}
+
+comptime {
+    std.debug.assert(@alignOf(Header) <= block_alignment and @sizeOf(Header) % @alignOf(Header) == 0);
+}
+
+export fn crane_codec_malloc(size: usize) callconv(.c) ?*anyopaque {
+    return allocate(size, block_alignment);
+}
+
+export fn crane_codec_calloc(count: usize, size: usize) callconv(.c) ?*anyopaque {
+    const memory = of_this_call orelse return null;
+    const total = std.math.mul(usize, count, size) catch {
+        memory.failed = true;
+        return null;
+    };
+    const block = allocate(total, block_alignment) orelse return null;
+    @memset(@as([*]u8, @ptrCast(block))[0..total], 0);
+    return block;
+}
+
+export fn crane_codec_free(block: ?*anyopaque) callconv(.c) void {
+    const at = @intFromPtr(block orelse return);
+    const header = headerOf(at).*;
+    const start: [*]u8 = @ptrFromInt(at - header.offset);
+    header.allocator.rawFree(start[0..header.len], .@"1", @returnAddress());
+}
+
+const testing = std.testing;
+
+test "a library's block comes from the decode's allocator, any size and count of them, and zeroed where that is asked" {
+    var memory: CodecMemory = .{ .allocator = testing.allocator };
+    memory.begin();
+    defer memory.end();
+    for ([_]usize{ 0, 1, 15, 16, 17, 4096, 100_000 }) |size| {
+        const block = crane_codec_malloc(size).?;
+        try testing.expect(std.mem.isAligned(@intFromPtr(block), block_alignment));
+        @memset(@as([*]u8, @ptrCast(block))[0..size], 0xff);
+        crane_codec_free(block);
+        const zeroed: [*]u8 = @ptrCast(crane_codec_calloc(size, 3).?);
+        try testing.expect(std.mem.allEqual(u8, zeroed[0 .. size * 3], 0));
+        crane_codec_free(zeroed);
+    }
+    crane_codec_free(null);
+    try testing.expect(!memory.failed);
+    try testing.expectEqual(null, crane_codec_calloc(std.math.maxInt(usize), 2));
+    try testing.expect(memory.failed);
+}
+
+test "a decode below another has its own memory, the outer one's stands after it, and a late free finds its owner" {
+    var outer_counts: testing.FailingAllocator = .init(testing.allocator, .{});
+    var inner_counts: testing.FailingAllocator = .init(testing.allocator, .{});
+    var outer: CodecMemory = .{ .allocator = outer_counts.allocator() };
+    var kept: ?*anyopaque = null;
+    {
+        outer.begin();
+        defer outer.end();
+        const before = crane_codec_malloc(10).?;
+        {
+            var inner: CodecMemory = .{ .allocator = inner_counts.allocator() };
+            inner.begin();
+            defer inner.end();
+            kept = crane_codec_malloc(20);
+            crane_codec_free(before);
+        }
+        try testing.expectEqual(@as(usize, 1), outer_counts.deallocations);
+        const after = crane_codec_malloc(30).?;
+        try testing.expectEqual(@as(usize, 2), outer_counts.allocations);
+        crane_codec_free(after);
+    }
+    // No decode runs: nothing to ask, and what is still out goes home.
+    try testing.expectEqual(null, crane_codec_malloc(1));
+    crane_codec_free(kept);
+    try testing.expectEqual(@as(usize, 1), inner_counts.allocations);
+    try testing.expectEqual(@as(usize, 1), inner_counts.deallocations);
+    try testing.expectEqual(@as(usize, 2), outer_counts.deallocations);
+}
+
+test "an allocation that fails is the decode's to know" {
+    var none: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 0 });
+    var memory: CodecMemory = .{ .allocator = none.allocator() };
+    memory.begin();
+    defer memory.end();
+    try testing.expectEqual(null, crane_codec_malloc(64));
+    try testing.expect(memory.failed);
+}
