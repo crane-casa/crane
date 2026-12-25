@@ -1,6 +1,6 @@
-//! A streaming parse that has stopped wakes its agent (engine_protocol.zig ScriptStream; GitHub #1285, #1569's check of an opaque
-//! response). It runs on a thread of the adapter's own, and whoever waits for it asks once a turn of the agent's event loop: a loop that
-//! sleeps hears of the end only through the agent's wake target (AgentOptions.engine_task_sink), as it hears of an engine's task.
+//! A streaming parse that has stopped wakes its agent (engine_protocol.zig ScriptStream; GitHub #1285, #569). It runs on a thread of the
+//! adapter's own, and whoever waits for it asks once a turn of the agent's event loop: a loop that sleeps hears of the end only through
+//! the agent's wake target (AgentOptions.engine_task_sink), as it hears of an engine's task.
 //!
 //! The parse waits here until the test has read the target's wake word, so its end always comes after that look. What is counted is the
 //! word, never a time.
@@ -56,7 +56,8 @@ test "evt657 scriptStream: a parse that stops wakes its agent, whether it read t
         defer engine.destroyAgent(agent);
         for ([_]Case{
             .{ .what = "a script that ends", .text = "data", .ends = true, .state = .ended },
-            .{ .what = "an error in a text that goes on", .text = "....", .ends = false, .state = .rejected },
+            // Long enough for the scanner, which reads some letters ahead.
+            .{ .what = "an error in a text that goes on", .text = "................................................................", .ends = false, .state = .rejected },
         }) |case| {
             var gate: Gate = .{};
             crane_test_hold_script_streams(agent, &gate.hold());
