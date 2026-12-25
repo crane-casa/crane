@@ -2828,7 +2828,7 @@ const Builder = struct {
         if (declared.* != .value) return null;
         const v = declared.value;
         return switch (v) {
-            .keyword => if (takes.keyword.contains(l)) v else null,
+            .keyword => |keyword| if (takes.keyword.contains(l) and keyword.unprefixedSize() == null) v else null,
             .length => |len| if ((len.unit == .px or len.unit == .percent) and takes.length.contains(l)) v else null,
             .number, .integer => if (takes.number.contains(l)) v else null,
             .color => |c| if (l == .color or l == .fill or l == .stroke) null else switch (c) {

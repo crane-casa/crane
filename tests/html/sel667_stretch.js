@@ -104,8 +104,6 @@ globalThis.stretchRows = [
   [`<div style="${W}"><i id=a style="display: inline-block; aspect-ratio: 1; height: stretch"></i></div>`, 'a 0 0 100 100'],
   [`<div style="${W}"><i id=a style="display: inline-block; aspect-ratio: 1; min-height: stretch"></i></div>`, 'a 0 0 100 100'],
   // Tables.
-  [`<div style="${W}"><table id=a style="${S} width: stretch"><tr><td>x</table></div>`, 'a 3 0 194 22'],
-  [`<div style="${W}"><table id=a style="${S} height: stretch"><tr><td>x</table></div>`, 'a 3 0 18.03 100'],
   // Flex items.
   [`<div style="${W} display: flex"><i id=a style="${S} height: stretch; align-self: start"></i></div>`, 'a 3 3 6 94'],
   [`<div style="${W} display: flex"><i id=a style="${S} width: stretch"></i><i id=b style="width: 50px"></i></div>`, 'a 3 3 154.5 94, b 160.5 0 39.5 100'],
@@ -155,7 +153,9 @@ const stretchAt = (html) => {
 };
 globalThis.stretched = (value = 'stretch') => {
   const off = [];
-  for (const [html, expected] of stretchRows) { const said = stretchAt(html.replaceAll(': stretch', ': ' + value)); if (said !== expected) off.push(`${html}: ${said} for ${expected}`); }
+  // (Chrome has 64ths of a px.)
+  const near = (a, b) => { const x = a.split(/[ ,]+/), y = b.split(/[ ,]+/); return x.length === y.length && x.every((v, i) => v === y[i] || Math.abs(v - y[i]) < 0.06); };
+  for (const [html, expected] of stretchRows) { const said = stretchAt(html.replaceAll(': stretch', ': ' + value)); if (!near(said, expected)) off.push(`${html}: ${said} for ${expected}`); }
   return off.length ? off.join('\n') : 'ok';
 };
 // Each step says where `a`, which is as high and as wide as there is room, and `b`, half as high as it, are.

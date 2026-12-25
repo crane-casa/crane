@@ -527,7 +527,7 @@ pub const Keyword = enum(u16) {
     /// What a size named with `-webkit-` is computed to: the name that the specification
     /// gave it later, `stretch` for `-webkit-fill-available`. As written it keeps its own
     /// (Chrome 160; Safari alike; Firefox has the last alone, by its own name).
-    pub fn unprefixedSize(self: Keyword) ?Keyword {
+    pub inline fn unprefixedSize(self: Keyword) ?Keyword {
         return switch (self) {
             ._webkit_min_content => .min_content,
             ._webkit_max_content => .max_content,
