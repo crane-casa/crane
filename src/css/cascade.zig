@@ -3039,6 +3039,8 @@ const Builder = struct {
             const expression = try v.calculation.compute(self.ctx.allocator, self.computationContext(l, v, source));
             if (expression.computedNumber()) |number| {
                 defer expression.unref();
+                // `calc(100%)` is of the parent's size as `100%` is.
+                if (l == .font_size and v.calculation.isPercentage()) return Value.px(self.relativeFontSize(number.value));
                 const scalar: Value = switch (number.unit) {
                     .number => if (expression.grammar.kind == .integer)
                         .{ .integer = @intFromFloat(number.value) }
@@ -3368,6 +3370,11 @@ const Builder = struct {
     /// Style::BuilderState::updateFontForGenericFamilyChange and Gecko's
     /// KeywordInfo, servo/components/style; measured in Chrome 160), and a `pre`
     /// or a `code` is laid out by it on every page that has one.
+    ///
+    /// There is no least size, as in Firefox: the specification has a user
+    /// agent's minimum change the used size alone (2.5). Chrome makes no size
+    /// that comes from the parent's smaller than 6px, and WebKit none smaller
+    /// than 9px (its minimumLogicalFontSize).
     fn computeFontSize(self: *const Builder, v: Value) f64 {
         const origin = &self.style.flags.font_size;
         const keyword: computed_mod.SizeKeyword = switch (v) {
@@ -3397,7 +3404,8 @@ const Builder = struct {
             else => parent,
         };
         // A length of the parent's font goes with the family. One of the root's
-        // does not, nor math, which comes here as the pixels that it gives.
+        // does not, nor math, which comes here as the pixels that it gives (but
+        // where it has percentages alone: computeValue).
         // (Chrome has 1rem stand alone, and shrinks 1rex and its like.)
         const relative = v != .length or switch (v.length.unit) {
             .em, .ex, .ch, .lh, .percent => true,
@@ -3407,7 +3415,12 @@ const Builder = struct {
             origin.* = .{ .keyword = .none, .absolute = true };
             return size;
         }
-        origin.* = .{ .keyword = .none, .absolute = if (self.ctx.parent) |p| p.flags.font_size.absolute else false };
+        return self.relativeFontSize(size);
+    }
+
+    /// `size`, which is relative to the parent's, in the element's own family.
+    fn relativeFontSize(self: *const Builder, size: f64) f64 {
+        self.style.flags.font_size = .{ .keyword = .none, .absolute = if (self.ctx.parent) |p| p.flags.font_size.absolute else false };
         return self.scaled(size);
     }
 
