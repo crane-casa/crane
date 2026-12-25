@@ -1418,6 +1418,14 @@ fn insertWithBuffer(
         );
     }
 
+    // A node with a frame in it that comes from another place leaves that first, before anything here is asked for or written: the handlers of the frame's
+    // documents run then, and may change any of it (askAgain).
+    if (nodes_count == 1 and !steps.cloned() and isHeardLeaving(nodes[0])) {
+        const moved = nodes[0];
+        if (Around.of(parent_node).document) |document| try adoptHeld(moved, document) else try removeHeld(moved, false);
+        try askAgain(moved, parent_node, if (child) |reference| @ptrCast(reference) else null);
+    }
+
     // What the steps below ask of parent's node document, read once (Around).
     var around: Around = .of(parent_node);
 
@@ -1577,6 +1585,102 @@ fn replaceChildWith(
     node: anytype,
     parent: anytype,
 ) DOMException!@TypeOf(child) {
+    // Steps 1 to 6.
+    try ensureReplaceValidity(child, node, parent);
+
+    // Step 7: Let referenceChild be child's next sibling
+    var referenceChild: ?*NodeBase = child.next_sibling;
+
+    // Step 8: If referenceChild is node, set referenceChild to node's next sibling
+    if (referenceChild != null and referenceChild.? == node) {
+        referenceChild = node.next_sibling;
+    }
+
+    // Step 9: Let previousSibling be child's previous sibling
+    var previousSibling: ?*NodeBase = child.previousSibling();
+
+    // Deviation, stated: the spec text now leaves node's adoption to step
+    // 13's insert, which would remove node from its old parent only after
+    // child is gone. Browsers - and WPT's MutationObserver-childList.html -
+    // still take node out of its old parent HERE, before child is removed,
+    // as the spec's step 10 used to read ("Adopt node into parent's node
+    // document"), so that removal is its own record and its previous sibling
+    // is still in place. Blink's ContainerNode::ReplaceChild does the same "to
+    // make a separated MutationRecord".
+    //
+    // Moved, `node` is held from that removal to its link in step 13's
+    // insert, which ends the hold (refcount step 7's prerequisite (b)).
+    const heard = !isDocumentFragment(node) and isHeardLeaving(@ptrCast(node));
+    if (!isDocumentFragment(node) and node.parent_node != null) {
+        try removeHeld(node, false);
+    }
+    errdefer refcount.endRemovalHold(@ptrCast(node));
+    if (heard) {
+        // The handlers of a frame in it may have changed what was asked (askAgain).
+        if (node.parent_node != null) return error.HierarchyRequestError;
+        if (@as(*NodeBase, @ptrCast(node)) != @as(*NodeBase, @ptrCast(child))) {
+            try ensureReplaceValidity(child, node, parent);
+            referenceChild = child.next_sibling;
+            previousSibling = child.previousSibling();
+        } else {
+            referenceChild = placeBetween(@ptrCast(parent), previousSibling, referenceChild);
+            try askAgain(@ptrCast(node), @ptrCast(parent), referenceChild);
+        }
+    }
+
+    // Step 10-11: Remove child if its parent is non-null
+    var removedNodes: [1]*NodeBase = undefined;
+    var removed_count: usize = 0;
+
+    // The removed child is held until step 14's record names it (WebKit's
+    // replaceChild keeps `Ref protectedOldChild`; prerequisite (b2)).
+    defer if (removed_count == 1) refcount.endRemovalHold(child);
+    if (child.parent_node != null) {
+        const child_heard = isHeardLeaving(@ptrCast(child));
+        try removeHeld(child, true); // suppress observers
+        removedNodes[0] = child;
+        removed_count = 1;
+        if (child_heard) {
+            // The handlers of a frame in it have run: `node` comes to where it was, as far as that place is there still.
+            referenceChild = placeBetween(@ptrCast(parent), previousSibling, referenceChild);
+            if (referenceChild == @as(?*NodeBase, @ptrCast(node))) referenceChild = node.next_sibling;
+            previousSibling = if (referenceChild) |next| next.previousSibling() else parent.lastChild();
+            ensurePreInsertValidity(node, parent, referenceChild) catch |err| {
+                // It has gone all the same: an observer hears of that.
+                queueTreeMutationRecord(parent, &[_]*NodeBase{}, removedNodes[0..1], previousSibling, referenceChild);
+                return err;
+            };
+        }
+    }
+
+    // Step 12: Let nodes be node's children if DocumentFragment, otherwise
+    // « node ». Copied: step 13 moves a fragment's children out of its list.
+    const single = [1]*NodeBase{@ptrCast(node)};
+    const added_nodes = (if (isDocumentFragment(node))
+        copyChildren(parent.allocator(), node, added_buf)
+    else
+        copyNodes(parent.allocator(), &single, added_buf)) catch return error.OutOfMemory;
+    defer if (added_nodes.len > added_buf.len) parent.allocator().free(added_nodes);
+    const added_count = added_nodes.len;
+
+    // Step 13: Insert node into parent before referenceChild with suppress observers
+    try insert(node, parent, referenceChild, true);
+
+    // Step 14: Queue a tree mutation record
+    queueTreeMutationRecord(
+        parent,
+        added_nodes[0..added_count],
+        removedNodes[0..removed_count],
+        previousSibling,
+        referenceChild,
+    );
+
+    // Step 15: Return child
+    return child;
+}
+
+/// "Replace" steps 1 to 6: whether `node` may take `child`'s place in `parent`.
+fn ensureReplaceValidity(child: anytype, node: anytype, parent: anytype) DOMException!void {
     // Step 1: If parent is not Document, DocumentFragment, or Element, throw HierarchyRequestError
     if (!isDocument(parent) and !isDocumentFragment(parent) and !isElement(parent)) {
         return error.HierarchyRequestError;
@@ -1637,71 +1741,31 @@ fn replaceChildWith(
             }
         }
     }
+}
 
-    // Step 7: Let referenceChild be child's next sibling
-    var referenceChild: ?*NodeBase = child.next_sibling;
+/// Whether script runs as `node` leaves its place: a frame is in it, the handlers of whose documents hear `pagehide`, `visibilitychange` and `unload` in the
+/// middle of "remove" (dom.navigables destroyChildNavigable says why).
+fn isHeardLeaving(node: *NodeBase) bool {
+    return node.parent_node != null and frameBelow(Around.of(node).document orelse return true, node);
+}
 
-    // Step 8: If referenceChild is node, set referenceChild to node's next sibling
-    if (referenceChild != null and referenceChild.? == node) {
-        referenceChild = node.next_sibling;
-    }
+/// Whether `node` may still come to `parent`, before `child`, once handlers have run that heard it leave its place (`isHeardLeaving`). They may have given it
+/// another place, or put `parent` into it (a HierarchyRequestError), or taken `child` away (a NotFoundError): the page hears which, and nothing is written.
+///
+/// A departure: DOM's "insert" has no script there and asks nothing again. Every browser that runs the handlers there does, for the tree would not be one:
+/// Gecko throws these two (nsINode::ReplaceOrInsertBefore), WebKit a NotFoundError for the first, and inserts nothing without a word where `child` has gone
+/// (ContainerNode::insertBefore). Chrome 160 runs none, as HTML has it (GitHub #1532).
+fn askAgain(node: *NodeBase, parent: *NodeBase, child: ?*NodeBase) DOMException!void {
+    if (node.parent_node != null) return error.HierarchyRequestError;
+    try ensurePreInsertValidity(node, parent, child);
+}
 
-    // Step 9: Let previousSibling be child's previous sibling
-    const previousSibling: ?*NodeBase = child.previousSibling();
-
-    // Deviation, stated: the spec text now leaves node's adoption to step
-    // 13's insert, which would remove node from its old parent only after
-    // child is gone. Browsers - and WPT's MutationObserver-childList.html -
-    // still take node out of its old parent HERE, before child is removed,
-    // as the spec's step 10 used to read ("Adopt node into parent's node
-    // document"), so that removal is its own record and its previous sibling
-    // is still in place. Blink's ContainerNode::ReplaceChild does the same "to
-    // make a separated MutationRecord".
-    //
-    // Moved, `node` is held from that removal to its link in step 13's
-    // insert, which ends the hold (refcount step 7's prerequisite (b)).
-    if (!isDocumentFragment(node) and node.parent_node != null) {
-        try removeHeld(node, false);
-    }
-    errdefer refcount.endRemovalHold(@ptrCast(node));
-
-    // Step 10-11: Remove child if its parent is non-null
-    var removedNodes: [1]*NodeBase = undefined;
-    var removed_count: usize = 0;
-
-    // The removed child is held until step 14's record names it (WebKit's
-    // replaceChild keeps `Ref protectedOldChild`; prerequisite (b2)).
-    defer if (removed_count == 1) refcount.endRemovalHold(child);
-    if (child.parent_node != null) {
-        try removeHeld(child, true); // suppress observers
-        removedNodes[0] = child;
-        removed_count = 1;
-    }
-
-    // Step 12: Let nodes be node's children if DocumentFragment, otherwise
-    // « node ». Copied: step 13 moves a fragment's children out of its list.
-    const single = [1]*NodeBase{@ptrCast(node)};
-    const added_nodes = (if (isDocumentFragment(node))
-        copyChildren(parent.allocator(), node, added_buf)
-    else
-        copyNodes(parent.allocator(), &single, added_buf)) catch return error.OutOfMemory;
-    defer if (added_nodes.len > added_buf.len) parent.allocator().free(added_nodes);
-    const added_count = added_nodes.len;
-
-    // Step 13: Insert node into parent before referenceChild with suppress observers
-    try insert(node, parent, referenceChild, true);
-
-    // Step 14: Queue a tree mutation record
-    queueTreeMutationRecord(
-        parent,
-        added_nodes[0..added_count],
-        removedNodes[0..removed_count],
-        previousSibling,
-        referenceChild,
-    );
-
-    // Step 15: Return child
-    return child;
+/// Where in `parent` a node comes that takes the place of one before `next` and after `previous`, once handlers have run that heard that one leave: before
+/// `next` where that is there still, else after `previous`, else at the end. (In Gecko the node is there before the handlers run.)
+fn placeBetween(parent: *NodeBase, previous: ?*NodeBase, next: ?*NodeBase) ?*NodeBase {
+    if (next) |node| if (node.parent_node == parent) return node;
+    const before = previous orelse return if (next == null) null else parent.firstChild();
+    return if (before.parent_node == parent) before.next_sibling else null;
 }
 
 /// DOM §4.2.3 - Replace all
@@ -1764,9 +1828,13 @@ fn replaceAllWith(
     // it (prerequisite (b2)): the record takes its removed nodes on a tree
     // that never counted zero. The holds end at the end, error or not.
     defer for (removed_nodes) |removed| refcount.endRemovalHold(removed);
-    while (parent.firstChild()) |child_to_remove| {
-        try removeHeld(child_to_remove, true);
+    // (A handler of a frame that goes may have taken away one that is still to go, or put another one here, which stays.)
+    const parent_node: *NodeBase = @ptrCast(parent);
+    const heard = removed_nodes.len != 0 and (if (Around.of(parent_node).document) |document| frameBelow(document, parent_node) else true);
+    for (removed_nodes) |child_to_remove| {
+        if (child_to_remove.parent_node == parent_node) try removeHeld(child_to_remove, true);
     }
+    if (heard) if (node) |n| try ensurePreInsertValidity(n, parent, null);
 
     // Step 6: "If node is non-null, then insert node into parent before null
     // with the suppress observers flag set."
@@ -2366,7 +2434,8 @@ fn removeHeldMoving(
 
     // `remove`'s end.
     if (hold == .ended) {
-        if (around.shared()) |document| refcount.endRemovalHoldIn(removed, document) else refcount.endRemovalHold(removed);
+        // (A handler may have had another document adopt it.)
+        if (if (around.isNamedBy(removed)) around.shared() else null) |document| refcount.endRemovalHoldIn(removed, document) else refcount.endRemovalHold(removed);
     }
 }
 
@@ -4844,15 +4913,17 @@ fn adoptHeld(
     // documentBase answer. A caller that names it as `*interfaces.Document`
     // names the same address.
     const document: *NodeBase = @ptrCast(@alignCast(document_any));
-    // Step 1: Let oldDocument be node's node document (its own NodeBase;
-    // null for none, and for one freed under the node - NodeBase.documentBase)
-    const oldDocument: ?*NodeBase = node.documentBase();
-
     // Step 2: If node's parent is non-null, then remove node
     if (node.parent_node != null) {
         try removeHeld(node, false);
+        // A handler of a frame in it that heard it go has given it another place: it stays there, in that place's document (askAgain).
+        if (node.parent_node != null) return;
     }
     errdefer refcount.endRemovalHold(@ptrCast(node));
+
+    // Step 1: Let oldDocument be node's node document (its own NodeBase;
+    // null for none, and for one freed under the node - NodeBase.documentBase)
+    const oldDocument: ?*NodeBase = node.documentBase();
 
     // Step 3: If document is not oldDocument
     if (@as(?*NodeBase, document) != oldDocument) try adoptTree(@ptrCast(node), oldDocument, document);
