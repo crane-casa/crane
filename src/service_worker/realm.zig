@@ -1150,7 +1150,7 @@ fn clientStorageKey(allocator: Allocator, kind: registry_mod.EnvironmentKind, gl
             if (parent) |p| if (p != g) {
                 const container = (try dom.global_settings.storageKeyForNonStoragePurposesOf(p)) orelse
                     return topLevelStorageKey(allocator, origin);
-                return dom.blob_partition.nestedStorageKey(allocator, container, origin);
+                return dom.blob_partition.nestedStorageKey(allocator, container, origin, null);
             };
             return topLevelStorageKey(allocator, origin);
         },
@@ -1204,7 +1204,7 @@ fn reservedStorageKeys(allocator: Allocator, creator: runtime.Context, kind: Cli
             const parent = interfaces.Window.get_parent(global) catch null;
             if (parent) |p| if (p != global) {
                 if (try dom.global_settings.storageKeyForNonStoragePurposesOf(p)) |container| {
-                    keys.nested = try dom.blob_partition.nestedStorageKey(allocator, container, origin);
+                    keys.nested = try dom.blob_partition.nestedStorageKey(allocator, container, origin, null);
                 }
             };
             return keys;

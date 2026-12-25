@@ -652,6 +652,28 @@ fn sameFile(a: *runtime.Instance, b: *runtime.Instance) !bool {
     return try interfaces.Blob.get_size(a) == try interfaces.Blob.get_size(b);
 }
 
+/// The extension that a file of `mime_type` is named with, or null: the first of the
+/// first mapping that has it (net::GetPreferredExtensionForMimeType). A type that says
+/// nothing of the file has none.
+pub fn extensionOfType(mime_type: []const u8) ?[]const u8 {
+    if (std.ascii.eqlIgnoreCase(mime_type, "application/octet-stream")) return null;
+    for (primary_mappings ++ secondary_mappings) |mapping| {
+        if (std.ascii.eqlIgnoreCase(mapping.mime_type, mime_type)) return mapping.extensions[0 .. std.mem.indexOfScalar(u8, mapping.extensions, ',') orelse mapping.extensions.len];
+    }
+    return null;
+}
+
+/// Whether a file of `mime_type` may be named with `extension` (net::
+/// GetExtensionsForMimeType).
+pub fn isExtensionOfType(extension: []const u8, mime_type: []const u8) bool {
+    for (primary_mappings ++ secondary_mappings) |mapping| {
+        if (!std.ascii.eqlIgnoreCase(mapping.mime_type, mime_type)) continue;
+        var each = std.mem.splitScalar(u8, mapping.extensions, ',');
+        while (each.next()) |one| if (std.ascii.eqlIgnoreCase(one, extension)) return true;
+    }
+    return false;
+}
+
 test "a chosen file's type comes from Chrome's well-known tables, the first match winning, and is empty otherwise" {
     try std.testing.expectEqualStrings("image/png", wellKnownTypeForName("photo.PNG"));
     try std.testing.expectEqualStrings("text/javascript", wellKnownTypeForName("a.b.js"));

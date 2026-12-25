@@ -113,6 +113,15 @@ test "V8 lets go of the wrappers a young collection drops on the agent's thread 
     try std.testing.expect(std.mem.indexOf(u8, loader.SNAPSHOT_V8_FLAGS, "--no-parallel-reclaim-unmodified-wrappers") != null);
 }
 
+test "V8 makes the objects of compiled code on the agent's thread alone, at generation and at run time" {
+    // GitHub #1231 (snapshot_loader.zig RUNTIME_V8_FLAGS has the reasons): from a thread of its compilers, V8 calls the callback of
+    // an agent's memory limit, or ends the process. That it does not: tests/v8/oom418_memory_limit_test.zig.
+    for ([_][]const u8{ "--no-maglev-build-code-on-background", "--no-maglev-deopt-data-on-background", "--no-concurrent-sparkplug" }) |flag| {
+        try std.testing.expect(std.mem.indexOf(u8, loader.RUNTIME_V8_FLAGS, flag) != null);
+        try std.testing.expect(std.mem.indexOf(u8, loader.SNAPSHOT_V8_FLAGS, flag) != null);
+    }
+}
+
 test "a default build starts V8 with the product's flags only; -Dv8-extra-flags is the measurement route" {
     // Lane v8up b5: measuring V8's collector (young-generation size,
     // --trace-gc cadence) needs V8 flags in a console and a gc_bench, and V8
@@ -137,7 +146,7 @@ test "a default build starts V8 with the product's flags only; -Dv8-extra-flags 
     // fails here by name.
     var it = std.mem.tokenizeScalar(u8, loader.RUNTIME_V8_FLAGS, ' ');
     while (it.next()) |flag| {
-        const known = for ([_][]const u8{ "--harmony-shadow-realm", "--no-compilation-cache", "--no-handle-weak-ref-weakly-in-minor-gc", "--no-parallel-reclaim-unmodified-wrappers", "--max-valid-polymorphic-map-count=10", "--jitless" }) |product| {
+        const known = for ([_][]const u8{ "--harmony-shadow-realm", "--no-compilation-cache", "--no-handle-weak-ref-weakly-in-minor-gc", "--no-parallel-reclaim-unmodified-wrappers", "--max-valid-polymorphic-map-count=10", "--no-maglev-build-code-on-background", "--no-maglev-deopt-data-on-background", "--no-concurrent-sparkplug", "--jitless" }) |product| {
             if (std.mem.eql(u8, flag, product)) break true;
         } else false;
         if (!known) {

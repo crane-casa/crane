@@ -77,6 +77,14 @@ pub const Rechecks = struct {
     /// The source answered that no value a box reads changed
     /// (LayoutSource.styleChanged): nothing read.
     skipped: u64 = 0,
+    /// Debug builds: how often a box was marked to be laid out again, and the
+    /// boxes that were looked at to see whether it is among them already
+    /// (incremental.zig `markLayout`; GitHub #1121).
+    marks: u64 = 0,
+    marked_read: u64 = 0,
+    /// The absolutely positioned boxes that the incremental layouts placed
+    /// (block.zig `placePositioned`; GitHub #1227).
+    placed: u64 = 0,
 };
 
 /// One document's layout: its box tree and what it was built from.

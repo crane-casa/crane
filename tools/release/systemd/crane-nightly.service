@@ -16,9 +16,9 @@
 # - the FIRST step holds linux-1's window queue (`crane_release
 #   nightly-hold`: no new lane window drains or starts there; builds run as
 #   usual), before anything here can wait for a slot;
-# - `nightly` builds the macOS targets beside the Linux ones and holds the
-#   macOS host's queue from that phase's start (queue 261), and gives each
-#   queue back after its last build on that host;
+# - `nightly` works on both hosts at the same time, holds the macOS host's
+#   queue from the start of its part there, and gives each queue back when the
+#   last build on that host is over (tools/release/phases.zig);
 # - ExecStopPost runs after every end (success, a failed step, the timeout,
 #   a signal): it releases the holds and writes one line to linux-1's
 #   window-queue events, which the relay copies into held-files.md - a note
@@ -57,7 +57,8 @@ ExecStartPre=/usr/bin/git -C /opt/crane/src reset --hard FETCH_HEAD
 ExecStartPre=/bin/sh -c 'cd /opt/crane/src || exit 1; T=%h/crane-release-assets/tool/bin/crane_release; S=%h/crane-release-assets/crane_release-slot; set -- %h/crane-bin/zig build release-tool -j2 --cache-dir %h/crane-release-assets/caches/release-tool --prefix %h/crane-release-assets/tool; if [ -x "$$T" ]; then cp "$$T" "$$S" && "$$S" slot-exec --name=release-tool -- "$$@"; else "$$@"; fi; rc=$$?; rm -f "$$S"; exit $$rc'
 ExecStart=%h/crane-release-assets/tool/bin/crane_release nightly
 ExecStopPost=-%h/crane-release-assets/tool/bin/crane_release nightly-end
-# A whole nightly - four targets, two hosts - takes about an hour warm. The
+# A whole nightly takes about an hour (docs/releasing.md, "What runs at the
+# same time": 59 minutes in the dry run of 2026-12-25). The
 # timeout covers a worst case: a window already running at 2:00 AM ET runs
 # to its end ([ruling infra1-1]: wait, no automatic preemption; the longest
 # in 16 nights ended 285 min after 2:00 AM), then the nightly, plus waits

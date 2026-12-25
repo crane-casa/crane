@@ -76,9 +76,13 @@ const Agent = struct {
     realm: runtime.Context,
 
     fn init(self: *Agent) !void {
+        return self.initWithLimit(null);
+    }
+
+    fn initWithLimit(self: *Agent, memory_limit: ?usize) !void {
         self.* = .{ .scope = runtime.BrowserScope.init(std.testing.allocator), .agent = undefined, .realm = undefined };
         errdefer self.scope.deinit();
-        self.agent = try engine.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = &hooks, .host = &self.heard, .allocator = std.testing.allocator });
+        self.agent = try engine.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = &hooks, .host = &self.heard, .allocator = std.testing.allocator, .memory_limit = memory_limit });
         errdefer engine.destroyAgent(self.agent);
         self.realm = try engine.createWindowRealm(&.{ .agent_cluster_cross_origin_isolated = true, .agent = self.agent, .allocator = std.testing.allocator, .from_snapshot = false, .timer = null, .origin = "https://oom422.test", .browser_scope = &self.scope, .create_global_object = createGlobal });
     }
@@ -92,6 +96,13 @@ const Agent = struct {
     /// `source`'s value as a string, or the error that ended it.
     fn run(self: *Agent, source: []const u8) ![]u8 {
         return engine.evaluateClassicScriptToString(self.realm, .{ .utf8 = source }, "oom422.js", null, std.testing.allocator, .{ .report = report });
+    }
+
+    /// `source`'s value is the string `expected`.
+    fn expect(self: *Agent, expected: []const u8, source: []const u8) !void {
+        const got = try self.run(source);
+        defer std.testing.allocator.free(got);
+        try std.testing.expectEqualStrings(expected, got);
     }
 };
 
@@ -272,4 +283,295 @@ test "a nudge skips an agent whose end has begun" {
     const thread = try std.Thread.spawn(.{ .stack_size = 16 * mb }, Run.thread, .{&result});
     thread.join();
     try result;
+}
+
+/// `body` with an agent whose ceiling is a small grant: another agent, idle on a thread of its own, has half of a budget of
+/// `capacity` bytes, and an eighth of the rest is what the next one starts with. `memory_limit`: that agent's own limit, null for
+/// V8's. The body's second argument is what the budget has granted without its agent.
+fn underASmallGrant(capacity: usize, memory_limit: ?usize, comptime body: fn (agent: *Agent, without: usize) anyerror!void) !void {
+    const Shared = struct {
+        memory_limit: ?usize,
+        first_made: std.atomic.Value(bool) = .init(false),
+        second_done: std.atomic.Value(bool) = .init(false),
+        first_result: anyerror!void = {},
+        second_result: anyerror!void = {},
+
+        fn waitFor(flag: *const std.atomic.Value(bool)) void {
+            while (!flag.load(.acquire)) std.Thread.yield() catch {};
+        }
+    };
+    const Run = struct {
+        fn first(shared: *Shared) void {
+            shared.first_result = firstSteps(shared);
+            shared.first_made.store(true, .release);
+        }
+
+        fn firstSteps(shared: *Shared) !void {
+            test_process.start();
+            var agent: Agent = undefined;
+            try agent.init();
+            defer agent.deinit();
+            shared.first_made.store(true, .release);
+            Shared.waitFor(&shared.second_done);
+        }
+
+        fn second(shared: *Shared) void {
+            shared.second_result = secondSteps(shared);
+            shared.second_done.store(true, .release);
+        }
+
+        fn secondSteps(shared: *Shared) !void {
+            test_process.start();
+            Shared.waitFor(&shared.first_made);
+            const without = crane_test_cage_budget_granted();
+            var agent: Agent = undefined;
+            try agent.initWithLimit(shared.memory_limit);
+            defer agent.deinit();
+            try body(&agent, without);
+        }
+    };
+    if (engine.capabilities.memory_limit == .unsupported) return error.SkipZigTest;
+    test_process.start();
+    const before = crane_test_cage_budget_granted();
+    var shared: Shared = .{ .memory_limit = memory_limit };
+    const previous = crane_test_set_cage_budget_capacity(before + capacity);
+    defer _ = crane_test_set_cage_budget_capacity(previous);
+    const first_thread = try std.Thread.spawn(.{ .stack_size = 16 * mb }, Run.first, .{&shared});
+    const second_thread = try std.Thread.spawn(.{ .stack_size = 16 * mb }, Run.second, .{&shared});
+    second_thread.join();
+    first_thread.join();
+    try shared.first_result;
+    try shared.second_result;
+    try std.testing.expectEqual(before, crane_test_cage_budget_granted());
+}
+
+/// One flat text of 120 million characters, 114 MiB, on the page's global object.
+const make_piece = "globalThis.piece = '1234567890'.repeat(12e6); piece.charCodeAt(3); String(piece.length)";
+
+test "an agent whose ceiling is a small grant gets a piece larger than all that the ceiling was raised to, and the budget knows of it" {
+    // At its ceiling V8 asks once, for a piece whose size it does not say, and with no room for it ends the process (GitHub
+    // #1231): twice the ceiling, 24 MiB here at the start, is none for one text of 114 MiB.
+    try underASmallGrant(400 * mb, null, struct {
+        fn body(agent: *Agent, without: usize) !void {
+            const started_with = crane_test_cage_budget_granted() - without;
+            try std.testing.expect(started_with < 40 * mb);
+            var buffer: [256]u8 = undefined;
+            try agent.expect("filled", try fillScript(&buffer, 8));
+            try agent.expect("120000000", make_piece);
+            // The next collection asks the budget for what the heap has now.
+            engine.requestGarbageCollection(agent.agent);
+            const held = crane_test_cage_budget_granted() - without;
+            std.debug.print("the agent began with {d} MiB of the budget and has {d} MiB with the piece\n", .{ started_with / mb, held / mb });
+            try std.testing.expect(held >= (114 + 8) * mb);
+            try agent.expect("56", "String(piece.charCodeAt(119999999) + keep.length)");
+            try std.testing.expectEqual(@as(u32, 0), agent.heard.limit_calls.load(.monotonic));
+        }
+    }.body);
+}
+
+test "an agent whose piece is more than its own limit is killed at the next collection" {
+    try underASmallGrant(400 * mb, 64 * mb, struct {
+        fn body(agent: *Agent, _: usize) !void {
+            // (V8 gives a young generation its first large object without asking.)
+            try agent.expect("120000000", make_piece);
+            try std.testing.expectEqual(@as(u32, 0), agent.heard.limit_calls.load(.monotonic));
+            engine.requestGarbageCollection(agent.agent);
+            try std.testing.expectEqual(@as(u32, 1), agent.heard.limit_calls.load(.monotonic));
+            if (agent.run("1 + 1")) |value| {
+                std.testing.allocator.free(value);
+                return error.ScriptRanAfterTheKill;
+            } else |_| {}
+        }
+    }.body);
+}
+
+/// A Map of two million keeps its entries in a table of 28 MiB, and the next entry in one of 56, for which it needs both for a
+/// moment.
+const make_map = "globalThis.map = new Map(); for (let i = 0; i < 2100000; i++) map.set(i, i); String(map.size)";
+
+test "an agent that a piece took past its own limit, and that keeps it, is killed by the collections after it" {
+    // It has 28 MiB of its 44 when it asks, and the piece is 56.
+    try underASmallGrant(400 * mb, 44 * mb, struct {
+        fn body(agent: *Agent, _: usize) !void {
+            if (agent.run(make_map)) |size| std.testing.allocator.free(size) else |_| {}
+            engine.requestGarbageCollection(agent.agent);
+            engine.requestGarbageCollection(agent.agent);
+            try std.testing.expectEqual(@as(u32, 1), agent.heard.limit_calls.load(.monotonic));
+        }
+    }.body);
+}
+
+test "an agent that a piece took past its own limit has that limit again once the piece is garbage" {
+    // Both tables are more than the agent's limit, and the second alone is not.
+    const limit = 72;
+    try underASmallGrant(400 * mb, limit * mb, struct {
+        fn body(agent: *Agent, without: usize) !void {
+            try agent.expect("2100000", make_map);
+            try std.testing.expectEqual(@as(u32, 0), agent.heard.limit_calls.load(.monotonic));
+            {
+                // A young collection does not say what of it is garbage: the budget is asked for all of it.
+                const isolate: *v8.ffi.Isolate = @ptrCast(@alignCast(agent.agent));
+                v8.ffi.v8_Isolate_Enter(isolate);
+                defer v8.ffi.v8_Isolate_Exit(isolate);
+                v8.ffi.v8_test_Isolate_MinorGC(isolate, 1);
+            }
+            const with_garbage = crane_test_cage_budget_granted() - without;
+            try agent.expect("null", "globalThis.map = null; String(map)");
+            engine.requestGarbageCollection(agent.agent);
+            const after = crane_test_cage_budget_granted() - without;
+            std.debug.print("the agent had {d} MiB of the budget with the garbage and has {d} MiB after it\n", .{ with_garbage / mb, after / mb });
+            try std.testing.expect(after <= (limit + 24) * mb);
+            try std.testing.expectEqual(@as(u32, 0), agent.heard.limit_calls.load(.monotonic));
+            // Its own limit is what ends it, not a higher one that the piece left.
+            var buffer: [256]u8 = undefined;
+            if (agent.run(try fillScript(&buffer, limit + 40))) |value| {
+                std.testing.allocator.free(value);
+                return error.TheAgentHadMoreThanItsLimit;
+            } else |_| {}
+            try std.testing.expectEqual(@as(u32, 1), agent.heard.limit_calls.load(.monotonic));
+        }
+    }.body);
+}
+
+/// `check` on a thread of its own, whose agents it makes.
+fn onThread(comptime check: fn () anyerror!void) !void {
+    if (engine.capabilities.memory_limit == .unsupported) return error.SkipZigTest;
+    const Run = struct {
+        fn thread(result: *anyerror!void) void {
+            test_process.start();
+            result.* = check();
+        }
+    };
+    var result: anyerror!void = {};
+    const thread = try std.Thread.spawn(.{ .stack_size = 16 * mb }, Run.thread, .{&result});
+    thread.join();
+    try result;
+}
+
+/// 200,000 texts and as many closures, all kept, about 15 MB: what takes a young generation to semispaces of 4 MB and more. (V8 soon
+/// makes literals that keep surviving in the old one: tests/v8/young_generation_limit_test.zig.)
+const survivors = "globalThis.kept = []; for (let i = 0; i < 200000; i++) { const n = kept.length; kept.push('k' + n, () => n); } String(kept.length)";
+
+fn youngOutOfOwnRoom() !void {
+    const before = crane_test_cage_budget_granted();
+    const previous = crane_test_set_cage_budget_capacity(before + 200 * mb);
+    defer _ = crane_test_set_cage_budget_capacity(previous);
+    var agent: Agent = undefined;
+    try agent.init();
+    defer agent.deinit();
+    // Half of that is its old generation's, and now there is nothing beside what it has.
+    const held = crane_test_cage_budget_granted();
+    try std.testing.expect(held - before >= 100 * mb);
+    _ = crane_test_set_cage_budget_capacity(held);
+    try agent.expect("400000", survivors);
+    try std.testing.expect(v8.ffi.v8_Isolate_YoungSemispace(@ptrCast(@alignCast(agent.agent))) >= 3 * mb);
+    // The growth was its own to pay for.
+    try std.testing.expectEqual(held, crane_test_cage_budget_granted());
+    try std.testing.expectEqual(@as(u32, 0), agent.heard.limit_calls.load(.monotonic));
+    // Its old generation needs that room after all, and is answered out of what the budget has free by then: enough for twice the
+    // ceiling, which it asks for, and for the steps that its young generation makes beside it.
+    _ = crane_test_set_cage_budget_capacity(held + 200 * mb);
+    var buffer: [256]u8 = undefined;
+    try agent.expect("filled", try fillScript(&buffer, 100));
+    try std.testing.expect(crane_test_cage_budget_granted() > held);
+    try std.testing.expectEqual(@as(u32, 0), agent.heard.limit_calls.load(.monotonic));
+}
+
+test "a young generation grows into the room that the agent's old one was promised and does not use, and the old one is answered when it needs that again (GitHub #1243)" {
+    try onThread(youngOutOfOwnRoom);
+}
+
+/// An idle Browser's loop, until `all` agents are done: it answers a nudge with a collection.
+fn idleUntil(agent: *Agent, done: *const std.atomic.Value(u32), all: u32) void {
+    var answered = crane_test_cage_budget_nudges();
+    while (done.load(.acquire) != all) {
+        const nudges = crane_test_cage_budget_nudges();
+        if (nudges != answered) {
+            answered = nudges;
+            engine.requestGarbageCollection(agent.agent);
+        }
+        std.Thread.yield() catch {};
+    }
+}
+
+test "an agent at its ceiling waits for what an idle one gives back, and is not ended (GitHub #1243)" {
+    const Shared = struct {
+        idle_made: std.atomic.Value(bool) = .init(false),
+        asker_done: std.atomic.Value(u32) = .init(0),
+        idle_result: anyerror!void = {},
+        asker_result: anyerror!void = {},
+    };
+    const Run = struct {
+        /// The first agent has half of the budget and uses none of it.
+        fn idle(shared: *Shared) void {
+            shared.idle_result = idleSteps(shared);
+            shared.idle_made.store(true, .release);
+        }
+
+        fn idleSteps(shared: *Shared) !void {
+            test_process.start();
+            var agent: Agent = undefined;
+            try agent.init();
+            defer agent.deinit();
+            shared.idle_made.store(true, .release);
+            idleUntil(&agent, &shared.asker_done, 1);
+        }
+
+        fn asker(shared: *Shared) void {
+            shared.asker_result = askerSteps(shared);
+            shared.asker_done.store(1, .release);
+        }
+
+        fn askerSteps(shared: *Shared) !void {
+            test_process.start();
+            while (!shared.idle_made.load(.acquire)) std.Thread.yield() catch {};
+            var agent: Agent = undefined;
+            try agent.init();
+            defer agent.deinit();
+            // An eighth of what the first one left is its start, and nothing is free beside it.
+            const held = crane_test_cage_budget_granted();
+            _ = crane_test_set_cage_budget_capacity(held);
+            var buffer: [256]u8 = undefined;
+            try agent.expect("filled", try fillScript(&buffer, 60));
+            try std.testing.expectEqual(@as(u32, 0), agent.heard.limit_calls.load(.monotonic));
+        }
+    };
+    if (engine.capabilities.memory_limit == .unsupported) return error.SkipZigTest;
+    test_process.start();
+    const before = crane_test_cage_budget_granted();
+    var shared: Shared = .{};
+    const previous = crane_test_set_cage_budget_capacity(before + 200 * mb);
+    defer _ = crane_test_set_cage_budget_capacity(previous);
+    const idle_thread = try std.Thread.spawn(.{ .stack_size = 16 * mb }, Run.idle, .{&shared});
+    const asker_thread = try std.Thread.spawn(.{ .stack_size = 16 * mb }, Run.asker, .{&shared});
+    asker_thread.join();
+    idle_thread.join();
+    try shared.idle_result;
+    try shared.asker_result;
+    try std.testing.expectEqual(before, crane_test_cage_budget_granted());
+}
+
+/// The most that the young generation of an agent may come to that is made with so many bytes free, in a build that says 96 MB.
+fn youngOfAnAgentWith(free: usize) !usize {
+    const before = crane_test_cage_budget_granted();
+    const previous = crane_test_set_cage_budget_capacity(before + free);
+    defer _ = crane_test_set_cage_budget_capacity(previous);
+    const agent = try v8.protocol_agents.createAgentWithYoungGeneration(.{ .can_block = false, .from_snapshot = false, .hooks = &hooks, .allocator = std.testing.allocator }, 96 * mb);
+    defer engine.destroyAgent(agent);
+    var limit: usize = 0;
+    var used: usize = 0;
+    v8.ffi.v8_Isolate_HeapSizeLimit(@ptrCast(@alignCast(agent)), &limit, &used);
+    return limit - (crane_test_cage_budget_granted() - before - young_grant);
+}
+
+fn fewerFree() !void {
+    // Each takes half of what is free for its old generation, 1400 MiB at most.
+    try std.testing.expectEqual(96 * mb, try youngOfAnAgentWith(3000 * mb));
+    try std.testing.expectEqual(48 * mb, try youngOfAnAgentWith(2000 * mb));
+    try std.testing.expectEqual(24 * mb, try youngOfAnAgentWith(1000 * mb));
+    try std.testing.expectEqual(24 * mb, try youngOfAnAgentWith(100 * mb));
+}
+
+test "where a build lets young generations grow large, the more agents share the process the smaller the next one's may be, never under 24 MB (GitHub #1243)" {
+    try onThread(fewerFree);
 }

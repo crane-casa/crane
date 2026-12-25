@@ -218,7 +218,7 @@ pub fn focused(field: *Instance, around: ?scrolling.Reveal) void {
     if (!has_layout) return;
     const selection = dom.form_controls.editorSelection(field) orelse return;
     // At the start of a text that is not scrolled, which it is in most fields, the field shows it.
-    if (selection.start != 0 or !std.meta.eql(layout_reads.scrollPosition(field), .{})) bringInto(field, .if_needed);
+    if (selection.start != 0 or !layout_reads.isAtItsStart(field)) bringInto(field, .if_needed);
     if (around) |how| scrolling.revealArea(field, selected(field, .all) orelse return, how);
 }
 
