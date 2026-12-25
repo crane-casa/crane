@@ -4112,7 +4112,7 @@ fn invokeIdleCallback(realm: runtime.Context, callback: engine.CallbackFunction,
     const generation = runtime.SlabAllocator.generationOf(deadline_arg);
     defer runtime.Instance.releaseIfUnwrapped(deadline_arg, generation);
     const returned = callbacks.call.IdleRequestCallback.invoke(realm, &callback, .undefined, .{ .deadline = deadline_arg }, .{
-        .report = .{ .report = reportIdleCallbackException, .host = realm },
+        .report = @import("html").report_exception.realmReporter(realm),
     }, realm.allocator) catch |err| {
         log.debug("an idle callback was not invoked: {}", .{err});
         return;
@@ -4121,25 +4121,6 @@ fn invokeIdleCallback(realm: runtime.Context, callback: engine.CallbackFunction,
         .normal => |held| held.release(realm.allocator),
         .throw => |thrown| thrown.release(),
     }
-}
-
-/// HTML "report an exception" for the global of the realm the engine names -
-/// the callback's associated realm - or else the idle callback's window's
-/// (`host`).
-fn reportIdleCallbackException(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
-    const window_realm: runtime.Context = @ptrCast(@alignCast(host orelse return));
-    const realm = info.realm orelse window_realm;
-    const record = realm.getRealm() orelse return;
-    const global: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return));
-    const extracted: runtime.ErrorInfo = .{
-        .message = info.message,
-        .filename = info.filename,
-        .lineno = info.lineno,
-        .colno = info.colno,
-        .error_value = if (info.error_value == .undefined) null else info.error_value,
-        .muted = info.muted,
-    };
-    _ = @import("html").report_exception.reportErrorInfo(global, &extracted, .{});
 }
 
 /// Window's unloading document cleanup step (dom.unloading_cleanup): the

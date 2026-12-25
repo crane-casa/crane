@@ -672,29 +672,11 @@ fn invokeCallback(observer: *runtime.Instance, internal: *InternalState, entries
     const returned = try callbacks.call.ResizeObserverCallback.invoke(realm, &callback, .{ .value = .{ .instance = observer } }, .{
         .entries = entries,
         .observer = observer,
-    }, .{ .report = .{ .report = reportException, .host = realm } }, allocator);
+    }, .{ .report = @import("html").report_exception.realmReporter(realm) }, allocator);
     switch (returned) {
         .normal => |held| held.release(allocator),
         .throw => |thrown| thrown.release(),
     }
-}
-
-/// HTML "report an exception" for the callback's realm's global - or else
-/// the observer's (`host`).
-fn reportException(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
-    const observer_realm: runtime.Context = @ptrCast(@alignCast(host orelse return));
-    const realm = info.realm orelse observer_realm;
-    const record = realm.getRealm() orelse return;
-    const global: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return));
-    const extracted: runtime.ErrorInfo = .{
-        .message = info.message,
-        .filename = info.filename,
-        .lineno = info.lineno,
-        .colno = info.colno,
-        .error_value = if (info.error_value == .undefined) null else info.error_value,
-        .muted = info.muted,
-    };
-    _ = @import("html").report_exception.reportErrorInfo(global, &extracted, .{});
 }
 
 /// 3.4.6 Deliver resize loop error notification: an ErrorEvent whose message
