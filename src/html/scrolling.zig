@@ -119,21 +119,22 @@ pub const Area = struct {
 /// where `how` says in each: those in its containing block chain, the viewport
 /// of its page - which a box in a `position: fixed` one does not move in - and
 /// the same around the frame that the page is in, while that is of its origin.
-/// False for a node with no box.
-pub fn reveal(node: *Instance, how: Reveal) bool {
+pub fn reveal(node: *Instance, how: Reveal) Revealed {
     // "Let target bounding border box be the box represented by the return value
     // of invoking Element's getBoundingClientRect()", and its scroll margin
     // (CSS Scroll Snap 1 4.3 and 5.1).
-    const box = boxOf(node) orelse return false;
+    const box = boxOf(node) orelse return .no_box;
     var area = box;
     if (how.part) |part| {
         area = .{ .left = box.left + part.x, .top = box.top + part.y, .right = box.left + part.x + part.width, .bottom = box.top + part.y + part.height };
     } else if (sidesOf(node, .margin, .{})) |margin| {
         area = .{ .left = box.left - margin.left, .top = box.top - margin.top, .right = box.right + margin.right, .bottom = box.bottom + margin.bottom };
     }
-    revealArea(node, area, how);
-    return true;
+    return if (goThrough(node, area, how, .move)) .whole else .in_part;
 }
+
+/// What `reveal` has come to: `.in_part` where a box shows less than all of it, for which it has no room.
+pub const Revealed = enum { no_box, in_part, whole };
 
 /// Where the box of `node` is. Null where it has none.
 fn boxOf(node: *Instance) ?Area {
@@ -155,11 +156,12 @@ pub fn isSeen(element: *Instance) bool {
     return goThrough(element, boxOf(element) orelse return false, .{ .x = .nearest, .y = .nearest, .across_origins = true }, .ask);
 }
 
-/// `.move` moves `area` to where `how` says in each scrolling box; `.ask` moves nothing, and is told whether all of it is in what
-/// each one shows.
+/// `.move` moves `area` to where `how` says in each scrolling box; `.ask` moves nothing. Whether all of it is in what each one
+/// shows then.
 fn goThrough(node: *Instance, area_: Area, how: Reveal, comptime does: enum { move, ask }) bool {
     var area = area_;
     var at = node;
+    var whole = true;
     for (0..frame_depth) |_| {
         while (layout_reads.clipAround(at, null)) |clip| : (at = clip.element) {
             if (!clip.scroll_container) continue;
@@ -173,14 +175,15 @@ fn goThrough(node: *Instance, area_: Area, how: Reveal, comptime does: enum { mo
                 const after = layout_reads.scrollPosition(clip.element);
                 area.moveBy(before.x - after.x, before.y - after.y);
             }
-            if (how.nearest_only) return true;
+            whole = whole and area.isIn(port);
+            if (how.nearest_only) return whole;
         }
-        const document = documentOf(at) orelse return true;
-        const window = (interfaces.Document.get_defaultView(document) catch null) orelse return true;
+        const document = documentOf(at) orelse return whole;
+        const window = (interfaces.Document.get_defaultView(document) catch null) orelse return whole;
         var port: Area = .{ .left = 0, .top = 0, .right = @floatFromInt(interfaces.Window.get_innerWidth(window) catch 0), .bottom = @floatFromInt(interfaces.Window.get_innerHeight(window) catch 0) };
         // CSS Scroll Snap 1 4.2: the viewport's is the root element's.
         if (interfaces.Document.get_documentElement(document) catch null) |root| port = lessPadding(root, port);
-        const before = layout_reads.viewportScrollPosition(document) orelse return true;
+        const before = layout_reads.viewportScrollPosition(document) orelse return whole;
         const x = before.x + distance(how.x, area.left, area.right, port.left, port.right, how.enough_across);
         const y = before.y + distance(how.y, area.top, area.bottom, port.top, port.bottom, null);
         // (Whether the boxes around it are fixed reads the style of each, so
@@ -189,25 +192,26 @@ fn goThrough(node: *Instance, area_: Area, how: Reveal, comptime does: enum { mo
             if (!area.isIn(port)) return false;
         } else if ((x != before.x or y != before.y) and !inFixedBox(at)) {
             dom.window_globals.performScroll(window, x, y, how.by);
-            const after = layout_reads.viewportScrollPosition(document) orelse return true;
+            const after = layout_reads.viewportScrollPosition(document) orelse return whole;
             area.moveBy(before.x - after.x, before.y - after.y);
         }
-        if (how.nearest_only) return true;
+        whole = whole and area.isIn(port);
+        if (how.nearest_only) return whole;
         // Step 1: "if the Document associated with target is not same origin with
         // the Document associated with the element or viewport associated with
         // scrolling box, terminate" - as Blink asks it (scroll_into_view_util.cc
         // AllowedToPropagateToParent), with document.domain.
-        const container = focus.containerOf(document) orelse return true;
-        const around = documentOf(container) orelse return true;
+        const container = focus.containerOf(document) orelse return whole;
+        const around = documentOf(container) orelse return whole;
         if (!how.across_origins) {
-            const outer = (interfaces.Document.get_defaultView(around) catch null) orelse return true;
-            if (!dom.global_settings.sameOriginDomain(window, outer)) return true;
+            const outer = (interfaces.Document.get_defaultView(around) catch null) orelse return whole;
+            if (!dom.global_settings.sameOriginDomain(window, outer)) return whole;
         }
-        const origin = pointer_point.contentBoxOrigin(container) orelse return true;
+        const origin = pointer_point.contentBoxOrigin(container) orelse return whole;
         area.moveBy(origin.x, origin.y);
         at = container;
     }
-    return true;
+    return whole;
 }
 
 /// What `element` shows of what is in it: its client box. Null where it has no box.
