@@ -6596,7 +6596,8 @@ fn checkForeseen(res: *const Resolution, state: *const ElementStyle, name: []con
     const one: element_style.Generated = .of(name);
     const own = if (state.cached) |*cached| cached else return;
     if (one == element_style.Generated{} or own.generated.has(name)) return;
-    for (res.matched.items) |*declared| if (one.marker or sheet_mod.declaresContent(declared.block)) invariant.fail(@src(), "a rule makes a pseudo-element that its element's style did not say there may be");
+    // (The user agent's rule for a ::marker is every element's, and makes none: marker.css.)
+    for (res.matched.items) |*declared| if (if (one.marker) declared.source.origin != .user_agent else sheet_mod.declaresContent(declared.block)) invariant.fail(@src(), "a rule makes a pseudo-element that its element's style did not say there may be");
 }
 
 /// The cascade for one element (or pseudo-element), its parent's style
