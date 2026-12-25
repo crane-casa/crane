@@ -197,9 +197,14 @@ pub fn safelistCheckFor(allocator: Allocator, request: *const InternalRequest, r
 /// `AfterNetwork.hold`): its response tainting is "opaque", its destination
 /// is not "webidentity", and its initiator type is neither "beacon" nor
 /// "ping". A redirect the request follows is not checked; its held store is
-/// committed as HTTP fetch goes on.
+/// committed as HTTP fetch goes on. A client of the browser reads what no page
+/// may (is_devtools_load; Chrome's `is_orb_enabled` for DevTools' loader
+/// factory). Nor is a download's response checked, which goes to a file and not
+/// to the page that asked (html.downloads): no browser checks one, whose
+/// requests are the browser process's.
 pub fn safelistCheckMayApply(request: *const InternalRequest) bool {
     if (request.response_tainting != .@"opaque" or request.destination == .webidentity) return false;
+    if (request.is_devtools_load or request.initiator == .download) return false;
     if (request.initiator_type) |initiator| if (initiator == .beacon or initiator == .ping) return false;
     return true;
 }

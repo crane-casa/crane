@@ -3241,7 +3241,7 @@ pub fn slotAssignmentChanged(slot: *NodeBase, old: []const slot_helpers.NodeRef,
     // generates its boxes again (GitHub #547).
     layout_source.changedNode(slot, .tree);
     _ = styledDocument(slot.getNodeDocument() orelse return false) orelse return false;
-    if (!invalidate(slot, !slot.is_shadow_host)) return false;
+    if (!invalidate(slot, !slot.is_shadow_host) or !fallbackMoved(slot, slot.getNodeDocument())) return false;
     for ([_][]const slot_helpers.NodeRef{ old, new }, [_][]const slot_helpers.NodeRef{ new, old }) |list, other| {
         for (list) |ref| {
             const node = ref.get() orelse continue;
@@ -3257,7 +3257,17 @@ pub fn slotAssignmentChanged(slot: *NodeBase, old: []const slot_helpers.NodeRef,
 pub fn slotChanged(slot: *NodeBase, document: *NodeBase) bool {
     if (refcount.countsOfDocumentNode(document)) |counts| if (counts.version.layout_watch) layout_source.changedNode(slot, .tree);
     _ = styledDocument(document) orelse return false;
-    return invalidateIn(slot, document, !slot.is_shadow_host);
+    return invalidateIn(slot, document, !slot.is_shadow_host) and fallbackMoved(slot, document);
+}
+
+/// The slot's own children, which are in the flat tree while no node is assigned to the slot: they come into it with the last one that
+/// goes, and go from it with the first that comes. (Not asked whether this change is that one: few slots have any, and few of those.)
+fn fallbackMoved(slot: *NodeBase, document: ?*NodeBase) bool {
+    var child = slot.firstChild();
+    while (child) |node| : (child = node.next_sibling) {
+        if (node.node_type == NodeBase.ELEMENT_NODE and !invalidateIn(node, document, !node.is_shadow_host)) return false;
+    }
+    return true;
 }
 
 /// ... and this the part of `node`, which came to the slot or went from it.

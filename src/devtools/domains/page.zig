@@ -36,6 +36,8 @@ const Reply = @import("../dispatch.zig").Reply;
 const host_bridge = @import("../host_bridge.zig");
 const frames = @import("../frames.zig");
 const contexts = @import("../contexts.zig");
+const ids = @import("../ids.zig");
+const DownloadStore = @import("html").downloads.Store;
 const P = protocol.Page;
 
 const log = std.log.scoped(.devtools);
@@ -62,6 +64,12 @@ pub const State = struct {
     /// pickers and emit Page.fileChooserOpened instead of showing native UI.
     intercept_file_chooser: bool = false,
     intercept_file_chooser_cancel: bool = false,
+    /// Page.setBypassCSP; and whether the tab counts this session among those that
+    /// bypass its pages' policies (`countBypass`).
+    bypass_csp: bool = false,
+    bypasses: bool = false,
+    /// It has said something of the context's downloads (setDownloadBehavior).
+    says_downloads: bool = false,
     /// Page.reload's scriptToEvaluateOnLoad, until the tab's next document
     /// commits; and then of that page. OWNED.
     script_on_next_load: ?[]u8 = null,
@@ -125,6 +133,7 @@ fn onHostEvent(context: *anyopaque, event: *const @import("browser").host_events
         .dialog_opening => |opening| dialogOpening(session, opening),
         .dialog_closed => |closed| dialogClosed(session, closed),
         .window_open => |opened| windowOpened(session, opened),
+        .download => |change| downloadChanged(session, change),
         .frame_touched => |touched| frameTouched(session, touched.navigable),
         .file_chooser_opening => |opening| fileChooserOpening(session, opening),
         else => {},
@@ -191,6 +200,48 @@ fn windowOpened(session: *PageSession, opened: *const @import("browser").host_ev
     });
 }
 
+/// A download of the session's tab began, went on or ended: Page.downloadWillBegin and
+/// Page.downloadProgress (Chrome's PageHandler), the older of the two pairs of events
+/// (domains/downloads.zig has the Browser domain's), which need no asking for.
+fn downloadChanged(session: *PageSession, change: *const @import("browser").host_events.Download) void {
+    if (!state(session).enabled or change.tab != session.tab) return;
+    if (change.state == .begins) {
+        const frame_id = session.frameId(change.navigable);
+        return session.emit(P.downloadWillBegin, .{ .frameId = frame_id.slice(), .guid = change.guid, .url = change.url, .suggestedFilename = change.suggested_filename });
+    }
+    session.emit(P.downloadProgress, .{
+        .guid = change.guid,
+        .totalBytes = @floatFromInt(change.total),
+        .receivedBytes = @floatFromInt(change.received),
+        .state = switch (change.state) {
+            .begins, .in_progress => .inProgress,
+            .completed => .completed,
+            .canceled => .canceled,
+        },
+    });
+}
+
+/// Browser.setDownloadBehavior for the session's context, as older clients send it on the
+/// page (Selenium's users for a headless Chrome). It ends with the session too.
+pub fn setDownloadBehavior(session: *PageSession, params: P.setDownloadBehavior.Params) !P.setDownloadBehavior.Result {
+    const saves = params.behavior == .allow;
+    if (saves and params.downloadPath == null) return session.failWithCode(.invalid_params, "downloadPath not provided");
+    const store = try session.browser.?.scope.of(DownloadStore);
+    const folder = if (saves) params.downloadPath.? else "";
+    try store.ask(switch (params.behavior) {
+        .default => null,
+        .deny => .deny,
+        .allow => .allow,
+    }, folder, downloadClient(session));
+    state(session).says_downloads = true;
+    return .{};
+}
+
+/// The session as the context's download store knows it.
+fn downloadClient(session: *const PageSession) DownloadStore.Client {
+    return ids.Token.of(0, @intFromPtr(session)).text;
+}
+
 /// An `<input type="file">` opens a file chooser in the session's tab:
 /// when Page.setInterceptFileChooserDialog is enabled, intercept it and emit
 /// Page.fileChooserOpened (Blink's InspectorPageAgent::InterceptFileChooserDialog).
@@ -224,8 +275,11 @@ fn documentStarted(session: *PageSession, start: *const @import("browser").host_
 }
 
 pub fn sessionEnded(session: *PageSession) void {
-    if (session.browser) |browser| browser.removeListener(documentStartListener(session));
     const s = state(session);
+    if (session.browser) |browser| {
+        browser.removeListener(documentStartListener(session));
+        if (s.says_downloads) if (browser.scope.existing(DownloadStore)) |store| store.forget(downloadClient(session));
+    }
     for (s.scripts.items) |script| freeScript(session.allocator, script);
     s.scripts.deinit(session.allocator);
     s.started.deinit(session.allocator);
@@ -234,6 +288,8 @@ pub fn sessionEnded(session: *PageSession) void {
     for (s.deferred.items) |d| session.allocator.free(d.url);
     s.deferred.deinit(session.allocator);
     for ([_]?[]u8{ s.script_on_next_load, s.script_on_load }) |script| if (script) |source| session.allocator.free(source);
+    s.bypass_csp = false;
+    countBypass(session);
     s.* = .{};
 }
 
@@ -249,6 +305,7 @@ fn freeScript(allocator: Allocator, script: Script) void {
 pub fn enable(session: *PageSession, params: P.enable.Params) !P.enable.Result {
     _ = params;
     state(session).enabled = true;
+    countBypass(session);
     return .{};
 }
 
@@ -259,7 +316,30 @@ pub fn disable(session: *PageSession, params: P.disable.Params) !P.disable.Resul
     s.lifecycle_events = false;
     s.intercept_file_chooser = false;
     s.intercept_file_chooser_cancel = false;
+    s.bypass_csp = false;
+    countBypass(session);
     return .{};
+}
+
+/// The tab's pages from the next on have no Content Security Policy, whatever their
+/// responses and `<meta>` elements say, while a session asks for it: Playwright's
+/// `bypassCSP`, Puppeteer's `setBypassCSP()` (GitHub #1001).
+pub fn setBypassCSP(session: *PageSession, params: P.setBypassCSP.Params) !P.setBypassCSP.Result {
+    state(session).bypass_csp = params.enabled;
+    countBypass(session);
+    return .{};
+}
+
+/// Tell the session's tab whether the session bypasses its pages' policies: it has
+/// asked for it, and its Page domain is enabled (Chrome's PageHandler::ShouldBypassCSP).
+fn countBypass(session: *PageSession) void {
+    const s = state(session);
+    const does = s.enabled and s.bypass_csp;
+    if (does == s.bypasses) return;
+    const tab = frames.navigable(session, session.tab) orelse return;
+    s.bypasses = does;
+    const count = &tab.getTop().host_overrides.csp_bypasses;
+    if (does) count.* += 1 else count.* -= 1;
 }
 
 /// Page.setInterceptFileChooserDialog (Blink's InspectorPageAgent::
@@ -1418,13 +1498,15 @@ fn reportToPage(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
 // ============================================================================
 
 /// InspectorPageAgent's state a crashed tab's reload restores (its
-/// Restore(): enabled, the lifecycle events, the new-document scripts) and
-/// the file chooser interception PageHandler keeps in the browser.
+/// Restore(): enabled, the lifecycle events, the bypass of policies, the
+/// new-document scripts) and the file chooser interception PageHandler keeps in
+/// the browser.
 pub const Carry = struct {
     enabled: bool = false,
     lifecycle_events: bool = false,
     intercept_file_chooser: bool = false,
     intercept_file_chooser_cancel: bool = false,
+    bypass_csp: bool = false,
     /// OWNED (the session's allocator): moved from the state.
     scripts: std.ArrayListUnmanaged(Script) = .empty,
     next_script: u64 = 1,
@@ -1437,6 +1519,7 @@ pub fn carryOut(session: *PageSession, carry: *Carry) void {
         .lifecycle_events = s.lifecycle_events,
         .intercept_file_chooser = s.intercept_file_chooser,
         .intercept_file_chooser_cancel = s.intercept_file_chooser_cancel,
+        .bypass_csp = s.bypass_csp,
         .scripts = s.scripts,
         .next_script = s.next_script,
     };
@@ -1451,6 +1534,8 @@ pub fn carryIn(session: *PageSession, carry: *Carry) void {
     s.lifecycle_events = carry.lifecycle_events;
     s.intercept_file_chooser = carry.intercept_file_chooser;
     s.intercept_file_chooser_cancel = carry.intercept_file_chooser_cancel;
+    s.bypass_csp = carry.bypass_csp;
+    countBypass(session);
     s.next_script = carry.next_script;
     for (s.scripts.items) |script| freeScript(session.allocator, script);
     s.scripts.deinit(session.allocator);

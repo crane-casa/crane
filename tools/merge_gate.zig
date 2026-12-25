@@ -47,7 +47,8 @@
 //! - `rulings.txt`: `<ruling id>\t<kind>\t<key>` per ruled finding - kinds
 //!   wpt-loss (a file path, or `<test id> :: <subtest>`; with `\t#<issue>`
 //!   after it for one that came back: below), crash (`<path>\t#<issue>`:
-//!   below), bug-gate (a NEW difference's `<test>\t<subtest>`, or
+//!   below), bug-gate (a NEW difference's `<test>\t<subtest>`, with
+//!   `\t#<issue>\t<main commit>` after it for one that main has too: below; or
 //!   `*`), cost (`<workload>
 //!   <measure>`, or `*`), cost-waived (`*`, or `only`), ab-waived (`*`,
 //!   a worklist file the A/B's list may lack: lane mgred1, or
@@ -232,7 +233,10 @@
 //! ruled at once as a chance failure (`rerunsPass`, lane rerun1, GitHub
 //! #786). So is a file only the bug-finding run failed, by that build's own
 //! re-runs (`bug-rerun<N>-tip/journal.jsonl`, each with every subtest passing,
-//! GitHub #810). A crash is neither: below. The cost pair is never a train's: a cost row must be attributable
+//! GitHub #810). One that build's re-runs fail now and then as well, and
+//! main's own tree too, is main's by a `bug-gate` ruling that names the open
+//! issue that owns it and the commit of main's it was seen at
+//! (`mainsDifference`, GitHub #1262). A crash is neither: below. The cost pair is never a train's: a cost row must be attributable
 //! to one lane's diff (`costRunProblem`). The red and the targeted runs are
 //! each lane's own.
 //!
@@ -3741,6 +3745,8 @@ pub const Ruling = struct {
     /// The issue a `crash` line, or a `wpt-loss` line for a loss that came back, says owns it (GitHub #853); its `key` is
     /// without the column.
     issue: ?u32 = null,
+    /// The commit of main's at which a `bug-gate` line says that main has the difference too (`mainsDifference`).
+    seen: ?[]const u8 = null,
     /// The kinds of evidence an `evidence-stands` ruling let stand in this
     /// check (GitHub #732).
     stood: EvidenceKinds = .{},
@@ -3823,6 +3829,10 @@ pub fn parseRulings(arena: Allocator, text: []const u8, bad: *std.ArrayList([]co
             try bad.append(arena, try std.fmt.allocPrint(arena, "rulings.txt:{d}: floor-retired wants <id>\\tfloor-retired\\t<suite>\\t<file>[,<file>...] (the suite's name as the launcher prints it; each file repo-relative, named once)", .{n}));
             continue;
         }
+        if (kind == .@"bug-gate") if (SeenKey.parse(key)) |k| {
+            try out.append(arena, .{ .id = id, .kind = kind, .key = k.key, .line_no = n, .issue = k.issue, .seen = k.commit });
+            continue;
+        };
         const owned = if (kind == .crash or kind == .@"wpt-loss") ownedKey(key) else null;
         if (kind == .crash and owned == null) {
             try bad.append(arena, try std.fmt.allocPrint(arena, "rulings.txt:{d}: crash wants <id>\\tcrash\\t<the file that crashed, as the A/B names it>\\t#<the issue that owns the crash>", .{n}));
@@ -4355,6 +4365,22 @@ pub fn ownedKey(key: []const u8) ?struct { key: []const u8, issue: u32 } {
     const owned = mem.trim(u8, key[0..tab], " ");
     return if (owned.len == 0 or issue == 0) null else .{ .key = owned, .issue = issue };
 }
+
+/// A `bug-gate` ruling's key with its last two columns, `<test>\t<subtest>\t#<issue>\t<main commit>` (GitHub #1262): a
+/// difference that main has too, the open issue that owns it and the commit of main's at which it was seen. Null for a line
+/// without them, which rules a finding of the lane's own.
+pub const SeenKey = struct {
+    key: []const u8,
+    issue: u32,
+    commit: []const u8,
+
+    pub fn parse(text: []const u8) ?SeenKey {
+        const tab = mem.lastIndexOfScalar(u8, text, '\t') orelse return null;
+        const commit = mem.trim(u8, text[tab + 1 ..], " ");
+        const owned = ownedKey(text[0..tab]) orelse return null;
+        return if (isCommitText(commit)) .{ .key = owned.key, .issue = owned.issue, .commit = commit } else null;
+    }
+};
 
 /// The files of a test (GitHub #210): every path of `tree` whose name is
 /// the file part of the test's name - Zig names a test `<module path>.test.
@@ -7230,6 +7256,35 @@ pub fn attributeTrainFinding(arena: Allocator, git: Git, t: *const TrainStanding
     return .{ .here = try std.fmt.allocPrint(arena, "in {s}; no member's own tree reproduces it (targeted runs: {s}): main's, ruled as any loss", .{ where, runs_text.items }) };
 }
 
+/// Whether main's `bug-gate` line says of NEW difference `d`, which the bug-finding build alone failed, that main has it too
+/// (GitHub #1262): `<id>\tbug-gate\t<test>\t<subtest>\t#<the open issue that owns it>\t<the main commit it was seen at>`. It
+/// is then no member's, as a flake of main's is no lane's (`flakyRuled`), and no member's tree is run for it. A line whose
+/// issue is closed, or whose commit is not main's, is refused here.
+fn mainsDifference(ctx: *Context, d: []const u8, report: *Report) !bool {
+    const arena = ctx.arena;
+    const r = for (ctx.rulings) |*r| {
+        if (r.kind == .@"bug-gate" and r.seen != null and keysMatch(d, r.key)) break r;
+    } else return false;
+    r.used = true;
+    const src = ctx.held.ruling(r.id) orelse {
+        try report.refused("ruling {s}: rulings.txt:{d} cites it, but held-files has no `[ruling {s}]` line from main or the user", .{ r.id, r.line_no, r.id });
+        return true;
+    };
+    const problem: ?[]const u8 = why: {
+        const commit = (try ctx.git.resolve(arena, r.seen.?)) orelse break :why try std.fmt.allocPrint(arena, "{s} is no commit here", .{r.seen.?});
+        if (!try ctx.git.isAncestor(arena, commit, ctx.main_ref)) break :why try std.fmt.allocPrint(arena, "{s} is not a commit of main's ({s}): main has a difference only where main showed it", .{ commit[0..10], ctx.main_ref });
+        break :why try ctx.unowned(r.issue.?);
+    };
+    if (problem) |why| {
+        try report.refused("bug-finding gate: NEW difference {s}: [ruling {s}]: {s}", .{ d, r.id, why });
+        return true;
+    }
+    const t = mem.trim(u8, src, " ");
+    try report.ok("bug-finding gate: NEW difference {s} is main's: seen at {s}, owned by the open issue #{d} ([ruling {s}]): {s}", .{ d, r.seen.?, r.issue.?, r.id, t[0..@min(t.len, 240)] });
+    try report.quote(try std.fmt.allocPrint(arena, "bug-finding: {s} is main's, owned by #{d} [ruling {s}]", .{ d, r.issue.?, r.id }));
+    return true;
+}
+
 /// Whether the diff of a train's member adds a line to docs/deviations.md that
 /// names the WPT file `body` (`findingPath`), as the test or as the page it is
 /// served as. A line that main has, or that the member stands on, is not its own.
@@ -7563,6 +7618,10 @@ fn judgeAb(ctx: *Context, opts: Options, ev: Evidence, run: AbRun, ab_train: ?*c
             if (try decidedBy(arena, newer, d)) |by| {
                 known_new += 1;
                 try report.note("bug-finding gate: NEW difference {s} decided by the newer {s}", .{ d, by });
+                continue;
+            }
+            if (!g.new_production[di] and try mainsDifference(ctx, d, report)) {
+                known_new += 1;
                 continue;
             }
             if (ab_train) |t| switch (try attributeTrainFinding(arena, git, t, opts.lane, train_base, ev.abs, &run, .{ .kind = .new_difference, .path = d, .key = d, .production = g.new_production[di] }, &attr_need)) {
@@ -15665,6 +15724,65 @@ test "share2: a subtest the production run has no result for is that run's failu
             return error.TestUnexpectedResult;
         }
     }
+}
+
+test "train: a difference that only the bug-finding build fails, and main has too, is main's by a ruling with its open issue and the commit it was seen at (GitHub #1262)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try trainRepo(ar, &g);
+    try train2Lane2(ar, &g);
+    try g.put(ar, "rev-parse --verify --quiet " ++ sha_n[0..10] ++ "^{commit}", sha_n);
+    try g.put(ar, "merge-base --is-ancestor " ++ sha_n ++ " main", "");
+    var wide = train_policy;
+    wide.ab_dirs = "src/dom/**\t*\twhy\nsrc/css/**\t*\twhy\n";
+    var fi: FakeIssues = .{ .open = &.{1255}, .closed = &.{50} };
+    var opts = train_opts;
+    opts.issues = fi.issues();
+    // /html/k.html passes in production; the bug-finding build fails it in the run and in one of its three re-runs.
+    const bug = "build compare: production 3 files, bug-finding 3 files\n" ++
+        "bug-finding gate: PASS - crashes 0, ownership violations 0, leaks 0, bad frees 0, panics 0, poison reads 0, refcount 0, heap leaks 0, unexpected rungs 0, handle leaks 0 (and 0 node(s) swept at Browser ends, not counted)\n" ++
+        "  handle gate: checked 3 of the bug-finding run's 3 OK file(s) (1 runner process summaries), 0 handle leak(s) over the baseline (first: -); baseline x\n" ++
+        "differences: 1 (0 known, 1 NEW, 0 STALE)\n" ++
+        "NEW differences\n" ++
+        "/html/k.html\tk\tPASS\tFAIL\n" ++
+        "build compare: FAIL\n";
+    const good = comptime (rerunRecord("url/a.html", "OK", "5", "0", "production") ++ rerunRecord("css/p.html", "OK", "5", "0", "production") ++ rerunRecord("html/z.html", "OK", "3", "0", "production"));
+    const shared = try withReruns(ar, try withOwnCost(ar, try trainShared(ar, "train-3333333333", sha_t, train2_tests, train_text, train2_attrib_compare, bug)), good, good);
+    const files = try withBugReruns(ar, shared, comptime rerunRecord("html/k.html", "OK", "1", "0", "bug-finding"), comptime rerunRecord("html/k.html", "OK", "0", "1", "bug-finding"));
+    const line = "lane1-1\tbug-gate\t/html/k.html\tk";
+    const main_at = "\t" ++ sha_n[0..10] ++ "\n";
+
+    // Nobody says so: each member's own tree is asked for, and a bare ruling comes after that.
+    for ([_][]const u8{ "", line ++ "\n" }) |extra| {
+        const r = try check(ar, g.git(), opts, try readEvidence(ar, try withFile(ar, files, "rulings.txt", try mem.concat(ar, u8, &.{ rulings_text, extra }))), held_text, wide);
+        try testing.expect(reportHas(&r, "MISSING A/B attribution", "--files=<a list holding: html/k.html>"));
+    }
+    // Main's line with the issue and the commit: no member is asked, and nothing of it is left to rule.
+    const r = try check(ar, g.git(), opts, try readEvidence(ar, try withFile(ar, files, "rulings.txt", rulings_text ++ line ++ "\t#1255" ++ main_at)), held_text, wide);
+    try testing.expect(!reportHas(&r, "MISSING A/B attribution", ""));
+    try testing.expect(reportHas(&r, "OK bug-finding gate: NEW difference /html/k.html\tk is main's: seen at " ++ sha_n[0..10], "owned by the open issue #1255"));
+    try testing.expect(!reportHas(&r, "REFUSED bug-finding gate", ""));
+
+    const cases = [_]struct { column: []const u8, want: []const u8 }{
+        .{ .column = "\t#50" ++ main_at, .want = "issue #50 is closed" },
+        .{ .column = "\t#1255\t" ++ sha_t[0..10] ++ "\n", .want = "is not a commit of main's" },
+        .{ .column = "\t#1255\tdeadbeef0\n", .want = "is no commit here" },
+    };
+    for (cases) |cs| {
+        const c = try check(ar, g.git(), opts, try readEvidence(ar, try withFile(ar, files, "rulings.txt", try mem.concat(ar, u8, &.{ rulings_text, line, cs.column }))), held_text, wide);
+        if (!reportHas(&c, "REFUSED bug-finding gate: NEW difference /html/k.html\tk", cs.want)) {
+            reportPrint(&c);
+            std.debug.print("case: {s}\n", .{cs.want});
+            return error.TestUnexpectedResult;
+        }
+    }
+    // One that the production build failed is a finding of the product: such a line does not answer it.
+    const lost = try mem.replaceOwned(u8, ar, bug, "\tk\tPASS\tFAIL", "\tk\tFAIL\tPASS");
+    const other = try withFile(ar, files, "train-3333333333/ab/bug-compare.txt", lost);
+    const p = try check(ar, g.git(), opts, try readEvidence(ar, try withFile(ar, other, "rulings.txt", rulings_text ++ line ++ "\t#1255" ++ main_at)), held_text, wide);
+    try testing.expect(!reportHas(&p, "OK bug-finding gate: NEW difference /html/k.html\tk is main's", ""));
 }
 
 /// `files` with the train A/B's re-runs of what only its bug-finding run failed, as `withReruns` has the production build's.

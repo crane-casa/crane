@@ -19,6 +19,7 @@ const network_resources = @import("../network_resources.zig");
 const fetch_observer = @import("../fetch_observer.zig");
 const frames = @import("../frames.zig");
 const rules_mod = @import("network_rules.zig");
+const network_resource = @import("network_resource.zig");
 
 const N = protocol.Network;
 const NetworkResources = network_resources.NetworkResources;
@@ -28,6 +29,10 @@ pub const State = struct {
     enabled: bool = false,
     /// Network.setCacheDisabled: the tab's requests go past the HTTP cache.
     cache_disabled: bool = false,
+    /// Network.setBypassServiceWorker: the tab's requests go past its service
+    /// workers while Network is enabled (fetch_observer.zig
+    /// bypassServiceWorker); kept while it is disabled, as Chrome keeps it.
+    bypass_service_worker: bool = false,
     /// Network.setBlockedURLs: the requests of the tab's documents that are
     /// refused, kept while Network is disabled too and in force while it is
     /// enabled (fetch_observer.zig refusesRequest). OWNED (session.allocator).
@@ -54,6 +59,9 @@ pub const State = struct {
     /// ([ruling mcp4-F1b]), tmp/probes/mcp4-workers/result-3.txt. Only the
     /// record's network rules are used; OWNED (session.allocator).
     rules: host_overrides.HostOverrides = .{},
+    /// What the client loads through a frame (network_resource.zig), each OWNED, and the
+    /// list (session.allocator). They end with the session, not with the domain.
+    loads: std.ArrayListUnmanaged(*network_resource.Load) = .empty,
 };
 
 fn clear(session: *PageSession) void {
@@ -64,7 +72,7 @@ fn clear(session: *PageSession) void {
     freeHeaders(session);
     state.rules.freeNetworkConditions(session.allocator);
     state.blocked.deinit(session.allocator);
-    state.* = .{};
+    state.* = .{ .bypass_service_worker = state.bypass_service_worker, .loads = state.loads };
 }
 
 /// Clear this session's network emulation overrides on its tab, firing a
@@ -144,12 +152,29 @@ pub fn disable(session: *PageSession, _: N.disable.Params) !N.disable.Result {
 
 pub fn sessionEnded(session: *PageSession) void {
     clear(session);
+    network_resource.endAll(session);
 }
 
 pub fn setCacheDisabled(session: *PageSession, params: N.setCacheDisabled.Params) !N.setCacheDisabled.Result {
     session.states.Network.cache_disabled = params.cacheDisabled;
     return .{};
 }
+
+/// The tab's requests go to the network, not to a service worker: Playwright's
+/// `serviceWorkers: 'block'` and Puppeteer's `setBypassServiceWorker()` (GitHub #1001).
+/// A page that is loaded meanwhile has no controller; a service worker can still be
+/// registered, and runs.
+///
+/// One that claims its clients then (Clients' claim(), Service Workers 4.3.4) has the page
+/// too, which hears `controllerchange`; the page's requests go past it all the same. Chrome
+/// 160 has no client for a page that it loaded so, and claims none: by the standard a page
+/// is one whoever answers its requests, and the one that waits for its controller goes on.
+pub fn setBypassServiceWorker(session: *PageSession, params: N.setBypassServiceWorker.Params) !N.setBypassServiceWorker.Result {
+    session.states.Network.bypass_service_worker = params.bypass;
+    return .{};
+}
+
+pub const loadNetworkResource = network_resource.loadNetworkResource;
 
 /// Blink's InspectorNetworkAgent::setBlockedURLs (network_rules.zig
 /// BlockedUrls): the session's list replaced - emptied when neither is given
@@ -621,6 +646,7 @@ const SessionLink = @import("../outbound.zig").SessionLink;
 pub const Carry = struct {
     enabled: bool = false,
     cache_disabled: bool = false,
+    bypass_service_worker: bool = false,
     max_post_data_size: u64 = 0,
     max_total: u64 = network_resources.default_total_buffer_size,
     max_resource: u64 = network_resources.default_resource_buffer_size,
@@ -636,6 +662,7 @@ pub fn carryOut(session: *PageSession, carry: *Carry) void {
     carry.* = .{
         .enabled = s.enabled,
         .cache_disabled = s.cache_disabled,
+        .bypass_service_worker = s.bypass_service_worker,
         .max_post_data_size = s.max_post_data_size,
         .extra_headers = s.extra_headers,
         .rules = s.rules,
@@ -656,6 +683,7 @@ pub fn carryOut(session: *PageSession, carry: *Carry) void {
 pub fn carryIn(session: *PageSession, carry: *Carry) void {
     const s = &session.states.Network;
     s.cache_disabled = carry.cache_disabled;
+    s.bypass_service_worker = carry.bypass_service_worker;
     s.max_post_data_size = carry.max_post_data_size;
     freeHeaders(session);
     s.extra_headers = carry.extra_headers;

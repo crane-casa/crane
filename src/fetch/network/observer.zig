@@ -59,6 +59,11 @@ pub const Observer = struct {
     /// LOAD_BYPASS_CACHE). Asked as fetch begins.
     bypass_cache: ?*const fn (context: *anyopaque, request: *const InternalRequest) CacheBypass = null,
 
+    /// Whether the fetch goes past the service worker that would handle it
+    /// (DevTools' Network.setBypassServiceWorker; Chrome's skip_service_worker):
+    /// its service-workers mode is "none" then. Asked as fetch begins.
+    bypass_service_worker: ?*const fn (context: *anyopaque, request: *const InternalRequest) bool = null,
+
     /// Whether the host refuses the request, before anything of it goes out
     /// (DevTools' Network.setBlockedURLs). Asked as main fetch begins, for
     /// each URL the fetch comes to, and before main fetch's own checks -
@@ -240,6 +245,14 @@ pub const FailReason = enum {
 pub fn of(request: *const InternalRequest) ?*const Observer {
     const network = request.network orelse return null;
     return network.observerHere();
+}
+
+/// Whether `request`, which another thread is to fetch, goes past the service worker that
+/// would handle it: asked where its client is, on the Browser's thread.
+pub fn bypassesServiceWorker(request: *const InternalRequest) bool {
+    const observer = of(request) orelse return false;
+    const bypasses = observer.bypass_service_worker orelse return false;
+    return bypasses(observer.context, request);
 }
 
 /// Where a held response's whole body goes (`Interception.readBody`):

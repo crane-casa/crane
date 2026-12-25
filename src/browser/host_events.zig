@@ -33,6 +33,8 @@ pub const DialogAnswer = @import("html").navigation.user_prompts.DialogAnswer;
 pub const DialogKind = @import("html").navigation.user_prompts.Kind;
 /// A page asking for a new window (html.navigation.window_open).
 pub const WindowOpen = @import("html").navigation.window_open.Opened;
+/// A page's download, at one moment (html.navigation.download_events).
+pub const Download = @import("html").navigation.download_events.Change;
 /// A page opening a file chooser (html.navigation.file_chooser).
 pub const FileChooserOpening = @import("html").navigation.file_chooser.Opening;
 /// An open dialog as a host reads it from any thread
@@ -99,6 +101,11 @@ pub const Event = union(enum) {
     /// and navigable, the URL, the name and the features. tab_created
     /// follows when the window is made. BORROWED for the call.
     window_open: *const WindowOpen,
+    /// A page's download began, went on, is there or was canceled (CDP's
+    /// Browser.downloadWillBegin and downloadProgress). One that began ends
+    /// once, but for the Browser's own end, which nobody hears. BORROWED for
+    /// the call.
+    download: *const Download,
     /// Script reached, for the first time, the Window of a child navigable
     /// still on its initial about:blank (html_core BrowsingContext.
     /// touchedByScript): a host announces its main world context now, as
@@ -149,6 +156,10 @@ pub const Event = union(enum) {
 pub const Listener = struct {
     context: *anyopaque,
     on_event: *const fn (context: *anyopaque, event: *const Event) void,
+    /// The host is the external software that HTML hands a navigation's
+    /// download to: it has the response's whole body with `ready_to_commit`
+    /// (html.navigation.observer), and Crane saves nothing.
+    takes_downloads: bool = false,
 
     fn same(a: Listener, b: Listener) bool {
         return a.context == b.context and a.on_event == b.on_event;
