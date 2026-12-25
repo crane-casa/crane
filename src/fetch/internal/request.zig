@@ -774,6 +774,11 @@ pub const InternalRequest = struct {
     /// (http_fetch.safelistCheckMayApply).
     is_devtools_load: bool = false,
 
+    /// The request of an EventSource (HTML 9.2.2): what CDP's Network domain
+    /// calls it, and so what clients leave out when they wait for a page to
+    /// have nothing left to load - it stays open.
+    is_event_source: bool = false,
+
     /// Fetch "fetch" step 12 appended this request's `Accept` (its value is
     /// the user agent's default for the destination), and step 13 its
     /// `Accept-Language`. Chrome sends a default it adds in another place
@@ -912,6 +917,10 @@ pub const InternalRequest = struct {
     /// by itself once it is handed over (html.downloads). Who watches the
     /// fetch hears that the navigation ended there (FetchJob.observeHandover).
     makes_download: ?*const fn (response: *const InternalResponse) bool = null,
+    /// The `request_id` of the request whose CORS preflight this one is: what
+    /// a Browser's fetch observer is told of a preflight, a request of its own
+    /// (http_fetch.preflightRequest). Null for any other request.
+    preflight_of: ?u64 = null,
     /// The redirect-taint the hops this request's URL list no longer holds
     /// gave it: set when it is not "same-origin". Fetch computes a request's
     /// redirect-taint from its URL list; a copy that keeps only the
@@ -1329,6 +1338,7 @@ pub const InternalRequest = struct {
             .link_preload = self.link_preload,
             .is_favicon = self.is_favicon,
             .is_devtools_load = self.is_devtools_load,
+            .is_event_source = self.is_event_source,
             .speculative_preload = self.speculative_preload,
             .integrity_violation_reporter = self.integrity_violation_reporter,
             .coep_violation_reporter = self.coep_violation_reporter,

@@ -463,7 +463,7 @@ pub const AsyncFetch = struct {
         // response goes with it.
         if (self.held != null) {
             self.held = null;
-            if (self.job.observer()) |o| if (o.interception_dropped) |dropped| dropped(o.context, self.job.request.request_id);
+            if (self.job.observer()) |o| if (o.interception_dropped) |dropped| if (self.job.watchedRequest()) |watched| dropped(o.context, watched.request_id);
         }
         self.endBodyRead();
         if (self.held_pipe) |pipe| pipe.release();
@@ -664,6 +664,13 @@ pub const AsyncFetch = struct {
         }
     }
 
+    /// What the fetch's observer calls its request (Observer.
+    /// will_send_request, which was asked as the fetch began); 0 for one that it
+    /// does not name.
+    pub fn observedId(self: *const AsyncFetch) u64 {
+        return self.job.request.request_id;
+    }
+
     /// Hand the waiting request to the network now: the observer hears
     /// what is sent (Network.requestWillBeSentExtraInfo), and the transfer
     /// starts.
@@ -688,33 +695,33 @@ pub const AsyncFetch = struct {
         return .{
             .context = self,
             .resume_fn = resumeIntercepted,
-            .request_id = self.job.request.request_id,
+            .request_id = if (self.job.watchedRequest()) |watched| watched.request_id else 0,
             .stage = stage,
             .chain = self.hold_chain,
             .read_body_fn = if (stage == .response) readHeldBody else null,
         };
     }
 
-    /// The request stage: whether the observer holds `request`. A
-    /// CORS-preflight request is no request of the page's: never held.
+    /// The request stage: whether the observer holds `request`.
     fn holdRequest(self: *AsyncFetch, request: *const network.NetworkRequest) bool {
-        if (self.job.isPreflight() or self.job.isRetry()) return false;
+        if (self.job.isRetry()) return false;
+        const watched = self.job.watchedRequest() orelse return false;
         const o = self.job.observer() orelse return false;
         const intercept = o.intercept_request orelse return false;
         self.held = .request;
-        if (intercept(o.context, self.job.request, request, self.interceptionAt(.request))) return true;
+        if (intercept(o.context, watched, request, self.interceptionAt(.request))) return true;
         self.held = null;
         return false;
     }
 
     /// The response stage: whether the observer holds the network's answer.
     fn holdResponse(self: *AsyncFetch, answer: network.observer.NetworkAnswer) bool {
-        if (self.job.isPreflight()) return false;
+        const watched = self.job.watchedRequest() orelse return false;
         const request = self.job.pendingNetworkRequest() orelse return false;
         const o = self.job.observer() orelse return false;
         const intercept = o.intercept_response orelse return false;
         self.held = .response;
-        if (intercept(o.context, self.job.request, request, answer, self.interceptionAt(.response))) return true;
+        if (intercept(o.context, watched, request, answer, self.interceptionAt(.response))) return true;
         self.held = null;
         return false;
     }
@@ -805,7 +812,7 @@ pub const AsyncFetch = struct {
                 };
                 self.advance(self.job.resumeNetwork(response));
             },
-            .fail => |reason| self.advance(self.job.resumeNetwork(reason.networkError())),
+            .fail => |reason| self.advance(self.job.resumeNetwork(self.job.failedByClient(reason))),
         }
     }
 
@@ -858,7 +865,7 @@ pub const AsyncFetch = struct {
                 };
                 self.advance(self.job.resumeNetwork(response));
             },
-            .fail => |reason| self.advance(self.job.resumeNetwork(reason.networkError())),
+            .fail => |reason| self.advance(self.job.resumeNetwork(self.job.failedByClient(reason))),
             .@"continue", .auth => unreachable, // kept the body above
         }
     }

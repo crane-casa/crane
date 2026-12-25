@@ -228,7 +228,6 @@ pub fn getRequestPostData(session: *PageSession, params: N.getRequestPostData.Pa
     const data = resources.postData(id, &known);
     if (!known) return session.fail("No resource with given id was found");
     const bytes = data orelse return session.fail("No post data available for the request");
-    if (bytes.len == 0) return session.fail("No post data available for the request");
     const reported = try network_resources.reportedPostData(session.arena.?, bytes);
     return .{ .postData = reported.text, .base64Encoded = reported.base64 };
 }
