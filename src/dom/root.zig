@@ -388,6 +388,8 @@ pub const view_transitions = @import("view_transitions.zig");
 /// model asks of it - its ScriptRunner - and its module and import maps.
 pub const document_scripts = @import("document_scripts.zig");
 pub const document_modules = @import("document_modules.zig");
+/// A Document's import map, and the names that its modules have resolved.
+pub const import_map = @import("import_map.zig");
 /// A Document's browsing context's window, as a frame's parser sets it.
 pub const document_browsing_context = @import("document_browsing_context.zig");
 pub const element_references = @import("element_references.zig");

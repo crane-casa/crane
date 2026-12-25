@@ -3756,15 +3756,13 @@ const PendingModuleEvaluation = struct {
 /// HTML HostGetImportMetaProperties steps 4-6 in a worker -
 /// `HostHooks.importMetaResolve`: resolve a module specifier against
 /// `base_url` in the worker whose realm is `realm` (a worker global's import
-/// map is empty). OWNED (`allocator`), or null for the TypeError.
-fn importMetaResolve(host: ?*anyopaque, realm: runtime.Context, base_url: []const u8, specifier: []const u8, allocator: Allocator) ?[]u8 {
+/// map is empty). OWNED (`allocator`).
+fn importMetaResolve(host: ?*anyopaque, realm: runtime.Context, base_url: []const u8, specifier: []const u8, allocator: Allocator) ?engine.MetaResolution {
     const agent_host: *html_core.agent_host.AgentHost = @ptrCast(@alignCast(host orelse return null));
     const self: *WorkerHost = @alignCast(@fieldParentPtr("agent_host", agent_host));
     if (self.realm != realm) return null;
     const env = self.moduleEnvironment() orelse return null;
-    const url = module_script.resolve(&env, specifier, base_url) orelse return null;
-    defer env.context_instance.ctx.allocator.free(url);
-    return allocator.dupe(u8, url) catch null;
+    return module_script.metaResolution(&env, specifier, base_url, allocator);
 }
 
 /// FinishLoadingImportedModule for an import(): ends the host's hold on
@@ -3852,8 +3850,10 @@ fn loadImportedModule(
     if (!env.moduleTypeAllowed(module_type)) return refuseImport(realm, request, .{ .wrong_type = type_attribute orelse "" });
 
     // Steps 8-9: resolve a module specifier, or reject with its TypeError.
-    const url = module_script.resolve(&env, specifier, base_url) orelse
-        return refuseImport(realm, request, .{ .unresolved = specifier });
+    const url = switch (module_script.resolve(&env, specifier, base_url)) {
+        .url => |url| url,
+        .refused => |refusal| return refuseImport(realm, request, refusal),
+    };
     defer realm.allocator.free(url);
 
     // Step 14: fetch a single imported module script. A worker's goes

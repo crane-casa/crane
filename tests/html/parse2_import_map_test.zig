@@ -63,6 +63,11 @@ const Page = struct {
         for (rows) |row| try names.append(testing.allocator, row[0]);
         const asked = try self.text("ask({f}); ''", .{std.json.fmt(names.items, .{})});
         testing.allocator.free(asked);
+        try self.expectAnswers(rows);
+    }
+
+    /// Expects `answers`, once a script of the page has set them, to be those of `rows`.
+    fn expectAnswers(self: *Page, rows: []const Row) !void {
         const waiting = give_up.Deadline.default();
         while (true) {
             const done = try self.text("String(answers !== null)", .{});
@@ -146,6 +151,18 @@ fn whyANameHasNoAddress() !void {
         .{ "none", comptime unresolved("none", bare) },
         .{ "none/x.js", comptime unresolved("none/x.js", bare) },
     });
+    // import() and an `import` in a module say the same; around the name of the latter stands ", as in Chrome.
+    const said = try page.text(
+        \\answers = null; heard.length = 0;
+        \\document.body.append(Object.assign(document.createElement('script'), {{ type: 'module', textContent: 'import "nulled/x.js"' }}));
+        \\addEventListener('error', () => import('dir/../x.js').catch((e) => import('nulled').catch((f) => answers = [heard[0], e.message, f.message])), {{ once: true }}); ''
+    , .{});
+    testing.allocator.free(said);
+    try page.expectAnswers(&.{
+        .{ "import \"nulled/x.js\"", "TypeError: Failed to resolve module specifier \"nulled/x.js\". The import map has no address for 'nulled/'." },
+        .{ "import('dir/../x.js')", "Failed to resolve module specifier 'dir/../x.js'. It leaves the folder that the import map gives for 'dir/'." },
+        .{ "import('nulled')", "Failed to resolve module specifier 'nulled'. The import map has no address for 'nulled'." },
+    });
 }
 
 /// "Merge existing and new import maps". Its step 6.1.1 drops a new name that BEGINS WITH a resolved one; the example below it, and Chrome and
@@ -189,13 +206,13 @@ fn aFurtherMap() !void {
 fn aMapThatCannotBeRead() !void {
     var page: Page = try .init();
     defer page.deinit();
-    try page.addMap("{bad", "SyntaxError: Failed to parse an import map: it is no JSON.");
-    try page.addMap("[]", "TypeError: Failed to parse an import map: it is no JSON object.");
-    try page.addMap("null", "TypeError: Failed to parse an import map: it is no JSON object.");
-    try page.addMap("{\"imports\": []}", "TypeError: Failed to parse an import map: its \"imports\" are no JSON object.");
-    try page.addMap("{\"scopes\": 1}", "TypeError: Failed to parse an import map: its \"scopes\" are no JSON object.");
-    try page.addMap("{\"scopes\": {\"/\": 5}}", "TypeError: Failed to parse an import map: its scope \"/\" is no JSON object.");
-    try page.addMap("{\"integrity\": []}", "TypeError: Failed to parse an import map: its \"integrity\" is no JSON object.");
+    try page.addMap("{bad", "SyntaxError: Failed to parse import map: it is no JSON.");
+    try page.addMap("[]", "TypeError: Failed to parse import map: it is no JSON object.");
+    try page.addMap("null", "TypeError: Failed to parse import map: it is no JSON object.");
+    try page.addMap("{\"imports\": []}", "TypeError: Failed to parse import map: its \"imports\" are no JSON object.");
+    try page.addMap("{\"scopes\": 1}", "TypeError: Failed to parse import map: its \"scopes\" are no JSON object.");
+    try page.addMap("{\"scopes\": {\"/\": 5}}", "TypeError: Failed to parse import map: its scope \"/\" is no JSON object.");
+    try page.addMap("{\"integrity\": []}", "TypeError: Failed to parse import map: its \"integrity\" is no JSON object.");
     try page.addMap("{\"import\": {}}", "nothing");
     try page.addMap("{\"imports\": {\"a\": \"/a.js\"}}", "nothing");
     try page.expect(&.{.{ "a", "/a.js" }});

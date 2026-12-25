@@ -166,7 +166,7 @@ const rows_of_modules = [_]Row{
     .{ "import('none')", "TypeError: Failed to resolve module specifier 'none'. A relative one starts with '/', './' or '../'." },
     .{ "import('https://[')", "TypeError: Failed to resolve module specifier 'https://['." },
     .{ "import('/none.js', { with: { type: 'x' } })", "TypeError: 'x' is not a type of module that can be imported here." },
-    .{ "ofModule(\"import 'none';\")", "TypeError: Failed to resolve module specifier 'none'. A relative one starts with '/', './' or '../'." },
+    .{ "ofModule(\"import 'none';\")", "TypeError: Failed to resolve module specifier \"none\". A relative one starts with '/', './' or '../'." },
     .{ "ofModule(\"import '/none.js' with { type: 'x' };\")", "TypeError: 'x' is not a type of module that can be imported here." },
     .{ "ofWorker(\"import('https://parse2-texts.test/none.js')\")", "TypeError: Failed to fetch dynamically imported module: https://parse2-texts.test/none.js" },
     .{ "ofWorker(\"import('none')\")", "TypeError: Failed to resolve module specifier 'none'. A relative one starts with '/', './' or '../'." },

@@ -5533,8 +5533,9 @@ pub const ProtocolDynamicImportDispatch = *const fn (
 pub const ProtocolImportMetaUrlDispatch = *const fn (isolate: *Isolate, module: *Module, identity_hash: c_int, len: *usize) callconv(.c) ?[*]const u8;
 
 /// The protocol's import.meta.resolve dispatcher (HostGetImportMetaProperties
-/// step 4.2): the serialized URL (malloc'd, the caller frees it) or null.
-pub const ProtocolImportMetaResolveDispatch = *const fn (isolate: *Isolate, context: *Context, base_url: [*]const u8, base_url_len: usize, specifier: [*]const u8, specifier_len: usize, len: *usize) callconv(.c) ?[*]u8;
+/// step 4.2): the serialized URL, or with `refused` set the message of the
+/// TypeError (malloc'd, the caller frees it); or null.
+pub const ProtocolImportMetaResolveDispatch = *const fn (isolate: *Isolate, context: *Context, base_url: [*]const u8, base_url_len: usize, specifier: [*]const u8, specifier_len: usize, len: *usize, refused: *bool) callconv(.c) ?[*]u8;
 
 /// The process's import() and import.meta dispatchers: once, while the process
 /// starts (protocol_agents.initializeEngine), never per agent.

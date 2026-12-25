@@ -38,6 +38,7 @@ const fetch = @import("fetch");
 const script_request = @import("script_request.zig");
 const engine = @import("engine");
 const dictionaries = @import("dictionaries");
+const import_map = @import("dom").import_map;
 // "UTF-8 decode" of a CSS module's body.
 const css_rules = @import("css").rules;
 
@@ -300,10 +301,11 @@ pub const Environment = struct {
     /// records are made in.
     context_instance: *runtime.Instance,
     map: ModuleMap,
-    /// The document's import map lookup: the mapped URL for `specifier`
-    /// (borrowed), or null when the import map does not mention it. Called
-    /// with `map.context`, the document.
-    resolveImportFn: ?*const fn (context: *anyopaque, specifier: []const u8, base_url: []const u8) ?[]const u8 = null,
+    /// The document's import map (dom.document_modules `findImport`,
+    /// `noteResolved`), called with `map.context`, the document. Null: the
+    /// settings object has none (a worker's, a ShadowRealm's).
+    findImportFn: ?*const fn (context: *anyopaque, name: []const u8, base_url: []const u8, in_folders: bool) ?import_map.Match = null,
+    noteResolvedFn: ?*const fn (context: *anyopaque, base_url: []const u8, name: []const u8, in_folders: bool) void = null,
     resolveIntegrityFn: ?*const fn (context: *anyopaque, url: []const u8) ?[]const u8 = null,
 
     /// The realm the records are made in, when it is not the document's: a
@@ -581,22 +583,63 @@ fn makeError(env: *const Environment, kind: ErrorKind, message: []const u8) ?eng
 /// Why a module is not had, with the value that it is about (GitHub #1359). BORROWED.
 pub const Refusal = union(enum) {
     /// A specifier that "resolve a module specifier" throws for.
-    unresolved: []const u8,
+    unresolved: Unresolved,
     /// The `type` of an import attribute, where "module type allowed" is false.
     wrong_type: []const u8,
     /// The address of the module that an import() asked for. It stands whole behind Chrome's words (dynamic_module_resolver.cc):
     /// programs take it from there to ask again.
     not_fetched: []const u8,
 
-    /// The TypeError that the page gets, of `realm` (OWNED); null with no memory for it.
-    pub fn typeError(self: Refusal, realm: runtime.Context) ?engine.Owned {
-        const allocator = realm.allocator;
-        const text = switch (self) {
-            .unresolved => |specifier| std.fmt.allocPrint(allocator, "Failed to resolve module specifier '{s}'.{s}", .{ specifier, if (isBare(specifier)) " A relative one starts with '/', './' or '../'." else "" }),
+    pub const Unresolved = struct {
+        specifier: []const u8,
+        why: union(enum) {
+            /// It is no address, and no import map has it.
+            unknown,
+            /// The import map's entry of this name, or of this folder that it is in, is null.
+            blocked: []const u8,
+            /// The address is not in the folder that the import map gives for this one.
+            leaves: []const u8,
+            /// What follows this folder is no address in the one that the import map gives for it.
+            unparsable: []const u8,
+        } = .unknown,
+
+        /// The words, OWNED. `quote` stands around the names: Chrome has ' for import() and " for an `import` in a module, and programs match on it.
+        fn message(self: Unresolved, allocator: std.mem.Allocator, quote: u8) error{OutOfMemory}![]u8 {
+            const q = quote;
+            return switch (self.why) {
+                .unknown => std.fmt.allocPrint(allocator, "Failed to resolve module specifier {c}{s}{c}.{s}", .{ q, self.specifier, q, if (isBare(self.specifier)) " A relative one starts with '/', './' or '../'." else "" }),
+                .blocked => |entry| std.fmt.allocPrint(allocator, "Failed to resolve module specifier {c}{s}{c}. The import map has no address for '{s}'.", .{ q, self.specifier, q, entry }),
+                .leaves => |folder| std.fmt.allocPrint(allocator, "Failed to resolve module specifier {c}{s}{c}. It leaves the folder that the import map gives for '{s}'.", .{ q, self.specifier, q, folder }),
+                .unparsable => |folder| std.fmt.allocPrint(allocator, "Failed to resolve module specifier {c}{s}{c}. What follows '{s}' makes no address in the folder that the import map gives for it.", .{ q, self.specifier, q, folder }),
+            };
+        }
+    };
+
+    /// The words of the TypeError, OWNED (`allocator`).
+    pub fn message(self: Refusal, allocator: std.mem.Allocator) error{OutOfMemory}![]u8 {
+        return switch (self) {
+            .unresolved => |unresolved| unresolved.message(allocator, '\''),
             .wrong_type => |attribute| std.fmt.allocPrint(allocator, "'{s}' is not a type of module that can be imported here.", .{attribute}),
             .not_fetched => |url| std.fmt.allocPrint(allocator, "Failed to fetch dynamically imported module: {s}", .{url}),
-        } catch return null;
-        defer allocator.free(text);
+        };
+    }
+
+    /// The TypeError that the page gets, of `realm` (OWNED); null with no memory for it.
+    pub fn typeError(self: Refusal, realm: runtime.Context) ?engine.Owned {
+        return errorOf(realm, self.message(realm.allocator) catch return null);
+    }
+
+    /// `typeError` for what a module script imports, not a call of import().
+    fn typeErrorOfModule(self: Refusal, realm: runtime.Context) ?engine.Owned {
+        return errorOf(realm, switch (self) {
+            .unresolved => |unresolved| unresolved.message(realm.allocator, '"') catch return null,
+            else => self.message(realm.allocator) catch return null,
+        });
+    }
+
+    /// Takes `text`, of the realm's allocator.
+    fn errorOf(realm: runtime.Context, text: []u8) ?engine.Owned {
+        defer realm.allocator.free(text);
         return engine.createSimpleException(realm, .TypeError, text) catch null;
     }
 
@@ -796,23 +839,73 @@ fn isJsonMimeTypeEssence(essence: []const u8) bool {
 /// Resolve a module specifier.
 ///
 /// Spec: https://html.spec.whatwg.org/multipage/webappapis.html#resolve-a-module-specifier
-/// Returns an owned URL (env.context_instance.ctx.allocator), or null where
-/// the spec throws its TypeError.
-fn resolveModuleSpecifier(env: *const Environment, specifier: []const u8, base_url: []const u8) ?[]const u8 {
-    // Steps 4-5: URL-like specifiers are normalized before the map lookup.
-    // In particular, importing import.meta.resolve()'s result applies the map
-    // again, using that absolute URL as the normalized specifier.
+///
+/// The map's part of it - which entry, of which scope - is import_map.ImportMap's
+/// `find`; the URLs are made here.
+pub fn resolve(env: *const Environment, specifier: []const u8, base_url: []const u8) Resolution {
+    const allocator = env.context_instance.ctx.allocator;
+    // Steps 7-8: a specifier that is a URL is looked for as that URL,
+    // serialized - so importing what import.meta.resolve() gave asks the map
+    // again.
     const as_url = resolveUrlLikeModuleSpecifier(env, specifier, base_url);
-    const normalized = as_url orelse specifier;
-    if (env.resolveImportFn) |resolveImport| {
-        if (resolveImport(env.map.context, normalized, base_url)) |mapped| {
-            defer if (as_url) |url| env.context_instance.ctx.allocator.free(url);
-            return parseUrl(env, mapped, "");
-        }
-    }
+    const name = as_url orelse specifier;
+    // "Resolve an imports match", step 1.2: a folder's entry is for bare
+    // names and for special URLs.
+    const in_folders = if (as_url) |url| isSpecial(url) else true;
+    // Steps 9-11, with the rest of "resolve an imports match".
+    const match = if (env.findImportFn) |find| find(env.map.context, name, base_url, in_folders) else null;
+    const mapped: ?[]const u8 = if (match) |found| switch (found) {
+        // Steps 1.1.2-3.
+        .address => |address| allocator.dupe(u8, address) catch return refused(allocator, as_url, specifier, .unknown),
+        // Steps 1.1.1 and 1.2.1.
+        .blocked => |entry| return refused(allocator, as_url, specifier, .{ .blocked = entry }),
+        .within => |within| mapped: {
+            // Steps 1.2.3-6.
+            const url = parseUrl(env, within.rest, within.address) orelse return refused(allocator, as_url, specifier, .{ .unparsable = within.folder });
+            // Step 1.2.8.
+            if (std.mem.startsWith(u8, url, within.address)) break :mapped url;
+            allocator.free(url);
+            return refused(allocator, as_url, specifier, .{ .leaves = within.folder });
+        },
+    } else null;
+    // Step 12: with no entry for it, what the specifier is by itself.
+    const url = mapped orelse as_url orelse return .{ .refused = .{ .unresolved = .{ .specifier = specifier } } };
+    defer if (mapped != null) if (as_url) |own| allocator.free(own);
+    // Step 13.1.
+    if (env.noteResolvedFn) |note| note(env.map.context, base_url, name, in_folders);
+    return .{ .url = url };
+}
 
-    // Step 9: with no mapping, use the URL-like resolution, if any.
-    return as_url;
+/// `resolve`'s answer for import.meta.resolve() (`HostHooks.importMetaResolve`), OWNED by `allocator`; null with no memory for it.
+pub fn metaResolution(env: *const Environment, specifier: []const u8, base_url: []const u8, allocator: std.mem.Allocator) ?engine.MetaResolution {
+    switch (resolve(env, specifier, base_url)) {
+        .url => |url| {
+            defer env.context_instance.ctx.allocator.free(url);
+            return .{ .url = allocator.dupe(u8, url) catch return null };
+        },
+        .refused => |refusal| return .{ .refused = refusal.message(allocator) catch return null },
+    }
+}
+
+/// What "resolve a module specifier" gives.
+pub const Resolution = union(enum) {
+    /// A serialized URL, OWNED (`env.context_instance.ctx.allocator`).
+    url: []const u8,
+    /// The TypeError that the specification throws: BORROWS from the
+    /// specifier and from the document's import map.
+    refused: Refusal,
+};
+
+/// `resolve`'s answer for a name that the import map has and gives no address, with what it made of the specifier freed.
+fn refused(allocator: std.mem.Allocator, as_url: ?[]const u8, specifier: []const u8, why: @FieldType(Refusal.Unresolved, "why")) Resolution {
+    if (as_url) |url| allocator.free(url);
+    return .{ .refused = .{ .unresolved = .{ .specifier = specifier, .why = why } } };
+}
+
+/// Whether the serialized URL `url` is special (URL 4.2).
+fn isSpecial(url: []const u8) bool {
+    const colon = std.mem.indexOfScalar(u8, url, ':') orelse return false;
+    return @import("url").special_schemes.isSpecialScheme(url[0..colon]);
 }
 
 /// Spec: https://html.spec.whatwg.org/multipage/webappapis.html#resolving-a-url-like-module-specifier
@@ -904,12 +997,6 @@ pub fn moduleTypeFromAttribute(type_attribute: ?[]const u8) ?ModuleType {
     // attribute it is no type at all (module type from module request step
     // 2.1), and neither is anything else.
     return null;
-}
-
-/// Resolve a module specifier against `base_url`. Returns an owned URL
-/// (env.context_instance.ctx.allocator), or null where the spec throws.
-pub fn resolve(env: *const Environment, specifier: []const u8, base_url: []const u8) ?[]const u8 {
-    return resolveModuleSpecifier(env, specifier, base_url);
 }
 
 /// The graph an import() loads: fetch a single imported module script of
@@ -1429,10 +1516,13 @@ pub const AsyncModuleLoader = struct {
             // HostLoadImportedModule validates ALL this module's requests
             // before fetching any of them, in their source order.
             for (requests) |request| {
-                const url = resolveModuleSpecifier(env, request.specifier, script.base_url) orelse {
-                    script.validation_error = Refusal.typeError(.{ .unresolved = request.specifier }, env.realm());
-                    if (script.validation_error == null) self.failed = true;
-                    return;
+                const url = switch (resolve(env, request.specifier, script.base_url)) {
+                    .url => |url| url,
+                    .refused => |refusal| {
+                        script.validation_error = refusal.typeErrorOfModule(env.realm());
+                        if (script.validation_error == null) self.failed = true;
+                        return;
+                    },
                 };
                 const module_type = moduleTypeFromAttribute(request.type_attribute) orelse {
                     env.context_instance.ctx.allocator.free(url);
@@ -1863,8 +1953,10 @@ fn loadRequestedModules(env: *const Environment, script: *ModuleScript) ?LoadFai
 
     for (module_requests) |request| {
         // Steps 7.1.2-7.1.3: resolve a module specifier, or TypeError.
-        const url = resolveModuleSpecifier(env, request.specifier, script.base_url) orelse
-            return refuse(env, .{ .unresolved = request.specifier });
+        const url = switch (resolve(env, request.specifier, script.base_url)) {
+            .url => |url| url,
+            .refused => |refusal| return refuse(env, refusal),
+        };
 
         // Steps 7.1.4-7.1.5: module type from module request; "module type
         // allowed" admits javascript-or-wasm, css and json in a Window.
@@ -1922,7 +2014,7 @@ const Request = struct {
 };
 
 fn refuse(env: *const Environment, refusal: Refusal) LoadFailure {
-    return .{ .rethrow = refusal.typeError(env.realm()) orelse return .fetch_failed };
+    return .{ .rethrow = refusal.typeErrorOfModule(env.realm()) orelse return .fetch_failed };
 }
 
 /// The graph a Link resolves in, for the host's resolve: the root the walk

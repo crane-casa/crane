@@ -6922,6 +6922,7 @@ pub fn setContentType(instance: *runtime.Instance, content_type: []const u8) !vo
 
 const dom_document_scripts = @import("dom").document_scripts;
 const dom_document_modules = @import("dom").document_modules;
+const dom_import_map = @import("dom").import_map;
 const dom_document_browsing_context = @import("dom").document_browsing_context;
 
 /// Install the hooks html's script processing model reaches a Document's
@@ -6943,12 +6944,9 @@ fn installScriptHooks() void {
         .get_module = &getModule,
         .set_module = &setModuleStep,
         .set_module_dispose_function = &setModuleDisposeFunction,
-        .import_map_acquired = &hasImportMapAcquired,
-        .acquire_import_map = &setImportMapAcquired,
-        .add_import_mapping = &addImportMappingStep,
-        .add_scoped_import_mapping = &addScopedImportMappingStep,
-        .resolve_import_specifier = &resolveImportSpecifier,
-        .add_integrity_mapping = &addIntegrityMappingStep,
+        .merge_import_map = &mergeImportMapStep,
+        .find_import = &findImportStep,
+        .note_resolved = &noteResolvedStep,
         .resolve_module_integrity = &resolveModuleIntegrityStep,
         .get_loader = &moduleLoaderOf,
         .set_loader = &setModuleLoader,
@@ -7007,31 +7005,31 @@ fn visitRealmModuleLoaders(realm: runtime.Context, visit: dom_document_modules.V
     }
 }
 
-fn addImportMappingStep(instance: *runtime.Instance, specifier: []const u8, resolved_url: []const u8) dom_document_modules.Error!void {
-    return addImportMapping(instance, specifier, resolved_url);
-}
-
-/// HTML merge existing and new import maps step 5. A later map never
-/// replaces an entry, including one whose integrity is the empty string.
-fn addIntegrityMappingStep(instance: *runtime.Instance, url: []const u8, integrity: []const u8) dom_document_modules.Error!void {
+/// dom.document_modules: "merge existing and new import maps".
+fn mergeImportMapStep(instance: *runtime.Instance, map: *dom_import_map.ImportMap) dom_document_modules.Error!void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const rare = try internal.ensureRareData(instance);
-    if (rare.import_map_integrity.contains(url)) return;
-    const owned_url = try internal.allocator.dupe(u8, url);
-    errdefer internal.allocator.free(owned_url);
-    const owned_integrity = try internal.allocator.dupe(u8, integrity);
-    errdefer internal.allocator.free(owned_integrity);
-    try rare.import_map_integrity.put(owned_url, owned_integrity);
+    return rare.import_map.merge(internal.allocator, map, &rare.resolved_names);
+}
+
+/// dom.document_modules: what the import map says of `name`. No map was ever added, and no module resolved a name: nothing.
+fn findImportStep(instance: *runtime.Instance, name: []const u8, base: []const u8, in_folders: bool) ?dom_import_map.Match {
+    const internal = getInternal(instance) orelse return null;
+    const rare = internal.rareData() orelse return null;
+    return rare.import_map.find(name, base, in_folders);
+}
+
+/// dom.document_modules: "add module to resolved module set".
+fn noteResolvedStep(instance: *runtime.Instance, base: []const u8, name: []const u8, in_folders: bool) dom_document_modules.Error!void {
+    const internal = getInternal(instance) orelse return error.InvalidStateError;
+    const rare = try internal.ensureRareData(instance);
+    return rare.resolved_names.add(internal.allocator, base, name, in_folders);
 }
 
 fn resolveModuleIntegrityStep(instance: *runtime.Instance, url: []const u8) ?[]const u8 {
     const internal = getInternal(instance) orelse return null;
     const rare = internal.rareData() orelse return null;
-    return rare.import_map_integrity.get(url);
-}
-
-fn addScopedImportMappingStep(instance: *runtime.Instance, scope_prefix: []const u8, specifier: []const u8, resolved_url: []const u8) dom_document_modules.Error!void {
-    return addScopedImportMapping(instance, scope_prefix, specifier, resolved_url);
+    return rare.import_map.integrity.get(url);
 }
 
 // =============================================================================
@@ -7216,124 +7214,6 @@ pub fn setModuleDisposeFunction(instance: *runtime.Instance, dispose_fn: ?dom_do
     if (getInternal(instance)) |internal| {
         internal.dispose_module_fn = dispose_fn;
     }
-}
-
-// =============================================================================
-// Import Map Management (HTML Standard §8.1.6)
-// =============================================================================
-
-/// Check if import map has been acquired
-/// Spec: https://html.spec.whatwg.org/multipage/webappapis.html#import-map
-///
-/// Once an import map is acquired, subsequent import maps are ignored.
-pub fn hasImportMapAcquired(instance: *runtime.Instance) bool {
-    const internal = getInternal(instance) orelse return false;
-    return internal.import_map_acquired;
-}
-
-/// Mark import map as acquired
-pub fn setImportMapAcquired(instance: *runtime.Instance) void {
-    if (getInternal(instance)) |internal| {
-        internal.import_map_acquired = true;
-    }
-}
-
-/// Add an import mapping
-/// Spec: https://html.spec.whatwg.org/multipage/webappapis.html#import-map
-///
-/// Maps a bare specifier to a resolved URL.
-pub fn addImportMapping(instance: *runtime.Instance, specifier: []const u8, resolved_url: []const u8) !void {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const rare = try internal.ensureRareData(instance);
-
-    // Clone strings for storage
-    const owned_specifier = try internal.allocator.dupe(u8, specifier);
-    errdefer internal.allocator.free(owned_specifier);
-
-    const owned_url = try internal.allocator.dupe(u8, resolved_url);
-    errdefer internal.allocator.free(owned_url);
-
-    // An existing mapping is replaced in its slot - the new key is equal to
-    // the old one, so it hashes the same - rather than removed and put
-    // again: nothing is ever removed from the map, so it leaves no
-    // tombstone (tools/lint_tombstones.zig).
-    if (rare.import_map_imports.getEntry(specifier)) |entry| {
-        internal.allocator.free(entry.value_ptr.*);
-        internal.allocator.free(entry.key_ptr.*);
-        entry.key_ptr.* = owned_specifier;
-        entry.value_ptr.* = owned_url;
-        return;
-    }
-
-    try rare.import_map_imports.put(owned_specifier, owned_url);
-}
-
-/// Resolve an import specifier using the import map
-/// Spec: https://html.spec.whatwg.org/multipage/webappapis.html#resolve-a-module-specifier
-///
-/// Returns the resolved URL if found in the import map, null otherwise.
-pub fn resolveImportSpecifier(instance: *runtime.Instance, specifier: []const u8, referrer_url: []const u8) ?[]const u8 {
-    const internal = getInternal(instance) orelse return null;
-    // No mapping was ever added: no import map to resolve with.
-    const rare = internal.rareData() orelse return null;
-
-    // Step 1: Check scopes (more specific takes precedence)
-    // Find the longest matching scope prefix
-    var best_scope: ?[]const u8 = null;
-    var best_scope_len: usize = 0;
-
-    var scope_it = rare.import_map_scopes.keyIterator();
-    while (scope_it.next()) |scope_key| {
-        if (std.mem.startsWith(u8, referrer_url, scope_key.*)) {
-            if (scope_key.len > best_scope_len) {
-                best_scope = scope_key.*;
-                best_scope_len = scope_key.len;
-            }
-        }
-    }
-
-    // Check the matching scope's mappings
-    if (best_scope) |scope| {
-        if (rare.import_map_scopes.get(scope)) |scope_map| {
-            if (scope_map.get(specifier)) |resolved| {
-                return resolved;
-            }
-        }
-    }
-
-    // Step 2: Check top-level imports
-    return rare.import_map_imports.get(specifier);
-}
-
-/// Add a scoped import mapping
-/// Spec: https://html.spec.whatwg.org/multipage/webappapis.html#import-map
-pub fn addScopedImportMapping(
-    instance: *runtime.Instance,
-    scope_prefix: []const u8,
-    specifier: []const u8,
-    resolved_url: []const u8,
-) !void {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const rare = try internal.ensureRareData(instance);
-
-    // Get or create the scope map
-    const scope_map_ptr = rare.import_map_scopes.getPtr(scope_prefix) orelse blk: {
-        const owned_scope = try internal.allocator.dupe(u8, scope_prefix);
-        errdefer internal.allocator.free(owned_scope);
-
-        const new_map = std.StringHashMap([]const u8).init(internal.allocator);
-        try rare.import_map_scopes.put(owned_scope, new_map);
-        break :blk rare.import_map_scopes.getPtr(scope_prefix).?;
-    };
-
-    // Clone strings for storage
-    const owned_specifier = try internal.allocator.dupe(u8, specifier);
-    errdefer internal.allocator.free(owned_specifier);
-
-    const owned_url = try internal.allocator.dupe(u8, resolved_url);
-    errdefer internal.allocator.free(owned_url);
-
-    try scope_map_ptr.put(owned_specifier, owned_url);
 }
 
 // =============================================================================

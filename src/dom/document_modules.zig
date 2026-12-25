@@ -34,6 +34,8 @@ pub const ModuleDisposeFn = *const fn (key: []const u8, module: *anyopaque) void
 pub const DisposeFn = *const fn (module: *anyopaque) void;
 pub const VisitLoaderFn = *const fn (loader: *anyopaque, data: ?*anyopaque) void;
 
+const import_map = @import("import_map.zig");
+
 /// What Document supplies.
 pub const Implementation = struct {
     /// The allocator the document's module scripts are made with; null for
@@ -43,12 +45,9 @@ pub const Implementation = struct {
     /// Stores `module` under `key`, disposing of any module it replaces.
     set_module: *const fn (document: *runtime.Instance, key: []const u8, module: *anyopaque) Error!void,
     set_module_dispose_function: *const fn (document: *runtime.Instance, dispose: ?ModuleDisposeFn) void,
-    import_map_acquired: *const fn (document: *runtime.Instance) bool,
-    acquire_import_map: *const fn (document: *runtime.Instance) void,
-    add_import_mapping: *const fn (document: *runtime.Instance, specifier: []const u8, resolved_url: []const u8) Error!void,
-    add_scoped_import_mapping: *const fn (document: *runtime.Instance, scope_prefix: []const u8, specifier: []const u8, resolved_url: []const u8) Error!void,
-    resolve_import_specifier: *const fn (document: *runtime.Instance, specifier: []const u8, referrer_url: []const u8) ?[]const u8,
-    add_integrity_mapping: ?*const fn (document: *runtime.Instance, url: []const u8, integrity: []const u8) Error!void = null,
+    merge_import_map: *const fn (document: *runtime.Instance, map: *import_map.ImportMap) Error!void,
+    find_import: *const fn (document: *runtime.Instance, name: []const u8, base: []const u8, in_folders: bool) ?import_map.Match,
+    note_resolved: *const fn (document: *runtime.Instance, base: []const u8, name: []const u8, in_folders: bool) Error!void,
     resolve_module_integrity: ?*const fn (document: *runtime.Instance, url: []const u8) ?[]const u8 = null,
     get_loader: ?*const fn (document: *runtime.Instance) ?*anyopaque = null,
     set_loader: ?*const fn (document: *runtime.Instance, loader: *anyopaque, dispose: DisposeFn) Error!void = null,
@@ -111,43 +110,23 @@ pub fn visitRealmLoaders(realm: runtime.Context, visit: VisitLoaderFn, data: ?*a
     visit_loaders(realm, visit, data);
 }
 
-/// Whether `document` already took an import map (later ones are ignored).
-pub fn importMapAcquired(document: *runtime.Instance) bool {
-    const impl = implementation.get() orelse return false;
-    return impl.import_map_acquired(document);
-}
-
-/// Mark `document`'s import map as acquired.
-pub fn acquireImportMap(document: *runtime.Instance) void {
-    const impl = implementation.get() orelse return;
-    impl.acquire_import_map(document);
-}
-
-/// Map `specifier` to `resolved_url` in `document`'s import map.
-pub fn addImportMapping(document: *runtime.Instance, specifier: []const u8, resolved_url: []const u8) Error!void {
+/// HTML "merge existing and new import maps", given `document`'s Window and `map`, which is emptied. Its strings are of the document's `allocator`.
+pub fn mergeImportMap(document: *runtime.Instance, map: *import_map.ImportMap) Error!void {
     const impl = implementation.get() orelse return error.InvalidStateError;
-    return impl.add_import_mapping(document, specifier, resolved_url);
+    return impl.merge_import_map(document, map);
 }
 
-/// Map `specifier` to `resolved_url` for the scope `scope_prefix` in
-/// `document`'s import map.
-pub fn addScopedImportMapping(document: *runtime.Instance, scope_prefix: []const u8, specifier: []const u8, resolved_url: []const u8) Error!void {
-    const impl = implementation.get() orelse return error.InvalidStateError;
-    return impl.add_scoped_import_mapping(document, scope_prefix, specifier, resolved_url);
-}
-
-/// `specifier` resolved through `document`'s import map for a script at
-/// `referrer_url`, or null when no mapping applies. Borrowed from the map.
-pub fn resolveImportSpecifier(document: *runtime.Instance, specifier: []const u8, referrer_url: []const u8) ?[]const u8 {
+/// What `name` stands for by `document`'s import map in a script of `base`, or null where the map says nothing of it: "resolve a module specifier",
+/// steps 10 and 11 (import_map.ImportMap.find). BORROWED from the map until the next merge.
+pub fn findImport(document: *runtime.Instance, name: []const u8, base: []const u8, in_folders: bool) ?import_map.Match {
     const impl = implementation.get() orelse return null;
-    return impl.resolve_import_specifier(document, specifier, referrer_url);
+    return impl.find_import(document, name, base, in_folders);
 }
 
-/// HTML merge existing and new import maps step 5: existing entries win.
-pub fn addIntegrityMapping(document: *runtime.Instance, url: []const u8, integrity: []const u8) Error!void {
+/// HTML "add module to resolved module set": a script of `base` has resolved `name`, which no later import map changes.
+pub fn noteResolved(document: *runtime.Instance, base: []const u8, name: []const u8, in_folders: bool) Error!void {
     const impl = implementation.get() orelse return error.InvalidStateError;
-    const add = impl.add_integrity_mapping orelse return error.InvalidStateError;
-    return add(document, url, integrity);
+    return impl.note_resolved(document, base, name, in_folders);
 }
 
 /// HTML resolve a module integrity metadata. The slice is borrowed for the
@@ -165,6 +144,5 @@ test "without an installed implementation a document has no module map" {
     var document: runtime.Instance = undefined;
     try std.testing.expect(allocator(&document) == null);
     try std.testing.expect(getModule(&document, "javascript-or-wasm:https://example.test/m.js") == null);
-    try std.testing.expect(!importMapAcquired(&document));
-    try std.testing.expect(resolveImportSpecifier(&document, "a", "https://example.test/") == null);
+    try std.testing.expect(findImport(&document, "a", "https://example.test/", true) == null);
 }

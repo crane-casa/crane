@@ -6,12 +6,16 @@ const runtime = @import("runtime");
 const modules = dom.document_modules;
 
 fn resolve(document: *runtime.Instance, url: []const u8) []const u8 {
-    if (comptime @hasDecl(modules, "resolveModuleIntegrity")) return modules.resolveModuleIntegrity(document, url) orelse "";
-    return "";
+    return modules.resolveModuleIntegrity(document, url) orelse "";
 }
 
+/// An import map of one integrity entry, made part of the document's.
 fn add(document: *runtime.Instance, url: []const u8, metadata: []const u8) !void {
-    if (comptime @hasDecl(modules, "addIntegrityMapping")) return modules.addIntegrityMapping(document, url, metadata);
+    const allocator = modules.allocator(document) orelse return error.NoDocument;
+    var map: dom.import_map.ImportMap = .{};
+    defer map.deinit(allocator);
+    try map.putIntegrity(allocator, url, metadata, .replace);
+    return modules.mergeImportMap(document, &map);
 }
 
 const Trial = struct {

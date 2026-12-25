@@ -28276,9 +28276,10 @@ typedef void (*ProtocolDynamicImportDispatch)(
     Global<Promise::Resolver>* resolver
 );
 typedef const char* (*ProtocolImportMetaUrlDispatch)(Isolate* isolate, Global<Module>* module, int identity_hash, size_t* len);
-/// import.meta.resolve's steps after ToString: the serialized URL (malloc'd,
-/// the caller frees it) or null for failure.
-typedef char* (*ProtocolImportMetaResolveDispatch)(Isolate* isolate, Global<Context>* context, const char* base_url, size_t base_url_len, const char* specifier, size_t specifier_len, size_t* len);
+/// import.meta.resolve's steps after ToString: the serialized URL, or with
+/// `refused` set the message of the TypeError (malloc'd, the caller frees it);
+/// or null.
+typedef char* (*ProtocolImportMetaResolveDispatch)(Isolate* isolate, Global<Context>* context, const char* base_url, size_t base_url_len, const char* specifier, size_t specifier_len, size_t* len, bool* refused);
 
 // process-wide: the one Zig dispatcher (protocol_modules.onDynamicImport) every agent's isolate calls, finding its agent by isolate; set at process start (protocol_agents.initializeEngine), never per agent (createAgent wrote it on each agent's thread: tsanfix1, F1). Atomic, as g_protocol_promise_dispatch.
 static std::atomic<ProtocolDynamicImportDispatch> g_protocol_dynamic_import{nullptr};
@@ -28363,18 +28364,25 @@ static void ProtocolImportMetaResolve(const FunctionCallbackInfo<Value>& info) {
     String::Utf8Value specifier_utf8(isolate, specifier);
     Global<Context> realm(isolate, context);
     size_t len = 0;
-    char* url = dispatch
-        ? dispatch(isolate, &realm, *base_utf8 ? *base_utf8 : "", base_utf8.length(), *specifier_utf8 ? *specifier_utf8 : "", specifier_utf8.length(), &len)
+    bool refused = false;
+    char* text = dispatch
+        ? dispatch(isolate, &realm, *base_utf8 ? *base_utf8 : "", base_utf8.length(), *specifier_utf8 ? *specifier_utf8 : "", specifier_utf8.length(), &len, &refused)
         : nullptr;
-    if (!url) {
+    if (!text) {
         isolate->ThrowException(Exception::TypeError(String::NewFromUtf8Literal(isolate, "Failed to resolve module specifier")));
         return;
     }
-    // Step 4.3: return the serialization of url.
     Local<String> result;
-    bool made = String::NewFromUtf8(isolate, url, NewStringType::kNormal, static_cast<int>(len)).ToLocal(&result);
-    free(url);
-    if (made) info.GetReturnValue().Set(result);
+    bool made = String::NewFromUtf8(isolate, text, NewStringType::kNormal, static_cast<int>(len)).ToLocal(&result);
+    free(text);
+    if (!made) return;
+    // "Resolve a module specifier" throws a TypeError, whose words are the host's.
+    if (refused) {
+        isolate->ThrowException(Exception::TypeError(result));
+        return;
+    }
+    // Step 4.3: return the serialization of url.
+    info.GetReturnValue().Set(result);
 }
 
 /// HostGetImportMetaProperties: import.meta.url, from the host's module
