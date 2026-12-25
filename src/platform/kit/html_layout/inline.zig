@@ -1004,12 +1004,30 @@ const Breaker = struct {
         spaces: f64 = 0,
         /// Where the line could end before that word.
         last_break: ?usize = null,
+        /// That word or image.
+        content: ?usize = null,
+
+        /// Where it may end before a space or a `<wbr>`.
+        fn before(self: *const Opened, tree: *const Tree, pieces: []const Piece, last_break: ?usize) ?usize {
+            const image = self.behind(tree, pieces, .atomic) orelse return last_break orelse self.behind(tree, pieces, .word);
+            return @max(image, last_break orelse image);
+        }
 
         /// Where it may end before a line break in the text: `last_break`, but not between a word, or the spaces behind it, and the line break
         /// (UAX #14 LB6). Behind an image or a `<wbr>` it may.
-        fn beforeBreak(self: *const Opened, pieces: []const Piece, last_break: ?usize) ?usize {
-            const at = last_break orelse return null;
-            return if (pieces[at].kind == .atomic or pieces[at].kind == .word_break or at == self.last_break) at else self.last_break;
+        fn beforeBreak(self: *const Opened, tree: *const Tree, pieces: []const Piece, last_break: ?usize) ?usize {
+            if (last_break) |at| if (pieces[at].kind == .word_break) return at;
+            return self.behind(tree, pieces, .atomic) orelse self.last_break orelse self.behind(tree, pieces, .word);
+        }
+
+        /// The last content, if the line may end behind it whatever comes next: an image; and, where it can end nowhere else, a word whose letters may be
+        /// parted (CSS Text 3 5.5), whose last one they are.
+        fn behind(self: *const Opened, tree: *const Tree, pieces: []const Piece, kind: enum { atomic, word }) ?usize {
+            const at = self.content orelse return null;
+            const p = &pieces[at];
+            if (p.kind != (if (kind == .atomic) Piece.Kind.atomic else .word)) return null;
+            const style = tree.get(if (kind == .atomic) tree.get(p.box).parent else p.box).style;
+            return if (style.text_wrap_mode == .wrap and (kind == .atomic or style.overflow_wrap != .normal)) at else null;
         }
     };
 
@@ -1150,7 +1168,7 @@ const Breaker = struct {
                     switch (p.kind) {
                         .forced_break, .block => {
                             // (The spaces before them collapse, whatever edges are behind those.)
-                            if (opened.wide and x - opened.spaces > band_right + grain) if (opened.beforeBreak(pieces, last_break) orelse last_split orelse last_hyphen) |at| {
+                            if (opened.wide and x - opened.spaces > band_right + grain) if (opened.beforeBreak(self.ctx.tree, pieces, last_break) orelse last_split orelse last_hyphen) |at| {
                                 end = at + 1;
                                 break;
                             };
@@ -1164,7 +1182,7 @@ const Breaker = struct {
                                 p.x = x;
                                 continue;
                             }
-                            if (opened.wide and x - spaces > band_right + grain) if (last_break orelse last_split orelse last_hyphen) |at| {
+                            if (opened.wide and x - spaces > band_right + grain) if (opened.before(self.ctx.tree, pieces, last_break) orelse last_split orelse last_hyphen) |at| {
                                 end = at + 1;
                                 break;
                             };
@@ -1237,7 +1255,7 @@ const Breaker = struct {
                             x += p.width;
                             has_content = true;
                             spaces = 0;
-                            opened = .{ .last_break = last_break };
+                            opened = .{ .last_break = last_break, .content = i };
                             in_word = true;
                             if (p.splits) last_split = i;
                             if (p.break_after) {
@@ -1246,7 +1264,7 @@ const Breaker = struct {
                             }
                         },
                         .word_break => {
-                            if (opened.wide and x - spaces > band_right + grain) if (last_break orelse last_split orelse last_hyphen) |at| {
+                            if (opened.wide and x - spaces > band_right + grain) if (opened.before(self.ctx.tree, pieces, last_break) orelse last_split orelse last_hyphen) |at| {
                                 end = at + 1;
                                 break;
                             };
