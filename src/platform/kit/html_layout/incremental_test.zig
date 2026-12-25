@@ -941,6 +941,34 @@ test "... and what is in a details element there, whose contents get a new box i
     try f.expectWhole();
 }
 
+test "the last block in an inline-block puts the baseline on its bottom edge from when it scrolls, and back on its last line when it does no longer, though it is as large as before (GitHub #1439)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const line = try f.tree.element(body, "div", test_tree.block());
+    // It stands on the line with its bottom edge.
+    _ = try f.tree.element(line, "span", sized(test_tree.inlineBlock(), 10, 30));
+    const chip = try f.tree.element(line, "span", sized(test_tree.inlineBlock(), 30, null));
+    const label = try f.tree.element(try f.tree.element(chip, "div", test_tree.block()), "div", sized(test_tree.block(), null, 15));
+    _ = try f.tree.text(label, "XX");
+    try f.start();
+    const style = &f.tree.at(label).style;
+    // The baseline of its text is 7 px above its bottom edge; any line goes 2 px below its own.
+    for ([_]struct { platform.LayoutStyle.Overflow, platform.LayoutStyle.BaselineSource, f64 }{
+        .{ .visible, .auto, 37 },
+        .{ .hidden, .auto, 32 },
+        .{ .hidden, .last, 37 },
+        .{ .hidden, .auto, 32 },
+        .{ .visible, .auto, 37 },
+    }) |step| {
+        style.overflow_x, style.baseline_source, _ = step;
+        style.overflow_y = style.overflow_x;
+        f.restyled(label);
+        try testing.expectEqual(step[2], (try f.rect(line)).height);
+        try f.expectWhole();
+    }
+}
+
 test "a node that went to another document and came back has the boxes of what is in it then, which nobody told: where it was, elsewhere, or a child of it alone" {
     for ([_]enum { box, contents }{ .box, .contents }) |makes| for ([_]enum { back, last, new_parent, child }{ .back, .last, .new_parent, .child }) |place| {
         var f = try Fixture.init();
@@ -4225,6 +4253,10 @@ test "fuzz rounds that once differed: a float that is a block now, display: cont
 test "fuzz rounds that once differed (version 2): a positioned box kept from a pass before placed ahead of the positioned box it is in now; an atomic inline restyled in place and the line it sits on" {
     try fuzzRound(0x96cc261f68985856, 2);
     try fuzzRound(0xb47a78f2ec492cac, 2);
+}
+
+test "a fuzz round that once differed (version 2, an inserted element reported by its style too): the last block of an inline-block, which scrolls no longer (GitHub #1439)" {
+    try fuzzRoundModel(0x12f33c92acc163c2, 2, true);
 }
 
 test "fuzz rounds that once differed (version 3): a display: contents element made a box by a report before its removal's, in the level it was moved to" {
