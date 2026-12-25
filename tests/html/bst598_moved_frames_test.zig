@@ -1,7 +1,7 @@
 //! Lane bst598 (GitHub #1532): a frame that leaves its place has its document hear `pagehide` and `unload` in the middle of the call that moves, removes or
 //! replaces it, and a handler may change the tree under that call. A release build ended there, with every page in it.
 //!
-//! - Guarded: 21 calls with 13 things that a handler does, held against Firefox 162, which runs the handlers there too (moved_frames_firefox_162.txt); and
+//! - Guarded: 21 calls with 14 things that a handler does, held against Firefox 162, which runs the handlers there too (moved_frames_firefox_162.txt); and
 //!   trees changed at random by script and by handlers in handlers, whose links have to be those of trees after each change. A Debug build asks the counts too.
 const std = @import("std");
 const helpers = @import("edges_node_holders_helpers.zig");
@@ -10,8 +10,14 @@ const a = std.testing.allocator;
 const library = @embedFile("moved_frames.js");
 const of_firefox = @embedFile("moved_frames_firefox_162.txt");
 
-/// Where Crane answers otherwise, and why. (The way and the act; what Crane says.)
-const otherwise = [_]struct { line: []const u8, says: []const u8 }{};
+/// Where Crane answers otherwise. (The way and the act; what Crane says.)
+///
+/// Range.insertNode() removes the node (step 9) before it pre-inserts it (step 12), as DOM has it: a place that a handler gave the node in between is one more
+/// place that it is moved from. Firefox and Safari ask where it is before they insert it, and throw.
+const otherwise = [_]struct { line: []const u8, says: []const u8 }{
+    .{ .line = "range | places the frame elsewhere | ", .says = "range | places the frame elsewhere | ok | ran | main(from(b) to(before a ref last) other) + x + y" },
+    .{ .line = "range | places it before the reference | ", .says = "range | places it before the reference | ok | ran | main(from(b) to(before a ref last) other) + x + y" },
+};
 
 fn table() !void {
     const page = try helpers.Page.open();

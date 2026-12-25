@@ -11,6 +11,7 @@
   const acts = {
     'removes the reference': (s) => s.ref.remove(), 'moves the reference': (s) => s.other.append(s.ref), 'removes the parent': (s) => s.to.remove(), 'moves the parent into the frame': (s) => s.a.append(s.to), 'moves the parent': (s) => s.other.append(s.to), 'places the frame elsewhere': (s) => s.other.append(s.a), 'places it before the reference': (s) => s.to.insertBefore(s.a, s.ref),
     'puts one before the reference': (s) => s.to.insertBefore(s.y, s.ref), 'removes the other frame': (s) => s.b.remove(), 'moves the other frame': (s) => s.other.append(s.b), 'empties the parent': (s) => { s.to.textContent = ''; }, 'removes where it was': (s) => s.from.remove(), 'puts one where it was': (s) => s.from.prepend(s.y),
+    'opens the document anew': () => { document.open(); document.write('<p>anew'); document.close(); },
   };
   const show = (n) => n.nodeType === 3 ? JSON.stringify(n.data) : (n.id.replace(/\d+$/, '') || n.localName) + (n.childNodes.length ? '(' + [...n.childNodes].map(show).join(' ') + ')' : '');
   let k = 0;
@@ -21,7 +22,7 @@
     if (act) { let once = false; const f = () => { if (once) return; once = true; try { acts[act](s); ran.push('ran'); } catch (e) { ran.push(e.name); } }; s.a.contentWindow.addEventListener('pagehide', f); s.a.contentWindow.addEventListener('unload', f); }
     let said; try { ways[way](s); said = 'ok'; } catch (e) { said = e.name; }
     const at = [root, ...['a', 'b', 'ref', 'to', 'x', 'y'].map((n) => s[n]).filter((n) => { let r = n; while (r.parentNode) r = r.parentNode; return r !== document; })].filter((n) => n === root || !n.parentNode);
-    root.remove(); return [way, act || '-', said, ran.join() || '-', at.map(show).join(' + ')].join(' | ');
+    const line = [way, act || '-', said, ran.join() || '-', at.map(show).join(' + ')].join(' | '); root.remove(); return line;
   };
   globalThis.table = () => { const lines = []; for (const way in ways) { lines.push(one(way, null)); for (const act in acts) lines.push(one(way, act)); } return lines.join('\n'); };
 
@@ -45,11 +46,11 @@
     };
     const listen = () => { for (const f of nodes) if (f.localName === 'iframe' && f.contentWindow && !f.contentWindow.listens) { f.contentWindow.listens = true; const h = () => { if (deep > 3) return; deep++; heard++; try { for (let i = any(3); i >= 0; i--) change(); listen(); } finally { deep--; } }; f.contentWindow.addEventListener('pagehide', h); f.contentWindow.addEventListener('unload', h); } };
     const check = (step) => {
-      const roots = new Set([host]); for (const n of nodes) { let up = n, far = 0; while (up.parentNode) { up = up.parentNode; if (++far > 100) throw new Error('step ' + step + ': a node is above itself'); } roots.add(up); }
+      const roots = new Set([document]); for (const n of [host, ...nodes]) { let up = n, far = 0; while (up.parentNode) { up = up.parentNode; if (++far > 100) throw new Error('step ' + step + ': a node is above itself'); } roots.add(up); }
       const seen = new Map();
       const walk = (p) => { let before = null; for (let n = p.firstChild; n; n = n.nextSibling) { if (n.parentNode !== p) throw new Error('step ' + step + ': a child has another parent'); if (n.previousSibling !== before) throw new Error('step ' + step + ': a link back leads elsewhere'); if (seen.has(n)) throw new Error('step ' + step + ': a node is there twice'); seen.set(n, p); walk(n); before = n; } if (p.lastChild !== before) throw new Error('step ' + step + ': the last child is another'); };
-      for (const n of roots) if (n !== document) walk(n); walk(document);
-      for (const n of nodes) { if (n.parentNode && seen.get(n) !== n.parentNode) throw new Error('step ' + step + ': a node is not among its parent\'s children'); if (n.isConnected !== document.contains(n)) throw new Error('step ' + step + ': isConnected'); if (n.parentNode && n.ownerDocument !== (n.parentNode.ownerDocument ?? n.parentNode)) throw new Error('step ' + step + ': a node of another document than its parent'); }
+      for (const n of roots) walk(n);
+      for (const n of nodes) { if (n.parentNode && seen.get(n) !== n.parentNode) throw new Error('step ' + step + ': a node is not among its parent\'s children'); let up = n; while (up.parentNode) up = up.parentNode; if (n.isConnected !== (up.nodeType === 9)) throw new Error('step ' + step + ': isConnected'); if (n.parentNode && n.ownerDocument !== (n.parentNode.ownerDocument ?? n.parentNode)) throw new Error('step ' + step + ': a node of another document than its parent'); }
     };
     for (let step = 0; step < steps; step++) { listen(); change(); check(step); if (!host.isConnected) document.body.append(host); }
     host.remove(); check(steps); return 'whole, ' + (heard ? 'heard' : 'not heard') + ', ' + (thrown ? 'thrown' : 'not thrown');

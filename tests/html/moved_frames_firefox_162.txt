@@ -12,6 +12,7 @@ insertBefore | moves the other frame | ok | ran | main(from to(before a ref last
 insertBefore | empties the parent | NotFoundError | ran | main(from(b) to other) + a + ref + x + y
 insertBefore | removes where it was | ok | ran | main(to(before a ref last) other) + x + y
 insertBefore | puts one where it was | ok | ran | main(from(y b) to(before a ref last) other) + x
+insertBefore | opens the document anew | ok | ran | main(from(b) to(before a ref last) other) + x + y
 appendChild | - | ok | - | main(from(b) to(before ref last a) other) + x + y
 appendChild | removes the reference | ok | ran | main(from(b) to(before last a) other) + ref + x + y
 appendChild | moves the reference | ok | ran | main(from(b) to(before last a) other(ref)) + x + y
@@ -26,6 +27,7 @@ appendChild | moves the other frame | ok | ran | main(from to(before ref last a)
 appendChild | empties the parent | ok | ran | main(from(b) to(a) other) + ref + x + y
 appendChild | removes where it was | ok | ran | main(to(before ref last a) other) + x + y
 appendChild | puts one where it was | ok | ran | main(from(y b) to(before ref last a) other) + x
+appendChild | opens the document anew | ok | ran | main(from(b) to(before ref last a) other) + x + y
 replaceChild | - | ok | - | main(from(b) to(before a last) other) + ref + x + y
 replaceChild | removes the reference | NotFoundError | ran | main(from(b) to(before last) other) + a + ref + x + y
 replaceChild | moves the reference | NotFoundError | ran | main(from(b) to(before last) other(ref)) + a + x + y
@@ -40,6 +42,7 @@ replaceChild | moves the other frame | ok | ran | main(from to(before a last) ot
 replaceChild | empties the parent | NotFoundError | ran | main(from(b) to other) + a + ref + x + y
 replaceChild | removes where it was | ok | ran | main(to(before a last) other) + ref + x + y
 replaceChild | puts one where it was | ok | ran | main(from(y b) to(before a last) other) + ref + x
+replaceChild | opens the document anew | ok | ran | main(from(b) to(before a last) other) + ref + x + y
 append | - | ok | - | main(from(b) to(before ref last a) other) + x + y
 append | removes the reference | ok | ran | main(from(b) to(before last a) other) + ref + x + y
 append | moves the reference | ok | ran | main(from(b) to(before last a) other(ref)) + x + y
@@ -54,6 +57,7 @@ append | moves the other frame | ok | ran | main(from to(before ref last a) othe
 append | empties the parent | ok | ran | main(from(b) to(a) other) + ref + x + y
 append | removes where it was | ok | ran | main(to(before ref last a) other) + x + y
 append | puts one where it was | ok | ran | main(from(y b) to(before ref last a) other) + x
+append | opens the document anew | ok | ran | main(from(b) to(before ref last a) other) + x + y
 append several | - | ok | - | main(from to(before ref last a b "text") other) + x + y
 append several | removes the reference | ok | ran | main(from to(before last a b "text") other) + ref + x + y
 append several | moves the reference | ok | ran | main(from to(before last a b "text") other(ref)) + x + y
@@ -68,6 +72,7 @@ append several | moves the other frame | ok | ran | main(from to(before ref last
 append several | empties the parent | ok | ran | main(from to(a b "text") other) + ref + x + y
 append several | removes where it was | ok | ran | main(to(before ref last a b "text") other) + x + y
 append several | puts one where it was | ok | ran | main(from(y) to(before ref last a b "text") other) + x
+append several | opens the document anew | ok | ran | main(from to(before ref last a b "text") other) + x + y
 prepend | - | ok | - | main(from(b) to(a before ref last) other) + x + y
 prepend | removes the reference | ok | ran | main(from(b) to(a before last) other) + ref + x + y
 prepend | moves the reference | ok | ran | main(from(b) to(a before last) other(ref)) + x + y
@@ -82,6 +87,7 @@ prepend | moves the other frame | ok | ran | main(from to(a before ref last) oth
 prepend | empties the parent | NotFoundError | ran | main(from(b) to other) + a + ref + x + y
 prepend | removes where it was | ok | ran | main(to(a before ref last) other) + x + y
 prepend | puts one where it was | ok | ran | main(from(y b) to(a before ref last) other) + x
+prepend | opens the document anew | ok | ran | main(from(b) to(a before ref last) other) + x + y
 before | - | ok | - | main(from(b) to(before a ref last) other) + x + y
 before | removes the reference | NotFoundError | ran | main(from(b) to(before last) other) + a + ref + x + y
 before | moves the reference | NotFoundError | ran | main(from(b) to(before last) other(ref)) + a + x + y
@@ -96,6 +102,7 @@ before | moves the other frame | ok | ran | main(from to(before a ref last) othe
 before | empties the parent | NotFoundError | ran | main(from(b) to other) + a + ref + x + y
 before | removes where it was | ok | ran | main(to(before a ref last) other) + x + y
 before | puts one where it was | ok | ran | main(from(y b) to(before a ref last) other) + x
+before | opens the document anew | ok | ran | main(from(b) to(before a ref last) other) + x + y
 after | - | ok | - | main(from(b) to(before ref a last) other) + x + y
 after | removes the reference | ok | ran | main(from(b) to(before a last) other) + ref + x + y
 after | moves the reference | ok | ran | main(from(b) to(before a last) other(ref)) + x + y
@@ -110,6 +117,7 @@ after | moves the other frame | ok | ran | main(from to(before ref a last) other
 after | empties the parent | NotFoundError | ran | main(from(b) to other) + a + ref + x + y
 after | removes where it was | ok | ran | main(to(before ref a last) other) + x + y
 after | puts one where it was | ok | ran | main(from(y b) to(before ref a last) other) + x
+after | opens the document anew | ok | ran | main(from(b) to(before ref a last) other) + x + y
 replaceWith | - | ok | - | main(from(b) to(before a last) other) + ref + x + y
 replaceWith | removes the reference | NotFoundError | ran | main(from(b) to(before last) other) + a + ref + x + y
 replaceWith | moves the reference | NotFoundError | ran | main(from(b) to(before last) other(ref)) + a + x + y
@@ -124,6 +132,7 @@ replaceWith | moves the other frame | ok | ran | main(from to(before a last) oth
 replaceWith | empties the parent | NotFoundError | ran | main(from(b) to other) + a + ref + x + y
 replaceWith | removes where it was | ok | ran | main(to(before a last) other) + ref + x + y
 replaceWith | puts one where it was | ok | ran | main(from(y b) to(before a last) other) + ref + x
+replaceWith | opens the document anew | ok | ran | main(from(b) to(before a last) other) + ref + x + y
 replaceWith, the frame | - | ok | - | main(from(x b) to(before ref last) other) + a + y
 replaceWith, the frame | removes the reference | ok | ran | main(from(x b) to(before last) other) + a + ref + y
 replaceWith, the frame | moves the reference | ok | ran | main(from(x b) to(before last) other(ref)) + a + y
@@ -138,6 +147,7 @@ replaceWith, the frame | moves the other frame | ok | ran | main(from(x) to(befo
 replaceWith, the frame | empties the parent | ok | ran | main(from(x b) to other) + a + ref + y
 replaceWith, the frame | removes where it was | ok | ran | main(to(before ref last) other) + a + y
 replaceWith, the frame | puts one where it was | ok | ran | main(from(y x b) to(before ref last) other) + a
+replaceWith, the frame | opens the document anew | ok | ran | main(from(x b) to(before ref last) other) + a + y
 replaceChild, the frame | - | ok | - | main(from(x b) to(before ref last) other) + a + y
 replaceChild, the frame | removes the reference | ok | ran | main(from(x b) to(before last) other) + a + ref + y
 replaceChild, the frame | moves the reference | ok | ran | main(from(x b) to(before last) other(ref)) + a + y
@@ -152,6 +162,7 @@ replaceChild, the frame | moves the other frame | ok | ran | main(from(x) to(bef
 replaceChild, the frame | empties the parent | ok | ran | main(from(x b) to other) + a + ref + y
 replaceChild, the frame | removes where it was | ok | ran | main(to(before ref last) other) + a + y
 replaceChild, the frame | puts one where it was | ok | ran | main(from(y x b) to(before ref last) other) + a
+replaceChild, the frame | opens the document anew | ok | ran | main(from(x b) to(before ref last) other) + a + y
 replaceChildren | - | ok | - | main(from to(a b) other) + ref + x + y
 replaceChildren | removes the reference | ok | ran | main(from to(a b) other) + ref + x + y
 replaceChildren | moves the reference | ok | ran | main(from to(a b) other(ref)) + x + y
@@ -166,6 +177,7 @@ replaceChildren | moves the other frame | ok | ran | main(from to(a b) other) + 
 replaceChildren | empties the parent | ok | ran | main(from to(a b) other) + ref + x + y
 replaceChildren | removes where it was | ok | ran | main(to(a b) other) + ref + x + y
 replaceChildren | puts one where it was | ok | ran | main(from(y) to(a b) other) + ref + x
+replaceChildren | opens the document anew | ok | ran | main(from to(a b) other) + ref + x + y
 replaceChildren, the frames | - | ok | - | main(from(x) to(before ref last) other) + a + b + y
 replaceChildren, the frames | removes the reference | ok | ran | main(from(x) to(before last) other) + a + b + ref + y
 replaceChildren, the frames | moves the reference | ok | ran | main(from(x) to(before last) other(ref)) + a + b + y
@@ -180,6 +192,7 @@ replaceChildren, the frames | moves the other frame | ok | ran | main(from(x) to
 replaceChildren, the frames | empties the parent | ok | ran | main(from(x) to other) + a + b + ref + y
 replaceChildren, the frames | removes where it was | ok | ran | main(to(before ref last) other) + a + b + y
 replaceChildren, the frames | puts one where it was | ok | ran | main(from(y x) to(before ref last) other) + a + b
+replaceChildren, the frames | opens the document anew | ok | ran | main(from(x) to(before ref last) other) + a + b + y
 insertAdjacentElement | - | ok | - | main(from(b) to(before a ref last) other) + x + y
 insertAdjacentElement | removes the reference | NotFoundError | ran | main(from(b) to(before last) other) + a + ref + x + y
 insertAdjacentElement | moves the reference | NotFoundError | ran | main(from(b) to(before last) other(ref)) + a + x + y
@@ -194,6 +207,7 @@ insertAdjacentElement | moves the other frame | ok | ran | main(from to(before a
 insertAdjacentElement | empties the parent | NotFoundError | ran | main(from(b) to other) + a + ref + x + y
 insertAdjacentElement | removes where it was | ok | ran | main(to(before a ref last) other) + x + y
 insertAdjacentElement | puts one where it was | ok | ran | main(from(y b) to(before a ref last) other) + x
+insertAdjacentElement | opens the document anew | ok | ran | main(from(b) to(before a ref last) other) + x + y
 moveBefore | - | ok | - | main(from(b) to(before a ref last) other) + x + y
 moveBefore | removes the reference | ok | - | main(from(b) to(before a ref last) other) + x + y
 moveBefore | moves the reference | ok | - | main(from(b) to(before a ref last) other) + x + y
@@ -208,6 +222,7 @@ moveBefore | moves the other frame | ok | - | main(from(b) to(before a ref last)
 moveBefore | empties the parent | ok | - | main(from(b) to(before a ref last) other) + x + y
 moveBefore | removes where it was | ok | - | main(from(b) to(before a ref last) other) + x + y
 moveBefore | puts one where it was | ok | - | main(from(b) to(before a ref last) other) + x + y
+moveBefore | opens the document anew | ok | - | main(from(b) to(before a ref last) other) + x + y
 adoptNode | - | ok | - | main(from(b) to(before ref last) other) + a + x + y
 adoptNode | removes the reference | ok | ran | main(from(b) to(before last) other) + a + ref + x + y
 adoptNode | moves the reference | ok | ran | main(from(b) to(before last) other(ref)) + a + x + y
@@ -222,6 +237,7 @@ adoptNode | moves the other frame | ok | ran | main(from to(before ref last) oth
 adoptNode | empties the parent | ok | ran | main(from(b) to other) + a + ref + x + y
 adoptNode | removes where it was | ok | ran | main(to(before ref last) other) + a + x + y
 adoptNode | puts one where it was | ok | ran | main(from(y b) to(before ref last) other) + a + x
+adoptNode | opens the document anew | ok | ran | main(from(b) to(before ref last) other) + a + x + y
 range | - | ok | - | main(from(b) to(before a ref last) other) + x + y
 range | removes the reference | NotFoundError | ran | main(from(b) to(before last) other) + a + ref + x + y
 range | moves the reference | NotFoundError | ran | main(from(b) to(before last) other(ref)) + a + x + y
@@ -236,6 +252,7 @@ range | moves the other frame | ok | ran | main(from to(before a ref last) other
 range | empties the parent | NotFoundError | ran | main(from(b) to other) + a + ref + x + y
 range | removes where it was | ok | ran | main(to(before a ref last) other) + x + y
 range | puts one where it was | ok | ran | main(from(y b) to(before a ref last) other) + x
+range | opens the document anew | ok | ran | main(from(b) to(before a ref last) other) + x + y
 surround | - | ok | - | main(from(x(a) b) to(before ref last) other) + y
 surround | removes the reference | ok | ran | main(from(x(a) b) to(before last) other) + ref + y
 surround | moves the reference | ok | ran | main(from(x(a) b) to(before last) other(ref)) + y
@@ -250,6 +267,7 @@ surround | moves the other frame | ok | ran | main(from(x(a)) to(before ref last
 surround | empties the parent | ok | ran | main(from(x(a) b) to other) + ref + y
 surround | removes where it was | ok | ran | main(x(a) to(before ref last) other) + y
 surround | puts one where it was | ok | ran | main(from(x(a) y b) to(before ref last) other)
+surround | opens the document anew | ok | ran | main(from(x(a) b) to(before ref last) other) + y
 innerHTML | - | ok | - | main(from(i("new")) to(before ref last) other) + a + b + x + y
 innerHTML | removes the reference | ok | ran | main(from(i("new")) to(before last) other) + a + b + ref + x + y
 innerHTML | moves the reference | ok | ran | main(from(i("new")) to(before last) other(ref)) + a + b + x + y
@@ -264,6 +282,7 @@ innerHTML | moves the other frame | ok | ran | main(from(i("new")) to(before ref
 innerHTML | empties the parent | ok | ran | main(from(i("new")) to other) + a + b + ref + x + y
 innerHTML | removes where it was | ok | ran | main(to(before ref last) other) + a + b + x + y
 innerHTML | puts one where it was | ok | ran | main(from(y i("new")) to(before ref last) other) + a + b + x
+innerHTML | opens the document anew | ok | ran | main(from(i("new")) to(before ref last) other) + a + b + x + y
 removeChild | - | ok | - | main(from(b) to(before ref last) other) + a + x + y
 removeChild | removes the reference | ok | ran | main(from(b) to(before last) other) + a + ref + x + y
 removeChild | moves the reference | ok | ran | main(from(b) to(before last) other(ref)) + a + x + y
@@ -278,6 +297,7 @@ removeChild | moves the other frame | ok | ran | main(from to(before ref last) o
 removeChild | empties the parent | ok | ran | main(from(b) to other) + a + ref + x + y
 removeChild | removes where it was | ok | ran | main(to(before ref last) other) + a + x + y
 removeChild | puts one where it was | ok | ran | main(from(y b) to(before ref last) other) + a + x
+removeChild | opens the document anew | ok | ran | main(from(b) to(before ref last) other) + a + x + y
 remove a tree | - | ok | - | main(to(before ref last) other) + x + y
 remove a tree | removes the reference | ok | ran | main(to(before last) other) + ref + x + y
 remove a tree | moves the reference | ok | ran | main(to(before last) other(ref)) + x + y
@@ -292,3 +312,4 @@ remove a tree | moves the other frame | ok | ran | main(to(before ref last) othe
 remove a tree | empties the parent | ok | ran | main(to other) + ref + x + y
 remove a tree | removes where it was | ok | ran | main(to(before ref last) other) + x + y
 remove a tree | puts one where it was | ok | ran | main(to(before ref last) other) + x
+remove a tree | opens the document anew | ok | ran | main(to(before ref last) other) + x + y
