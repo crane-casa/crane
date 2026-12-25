@@ -336,6 +336,9 @@ pub const ElementName = struct {
     /// of the name, in any registry: there is nothing to make it, to copy it or to upgrade it by. Never asked of a static name, whose
     /// elements have a definition by their `is` value.
     defined: bool = false,
+    /// Whether some custom element registry of the Browser keeps a list of the elements that wait for a definition (dom.waiting_elements), so that one of this
+    /// name that comes into a document is told to it: of an interned name of the HTML namespace. All are listed or none (`listFromNowOn`).
+    listed: bool = false,
     /// The name's own number, for a table that finds what it knows of names: not the record's address, so that what a walk
     /// costs does not depend on where the heap put a record (GitHub #865). Its low bits are the name's place in a walk's table
     /// (`place`), which no two of `common_names` share. A Browser's own names are numbered down from the top in the order they
@@ -534,6 +537,8 @@ pub const Table = struct {
     /// The local names of the Browser's custom element definitions so far (`ElementName.defined`), for the names that come after them. OWNED.
     // tombstones: none - nothing is removed: a definition is for good.
     defined: std.StringHashMapUnmanaged(void) = .empty,
+    /// What a name in the HTML namespace that comes from here on has for its `ElementName.listed`.
+    listing: bool = false,
 
     const Map = std.HashMapUnmanaged(*const ElementName, void, RecordContext, 80);
 
@@ -588,6 +593,7 @@ pub const Table = struct {
         if (record.isHtml()) {
             if (prefix != null) self.prefixed_html += 1;
             if (self.defined.count() != 0) @constCast(record).defined = self.defined.contains(local_name);
+            @constCast(record).listed = self.listing;
         }
         return record;
     }
@@ -794,6 +800,19 @@ pub fn intern(scope: *runtime.BrowserScope, namespace_uri: ?[]const u8, prefix: 
 pub fn noteDefined(scope: *runtime.BrowserScope, local_name: []const u8) error{OutOfMemory}!void {
     checkOwnerThread(scope);
     return (try scope.table(.element_names, Table)).define(local_name);
+}
+
+/// A registry of `scope`'s Browser begins to keep the elements that wait for a definition (dom.waiting_elements): from here on each that comes into a document
+/// is told to it (`ElementName.listed`). For good, as `noteDefined`.
+pub fn listFromNowOn(scope: *runtime.BrowserScope) error{OutOfMemory}!void {
+    checkOwnerThread(scope);
+    const table = try scope.table(.element_names, Table);
+    if (table.listing) return;
+    table.listing = true;
+    var records = table.records.keyIterator();
+    while (records.next()) |record| if (record.*.isHtml()) {
+        @constCast(record.*).listed = true;
+    };
 }
 
 /// Whether an element of `scope`'s Browser may be one of a custom element's name, `local_name`, in the HTML namespace: every
