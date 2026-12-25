@@ -12,8 +12,8 @@
 //!     a path, a tag, an operator or "C++" whole. Blink and WebKit have a table for these characters, in which a line ends behind a hyphen or a
 //!     question mark and before some opening brackets; Gecko has the annex's rules alone.
 //!
-//! `line-break: auto` is `strict` here, as in Gecko: no line begins with a small kana or the sign for a long vowel, which CSS Text 3 has for
-//! `normal` too since 2024 (https://github.com/w3c/csswg-drafts/issues/10363). Blink's and WebKit's `auto` is ICU's `normal`, where one may.
+//! `line-break: auto` is `strict` here, as in Gecko: no line begins with a small kana or the sign for a long vowel. Blink's and WebKit's `auto`
+//! is ICU's `normal`, where one may; and one may in `normal` itself, in the three of them and here (docs/deviations.md).
 //!
 //! How the three do it: Gecko has ICU4X's segmenter with its options for `line-break` and `word-break` (intl/lwbrk/LineBreaker.cpp), Blink ICU's
 //! break iterator with the locale's `lb` and `lw` keywords and a table of its own for ASCII and for `break-all` (platform/text/
@@ -37,7 +37,7 @@ pub const Rules = struct {
         var unit = classes.of(cp);
         const loose = rules.strictness == .loose;
         const all = rules.words == .break_all;
-        if (unit.class == .cj) unit.class = if (loose or all) .id else .ns;
+        if (unit.class == .cj) unit.class = if (rules.strictness == .strict and !all) .ns else .id;
         switch (unit.loosens) {
             .no => {},
             .iteration => if (loose) {
@@ -160,6 +160,13 @@ pub const Before = struct {
             .ri => .{ .odd = !(a == .ri and self.context.odd) },
             else => .{},
         };
+    }
+
+    /// Whether `cp`, which comes next, is another character for a reader than the one before it, and not a mark or a part of that: a word that no
+    /// line has room for may be taken apart between the two.
+    pub fn parts(self: *const Before, cp: u21) bool {
+        const next = classes.of(cp);
+        return self.unit.class != .start and next.class != .cm and next.class != .zwj and self.ends(next);
     }
 
     /// `line-break: anywhere`: "a soft wrap opportunity around every typographic character unit", which is what is one character for a reader
@@ -500,8 +507,8 @@ test "line-break: loose, normal and strict" {
     const Case = struct { []const u8, []const u8, []const u8 };
     // By default and in `strict`; in `normal`; in `loose`; Japanese all of them.
     for ([_]Case{
-        .{ "ニュー÷ス", "ニュー÷ス", "ニ÷ュ÷ー÷ス" },
-        .{ "あっ÷た", "あっ÷た", "あ÷っ÷た" },
+        .{ "ニュー÷ス", "ニ÷ュ÷ー÷ス", "ニ÷ュ÷ー÷ス" },
+        .{ "あっ÷た", "あ÷っ÷た", "あ÷っ÷た" },
         .{ "時々÷人", "時々÷人", "時÷々÷人" },
         .{ "日〜÷本゠÷日", "日÷〜÷本÷゠÷日", "日÷〜÷本÷゠÷日" },
         .{ "日・÷本：÷日！÷本？", "日・÷本：÷日！÷本？", "日÷・÷本÷：÷日÷！÷本÷？" },
@@ -516,8 +523,9 @@ test "line-break: loose, normal and strict" {
         try expectMarked(true, .{ .strictness = .normal, .ideographic = true }, case[1]);
         try expectMarked(true, .{ .strictness = .loose, .ideographic = true }, case[2]);
     }
-    // In another language `normal` is `strict`, and `loose` has the signs that are Chinese and Japanese alone as they are.
-    try expectMarked(true, .{ .strictness = .normal }, "日〜÷本");
+    // In another language `normal` lets a line begin with a small kana alone, and `loose` has the signs that are Chinese and Japanese alone as they
+    // are.
+    try expectMarked(true, .{ .strictness = .normal }, "ニ÷ュ÷日〜÷本");
     try expectMarked(true, .{ .strictness = .loose }, "ニ÷ュ÷ー÷ス〜÷本：÷日％÷日÷‐÷本");
 }
 
