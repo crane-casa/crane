@@ -248,6 +248,19 @@ fn buildMediaValues(instance: *runtime.Instance, window: *runtime.Instance, scri
     // (html.window.host_overrides: CDP Emulation.setEmulatedMedia, as
     // Blink's InspectorEmulationAgent overrides the page's media type and
     // features).
+    if (@import("dom").browser_state.browsingContextOf(window)) |bc| {
+        const top = bc.getTop();
+        // A client that emulates touch has a phone's or a tablet's screen, and
+        // no mouse beside it (Blink's InspectorEmulationAgent sets the page's
+        // available pointer and hover types to those of a touch screen; a
+        // device's size alone says nothing of it).
+        if (top.host_overrides.max_touch_points != null) values.pointing = .touch;
+        // The page that the tab shows has the whole screen while an element of
+        // it is fullscreen, and so has every frame of it.
+        if (top.active_window) |shown| if (interfaces.Window.get_document(shown) catch null) |page| {
+            values.fullscreen = @import("html").fullscreen.fullscreenElementOf(page) != null;
+        };
+    }
     if (@import("dom").browser_state.browsingContextOf(window)) |bc| if (bc.getTop().host_overrides.media) |media| {
         if (media.media_type) |media_type| values.media_type = switch (media_type) {
             .screen => .screen,
