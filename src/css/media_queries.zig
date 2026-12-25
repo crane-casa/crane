@@ -138,18 +138,57 @@ pub const Value = union(enum) {
     /// A math function standing for a <number>, <length> or <resolution>
     /// (CSS Values 4 §10: math functions are allowed wherever those are).
     math: Math,
+
+    /// Whether it may be another where the viewport has another size.
+    fn readsViewport(self: *const Value) bool {
+        return switch (self.*) {
+            .number, .ident, .ratio => false,
+            // (Or it is of the font alone, and says the same again.)
+            .math => |*math| math.simple == null,
+            .dimension => |d| switch (math_values.Unit.parse(d.unit) orelse return false) {
+                .vw, .vh, .vi, .vb, .vmin, .vmax, .svw, .svh, .svi, .svb, .svmin, .svmax => true,
+                .lvw, .lvh, .lvi, .lvb, .lvmin, .lvmax, .dvw, .dvh, .dvi, .dvb, .dvmin, .dvmax => true,
+                .cqw, .cqh, .cqi, .cqb, .cqmin, .cqmax => true,
+                else => false,
+            },
+        };
+    }
+
+    /// What a calculation came to: a number, or a dimension in its canonical
+    /// unit. CSS Values 4 §10.9.2: what is no number is zero.
+    fn of(number: math_values.Numeric) ?Value {
+        const value = if (std.math.isNan(number.value)) 0 else number.value;
+        if (number.unit == .number) return .{ .number = .{ .value = value, .is_integer = value == @floor(value) } };
+        return .{ .dimension = .{ .value = value * (number.unit.absoluteScale() orelse return null), .unit = number.unit.canonical().name() } };
+    }
 };
 
 /// A math function in an <mf-value>: its serialization, simplified (CSS
 /// Values 4 §10.12-10.13: `calc(1x + 2x)` is `calc(3dppx)`, as Chrome,
 /// Firefox and Safari serialize it: css/mediaqueries/match-media-parsing.html),
-/// and the plain value it simplifies to - a number, or a dimension in
-/// absolute canonical units - for evaluation. A function that does not
-/// simplify that far (a relative unit, a percentage) has none and evaluates
-/// to unknown.
+/// and what it comes to.
 pub const Math = struct {
     text: []const u8,
-    simple: ?*const Value,
+    /// Its value where it simplifies to one when it is read: it has absolute
+    /// units alone.
+    simple: ?*const Value = null,
+    /// What is computed for an environment otherwise, in memory of the list's
+    /// arena: nobody holds it by its count.
+    expression: ?*const math_values.Expression = null,
+    /// For a computation that has no room on the stack.
+    allocator: std.mem.Allocator,
+
+    /// Its value in `values`. Null for one that has none in any: it asks for an
+    /// element's place among its siblings, or for a random number.
+    fn in(self: *const Math, values: *const MediaValues) ?Value {
+        if (self.simple) |simple| return simple.*;
+        const expression = self.expression orelse return null;
+        var buffer: [2048]u8 = undefined;
+        var room: std.heap.BufferFirstAllocator = .init(&buffer, self.allocator);
+        const computed = expression.compute(room.allocator(), contextOf(values)) catch return null;
+        defer computed.unref();
+        return .of(computed.computedNumber() orelse return null);
+    }
 };
 
 /// The feature a media feature name refers to, when this module answers it.
@@ -287,9 +326,15 @@ pub const Condition = union(enum) {
     /// Whether what it answers may be another for another size of the viewport.
     fn readsViewport(self: *const Condition) bool {
         return switch (self.*) {
-            .feature => |feature| switch (feature.id) {
+            .feature => |*feature| switch (feature.id) {
                 .width, .height, .aspect_ratio, .orientation, .unanswered_range => true,
-                else => false,
+                // Another feature is compared with a length of the viewport's.
+                else => switch (feature.form) {
+                    .boolean => false,
+                    .plain => |*plain| plain.value.readsViewport(),
+                    .range => |*range| (if (range.left) |*left| left.value.readsViewport() else false) or
+                        (if (range.right) |*right| right.value.readsViewport() else false),
+                },
             },
             .general_enclosed => false,
             .group, .not => |inner| inner.readsViewport(),
@@ -464,8 +509,16 @@ fn evalBoolean(id: FeatureId, values: *const MediaValues) Tri {
 /// `feature op value` for one comparison. Unknown when `value` is not a
 /// valid value of the feature (section 3.2).
 fn compare(id: FeatureId, op: Op, value: *const Value, values: *const MediaValues) Tri {
-    // A math function compares as the value it simplifies to.
-    if (value.* == .math) return compare(id, op, value.math.simple orelse return .u, values);
+    // A math function compares as the value that it comes to, rounded where a
+    // whole number alone is of the feature (CSS Values 4 §10.9.1).
+    if (value.* == .math) {
+        var plain = value.math.in(values) orelse return .u;
+        if (plain == .number) switch (id.category()) {
+            .integer, .flag => plain.number = .{ .value = @floor(plain.number.value + 0.5), .is_integer = true },
+            else => {},
+        };
+        return compare(id, op, &plain, values);
+    }
     switch (id.category()) {
         .none => return .u,
         .length => {
@@ -710,56 +763,55 @@ fn lengthToPx(value: *const Value, values: *const MediaValues) ?f64 {
             inline for (absolute) |unit| {
                 if (std.mem.eql(u8, d.unit, unit[0])) return d.value * unit[1] / unit[2];
             }
-            // Font-relative: the initial font-size (ex and ch: half of it).
-            if (std.mem.eql(u8, d.unit, "em") or std.mem.eql(u8, d.unit, "rem")) return d.value * values.font_size;
-            if (std.mem.eql(u8, d.unit, "ex") or std.mem.eql(u8, d.unit, "ch")) return d.value * values.font_size / 2;
-            // Viewport-relative: 1% of the viewport. With no dynamic
-            // toolbars the small, large and dynamic viewports are one.
-            if (viewportUnit(d.unit)) |kind| {
-                const w = values.width;
-                const h = values.height;
-                const base = switch (kind) {
-                    .w => w,
-                    .h => h,
-                    .min => @min(w, h),
-                    .max => @max(w, h),
-                };
-                return d.value * base / 100;
-            }
-            // Conditional 5 §7, MQ 5 §1.3: an elementless query has no
-            // eligible container and uses the initial horizontal axes.
-            const math = @import("math_values.zig");
-            if (math.Unit.parse(d.unit)) |unit| switch (unit) {
-                .cqw, .cqh, .cqi, .cqb, .cqmin, .cqmax => {
-                    const context: math.Context = .{
-                        .viewport_width = values.width,
-                        .viewport_height = values.height,
-                    };
-                    return context.resolve(.{ .value = d.value, .unit = unit }).value;
-                },
-                else => {},
-            };
-            return null;
+            // A relative one, by itself as in a math function.
+            const unit = math_values.Unit.parse(d.unit) orelse return null;
+            const length = contextOf(values).resolve(.{ .value = d.value, .unit = unit });
+            return if (length.unit == .px) length.value else null;
         },
         else => return null,
     }
 }
 
-/// vw, vh, vi, vb, vmin, vmax and their sv/lv/dv variants (CSS Values 4).
-/// Horizontal writing mode: the inline axis is the width.
-fn viewportUnit(unit: []const u8) ?enum { w, h, min, max } {
-    var rest = unit;
-    if (rest.len > 0 and (rest[0] == 'v')) {
-        rest = rest[1..];
-    } else if (rest.len > 1 and (rest[0] == 's' or rest[0] == 'l' or rest[0] == 'd') and rest[1] == 'v') {
-        rest = rest[2..];
-    } else return null;
-    if (std.mem.eql(u8, rest, "w") or std.mem.eql(u8, rest, "i")) return .w;
-    if (std.mem.eql(u8, rest, "h") or std.mem.eql(u8, rest, "b")) return .h;
-    if (std.mem.eql(u8, rest, "min")) return .min;
-    if (std.mem.eql(u8, rest, "max")) return .max;
-    return null;
+/// What the relative units are of: "the initial value" of the font, whatever
+/// the page's style is (section 1.3), and the viewport. With no dynamic toolbars
+/// the small, large and dynamic viewports are one; the inline axis is the
+/// width; and where there is no element there is no container, whose units are the
+/// small viewport's then (CSS Conditional 5 §7).
+fn contextOf(values: *const MediaValues) math_values.Context {
+    return .{
+        .font_size = values.font_size,
+        .root_font_size = values.font_size,
+        .line_height = null,
+        .root_line_height = null,
+        .viewport_width = values.width,
+        .viewport_height = values.height,
+        .font = .{ .context = values, .get = &InitialFont.figure, .line = &InitialFont.line },
+    };
 }
+
+/// The font that a page begins with: Times New Roman, or one with its measures, in
+/// Chrome, Firefox and Safari, and the one that the layout has where no family is
+/// said. Its figures are in 1/2048 em.
+const InitialFont = struct {
+    const FontInput = math_values.FontInput;
+
+    fn figure(_: *const anyopaque, _: FontInput.Whose, metric: FontInput.Metric) ?f64 {
+        return switch (metric) {
+            .ex_height => 940.0 / 2048.0,
+            .cap_height => 1341.0 / 2048.0,
+            .ch_width => 1024.0 / 2048.0,
+            .ic_width, .ic_height => null,
+        };
+    }
+
+    /// `line-height: normal`: what is above the base line, below it, and between
+    /// two lines, each in whole px as in Chrome.
+    fn line(context: *const anyopaque, _: FontInput.Whose) ?f64 {
+        const values: *const MediaValues = @ptrCast(@alignCast(context));
+        const em = values.font_size / 2048;
+        return @round(1825 * em) + @round(443 * em) + @round(87 * em);
+    }
+};
 
 /// A <resolution> in dppx (CSS Values 4: dpi, dpcm, dppx, x).
 fn resolutionToDppx(value: f64, unit: []const u8) ?f64 {
@@ -854,6 +906,9 @@ fn resolveName(name: []const u8) Name {
 }
 
 const Parser = struct {
+    /// What the list's memory is from, for what is computed later (`Math`).
+    allocator: std.mem.Allocator,
+    /// The list's own memory.
     arena: std.mem.Allocator,
     input: []const u8,
     tokens: []const Token,
@@ -1319,6 +1374,7 @@ const Parser = struct {
     /// A math function at `i.*` (the function token, its `(` the next
     /// token) running to its closer - or to end of input, which closes it -
     /// as a <number>, a <length> or a <resolution>, whichever its type is.
+    /// The arena has all of it, so that nothing is let go here.
     fn parseMath(p: *const Parser, i: *usize, end: usize) Error!?Value {
         const open = i.* + 1;
         if (open >= end or p.tt(open) != .left_paren) return null;
@@ -1333,21 +1389,17 @@ const Parser = struct {
         for ([_]math_values.Kind{ .number, .length, .resolution }) |kind| {
             const parsed = (try math_values.parse(p.arena, text, .{ .kind = kind })) orelse continue;
             const expression = parsed.expression;
-            defer expression.unref();
             if (parsed.consumed != text.len) return null;
             var out: std.ArrayList(u8) = .empty;
             try expression.serialize(&out, p.arena);
-            var simple: ?*const Value = null;
+            var math: Math = .{ .text = out.items, .allocator = p.allocator };
             if (expression.knownNumber()) |number| {
                 const slot = try p.arena.create(Value);
-                slot.* = if (number.unit == .number)
-                    .{ .number = .{ .value = number.value, .is_integer = number.value == @floor(number.value) } }
-                else
-                    .{ .dimension = .{ .value = number.value * (number.unit.absoluteScale() orelse return null), .unit = number.unit.canonical().name() } };
-                simple = slot;
-            }
+                slot.* = Value.of(number) orelse return null;
+                math.simple = slot;
+            } else if (!expression.needsTreeCounts() and !expression.needsRandomBase()) math.expression = expression;
             i.* = if (close < p.tokens.len) close + 1 else p.tokens.len;
-            return .{ .math = .{ .text = out.items, .simple = simple } };
+            return .{ .math = math };
         }
         return null;
     }
@@ -1410,6 +1462,7 @@ pub const MediaQueryList = struct {
         }
 
         const parser: Parser = .{
+            .allocator = allocator,
             .arena = arena.allocator(),
             .input = text,
             .tokens = tokens.items,
@@ -1544,24 +1597,24 @@ fn serializeFeature(f: *const Feature, w: *std.Io.Writer) std.Io.Writer.Error!vo
         .plain => |p| {
             try w.writeAll(f.name);
             try w.writeAll(": ");
-            try serializeValue(&p.value, w);
+            try serializeValue(f.id, &p.value, w);
         },
         .range => |r| {
             if (r.left) |l| {
-                try serializeValue(&l.value, w);
+                try serializeValue(f.id, &l.value, w);
                 try w.print(" {s} ", .{l.op.text()});
             }
             try w.writeAll(f.name);
             if (r.right) |rt| {
                 try w.print(" {s} ", .{rt.op.text()});
-                try serializeValue(&rt.value, w);
+                try serializeValue(f.id, &rt.value, w);
             }
         },
     }
     try w.writeByte(')');
 }
 
-fn serializeValue(v: *const Value, w: *std.Io.Writer) std.Io.Writer.Error!void {
+fn serializeValue(id: FeatureId, v: *const Value, w: *std.Io.Writer) std.Io.Writer.Error!void {
     switch (v.*) {
         .number => |n| try w.print("{d}", .{n.value}),
         .dimension => |d| try w.print("{d}{s}", .{ d.value, d.unit }),
@@ -1569,6 +1622,9 @@ fn serializeValue(v: *const Value, w: *std.Io.Writer) std.Io.Writer.Error!void {
         .ratio => |r| try w.print("{d} / {d}", .{ r.numerator, r.denominator }),
         .math => |m| try w.writeAll(m.text),
     }
+    // A ratio of one number "is always serialized with both components" (CSS
+    // Values 4 §5.7).
+    if (id.category() == .ratio and (v.* == .number or v.* == .math)) try w.writeAll(" / 1");
 }
 
 // ============================================================================
