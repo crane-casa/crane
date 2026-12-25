@@ -41,6 +41,7 @@ const browser_side = @import("browser_side.zig");
 const browser_target = @import("browser_target.zig");
 const memory_domain = @import("domains/memory.zig");
 const storage_domain = @import("domains/storage.zig");
+const permissions_domain = @import("domains/permissions.zig");
 const protocol = @import("protocol/root.zig");
 const PageSession = @import("page_session.zig").PageSession;
 const fetch_interception = @import("fetch_interception.zig");
@@ -1633,6 +1634,7 @@ pub const Server = struct {
     /// What a detached session holds on its target and Browser goes - while
     /// its target still stands (detach runs before removeTarget frees it).
     fn releaseSession(self: *Server, session: *targets.Session) void {
+        permissions_domain.sessionEnded(self, session);
         // A browser session's Fetch goes with it (F3c2c): its entry first,
         // then what it holds in every context's workers goes on as it was
         // (Chrome's interceptor Detach).
