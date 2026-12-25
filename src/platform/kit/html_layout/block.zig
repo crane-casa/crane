@@ -39,6 +39,7 @@ const replaced = @import("replaced.zig");
 const inline_layout = @import("inline.zig");
 const flex = @import("flex.zig");
 const frames = @import("frames.zig");
+const foreign = @import("foreign.zig");
 const text_metrics = @import("text_metrics.zig");
 
 const Box = box_tree.Box;
@@ -641,8 +642,9 @@ pub fn establishesBfc(tree: *const Tree, box: *const Box) bool {
     // An inline box, whatever its style says of a block's contents.
     if (box.kind == .inline_box) return false;
     // A button is a block container that behaves "as 'flow-root'" (HTML 15.5.3). A
-    // frameset has a layout of its own (frames.zig).
-    if (box.html_role.isButton() or box.html_role == .frameset) return true;
+    // frameset has a layout of its own (frames.zig), and what is in a foreignObject has
+    // nothing to do with what is around the drawing.
+    if (box.html_role.isButton() or box.html_role == .frameset or box.html_role == .foreign_object) return true;
     const style = box.style;
     if (style.display.inner != .flow) return true;
     if (style.display.box == .internal) return true;
@@ -833,6 +835,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
             level.content_height = level.child_available.height orelse 0;
             try frames.layout(ctx, index, level.child_available.width, level.content_height);
         },
+        .foreign => try foreign.layout(ctx, index, level.child_available.width, level.child_available.height orelse 0),
     }
     return level.finish(ctx, index, &available, mode);
 }
@@ -935,7 +938,7 @@ pub const Midway = struct {
     /// (CSS 2 9.4.1), the rest share their context's.
     own_floats: FloatContext,
     result: Result,
-    contents: enum { none, inline_level, blocks, items, frames },
+    contents: enum { none, inline_level, blocks, items, frames, foreign },
     /// What its block-level children left (`.blocks`), or its items (`.items`: how
     /// high their lines are, and its baseline).
     flow: FlowResult,
@@ -1119,7 +1122,7 @@ pub const Midway = struct {
         const may_collapse_through = !top_separated and zero_height and frame_v == 0;
         box.baseline = std.math.nan(f64);
 
-        level.contents = if (box.replaced != .no) .none else if (box.isFlexContainer()) .items else if (box.html_role == .frameset) .frames else if (hasOnlyInlineChildren(tree, index)) .inline_level else .blocks;
+        level.contents = if (box.isDrawing()) (if (box.first_child == box_tree.none) .none else .foreign) else if (box.replaced != .no) .none else if (box.isFlexContainer()) .items else if (box.html_role == .frameset) .frames else if (hasOnlyInlineChildren(tree, index)) .inline_level else .blocks;
         level.content_height = replaced_height orelse 0;
         if (box.replaced != .no) box.baseline = replaced.baseline(box, tree.naturals.get(index), replaced_height.?) orelse std.math.nan(f64);
         level.lines_end = null;

@@ -419,6 +419,12 @@ pub const Box = struct {
         return self.style.transformed and self.isTransformable();
     }
 
+    /// Whether it is an svg element's that begins a drawing: what is in it is drawn, and it has the boxes of the drawing's foreignObject elements
+    /// (foreign.zig).
+    pub fn isDrawing(self: *const Box) bool {
+        return self.replaced == .svg or self.html_role == .drawing;
+    }
+
     /// Whether it is in the top layer (CSS Position 4 3): nothing of the page is around it.
     pub fn isTopLayer(self: *const Box) bool {
         return self.style.top_layer and self.isFrame();
@@ -477,6 +483,9 @@ pub const HtmlRole = enum(u8) {
     word_break,
     /// A `<frameset>`: what is in it are frames, and sets of them (frames.zig).
     frameset,
+    /// A foreignObject, in the box of the svg element whose drawing shows it
+    /// (foreign.zig).
+    foreign_object,
 
     /// Whether the element uses HTML 15.5.3's button layout (block.zig).
     pub fn isButton(self: HtmlRole) bool {
@@ -737,6 +746,8 @@ pub const Tree = struct {
     positioned: std.AutoArrayHashMapUnmanaged(Index, Static) = .empty,
     /// Every box of a sticky element (sticky.zig).
     sticky: std.AutoArrayHashMapUnmanaged(Index, void) = .empty,
+    /// Every box that `isDrawing`.
+    drawings: std.AutoArrayHashMapUnmanaged(Index, void) = .empty,
     styles: StyleStore = .{},
     /// What is known of the flex items (`itemOf`), and the places in it that are
     /// free. A tree without any has none.
@@ -788,6 +799,7 @@ pub const Tree = struct {
         self.contents.deinit(allocator);
         self.positioned.deinit(allocator);
         self.sticky.deinit(allocator);
+        self.drawings.deinit(allocator);
         self.styles.deinit(allocator);
         self.items.deinit(allocator);
         self.free_items.deinit(allocator);
@@ -837,6 +849,7 @@ pub const Tree = struct {
         self.contents.clearRetainingCapacity();
         self.positioned.clearRetainingCapacity();
         self.sticky.clearRetainingCapacity();
+        self.drawings.clearRetainingCapacity();
         self.items.clearRetainingCapacity();
         self.free_items.clearRetainingCapacity();
         self.invalidatePaintOrder(allocator);
@@ -1117,6 +1130,7 @@ pub const Tree = struct {
         };
         if (box.out_of_flow.isPositioned()) _ = self.positioned.swapRemove(index);
         if (self.sticky.count() != 0) _ = self.sticky.swapRemove(index);
+        if (box.isDrawing()) _ = self.drawings.swapRemove(index);
         // A positioned box met in this box's flow keeps its record until its
         // own box goes or its next static position replaces it.
         self.fragment_garbage += box.fragment_count;
@@ -1911,13 +1925,17 @@ pub const Builder = struct {
         if (inside == .nothing) return index;
         self.depth += 1;
         defer self.depth -= 1;
-        if (inside == .select) try self.selectChildren(index, node, style) else try self.childrenOf(index, node, style);
+        switch (inside) {
+            .select => try self.selectChildren(index, node, style),
+            .foreign => try self.foreignIn(index, node, style),
+            .children, .nothing => try self.childrenOf(index, node, style),
+        }
         return index;
     }
 
-    /// Whose boxes are still to be made in an element's box: its children's, or a
-    /// customizable select's (`selectChildren`).
-    const Inside = enum { nothing, children, select };
+    /// Whose boxes are still to be made in an element's box: its children's, a
+    /// customizable select's (`selectChildren`), or a drawing's (`foreignIn`).
+    const Inside = enum { nothing, children, select, foreign };
 
     /// `element` without its children.
     noinline fn elementAlone(self: *Builder, parent: Index, node: LayoutNode, node_kind: platform.LayoutNodeKind, style: *const LayoutStyle, inside: *Inside) Allocator.Error!Index {
@@ -1943,6 +1961,8 @@ pub const Builder = struct {
         const framed = role != .frameset and parent != none and self.tree.get(parent).html_role == .frameset;
         const replaced: Replaced = if (base_select) .no else if (framed) .frame else if (html) try self.replacedKind(node, local) else if (foreign_svg) .svg else .no;
         if (is_input and replaced == .no and role == .other) role = .input_button;
+        // (Nothing else has a box there: `foreignIn`.)
+        if (parent != none and self.tree.get(parent).isDrawing()) role = .foreign_object;
         const floats = parent == none or !self.tree.get(parent).isFlexContainer();
         const kind, var out_of_flow = kindOf(style, replaced, if (is_br) .line_break else if (role.isButton()) .button else .other, floats);
         if (style.top_layer) self.tree.has_top_layer = true;
@@ -1971,10 +1991,15 @@ pub const Builder = struct {
         if (replaced != .no) {
             try self.tree.naturals.put(self.allocator, index, try self.naturalOf(node, replaced));
             if (replaced == .select) self.tree.selects += 1;
+            if (replaced != .svg) return index;
+        }
+        if (replaced == .svg or role == .drawing) {
+            try self.tree.drawings.put(self.allocator, index, {});
+            inside.* = .foreign;
             return index;
         }
         if (self.tree.get(index).more.waits) return index;
-        if (role == .drawing or style.content_visibility_hidden and !self.tree.lays_out_skipped) return index;
+        if (style.content_visibility_hidden and !self.tree.lays_out_skipped) return index;
         if (node_kind != .element or role == .input_button) {
             // A pseudo-element's generated text, or a button's label, read when
             // laid out.
@@ -1987,6 +2012,12 @@ pub const Builder = struct {
         }
         inside.* = if (base_select) .select else .children;
         return index;
+    }
+
+    /// The boxes of the foreignObject elements that the drawing of `node` shows, whose
+    /// box is `parent`, each with what is in it (SVG 2 12.1).
+    pub fn foreignIn(self: *Builder, parent: Index, node: LayoutNode, style: *const LayoutStyle) Allocator.Error!void {
+        for (try self.reader.foreignObjects(node, .{})) |*found| try self.childOf(parent, found.node, style);
     }
 
     /// A customizable select's children (HTML 15.5.16): its first button

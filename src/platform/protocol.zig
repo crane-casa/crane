@@ -2632,6 +2632,29 @@ pub const LayoutSource = extern struct {
     /// for a layout, and no report says that a path is another. Optional: nothing is
     /// clipped so.
     clipPathAt: ?*const fn (context: ?*anyopaque, node: LayoutNode, boxes: *const ClipBoxes, x: f64, y: f64) callconv(.c) ClipPathAt = null,
+    /// The foreignObject elements that the drawing of `svg`, an svg element with a box,
+    /// shows, in the order that it paints them in (SVG 2 12.1; GitHub #1117): the count,
+    /// as `children` has it. Each is a block container in the box of `svg`, with the
+    /// style that `style` says and what `children` lists in it: as large as its
+    /// `ForeignBox` says and no other, whatever that is, and seen where its matrix has
+    /// it. `size` is the content box of `svg`, 0 by 0 for who has none yet and asks which
+    /// there are. Of a document: whether there may be any in it, 1 or 0.
+    ///
+    /// Asked for a layout, and again in every pass after it, as no report says that one
+    /// is another: a change of anything that they are read from is reported of its
+    /// element, which has no box. Optional: what is in one has no box.
+    foreignObjects: ?*const fn (context: ?*anyopaque, svg: LayoutNode, size: Size, out: [*]ForeignBox, capacity: u32) callconv(.c) u32 = null,
+};
+
+/// A foreignObject in a drawing (LayoutSource.foreignObjects): how wide and how high its
+/// border box is, in the units of the drawing, and what takes a point from its corner to
+/// one from the corner of the svg element's content box: x to `a` x + `c` y + `e`, y to
+/// `b` x + `d` y + `f`.
+pub const ForeignBox = extern struct {
+    node: LayoutNode,
+    width: f64,
+    height: f64,
+    matrix: extern struct { a: f64, b: f64, c: f64, d: f64, e: f64, f: f64 },
 };
 
 /// The boxes of an element from the corner of its border box, which is as large as

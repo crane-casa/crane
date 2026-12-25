@@ -201,6 +201,12 @@ fn collectIn(tree: *const Tree, arena: Allocator, index: Index, flow: *Flow, lay
         return;
     }
     var it = tree.children(index);
+    // What a drawing holds is seen in it, each as one picture: the drawing is no more of
+    // the context around it than an image is.
+    if (box.isDrawing()) {
+        while (it.next()) |child| try stackingContext(tree, arena, child, &flow.lines);
+        return;
+    }
     while (it.next()) |child| try collect(tree, arena, child, flow, layers);
 }
 
