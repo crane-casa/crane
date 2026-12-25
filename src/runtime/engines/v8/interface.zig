@@ -9449,9 +9449,9 @@ pub fn V8Interface(comptime Interface: type) type {
                         // A strict callback rejects before taking its Global.
                         // The setter's defer still owns that failed argument.
                         if (comptime isCallbackValueType(ValueType) or isOptionalCallbackType(ValueType)) value_handed_over.* = false;
-                        // For enum types, silently ignore invalid values (no-op):
-                        // return undefined without calling the setter (WebIDL
-                        // 3.7.6, setter step 4.6.1).
+                        // WebIDL 3.7.6, the attribute setter's step 4.6, of an
+                        // enumeration: "If S is not one of the enumeration's
+                        // values, then return undefined."
                         if (@typeInfo(ValueType) == .@"enum" and err == error.TypeError) return;
                         conversion_texts.ofValue(err, comptime conversion_texts.wanted(ValueType, value_interface));
                         return err;
