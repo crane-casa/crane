@@ -962,12 +962,21 @@ pub fn hitTest(element: *Instance, x: f64, y: f64) *Instance {
     const map = imageMapOf(element) orelse return element;
     const size = imageSize(element, map);
     const point = [2]f64{ size[0] / 2 + x, size[1] / 2 + y };
+    return areaOf(map, point, size) orelse element;
+}
+
+/// The area of `map` that has `point`, which is from the corner of an image of
+/// `size`: the first in tree order whose shape has it. One that has the whole
+/// image comes after every other, wherever it stands (docs/deviations.md).
+pub fn areaOf(map: *Instance, point: [2]f64, size: [2]f64) ?*Instance {
+    var whole: ?*Instance = null;
     var node = form_associated.nextInTree(map, map, false);
     while (node) |n| : (node = form_associated.nextInTree(n, map, false)) {
-        if (!form_associated.isElementNamed(n, "area")) continue;
-        if (areaContains(n, point, size[0], size[1])) return n;
+        if (!form_associated.isElementNamed(n, "area") or !areaContains(n, point, size[0], size[1])) continue;
+        if (!std.ascii.eqlIgnoreCase(dom.image_maps.attribute(n, "shape") orelse "", "default")) return n;
+        if (whole == null) whole = n;
     }
-    return element;
+    return whole;
 }
 
 /// The size of `img`'s box, without layout (see `hitTest`).
@@ -1023,7 +1032,7 @@ fn imageSize(img: *Instance, map: *Instance) [2]f64 {
 /// first "#". A document's from its image maps at this tree version
 /// (dom.image_maps, GitHub #624); a shadow tree's or a detached tree's by
 /// a walk of it.
-fn imageMapOf(img: *Instance) ?*Instance {
+pub fn imageMapOf(img: *Instance) ?*Instance {
     const name = dom.image_maps.hashName(dom.image_maps.attribute(img, "usemap") orelse return null) orelse return null;
     const root = form_associated.rootOf(img);
     if (root.stateAs(interfaces.Document.State) != null) {
