@@ -36,6 +36,15 @@ const log = std.log.scoped(.report_exception);
 pub const ReportOptions = struct {
     /// omitError (step 5).
     omit_error: bool = false,
+    /// The error is the user agent's own: no script threw it. Step 7 tells the
+    /// developer console of it, and no DevTools client, for which
+    /// Runtime.exceptionThrown is an error of the page's scripts: Puppeteer
+    /// and Playwright raise `pageerror` (GitHub #1338). Blink does both too
+    /// (main_thread_debugger.cc ExceptionThrown: the message to the browser's
+    /// log, and the inspector is told where the event has the world of a
+    /// script); WebKit has a line in its inspector's console (Document::
+    /// reportException), Gecko the event alone (dom/base/Document.cpp).
+    no_script: bool = false,
 };
 
 /// Report an exception for `global` whose error information the engine has
@@ -53,8 +62,46 @@ pub fn reportErrorInfo(global: *runtime.Instance, info: *const runtime.ErrorInfo
     const not_handled = reportExtracted(global, info, options.omit_error, world);
     // Step 7's other consumer: an exception no handler canceled reaches the
     // agent's inspector too, in the realm that threw.
-    if (not_handled) reportToInspector(realm, info, options.omit_error);
+    if (not_handled and !options.no_script) reportToInspector(realm, info, options.omit_error);
     return not_handled;
+}
+
+/// `info`, which an engine operation hands its `engine.Reporter`, as
+/// `reportErrorInfo` takes it, with `realm` the one whose script threw. Every
+/// field is BORROWED from `info`.
+pub fn errorInfoOf(info: *const engine.ErrorInfo, realm: ?runtime.Context) runtime.ErrorInfo {
+    return .{
+        .message = info.message,
+        .filename = info.filename,
+        .lineno = info.lineno,
+        .colno = info.colno,
+        // A thrown undefined is a handle: this is the engine without a value.
+        .error_value = if (info.error_value == .undefined) null else info.error_value,
+        .muted = info.muted,
+        .realm = realm,
+        .thrown_at = info.thrown_at,
+    };
+}
+
+/// An `engine.Reporter.report` whose host is a realm: "report an exception"
+/// for the global of the realm that the engine names - the callback's
+/// associated realm - or else of the host. Its script threw, so the error is
+/// told to the listeners of that realm's world alone, and to a DevTools client
+/// as that world's: what a client's own script in an isolated world throws in
+/// an observer is no error of the page (GitHub #1353).
+pub fn reportForRealm(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
+    const fallback: runtime.Context = @ptrCast(@alignCast(host orelse return));
+    const realm = info.realm orelse fallback;
+    if (!realm.hasEngine()) return;
+    const record = realm.getRealm() orelse return;
+    const global: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return));
+    const extracted = errorInfoOf(info, realm);
+    _ = reportErrorInfo(global, &extracted, .{});
+}
+
+/// The reporter of the callbacks that objects of `realm` run.
+pub fn realmReporter(realm: runtime.Context) engine.Reporter {
+    return .{ .report = reportForRealm, .host = realm };
 }
 
 /// Step 4: what script is shown of `info` - an ErrorEvent's fields. "If
@@ -108,15 +155,7 @@ pub fn shownToScript(info: *const runtime.ErrorInfo) runtime.ErrorInfo {
 pub fn promiseJobHook(_: ?*anyopaque, realm: runtime.Context, info: *const engine.ErrorInfo) void {
     const record = realm.getRealm() orelse return;
     const global: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return));
-    const extracted: runtime.ErrorInfo = .{
-        .message = info.message,
-        .filename = info.filename,
-        .lineno = info.lineno,
-        .colno = info.colno,
-        .error_value = info.error_value,
-        .muted = info.muted,
-        .realm = realm,
-    };
+    const extracted = errorInfoOf(info, realm);
     _ = reportErrorInfo(global, &extracted, .{});
 }
 
@@ -141,7 +180,7 @@ pub fn reportToInspector(realm: runtime.Context, info: *const runtime.ErrorInfo,
         // Blink passes "Uncaught" as the message (exceptionDetails.text) and
         // the error event's console message as the detailed one
         // (MainThreadDebugger::ExceptionThrown, main_thread_debugger.cc).
-        _ = engine.inspectorExceptionThrown(realm, value, &.{ .message = "Uncaught", .detailed_message = text, .url = info.filename, .line = info.lineno, .column = info.colno });
+        _ = engine.inspectorExceptionThrown(realm, value, &.{ .message = "Uncaught", .detailed_message = text, .url = info.filename, .line = info.lineno, .column = info.colno, .thrown_at = info.thrown_at });
     }
 }
 

@@ -36,6 +36,8 @@ const routes = [_]http.Route{
     .{ .path = "/slow-back.html", .content_type = "text/html", .body = "<!doctype html><title>slow back</title>", .held = true, .held_after = 1 },
     .{ .path = "/one.html", .content_type = "text/html", .body = "<!doctype html><title>one</title><iframe src=/first.html></iframe>" },
     .{ .path = "/other.html", .content_type = "text/html", .body = "<!doctype html><title>other</title>" },
+    // What is asked for after its first answer waits until it is released.
+    .{ .path = "/late.html", .content_type = "text/html", .body = page("late"), .held = true, .held_after = 1 },
 };
 
 const Ask = struct {
@@ -70,9 +72,23 @@ const navigations = [_]Ask{
     .{ .name = "frame.srcdoc", .script = "frameElement.srcdoc = `<title>srcdoc</title><script>sessionStorage.made = (sessionStorage.made ?? '') + 'srcdoc '</` + `script>`", .to = "srcdoc", .frame_only = true },
 };
 
+/// The pages that were made and the one that is shown.
+const shown = "w.sessionStorage.made + 'at ' + w.document.title";
+
+/// A request of the page's own, there and back: a page that was asked for before
+/// it had its time to come, on a machine however busy. (Where one came, the
+/// window is another, and there is nothing to wait for.)
+fn fence(place: Place) !void {
+    try place.run("(w.fenced = false, w.fetch('/other.html').then(r => r.text()).then(() => { w.fenced = true; }, () => { w.fenced = true; }), '')");
+    try place.until("w.fenced !== false");
+    try place.turns(8);
+}
+
 /// In a fresh /first.html: `scripts`, one after another in one task, and then
-/// the pages that were made and the one that is shown. Caller frees.
-fn made(place: Place, scripts: []const []const u8) ![]u8 {
+/// what is `shown`, once it is `want` and had its time to be something else, or
+/// what is there when it never is. Caller frees. (GitHub #1184: this looked 200
+/// times, and a busy machine answers later than that.)
+fn made(place: Place, scripts: []const []const u8, want: []const u8) ![]u8 {
     try place.show("/first.html");
     var source: std.ArrayList(u8) = .empty;
     defer source.deinit(testing.allocator);
@@ -81,23 +97,22 @@ fn made(place: Place, scripts: []const []const u8) ![]u8 {
     const call = try std.fmt.allocPrint(testing.allocator, "w.eval({f})", .{std.json.fmt(source.items, .{})});
     defer testing.allocator.free(call);
     try place.run(call);
-    // One page is there, and then whatever comes after it.
-    for (0..200) |_| {
-        if (try place.holds("w.sessionStorage.made !== '' && w.document.readyState === 'complete'")) break;
-        try place.turns(1);
-    }
-    try place.turns(8);
-    return place.ask("w.sessionStorage.made + 'at ' + w.document.title");
+    const as_wanted = try std.fmt.allocPrint(testing.allocator, shown ++ " === {f} && w.document.readyState === 'complete'", .{std.json.fmt(want, .{})});
+    defer testing.allocator.free(as_wanted);
+    place.until(as_wanted) catch |err| if (err != error.NeverHappened) return err;
+    try fence(place);
+    return place.ask(shown);
 }
 
 /// The cases of `first` before `second` in `place` that do not end with
 /// `second`'s page as the only one made, a line each.
 fn wrong(place: Place, out: *std.ArrayList(u8), first: Ask, second: Ask) !void {
     if (!place.inFrame() and (first.frame_only or second.frame_only)) return;
-    const got = try made(place, &.{ first.script, second.script });
+    var buffer: [64]u8 = undefined;
+    const want = try std.fmt.bufPrint(&buffer, "{s} at {s}", .{ second.to, second.to });
+    const got = try made(place, &.{ first.script, second.script }, want);
     defer testing.allocator.free(got);
-    var want: [64]u8 = undefined;
-    if (std.mem.eql(u8, got, try std.fmt.bufPrint(&want, "{s} at {s}", .{ second.to, second.to }))) return;
+    if (std.mem.eql(u8, got, want)) return;
     try out.print(testing.allocator, "{s}, then {s} ({s}): {s}\n", .{ first.name, second.name, place.window, got });
 }
 
@@ -147,11 +162,35 @@ test "two reloads load the page once, stop() and document.open() end a reload, a
             .{ &.{ "location.reload()", "location.href = `javascript:'<title>text</title>'`" }, "at text" },
             .{ &.{ "location.href = `javascript:'<title>text</title>'`", "location.reload()" }, "first at first" },
         }) |case| {
-            const got = try made(place, case[0]);
+            const got = try made(place, case[0], case[1]);
             defer testing.allocator.free(got);
             if (!std.mem.eql(u8, got, case[1])) try other.print(testing.allocator, "{s}, then {s} ({s}): {s}, not {s}\n", .{ case[0][0], case[0][1], place.window, got, case[1] });
         }
         try testing.expectEqualStrings("", other.items);
+    }
+}
+
+test "of a reload and a script's text the one that was asked for last stays, however late the reload's page comes (GitHub #1184)" {
+    for ([_]bool{ false, true }) |frame| {
+        const place = try Place.start(&routes, frame);
+        defer place.stop();
+        try place.show("/late.html");
+        // The text is there while the page is on its way, and goes when it comes.
+        try place.run("w.eval(\"sessionStorage.made = ''; location.href = `javascript:'<title>text</title>'`; location.reload(); ''\")");
+        try place.until("w.document.title === 'text'");
+        try place.untilAsked("/late.html", 2);
+        try place.expect(shown, "at text");
+        place.server.release("/late.html");
+        try place.until("w.document.title === 'late' && w.document.readyState === 'complete'");
+        try fence(place);
+        try place.expect(shown, "late at late");
+        // Asked for first, the reload is over with the text.
+        place.server.hold("/late.html");
+        try place.run("w.eval(\"sessionStorage.made = ''; location.reload(); location.href = `javascript:'<title>text</title>'`; ''\")");
+        try place.until("w.document.title === 'text'");
+        place.server.release("/late.html");
+        try fence(place);
+        try place.expect(shown, "at text");
     }
 }
 
@@ -237,11 +276,8 @@ test "the text that a script's address gives is the page that stays, whatever wa
             const call = try std.fmt.allocPrint(testing.allocator, "(w.eval({f}), '')", .{std.json.fmt(both, .{})});
             defer testing.allocator.free(call);
             try place.run(call);
-            for (0..60) |_| {
-                if (try place.holds("w.document.title === 'text'")) break;
-                try place.turns(1);
-            }
-            try place.turns(8);
+            place.until("w.document.title === 'text'") catch |err| if (err != error.NeverHappened) return err;
+            try fence(place);
             const title = try place.ask("w.document.title");
             defer testing.allocator.free(title);
             if (!std.mem.eql(u8, title, "text")) try other.print(testing.allocator, "{s}, then a script's text ({s}): at {s}\n", .{ first.name, place.window, title });

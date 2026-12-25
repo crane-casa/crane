@@ -1123,6 +1123,7 @@ pub fn install(owned: Hooks) void {
         // Lane node650: the references of a collection's dead wrappers go
         // together, and the lone nodes they alone held with them.
         .release_dead = refcount_teardown.releaseDead,
+        .weigh = refcount_teardown.weighEvenly,
     });
 }
 

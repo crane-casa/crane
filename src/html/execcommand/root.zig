@@ -42,6 +42,7 @@ const interfaces = @import("interfaces");
 const dictionaries = @import("dictionaries");
 const webidl = @import("webidl");
 const dom = @import("dom");
+const text_input_event = @import("../text_input_event.zig");
 
 pub const common = @import("common.zig");
 pub const whitespace = @import("whitespace.zig");
@@ -245,6 +246,17 @@ pub const Command = enum {
         };
     }
 
+    /// What the user puts in with it, as `textInput` tells it: the text, or
+    /// "\n" for a new line; null for a command that puts in none (UI Events'
+    /// algorithms, "fire key input events" steps 4.3-4.6).
+    fn typedText(self: Command, value: []const u8) ?[]const u8 {
+        return switch (self) {
+            .insert_text => value,
+            .insert_line_break, .insert_paragraph => "\n",
+            else => null,
+        };
+    }
+
     /// The commands Blink runs as TypingCommands - from a key and from
     /// execCommand alike (editor_command.cc ExecuteInsertText, ExecuteDelete,
     /// ExecuteForwardDelete, ExecuteInsertLineBreak,
@@ -416,6 +428,10 @@ pub fn execCommand(document: *Instance, command: Command, value: []const u8) boo
         else
             value;
         if (@import("../user_input.zig").execInsertIntoTextControl(document, text, command.inputType())) |ran| return ran;
+    }
+    // A line break and a paragraph are one there: the next line.
+    if (command == .insert_line_break or command == .insert_paragraph) {
+        if (@import("../user_input.zig").execBreakLineInTextControl(document, command.inputType())) |ran| return ran;
     }
     // And delete and forwardDelete delete in its editor.
     if (command == .delete or command == .forward_delete) {
@@ -642,7 +658,7 @@ pub fn deleteWordByKey(target: *Instance, forward: bool) void {
     const original = (edit.rangeStart() catch return) orelse return;
     const was_collapsed = edit.rangeCollapsed() catch return;
     if (was_collapsed) {
-        interfaces.Selection.call_modify(edit.selection, webidl.Opt(runtime.DOMString).passed(runtime.DOMString.initInterned("extend")), webidl.Opt(runtime.DOMString).passed(runtime.DOMString.initInterned(if (forward) "forward" else "backward")), webidl.Opt(runtime.DOMString).passed(runtime.DOMString.initInterned("word"))) catch return;
+        dom.selection.modify(edit.selection, true, forward, "word") catch return;
         // No word in that direction: nothing to delete.
         if (edit.rangeCollapsed() catch true) return;
     }
@@ -815,7 +831,9 @@ pub fn insertFromPaste(document: *Instance, markup: ?[]const u8, text: ?[]const 
     const host = (affectedEditingHost(&edit) catch null) orelse return false;
     if (!fireInputEventWith(host, "beforeinput", "insertFromPaste", null, data_transfer, selectionTargetRange(&edit))) return true;
     if (!isConnected(host)) return true;
-    // A beforeinput listener may have moved or removed the selection.
+    // Its data is the beforeinput's, null, and so the empty string.
+    if (!text_input_event.fire(host, "") or !isConnected(host)) return true;
+    // A listener may have moved or removed the selection.
     if (!(isEnabledIn(&edit, command) catch false)) return true;
     const affected = (affectedEditingHost(&edit) catch null) orelse return true;
     // A paste is its own step (Blink's ReplaceSelectionCommand), not typing.
@@ -847,7 +865,8 @@ pub fn insertFromDrop(document: *Instance, text: []const u8, data_transfer: ?*In
     const host = (affectedEditingHost(&edit) catch null) orelse return false;
     if (!fireInputEventWith(host, "beforeinput", "insertFromDrop", null, data_transfer, selectionTargetRange(&edit))) return true;
     if (!isConnected(host)) return true;
-    // A beforeinput listener may have moved or removed the selection.
+    if (!text_input_event.fire(host, "") or !isConnected(host)) return true;
+    // A listener may have moved or removed the selection.
     if (!(isEnabledIn(&edit, .insert_text) catch false)) return true;
     const affected = (affectedEditingHost(&edit) catch null) orelse return true;
     // A drop is its own step, not typing (Blink's DragController::
@@ -902,6 +921,7 @@ fn commandByKey(target: *Instance, command: Command, value: []const u8) void {
     const host = (affectedEditingHost(&edit) catch null) orelse return;
     if (!fireInputEventWith(host, "beforeinput", command.inputType(), command.inputData(value), null, selectionTargetRange(&edit))) return;
     if (!isConnected(host)) return;
+    if (command.typedText(value)) |text| if (!text_input_event.fire(host, text) or !isConnected(host)) return;
     if (!(isEnabledIn(&edit, command) catch false)) return;
     const affected = (affectedEditingHost(&edit) catch null) orelse return;
     const result = runRecorded(&edit, command, value, affected) catch |err| {

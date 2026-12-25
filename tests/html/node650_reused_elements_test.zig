@@ -7,8 +7,8 @@
 //! - the storage goes to an element of the same interface of the same document and to nothing else;
 //! - an element made in it is one as any other, whatever was done to the dead one;
 //! - it is free memory: neither the DOM's figure nor the count of live objects has it;
-//! - it goes: at the next safe point that frees many others if nobody took it (a few leave it: ins653_reused_copies_test.zig),
-//!   when the event loop is idle, at a critical memory-pressure event, and with the document.
+//! - it goes: at the next safe point that frees many others if the page made none (a few leave it, ins653_reused_copies_test.zig, and
+//!   so does a collection right behind another), when the event loop is idle, at a critical memory-pressure event, and with the document.
 const h = @import("refcount_holders_helpers.zig");
 const std = h.std;
 const testing = h.testing;
@@ -46,24 +46,37 @@ fn openPage() !h.Page {
     return page;
 }
 
+/// Whether the last safe point put what waits for a document's next elements of some name into the order of its addresses, which one in eight
+/// does where most of them lie apart (dead_storage.zig, "SIDE BY SIDE").
+fn putInOrder(page: h.Page) bool {
+    const queue = (page.browser.event_loop orelse return false).deferred_teardown orelse return false;
+    var at = (queue.dead_nodes orelse return false).nodes.first;
+    while (at) |one| : (at = one.next_busy) if (one.since_ordered == 0) return true;
+    return false;
+}
+
 fn engages() !void {
     const page = try openPage();
     defer page.close();
     const scope = try scopeOf(page);
     try testing.expect(try askedOf(scope, page, round("document", "div")) >= round_size);
     var most_asked: usize = 0;
-    for (0..4) |i| {
+    var ordered = [_]bool{ false, false };
+    for (0..10) |i| {
         try page.run("TestUtils.gc();");
+        ordered = .{ ordered[1], putInOrder(page) };
         const resting = prepared_elements.resting(scope);
         // The last few a loop made may be named by a register still. The newest thousand of the period before wait on, beside
         // these, once a loop took all that it could.
-        errdefer std.debug.print("round {d}: {d} wait, and at most {d} were asked for before\n", .{ i, resting, most_asked });
+        errdefer std.debug.print("round {d}: {d} wait, and at most {d} were asked for before; put in order at the last safe points: {any}\n", .{ i, resting, most_asked, ordered });
         try testing.expect(resting >= round_size - 100 and resting <= round_size + 100 + 1040);
         const asked = try askedOf(scope, page, round("document", "div"));
         most_asked = @max(most_asked, asked);
-        // All but the newest thousand of the first period were written into dead ones; and once those are old enough, all.
+        // All but the newest thousand of the first period were written into dead ones; and once those are old enough, all. But the newest
+        // that waited beside others which were put in order go back to the heap at the next safe point, and the round after that asks for
+        // as many again.
         try testing.expect(asked <= 1200);
-        if (i == 3) try testing.expect(asked <= 200);
+        if (i >= 3 and !ordered[0]) try testing.expect(asked <= 200);
     }
 }
 
@@ -159,11 +172,16 @@ fn goes() !void {
     var hold: memory_release.HoldOff = .{};
     // A release of memory is held off throughout: the storage does not wait for one.
     hold.not_before_ns.store(std.math.maxInt(i64) / 2, .release);
-    loop.memory_gate = .{ .hold = &hold };
+    const gate: memory_release.Gate = .{ .hold = &hold };
+    // (A critical notice starts one all the same, on a thread that writes into the record when it is done.)
+    defer gate.settle();
+    loop.memory_gate = gate;
 
-    // The next safe point that frees as many of others, which no storage waits for.
+    // The next safe point that frees as many of others, which no storage waits for. Not one of a collection right behind the first.
     try page.run(round("document", "div"));
     try page.run("TestUtils.gc();");
+    try testing.expect(prepared_elements.resting(scope) >= round_size - 100);
+    try page.run("TestUtils.gc(); TestUtils.gc();");
     try testing.expect(prepared_elements.resting(scope) >= round_size - 100);
     try page.run("document.body.innerHTML = '<b></b>'.repeat(5000); for (const e of document.body.children) e.nodeType; document.body.textContent = ''; TestUtils.gc();");
     try testing.expectEqual(@as(usize, 0), prepared_elements.resting(scope));

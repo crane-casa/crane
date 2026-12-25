@@ -86,8 +86,7 @@ pub const Edit = struct {
 
     /// The active range: the selection's range, or null.
     pub fn activeRange(self: *Edit) !?*Instance {
-        if ((try interfaces.Selection.get_rangeCount(self.selection)) == 0) return null;
-        return try interfaces.Selection.call_getRangeAt(self.selection, 0);
+        return dom.selection.rangeOf(self.selection);
     }
 
     pub fn rangeStart(self: *Edit) !?Point {
@@ -107,20 +106,20 @@ pub const Edit = struct {
 
     /// Selection.collapse(node, offset).
     pub fn collapse(self: *Edit, node: *Instance, offset: u32) !void {
-        try interfaces.Selection.call_collapse(self.selection, node, webidl.Opt(u32).passed(offset));
+        try dom.selection.collapse(self.selection, node, offset);
     }
 
     /// Selection.extend(node, offset).
     pub fn extend(self: *Edit, node: *Instance, offset: u32) !void {
-        try interfaces.Selection.call_extend(self.selection, node, webidl.Opt(u32).passed(offset));
+        try dom.selection.extend(self.selection, node, offset);
     }
 
     pub fn collapseToStart(self: *Edit) !void {
-        try interfaces.Selection.call_collapseToStart(self.selection);
+        try dom.selection.collapseTo(self.selection, .start);
     }
 
     pub fn collapseToEnd(self: *Edit) !void {
-        try interfaces.Selection.call_collapseToEnd(self.selection);
+        try dom.selection.collapseTo(self.selection, .end);
     }
 
     // ---- DOM mutation primitives: every change goes through one of these,
