@@ -129,12 +129,19 @@ pub const DocumentLayout = struct {
     /// Those of what is in more size containers than what the round of a pass
     /// reads (incremental.zig `relayout`), until it ends.
     postponed: std.ArrayList(Report) = .empty,
-    /// The reports' `alone` are known, for all the rounds of the pass.
-    children_planned: bool = false,
-    /// The nodes with no box whose style a round of the pass found to be another one
-    /// than the boxes around them are made with, for the rounds after it
+    /// The nodes with no box that a round of the pass found with another style than
+    /// the boxes around them are made with, in a document with size containers: the
+    /// source has answered then, and their own reports may be a later round's
     /// (incremental.zig `unboxedMoved`). In `scratch`.
     unboxed_moved: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    /// The reports' `alone` are known, for all the rounds of the pass.
+    children_planned: bool = false,
+    /// Some child list changed, or what a slot is assigned, for all the rounds of the
+    /// pass: a box that a node left may stand until a report of a later one is read.
+    lists_moved: bool = false,
+    /// What a node left in another place is of no use any more, for all the rounds of the
+    /// pass (incremental.zig `stands`).
+    leaves_none: bool = false,
     /// The pass makes the boxes of what is in a size container, from the source
     /// as it is: what that reports of the styles that it computes for it is known.
     reading_contents: bool = false,
@@ -667,6 +674,7 @@ pub const Layout = struct {
         defer if (src.endPass) |end| end(src.context, document);
         defer {
             forgetReports(doc);
+            doc.tree.unsaid.clearRetainingCapacity();
             _ = doc.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
             doc.contexts.trim(8 * 1024);
         }
@@ -737,9 +745,11 @@ pub const Layout = struct {
     fn forgetReports(doc: *DocumentLayout) void {
         doc.reports.clearRetainingCapacity();
         doc.postponed.clearRetainingCapacity();
+        doc.unboxed_moved = .empty;
         doc.reports_overflowed = false;
         doc.children_planned = false;
-        doc.unboxed_moved = .empty;
+        doc.lists_moved = false;
+        doc.leaves_none = false;
     }
 
     /// Whether the pass of `doc` has had more `rounds` than it can need, each
@@ -1359,6 +1369,7 @@ fn layOut(doc: *DocumentLayout, allocator: Allocator, src: platform.LayoutSource
     var builder: box_tree.Builder = .{ .allocator = allocator, .reader = reader, .tree = &doc.tree, .quirks = quirks, .read = &read };
     try builder.build(document);
     reader.boxesMade(document);
+    doc.tree.passes +%= 1;
     var ctx: block.Context = .{ .tree = &doc.tree, .reader = reader, .allocator = allocator, .scratch = &doc.contexts, .viewport = viewport, .quirks = quirks };
     try block.layoutDocument(&ctx);
 }
