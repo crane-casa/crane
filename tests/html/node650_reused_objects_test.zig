@@ -279,11 +279,14 @@ fn goes() !void {
     defer gate.settle();
     loop.memory_gate = gate;
 
-    // The next safe point that ends dead events, with as many as were made since.
+    // Safe points that end dead events, few of them: what waits stays for three periods of the page's, and the third of these is the end
+    // of the first in which there was none with as many.
     try twice(page, event);
     try testing.expect(objects.resting() >= round_size - 100);
-    try page.run("for (let i = 0; i < 10; i++) new Event('x'); TestUtils.gc();");
-    try testing.expectEqual(@as(usize, 0), objects.resting());
+    for ([_]bool{ true, true, false }) |stays| {
+        try page.run("for (let i = 0; i < 10; i++) new Event('x'); TestUtils.gc();");
+        if (stays) try testing.expect(objects.resting() >= round_size - 100) else try testing.expectEqual(@as(usize, 0), objects.resting());
+    }
 
     // The safe point after the next collection, a full one or a young one, that finds no dead object of these kinds, though the
     // last one's may have ended a slice at a time, after the safe point that followed it.
@@ -333,7 +336,7 @@ fn goes() !void {
     try testing.expectEqual(@as(usize, 0), objects.resting());
 }
 
-test "node650: an event's storage nobody took goes at the next safe point, on an idle turn and at a critical memory-pressure event" {
+test "node650: an event's storage nobody took goes after three periods, on an idle turn and at a critical memory-pressure event" {
     try h.onFreshThread(goes);
 }
 
@@ -343,12 +346,15 @@ fn goesWhateverDied() !void {
     const objects = try objectsOf(page);
     try twice(page, event);
     try testing.expect(objects.resting() >= round_size - 100);
-    // The page makes no event more. An observer dies: what the events left was not taken by the safe point that ends it.
-    try page.run("new MutationObserver(() => {}); TestUtils.gc();");
-    try testing.expectEqual(@as(usize, 0), objects.resting());
+    // The page makes no event more. An observer dies in each collection from here: what the events left goes when the page made none in
+    // three periods, each of which such a safe point ends.
+    for ([_]bool{ true, true, true, false }) |stays| {
+        try page.run("new MutationObserver(() => {}); TestUtils.gc();");
+        if (stays) try testing.expect(objects.resting() >= round_size - 100) else try testing.expectEqual(@as(usize, 0), objects.resting());
+    }
 }
 
-test "node650: an event's storage nobody took goes at the next safe point that ends an object of any of the interfaces" {
+test "node650: an event's storage nobody took goes, though objects of other interfaces alone end at the safe points" {
     try h.onFreshThread(goesWhateverDied);
 }
 

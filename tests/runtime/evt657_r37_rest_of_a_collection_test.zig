@@ -146,7 +146,7 @@ test "evt657 r37: slices that leave a page's storage nothing leave the count of 
     try page.end();
 }
 
-test "evt657 r37: what a page did not take of the dead before goes back to the heap, whatever came with them" {
+test "evt657 r37: what a page did not take of the dead before goes back to the heap once it made as few in three periods" {
     inline for (.{ Node, Object }) |Kind| {
         var page: Page(Kind) = undefined;
         try page.start(heap.Config.production);
@@ -162,9 +162,16 @@ test "evt657 r37: what a page did not take of the dead before goes back to the h
         try testing.expectEqual(@as(usize, second.len), try page.make(&second));
         page.storage.openMore();
         try testing.expectEqual(@as(usize, 500), page.endThem(first[many - 500 ..]));
+        // (It made as many as wait only two collections ago: they stay for it.)
+        for (0..2) |_| {
+            Kind.open(&page.storage, second.len);
+            _ = page.endThem(&second);
+            try testing.expect(page.storage.waiting() >= many - 500);
+            try testing.expectEqual(@as(usize, second.len), try page.make(&second));
+        }
         Kind.open(&page.storage, second.len);
         _ = page.endThem(&second);
-        try testing.expect(page.storage.waiting() <= second.len);
+        try testing.expect(page.storage.waiting() <= second.len + page.storage.leastAge() + 2 * Kind.Storage.run_length);
         ended = true;
         try page.end();
     }
