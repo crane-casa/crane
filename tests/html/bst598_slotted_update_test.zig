@@ -122,8 +122,8 @@ test "an update goes to each element that is slotted once, and to none where the
     try helpers.onFreshThread(counted);
 }
 
-/// Slots in slots, hosts in what is slotted, what is hidden, handed down in a custom property or shown by a `details`. Each `step()` is a change of one element or a
-/// read of a style that a script makes.
+/// Slots in slots, hosts in what is slotted, what is hidden, handed down in a custom property or shown by a `details`. A round changes the styles of some elements
+/// and reads some; in one of three it moves elements as well, after which every style is looked at.
 const random_page =
     \\{ let seed = @SEED@; const next = (n) => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % n; }, one = (list) => list[next(list.length)];
     \\const names = ['', 'a', 'b', 'c', 'd', 'e', 'f', 'g'], classes = () => one(names) + ' ' + one(names);
@@ -136,10 +136,10 @@ const random_page =
     \\for (const s of document.querySelectorAll('section')) { const r = host(s, '<div><slot></slot></div><nav><slot name=n></slot></nav><aside><slot><b>fallback</b></slot></aside>'); host(r.querySelector('nav'), '<u><slot></slot></u>'); host(r.querySelector('aside'), '<i><slot></slot></i><slot name=n></slot>'); }
     \\host(document.querySelector('article'), '<div><slot name=n></slot><slot></slot></div>');
     \\const all = () => [document.documentElement, document.body, ...document.body.querySelectorAll('*'), ...roots.flatMap((r) => [...r.querySelectorAll('*')])].filter((e) => e.localName !== 'style');
-    \\const step = () => { const e = one(all()); switch (next(14)) { case 0: case 1: case 2: case 3: e.className = classes(); break; case 4: e.style.color = one(['', 'red', 'blue', 'green']); break; case 5: e.style.outlineColor = one(['', 'red', 'blue']); break;
-    \\  case 6: case 7: getComputedStyle(e).color; break; case 8: e.style.setProperty('--x', next(9) + 'px'); break; case 9: e.slot = one(['', 'n', 'm']); break; case 10: { const b = document.createElement('b'); b.className = classes(); b.innerHTML = '<i>new</i>'; e.append(b); break; }
-    \\  case 11: if (e.localName === 'b' || e.localName === 'i' || e.localName === 'u') e.remove(); break; case 12: { const d = one(all().filter((d) => d.localName === 'details')); d.open = !d.open; break; } default: { const p = e.parentElement; if (p && e !== document.body) p.append(e); } } };
-    \\globalThis.steps = () => { for (let n = 1 + next(4); n; n--) step(); }; }
+    \\const change = () => { const e = one(next(3) ? all() : all().filter((e) => e.localName === 'slot')); switch (next(9)) { case 0: case 1: case 2: e.className = classes(); break; case 3: case 4: e.style.color = one(['', 'red', 'blue', 'green']); break; case 5: e.style.outlineColor = one(['', 'red', 'blue']); break; case 6: e.style.setProperty('--x', next(9) + 'px'); break; default: getComputedStyle(e).color; } };
+    \\const move = () => { const e = one(all()); switch (next(5)) { case 0: e.slot = one(['', 'n', 'm']); break; case 1: { const b = document.createElement('b'); b.className = classes(); b.innerHTML = '<i>new</i>'; e.append(b); break; } case 2: if (['b', 'i', 'u'].includes(e.localName)) e.remove(); break;
+    \\  case 3: { const d = one(all().filter((d) => d.localName === 'details')); d.open = !d.open; break; } default: { const p = e.parentElement; if (p && e !== document.body) p.append(e); } } };
+    \\globalThis.steps = () => { const moves = !next(3); for (let n = 2 + next(4); n; n--) if (moves && !next(3)) move(); else change(); }; }
 ;
 
 /// Turns the loop until a frame has been made with the changes of `script`. (Not until it is idle: what is let go of here, the page gives back to the system some
