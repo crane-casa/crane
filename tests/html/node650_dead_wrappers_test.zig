@@ -161,11 +161,19 @@ test "node650: a run of dead elements alike is freed as one, and each among them
     try h.onFreshThread(aRunWithOthersInIt);
 }
 
+/// A frame's turn as far as the intersection observers of `page` are asked: they queue their news, and the task that tells it waits.
+fn askIntersections(page: h.Page) !void {
+    dom.update_the_rendering.run(.intersection_observations, (try page.node("document")).instance(), .{ .timestamp_ns = 0 });
+}
+
 /// The words that refuse `node` once its wrapper is gone, which script must have let go of.
 fn refusedAfterWrap(page: h.Page, node: *NodeBase) !plain_teardown.Words {
     // Counted, so the node outlives its wrapper's collection.
     dom.refcount.holderRef(node);
-    try page.collect();
+    // As `h.Page.collect`, whose turn of the event loop ends where a frame's did: by hand, so that it is so each time.
+    try page.run("TestUtils.gc();");
+    try askIntersections(page);
+    try page.run("TestUtils.gc(); TestUtils.gc();");
     try testing.expect(node.wrapper.isEmpty());
     try testing.expectEqual(@as(u32, 1), dom.refcount.count(node));
     var words = plain_teardown.refusedBy(node);
@@ -214,6 +222,7 @@ fn marksOutliveTheWrapper() !void {
         try page.run(case.script);
         const node = try page.node("node");
         try page.run("globalThis.node = null;");
+        errdefer std.debug.print("of: {s}\n", .{case.script});
         const words = try refusedAfterWrap(page, node);
         errdefer {
             std.debug.print("{s} refused by:", .{case.script});
