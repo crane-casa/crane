@@ -387,6 +387,8 @@ pub const State = struct {
     /// The styles the last rendering step's selection read (tests: GitHub
     /// #119, engine.ResourceSelection).
     last_selection_reads: usize = 0,
+    /// And those of every step so far.
+    selection_reads: usize = 0,
     /// Whose images and fonts may be others than the last complete selection
     /// found: what the next one looks at (`touch`; GitHub #314). An element may
     /// be in it more than once.
@@ -923,6 +925,12 @@ pub fn lastSelectionReadsForTest(document: *runtime.Instance) ?usize {
     return state.last_selection_reads;
 }
 
+/// Tests: the styles that every step's selection of `document` read; null with no selection state.
+pub fn selectionReadsForTest(document: *runtime.Instance) ?usize {
+    if (!@import("builtin").is_test) @compileError("selectionReadsForTest is for tests");
+    return ((hooks.engineOf(document) orelse return null).resourceState() orelse return null).selection_reads;
+}
+
 /// The browser's existing native-rendering scheduler asks this without
 /// allocating. A document with no resource interest requests no extra frame.
 pub fn hasPending(document: *runtime.Instance) bool {
@@ -967,7 +975,10 @@ fn renderingSteps(context: ?*anyopaque) void {
     // font pass shares.
     var selection = ResourceSelection.init(state.allocator);
     defer selection.deinit();
-    defer state.last_selection_reads = selection.style_reads;
+    defer {
+        state.last_selection_reads = selection.style_reads;
+        state.selection_reads += selection.style_reads;
+    }
     select(state, &selection) catch {
         // Allocation failure must not permanently consume the invalidation.
         state.touchAll();
