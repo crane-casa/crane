@@ -2263,11 +2263,11 @@ const ValueComputer = struct {
     is_color: bool,
     cascader: effect_stack.Cascader,
 
-    /// The property's value in `style` as SMIL combines it, OWNED; null for
-    /// a color property whose value is no color.
-    fn fromStyle(self: ValueComputer, style: *const css.computed_style.ComputedStyle) ?css_values.Value {
+    /// The property's value in `style` as SMIL combines it, OWNED: a color as
+    /// one, unless it is none (`fill="none"`).
+    fn fromStyle(self: ValueComputer, style: *const css.computed_style.ComputedStyle) css_values.Value {
         const value = style.get(self.longhand);
-        if (self.is_color) return css_values.colorOf(value, style.get(.color));
+        if (self.is_color) if (css_values.colorOf(value, style.get(.color))) |color| return color;
         value.retain();
         return .{ .css = value };
     }
