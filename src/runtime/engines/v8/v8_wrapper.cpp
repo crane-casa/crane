@@ -6933,6 +6933,7 @@ static void releaseRetainedTag(const void* handle) {
 }
 
 static void noteNodeWrappersCollected(IsolateData* record);
+static void forgetStacks(IsolateData* record);
 
 /// A collection begins (its GC prologue): the epoch what its first pass
 /// queues is stamped with (IsolateData::collection_serial; "The finalizers'
@@ -6953,7 +6954,10 @@ static void noteCollectionBegins(Isolate* isolate, bool full) {
     record->last_call = {};
     record->last_context = {};
     record->last_arrays = {};
-    if (full) record->last_full_epoch = record->collection_serial;
+    if (full) {
+        record->last_full_epoch = record->collection_serial;
+        forgetStacks(record);
+    }
     noteNodeWrappersCollected(record);
 }
 
@@ -31202,12 +31206,19 @@ static void letGoOf(ScriptTraces::Known* known) {
     if (trace && --trace->holders == 0) trace->end(trace);
 }
 
+/// A full collection begins, and no stack is known after it: the words are addresses. So their traces go here, and not when
+/// others take their places, which may be never: a trace names the scripts of its calls, and their page may be gone.
+static void forgetStacks(IsolateData* record) {
+    ScriptTraces& traces = record->script_traces;
+    traces.last = nullptr;
+    if (traces.known) for (size_t i = 0; i < ScriptTraces::kKnown; i++) letGoOf(&traces.known[i]);
+}
+
 /// The isolate ends: what an exception that outlives it holds is a trace with no calls.
 static void endScriptTraces(IsolateData* record) {
     ScriptTraces& traces = record->script_traces;
-    if (traces.known) for (size_t i = 0; i < ScriptTraces::kKnown; i++) letGoOf(&traces.known[i]);
+    forgetStacks(record);
     traces.known.reset();
-    traces.last = nullptr;
     while (ScriptTraces::Trace* trace = traces.first) {
         traces.first = trace->next;
         trace->calls.Reset();
