@@ -1532,7 +1532,8 @@ step_smoke() {
 # library/Cargo.lock and its Cargo.toml - and the full text of each license file, kept once per distinct
 # text (by sha256). GN's graph needs the build's arguments only, never a compile: each graph is described
 # in a `gn gen` directory of its own, out/licenses-<n>, from $OUT/args.gn (or the install's) and the
-# args.gn files LICENSE_ARGS names (the published targets' archives each carry theirs), with the link inputs
+# args.gn files LICENSE_ARGS names (the published targets' archives each carry theirs; GN describes a Mac's
+# only on a Mac, and its archives' own LICENSES.txt says whether that adds a component), with the link inputs
 # LICENSE_LINK_INPUTS names (default $OUT's or the install's d8-link-inputs.txt), and the list is their union.
 # LICENSES_OUT names the file it writes (default $OUT/LICENSES.txt).
 license_roots() {
