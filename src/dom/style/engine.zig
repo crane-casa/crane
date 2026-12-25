@@ -833,6 +833,8 @@ pub const StyleEngine = struct {
         /// each sibling link it walked - while this Rare exists. A test
         /// reads it (tests/html/load119_owner_order_test.zig).
         tree_order_steps: usize = 0,
+        /// Where in `owners` the last new one was put, or near it: where the search for the next one's place begins (`insertOwner`).
+        last_owner_at: usize = 0,
         /// Debug builds (GitHub #119, [ruling load119-17]): the elements the
         /// step-16 update has walked (`UpdateWalk.update`) while this Rare
         /// exists. A test reads it (tests/html/load119_kept_serial_read_test.zig).
@@ -1891,7 +1893,7 @@ pub const StyleEngine = struct {
     /// document positions, shadow trees as composed). Here the end is tried
     /// first - a parser's sheets and appended ones follow the last owner -,
     /// or, before that, the place beside a sibling's (`besideSibling`), and
-    /// any other place is found by a binary search, each comparison
+    /// any other place is searched for (`placeAmong`), each comparison
     /// costing the distance between two nodes (`precedes`), so a sheet a
     /// script puts at the front of n siblings costs O(n) steps, not the
     /// O(n) comparisons of a walk back from the end.
@@ -1903,22 +1905,53 @@ pub const StyleEngine = struct {
             const steps = self.orderSteps();
             const items = self.owners.items;
             if (items.len == 0 or ownerPrecedes(items[items.len - 1], node, steps)) break :place items.len;
-            // items[hi] does not precede `node`; every item before lo does.
-            var lo: usize = 0;
-            var hi: usize = items.len - 1;
-            while (lo < hi) {
-                const mid = lo + (hi - lo) / 2;
-                if (ownerPrecedes(items[mid], node, steps)) lo = mid + 1 else hi = mid;
-            }
-            break :place lo;
+            break :place placeAmong(items, node, if (self.rare) |rare| rare.last_owner_at else items.len, steps);
         };
         try self.owners.ensureUnusedCapacity(self.allocator, 1);
+        if (self.rare) |rare| rare.last_owner_at = at;
         const rank = self.rankAt(at);
         const root = treeRoot(node);
         self.owners.insertAssumeCapacity(at, .{ .record = record, .root = root, .rank = rank });
         record.owner_rank = rank;
         record.ref();
         return root;
+    }
+
+    /// Where among `items`, whose last one does not precede it, `node` comes: looked for from `from` outwards, twice as far each time, and then between the two
+    /// that it is known to be between. Components are made one after the other, each behind the last one, and each of 3,600 on a page went by twelve others when
+    /// it was looked for from the middle (GitHub #1121).
+    fn placeAmong(items: []const SheetOwner, node: *NodeBase, from: usize, steps: ?*usize) usize {
+        // items[hi] does not precede `node`; every item before lo does.
+        var lo: usize = 0;
+        var hi: usize = items.len - 1;
+        var far: usize = 1;
+        if (from < hi and ownerPrecedes(items[from], node, steps)) {
+            lo = from + 1;
+            while (lo + far - 1 < hi) : (far *= 2) {
+                const at = lo + far - 1;
+                if (ownerPrecedes(items[at], node, steps)) {
+                    lo = at + 1;
+                } else {
+                    hi = at;
+                    break;
+                }
+            }
+        } else {
+            hi = @min(from, hi);
+            while (hi > 0) : (far *= 2) {
+                const at = hi -| far;
+                if (ownerPrecedes(items[at], node, steps)) {
+                    lo = at + 1;
+                    break;
+                }
+                hi = at;
+            }
+        }
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            if (ownerPrecedes(items[mid], node, steps)) lo = mid + 1 else hi = mid;
+        }
+        return lo;
     }
 
     /// A rank for an entry that comes to `at`: between those of its two
