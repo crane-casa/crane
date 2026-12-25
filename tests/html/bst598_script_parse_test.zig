@@ -532,6 +532,48 @@ test "what was parsed for a script that never comes, or that comes otherwise, is
     };
 }
 
+test "the parse of a script that the page's policy refuses when its element comes is let go of at once" {
+    const script = try libraryThen(60_000, "ran('large');");
+    defer testing.allocator.free(script);
+    const routes = [_]http.Route{
+        .{ .path = "/first.js", .body = "const m = document.createElement('meta'); m.httpEquiv = 'Content-Security-Policy'; m.content = \"script-src 'unsafe-inline'\"; document.head.append(m); ran('first');", .held = true },
+        .{ .path = "/large.js", .body = script },
+        .{ .path = "/frame.html", .body = "<!doctype html><body><script>globalThis.seen = []; globalThis.ran = (what) => seen.push(what);</script><script src='/first.js'></script><script src='/large.js' onerror=\"ran('refused')\"></script><script>ran('after');</script>", .content_type = "text/html" },
+    };
+    const page = try Page.open(testing.allocator, &routes, listening);
+    defer page.close();
+    try loop_settle.settle(page.browser);
+    const loop = page.browser.event_loop.?;
+    var gate: Gate = .{};
+    gate.close(page.browser);
+    defer crane_test_hold_script_streams(page.browser.getAgent().?, null);
+    defer gate.open();
+    const waiting: Waiting = .{ .page = page, .gate = &gate };
+    try page.browser.current_context.?.runScript("const f = document.createElement('iframe'); f.src = '/frame.html'; document.body.append(f);");
+    try waiting.turnUntilHandedOver(1);
+    page.server.release("/first.js");
+    // The element has come and its fetch is over, but the task that tells of it has had no turn.
+    const turning: give_up.Deadline = .default();
+    while (true) {
+        const come = try waiting.said("frames[0].document.scripts.length + ' ' + frames[0].seen.join()");
+        defer testing.allocator.free(come);
+        if (std.mem.eql(u8, come, "3 first") and loop.fetches.?.inFlight() == 0) break;
+        if (!turning.on("the page's policy to refuse the script")) return error.TestUnexpectedResult;
+        _ = try page.browser.runEventLoopBlocking(0);
+    }
+    // The parse ends there.
+    gate.open();
+    const ending: give_up.Deadline = .default();
+    while (loop.sink.sourceCount() != 0 or crane_test_live_script_streams(waiting.agent()) != 0) {
+        if (!ending.on("the parse to be let go of")) return error.TestUnexpectedResult;
+        if (!engine.runEngineTasks(loop.agent)) std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+    }
+    try loop_settle.settle(page.browser);
+    const said = try waiting.said("frames[0].seen.join()");
+    defer testing.allocator.free(said);
+    try testing.expectEqualStrings("first,refused,after", said);
+}
+
 test "a parse that ends while the page's loop sleeps has its script run" {
     const script = try libraryThen(60_000, "ran('large');");
     defer testing.allocator.free(script);
