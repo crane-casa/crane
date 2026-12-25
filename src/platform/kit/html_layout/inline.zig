@@ -57,9 +57,9 @@ const Piece = struct {
     /// A preserved space that hangs at a line's end as far as it has no room
     /// there (`white-space: pre-wrap`).
     hangs: bool = false,
-    /// A letter of a word that is too long for a line, but not the last of all
-    /// that is unbreakable: a line that has no better place breaks after it
-    /// (`Collector.splitLongWords`).
+    /// A letter of a word that is too long for a line, or the last one of an
+    /// element that the word goes on from: a line that has no better place
+    /// breaks after it (`Collector.splitLongWords`, `Collector.goesOn`).
     splits: bool = false,
     /// Which bytes of its box's text a word, a space or a line break there is.
     from: u32 = 0,
@@ -151,6 +151,17 @@ const Collector = struct {
         const before = &self.pieces.items[self.last orelse return];
         if (!atomic and before.kind == .space) return;
         if (self.ctx.tree.get(self.around).style.text_wrap_mode == .wrap) before.break_after = true;
+    }
+
+    /// A word goes on from the last piece, in the text of another element. Where no line has room for it, one may end between the two, by the nearest
+    /// box around both (`meets`), if the text before lets its words be taken apart. (CSS Text 3 5.5 leaves open whose `overflow-wrap` that is: it is
+    /// that of the text before in Blink.)
+    fn goesOn(self: *Collector) void {
+        const before = &self.pieces.items[self.last orelse return];
+        const tree = self.ctx.tree;
+        if (before.kind != .word or tree.get(before.box).style.overflow_wrap == .normal or tree.get(self.around).style.text_wrap_mode != .wrap) return;
+        before.splits = true;
+        self.may_split = true;
     }
 
     /// Inline box `child` of box `parent` ends.
@@ -361,11 +372,12 @@ const Collector = struct {
             const cp = text_metrics.decoded(data, &next);
             const space_before = it.behind == .space;
             self.settle(&it, data[0..i]);
+            const goes_on = it.start == null and !space_before and self.place.parts(cp);
             // (A line that ends at a soft hyphen shows a hyphen there, which is not laid out yet: GitHub #1150.)
             const may_end = if (cp == 0xAD) false else self.place.takes(rules, cp, data[next..]);
             if (it.start == null) {
                 // (A space of this text says itself whether a line may end at it.)
-                if (may_end and !space_before) self.meets(false);
+                if (may_end and !space_before) self.meets(false) else if (goes_on) self.goesOn();
                 self.joins(&it, cp);
                 it.start = i;
             } else if (may_end and wrap) {
@@ -465,10 +477,7 @@ const Collector = struct {
             end = @min(end + 1, old.len);
             if (run > room + grain) {
                 try fresh.appendSlice(self.allocator, old[kept..start]);
-                // The sequence may go through several elements: a line may end behind the last letter of a word that another one goes on from.
-                var last = end;
-                while (last > start and old[last - 1].kind != .word and old[last - 1].kind != .atomic) last -= 1;
-                for (old[start..end], start..) |p, i| try self.appendLetters(&fresh, &letters, p, i + 1 < last);
+                for (old[start..end]) |p| try self.appendLetters(&fresh, &letters, p);
                 kept = end;
             }
             room = width;
@@ -491,9 +500,7 @@ const Collector = struct {
         }
     };
 
-    /// `piece` in letters, which `goes_on` in the pieces behind it. The style of the text that a letter is in says whether a line may end behind
-    /// it, as in Blink; CSS Text 3 5.5 leaves open whose style that is.
-    fn appendLetters(self: *Collector, out: *std.ArrayList(Piece), letters: *Letters, piece: Piece, goes_on: bool) Allocator.Error!void {
+    fn appendLetters(self: *Collector, out: *std.ArrayList(Piece), letters: *Letters, piece: Piece) Allocator.Error!void {
         const style = self.ctx.tree.get(piece.box).style;
         if (piece.kind != .word or style.overflow_wrap == .normal or style.text_wrap_mode != .wrap) return out.append(self.allocator, piece);
         const font = Font.of(style);
@@ -508,7 +515,7 @@ const Collector = struct {
             rest = rest[len..];
         }
         const last = &out.items[out.items.len - 1];
-        last.splits = goes_on;
+        last.splits = piece.splits;
         last.break_after = piece.break_after;
     }
 };
@@ -1516,19 +1523,22 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                 line += indent + p.width;
                 run += indent;
                 indent = 0;
-                if (p.kind == .word and breaksAnywhere(collector.ctx.tree.get(p.box).style)) {
-                    // Each of its letters may end a line.
-                    const text = try letters.of(collector.ctx, collector.allocator, p);
-                    const font = Font.of(collector.ctx.tree.get(p.box).style);
-                    var at: usize = 0;
-                    while (at < text.len) {
-                        const len = text_metrics.letterLength(text[at..]);
-                        if (at > 0) run = 0;
-                        run += font.width(text[at..][0..len]);
-                        out.min = @max(out.min, run);
-                        at += len;
-                    }
-                    taken_apart = true;
+                if (p.kind == .word) {
+                    const style = collector.ctx.tree.get(p.box).style;
+                    if (breaksAnywhere(style)) {
+                        // Each of its letters may end a line.
+                        const text = try letters.of(collector.ctx, collector.allocator, p);
+                        const font = Font.of(style);
+                        var at: usize = 0;
+                        while (at < text.len) {
+                            const len = text_metrics.letterLength(text[at..]);
+                            if (at > 0) run = 0;
+                            run += font.width(text[at..][0..len]);
+                            out.min = @max(out.min, run);
+                            at += len;
+                        }
+                    } else run += p.width;
+                    taken_apart = p.splits and style.overflow_wrap == .anywhere;
                 } else run += if (p.kind == .atomic) p.x else p.width;
                 if (p.kind == .word or p.kind == .atomic) {
                     at_line_start = false;

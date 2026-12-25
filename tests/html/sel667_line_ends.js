@@ -35,6 +35,7 @@ globalThis.lineEndRows = [
   // line-break, by the language of the text where it says so.
   ['<span lang=ja>ニュース々日…‥</span>', 'line-break: loose', 'ニ|ュ|ー|ス|々|日|…|‥', 'Chrome lets a line end between the two alone'],
   ['<span lang=ja>日〜日</span> <span lang=de>日〜日</span>', 'line-break: normal', '日|〜|日|日〜|日'],
+  ['ニュース', 'line-break: normal', 'ニ|ュ|ー|ス'],
   ['<span lang=zh>日・日！</span> <span lang=ko>日・日！</span>', 'line-break: loose', '日|・|日|！|日・|日！', 'Chrome has it for Korean as for Chinese and Japanese'],
   ['<span lang=ja>日・日！ニュース</span>', 'line-break: strict', '日・|日！|ニュー|ス'],
   ['<span lang=ja>日30℃日 ℃a ￥5</span>', 'line-break: loose', '日|30|℃|日|℃a|￥|5', 'Firefox ends no line beside a digit and one of these'],
@@ -52,6 +53,9 @@ globalThis.lineEndRows = [
   ['<b>aa</b>bb', 'overflow-wrap: break-word', 'a|a|b|b'],
   ['<b style="overflow-wrap: anywhere">aa</b>bb', '', 'a|a|bb', 'Firefox ends the line inside the element alone'],
   ['aa<b style="overflow-wrap: anywhere">bb</b>cc', '', 'aab|b|cc', 'Firefox: aa|b|bcc'],
+  // Between two elements that wrap nothing the element around both says so, and in none of them.
+  ['<b style="white-space: nowrap">aa aa</b><b style="white-space: nowrap">bb bb</b>', 'overflow-wrap: anywhere', 'aaaa|bbbb', 'Firefox ends no line there'],
+  ['<b style="white-space: nowrap"><i>aa</i><i>bb</i></b><b>cc</b>', 'overflow-wrap: anywhere', 'aabb|c|c'],
   // What is one letter for a reader stays whole.
   ['👨‍👩‍👧👍🏽🇯🇵🇫🇷', 'overflow-wrap: anywhere', '👨‍👩‍👧|👍🏽|🇯🇵|🇫🇷'],
 ];
