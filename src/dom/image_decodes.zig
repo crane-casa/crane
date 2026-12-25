@@ -131,7 +131,7 @@ pub const Job = struct {
     /// Any thread.
     pub fn release(self: *Job) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
-        if (self.result) |result| if (result) |image| self.allocator.free(image.pixels.slice()) else |_| {};
+        if (self.result) |result| if (result) |image| image.free(self.allocator) else |_| {};
         self.encoded.release();
         self.sink.release();
         self.allocator.destroy(self);

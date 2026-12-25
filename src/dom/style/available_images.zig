@@ -291,7 +291,7 @@ pub const Image = struct {
     /// duplicate is freed. `room` is its Browser's.
     pub fn install(self: *Image, room: ?*Pixels, outcome: platform.ImageError!platform.DecodedImage) void {
         if (!self.needsPixels()) {
-            if (outcome) |image| self.allocator.free(image.pixels.slice()) else |_| {}
+            if (outcome) |image| image.free(self.allocator) else |_| {}
             return;
         }
         if (outcome) |image| {
@@ -309,7 +309,7 @@ pub const Image = struct {
                 // pins at every cut of every fixture; only an adapter that
                 // links out to another decoder could reach this.
                 log.warn("an image decoded at {d}x{d} where its header said {d}x{d}: the platform broke decodeImageMetadata's contract; drawn as nothing", .{ image.width, image.height, self.width, self.height });
-                self.allocator.free(image.pixels.slice());
+                image.free(self.allocator);
                 self.failed = true;
             }
         } else |_| self.failed = true;
@@ -358,7 +358,7 @@ pub const Image = struct {
     /// Its pixels go, if it can make them again.
     fn dropPixels(self: *Image) void {
         if (self.shown) |shown| shown.pixels.forget(self);
-        self.allocator.free(self.pixels);
+        platform.DecodedImage.freePixels(self.allocator, self.pixels);
         self.pixels = &.{};
         self.tell();
     }

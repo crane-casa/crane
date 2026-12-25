@@ -3094,6 +3094,24 @@ pub const DecodedImage = extern struct {
     /// transparent black. False for a complete decode, and whenever a
     /// platform cannot tell.
     empty: bool,
+
+    /// Memory for `len` bytes of pixels, with nothing written to it: a
+    /// photograph's is megabytes, which `Allocator.alloc` and `free` each fill
+    /// once in a build that checks. A decoder clears what it does not reach.
+    pub fn allocPixels(allocator: std.mem.Allocator, len: usize) error{OutOfMemory}![]u8 {
+        if (len == 0) return &.{};
+        return (allocator.rawAlloc(len, .of(u8), @returnAddress()) orelse return error.OutOfMemory)[0..len];
+    }
+
+    /// `pixels`, a decode's or `allocPixels`' own, back to their allocator.
+    pub fn freePixels(allocator: std.mem.Allocator, pixels: []u8) void {
+        if (pixels.len != 0) allocator.rawFree(pixels, .of(u8), @returnAddress());
+    }
+
+    /// The image's pixels, back to the allocator that it was decoded with.
+    pub fn free(self: DecodedImage, allocator: std.mem.Allocator) void {
+        freePixels(allocator, @constCast(self.pixels.slice()));
+    }
 };
 
 /// Why a decode failed. Every one leaves HTML's image "broken".

@@ -2132,7 +2132,7 @@ fn startDecodeJob(instance: *runtime.Instance, internal: *InternalState, image: 
 fn answerDecode(job: *image_decodes.Job) void {
     const outcome = job.takeResult();
     var adopted = false;
-    defer if (!adopted) if (outcome) |result| if (result) |pixels| job.allocator.free(pixels.pixels.slice()) else |_| {};
+    defer if (!adopted) if (outcome) |result| if (result) |image| image.free(job.allocator) else |_| {};
     const instance: *runtime.Instance = @ptrCast(@alignCast(job.owner));
     if (runtime.SlabAllocator.generationOf(instance) != job.owner_generation) return;
     const internal = getInternal(instance) orelse return;
