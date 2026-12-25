@@ -202,8 +202,7 @@ pub const AbortSignal = struct {
     }
 
     pub fn get_reason(instance: *runtime.Instance) anyerror!runtime.JSValue {
-        if (comptime !implemented.get_reason) @compileError("AbortSignalImpl declares no get_reason: AbortSignal.reason is not implemented");
-        return try AbortSignalImpl.get_reason(instance);
+        return if (comptime @hasDecl(AbortSignalImpl, "get_reason")) try AbortSignalImpl.get_reason(instance) else try @import("dom").direct_getter.value(runtime.JSValue, instance, direct_reason);
     }
 
     const event_handlers = @import("dom").event_handlers;
@@ -250,6 +249,7 @@ pub const AbortSignal = struct {
     /// Direct members (codegen direct_members.zig): each is a function of its
     /// object alone, which the binding answers a call with.
     pub const direct_aborted = AbortSignalImpl.direct_aborted;
+    pub const direct_reason = AbortSignalImpl.direct_reason;
     pub const direct_throwIfAborted = AbortSignalImpl.direct_throwIfAborted;
     pub const direct_static_any = AbortSignalImpl.direct_static_any;
 
@@ -295,7 +295,7 @@ pub const AbortSignal = struct {
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
         .get_aborted = true,
-        .get_reason = @hasDecl(AbortSignalImpl, "get_reason"),
+        .get_reason = true,
         .get_onabort = true,
         .set_onabort = true,
         .call_throwIfAborted = @hasDecl(AbortSignalImpl, "call_throwIfAborted"),
