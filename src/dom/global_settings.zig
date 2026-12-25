@@ -203,7 +203,13 @@ pub fn hasCrossSiteAncestorOf(global: *runtime.Instance) error{OutOfMemory}!?boo
 /// opaque origin, and where the global's kind keeps no key. BORROWS the site
 /// from the global.
 pub fn cookiePartitionOf(global: *runtime.Instance) error{OutOfMemory}!?cookiestore.PartitionKey {
-    const key = (try storageKeyForNonStoragePurposesOf(global)) orelse return null;
+    return cookiePartitionOfKey((try storageKeyForNonStoragePurposesOf(global)) orelse return null);
+}
+
+/// `cookiePartitionOf` the global that `key` is of, for one who asks the key
+/// for the site for cookies too: to look it up and parse it is a twentieth of
+/// what document.cookie costs.
+pub fn cookiePartitionOfKey(key: storage.StorageKey) ?cookiestore.PartitionKey {
     if (std.mem.eql(u8, key.top_level_site, "null")) return null;
     var partition: cookiestore.PartitionKey = .initBorrowed(key.top_level_site);
     partition.has_cross_site_ancestor = key.has_cross_site_ancestor;

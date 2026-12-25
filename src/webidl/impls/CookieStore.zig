@@ -80,12 +80,16 @@ fn clientOf(instance: *runtime.Instance) ?Client {
     const settings = global_settings.of(global) orelse return null;
     const origin = settings.origin(global) catch return null;
     defer global.ctx.allocator.free(origin);
+    // One look at the global's key says both of the last two (none in a kind of
+    // global that keeps no key).
+    const key = global_settings.storageKeyForNonStoragePurposesOf(global);
+    const known: ?@import("storage").StorageKey = key catch null;
     return .{
         .jar = jar,
         .url = url,
         .opaque_origin = std.mem.eql(u8, origin, "null"),
-        .cross_site = (global_settings.hasCrossSiteAncestorOf(global) catch true) orelse false,
-        .partition = global_settings.cookiePartitionOf(global) catch null,
+        .cross_site = if (known) |its| its.has_cross_site_ancestor else std.meta.isError(key),
+        .partition = if (known) |its| global_settings.cookiePartitionOfKey(its) else null,
     };
 }
 
