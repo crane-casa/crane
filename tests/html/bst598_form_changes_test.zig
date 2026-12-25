@@ -215,17 +215,57 @@ const answers =
 ;
 
 fn reachedAreStyled() !void {
-    const page = try helpers.Page.open();
-    defer page.close();
-    const script = try std.mem.concat(a, u8, &.{ "(() => { ", reaches, " return said.join('\\n'); })()" });
-    defer a.free(script);
-    const said = try page.evaluate(script);
-    defer a.free(said);
-    try std.testing.expectEqualStrings(answers, said);
+    try answersAre(reaches, answers);
 }
 
 test "those that a legend, an option, a control or what is in a slot does reach are styled again" {
     try helpers.onFreshThread(reachedAreStyled);
+}
+
+/// A table's row whose form the parser put beside it, and gave it the controls in the row (HTML 13.2.6.1 "create an element for a token", step 15).
+const table =
+    \\document.open(); document.write(`<!doctype html><style>* { color: rgb(0, 0, 0) } form:invalid { color: rgb(3, 3, 3) } table:has(form:invalid) + p { color: rgb(4, 4, 4) } button:default { color: rgb(9, 9, 9) } input[type=radio]:indeterminate { color: rgb(10, 10, 10) }</style>
+    \\  <body><table><form id="f"><tr><td id="c"><input id="i" required><button id="b"></button><input type="radio" id="r" name="g"></td><td id="d"></td></tr></form></table><p id="p">x</p>`); document.close();
+    \\const said = [], $ = (id) => document.getElementById(id), color = (e) => getComputedStyle(e).color.replace(/[^0-9,]/g, ''), say = (what, ...of) => said.push(what + ' ' + of.map(color).join(' ')), [f, c, i, b, r, d, p] = ['f', 'c', 'i', 'b', 'r', 'd', 'p'].map($);
+    \\say('given', f, p, b, r); i.disabled = true; say('its field is disabled', f, p); i.disabled = false; say('and enabled', f, p); i.value = 'v'; say('has a value', f, p); i.value = ''; say('and none', f, p);
+    \\const r2 = Object.assign(document.createElement('input'), { type: 'radio', name: 'g' }); r2.setAttribute('form', 'f'); d.append(r2); say('another of the group', r, r2); r2.checked = true; say('it is on', r); r2.remove(); say('it goes', r);
+    \\i.remove(); say('the field goes', f, p); c.append(i); say('and comes back', f, p); i.setAttribute('form', 'f'); say('it names the form', f, p); i.removeAttribute('form'); say('and no more', f, p);
+    \\const b0 = document.createElement('button'); c.prepend(b0); say('another button', b0, b); b0.setAttribute('form', 'f'); say('it names the form', b0, b); f.remove(); say('the form goes', b0, b);
+;
+
+/// By line, what Firefox 162 says of it, and Chrome 160 but for the radio button after the other went, which it leaves as it was.
+const table_answers =
+    \\given 3,3,3 4,4,4 9,9,9 10,10,10
+    \\its field is disabled 0,0,0 0,0,0
+    \\and enabled 3,3,3 4,4,4
+    \\has a value 0,0,0 0,0,0
+    \\and none 3,3,3 4,4,4
+    \\another of the group 10,10,10 10,10,10
+    \\it is on 0,0,0
+    \\it goes 10,10,10
+    \\the field goes 0,0,0 0,0,0
+    \\and comes back 0,0,0 0,0,0
+    \\it names the form 3,3,3 4,4,4
+    \\and no more 0,0,0 0,0,0
+    \\another button 0,0,0 9,9,9
+    \\it names the form 9,9,9 0,0,0
+    \\the form goes 0,0,0 0,0,0
+;
+
+fn answersAre(comptime script: []const u8, answers_of_browsers: []const u8) !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    const said = try page.evaluate("(() => { " ++ script ++ " return said.join('\\n'); })()");
+    defer a.free(said);
+    try std.testing.expectEqualStrings(answers_of_browsers, said);
+}
+
+fn givenAreStyled() !void {
+    try answersAre(table, table_answers);
+}
+
+test "a form hears of the controls that the parser gave it, which are not in it" {
+    try helpers.onFreshThread(givenAreStyled);
 }
 
 /// `step()` puts elements of forms into the page, takes them out, moves them or changes one. `holds()` compares every style with what it is once all are made
