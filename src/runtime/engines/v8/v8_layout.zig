@@ -94,6 +94,7 @@ pub const setName = reads.setName;
 pub const nameOf = reads.nameOf;
 pub const isYoung = reads.isYoung;
 pub const afterYoungCollection = reads.afterYoungCollection;
+pub const tableEntryOf = reads.tableEntryOf;
 pub const isolateOfProperty = reads.isolateOfProperty;
 pub const holderPlatformLink = reads.holderPlatformLink;
 pub const holderNodeSlot = reads.holderNodeSlot;

@@ -554,6 +554,11 @@ pub fn Reads(comptime moved: ?Moved) type {
             return object +% @as(usize, @bitCast(@as(isize, @as(i32, @bitCast(map_word)) >> smi_shift) * object_alignment));
         }
 
+        /// Where V8's table of pointers has the anchor of `object`, an API object, living or dead.
+        pub inline fn tableEntryOf(object: Tagged) u32 {
+            return load(u32, object, placed("object_cpp_heap_pointer_offset") - heap_object_tag);
+        }
+
         /// The small integer that `value` is a Number of, or null: -0 is none, and NaN.
         pub inline fn smallInteger(value: f64) ?Smi {
             if (!(value >= std.math.minInt(Smi) and value <= std.math.maxInt(Smi))) return null;
