@@ -720,6 +720,9 @@ pub const Tree = struct {
     sized: std.ArrayList(LayoutNode) = .empty,
     /// The root element's box; `none` when the document has no box at all.
     root: Index = none,
+    /// The body whose overflow is the viewport's, if one's was when the document was laid
+    /// out last (fragments.bodyOfViewport).
+    viewport_body: Index = none,
     /// Each node's box.
     by_node: std.AutoArrayHashMapUnmanaged(u64, Index) = .empty,
     /// Each display: contents element generated, by id: the node whose box's

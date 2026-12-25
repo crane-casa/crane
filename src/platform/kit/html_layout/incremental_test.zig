@@ -2060,6 +2060,72 @@ test "a body put before the first one: the other's overflow is its own from then
     try testing.expectEqual(@as(f64, 200), f.layout.layoutBox(TestTree.document, .{ .id = body }).?.scroll_width);
 }
 
+test "a body holds the margins and the floats in it where its overflow is its own, and that follows the root element's style and the bodies before it (CSS Overflow 3 3.1.4; GitHub #1469)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const html, const body = try test_tree.page(&f.tree);
+    var title = sized(test_tree.block(), null, 20);
+    title.margin[0] = LayoutLength.fixed(30);
+    title.margin[2] = LayoutLength.fixed(30);
+    _ = try f.tree.element(body, "div", title);
+    var floating = sized(test_tree.block(), 20, 90);
+    floating.float = .left;
+    _ = try f.tree.element(body, "div", floating);
+    f.tree.at(body).style.overflow_x = .hidden;
+    f.tree.at(body).style.overflow_y = .auto;
+    const first = try f.tree.create(.{ .kind = .element, .name = "body", .style = sized(test_tree.block(), null, 10) });
+    try f.start();
+    // The viewport's: the margins go through the body, and the float out of it.
+    try testing.expectEqual(platform.Rect{ .x = 0, .y = 30, .width = 800, .height = 20 }, try f.rect(body));
+    f.tree.at(html).style.overflow_x = .clip;
+    f.restyled(html);
+    try f.expectWhole();
+    try testing.expectEqual(platform.Rect{ .x = 0, .y = 0, .width = 800, .height = 170 }, try f.rect(body));
+    f.tree.at(html).style.overflow_x = .visible;
+    f.restyled(html);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 20), (try f.rect(body)).height);
+    try f.tree.insertBefore(html, first, body);
+    f.inserted(html, first);
+    try f.expectWhole();
+    try testing.expectEqual(platform.Rect{ .x = 0, .y = 10, .width = 800, .height = 170 }, try f.rect(body));
+    f.tree.remove(first);
+    f.removed(html, first);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 20), (try f.rect(body)).height);
+    // Any of that after any other, one at a time and some together.
+    var prng = std.Random.DefaultPrng.init(testing.random_seed);
+    const r = prng.random();
+    var is_first_in = false;
+    for (0..80) |_| {
+        for (0..1 + r.uintLessThan(usize, 3)) |_| switch (r.uintLessThan(u8, 6)) {
+            0, 1 => {
+                const style = &f.tree.at(if (r.boolean()) html else body).style;
+                style.overflow_x = r.enumValue(LayoutStyle.Overflow);
+                style.overflow_y = if (style.overflow_x == .visible or style.overflow_x == .clip) style.overflow_x else .auto;
+                f.restyled(html);
+                f.restyled(body);
+            },
+            2 => {
+                const node = if (r.boolean()) html else body;
+                f.tree.at(node).style.contained = r.boolean();
+                f.restyled(node);
+            },
+            3 => {
+                const node = if (r.boolean()) html else body;
+                f.tree.at(node).style.display.inner = if (r.boolean()) .flow else .flow_root;
+                f.restyled(node);
+            },
+            else => {
+                if (is_first_in) f.tree.remove(first) else try f.tree.insertBefore(html, first, if (r.boolean()) body else 0);
+                if (is_first_in) f.removed(html, first) else f.inserted(html, first);
+                is_first_in = !is_first_in;
+            },
+        };
+        try f.expectWhole();
+    }
+}
+
 test "how far a scroll container scrolls follows its last child, its lines and its own height as they change (CSS Overflow 3 3.3; GitHub #839)" {
     var f = try Fixture.init();
     defer f.deinit();
