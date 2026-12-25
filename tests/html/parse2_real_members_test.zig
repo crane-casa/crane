@@ -174,6 +174,20 @@ const nfc = [_]Row{
     .{ "(() => { const r = { recordType: 'example.com:a' }; r.data = { records: [r] }; return refused(() => new NDEFMessage(r.data)); })()", "TypeError" },
 };
 
+/// The CSS Parser API's records: what each was made of, and the CSS that it stands for. No browser has them.
+const css_parser = [_]Row{
+    .{ "(() => { const inner = new CSSParserBlock('()', []), rule = new CSSParserQualifiedRule(['a']), r = new CSSParserAtRule('media', ['screen', ' and ', inner], [rule]); return [r.name, r.prelude.length, r.prelude[0], r.prelude[2] === inner, r.prelude === r.prelude, Object.isFrozen(r.prelude), r.body[0] === rule, Object.isFrozen(r.body), r instanceof CSSParserRule].join(); })()", "media,3,screen,true,true,true,true,true,true" },
+    .{ "[new CSSParserAtRule('a', []).body, new CSSParserAtRule('a', [], null).body, new CSSParserAtRule('a', [], []).body.length].map(String).join()", "null,null,0" },
+    .{ "[new CSSParserQualifiedRule([]), new CSSParserQualifiedRule([], null), new CSSParserQualifiedRule([], [])].map((r) => Object.isFrozen(r.body) + ' ' + r.body.length).join()", "true 0,true 0,true 0" },
+    .{ "(() => { const d = new CSSParserDeclaration('color'), rule = new CSSParserQualifiedRule(['a']); return [d.name, d.body.length, new CSSParserDeclaration('--x', [rule]).body[0] === rule].join(); })()", "color,0,true" },
+    .{ "(() => { const a = new CSSParserBlock('[]', []), f = new CSSParserFunction('f', [[a, a], []]); return [f.name, f.args.length, f.args[0][1] === a, Object.isFrozen(f.args), Object.isFrozen(f.args[0]), f.args[1].length, a.name, f instanceof CSSParserValue].join(); })()", "f,2,true,true,true,0,[],true" },
+    .{ "new CSSParserAtRule('import', ['\"a.css\"'])", "@import \"a.css\";" },
+    .{ "new CSSParserAtRule('media', [' print'], [new CSSParserQualifiedRule(['a', ' > ', 'b'], [new CSSParserDeclaration('color')])])", "@media print { a > b { color:; } }" },
+    .{ "new CSSParserQualifiedRule([CSS.px(3), '/', new CSSParserBlock('[]', [new CSSParserBlock('{}', [])])])", "3px/[{}] { }" },
+    .{ "new CSSParserFunction('f', [[new CSSParserBlock('()', []), new CSSParserFunction('g', [])], [new CSSParserFunction('h', [[]])]])", "f(()g(), h())" },
+    .{ "[() => new CSSParserBlock('<>', []), () => new CSSParserAtRule('a', [], ['b']), () => new CSSParserDeclaration('a', [new CSSParserBlock('()', [])]), () => new CSSParserFunction('a', [['b']])].map(refused).join()", "TypeError,TypeError,TypeError,TypeError" },
+};
+
 const bluetooth = [_]Row{
     .{ "(() => { const f = new BluetoothLEScanFilter({ name: 'a', namePrefix: '' }); return f.name + '|' + f.namePrefix; })()", "a|" },
     .{ "new BluetoothLEScanFilter({ namePrefix: 'b' }).name", "null" },
@@ -226,6 +240,10 @@ fn webNFC() !void {
     try expectRows(&nfc);
 }
 
+fn cssParser() !void {
+    try expectRows(&css_parser);
+}
+
 fn bluetoothFilter() !void {
     try expectRows(&bluetooth);
 }
@@ -252,6 +270,10 @@ test "parse2_real_members: the timeline of a view has a subject, and what that s
 
 test "parse2_real_members: a message of Web NFC and its records have what they were made with, and what is in them" {
     try helpers.onFreshThread(webNFC);
+}
+
+test "parse2_real_members: a rule, a declaration, a block and a function of the CSS Parser API have what they were made with" {
+    try helpers.onFreshThread(cssParser);
 }
 
 test "parse2_real_members: a Bluetooth scan's filter has the names it was made with" {
