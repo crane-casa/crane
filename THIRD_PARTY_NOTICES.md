@@ -232,19 +232,19 @@ Everything below is compiled into the `crane` program, into `libcrane.a`, or int
 
 ### V8
 
-- V8 15.7.112.43 (Chrome 157's), commit `307108153d1e35e6e74528ee55f97b0cd59bf182`, https://chromium.googlesource.com/v8/v8, built with ICU, Temporal and Chromium's libc++ by `scripts/build-v8.sh` into the static archives Crane links (`libv8_monolith.a`, `libv8_libplatform_fat.a`, `libv8_libbase_fat.a`, `libc++_chromium.a`, `librust_v8.a`; `src/runtime/engines/v8/build/archives.zig`). What the archives bundle is V8's license manifest, `tools/release/engine_licenses.txt` (read from d8's link inputs in the four published targets' archives, from GN's graph of their arguments, and from the V8 tree's `README.chromium` and `README.v8` files): each component has an entry of its own below (ICU, Abseil, Highway, simdutf, Chromium's zlib, inspector_protocol, SipHash, LLVM libc's math, CPython's list sort, and the header-only FP16, fast_float, Dragonbox, rapidhash and the UTF-8 decoder), as do Chromium's libc++ and libc++abi and `librust_v8.a`'s Rust.
+- V8 16.0.141.32 (Chrome 160's), commit `01ea1430edb06e8a75d8993ff23c27b7c857453d`, https://chromium.googlesource.com/v8/v8, built with ICU, Temporal and Chromium's libc++ by `scripts/build-v8.sh` into the static archives Crane links (`libv8_monolith.a`, `libv8_libplatform_fat.a`, `libv8_libbase_fat.a`, `libc++_chromium.a`, `librust_v8.a`; `src/runtime/engines/v8/build/archives.zig`). What the archives bundle is V8's license manifest, `tools/release/engine_licenses.txt` (read from d8's link inputs in the four published targets' archives, from GN's graph of their arguments, and from the V8 tree's `README.chromium` and `README.v8` files): each component has an entry of its own below (ICU, Abseil, Highway, simdutf, Chromium's zlib, inspector_protocol, SipHash, LLVM libc's math, CPython's list sort, and the header-only FP16, fast_float, Dragonbox, rapidhash and the UTF-8 decoder), as do Chromium's libc++ and libc++abi, clang's compiler-rt and `librust_v8.a`'s Rust.
 - Copyright 2006-2011, the V8 project authors. All rights reserved. Copyright 2014, the V8 project authors. All rights reserved. Copyright (c) 1994-2006 Sun Microsystems Inc. All Rights Reserved. Copyright (C) 1993-2004 by Sun Microsystems, Inc. All rights reserved.
 - Licenses: V8's LICENSE (text AG below), V8's LICENSE.v8 (text AH below), V8's LICENSE.strongtalk (text AI below), V8's LICENSE.fdlibm (text AJ below). An x86_64 build also compiles the client-request macros of `third_party/valgrind/valgrind.h` (Valgrind 3.6) into `src/codegen/x64/cpu-x64.cc` (Copyright (C) 2000-2010 Julian Seward. All rights reserved.): Valgrind's LICENSE (valgrind.h) (text AK below). V8's own metadata marks that header "Shipped: no"; Crane lists it because the header's code is compiled in.
 
 ### ICU
 
-- ICU 78 (version 78-2; V8's `third_party/icu` at the revision its DEPS pins, `19dfb44a62ae`), code and data linked into the monolith (`icu_use_data_file = false`).
+- ICU 78 (version 78-2; V8's `third_party/icu` at the revision its DEPS pins, `d3c612f44146`), code and data linked into the monolith (`icu_use_data_file = false`).
 - Copyright © 2016-2025 Unicode, Inc., and the copyright lines of the third-party components its LICENSE lists.
 - License: Unicode License V3: ICU's LICENSE (text I below), the whole file, with the licenses of the third-party data and code it lists.
 
 ### Abseil
 
-- abseil-cpp at `8f8fe25cb768b2c10ff5ce448bdfa5ddfb8fbb0b` (V8's `third_party/abseil-cpp`, https://github.com/abseil/abseil-cpp).
+- abseil-cpp at `a6a88630c7d0613aa8d4d8bd55455d1530326d40` (V8's `third_party/abseil-cpp`, https://github.com/abseil/abseil-cpp).
 - Copyright The Abseil Authors (for example "Copyright 2017 The Abseil Authors." in `absl/strings/str_cat.cc`).
 - License: Apache License 2.0 (text G below).
 
@@ -262,13 +262,13 @@ Everything below is compiled into the `crane` program, into `libcrane.a`, or int
 
 ### Chromium's zlib
 
-- zlib 1.3.2 as Chromium carries it (V8's `third_party/zlib` at `09a1572aa624e5ddb6c075dc013880de70b1b9b9`, https://chromium.googlesource.com/chromium/src/third_party/zlib), with Chromium's SIMD additions and `google/compression_utils_portable`.
+- zlib 1.4 as Chromium carries it (V8's `third_party/zlib` at `02826dbec8efeccfcd8960142c75fd704f0ddd03`, https://chromium.googlesource.com/chromium/src/third_party/zlib), with Chromium's SIMD additions and `google/compression_utils_portable`.
 - (C) 1995-2026 Jean-loup Gailly and Mark Adler (zlib); Copyright 2019 The Chromium Authors (`google/`) and Chromium's other additions.
 - Licenses: zlib's LICENSE (text Q below) for zlib; BSD-3-Clause (The Chromium Authors), Chromium's `LICENSE` (text C below) for Chromium's own files.
 
 ### inspector_protocol
 
-- V8's `third_party/inspector_protocol` (crdtp) at `c0045057ce801744c5e88596a2f1bab1802e39f0` (https://chromium.googlesource.com/deps/inspector_protocol).
+- V8's `third_party/inspector_protocol` (crdtp) at `b8a1c19d1106cddaeff727ae3d51b71deb84bcd3` (https://chromium.googlesource.com/deps/inspector_protocol).
 - Copyright 2016 The Chromium Authors
 - License: BSD-3-Clause, inspector_protocol's LICENSE (text AE below).
 
@@ -310,7 +310,7 @@ Everything below is compiled into the `crane` program, into `libcrane.a`, or int
 
 ### LLVM libc's math
 
-- LLVM libc's shared math functions (V8's `third_party/llvm-libc` at `97e60a1e7f7180965cc84e22ddde9f1d4ffd640f`, the revision its DEPS pins, from https://github.com/llvm/llvm-project's `libc/`), header-only: V8's libbase compiles them (`src/base/ieee754.cc` includes `third_party/llvm-libc/src/shared/math.h`).
+- LLVM libc's shared math functions (V8's `third_party/llvm-libc` at `e729ea8b8892a6ad7274c685b5a20ac94a213d2f`, the revision its DEPS pins, from https://github.com/llvm/llvm-project's `libc/`), header-only: V8's libbase compiles them (`src/base/ieee754.cc` includes `third_party/llvm-libc/src/shared/math.h`).
 - Part of the LLVM Project; Copyright (c) 2007-2019 University of Illinois at Urbana-Champaign (its legacy license).
 - License: LLVM's LICENSE.TXT: Apache License 2.0 with LLVM Exceptions (text H below), and LLVM libc's LICENSE.TXT: its legacy University of Illinois/NCSA part (text AP below), the whole of LLVM libc's `LICENSE.TXT` between them.
 
@@ -322,9 +322,15 @@ Everything below is compiled into the `crane` program, into `libcrane.a`, or int
 
 ### libc++ and libc++abi
 
-- LLVM's C++ standard library and ABI library as Chromium builds them (V8's `third_party/libc++` at `97b436da4c33663581d394f4ee0a5977fc38c2f4` and `third_party/libc++abi` at `0e691bb69ac90450d8d53bc8ee5968c62f9c15a7`, the revisions V8 15.7.112.43's DEPS pins; namespace `std::__Cr`, hardened), shipped inside the release as `libc++_chromium.a`, the C++ runtime V8 and Crane's V8 wrapper share.
+- LLVM's C++ standard library and ABI library as Chromium builds them (V8's `third_party/libc++` at `94b3fb7cac4a5fbf7353ff26e6f23adf4ea7dbe8` and `third_party/libc++abi` at `53d9d9a264e0f2526e6dd8f2eba3a0d6cb2c3d2f`, the revisions V8 16.0.141.32's DEPS pins; namespace `std::__Cr`, hardened), shipped inside the release as `libc++_chromium.a`, the C++ runtime V8 and Crane's V8 wrapper share. A Mac's release has libc++ alone: the ABI library there is the system's.
 - Copyright (c) 2009-2019 by the contributors listed in CREDITS.TXT (the legacy license's line in each file), and the LLVM Project's contributors.
 - License: LLVM's LICENSE.TXT: Apache License 2.0 with LLVM Exceptions (text H below). libc++abi's `LICENSE.TXT` is the same file but for the line that names it (quoted under text H).
+
+### compiler-rt
+
+- The routines of Arm's streaming mode (`arm_apple_sme_abi.s`) from the runtime library of the clang that builds V8 16.0.141.32, LLVM's compiler-rt at `llvmorg-24-init-22088-g7ba4f04e-3` (https://github.com/llvm/llvm-project's `compiler-rt/`), in the `librust_v8.a` of an arm64 Mac, where V8's `Uint8Array.prototype.toHex` runs in that mode.
+- Part of the LLVM Project.
+- License: LLVM's LICENSE.TXT: Apache License 2.0 with LLVM Exceptions (text H below).
 
 ### Temporal
 
@@ -334,20 +340,20 @@ Everything below is compiled into the `crane` program, into `libcrane.a`, or int
 
 ### ICU4X
 
-- The ICU4X crates Temporal uses (https://github.com/unicode-org/icu4x; V8's `third_party/rust` crates), in `librust_v8.a`: icu_calendar 2.2.1, icu_calendar_data 2.2.0, icu_collections 2.2.0, icu_locale 2.2.0, icu_locale_core 2.3.0, icu_locale_data 2.2.0, icu_provider 2.3.1, ixdtf 0.6.6, litemap 0.8.3, potential_utf 0.1.6, resb 0.1.2, tinystr 0.8.4, writeable 0.6.4, yoke 0.8.3, zerofrom 0.1.8, zerotrie 0.2.5, zerovec 0.11.8 and zoneinfo64 0.3.0; and calendrical_calculations 0.2.4.
+- The ICU4X crates Temporal uses (https://github.com/unicode-org/icu4x; V8's `third_party/rust` crates), in `librust_v8.a`: icu_calendar 2.4.0, icu_locale_core 2.4.0, icu_locale_fallback 2.4.0, icu_provider 2.4.0, ixdtf 0.6.7, litemap 0.8.3, potential_utf 0.1.6, resb 0.1.2, tinystr 0.8.5, writeable 0.6.4, yoke 0.8.4, zerofrom 0.1.8, zerotrie 0.2.5, zerovec 0.11.9 and zoneinfo64 0.3.0; the data that Chromium makes for them, icu4x_data 2.4.0; and calendrical_calculations 0.2.4.
 - Copyright © 2020-2024 Unicode, Inc. Each crate's LICENSE adds: "Portions of ICU4X may have been adapted from ICU4C and/or ICU4J. ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others." calendrical_calculations: Copyright 2023 The Unicode Consortium.
-- Licenses: the eighteen crates are under the Unicode License V3, the same text as ICU's (Unicode License V3: ICU's LICENSE, text I below, there with ICU's years); calendrical_calculations is under the Apache License 2.0 (text G below).
+- Licenses: the fifteen crates and the data are under the Unicode License V3, the same text as ICU's (Unicode License V3: ICU's LICENSE, text I below, there with ICU's years); calendrical_calculations is under the Apache License 2.0 (text G below).
 
 ### Rust crates Temporal uses
 
-- In `librust_v8.a` (V8's `third_party/rust` crates): diplomat-runtime 0.15.2 (Copyright (c) 2022 The Diplomat Developers), either 1.18.0 (Copyright (c) 2015), num-traits 0.2.19 (Copyright (c) 2014 The Rust Project Developers), serde 1.0.229 and serde_core 1.0.229 (Erick Tryzelaar, David Tolnay), stable_deref_trait 1.2.1 (Copyright (c) 2017 Robert Grosse) and utf8_iter 1.0.4 (Copyright Mozilla Foundation; its COPYRIGHT file adds that Utf8CharIndices was adapted from the Rust standard library's CharIndices) - each offered under MIT or Apache-2.0, which Crane takes under the Apache License 2.0 (text G below); core_maths 0.1.1 (Copyright (c) 2024 Robert Bastian), MIT, core_maths' LICENSE (text Z below); and libm 0.2.16 (https://github.com/rust-lang/compiler-builtins), MIT, libm's LICENSE.txt (text AA below, with the copyright lines of the musl and FreeBSD math code it derives from).
+- In `librust_v8.a` (V8's `third_party/rust` crates): diplomat-runtime 0.16.1 (Copyright (c) 2022 The Diplomat Developers), either 1.19.0 (Copyright (c) 2015), num-traits 0.2.19 (Copyright (c) 2014 The Rust Project Developers), serde 1.0.229 and serde_core 1.0.229 (Erick Tryzelaar, David Tolnay) and stable_deref_trait 1.2.1 (Copyright (c) 2017 Robert Grosse) - each offered under MIT or Apache-2.0, which Crane takes under the Apache License 2.0 (text G below); core_maths 0.1.1 (Copyright (c) 2024 Robert Bastian), MIT, core_maths' LICENSE (text Z below); and libm 0.2.16 (https://github.com/rust-lang/compiler-builtins), MIT, libm's LICENSE.txt (text AA below, with the copyright lines of the musl and FreeBSD math code it derives from).
 
 ### The Rust standard library
 
-- The standard library of Chromium's Rust toolchain (rustc 1.100.0-nightly, `1edd55dcfcd573872c727fa3e086369a71661ee0`, the toolchain V8 15.7.112.43 builds with): `std`, `core`, `alloc`, `panic_abort`, `std_detect`, `unwind`, `profiler_builtins`, `compiler_builtins` and the `rustc-std-workspace-core` and `rustc-std-workspace-alloc` shims, in `librust_v8.a` with Chromium's Rust allocator shims (`build/rust/allocator`, Chromium's `build` at `aa268127b8cc571ebc60f200d052a09d27231843`: BSD-3-Clause (The Chromium Authors), Chromium's `LICENSE`, text C below).
+- The standard library of Chromium's Rust toolchain (rustc 1.102.0-nightly, `277240238554297f93fa9ee3c7643dfa03ccbbb4`, the toolchain V8 16.0.141.32 builds with): `std`, `core`, `alloc`, `panic_abort`, `std_detect`, `unwind`, `profiler_builtins`, `compiler_builtins` and the `rustc-std-workspace-core` and `rustc-std-workspace-alloc` shims, in `librust_v8.a` with Chromium's Rust allocator shims (`build/rust/allocator`, Chromium's `build` at `0e7665318ab25500acb6694530da656387a5b9e8`: BSD-3-Clause (The Chromium Authors), Chromium's `LICENSE`, text C below).
 - "Copyrights in the Rust Standard Library are retained by their contributors" (the toolchain's `COPYRIGHT-library`); The Rust Project Developers (see https://thanks.rust-lang.org).
 - License: offered under Apache-2.0 or MIT; Crane takes it under the Apache License 2.0 (text G below). `library/core/src/unicode` is under the Unicode License V3 (Copyright 1991-2024 Unicode, Inc; the same text as ICU's: Unicode License V3: ICU's LICENSE, text I below). `compiler_builtins` 0.1.160 is Apache-2.0 WITH LLVM-exception AND (Apache-2.0 OR MIT), Copyright 2003-2019 University of Illinois at Urbana-Champaign and The Rust Project Developers, and `profiler_builtins` compiles LLVM's compiler-rt profile runtime: LLVM's LICENSE.TXT: Apache License 2.0 with LLVM Exceptions (text H below).
-- The crates the standard library uses, at the versions the toolchain's `library/Cargo.lock` pins, each license read from the crate's own `Cargo.toml` and license files: cfg-if 1.0.4 (Copyright (c) 2014 Alex Crichton), hashbrown 0.17.1 (Copyright (c) 2016 Amanieu d'Antras), libc 0.2.189 (Copyright (c) The Rust Project Developers), rustc-demangle 0.1.28 (Copyright (c) 2014 Alex Crichton), gimli 0.34.0 (Copyright (c) 2015 The Rust Project Developers), addr2line 0.27.1 (Copyright (c) 2016-2018 The gimli Developers) and object 0.39.1 (Copyright (c) 2015 The Gimli Developers), each offered under MIT or Apache-2.0; miniz_oxide 0.9.1 (Copyright 2013-2014 RAD Game Tools and Valve Software, Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC, Copyright (c) 2017 Frommi, Copyright (c) 2017-2024 oyvindln), offered under MIT, Zlib or Apache-2.0; adler2 2.0.1, offered under 0BSD, MIT or Apache-2.0 - Crane takes each of these under the Apache License 2.0 (text G below). memchr 2.8.3 (Copyright (c) 2015 Andrew Gallant) is offered under the Unlicense or MIT; Crane takes it under The Unlicense: memchr's UNLICENSE (text M below).
+- The crates the standard library uses, at the versions the toolchain's `library/Cargo.lock` pins, each license read from the crate's own `Cargo.toml` and license files: cfg-if 1.0.4 (Copyright (c) 2014 Alex Crichton), hashbrown 0.17.1 (Copyright (c) 2016 Amanieu d'Antras), libc 0.2.191 (Copyright (c) The Rust Project Developers), rustc-demangle 0.1.28 (Copyright (c) 2014 Alex Crichton) and object 0.39.1 (Copyright (c) 2015 The Gimli Developers), each offered under MIT or Apache-2.0 - Crane takes each of these under the Apache License 2.0 (text G below). memchr 2.8.3 (Copyright (c) 2015 Andrew Gallant) is offered under the Unlicense or MIT; Crane takes it under The Unlicense: memchr's UNLICENSE (text M below).
 
 ### The Zig runtime
 
@@ -3311,7 +3317,7 @@ Source: `specs/devtools-protocol/LICENSE`, from the `devtools-protocol` npm pack
 
 ### AG. V8's LICENSE
 
-Source: V8 15.7.112.43's `LICENSE`.
+Source: V8 16.0.141.32's `LICENSE`.
 
 ```
 This license applies to all parts of V8 that are not externally
@@ -3379,7 +3385,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### AH. V8's LICENSE.v8
 
-Source: V8 15.7.112.43's `LICENSE.v8`.
+Source: V8 16.0.141.32's `LICENSE.v8`.
 
 ```
 Copyright 2006-2011, the V8 project authors. All rights reserved.
@@ -3412,7 +3418,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### AI. V8's LICENSE.strongtalk
 
-Source: V8 15.7.112.43's `LICENSE.strongtalk`.
+Source: V8 16.0.141.32's `LICENSE.strongtalk`.
 
 ```
 Copyright (c) 1994-2006 Sun Microsystems Inc.
@@ -3448,7 +3454,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### AJ. V8's LICENSE.fdlibm
 
-Source: V8 15.7.112.43's `LICENSE.fdlibm`.
+Source: V8 16.0.141.32's `LICENSE.fdlibm`.
 
 ```
 Copyright (C) 1993-2004 by Sun Microsystems, Inc. All rights reserved.
@@ -3600,7 +3606,7 @@ Source: the head of `sqlite3.c` in SQLite 3.54.1's amalgamation (lines 33-40 of 
 
 ### AO. Python's LICENSE: the PSF License Agreement
 
-Source: V8's `third_party/v8/builtins/LICENSE` at V8 15.7.112.43, CPython's `LICENSE`, which covers `array-sort.tq`.
+Source: V8's `third_party/v8/builtins/LICENSE` at V8 16.0.141.32, CPython's `LICENSE`, which covers `array-sort.tq`.
 
 ```
 A. HISTORY OF THE SOFTWARE
