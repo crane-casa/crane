@@ -147,6 +147,11 @@ pub fn read(gpa: Allocator, bytes: []const u8) Error!Picture {
 /// (kMaxAvifFileSize in Chrome's avif_image_decoder.cc).
 const most_bytes = 1 << 28;
 
+/// How many items a file may speak of: a grid has 65,536 tiles at most, and each of
+/// them may have its opacity, its thumbnail and what a camera says of it. One that
+/// is spoken of costs the file four bytes, and here some forty times as many.
+const most_items = 1 << 18;
+
 /// The largest picture that anybody reads: a file that speaks of a larger one is
 /// not read at all.
 fn sizeAllowed(width: u32, height: u32) bool {
@@ -175,7 +180,15 @@ const Brands = struct {
     }
 };
 
-const TopBoxes = struct { brands: Brands, meta: ?[]const u8 = null, moov: ?[]const u8 = null };
+const TopBoxes = struct {
+    brands: Brands,
+    /// The boxes that the brands ask for: asked once, for a file may have a
+    /// hundred thousand brands, and as many boxes.
+    wants_meta: bool,
+    wants_moov: bool,
+    meta: ?[]const u8 = null,
+    moov: ?[]const u8 = null,
+};
 
 fn topBoxes(bytes: []const u8) Error!TopBoxes {
     var found: ?TopBoxes = null;
@@ -200,9 +213,15 @@ fn topBoxes(bytes: []const u8) Error!TopBoxes {
         if (kind == .ftyp) {
             if (payload.len < 8 or payload.len % 4 != 0) return error.Corrupt;
             const brands: Brands = .{ .major = payload[0..4].*, .compatible = payload[8..] };
-            if (!brands.has("avif") and !brands.has("avis")) return error.Corrupt;
             const old = found;
-            found = .{ .brands = brands, .meta = if (old) |o| o.meta else null, .moov = if (old) |o| o.moov else null };
+            found = .{
+                .brands = brands,
+                .wants_meta = brands.has("avif"),
+                .wants_moov = brands.has("avis"),
+                .meta = if (old) |o| o.meta else null,
+                .moov = if (old) |o| o.moov else null,
+            };
+            if (!found.?.wants_meta and !found.?.wants_moov) return error.Corrupt;
         }
         // Nothing may stand before `ftyp`.
         const now = if (found) |*boxes| boxes else return error.Corrupt;
@@ -211,7 +230,7 @@ fn topBoxes(bytes: []const u8) Error!TopBoxes {
             .meta => now.meta = payload,
             .moov => now.moov = payload,
         }
-        if ((now.meta != null or !now.brands.has("avif")) and (now.moov != null or !now.brands.has("avis"))) return now.*;
+        if ((now.meta != null or !now.wants_meta) and (now.moov != null or !now.wants_moov)) return now.*;
     }
     return error.Corrupt;
 }
@@ -535,7 +554,6 @@ const Property = union(enum) {
 const Item = struct {
     id: u32,
     kind: Name = @splat(0),
-    named: bool = false,
     properties: Properties = .{},
     has_properties: bool = false,
     /// The file calls a property of it essential that is not known here.
@@ -594,10 +612,6 @@ const Items = struct {
     /// The ids of the first group of alternatives with the primary item.
     alternatives: ?[]const u8 = null,
 
-    fn before(_: void, a: Item, b: Item) bool {
-        return a.id < b.id;
-    }
-
     fn find(self: *const Items, id: u32) ?*Item {
         const at = std.sort.lowerBound(Item, self.list, id, struct {
             fn order(want: u32, item: Item) std.math.Order {
@@ -637,29 +651,30 @@ const Items = struct {
 
         // 1. Who there is. An item that only its place or a reference names is an
         //    item too, of no kind that anybody knows.
-        var list: std.ArrayList(Item) = .empty;
-        if (parts.getPtr(.iinf).*) |*iinf| try readNames(gpa, iinf, &list);
+        const names: []const Named = if (parts.getPtr(.iinf).*) |*iinf| try readNames(gpa, iinf) else &.{};
         const places: []const Place = if (parts.getPtr(.iloc).*) |*iloc| try readPlaces(gpa, iloc, file, idat) else &.{};
         const said: Said = if (parts.getPtr(.iprp).*) |*iprp| try readProperties(gpa, iprp) else .{};
         const references: []const Typed = if (parts.getPtr(.iref).*) |*iref| try readReferences(gpa, iref) else &.{};
-        for (places) |place| try list.append(gpa, .{ .id = place.id });
-        for (said.of) |of| if (of.indexes.len > 0) try list.append(gpa, .{ .id = of.id });
+        var ids: std.ArrayList(u32) = try .initCapacity(gpa, names.len + places.len + said.of.len + 2 * references.len);
+        for (names) |named| ids.appendAssumeCapacity(named.id);
+        for (places) |place| ids.appendAssumeCapacity(place.id);
+        for (said.of) |of| if (of.indexes.len > 0) ids.appendAssumeCapacity(of.id);
         for (references) |reference| {
-            try list.append(gpa, .{ .id = reference.from });
-            if (eql(reference.kind, "dimg")) try list.append(gpa, .{ .id = reference.to });
+            ids.appendAssumeCapacity(reference.from);
+            if (eql(reference.kind, "dimg")) ids.appendAssumeCapacity(reference.to);
         }
-        sorting.stable(Item, list.items, {}, before);
+        sorting.unstable(u32, ids.items, {}, std.sort.asc(u32));
         var kept: usize = 0;
-        for (list.items) |item| {
-            // Of two names for one id the last counts.
-            if (kept > 0 and list.items[kept - 1].id == item.id) {
-                if (item.named) list.items[kept - 1] = item;
-                continue;
-            }
-            list.items[kept] = item;
+        for (ids.items) |id| {
+            if (kept > 0 and ids.items[kept - 1] == id) continue;
+            ids.items[kept] = id;
             kept += 1;
         }
-        items.list = list.items[0..kept];
+        if (kept > most_items) return error.Corrupt;
+        items.list = try gpa.alloc(Item, kept);
+        for (items.list, ids.items[0..kept]) |*item, id| item.* = .{ .id = id };
+        // Of two names for one id the last counts.
+        for (names) |named| items.find(named.id).?.kind = named.kind;
 
         // 2. Where the data of each are.
         for (places) |place| {
@@ -769,9 +784,12 @@ fn handler(from: Reader) Error!Name {
     return kind;
 }
 
-fn readNames(gpa: Allocator, reader: *Reader, list: *std.ArrayList(Item)) Error!void {
+const Named = struct { id: u32, kind: Name };
+
+fn readNames(gpa: Allocator, reader: *Reader) Error![]const Named {
     const version = (try reader.version()).version;
     const count = if (version == 0) try reader.int(u16) else try reader.int(u32);
+    var list: std.ArrayList(Named) = .empty;
     for (0..count) |_| {
         const box = try reader.box() orelse return error.Corrupt;
         if (!eql(box.kind, "infe")) return error.Corrupt;
@@ -787,8 +805,9 @@ fn readNames(gpa: Allocator, reader: *Reader, list: *std.ArrayList(Item)) Error!
         const kind = try infe.name();
         _ = try infe.text();
         if (eql(kind, "mime")) _ = try infe.text();
-        try list.append(gpa, .{ .id = id, .kind = kind, .named = true });
+        try list.append(gpa, .{ .id = id, .kind = kind });
     }
+    return list.items;
 }
 
 const Place = struct { id: u32, placed: bool, extents: []const Extent };
@@ -873,7 +892,7 @@ const Typed = struct { kind: Name, from: u32, to: u32 };
 fn readReferences(gpa: Allocator, reader: *Reader) Error![]const Typed {
     const version = (try reader.version()).version;
     if (version > 1) return &.{};
-    var list: std.ArrayList(Typed) = .empty;
+    var list: std.ArrayList(Typed) = try .initCapacity(gpa, reader.left() / @as(usize, if (version == 0) 2 else 4));
     while (try reader.box()) |box| {
         var refs = box.reader;
         const from = if (version == 0) try refs.int(u16) else try refs.int(u32);
@@ -881,7 +900,7 @@ fn readReferences(gpa: Allocator, reader: *Reader) Error![]const Typed {
         for (0..try refs.int(u16)) |_| {
             const to = if (version == 0) try refs.int(u16) else try refs.int(u32);
             if (to == 0) return error.Corrupt;
-            try list.append(gpa, .{ .kind = box.kind, .from = from, .to = to });
+            list.appendAssumeCapacity(.{ .kind = box.kind, .from = from, .to = to });
         }
     }
     return list.items;
@@ -985,9 +1004,11 @@ fn readTiles(gpa: Allocator, items: *const Items, item: *const Item) Error!ReadT
     const coding = if (item.properties.config != null) item.properties.coding else first.properties.coding;
     if (item.properties.samples) |samples| try samples.check(&coding);
     const tiles = try gpa.alloc(Tile, item.sources.len);
+    var together: usize = 0;
     for (tiles, item.sources) |*tile, id| {
         const source = items.find(id).?;
         if (source.skipped() or !eql(source.kind, "av01")) return error.Corrupt;
+        try addTile(&together, source, config);
         if (!std.mem.eql(u8, config, source.properties.config orelse return error.Corrupt)) return error.Corrupt;
         tile.* = try oneTile(source);
     }
@@ -999,6 +1020,14 @@ fn wholeData(gpa: Allocator, item: *const Item) Error![]const u8 {
     for (item.extents) |extent| if (extent.bytes.len < extent.len) return error.Corrupt;
     var joined: std.ArrayList(u8) = .empty;
     return (Tile{ .width = 0, .height = 0, .extents = item.extents }).data(gpa, &joined);
+}
+
+/// Tiles may be one and the same piece of the file, and each of them is compared
+/// and decoded: 65,536 times a file of a megabyte is hours. So all that is read for
+/// the tiles of a grid is no more than what one picture may have.
+fn addTile(together: *usize, item: *const Item, config: []const u8) Error!void {
+    together.* +|= item.len +| config.len;
+    if (together.* > most_bytes) return error.Corrupt;
 }
 
 fn oneTile(item: *const Item) Error!Tile {
@@ -1048,6 +1077,7 @@ fn findAlpha(gpa: Allocator, items: *const Items, color: *const Item, of_color: 
     // Each tile of a grid may have its own.
     const tiles = try gpa.alloc(Tile, color.sources.len);
     var config: []const u8 = undefined;
+    var together: usize = 0;
     for (tiles, color.sources, 0..) |*tile, id, i| {
         const item = for (Items.forItem(items.auxiliaries, id)) |reference| {
             const item = items.find(reference.from).?;
@@ -1055,6 +1085,7 @@ fn findAlpha(gpa: Allocator, items: *const Items, color: *const Item, of_color: 
         } else return if (i == 0) null else error.Corrupt;
         const own = item.properties.config orelse return if (i == 0) null else error.Corrupt;
         if (i == 0) config = own;
+        try addTile(&together, item, config);
         if (!std.mem.eql(u8, config, own) or item.len == 0 or item.properties.size == null) return error.Corrupt;
         tile.* = try oneTile(item);
     }
