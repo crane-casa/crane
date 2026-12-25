@@ -55,12 +55,14 @@ mid-run. Both are gone; but on a shared machine prefer the binary directly:
 ./zig-out/bin/wpt_runner --from-file=<list> --parallel=1 --wpt-root=tests/wpt --output=<dir>
 ```
 
-**The toolchain is Zig 0.17, pinned** (the user, 2026-10-28): a build of the
-0.17.x branch at 77c319a0f00a (`zig version`: `0.17.1-dev+77c319a0f0`), because
-0.17.0 cannot build aarch64-ios (ziglang/zig#37061, fixed for 0.17.1). It lives
-at `~/crane-toolchains/zig-0.17.1-dev+77c319a0f0/` on the Mac and every pool
-host, and the pool's zig shim (`~/crane-bin/zig`) runs it for every command.
-Switch to 0.17.1 when it ships.
+**The toolchain is Zig 0.17, pinned** (the user, 2026-10-28 and 2026-12-24):
+0.17.1, the archive that ziglang.org publishes, unchanged. 0.17.0 cannot build
+aarch64-ios (ziglang/zig#37061), so until 0.17.1 shipped the pin was a build of
+the 0.17.x branch at 77c319a0f00a, 13 commits before it. It lives
+at `~/crane-toolchains/zig-0.17.1/` (`bin/zig` and `lib/zig`) on the Mac and every
+pool host, and the pool's zig shim (`~/crane-bin/zig`) runs it for every command.
+What v0.1.0 and the nightlies up to December 2026 were built with stays published
+(`toolchain-zig-0.17.1-dev.77c319a0f0`), since they build from it.
 
 - **Zig 0.16 is retired** (lane z17f, 2026-11-21): no host or script runs it.
   `build.zig.zon`'s `minimum_zig_version` (0.17.0) is not enforced, so

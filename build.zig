@@ -35,10 +35,9 @@ const crane_channel = @import("tools/crane_channel.zig");
 /// `crane_version`) - so a release bumps one line and nothing else.
 const package_version: []const u8 = @import("build.zig.zon").version;
 
-// Crane builds with a Zig from the 0.17.x branch pinned at 77c319a0f00a
-// (0.17.1-dev+77c319a0f0) until 0.17.1 ships, and refuses every other Zig by
-// name: anything older than 0.17 (0.16 was retired on 2026-11-21) and 0.17.0
-// itself (ziglang/zig#37061, #37142) - tools/zig_toolchain.zig `refusal`.
+// Crane builds with Zig 0.17.1 and refuses every older Zig by name: anything
+// before 0.17 (0.16 was retired on 2026-11-21) and 0.17.0 itself
+// (ziglang/zig#37061, #37142) - tools/zig_toolchain.zig `refusal`.
 // build.zig.zon's minimum_zig_version is not enforced.
 comptime {
     const builtin = @import("builtin");
