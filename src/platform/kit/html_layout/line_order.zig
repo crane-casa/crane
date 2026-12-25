@@ -183,7 +183,8 @@ const Resolver = struct {
     fn appendLevels(self: *Resolver, piece: Piece, text: []const bidi.Character, levels: []const bidi.Level, paragraph_level: bidi.Level) Allocator.Error!void {
         const allocator = self.collector.allocator;
         var part = piece;
-        part.level = if (levels.len == 0) paragraph_level else levels[0];
+        // (Of a box that ends, that of its last control: PDI's is the one that is around it.)
+        part.level = if (levels.len == 0) paragraph_level else levels[if (piece.kind == .close) levels.len - 1 else 0];
         part.trails = for (text) |character| {
             if (!bidi.isTrailing(character.class)) break false;
         } else true;
@@ -236,13 +237,19 @@ pub const Placing = struct {
     open: std.ArrayList(Index) = .empty,
     // The line's.
     leaves: std.ArrayList(Leaf) = .empty,
+    marks: std.ArrayList(Mark) = .empty,
     boxes: std.AutoArrayHashMapUnmanaged(Index, OnLine) = .empty,
     around: std.ArrayList(Index) = .empty,
     ranges: std.ArrayList(Range) = .empty,
     found: std.ArrayList(Found) = .empty,
 
-    /// Something that has a place of its own among the others: a piece, or the inline box `empty`, which has none of them on the line.
-    const Leaf = struct { piece: usize, level: bidi.Level = 0, empty: Index = box_tree.none, trails: bool };
+    /// Something that has a place of its own among the others: a piece, or the inline box `empty`, which has none of them on the line. Such a box is where
+    /// what comes after it begins, but for one that `isolates`: that is where the letters around it have it.
+    const Leaf = struct { piece: usize, level: bidi.Level = 0, empty: Index = box_tree.none, isolates: bool = false, trails: bool };
+
+    /// The beginning or the end of an isolate, before the leaf `next`. It has no place, but a level, that of what is around the isolate: what is in it, and
+    /// letters beside it that run the same way, are two runs for that (UAX #9 L2; Blink's items have the controls in them too).
+    const Mark = struct { next: usize, level: bidi.Level };
 
     /// An inline box on the line. It is in `ranges` parts there, with something else between two of them.
     const OnLine = struct {
@@ -284,10 +291,7 @@ pub const Placing = struct {
             return;
         }
         try self.collect(own, base);
-        const levels = try self.scratch.alloc(bidi.Level, self.leaves.items.len);
-        for (levels, self.leaves.items) |*level, leaf| level.* = leaf.level;
-        const order = try self.scratch.alloc(u32, levels.len);
-        bidi.reorder(levels, order);
+        const order = try self.inOrder();
         // In how many parts each box is: what is around a leaf is around the next one too, from the outside in, as far as the two have the same.
         self.around.clearRetainingCapacity();
         for (order) |leaf| {
@@ -303,20 +307,52 @@ pub const Placing = struct {
         for (self.found.items) |found| try self.spans.append(self.scratch, found.span);
     }
 
+    /// The leaves in the order that they are seen in, by their numbers.
+    fn inOrder(self: *Placing) Allocator.Error![]const u32 {
+        const leaves = self.leaves.items;
+        const marks = self.marks.items;
+        const levels = try self.scratch.alloc(bidi.Level, leaves.len + marks.len);
+        // Which leaf each of them is; the marks are none.
+        const which = try self.scratch.alloc(?u32, levels.len);
+        var passed: usize = 0;
+        for (0..leaves.len + 1) |i| {
+            while (passed < marks.len and marks[passed].next == i) : (passed += 1) {
+                levels[i + passed] = marks[passed].level;
+                which[i + passed] = null;
+            }
+            if (i == leaves.len) break;
+            levels[i + passed] = leaves[i].level;
+            which[i + passed] = @intCast(i);
+        }
+        const all_of_them = try self.scratch.alloc(u32, levels.len);
+        bidi.reorder(levels, all_of_them);
+        const order = try self.scratch.alloc(u32, leaves.len);
+        var count: usize = 0;
+        for (all_of_them) |one| if (which[one]) |leaf| {
+            order[count] = leaf;
+            count += 1;
+        };
+        return order;
+    }
+
     /// What has a place on the line, in the order of the text, and the inline boxes on it.
     fn collect(self: *Placing, own: *const Line, base: bidi.Level) Allocator.Error!void {
         self.leaves.clearRetainingCapacity();
+        self.marks.clearRetainingCapacity();
         self.boxes.clearRetainingCapacity();
         for (self.open.items) |box| try self.boxes.put(self.scratch, box, .{ .first_leaf = 0 });
         for (self.pieces[own.start..own.end], own.start..) |*piece, i| switch (piece.kind) {
             .open => {
+                try self.mark(piece);
                 try self.boxes.put(self.scratch, piece.box, .{ .begins = true, .first_leaf = self.leaves.items.len });
                 try self.open.append(self.scratch, piece.box);
             },
             .close => {
                 const box = self.boxes.getPtr(piece.box).?;
                 box.ends = true;
-                if (box.first_leaf == self.leaves.items.len) try self.leaves.append(self.scratch, .{ .piece = i, .empty = piece.box, .trails = true });
+                if (box.first_leaf == self.leaves.items.len)
+                    try self.leaves.append(self.scratch, .{ .piece = i, .level = piece.level, .empty = piece.box, .isolates = self.isIsolate(piece), .trails = true });
+                try self.mark(piece);
                 if (std.mem.lastIndexOfScalar(Index, self.open.items, piece.box)) |place_of| _ = self.open.orderedRemove(place_of);
             },
             .word, .space => if (!piece.skipped) try self.leaves.append(self.scratch, .{ .piece = i, .level = piece.level, .trails = piece.trails }),
@@ -333,7 +369,13 @@ pub const Placing = struct {
             const box = self.open.items[i];
             if (self.boxes.get(box).?.first_leaf == self.leaves.items.len) try self.leaves.append(self.scratch, .{ .piece = own.end, .empty = box, .trails = true });
         }
-        // UAX #9 L1: what ends the line has the paragraph's level. An empty box is where what comes after it begins.
+        // UAX #9 L1: what ends the line has the paragraph's level, the end of an isolate too.
+        const ends = for (0..self.leaves.items.len) |back| {
+            if (!self.leaves.items[self.leaves.items.len - 1 - back].trails) break self.leaves.items.len - back;
+        } else 0;
+        for (self.marks.items) |*own_mark| if (own_mark.next >= ends) {
+            own_mark.level = base;
+        };
         var next = base;
         var trailing = true;
         i = self.leaves.items.len;
@@ -341,9 +383,21 @@ pub const Placing = struct {
             i -= 1;
             const leaf = &self.leaves.items[i];
             trailing = trailing and leaf.trails;
-            if (trailing) leaf.level = base else if (leaf.empty != box_tree.none) leaf.level = next;
+            if (trailing) leaf.level = base else if (leaf.empty != box_tree.none and !leaf.isolates) leaf.level = next;
             next = leaf.level;
         }
+    }
+
+    /// Where the box of `piece` begins or ends, if that is an isolate.
+    fn mark(self: *Placing, piece: *const Piece) Allocator.Error!void {
+        if (self.isIsolate(piece)) try self.marks.append(self.scratch, .{ .next = self.leaves.items.len, .level = piece.level });
+    }
+
+    fn isIsolate(self: *const Placing, piece: *const Piece) bool {
+        return switch (self.ctx.tree.get(piece.box).style.unicode_bidi) {
+            .isolate, .isolate_override, .plaintext => true,
+            .normal, .embed, .bidi_override => false,
+        };
     }
 
     /// `around` has the inline boxes around `leaf` now, from the outside in; how many of them it had before.
