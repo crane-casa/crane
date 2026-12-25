@@ -84,11 +84,10 @@ test "a client is told a request's user agent and referrer, and of one that it h
     for (cases) |case| {
         const origin = if (case[1].len > 0) c.other else c.fx.origin;
         errdefer std.debug.print("{s} ({s})\n", .{ case[0], origin });
-        const text = try std.mem.replaceOwned(u8, arena, case[0], "%", origin);
         const url = try c.tab.format("{s}/echo", .{origin});
         c.from = c.fx.rec.log.items.len;
         const from = c.from;
-        try c.tab.run(try c.tab.format("void ({s})", .{text}));
+        try c.tab.run(try std.mem.replaceOwned(u8, arena, case[0], "%", origin));
         const held = try c.held();
         const begun = try c.fx.rec.awaitEvent("Network.requestWillBeSent", c.tab.session, from, &.{.{ .path = "params.request.url", .equals = url }});
         const told = cdp.at(c.fx.rec.at(begun), "params.request.headers").?;
