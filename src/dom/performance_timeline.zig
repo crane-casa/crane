@@ -2446,6 +2446,17 @@ test "observe() keeps only the supported entry types, so an unsupported list reg
     try std.testing.expectEqual(@as(usize, 2), types.count());
 }
 
+test "the last performance entry id starts between 100 and 10000 and only grows" {
+    // Nothing is allocated, so nothing is freed: a timeline's end lets go of
+    // what the engine holds for it, and this module's test binary links none.
+    var owner: Instance = undefined;
+    var timeline = Timeline.init(std.testing.allocator, &owner);
+    try std.testing.expect(timeline.last_entry_id >= 100 and timeline.last_entry_id <= 10000);
+    const first = timeline.generateId();
+    const second = timeline.generateId();
+    try std.testing.expect(second > first);
+}
+
 test "navigation entries are a Window's alone; the other supported types are every global's" {
     const window_types = supportedEntryTypes(.window);
     const worker_types = supportedEntryTypes(.worker);
