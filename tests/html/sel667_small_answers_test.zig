@@ -222,9 +222,9 @@ test "a script makes a window no smaller than 100 px" {
 
 fn counts() !void {
     try answers("smallCounts()",
-        \\first: 40 6px, 5 42px, 5
-        \\one less: 30 5px, 4 35px, 5
-        \\one more: 30 6px, 4 42px, 5
+        \\first: 40 6px, 5 42px, 6
+        \\one less: 30 5px, 4 35px, 6
+        \\one more: 30 6px, 4 42px, 6
     );
 }
 

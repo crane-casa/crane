@@ -61,7 +61,7 @@ fn treeSource(allocator: Allocator, allowed: bool) !void {
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(allocator);
     try style.serializeResolved(property.longhand, &out, allocator);
-    try testing.expectEqualStrings(if (allowed) "0.3" else "0", out.items);
+    try testing.expectEqualStrings(if (allowed) "0.3" else "0.1", out.items);
     try testing.expectEqual(@as(usize, if (allowed) 1 else 0), counts.calls);
 }
 

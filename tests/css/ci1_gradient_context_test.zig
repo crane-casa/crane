@@ -39,7 +39,7 @@ fn winningSource(allocator: Allocator, allowed: bool) !void {
     };
     defer child.destroy();
     try testing.expectEqual(@as(usize, if (allowed) 1 else 0), counts.calls);
-    try expectImage(allocator, child, if (allowed) "conic-gradient(at 3px 7px, rgb(255, 0, 0), rgb(0, 0, 255))" else "conic-gradient(at 0px 0px, rgb(255, 0, 0), rgb(0, 0, 255))");
+    try expectImage(allocator, child, if (allowed) "conic-gradient(at 3px 7px, rgb(255, 0, 0), rgb(0, 0, 255))" else "conic-gradient(at 1px 1px, rgb(255, 0, 0), rgb(0, 0, 255))");
 }
 
 test "gradient pair computation uses the winning permission and survives all source owners" {

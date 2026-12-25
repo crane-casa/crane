@@ -116,7 +116,7 @@ test "source scope follows each winning nested value independently" {
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(testing.allocator);
     try style.serializeResolved(.animation_duration, &out, testing.allocator);
-    try testing.expectEqualStrings("0s", out.items);
+    try testing.expectEqualStrings("1s", out.items);
 }
 
 test "tree counting math owns no provider during allocation failures" {

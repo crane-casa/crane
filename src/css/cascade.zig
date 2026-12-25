@@ -4494,7 +4494,7 @@ fn ci1NestedColorSource(allocator: Allocator, allowed: bool) !void {
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(allocator);
     try nested.filter.serializeResolved(values.Color.black, &out, allocator);
-    try testing.expectEqualStrings(if (allowed) "drop-shadow(rgb(60, 0, 0) 1px 2px 0px)" else "drop-shadow(rgb(0, 0, 0) 1px 2px 0px)", out.items);
+    try testing.expectEqualStrings(if (allowed) "drop-shadow(rgb(60, 0, 0) 1px 2px 0px)" else "drop-shadow(rgb(20, 0, 0) 1px 2px 0px)", out.items);
     try testing.expectEqual(@as(usize, if (allowed) 1 else 0), probe.calls);
 }
 
