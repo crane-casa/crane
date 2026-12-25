@@ -57,6 +57,7 @@ const replaced_mod = @import("replaced.zig");
 const date_fields = replaced_mod.date_fields;
 const style_mod = @import("style.zig");
 const moved_mod = @import("moved.zig");
+const foreign = @import("foreign.zig");
 
 const LayoutNode = platform.LayoutNode;
 const LayoutStyle = platform.LayoutStyle;
@@ -1793,6 +1794,8 @@ pub const Builder = struct {
     /// Takes each node whose style is read for a level: a report of its style
     /// has nothing more to say in the pass (incremental.zig `Pass.checked`).
     seen: ?*std.AutoHashMapUnmanaged(u64, void) = null,
+    /// Something went elsewhere in the batch that the pass reads (`foreignIn`).
+    moved: bool = false,
     /// How many boxes of nodes the boxes made now are in (`max_depth`), and
     /// how many those of the level that is generated again are.
     depth: u32 = 0,
@@ -2027,7 +2030,10 @@ pub const Builder = struct {
     /// The boxes of the foreignObject elements that the drawing of `node` shows, whose
     /// box is `parent`, each with what is in it (SVG 2 12.1).
     pub fn foreignIn(self: *Builder, parent: Index, node: LayoutNode, style: *const LayoutStyle) Allocator.Error!void {
-        for (try self.reader.foreignObjects(node, .{})) |*found| try self.childOf(parent, found.node, style);
+        for (try self.reader.foreignObjects(node, .{})) |*found| {
+            if (self.moved and !foreign.isReached(self.tree, self.reader, node, found.node)) continue;
+            try self.childOf(parent, found.node, style);
+        }
     }
 
     /// A customizable select's children (HTML 15.5.16): its first button

@@ -91,6 +91,7 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platfo
     // resolution whose values its children inherit moved: `.inherited`),
     // read in the same pass - or one more than are kept (`allKept`).
     try pass.planChildChanges();
+    pass.builder.moved = pass.lists_moved;
     if (doc.tree.containers != 0) try pass.beginLevel();
     // A node that went to another document has no box of its own any more, and is
     // made again where it is now: nobody told what changed in it there. (One whose report a
@@ -251,7 +252,7 @@ const Pass = struct {
                 const seen = try self.checked.getOrPut(self.scratch, node.id);
                 if (!seen.found_existing and try self.check(child)) try self.remade.put(self.scratch, node);
             }
-            var state = try foreign.stateOf(tree, self.reader, index);
+            var state = try foreign.stateOf(tree, self.reader, index, self.lists_moved);
             it = tree.children(index);
             while (it.next()) |child| if (self.remade.nodes.contains(tree.get(child).node.id)) {
                 state = .others;

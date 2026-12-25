@@ -65,12 +65,25 @@ pub const State = enum {
     others,
 };
 
-/// `State` of drawing `index`, as large as it was laid out last.
-pub fn stateOf(tree: *const Tree, reader: source_mod.Reader, index: Index) Allocator.Error!State {
-    const found = try reader.foreignObjects(tree.get(index).node, sizeOf(tree, index));
+/// Whether nothing between svg element `svg` and foreignObject `node` of its drawing has a box.
+/// An element that came from elsewhere has one where it was until the report of its leaving
+/// is read, and what is in it would have a second box there: it comes to the drawing after
+/// that, since every round of a pass asks the drawings.
+pub fn isReached(tree: *const Tree, reader: source_mod.Reader, svg: platform.LayoutNode, node: platform.LayoutNode) bool {
+    var at = reader.parent(node);
+    while (at.id != 0 and at.id != svg.id) : (at = reader.parent(at)) if (tree.of(at) != null) return false;
+    return true;
+}
+
+/// `State` of drawing `index`, as large as it was laid out last. `moved`: something went
+/// elsewhere (`isReached`).
+pub fn stateOf(tree: *const Tree, reader: source_mod.Reader, index: Index, moved: bool) Allocator.Error!State {
+    const node = tree.get(index).node;
+    const found = try reader.foreignObjects(node, sizeOf(tree, index));
     var out: State = .same;
     var it = tree.children(index);
     for (found) |*one| {
+        if (moved and !isReached(tree, reader, node, one.node)) continue;
         const child = it.next() orelse return .others;
         if (tree.get(child).node.id != one.node.id) return .others;
         const item = tree.itemOf(child) orelse {
