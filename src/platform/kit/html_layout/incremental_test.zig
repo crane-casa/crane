@@ -2753,6 +2753,66 @@ test "what moves into an element that passed its children on until it got a box 
     try testing.expectEqual(@as(f64, 15), (try f.rect(holder)).height);
 }
 
+test "what the source had no style of when its level was made has a box as soon as there is one, though that is the style that it had in another place (GitHub #1366, #1117)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    f.tree.draws = true;
+    _, const body = try test_tree.page(&f.tree);
+    // A size container, whose foreignObject is made at once, before anybody knows how
+    // large the container is.
+    const drawing = try f.tree.element(body, "svg", sizeContainer(200));
+    f.tree.at(drawing).namespace = .svg;
+    const shown = try f.tree.element(drawing, "foreignObject", test_tree.block());
+    f.tree.at(shown).foreign = .{ .width = 100, .height = 50, .matrix = .{ .a = 1, .b = 0, .c = 0, .d = 1, .e = 0, .f = 0 } };
+    const inside = try ofContainer(&f, shown, 50, test_tree.block());
+    try f.start();
+    try f.expectWhole();
+    try testing.expect(f.doc().tree.of(.{ .id = inside }) != null);
+    // It goes into another container, and has no box until that one is laid out.
+    f.tree.remove(drawing);
+    f.removed(body, drawing);
+    const around = try f.tree.element(body, "div", sizeContainer(300));
+    f.inserted(body, around);
+    try f.tree.insertBefore(around, drawing, 0);
+    f.inserted(around, drawing);
+    try f.expectWhole();
+    try testing.expect(f.doc().tree.of(.{ .id = inside }) != null);
+    try testing.expectEqual(@as(f64, 100), (try f.rect(inside)).width);
+    try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
+}
+
+test "a foreignObject that left its drawing and came back has another box there: what was said of what is in it while it was elsewhere was said of no box (GitHub #1366, #1117)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    f.tree.draws = true;
+    _, const body = try test_tree.page(&f.tree);
+    // (A document with a size container: what a node left in another place is of no use there.)
+    _ = try f.tree.element(body, "div", sizeContainer(200));
+    const drawing = try f.tree.element(body, "svg", test_tree.block());
+    f.tree.at(drawing).namespace = .svg;
+    const shown = try f.tree.element(drawing, "foreignObject", test_tree.block());
+    f.tree.at(shown).foreign = .{ .width = 100, .height = 50, .matrix = .{ .a = 1, .b = 0, .c = 0, .d = 1, .e = 0, .f = 0 } };
+    const inside = try f.tree.element(shown, "div", test_tree.contents());
+    const group = try f.tree.element(body, "g", test_tree.block());
+    try f.start();
+    try f.expectWhole();
+    f.tree.at(inside).style = test_tree.block();
+    f.restyled(inside);
+    // It goes into an element that comes to the drawing, and has its box where it was until the report of its leaving is read.
+    f.tree.remove(shown);
+    f.removed(drawing, shown);
+    try f.tree.insertBefore(group, shown, 0);
+    f.inserted(group, shown);
+    f.tree.remove(group);
+    f.removed(body, group);
+    try f.tree.insertBefore(drawing, group, 0);
+    f.inserted(drawing, group);
+    try f.expectWhole();
+    try testing.expect(f.doc().tree.of(.{ .id = inside }) != null);
+    try testing.expectEqual(@as(f64, 100), (try f.rect(inside)).width);
+    try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
+}
+
 test "a details element that was display: contents elsewhere and is in a select now: what leaves it has the select's labels measured again (GitHub #1050)" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -4602,10 +4662,10 @@ test "fuzz (version 28): positioned boxes that are aligned between their insets 
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 28, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
 }
 
-test "fuzz rounds that once differed (version 29): a list in a drawing that changed twice between two layouts was told of no more; a box came to a drawing that had been elsewhere; a foreignObject's box is another one by its style; an svg element skipped what is in it; a foreignObject inherits from an element that has no box; an svg element, or what had a box and has none in a drawing, went into one out of a size container; a foreignObject was another box in a drawing that was elsewhere by then, which a later round read (GitHub #1117)" {
+test "fuzz rounds that once differed (version 29): a list in a drawing that changed twice between two layouts was told of no more; a box came to a drawing that had been elsewhere; a foreignObject's box is another one by its style; an svg element skipped what is in it; a foreignObject inherits from an element that has no box; an svg element, or what had a box and has none in a drawing, went into one out of a size container; a foreignObject was another box in a drawing that was elsewhere by then, which a later round read; the report of one was read after a round had asked for its style, in a drawing that was elsewhere (GitHub #1117)" {
     for ([_]u64{ 0x89b1c875884e4a0a, 0x7bc19054598930f7, 0x415fd371c4cb0303, 0x580209b9ec86fa51, 0x3ff6a7759df791c9, 0xe614a619116c0191, 0xe79fb0893352526b, 0x11fd07db3f479a19 }) |seed| try fuzzRoundWith(seed, 29, .{ .marks = true, .changes = 40 });
     for ([_]u64{ 0x750dcd7b35cbd4bf, 0x4a6921cf33b01fed, 0x247b48296835577b }) |seed| try fuzzRoundWith(seed, 29, .{ .marks = true });
-    for ([_]u64{ 0x677879f870337a92, 0xcb3fbbfe616d54cc, 0x286c3cb717d8081e }) |seed| try fuzzRoundWith(seed, 29, .{ .changes = 40 });
+    for ([_]u64{ 0x677879f870337a92, 0xcb3fbbfe616d54cc, 0x286c3cb717d8081e, 0x275cba96df4bc671 }) |seed| try fuzzRoundWith(seed, 29, .{ .changes = 40 });
 }
 
 test "fuzz (version 29): drawings whose foreignObjects come and go, grow, turn and move with anything in them: each box is where the whole layout has it, and is hit there (GitHub #1117)" {

@@ -419,6 +419,8 @@ pub const TestTree = struct {
         const self = of(context);
         const n = self.nodeOf(svg) orelse return 0;
         if (n.kind == .document) return 1;
+        // No drawing any more (`isInDrawing`), though its box may still be there: the report that says so is read by a later round.
+        if (n.style.display.box == .contents) return 0;
         var count: u32 = 0;
         self.foreignIn(n, size, out[0..capacity], &count);
         return count;

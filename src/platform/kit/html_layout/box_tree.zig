@@ -797,6 +797,12 @@ pub const Tree = struct {
     /// it is. (The layout that a Debug build compares with reads all at once.)
     /// `clear` keeps it.
     defers: bool = false,
+    /// The nodes that the source had no style of when the level that they are in was made,
+    /// in the pass that is open: one in a size container has none until the source knows how
+    /// large that is. No level is made with the style that such a node has then, whatever the
+    /// source says of it, which compares with its last answer (incremental.zig
+    /// `unboxedMoved`).
+    unsaid: std.AutoArrayHashMapUnmanaged(u64, void) = .empty,
     /// The size containers whose contents are to be read (`More.waits`), and
     /// those that were laid out, or went, since the source was told last.
     waiting: std.ArrayList(LayoutNode) = .empty,
@@ -896,6 +902,7 @@ pub const Tree = struct {
         self.free_items.deinit(allocator);
         self.top_order.deinit(allocator);
         self.waiting.deinit(allocator);
+        self.unsaid.deinit(allocator);
         self.sized.deinit(allocator);
         if (self.paint_order) |order| allocator.free(order);
         self.* = .{};
@@ -927,6 +934,7 @@ pub const Tree = struct {
         self.any_moved = false;
         self.containers = 0;
         self.waiting.clearRetainingCapacity();
+        self.unsaid.clearRetainingCapacity();
         self.sized.clearRetainingCapacity();
         self.boxes.clearRetainingCapacity();
         self.free.clearRetainingCapacity();
@@ -2466,6 +2474,7 @@ pub const Builder = struct {
                 }
                 const style = read orelse {
                     self.noBox(child);
+                    if (self.tree.defers) try self.tree.unsaid.put(self.allocator, child.id, {});
                     return .passed;
                 };
                 switch (style.display.box) {

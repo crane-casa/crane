@@ -565,7 +565,13 @@ const Pass = struct {
             if (self.standing.get(at)) |known| break known;
             const level = self.levelParent(at);
             if (level == none) break true;
-            if (self.levelNow(self.tree.get(at).node, self.tree.get(level).isDrawing()) != level) break false;
+            const drawn = self.tree.drawings.getPtr(level);
+            if (self.levelNow(self.tree.get(at).node, drawn != null) != level) {
+                // (No report says to a drawing that it has another list: one that finds the node in it again would
+                // take the box for the node's, of which something was said that nobody read.)
+                if (drawn) |again| again.* = true;
+                break false;
+            }
             at = level;
         };
         // (Those around it are around most of the others that are asked about.)
@@ -1046,6 +1052,10 @@ const Pass = struct {
         const box = tree.get(index);
         const node = box.node;
         if (box.node_kind == .text) return false;
+        // The drawing that it is in is made again when it is read next (`readDrawings`):
+        // an earlier round asked the source for the style already, which says that it
+        // changed once, and left the box as it was.
+        if (tree.drawings.count() != 0 and box.parent != none) if (tree.drawings.get(box.parent)) |again| if (again) return false;
         // Whether a value a box reads moved, asked first (GitHub #637): the
         // style engine decided it when it resolved the style, as Blink's
         // LayoutObject::SetStyle, Gecko's RestyleManager and WebKit's
@@ -1467,12 +1477,13 @@ const Pass = struct {
     /// (LayoutSource.styleChanged), and the node's own report may come after
     /// it: to its child's, `display: none` says that there is nothing to do;
     /// to its own, which was `display: contents`, that its children's boxes go.
-    /// Where there are size containers that may be a later round's.
+    /// Where there are size containers that may be a later round's. And one that the
+    /// source had no style of is another one once it has (`Tree.unsaid`).
     fn unboxedMoved(self: *Pass, node: LayoutNode) Error!bool {
         const asked = try self.unboxed.getOrPut(self.scratch, node.id);
         if (!asked.found_existing) {
             const changed = self.reader.styleChanged(node);
-            asked.value_ptr.* = changed or self.doc.unboxed_moved.contains(node.id);
+            asked.value_ptr.* = changed or self.doc.unboxed_moved.contains(node.id) or (self.tree.unsaid.count() != 0 and self.tree.unsaid.contains(node.id));
             if (changed and self.tree.containers != 0) try self.doc.unboxed_moved.put(self.scratch, node.id, {});
             try self.allKept();
         }
