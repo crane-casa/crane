@@ -4187,6 +4187,60 @@ test "what an item answered goes with all that it was of: a picture that has its
     try testing.expectEqual(@as(f64, 150), (try f.rect(second)).width);
 }
 
+test "an item beside a collapsed one is measured with that one on its line and without it: its container hears that either answer is another one (GitHub #512)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var style = flexbox(.row);
+    style.width = LayoutLength.fixed(100);
+    const row = try f.tree.element(body, "div", style);
+    var aside = sized(itemStyle(), 60, 10);
+    aside.visibility = .collapse;
+    aside.flex_shrink = 0;
+    _ = try f.tree.element(row, "p", aside);
+    const item = try f.tree.element(row, "div", itemStyle());
+    const text = try f.tree.text(item, "XX X XXX");
+    try f.start();
+    try f.expectWhole();
+    // Two lines in the 40px beside it, and one in the 80px that the item has: the line of the
+    // container is as high as the first says.
+    try testing.expectEqual(@as(f64, 80), (try f.rect(item)).width);
+    try testing.expectEqual(@as(f64, 20), (try f.rect(row)).height);
+    // As long, its longest word too, and as high where it stands.
+    f.tree.at(text).text = "XX XXX X";
+    f.mutated(text, .text);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 30), (try f.rect(row)).height);
+    try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
+}
+
+test "an item that is a size container and has another text in its ::before, laid out with that in a round that does not read it yet: its container hears how high it is (GitHub #512)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    // (Where an item with another height has its contents laid out again.)
+    f.tree.quirks = .quirks;
+    _, const body = try test_tree.page(&f.tree);
+    const row = try f.tree.element(body, "div", flexbox(.row));
+    // (With no automatic least width, for which the row would ask what is in it.)
+    var style = sizeContainer(30);
+    style.min_width = LayoutLength.fixed(0);
+    const container = try f.tree.element(row, "div", style);
+    const pseudo = try f.tree.pseudo(container, .before, "XX", test_tree.block());
+    const beside = try f.tree.element(row, "p", sized(itemStyle(), 10, 10));
+    try f.start();
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 10), (try f.rect(row)).height);
+    // The item beside it is higher, so that the container is laid out again as high as that,
+    // before what is in it is read.
+    f.tree.at(pseudo).text = "XX XX XX";
+    f.mutated(container, .inherited);
+    f.tree.at(beside).style.height = LayoutLength.fixed(15);
+    f.restyled(beside);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 30), (try f.rect(row)).height);
+    try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
+}
+
 test "a measure leaves nothing behind it: what stands, is scrolled and is placed in an item is where its layout has it (GitHub #512)" {
     var f = try Fixture.init();
     defer f.deinit();
