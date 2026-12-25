@@ -17,6 +17,7 @@
 //! ├── window_proxy.zig       # a navigable's WindowProxy record (no access checks)
 //! ├── iframe_integration.zig # IFrame ↔ BrowsingContext lifecycle
 //! ├── host_overrides.zig     # a host's per-tab overrides (CDP Emulation, BiDi emulation)
+//! ├── viewport_tag.zig       # <meta name=viewport>, and the phone that a tab emulates
 //! └── root.zig               # Module exports (this file)
 //! ```
 //!
@@ -43,6 +44,7 @@ pub const browsing_context = @import("browsing_context.zig");
 /// A host's overrides of the platform's answers for a tab (CDP Emulation,
 /// WebDriver BiDi emulation).
 pub const host_overrides = @import("host_overrides.zig");
+pub const viewport_tag = @import("viewport_tag.zig");
 pub const BrowsingContext = browsing_context.BrowsingContext;
 pub const Navigables = browsing_context.Navigables;
 pub const BrowsingContextGroup = browsing_context.BrowsingContextGroup;

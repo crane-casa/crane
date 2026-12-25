@@ -124,7 +124,11 @@ test "evt657 phone: a script hears of the width that a tag brings, a frame has i
     try emulate(tab, 400, 800, true);
     try tab.go("/watch");
     try tab.expect("before 980,after 400", "said.slice(0, 2).join()");
-    try tab.expect("media 400,resize 400", "new Promise((there) => { const look = () => said.length > 3 ? there(said.slice(2).sort().join()) : setTimeout(look, 5); look(); })");
+    // The media query that was asked at 980 pixels hears of 400. Whether there is a `resize` hangs on whether the page was drawn before
+    // its tag came (CSSOM View 13.1: "since the last time these steps were run"); Chrome has one after any layout.
+    try tab.expect("true", "new Promise((there) => { const look = () => said.includes('media 400') ? there(String(said.splice(0).slice(2).every((what) => what.endsWith(' 400')))) : setTimeout(look, 5); look(); })");
+    try tab.run("document.querySelector('meta').content = 'width=1000'");
+    try tab.expect("media 1000,resize 1000", "new Promise((there) => { const look = () => said.length > 1 ? there(said.splice(0).sort().join()) : setTimeout(look, 5); look(); })");
 
     // A frame's viewport is its container's box; its document's tag, or that it has none, is nothing to it.
     try tab.go("/frame");

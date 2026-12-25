@@ -1006,8 +1006,18 @@ pub fn getLayoutMetrics(session: *PageSession, params: P.getLayoutMetrics.Params
         }
     }
     const layout: P.LayoutViewport = .{ .pageX = std.math.lossyCast(i64, @round(x)), .pageY = std.math.lossyCast(i64, @round(y)), .clientWidth = width, .clientHeight = height };
-    const visual: P.VisualViewport = .{ .offsetX = 0, .offsetY = 0, .pageX = x, .pageY = y, .clientWidth = w, .clientHeight = h, .scale = 1, .zoom = 1 };
+    const seen = visualViewport(session, .{ .width = w, .height = h, .scale = 1 });
+    const visual: P.VisualViewport = .{ .offsetX = 0, .offsetY = 0, .pageX = x, .pageY = y, .clientWidth = seen.width, .clientHeight = seen.height, .scale = seen.scale, .zoom = 1 };
     return .{ .layoutViewport = layout, .visualViewport = visual, .contentSize = content, .cssLayoutViewport = layout, .cssVisualViewport = visual, .cssContentSize = content };
+}
+
+/// What of the tab's page is seen: `whole`, its layout viewport, but on a phone that a
+/// client has it emulate, which shows it larger or smaller (html.window.viewport_tag).
+fn visualViewport(session: *PageSession, whole: @import("html").window.viewport_tag.Layout) @import("html").window.viewport_tag.Layout {
+    const bc = frames.navigable(session, session.tab) orelse return whole;
+    const phone = bc.phone orelse return whole;
+    const size = phone.visual();
+    return .{ .width = size.width, .height = size.height, .scale = phone.scale };
 }
 
 /// Pixels are a renderer's: with none there is no frame to capture (design

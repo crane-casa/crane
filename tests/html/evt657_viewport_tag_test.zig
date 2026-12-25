@@ -71,6 +71,10 @@ test "evt657 viewport tag: the size that a page is laid out at and its scale, fo
         .{ "width=.5e3px", "500 1000 at 0.800" },
         .{ "width=inf", "980 1960 at 0.408" },
         .{ "width=1e99", "10000 20000 at 0.250" },
+        .{ "minimum-scale=9, initial-scale=9", "80 160 at 5.000" },
+        .{ "minimum-scale=9, maximum-scale=1, initial-scale=1", "44 88 at 9.000" },
+        .{ "maximum-scale=0.1", "1600 3200 at 0.250" },
+        .{ "height=500, user-scalable=no", "980 500 at 1.600" },
     }) |row| try expect(400, 800, row[0], row[1]);
 }
 
