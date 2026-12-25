@@ -526,10 +526,9 @@ pub const Item = struct {
     least: f64 = nan,
     most: f64 = nan,
     /// Whether they are of how high it is to be, as a picture's in it that has a
-    /// percentage of that, and the height that it was to have when that was asked
-    /// (`block.definiteHeight`).
+    /// percentage of that, and the height that it was to have when that was asked.
     widths_by_height: bool = false,
-    widths_height: f64 = nan,
+    widths_of: Heights = .{},
     /// They are other ones than when its container was laid out last.
     widths_moved: bool = false,
     /// Whether nothing in it is another one since that was asked, and since it was
@@ -558,6 +557,18 @@ pub const Item = struct {
     reads_height: bool = false,
 
     const nan = std.math.nan(f64);
+
+    /// The height that an item is to have before it is laid out, NaN for none (block.zig
+    /// `definiteHeight`), and what a percentage of a height in it is of: the same, but in
+    /// quirks mode that may be a height further up where the item has none (`heightIn`).
+    pub const Heights = struct {
+        own: f64 = nan,
+        passed: f64 = nan,
+
+        pub fn eql(self: *const Heights, other: *const Heights) bool {
+            return same(self.own, other.own) and same(self.passed, other.passed);
+        }
+    };
 
     /// How high an item is that its container gives no height, `width` wide or as
     /// wide as it makes itself (NaN).
@@ -641,7 +652,7 @@ pub const Answers = struct {
     measures: std.ArrayList(Item.Measure) = .empty,
     across: std.ArrayList(Item.Across) = .empty,
 
-    pub const Widths = struct { height: f64, least: f64, most: f64 };
+    pub const Widths = struct { of: Item.Heights, least: f64, most: f64 };
 
     /// How many are kept of each: as Blink keeps of a box (min_max_sizes_cache.h,
     /// measure_cache.h).
@@ -1005,15 +1016,15 @@ pub const Tree = struct {
         return if (self.answers.count() == 0) null else self.answers.getPtr(index);
     }
 
-    /// Item `index` has the widths as its last answer that it gave for `height`, if they are
+    /// Item `index` has the widths as its last answer that it gave for `heights`, if they are
     /// kept.
-    pub fn recallWidths(self: *Tree, index: Index, height: f64) bool {
+    pub fn recallWidths(self: *Tree, index: Index, heights: *const Item.Heights) bool {
         const kept = self.keptAnswers(index) orelse return false;
         const item = self.itemOf(index).?;
-        for (kept.widths.items) |*one| if (Item.same(one.height, height)) {
+        for (kept.widths.items) |*one| if (one.of.eql(heights)) {
             const found = one.*;
-            one.* = .{ .height = item.widths_height, .least = item.least, .most = item.most };
-            item.widths_height = found.height;
+            one.* = .{ .of = item.widths_of, .least = item.least, .most = item.most };
+            item.widths_of = found.of;
             item.least = found.least;
             item.most = found.most;
             return true;

@@ -1018,7 +1018,9 @@ pub const Midway = struct {
             // What its container makes of its sizes, or its insets; where that is one of
             // them the other is by its ratio.
             const width: ?f64 = if (given_width) |w| @max(0, w - frame_h) else if (stretched != null) style_mod.clamp(style, fill, style.min_width, style.max_width, cb_width, extra_h) else null;
-            const height: ?f64 = if (given_height) |h| @max(0, h - frame_v) else if (placed_height) |h| style_mod.clamp(style, h, style.min_height, style.max_height, available.height, extra_v) else null;
+            // (In quirks mode a percentage of a height further up is one that is given.)
+            const further_up: ?f64 = if (available.height == null and height_basis != null and !given.by_contents) heightOfQuirk(style, height_basis.?, extra_v) else null;
+            const height: ?f64 = if (given_height) |h| @max(0, h - frame_v) else if (placed_height) |h| style_mod.clamp(style, h, style.min_height, style.max_height, available.height, extra_v) else further_up;
             const size = if (width == null and height == null)
                 replaced.contentSize(box, own, cb_width, available.height, extra_h, extra_v, fill)
             else
@@ -1394,6 +1396,15 @@ fn percentHeightBasis(ctx: *const Context, box: *const Box, available: Available
     if (box.out_of_flow.isPositioned()) return null;
     if (box.style.display.box == .internal) return null;
     return available.quirk_height;
+}
+
+/// The height of the content box of a replaced box of `style`, whose percentage of `basis`
+/// goes past the box that it is in: a least or a largest height in percent is of nothing
+/// then (Chrome 160, as for those of a box with no height in percent; in Firefox 162 all
+/// three are of the same).
+fn heightOfQuirk(style: *const LayoutStyle, basis: f64, extra_v: f64) ?f64 {
+    const own = style_mod.contentSize(style, style.height, basis, extra_v) orelse return null;
+    return style_mod.clamp(style, own, style.min_height, style.max_height, null, extra_v);
 }
 
 /// Whether Quirks Mode 3.5's walk goes on past auto-height `box`: a block
@@ -2081,6 +2092,12 @@ fn heightIn(ctx: *const Context, index: Index) ?f64 {
     return heightOf(ctx, index, ctx.quirks == .quirks);
 }
 
+/// The two heights that the widths of item `index` may be of.
+fn heightsOf(ctx: *const Context, index: Index) box_tree.Item.Heights {
+    const own = optional(definiteHeight(ctx, index));
+    return .{ .own = own, .passed = if (ctx.quirks == .quirks) optional(heightIn(ctx, index)) else own };
+}
+
 noinline fn heightOf(ctx: *const Context, index: Index, passes: bool) ?f64 {
     const tree = ctx.tree;
     // Those whose height is of what is around them, up to the first whose is not.
@@ -2202,12 +2219,12 @@ fn remembered(ctx: *const Context, index: Index, widths: Intrinsic) Allocator.Er
             kept.widths.clearRetainingCapacity();
         };
         if (item.widths_by_height) {
-            const height = optional(heightIn(ctx, index));
+            const heights = heightsOf(ctx, index);
             // (What it said of another height is as good as it was.)
-            if (item.widths_hold and !box_tree.Item.same(item.widths_height, height)) {
-                try box_tree.Answers.keep(ctx.allocator, &(try tree.answersOf(ctx.allocator, index)).widths, .{ .height = item.widths_height, .least = item.least, .most = item.most });
+            if (item.widths_hold and !item.widths_of.eql(&heights)) {
+                try box_tree.Answers.keep(ctx.allocator, &(try tree.answersOf(ctx.allocator, index)).widths, .{ .of = item.widths_of, .least = item.least, .most = item.most });
             }
-            item.widths_height = height;
+            item.widths_of = heights;
         }
         if (item.least != widths.min or item.most != widths.max) item.widths_moved = true;
         item.least = widths.min;
@@ -2224,8 +2241,8 @@ noinline fn intrinsicOfItself(ctx: *Context, index: Index, out: *Intrinsic) Allo
     const box = ctx.tree.get(index);
     if (ctx.tree.itemOf(index)) |item| {
         const is_known = item.widths_hold and (!item.widths_by_height or of_height: {
-            const height = optional(heightIn(ctx, index));
-            break :of_height box_tree.Item.same(item.widths_height, height) or ctx.tree.recallWidths(index, height);
+            const heights = heightsOf(ctx, index);
+            break :of_height item.widths_of.eql(&heights) or ctx.tree.recallWidths(index, &heights);
         });
         if (is_known) {
             out.* = .{ .min = item.least, .max = item.most };
@@ -2243,8 +2260,10 @@ noinline fn intrinsicOfItself(ctx: *Context, index: Index, out: *Intrinsic) Allo
         const extra_h = style_mod.sizingExtra(style, pad, style.border, true);
         const extra_v = style_mod.sizingExtra(style, pad, style.border, false);
         const around = if (style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent) definiteHeight(ctx, box.parent) else null;
-        // (One that is stretched has its width of that.)
-        const given = if (flex.isStretched(ctx.tree, index)) definiteHeight(ctx, index) else null;
+        // (One that is stretched has its width of that, and in quirks mode one of a
+        // percentage of a height further up has it of that.)
+        const further_up = if (around == null and ctx.quirks == .quirks and style.height.has_percent) heightIn(ctx, box.parent) else null;
+        const given = if (flex.isStretched(ctx.tree, index)) definiteHeight(ctx, index) else if (further_up) |basis| heightOfQuirk(style, basis, extra_v) else null;
         out.* = .{
             .min = replaced.sizeOfItem(box, own, 0, around, extra_h, extra_v, null, given, null)[0],
             .max = replaced.sizeOfItem(box, own, null, around, extra_h, extra_v, null, given, null)[0],
