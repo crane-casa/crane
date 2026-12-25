@@ -28,7 +28,9 @@ const rows =
     \\['font-family: monospace | font-family: Courier, monospace | font-family: monospace', '13px'], ['font-family: monospace | color: red | font-family: inherit; font-size: smaller', '10.8333px'], 
     \\['font-size: large | font-family: monospace; font-size: larger', '17.55px'], ['font-family: monospace; font-size: medium | font-family: serif; font-size: larger', '19.2px'], 
     \\['font: menu | font-family: monospace', '16px'], ['font-family: monospace; line-height: 2em; width: 10em', '13px 26px 130px'], ['font-size: calc(10px + 1em) | font-family: monospace', '26px'], 
-    \\['font-size: max(1em, 5px) | font-family: monospace', '16px']
+    \\['font-size: max(1em, 5px) | font-family: monospace', '16px'], ['font-family: monospace; font-size: calc(100%)', '13px'], ['font-size: calc(50% * 2) | font-family: monospace', '13px'],
+    \\['font-family: monospace; font-size: min(100%, 200%)', '13px'], ['font-family: monospace | font-size: calc(200%) | font-family: serif', '32px'], ['font-size: 20px | font-size: calc(100%) | font-family: monospace', '20px'],
+    \\['font-family: monospace; font-size: calc(100% + 0px)', '16px'], ['font-family: monospace; font-size: calc(1em)', '16px'], ['font-family: monospace; font-size: calc(100% * (1em / 16px))', '13px']
 ;
 
 fn sizes() !void {
