@@ -52,6 +52,7 @@ const crypto = @import("kit_crypto");
 const browser_state = @import("kit_browser_state");
 const memory_clipboard = @import("kit_memory_clipboard");
 const memory_pressure = @import("memory_pressure.zig");
+const thread_locals = @import("thread_locals.zig");
 
 /// CoreText (fonts.zig, decision 20), unless font_decoding is compiled out
 /// - or this platform is built for another OS, as the conformance test
@@ -261,7 +262,11 @@ pub const protocol = struct {
     pub const destroyDeflateDecoder = if (bundled_zlib) inflate.zlib_inflate.destroyDeflateDecoder else headless.destroyDeflateDecoder;
     pub const createBrowserPlatform = State.create;
     pub const destroyBrowserPlatform = State.destroy;
-    pub const initializeBeforeThreadCreation = posix.initializeBeforeThreadCreation;
+    /// kit/posix's, and the one thread-local that puts the program's others in their places (thread_locals.zig): every program comes here.
+    pub fn initializeBeforeThreadCreation() void {
+        thread_locals.keep();
+        posix.initializeBeforeThreadCreation();
+    }
     pub const initializePlatform = posix.initializePlatform;
     pub const deinitializePlatform = posix.deinitializePlatform;
     pub const defaultDataDirectory = posix.defaultDataDirectory;
