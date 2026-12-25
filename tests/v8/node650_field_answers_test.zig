@@ -6,8 +6,8 @@
 //! the edge from a controller to its signal is no field, and the field would have given the reason of the abort for the signal.
 //!
 //! So each of them is read, and compared with what native code says that the object has:
-//! - in a browser with no isolated world, in one that has had one before the object was made, and in one that gets it after the
-//!   object's first read;
+//! - in a browser with no isolated world, in one that has had one before the object was made, in one that gets it between that and the
+//!   object's first read, and in one that gets it after the read;
 //! - when the page's script reads it first, when native code does, and when a world's script does;
 //! - in the page's realm, and in a realm that was made later, when the first had read all of them;
 //! - in an agent that was restored from the snapshot, and in one that was made without it;
@@ -128,7 +128,13 @@ fn answered(comptime interface: []const u8, comptime attribute: []const u8) bool
     return false;
 }
 
-const WorldIs = enum { none, made_first, made_after_the_first_read };
+const WorldIs = enum {
+    none,
+    made_first,
+    /// What the page did with the object before went into its fields, and what it does from here on may not.
+    made_before_the_first_read,
+    made_after_the_first_read,
+};
 const FirstIs = enum { the_page, native_code, the_world };
 
 /// A realm of the page's, and its isolated world once there is one.
@@ -198,8 +204,12 @@ fn isolateOf(page: *const Page) *ffi.Isolate {
 fn eachMemberIn(page: *Page, place: *Place, world_is: WorldIs, first_is: FirstIs) !void {
     if (world_is == .made_first) try place.makeWorld();
     inline for (rows, 0..) |row, i| {
-        errdefer std.debug.print("{s}.{s} of {s}, first read\n", .{ row.interface, row.member, row.make });
+        errdefer std.debug.print("{s}.{s} of {s}, made\n", .{ row.interface, row.member, row.make });
         try ok(place.realm, "globalThis." ++ comptime nameOf(i) ++ " = " ++ row.make ++ "; 'ok'");
+    }
+    if (world_is == .made_before_the_first_read) try place.makeWorld();
+    inline for (rows, 0..) |row, i| {
+        errdefer std.debug.print("{s}.{s} of {s}, first read\n", .{ row.interface, row.member, row.make });
         switch (first_is) {
             .the_page => try ok(place.realm, comptime nameOf(i) ++ "." ++ row.member ++ "; 'ok'"),
             .native_code => try tellTruth(row, try page_mod.platformObject(place.realm, nameOf(i)), place.realm),
@@ -224,7 +234,7 @@ fn eachMemberIn(page: *Page, place: *Place, world_is: WorldIs, first_is: FirstIs
 /// The members of `rows` in a page of its own, and in a realm that is made once the page's has read them all.
 fn eachMember(from_snapshot: bool) !void {
     for (std.enums.values(WorldIs)) |world_is| for (std.enums.values(FirstIs)) |first_is| {
-        if (world_is != .made_first and first_is == .the_world) continue;
+        if (first_is == .the_world and world_is != .made_first and world_is != .made_before_the_first_read) continue;
         errdefer std.debug.print("the world: {s}; read first by {s}\n", .{ @tagName(world_is), @tagName(first_is) });
         var page = try Page.makeWith(.{ .from_snapshot = from_snapshot });
         defer page.end();
@@ -258,6 +268,7 @@ fn eachNumberIn(page: *const Page, place: *Place, world_is: WorldIs) !void {
         \\'ok'
     );
     inline for (numbers, 0..) |row, i| try ok(place.realm, "globalThis." ++ comptime nameOf(i) ++ " = " ++ row.make ++ "; 'ok'");
+    if (world_is == .made_before_the_first_read) try place.makeWorld();
     for (0..3) |round| {
         errdefer std.debug.print("round {d}\n", .{round});
         inline for (numbers, 0..) |row, i| {
