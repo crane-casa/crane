@@ -215,6 +215,9 @@ pub const Context = struct {
     /// The user's preferred color scheme (the host's, as prefers-color-scheme
     /// reports it).
     preferred_color_scheme: color_scheme_mod.Scheme = .light,
+    /// HTML 15.3.2: the colors that the document's body names for LinkText,
+    /// VisitedText and ActiveText; null where it names none.
+    link_colors: ?*const @import("values/color.zig").LinkColors = null,
     /// CSS Environment Variables 1: the document's environment variables,
     /// from the host (Codex row 121 installs the provider). Null: every
     /// name is undefined, so env() takes its fallback.
@@ -1665,7 +1668,7 @@ const Builder = struct {
         defer value.deinit();
         var computed = try value.compute(allocator, .{
             .math = self.mathContext(math_longhand),
-            .color = .{ .scheme = self.used_scheme, .forced_colors = self.style.flags.forced_colors_active },
+            .color = .{ .scheme = self.used_scheme, .forced_colors = self.style.flags.forced_colors_active, .links = self.ctx.link_colors },
             .writing_mode = self.writing_mode,
             .direction = self.direction,
         });
@@ -2984,6 +2987,7 @@ const Builder = struct {
             .scheme = self.used_scheme,
             .math = self.computationContext(l, v, source),
             .forced_colors = self.style.flags.forced_colors_active,
+            .links = self.ctx.link_colors,
         }) };
         if (v == .color) {
             // CSS Pseudo 4 §3.5: a highlight's `color: currentcolor` keeps
@@ -3006,6 +3010,7 @@ const Builder = struct {
                 root_color = try l.info().initial.color.resolveComputed(self.ctx.allocator, .{
                     .scheme = self.used_scheme,
                     .forced_colors = self.style.flags.forced_colors_active,
+                    .links = self.ctx.link_colors,
                 });
                 break :blk root_color;
             };
@@ -3014,6 +3019,7 @@ const Builder = struct {
                 .current = current,
                 .math = self.computationContext(l, v, source),
                 .forced_colors = self.style.flags.forced_colors_active,
+                .links = self.ctx.link_colors,
             }) };
         }
 
@@ -3105,6 +3111,7 @@ const Builder = struct {
                 .scheme = self.used_scheme,
                 .math = self.computationContext(l, v, source),
                 .forced_colors = self.style.flags.forced_colors_active,
+                .links = self.ctx.link_colors,
             }),
             .stroke_width => if (v == .number) return Value.px(v.number),
             // SVG 2 §13.5.7: a <number> stroke-dashoffset is a px length.
@@ -4370,6 +4377,7 @@ const ComponentContext = struct {
             .scheme = self.builder.used_scheme,
             .math = self.builder.computationContext(.filter, .{ .color = value }, self.source),
             .forced_colors = self.builder.style.flags.forced_colors_active,
+            .links = self.builder.ctx.link_colors,
         });
     }
     pub fn component(self: ComponentContext, longhand: Longhand, value: Value) Allocator.Error!Value {

@@ -17,8 +17,9 @@
 //!   HTMLBodyElement::CollectStyleForPresentationAttribute; read for the
 //!   rule). The container frame's marginheight/marginwidth are not read
 //!   (APPROXIMATION: a frame's attribute styling another document). Its
-//!   bgcolor and text as background-color and color (its link, vlink and
-//!   alink are the document's link colors, not the body's own style).
+//!   bgcolor and text as background-color and color. Its link, vlink and
+//!   alink are no style of its own but the document's LinkText, VisitedText
+//!   and ActiveText (`linkColors`).
 //! - 15.3.8 Tables: table cellspacing (border-spacing), cellpadding (the
 //!   padding of its td and th cells: #238), height, width (ignoring zero) and
 //!   border (its border widths; 1px when present but unparsable; not zero, an
@@ -43,6 +44,8 @@ const std = @import("std");
 const css = @import("css");
 const ElementStyle = @import("element_style.zig").ElementStyle;
 const Hint = @import("element_style.zig").Hint;
+const runtime = @import("runtime");
+const instance_bridge = @import("../instance_bridge.zig");
 const NodeBase = @import("../node_base.zig").NodeBase;
 const element_data = @import("../element_data.zig");
 const font_hints = @import("font_hints.zig");
@@ -305,6 +308,35 @@ const Builder = struct {
         try self.set("aspect-ratio", text);
     }
 };
+
+/// 15.3.2: the colors that the body of `document` names for its links, by the
+/// rules for parsing a legacy color value.
+///
+/// Which body, where there are several, or one that is not in the document, the
+/// specification leaves open (whatwg/html#13306). It is to be the body element
+/// alone, as is proposed there and an editor agrees with: so what a page has
+/// comes from its tree, and not from the order in which it was written. (Gecko
+/// has the colors of the body that it mapped last, and takes none back.)
+pub fn linkColors(document: *runtime.Instance) css.color.LinkColors {
+    const node = instance_bridge.getNodeBase(document) orelse return .{};
+    const root = node.firstElementChild() orelse return .{};
+    if (!isHtmlNamed(root, "html")) return .{};
+    var child = root.firstChild();
+    const body = while (child) |c| : (child = c.next_sibling) {
+        if (isHtmlNamed(c, "body")) break c;
+    } else return .{};
+    const data = element_data.of(body.registeredInstance() orelse return .{}) orelse return .{};
+    return .{
+        .link = linkColor(data.findValue(null, "link")),
+        .visited = linkColor(data.findValue(null, "vlink")),
+        .active = linkColor(data.findValue(null, "alink")),
+    };
+}
+
+fn linkColor(input: ?[]const u8) ?u24 {
+    const color = font_hints.parseLegacyColor(input orelse return null, font_hints.cssNamedColor) orelse return null;
+    return @as(u24, color.r) << 16 | @as(u24, color.g) << 8 | color.b;
+}
 
 fn isHtmlNamed(node: *NodeBase, local: []const u8) bool {
     if (node.node_type != NodeBase.ELEMENT_NODE) return false;

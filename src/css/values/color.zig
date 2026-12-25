@@ -832,6 +832,33 @@ fn colorFromHex(rgb: u32) Color {
 // dark keeps the light value. Mark, MarkText, AccentColor and
 // AccentColorText are the same in both schemes in all three browsers.
 
+/// The colors that a document's body names for its links, as 0xRRGGBB, null
+/// where it names none (HTML 15.3.2, its link, vlink and alink attributes): in
+/// that document they are the values of LinkText, VisitedText and ActiveText,
+/// in either color scheme.
+pub const LinkColors = struct {
+    link: ?u24 = null,
+    visited: ?u24 = null,
+    active: ?u24 = null,
+
+    pub fn of(self: LinkColors, system: SystemColor) ?Color {
+        return colorFromHex(switch (system) {
+            .linktext => self.link,
+            .visitedtext => self.visited,
+            .activetext => self.active,
+            else => null,
+        } orelse return null);
+    }
+
+    pub fn any(self: LinkColors) bool {
+        return self.link != null or self.visited != null or self.active != null;
+    }
+
+    pub fn eql(a: LinkColors, b: LinkColors) bool {
+        return a.link == b.link and a.visited == b.visited and a.active == b.active;
+    }
+};
+
 /// A <system-color> (CSS Color 4 §6.2) or a deprecated system color
 /// (Appendix A), by its keyword, ASCII lowercase - which is how a declared
 /// value serializes ("the declared value is itself, converted to ASCII

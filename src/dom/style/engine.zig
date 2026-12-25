@@ -656,7 +656,7 @@ pub const StyleEngine = struct {
     /// HTML 4.2.5.1, "the page's supported color schemes": the color scheme
     /// support the first valid color-scheme meta element names
     /// (`Support.none` for null), as of the last style read that found
-    /// `page_color_schemes_dirty` set. The engine is embedded in Document's
+    /// `page_colors_dirty` set. The engine is embedded in Document's
     /// state, so both bytes sit in this struct's tail padding: see
     /// tests/dom/style_engine_size_test.zig before adding a field.
     page_color_schemes: css.color_scheme.Support = .none,
@@ -665,9 +665,11 @@ pub const StyleEngine = struct {
     /// was found ("user agents must re-run the above algorithm"): the next
     /// style read runs it, once for a whole batch of changes (Blink's
     /// Document::ColorSchemeMetaChanged and WebKit's
-    /// metaElementColorSchemeChanged walk on every change). Set at first:
+    /// metaElementColorSchemeChanged walk on every change). Or the colors that
+    /// the body names for the document's links may be others
+    /// (`linkColorsChanged`), which are found at the same time. Set at first:
     /// nothing has run it for this document.
-    page_color_schemes_dirty: bool = true,
+    page_colors_dirty: bool = true,
     /// A registered sheet owner moved by DOM "move" (`movingSteps`): it ran
     /// no removing or insertion steps, so `owners` may be out of tree order
     /// until `orderOwners` sorts it - once, at the next read of the list.
@@ -782,6 +784,8 @@ pub const StyleEngine = struct {
         /// only (`collectMatched`). Null while no transition wrote rules.
         view_transitions: @import("../view_transitions.zig").DocumentState = .{},
         view_transition_sheet: ?*Contents = null,
+        /// `StyleEngine.linkColors`.
+        link_colors: css.color.LinkColors = .{},
         /// The style invalidation's state (invalidation.zig).
         invalidation: InvalidationState = .{},
         /// The document's inspector style sheet (Blink's StyleEngine::
@@ -1965,7 +1969,20 @@ pub const StyleEngine = struct {
     /// (HTMLMetaElement's own steps call it): the next style read finds
     /// them again.
     pub fn pageColorSchemesChanged(self: *StyleEngine) void {
-        self.page_color_schemes_dirty = true;
+        self.page_colors_dirty = true;
+    }
+
+    /// Another body may be the document's, or name other colors for its links
+    /// (HTMLBodyElement's own steps call it): the next style read finds them
+    /// again (dimension_hints.linkColors).
+    pub fn linkColorsChanged(self: *StyleEngine) void {
+        self.page_colors_dirty = true;
+    }
+
+    /// The colors that the document's body names for its links, as of the last
+    /// style read that found `page_colors_dirty` set.
+    pub fn linkColors(self: *const StyleEngine) css.color.LinkColors {
+        return if (self.rare) |rare| rare.link_colors else .{};
     }
 
     /// The default language of `document`, whose engine this is, is another one
@@ -2229,7 +2246,7 @@ pub const StyleEngine = struct {
         // The active sheets (`ensureActive`): changed ones move
         // `sheets_version` when each reports here.
         const active = if (self.active) |*a| a else return false;
-        if (active.sheets_version != self.sheets_version or !active.reported() or active.quirks != (state.mode == .quirks) or self.page_color_schemes_dirty) return false;
+        if (active.sheets_version != self.sheets_version or !active.reported() or active.quirks != (state.mode == .quirks) or self.page_colors_dirty) return false;
         // What `ensureActive` observes.
         const top_layer: u64 = if (state.interaction_state) |shared| (if (shared.top_layer) |layer| layer.revision else 0) else 0;
         if (top_layer != rare.top_layer_revision or environment.variablesRevision() != rare.environment_revision) return false;
@@ -5112,17 +5129,22 @@ fn prepare(engine: *StyleEngine, document: *runtime.Instance, into: *?Prepared) 
         rare.prepares += 1;
     };
     const active = try engine.ensureActive(document);
-    // HTML 4.2.5.1's re-run, when a meta element's own steps asked for it.
+    // HTML 4.2.5.1's re-run, when a meta element's own steps asked for it, and
+    // the link colors of 15.3.2, when a body's did.
     // A changed answer moves the generation every cached style is keyed
     // on: the meta's post-connection steps run after the whole batch was
     // inserted, so a style read in between (a script earlier in the same
     // fragment) has cached styles under the tree version that is still
     // current.
-    if (engine.page_color_schemes_dirty) {
+    if (engine.page_colors_dirty) {
         const found = try pageColorSchemes(engine.allocator, document);
-        engine.page_color_schemes_dirty = false;
-        if (!found.eql(engine.page_color_schemes)) {
+        const links = dimension_hints.linkColors(document);
+        // (Only a document whose body names one has them.)
+        if (links.any()) _ = try engine.ensureRare();
+        engine.page_colors_dirty = false;
+        if (!found.eql(engine.page_color_schemes) or !links.eql(engine.linkColors())) {
             engine.page_color_schemes = found;
+            if (engine.rare) |rare| rare.link_colors = links;
             engine.moveGeneration(.color_schemes);
         }
     }
@@ -6547,6 +6569,7 @@ inline fn contextOf(res: *Resolution, providers: *Providers, element: *runtime.I
         .is_root = is_root and pseudo == null,
         .page_color_scheme = res.page_color_scheme,
         .preferred_color_scheme = res.preferred_color_scheme,
+        .link_colors = if (res.engine.rare) |rare| &rare.link_colors else null,
         // CSS Variables 1 §2.1: a url() substitution brings in resolves
         // against the consuming declaration's base, in this element's realm.
         .url_resolver = .{ .context = element, .resolve = substitutedUrl },
@@ -10071,7 +10094,7 @@ pub fn isKnownRenderedForFocus(element: *runtime.Instance) bool {
     if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return false;
     const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return false;
     const engine = hooks.engineOf(document) orelse return false;
-    if (!engine.settled(document) or engine.page_color_schemes_dirty) return false;
+    if (!engine.settled(document) or engine.page_colors_dirty) return false;
     if (engine.rare) |rare| if (containersMove(rare, document)) return false;
     const registry = animations.registry.of(document.ctx) orelse return false;
     // A read would begin another epoch (effect_stack.beginStyleReadOn).
