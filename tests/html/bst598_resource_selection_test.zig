@@ -5,8 +5,10 @@
 //! read by itself, up to the root of the page: 504 M instructions, 80 ms, for one face or one style element on a page of 20,000 elements, where Chrome does
 //! nothing that can be measured.
 //!
+//! A face is for the texts that name its family: where none does, nothing is looked at.
+//!
 //! - Counted: the styles that the frame after a change reads, the styles that are made anew for a face, and the instructions of a look at every element by the
-//!   depth of the page and by the length of its texts.
+//!   depth of the page, by the length of its texts and by the families that they name.
 //! - Guarded: which faces are asked for, with the answers of Chrome 160 and Firefox 162; and on random pages by the engine's own audit, which looks at every
 //!   element after each selection (resource_loading.zig `auditSelection`).
 const std = @import("std");
@@ -19,10 +21,11 @@ const give_up = @import("give_up");
 
 const a = std.testing.allocator;
 
-/// `page(depth, letters)`: 3,000 elements and as many texts, a picture, and a face for letters that no text has, so that somebody looks for both.
+/// `page(depth, letters)`: 3,000 elements and as many texts, a picture, and a face for letters that no text has, so that somebody looks for both. `names`: what
+/// the texts name before that face's family.
 const setup =
-    \\globalThis.page = (depth, letters) => {
-    \\  document.head.innerHTML = '<style>@font-face { font-family: Other; src: url(data:font/ttf;base64,AAAA); unicode-range: U+0400-04FF } body { font-family: Other, serif } .pic { background-image: url(data:image/gif;base64,R0lGODlhAQABAAAAACw=) }</style>';
+    \\globalThis.page = (depth, letters, names = '') => {
+    \\  document.head.innerHTML = '<style>@font-face { font-family: Other; src: url(data:font/ttf;base64,AAAA); unicode-range: U+0400-04FF } body { font-family: ' + names + 'Other, serif } .pic { background-image: url(data:image/gif;base64,R0lGODlhAQABAAAAACw=) }</style>';
     \\  const rows = ('<div><b>' + 'one '.repeat(letters / 4) + '</b><i>two</i><span>three</span></div>').repeat(750); document.body.innerHTML = '<p class="pic">x</p>' + '<div>'.repeat(depth) + rows + '</div>'.repeat(depth);
     \\};
     \\globalThis.put = (text) => { const s = document.createElement('style'); s.textContent = text; document.head.append(s); };
@@ -40,10 +43,14 @@ fn readsOf(page: helpers.Page) !usize {
 const changes = [_]struct { what: []const u8, script: []const u8, most: usize }{
     .{ .what = "a style element whose class nobody has", .script = "put('.nobody { color: red }')", .most = 20 },
     .{ .what = "one that styles an element", .script = "put('.pic { color: red }')", .most = 20 },
-    // The texts may need it: each with what it is in and what that is in, three styles a text, and no element for its images.
-    .{ .what = "a face of a script's", .script = "globalThis.mine = new FontFace('Mine', `url(data:font/ttf;base64,${ahem})`); document.fonts.add(mine);", .most = 11_000 },
+    .{ .what = "a face of a script's that no text names", .script = "globalThis.mine = new FontFace('Mine', `url(data:font/ttf;base64,${ahem})`); document.fonts.add(mine);", .most = 20 },
     .{ .what = "it loads", .script = "mine.load();", .most = 20 },
-    .{ .what = "a face in a sheet", .script = "put('@font-face { font-family: Nobody; src: url(data:font/ttf;base64,AAAB) }')", .most = 11_000 },
+    .{ .what = "it goes", .script = "document.fonts.delete(mine);", .most = 20 },
+    .{ .what = "one in a sheet", .script = "put('@font-face { font-family: Nobody; src: url(data:font/ttf;base64,AAAB) }')", .most = 20 },
+    // The texts may need it: each with what it is in and what that is in, three styles a text, and no element for its images.
+    .{ .what = "one that every text names, in other letters", .script = "document.fonts.add(new FontFace('OTHER', 'url(data:font/ttf;base64,AAAC)', { unicodeRange: 'U+500-5FF' }));", .most = 11_000 },
+    .{ .what = "an element names a family of its own", .script = "document.querySelector('.pic').style.fontFamily = 'Late, serif';", .most = 20 },
+    .{ .what = "whose face comes", .script = "put('@font-face { font-family: Late; src: url(data:font/ttf;base64,AAAD) }')", .most = 11_000 },
 };
 
 /// `ahem`: a font that is one, for a data: address.
@@ -89,36 +96,38 @@ test "a sheet and a face have the elements looked at that they are for, and no s
 }
 
 fn lookAtAll(page: helpers.Page) void {
-    page.run("document.fonts.add(new FontFace('Nobody', 'url(data:font/ttf;base64,AAAA)'));") catch @panic("a face");
+    page.run("document.fonts.add(new FontFace('Other', 'url(data:font/ttf;base64,AAAA)', { unicodeRange: 'U+500-5FF' }));") catch @panic("a face");
     page.settle() catch @panic("a frame");
 }
 
-/// The instructions of a look at every text of `page(depth, letters)`.
-fn looked(comptime depth: []const u8, comptime letters: []const u8) !u64 {
+/// The instructions of a look at every text of `page(depth, letters, names)`.
+fn looked(comptime depth: []const u8, comptime letters: []const u8, comptime names: []const u8) !u64 {
     const page = try helpers.Page.open();
     defer page.close();
     try page.run("{ " ++ setup ++ " }");
-    try page.run("page(" ++ depth ++ ", " ++ letters ++ ");");
+    try page.run("page(" ++ depth ++ ", " ++ letters ++ ", '" ++ names ++ "');");
     for (0..3) |_| try page.settle();
     return instruction_count.perCall(2, 3, lookAtAll, .{page});
 }
 
 fn byDepthAndLength() !void {
-    const flat = try looked("5", "4");
-    const deep = try looked("80", "4");
-    const long = try looked("5", "2000");
-    const failed = deep > flat + flat / 4 or long > flat + flat / 2;
-    if (failed) std.debug.print("a look at 3,000 texts: {d} instructions, {d} where they are 80 deep, {d} where every fourth has 2,000 letters\n", .{ flat, deep, long });
+    const flat = try looked("5", "4", "");
+    const deep = try looked("80", "4", "");
+    const long = try looked("5", "2000", "");
+    const named = try looked("5", "4", "Helvetica Neue, Segoe UI, Roboto, Oxygen Sans, Ubuntu Condensed, Cantarell Extra, Fira Sans, Droid Sans, ");
+    const failed = deep > flat + flat / 4 or long > flat + flat / 2 or named > flat + flat / 4;
+    if (failed) std.debug.print("a look at 3,000 texts: {d} instructions, {d} where they are 80 deep, {d} where every fourth has 2,000 letters, {d} where they name eight families more\n", .{ flat, deep, long, named });
     try std.testing.expect(!failed);
 }
 
-test "a look at every text costs the same however deep they are and however long" {
+test "a look at every text costs the same however deep they are, however long and whatever they name" {
     const no_audit = dom.node_steps.overrideAuditForTest(false);
     defer no_audit.restore();
     try helpers.onFreshThread(byDepthAndLength);
 }
 
-/// What each says of the faces of the document at each `say()`: Chrome 160 and Firefox 162 have the same answers.
+/// What each says of the faces of the document at each `say()`: Chrome 160 and Firefox 162 have the same answers (but that Firefox looks at no text again for a
+/// script that writes to a face's family).
 const cases =
     \\const good = (n) => 'url(data:font/ttf;base64,' + ahem + '#' + n + ')', bad = 'url(data:font/ttf;base64,AAAA)';
     \\const frame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
@@ -144,6 +153,11 @@ const cases =
     \\  'generated text': async (say) => { document.body.innerHTML = '<p class=f>x</p>'; sheet(face('F', good(19), 'unicode-range: U+42') + ' .f { font-family: F }'); await say(); sheet('.f::before { content: "B" }'); await say(); },
     \\  "a shadow tree's text and the document's face": async (say) => { document.body.innerHTML = '<div></div>'; const r = document.body.firstChild.attachShadow({ mode: 'open' }); r.innerHTML = '<style>p { font-family: F }</style><p>x</p>'; await say(); sheet(face('F', good(20))); await say(); },
     \\  "a sheet with no face": async (say) => { document.body.innerHTML = '<p style="font-family: F">x</p>'; sheet(face('F', good(21), 'unicode-range: U+42')); await say(); sheet('.nobody { color: red }'); await say(); sheet('p { color: red }'); await say(); },
+    \\  'a family that a text names later': async (say) => { document.body.innerHTML = '<p>x</p><p>y</p>'; sheet(face('F', good(30))); await say(); document.fonts.add(new FontFace('G', good(31))); await say(); document.body.lastChild.style.fontFamily = 'g'; await say(); },
+    \\  'its face comes with it': async (say) => { document.body.innerHTML = '<p>x</p><p>y</p>'; sheet(face('F', good(32))); await say(); document.body.lastChild.style.fontFamily = 'G'; document.fonts.add(new FontFace('g', good(33))); await say(); },
+    \\  'a text comes while no face is left, and then its face': async (say) => { document.body.innerHTML = '<p style="font-family: F">x</p>'; sheet(face('F', good(34))); await say(); document.body.insertAdjacentHTML('beforeend', '<p style="font-family: G">y</p>'); await say(); document.fonts.add(new FontFace('G', good(35))); await say(); },
+    \\  'a text comes while there is no face at all': async (say) => { const f = new FontFace('F', good(36)); document.fonts.add(f); document.body.innerHTML = '<p>x</p>'; await say(); document.fonts.delete(f); document.body.insertAdjacentHTML('beforeend', '<p style="font-family: G">y</p>'); await say(); document.fonts.add(new FontFace('G', good(37))); await say(); },
+    \\  'a script writes to the family of a face': async (say) => { document.body.innerHTML = '<p style="font-family: G">x</p>'; const f = new FontFace('F', good(38)); document.fonts.add(f); await say(); f.family = 'G'; await say(); },
     \\  'media that comes to match': async (say) => { document.body.innerHTML = '<p style="font-family: F">x</p>'; const s = sheet(face('F', good(22))); s.media = 'print'; await say(); s.media = 'all'; await say(); },
     \\};
 ;
@@ -166,6 +180,11 @@ const answers =
     \\generated text: F unloaded | F loaded
     \\a shadow tree's text and the document's face: none | F loaded
     \\a sheet with no face: F unloaded | F unloaded | F unloaded
+    \\a family that a text names later: F unloaded | F unloaded, G unloaded | F unloaded, G loaded
+    \\its face comes with it: F unloaded | F unloaded, g loaded
+    \\a text comes while no face is left, and then its face: F loaded | F loaded | F loaded, G loaded
+    \\a text comes while there is no face at all: F unloaded | none | G loaded
+    \\a script writes to the family of a face: F unloaded | G loaded
     \\media that comes to match: none | F loaded
 ;
 
@@ -196,7 +215,7 @@ test "the faces that a page's texts need are asked for whatever brings them, and
 /// selection the engine holds against a look at every element.
 const random_page =
     \\{ let seed = @SEED@; const next = (n) => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % n; }, one = (list) => list[next(list.length)]; let n = 0;
-    \\const families = ['A', 'B', 'C', 'D'], classes = ['a', 'b', 'c', 'd'], pic = () => `url(data:image/gif;base64,R0lGODlhAQABAAAAACw=#${n++})`, src = () => `url(data:font/ttf;base64,AAAA#${n++})`;
+    \\const families = ['A', 'B', 'C', 'D', 'a', 'E', 'F', 'G'], classes = ['a', 'b', 'c', 'd'], pic = () => `url(data:image/gif;base64,R0lGODlhAQABAAAAACw=#${n++})`, src = () => `url(data:font/ttf;base64,AAAA#${n++})`;
     \\document.body.innerHTML = ('<section class=a><div class=b><p class=c>text</p><input value=v></div><ul class=d><li>item</li></ul></section>').repeat(6);
     \\const roots = [...document.querySelectorAll('section')].slice(0, 3).map((e) => { const r = e.attachShadow({ mode: 'open' }); r.innerHTML = '<div class=a>in<slot></slot></div><p class=b>out</p>'; return r; });
     \\const all = () => [...document.body.querySelectorAll('*'), ...roots.flatMap((r) => [...r.querySelectorAll('*')])].filter((e) => e.localName !== 'style'), sheets = [], faces = [];
