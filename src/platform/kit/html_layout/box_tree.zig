@@ -515,6 +515,11 @@ pub const Tree = struct {
     /// there it has no box of its own (CSS 2 9.2.1.1), though its rectangle and
     /// its fragments are as wide as the line.
     line_areas: std.AutoArrayHashMapUnmanaged(Index, platform.Rect) = .empty,
+    /// What a line-clamp container cuts off ("visually suppressed", CSS Overflow 4
+    /// 5.3.1): how many of its fragments a text or an inline box still shows, and 0
+    /// of any other box, of which nothing is there, nor of what is in it. Each has
+    /// its place, but no part in how high the container is, and no point is on it.
+    suppressed: std.AutoArrayHashMapUnmanaged(Index, u32) = .empty,
     /// How far left each box's contents reach, by box, from its border box's
     /// origin (fragments.leftReach), while `Flags.overflow_valid`: what a
     /// right-to-left box is scrolled to. Kept from the first such box on
@@ -604,6 +609,7 @@ pub const Tree = struct {
         self.content_ends.deinit(allocator);
         self.content_shifts.deinit(allocator);
         self.line_areas.deinit(allocator);
+        self.suppressed.deinit(allocator);
         self.lefts.deinit(allocator);
         self.boxes.deinit(allocator);
         self.free.deinit(allocator);
@@ -633,6 +639,7 @@ pub const Tree = struct {
         self.content_ends.clearRetainingCapacity();
         self.content_shifts.clearRetainingCapacity();
         self.line_areas.clearRetainingCapacity();
+        self.suppressed.clearRetainingCapacity();
         self.lefts.clearRetainingCapacity();
         self.has_rtl = false;
         self.has_fixed = false;
@@ -829,6 +836,7 @@ pub const Tree = struct {
         if (box.flags.block_line) _ = self.line_areas.swapRemove(index);
         if (box.more.contents_shifted) _ = self.content_shifts.swapRemove(index);
         self.dropContentEnd(index);
+        self.showAll(index);
         if (box.isSizeContainer()) {
             self.noteSized(index);
             self.containers -= 1;
@@ -1118,6 +1126,31 @@ pub const Tree = struct {
             try self.line_areas.put(allocator, index, own);
         } else if (box.flags.block_line) _ = self.line_areas.swapRemove(index);
         box.flags.block_line = area != null;
+    }
+
+    /// `suppressed` of `index`, which is laid out again: nothing of it is, until its
+    /// layout says so.
+    pub inline fn showAll(self: *Tree, index: Index) void {
+        if (self.suppressed.count() != 0) _ = self.suppressed.swapRemove(index);
+    }
+
+    /// Whether nothing of box `index` is there for a line-clamp container around it:
+    /// it, or a box that it is in, comes after the last line. An absolutely positioned
+    /// box does where its containing block does (CSS Overflow 4 5.3.1).
+    pub fn isSuppressed(self: *const Tree, index: Index) bool {
+        if (self.suppressed.count() == 0) return false;
+        var at = index;
+        while (at != none) : (at = self.containingBlock(at)) {
+            if (self.suppressed.get(at)) |shown| if (shown == 0) return true;
+        }
+        return false;
+    }
+
+    /// The fragments of box `index` that are there (`suppressed`).
+    pub fn shownFragments(self: *const Tree, index: Index) []const platform.Rect {
+        const all = self.fragmentsOf(self.get(index));
+        if (self.suppressed.count() == 0) return all;
+        return all[0..@min(all.len, self.suppressed.get(index) orelse return all)];
     }
 
     /// The absolute position that what is in frame `frame` is placed from: its

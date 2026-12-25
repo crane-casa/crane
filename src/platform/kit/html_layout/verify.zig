@@ -41,6 +41,7 @@ pub fn differsAt(incremental: *Tree, whole: *Tree, buffer: []u8, at: *At) ?[]con
     if (incremental.by_node.count() != whole.by_node.count()) return check.say("{d} nodes with a box, the whole layout {d}", .{ incremental.by_node.count(), whole.by_node.count() });
     if (incremental.styles.count() != whole.styles.count()) return check.say("{d} distinct styles kept, the whole layout {d} (a style reference not released)", .{ incremental.styles.count(), whole.styles.count() });
     if (incremental.offsets.count() != whole.offsets.count()) return check.say("{d} boxes moved by relative positioning, the whole layout {d}", .{ incremental.offsets.count(), whole.offsets.count() });
+    if (incremental.suppressed.count() != whole.suppressed.count()) return check.say("{d} boxes that a line-clamp container cuts off, the whole layout {d}", .{ incremental.suppressed.count(), whole.suppressed.count() });
     if (incremental.positioned.count() != whole.positioned.count()) return check.say("{d} positioned boxes, the whole layout {d}", .{ incremental.positioned.count(), whole.positioned.count() });
     return null;
 }
@@ -102,6 +103,8 @@ const Check = struct {
                     return self.say("node {d}: fragment {d} at {d},{d} {d}x{d}, the whole layout {d},{d} {d}x{d}", .{ node, i, oax + ra.x, oay + ra.y, ra.width, ra.height, obx + rb.x, oby + rb.y, rb.width, rb.height });
             }
         }
+        if (self.a.shownFragments(ia).len != self.b.shownFragments(ib).len or self.a.isSuppressed(ia) != self.b.isSuppressed(ib))
+            return self.say("node {d}: {d} fragments shown, cut off={}, the whole layout {d}, {}", .{ node, self.a.shownFragments(ia).len, self.a.isSuppressed(ia), self.b.shownFragments(ib).len, self.b.isSuppressed(ib) });
         const wa, const ha = fragments.overflow(self.a, ia);
         const wb, const hb = fragments.overflow(self.b, ib);
         if (!near(wa, wb) or !near(ha, hb)) return self.say("node {d}: overflow {d}x{d}, the whole layout {d}x{d}", .{ node, wa, ha, wb, hb });

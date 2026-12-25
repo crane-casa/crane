@@ -1763,7 +1763,7 @@ pub const layout_longhands = [_]Longhand{
     .overflow_clip_margin, .overlay,             .baseline_source,         .table_layout,
     .flex_direction,       .flex_wrap,           .column_gap,              .list_style_type,
     .list_style_image,     .counter_reset,       .counter_increment,       .counter_set,
-    .quotes,               .line_break,          .hyphens,
+    .quotes,               .line_break,          .hyphens,                 .max_lines,
 };
 
 const Longhand = css.properties.Longhand;
@@ -2035,6 +2035,21 @@ fn fillFont(computed: Read, out: *LayoutStyle) void {
     };
 }
 
+/// How many lines `max-lines` has a line-clamp container show (CSS Overflow 4 5.2). `auto`, by itself or beside a number, would end it by its height
+/// too ("auto clamp point"), which no browser does yet: it counts for nothing here.
+fn mostLines(max_lines: Value) u32 {
+    const none = std.math.maxInt(u32);
+    const count: f64 = switch (max_lines) {
+        .integer => |n| @floatFromInt(n),
+        .box_numeric => |own| switch (own.number) {
+            .literal => |literal| literal.value,
+            else => return none,
+        },
+        else => return none,
+    };
+    return if (count >= none) none else @intFromFloat(@max(1, count));
+}
+
 /// `computed`'s values as a layout reads them (platform.LayoutStyle): CSS's
 /// computed values typed, nothing resolved against a box.
 ///
@@ -2072,6 +2087,7 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         .both => .both,
         else => .none,
     };
+    if (computed.display().clamps_lines) out.line_clamp = mostLines(computed.get(.max_lines));
     out.box_sizing = if (computed.keyword(.box_sizing) == .border_box) .border_box else .content_box;
     out.width = try calculations.size(computed.get(.width));
     out.height = try calculations.size(computed.get(.height));

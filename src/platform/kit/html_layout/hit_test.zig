@@ -7,7 +7,8 @@
 //! it is seen (moved.zig), and a round corner is no part of it (corners.zig). A
 //! box with visibility other than visible or pointer-events: none is not hit (its
 //! descendants still may be), but for an svg element; a point outside an ancestor
-//! scroll container's padding box does not hit what that container clips. A hit
+//! scroll container's padding box does not hit what that container clips, and what
+//! a line-clamp container cuts off is not there (`Tree.suppressed`). A hit
 //! on text or a pseudo-element's box answers the element that it is in the
 //! box of, and on a text of an element without a box (`display: contents`)
 //! before that the text itself. The root element
@@ -226,10 +227,12 @@ fn visit(tree: *const Tree, out: Origins, index: Index, flow: platform.Point) vo
     while (it.next()) |child| visit(tree, out, child, child_origin);
 }
 
-/// Whether `point` is in `box` (its border box, or one of its fragments).
-fn contains(tree: *const Tree, box: *const Box, origin: platform.Point, point: platform.Point) bool {
+/// Whether `point` is in box `index` (its border box, or one of the fragments
+/// that it shows).
+fn contains(tree: *const Tree, index: Index, origin: platform.Point, point: platform.Point) bool {
+    const box = tree.get(index);
     if (box.kind == .inline_box or box.kind == .text) {
-        for (tree.fragmentsOf(box)) |r| if (isIn(r, origin, point)) return true;
+        for (tree.shownFragments(index)) |r| if (isIn(r, origin, point)) return true;
         return false;
     }
     return isIn(.{ .x = box.x, .y = box.y, .width = box.width, .height = box.height }, origin, point);
@@ -247,7 +250,7 @@ fn isCutOff(tree: *const Tree, corners: *Corners, index: Index, origin: platform
     const box = tree.get(index);
     if (box.kind == .text) return false;
     if (box.kind != .inline_box) return corners.cutOff(index, point.x - origin.x - box.x, point.y - origin.y - box.y);
-    for (tree.fragmentsOf(box), 0..) |r, piece| {
+    for (tree.shownFragments(index), 0..) |r, piece| {
         if (isIn(r, origin, point) and !corners.cutOffPiece(index, piece, point.x - origin.x - r.x, point.y - origin.y - r.y)) return false;
     }
     return true;
@@ -339,7 +342,8 @@ pub fn hit(tree: *const Tree, reader: Reader, order: []const Index, point: platf
         if (isPartOfTable(box)) continue;
         const points: Points = .{ .point = point, .by_box = by_box, .scroll = if (fragments.inFixedSubtree(tree, order[i])) .{} else frame.scroll };
         const seen = seenFrom(moved, order[i], points.in(order[i]));
-        if (!contains(tree, box, at_origins[order[i]], seen)) continue;
+        if (!contains(tree, order[i], at_origins[order[i]], seen)) continue;
+        if (tree.isSuppressed(order[i])) continue;
         const element = tree.elementOf(order[i]);
         if (element.id == 0) continue;
         const names_itself = box.node_kind == .text and box.node.id != 0 and tree.contents.count() != 0 and reader.parent(box.node).id != element.id;

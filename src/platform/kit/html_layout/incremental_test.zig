@@ -2550,7 +2550,9 @@ const Fuzz = struct {
     /// are put into them; 20: and what is taken out may be put back, now or after a
     /// read, half of it from another document, where it changed and nobody was
     /// told; 21: and a third of the blocks are list items, and a quarter of the
-    /// boxes have a least height above most of their contents').
+    /// boxes have a least height above most of their contents'; 22: soft hyphens and
+    /// `<wbr>`s; 23: boxes that are transformed, or hold or stack what is in them;
+    /// 24: and a third of the block containers are held to so many lines).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -2792,6 +2794,11 @@ const Fuzz = struct {
             else => {},
         }
         s.stacks = s.stacks or s.holds != .nothing;
+        if (self.version < 24) return s;
+        const is_block_container = s.display.box == .normal and (s.display.inner == .flow_root or (s.display.inner == .flow and s.display.outer == .block));
+        if (is_block_container and r.uintLessThan(u8, 3) == 0) s.line_clamp = if (r.uintLessThan(u8, 8) == 0) std.math.maxInt(u32) else 1 + r.uintLessThan(u32, 4);
+        // (Most of the boxes have a height by now.)
+        if (r.uintLessThan(u8, 3) != 0) s.height = .{};
         return s;
     }
 
@@ -3390,6 +3397,11 @@ test "fuzz (version 23): transformed boxes and boxes that hold and stack what is
 
 test "a fuzz round that once differed (version 23): a turned box reaches as far as in a page that never had a right-to-left box, whose boxes keep how far left they reach (GitHub #513)" {
     for ([_]bool{ true, false }) |marks| try fuzzRoundWith(0x2415c6652a4dc1a4, 23, .{ .marks = marks, .changes = 3 });
+}
+
+test "fuzz (version 24): boxes that are held to so many lines, in one another and in floats, whose lines come and go: what is cut off and how high each box is are the whole layout's (GitHub #1326)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1326);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 24, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
 }
 
 /// A relatively positioned box of `style` whose left and right insets are both

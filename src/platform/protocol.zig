@@ -2222,6 +2222,10 @@ pub const LayoutStyle = extern struct {
     /// `backface-visibility: hidden`: a box that shows its back is not seen, nor
     /// hit.
     hides_back: bool = false,
+    /// How many lines of its block formatting context a line-clamp container shows
+    /// (CSS Overflow 4 5.2, 5.3.1): what comes after them is cut off. `maxInt` for
+    /// one that names no number, 0 for a box that is none.
+    line_clamp: u32 = 0,
     /// The steps of its lengths that are calculations (`LayoutLength`), the
     /// source's, until it is asked for the next style: a layout that keeps the
     /// style copies them.

@@ -95,6 +95,9 @@ pub const Lines = struct {
     /// The blocks in its inline boxes, and the lines around them, as the blocks
     /// of a box; null where there is none.
     flow: ?block.FlowResult = null,
+    /// Where the last line ends that a line-clamp container shows, if another line
+    /// comes after it (block.Clamp).
+    shown_height: ?f64 = null,
 };
 
 const Collector = struct {
@@ -207,12 +210,14 @@ const Collector = struct {
     noinline fn meet(self: *Collector, child: Index, inside: *block.Available) Allocator.Error!enum { passed, inline_box, atomic_inline, float } {
         const tree = self.ctx.tree;
         const c = tree.get(child);
+        tree.showAll(child);
         if (c.out_of_flow != .no) {
             try self.emit(.{ .kind = .out_of_flow, .box = child });
             if (!c.out_of_flow.isFloat()) return .passed;
             inside.* = self.available;
             inside.width = self.container_width;
             inside.floats = null;
+            inside.clamp = null;
             return .float;
         }
         // Inline flow content takes its place and fragments from this
@@ -843,6 +848,22 @@ const Breaker = struct {
     /// which the first one's may be a part of.
     stack: block.Stack,
     parent_top: *box_tree.Strut,
+    /// The first line that a line-clamp container cuts off: that one and all after it.
+    cut: ?usize = null,
+
+    /// What comes next, a line or a block, is after the last line that a line-clamp container shows, if `available` has one that is done with
+    /// its lines: it is cut off (block.Clamp).
+    fn meetsEnd(self: *Breaker) bool {
+        const clamp = self.available.clamp orelse return false;
+        if (clamp.left != 0) return false;
+        if (self.cut == null) {
+            clamp.cuts = true;
+            self.cut = self.lines.items.len;
+            self.result.shown_height = self.result.lines_end;
+            self.stack.cutOff();
+        }
+        return true;
+    }
 
     noinline fn begin(self: *Breaker, collector: *const Collector, index: Index, top_separated: bool, parent_top: *box_tree.Strut) Allocator.Error!void {
         const tree = collector.ctx.tree;
@@ -869,7 +890,12 @@ const Breaker = struct {
         const pieces = collector.pieces.items;
         for (self.lines.items) |*line| try place(self.ctx, index, self.width, pieces, line);
         // The text of a control is asked for its lines, and for nothing else.
-        if (self.ctx.lines_of_text) |out| try keepLines(pieces, self.lines.items, out) else try collectFragments(self.ctx, self.allocator, index, pieces, self.lines.items);
+        if (self.ctx.lines_of_text) |out| try keepLines(pieces, self.lines.items, out) else try collectFragments(self.ctx, self.allocator, pieces, self.lines.items, self.cut orelse self.lines.items.len);
+        if (self.cut) |cut| for (pieces[self.lines.items[cut].start..]) |*p| switch (p.kind) {
+            .atomic, .block => try self.ctx.tree.suppressed.put(self.ctx.allocator, p.box, 0),
+            .out_of_flow => if (self.ctx.tree.get(p.box).out_of_flow.isFloat()) try self.ctx.tree.suppressed.put(self.ctx.allocator, p.box, 0),
+            .word, .space, .open, .close, .forced_break, .word_break => {},
+        };
         if (collector.has_block) self.result.flow = self.stack.finish();
     }
 
@@ -1138,6 +1164,7 @@ const Breaker = struct {
     fn placeBlock(self: *Breaker, child: Index, at: usize) Allocator.Error!void {
         var available = self.available;
         available.width = self.width;
+        if (self.meetsEnd()) available.clamp = null;
         try block.placeChild(self.ctx, child, &available, self.parent_top, &self.stack);
         self.available.bfc_y = available.bfc_y;
         return self.blockPlaced(child, at);
@@ -1147,7 +1174,7 @@ const Breaker = struct {
     noinline fn blockPlaced(self: *Breaker, child: Index, at: usize) Allocator.Error!void {
         const c = self.ctx.tree.get(child);
         const asked = self.available.baseline;
-        if ((self.result.baseline == null or asked != .first) and !(asked == .last_line and block.isOfTable(c.style))) if (c.baselineOrNull()) |b| {
+        if (self.cut == null and (self.result.baseline == null or asked != .first) and !(asked == .last_line and block.isOfTable(c.style))) if (c.baselineOrNull()) |b| {
             self.result.baseline = c.y + b;
         };
         try self.lines.append(self.allocator, .{ .start = at, .end = at + 1, .width = self.width, .room = self.width, .top = c.y, .height = c.height, .visible = true, .block = true });
@@ -1255,11 +1282,14 @@ const Breaker = struct {
         // rest of the line grows it from the other edge.
         if (extent.tall_top > extent.above + extent.below) extent.below = extent.tall_top - extent.above;
         if (extent.tall_bottom > extent.above + extent.below) extent.above = extent.tall_bottom - extent.below;
+        const cut_off = self.meetsEnd();
         line.visible = true;
         line.height = @max(0, extent.above + extent.below);
         line.baseline = extent.above;
         self.result.has_lines = true;
         self.result.lines_end = line.top + line.height;
+        if (cut_off) return;
+        if (self.available.clamp) |clamp| clamp.left -= 1;
         if (self.result.baseline == null or self.available.baseline != .first) self.result.baseline = line.top + line.baseline;
     }
 };
@@ -1375,8 +1405,8 @@ fn place(ctx: *block.Context, index: Index, width: f64, pieces: []Piece, line: *
 
 /// The fragments of each inline box and text box in the context: one rect
 /// per line it is on (CSS 2 9.4.2, CSSOM View 6's getClientRects: the
-/// border box of each fragment).
-fn collectFragments(ctx: *block.Context, scratch: Allocator, index: Index, pieces: []const Piece, lines: []const Line) Allocator.Error!void {
+/// border box of each fragment). Those of the lines from `cut` on are cut off.
+fn collectFragments(ctx: *block.Context, scratch: Allocator, pieces: []const Piece, lines: []const Line, cut: usize) Allocator.Error!void {
     const tree = ctx.tree;
     // Per line, a span per box: [first x, last x] - and which boxes were
     // open at its start.
@@ -1488,7 +1518,9 @@ fn collectFragments(ctx: *block.Context, scratch: Allocator, index: Index, piece
         // Its rectangle without the lines of the blocks in it.
         var area: ?platform.Rect = null;
         var on_block_line = false;
+        var shown: ?usize = null;
         for (own) |sp| {
+            if (sp.line >= cut and shown == null) shown = rects.items.len;
             const line = lines[sp.line];
             if (!line.visible and b.kind == .text) continue;
             if (b.kind == .inline_box and (line.block or !line.visible)) {
@@ -1523,6 +1555,7 @@ fn collectFragments(ctx: *block.Context, scratch: Allocator, index: Index, piece
         // In the box's own slots while they are enough (Tree.reserveFragments).
         const slots = try tree.reserveFragments(ctx.allocator, box_index, @intCast(rects.items.len));
         @memcpy(slots, rects.items);
+        if (shown) |count| try tree.suppressed.put(ctx.allocator, box_index, @intCast(count));
         // The inline box's own rectangle (for offset* and hit testing): the
         // union of its fragments.
         if (b.fragment_count > 0) {
@@ -1535,7 +1568,6 @@ fn collectFragments(ctx: *block.Context, scratch: Allocator, index: Index, piece
             b.height = whole.height;
         }
     }
-    _ = index;
 }
 
 /// The rectangle around two.

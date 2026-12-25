@@ -1670,8 +1670,9 @@ const Pass = struct {
             // A float, or a box in a formatting context with floats - one
             // that establishes its own too, whose room is the band beside
             // them (CSS 2 9.5): where the floats are decides it - the
-            // context's root lays out.
-            if (box.out_of_flow != .no or self.contextHasFloats(x)) {
+            // context's root lays out. So it does for the lines that a
+            // line-clamp container counts.
+            if (box.out_of_flow != .no or self.contextIsOne(x)) {
                 x = try self.upTo(x, self.contextRoot(box.parent));
                 continue;
             }
@@ -1726,12 +1727,14 @@ const Pass = struct {
         return none;
     }
 
-    fn contextHasFloats(self: *Pass, index: Index) bool {
+    /// Whether the boxes of the formatting context that box `index` is in are laid
+    /// out together: it has floats, or is a line-clamp container's.
+    fn contextIsOne(self: *Pass, index: Index) bool {
         const tree = self.tree;
         var at = tree.get(index).parent;
         while (at != none) : (at = tree.get(at).parent) {
             const a = tree.get(at);
-            if (block.establishesBfc(tree, a)) return a.flags.bfc_floats;
+            if (block.establishesBfc(tree, a)) return a.flags.bfc_floats or a.style.line_clamp != 0;
         }
         return false;
     }

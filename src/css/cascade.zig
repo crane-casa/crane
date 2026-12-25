@@ -3458,12 +3458,21 @@ const Builder = struct {
         if (self.ctx.is_root and display.box == .contents) display = Display.block_flow;
         // Overflow 4 §5.3: clamping a vertical legacy box converts it after
         // blockification; its already-computed outer type is preserved.
-        if (s.keyword(.@"continue") != .normal and s.keyword(._webkit_box_orient) == .vertical and
-            display.box == .normal and display.legacy_webkit_box)
-        {
+        const continues = s.keyword(.@"continue");
+        const is_legacy = continues != .normal and s.keyword(._webkit_box_orient) == .vertical and
+            display.box == .normal and display.legacy_webkit_box;
+        if (is_legacy) {
             display.inner = .flow_root;
             display.legacy_webkit_box = false;
         }
+        // `collapse`: "If the box is a block container, then it must ... [become]
+        // a line-clamp container"; `-webkit-legacy` is the same for those above
+        // alone (5.1.1).
+        display.clamps_lines = switch (continues) {
+            .collapse => display.isBlockContainer(),
+            ._webkit_legacy => is_legacy,
+            else => false,
+        };
         try self.setAdjusted(.display, .{ .display = display });
 
         // Contain 2 §2: aliases share the computed flag set and shortest

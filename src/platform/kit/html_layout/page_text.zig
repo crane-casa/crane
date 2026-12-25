@@ -171,6 +171,8 @@ pub const Asked = struct {
     /// Whether a caret has a place in or beside what box `index` shows.
     fn hasPlace(self: Asked, index: Index) bool {
         const box = self.tree.get(index);
+        // (What a line-clamp container cuts off is not there for a point.)
+        if (self.tree.suppressed.count() != 0 and self.tree.suppressed.get(index) == 0) return false;
         if (box.kind == .text or box.kind == .line_break) return isShown(box) and box.fragment_count > 0;
         if (box.isChildless()) return isShown(box);
         var it = self.tree.children(index);
@@ -486,7 +488,9 @@ pub const Asked = struct {
             switch (box.kind) {
                 .text => {
                     const lines = try self.linesOf(child);
+                    const cut = self.cutOf(child);
                     for (lines, 0..) |line, own| {
+                        if (line.top >= cut) break;
                         var leaf: Leaf = .of(child, .{ .x = line.left, .y = line.top, .width = line.right - line.left, .height = line.height }, leadingOf(box.style), is_level);
                         leaf.lines = lines;
                         leaf.own = own;
@@ -512,6 +516,13 @@ pub const Asked = struct {
                 },
             }
         }
+    }
+
+    /// From where down the lines of text `index` are cut off by a line-clamp container.
+    fn cutOf(self: Asked, index: Index) f64 {
+        const all = self.tree.fragmentsOf(self.tree.get(index));
+        const shown = self.tree.shownFragments(index).len;
+        return if (shown == all.len) std.math.inf(f64) else self.originOf(index).y + all[shown].y - slack;
     }
 
     const Side = enum { start, end };
