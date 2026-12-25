@@ -181,7 +181,8 @@ fn rootCredentials() !void {
     const url = "http://tt4-worker.test/page.html";
     try browser.navigateWithOptions(url, .window, .{ .skip_load = true });
     const page = browser.current_context orelse return error.NoPage;
-    try page.loadHTML("<!doctype html><body>", .{ .base_url = url });
+    // With an icon of its own: a page that names none asks its server for one.
+    try page.loadHTML("<!doctype html><link rel=icon href='data:,'><body>", .{ .base_url = url });
     for ([_]bool{ false, true }) |shared| {
         for ([_][]const u8{ "classic", "module" }) |worker_type| {
             for ([_][]const u8{ "omit", "same-origin", "include" }) |credentials| {
