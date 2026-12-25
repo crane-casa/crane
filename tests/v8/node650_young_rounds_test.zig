@@ -128,11 +128,54 @@ test "node650: a young collection runs between two tasks once the agent's object
         try collected(&page);
         try garbage(&page, 1);
         const before = collections(&page);
-        try testing.expect(!ffi.v8_Isolate_RunYoungCollection(isolate, most / 2, most));
+        try testing.expect(!ffi.v8_Isolate_RunYoungCollection(isolate, most / 2, most, null));
         try testing.expectEqual(before, collections(&page));
-        try testing.expect(ffi.v8_Isolate_RunYoungCollection(isolate, most, most));
+        try testing.expect(ffi.v8_Isolate_RunYoungCollection(isolate, most, most, null));
         try testing.expectEqual(before + 1, collections(&page));
     }
+}
+
+test "node650: a young collection that found little dead has the next wait, for longer each time, and one that was worth it ends that" {
+    var pace: v8.young_rounds.Pace = .{};
+    // (Across the end of what counts them, too.)
+    var collection: u32 = std.math.maxInt(u32) - 9;
+    try testing.expect(pace.mayAsk(collection, 100));
+    for ([_]u32{ 1, 3, 7, 7 }) |waits| {
+        // 80 more since the last, of which it finds 20 of the nodes' dead and 10 of the others'.
+        pace.ask(.{ .collection = collection, .nodes = 100, .grown = 80, .others_died = 10 });
+        for (0..waits) |more| try testing.expect(!pace.mayAsk(collection +% @as(u32, @intCast(more)), 80));
+        try testing.expect(pace.mayAsk(collection +% waits, 80));
+        collection +%= waits + 1;
+    }
+    pace.ask(.{ .collection = collection, .nodes = 100, .grown = 80, .others_died = 20 });
+    try testing.expect(pace.mayAsk(collection, 80));
+    // The first of a row again.
+    collection +%= 1;
+    pace.ask(.{ .collection = collection, .nodes = 100, .grown = 80, .others_died = 0 });
+    try testing.expect(!pace.mayAsk(collection, 100));
+    try testing.expect(pace.mayAsk(collection +% 1, 100));
+    // What another has come after says nothing.
+    collection +%= 2;
+    pace.ask(.{ .collection = collection, .nodes = 100, .grown = 80, .others_died = 0 });
+    try testing.expect(pace.mayAsk(collection +% 1, 100));
+}
+
+test "node650: a young collection says what it found of the objects that are no nodes, and which one it was" {
+    var page = try Page.make();
+    defer page.end();
+    const isolate = isolateOf(&page);
+    try ok(page.realm, "for (let i = 0; i < 100; i++) new Event('x'); 'ok'");
+    try collected(&page);
+    try ok(page.realm, "globalThis.kept = []; for (let i = 0; i < 1500; i++) { new Event('x'); if (i % 3 === 0) kept.push(new Event('y')); } 'ok'");
+    ffi.v8_Isolate_Enter(isolate);
+    defer ffi.v8_Isolate_Exit(isolate);
+    const before = ffi.v8_Isolate_CollectionSerial(isolate);
+    var others: ffi.YoungCollection = undefined;
+    try testing.expect(ffi.v8_Isolate_RunYoungCollection(isolate, 0, 1, &others));
+    try testing.expectEqual(before + 1, others.collection);
+    // Three of four were dropped. (One or two may be held still by the script that made them.)
+    try testing.expect(others.grown >= 2000 * @sizeOf(usize));
+    try testing.expect(others.died <= others.grown / 4 * 3 and others.died >= others.grown / 10 * 7);
 }
 
 test "node650: objects that are no nodes count as nodes do" {
@@ -147,8 +190,8 @@ test "node650: objects that are no nodes count as nodes do" {
     try testing.expectEqual(before, collections(&page));
     ffi.v8_Isolate_Enter(isolate);
     defer ffi.v8_Isolate_Exit(isolate);
-    try testing.expect(!ffi.v8_Isolate_RunYoungCollection(isolate, 0, v8.young_rounds.most_grown));
-    try testing.expect(ffi.v8_Isolate_RunYoungCollection(isolate, 0, 200_000));
+    try testing.expect(!ffi.v8_Isolate_RunYoungCollection(isolate, 0, v8.young_rounds.most_grown, null));
+    try testing.expect(ffi.v8_Isolate_RunYoungCollection(isolate, 0, 200_000, null));
     try testing.expectEqual(before + 1, collections(&page));
 }
 
@@ -156,7 +199,7 @@ test "node650: objects that are no nodes count as nodes do" {
 var answered: ?bool = null;
 
 fn collectNow(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
-    answered = ffi.v8_Isolate_RunYoungCollection(info.getIsolate(), 1, 1);
+    answered = ffi.v8_Isolate_RunYoungCollection(info.getIsolate(), 1, 1, null);
 }
 
 test "node650: with script on the stack no young collection runs, in a loop that turns inside a task" {
@@ -201,7 +244,7 @@ test "node650: a young collection that is due while V8 marks for a full one does
         try ok(page.realm, "globalThis.kept = Array.from({ length: 200 }, (_, i) => { const e = document.createElement('p'); e.id = 'k' + i; return e; }); 'ok'");
         try testing.expect(ffi.v8_test_Isolate_StartIncrementalMarking(isolate));
         const before = collections(&page);
-        try testing.expect(ffi.v8_Isolate_RunYoungCollection(isolate, most, most));
+        try testing.expect(ffi.v8_Isolate_RunYoungCollection(isolate, most, most, null));
         try testing.expectEqual(before, collections(&page));
         try ok(page.realm, "kept.every((e, i) => e.id === 'k' + i) ? 'ok' : 'lost while it marked'");
         // The marking ends, and the page's nodes are what they were.
@@ -211,7 +254,7 @@ test "node650: a young collection that is due while V8 marks for a full one does
         errdefer std.debug.print("round {d}\n", .{round});
         try garbage(&page, 1);
         const after = collections(&page);
-        try testing.expect(ffi.v8_Isolate_RunYoungCollection(isolate, most, most));
+        try testing.expect(ffi.v8_Isolate_RunYoungCollection(isolate, most, most, null));
         try testing.expectEqual(after + 1, collections(&page));
         try ok(page.realm, "kept.every((e, i) => e.id === 'k' + i) ? 'ok' : 'lost in the young one'");
     }

@@ -429,6 +429,9 @@ pub const IsolateTemplates = struct {
     /// The names of the agent's objects that no collection has seen
     /// (young_objects.zig).
     young: @import("young_objects.zig").Names = .{},
+    /// What the young collections that the agent asked for were worth
+    /// (young_rounds.zig).
+    young_pace: @import("young_rounds.zig").Pace = .{},
 
     /// Initialize isolate-local template storage
     pub fn init(allocator: std.mem.Allocator) IsolateTemplates {

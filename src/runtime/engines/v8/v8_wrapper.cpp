@@ -11692,16 +11692,27 @@ bool v8_Isolate_NextForegroundTaskDelay(Isolate* isolate, uint64_t* nanoseconds)
 /// Between two tasks of the agent: a young collection now, when what its objects hold has
 /// grown to `most` since the last collection. `grown` is what its nodes hold more; the
 /// others are counted here. False when it is not time, V8 has posted no task since the last
-/// collection, or script is on the stack: a loop that turns inside a task.
-bool v8_Isolate_RunYoungCollection(Isolate* isolate, size_t grown, size_t most) {
+/// collection, or script is on the stack: a loop that turns inside a task. `others`, or null:
+/// what the others had grown by, how much of them it found dead, and which collection it was,
+/// 0 when V8's task had none run (it marks for a full one).
+struct CraneYoungCollection {
+    size_t grown;
+    size_t died;
+    uint32_t collection;
+};
+bool v8_Isolate_RunYoungCollection(Isolate* isolate, size_t grown, size_t most, CraneYoungCollection* others) {
     IsolateData* record = isolateData(isolate);
     if (!record || grown + record->instance_bytes_young < most) return false;
     if (v8_Isolate_HasJavaScriptOnStack(isolate)) return false;
     std::unique_ptr<Task> task = record->foreground_tasks->takeYoungCollection();
     if (!task) return false;
+    const size_t young = record->instance_bytes_young;
+    const size_t live = record->instance_bytes_live;
+    const uint32_t before = record->collection_serial;
     // (The collecting isolate is the current one: collectingRecord.)
     CollectingScope collecting(isolate);
     task->Run();
+    if (others) *others = {young, live - std::min(live, record->instance_bytes_live), record->collection_serial == before ? 0 : record->collection_serial};
     return true;
 }
 
