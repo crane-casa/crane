@@ -2781,7 +2781,9 @@ pub const StyleEngine = struct {
         const layer_nodes = try self.allocator.alloc(usize, contents.layers.items.len);
         var layer_nodes_owned = true;
         defer if (layer_nodes_owned) self.allocator.free(layer_nodes);
-        for (contents.layers.items, 0..) |name, i| layer_nodes[i] = try layers.declare(parent_layer, name);
+        layers.sheets += 1;
+        const sheet = layers.sheets;
+        for (contents.layers.items, 0..) |name, i| layer_nodes[i] = try layers.declare(parent_layer, name, sheet);
         for (contents.imports.items) |import_rule| {
             const child = import_rule.child orelse continue;
             if (!import_rule.media.matches(media)) continue;
@@ -2799,11 +2801,15 @@ pub const StyleEngine = struct {
 const LayerTree = struct {
     allocator: Allocator,
     nodes: std.ArrayList(Node) = .empty,
+    /// How many sheets declared theirs, one that the tree has twice twice.
+    sheets: u32 = 0,
 
     const Node = struct {
         /// The full dotted name.
         name: []const u8,
         parent: ?usize,
+        /// Of a layer without a name, which a sheet numbers among its own (sheet.zig `declareLayer`): the sheet; 0 for a name.
+        sheet: u32 = 0,
         children: std.ArrayList(usize) = .empty,
         rank: u16 = 0,
     };
@@ -2821,15 +2827,17 @@ const LayerTree = struct {
     }
 
     /// The node for layer `name` (dotted) under `parent`, declared now if
-    /// new; each dotted prefix is declared too.
-    fn declare(self: *LayerTree, parent: ?usize, name: []const u8) Error!usize {
+    /// new; each dotted prefix is declared too. A segment of a layer without a
+    /// name is unique (Cascade 5 6.4.2.1): `sheet`'s, whatever another has.
+    fn declare(self: *LayerTree, parent: ?usize, name: []const u8, sheet: u32) Error!usize {
         var current = parent;
         var it = std.mem.splitScalar(u8, name, '.');
         while (it.next()) |segment| {
             const prefix = if (current) |c| self.nodes.items[c].name else "";
             const full = if (prefix.len == 0) try self.allocator.dupe(u8, segment) else try std.fmt.allocPrint(self.allocator, "{s}.{s}", .{ prefix, segment });
+            const of: u32 = if (segment.len != 0 and segment[0] == 0) sheet else 0;
             var found: ?usize = null;
-            for (self.nodes.items, 0..) |n, i| if (n.parent == current and std.mem.eql(u8, n.name, full)) {
+            for (self.nodes.items, 0..) |n, i| if (n.parent == current and n.sheet == of and std.mem.eql(u8, n.name, full)) {
                 found = i;
             };
             if (found) |f| {
@@ -2837,7 +2845,7 @@ const LayerTree = struct {
                 current = f;
                 continue;
             }
-            self.nodes.append(self.allocator, .{ .name = full, .parent = current }) catch |err| {
+            self.nodes.append(self.allocator, .{ .name = full, .parent = current, .sheet = of }) catch |err| {
                 self.allocator.free(full);
                 return err;
             };
@@ -10921,13 +10929,28 @@ pub fn reportMediaQueryChanges(document: *runtime.Instance) void {
 test "layer order: first declaration, nested within the parent, children before the parent's own" {
     var tree = LayerTree.init(std.testing.allocator);
     defer tree.deinit();
-    const type_layer = try tree.declare(null, "reset.type");
-    const reset = try tree.declare(null, "reset");
-    const framework = try tree.declare(null, "framework");
-    const theme = try tree.declare(framework, "theme");
+    const type_layer = try tree.declare(null, "reset.type", 1);
+    const reset = try tree.declare(null, "reset", 1);
+    const framework = try tree.declare(null, "framework", 1);
+    const theme = try tree.declare(framework, "theme", 1);
     try tree.order();
     try std.testing.expectEqual(@as(u16, 0), tree.nodes.items[type_layer].rank);
     try std.testing.expectEqual(@as(u16, 1), tree.nodes.items[reset].rank);
     try std.testing.expectEqual(@as(u16, 2), tree.nodes.items[theme].rank);
     try std.testing.expectEqual(@as(u16, 3), tree.nodes.items[framework].rank);
+}
+
+test "layer order: a name is one layer in every sheet, and a layer without one is its sheet's" {
+    var tree = LayerTree.init(std.testing.allocator);
+    defer tree.deinit();
+    const first = try tree.declare(null, "\x00anonymous1", 1);
+    const inside = try tree.declare(null, "\x00anonymous1.theme", 1);
+    const named = try tree.declare(null, "x", 2);
+    const second = try tree.declare(null, "\x00anonymous1", 3);
+    try std.testing.expectEqual(first, try tree.declare(null, "\x00anonymous1", 1));
+    try std.testing.expectEqual(named, try tree.declare(null, "x", 3));
+    try std.testing.expect(second != first and inside != try tree.declare(null, "\x00anonymous1.theme", 3));
+    try tree.order();
+    const rank = tree.nodes.items;
+    try std.testing.expect(rank[inside].rank < rank[first].rank and rank[first].rank < rank[named].rank and rank[named].rank < rank[second].rank);
 }
