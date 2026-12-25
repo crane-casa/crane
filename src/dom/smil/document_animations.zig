@@ -2315,15 +2315,23 @@ fn refreshValues(document: *runtime.Instance) void {
 /// Number `container`'s elements in tree order (the sandwich's tie-break).
 fn numberInTreeOrder(svg: *runtime.Instance, container: *TimeContainer) void {
     container.document_order_dirty = false;
-    const root = instance_bridge.getNodeBase(svg) orelse return;
     var index: u32 = 0;
+    numberBelow(instance_bridge.getNodeBase(svg) orelse return, &index);
+}
+
+/// The animation elements below `root` have the numbers from `index` on, those
+/// of what a `use` element shows among them.
+fn numberBelow(root: *NodeBase, index: *u32) void {
     var at: ?*NodeBase = root.firstChild();
     while (at) |node| : (at = nextInTree(node, root)) {
         if (node.node_type != 1) continue;
         const element = instanceOf(node) orelse continue;
-        const state = stateOf(element) orelse continue;
-        state.timed.document_order_index = index;
-        index += 1;
+        if (stateOf(element)) |state| {
+            state.timed.document_order_index = index.*;
+            index.* += 1;
+        } else if (std.mem.eql(u8, svgName(element) orelse continue, "use")) {
+            if (svg_use_shadow.presentRootOf(node)) |shown| numberBelow(shown.parent_node.?, index);
+        }
     }
 }
 

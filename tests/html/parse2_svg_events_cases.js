@@ -5,7 +5,7 @@
 // steps, one after the other. A number is a second that the timeline, which stands still, is taken to: seen is whether the element `r` has the
 // animation's fill then. A function does something, with `$` for the elements by their ids: seen is what it gives, if anything.
 //
-// Chrome 159 and Firefox 162 were asked the same on 2026-12-25 (wpt-results/lanes/parse2/evidence/smil-events-*.txt). They agree in 60 of the 82.
+// Chrome 159 and Firefox 162 were asked the same on 2026-12-25 (wpt-results/lanes/parse2/evidence/smil-events-*.txt). They agree in 61 of the 83.
 // Where they differ, `F` is before the name where the answer is Firefox's and `C` where it is Chrome's, and why:
 // - F: a time that comes from another animation moves with that one, and goes with it (SMIL Animation 3.6.8: "the instance time will maintain a
 //   time dependency relationship"); an event and an offset back begins the animation in the past (3.6.4); an escaped hyphen (SMIL 3.0,
@@ -99,6 +99,7 @@ const cases = [
   ['a use of what is animated', '0 -, 9 9 9, 2 -, 50 50 50 b b b', `<g id=o>${wider('begin=1s onbegin="begun.push(\'b\')"')}</g><use id=u href="#o" /><use id=v href="#o" />`, [0, wide('o', 'u', 'v'), () => { begun.length = 0; }, 2, ($) => wide('o', 'u', 'v')($) + ' ' + begun.join(' ')]],
   ['a use of what is animated from outside', '2 -, 50 9', '<rect id=r width=9 height=9 /><set href="#r" attributeName=width to=50 begin=1s />' + u, [2, wide('r', 'u')]],
   ['a use of an animation that names its target', '2 -, 50 50', `<g id=r>${q}<set href="#q" attributeName=width to=50 begin=1s /></g>${u}`, [2, wide('q', 'u')]],
+  ['a use of two animations of one attribute, the last of which is the one', '0.5 -, 2 -, 50 50', `<rect id=r width=9 height=9><set attributeName=width to=20 begin=1s /><set attributeName=width to=50 begin=1s /></rect>` + u, [0.5, 2, wide('r', 'u')]],
   ['a use, and a click at the target', '1 -, 2 -, 50 9', wider('begin=click') + u, [1, click('r'), 2, wide('r', 'u')]],
   ['a use, and a click at the use', '1 -, 2 -, 9 9', wider('begin=click') + u, [1, click('u'), 2, wide('r', 'u')]],
   ['a use, and a click at a named base', '1 -, 2 -, 50 50', q + wider('begin="q.click"') + u, [1, click('q'), 2, wide('r', 'u')]],
