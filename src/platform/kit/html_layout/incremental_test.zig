@@ -4023,7 +4023,8 @@ fn laidOutBy(f: *Fixture, node: u64, reason: platform.InvalidationReason) !u64 {
 test "containers in one another cost each level as many layouts as the next, however deep and whichever way they go (GitHub #512)" {
     // `twenty`: how many for twenty levels, each of them a container and a block beside
     // the next one.
-    const Nest = struct { what: []const u8, twenty: u64, outer: LayoutStyle, inner: ?LayoutStyle = null, height: ?f64 = null, fits: bool = false };
+    // (`height`: that of the first, and of each in it 10px less.)
+    const Nest = struct { what: []const u8, twenty: u64, outer: LayoutStyle, inner: ?LayoutStyle = null, height: ?f64 = null, fits: bool = false, beside: LayoutStyle = sized(test_tree.block(), 10, 10) };
     const row = flexbox(.row);
     const column = flexbox(.column);
     var wrapping = column;
@@ -4036,6 +4037,15 @@ test "containers in one another cost each level as many layouts as the next, how
     column_middle.align_items = .{ .position = .center };
     var as_high = row;
     as_high.height = LayoutLength.percentage(100);
+    var column_by_baseline = column;
+    column_by_baseline.align_items = .{ .position = .baseline };
+    var going_on = row;
+    going_on.flex_wrap = .wrap;
+    // As wide as it is high, and that is half of what it is in.
+    var of_height = sized(test_tree.block(), null, null);
+    of_height.height = LayoutLength.percentage(50);
+    of_height.aspect_ratio = 1;
+    var failed: usize = 0;
     for ([_]Nest{
         .{ .what = "rows", .twenty = 80, .outer = row },
         .{ .what = "rows that put their items in the middle", .twenty = 60, .outer = middle },
@@ -4047,6 +4057,11 @@ test "containers in one another cost each level as many layouts as the next, how
         .{ .what = "columns that go on beside themselves", .twenty = 100, .outer = wrapping, .height = 2000 },
         .{ .what = "the same in a box that is as wide as they are", .twenty = 100, .outer = wrapping, .height = 2000, .fits = true },
         .{ .what = "a row in a column that goes on beside itself", .twenty = 80, .outer = wrapping, .inner = row, .height = 2000, .fits = true },
+        .{ .what = "columns that align them by their baselines", .twenty = 60, .outer = column_by_baseline },
+        .{ .what = "the same, each with a height", .twenty = 100, .outer = column_by_baseline, .height = 2000 },
+        .{ .what = "a column that does so in a row that goes on below itself", .twenty = 100, .outer = going_on, .inner = column_by_baseline },
+        .{ .what = "columns with something in them that is as wide as they are high", .twenty = 120, .outer = column_by_baseline, .height = 2000, .beside = of_height },
+        .{ .what = "the same in columns that go on beside themselves", .twenty = 100, .outer = wrapping, .height = 2000, .fits = true, .beside = of_height },
     }) |nest| {
         var counts: [3]u64 = undefined;
         for ([_]usize{ 10, 20, 40 }, &counts) |deep, *count| {
@@ -4060,20 +4075,19 @@ test "containers in one another cost each level as many layouts as the next, how
                 var s = if (i % 2 == 1) nest.inner orelse nest.outer else nest.outer;
                 s.min_width = .{};
                 s.min_height = .{};
-                if (nest.height) |height| if (s.flex_wrap != .nowrap) {
-                    s.height = LayoutLength.fixed(height - @as(f64, @floatFromInt(10 * i)));
-                };
+                if (nest.height) |height| s.height = LayoutLength.fixed(height - @as(f64, @floatFromInt(10 * i)));
                 at = try f.tree.element(at, "div", s);
-                _ = try f.tree.element(at, "p", sized(test_tree.block(), 10, 10));
+                _ = try f.tree.element(at, "p", nest.beside);
             }
             _ = try f.tree.text(try f.tree.element(at, "p", itemStyle()), "X XX XXX");
             try f.start();
             count.* = f.doc().tree.layouts;
         }
-        errdefer std.debug.print("{s}, 10, 20 and 40 deep: {any}\n", .{ nest.what, counts });
-        try testing.expectEqual(2 * (counts[1] - counts[0]), counts[2] - counts[1]);
-        try testing.expect(counts[2] - counts[1] <= nest.twenty);
+        if (2 * (counts[1] - counts[0]) == counts[2] - counts[1] and counts[2] - counts[1] <= nest.twenty) continue;
+        std.debug.print("{s}, 10, 20 and 40 deep: {any}\n", .{ nest.what, counts });
+        failed += 1;
     }
+    if (failed != 0) return error.TestUnexpectedResult;
 }
 
 test "an item that answers as before is laid out alone; one that does not, with its container, and no other item (GitHub #512)" {
