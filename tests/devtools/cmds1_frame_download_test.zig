@@ -26,7 +26,7 @@ const pages = [_]events.Page{
     .{ "/object", "<!doctype html><title>page</title><object data=/starts type=text/html></object>", "" },
     .{ "/sandbox", "<!doctype html><title>page</title><iframe sandbox=\"allow-scripts allow-same-origin\" src=/starts></iframe>", "" },
     .{ "/around", "<!doctype html><title>page</title><iframe src=/starts-around></iframe>", "" },
-    .{ "/late", "<!doctype html><title>late</title><script>location.href = '/report'</script>", "" },
+    .{ "/late", "<!doctype html><title>late</title><script>location.href = '/report'; framed = new Promise(done => setTimeout(() => { const f = document.createElement('iframe'); f.onload = () => done(f.contentDocument.title); f.src = '/other'; document.head.append(f) }))</script>", "" },
 };
 
 test "a page loads whose frame starts a download, or gets nothing, as it loads itself" {
@@ -58,7 +58,6 @@ test "a page that starts a download as it loads is as it was, and so is a frame 
     const from = fx.rec.log.items.len;
     _ = try page.ok("Page.navigate", .{ .url = try page.format("{s}/late", .{fx.origin}) });
     try testing.expect(fx.site.awaitHeld());
-    try page.run("framed = new Promise(done => { const f = document.createElement('iframe'); f.onload = () => done(f.contentDocument.title); f.src = '/other'; document.head.append(f) })");
     try testing.expect(fx.site.awaitAsked("/other"));
     // The download's answer, and then the rest of the frame's.
     fx.site.hold("/late");

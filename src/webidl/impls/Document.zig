@@ -4777,10 +4777,12 @@ fn lifecycleStopLoad(document: *runtime.Instance) void {
 /// and its container's document waits for it no more. So it is in Chrome 160,
 /// where such a page never fires load and the page around its frame does
 /// (Blink's FrameLoader::DidFinishNavigation has the parent check whether it
-/// is complete). Nothing for a document whose load no navigation has ended.
+/// is complete). Nothing for a document whose load no navigation has ended: a
+/// frame that the page has made since.
 fn lifecycleEndedLoadIsOver(document: *runtime.Instance) void {
     const internal = getInternal(document) orelse return;
-    if (internal.load_aborted) lifecycleStopLoad(document);
+    // Ended in its parse, which "abort a parser" leaves complete, or after it.
+    if (internal.active_parser_was_aborted or internal.load_aborted) lifecycleStopLoad(document);
 }
 
 /// Only fetch-owner policy distinguishes provisional navigation here;
