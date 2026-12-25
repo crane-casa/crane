@@ -385,6 +385,9 @@ pub const CustomProperties = struct {
     /// one Document's style engine, on its Browser's window-agent thread
     /// (the rule computed_style.zig's groups rest on; docs/instances.md).
     refs: u32 = 1,
+    /// A number that no other record had, as a group of values has one
+    /// (computed_style.zig `Group`). 0 until it was asked for.
+    number: u32 = 0,
     allocator: Allocator,
     parent: ?*CustomProperties = null,
     /// The number of records `parent` chains through.
@@ -404,8 +407,8 @@ pub const CustomProperties = struct {
     /// binary-searches before it compares any bytes, the entries keeping the
     /// code-point order `merge` and `names` read (GH #426; +8 bytes an
     /// entry; measured fastest at 16, 64 and 529 entries against a hash scan
-    /// and today's byte search, lane cprop1 1d).
-    index: []u32,
+    /// and today's byte search, lane cprop1 1d). Two for each entry (`indexed`).
+    index: [*]u32,
 
     pub const Entry = struct {
         name: *Text,
@@ -413,16 +416,20 @@ pub const CustomProperties = struct {
     };
 
     comptime {
-        // `cache_holds` sits in the padding after `refs` and `ancestors`: a
-        // record stays 64 bytes on 64-bit targets.
+        // `cache_holds` sits in the padding after `ancestors`, and `number`
+        // after `refs`: a record stays 64 bytes on 64-bit targets.
         if (@sizeOf(usize) == 8 and @sizeOf(CustomProperties) != 64) @compileError("CustomProperties grew past 64 bytes");
+    }
+
+    fn indexed(self: *const CustomProperties) []u32 {
+        return self.index[0 .. 2 * self.entries.len];
     }
 
     /// What this record alone keeps alive: its header, its entries and
     /// index, and the value texts nothing else holds (a value shared with a
     /// declaration or another record lives on without it).
     pub fn byteSize(self: *const CustomProperties) usize {
-        var total = @sizeOf(CustomProperties) + self.entries.len * @sizeOf(Entry) + self.index.len * @sizeOf(u32);
+        var total = @sizeOf(CustomProperties) + self.entries.len * @sizeOf(Entry) + self.indexed().len * @sizeOf(u32);
         for (self.entries) |e| if (e.value) |v| if (v.refs.count == 1) {
             total += @sizeOf(Text) + v.bytes.len + v.taint.len * @sizeOf(substitution.TaintRange);
         };
@@ -484,7 +491,7 @@ pub const CustomProperties = struct {
             .parent = base,
             .ancestors = if (base) |b| b.ancestors + 1 else 0,
             .entries = merged,
-            .index = index,
+            .index = index.ptr,
         };
         return self;
     }
@@ -578,8 +585,8 @@ pub const CustomProperties = struct {
     pub fn release(self: *CustomProperties) void {
         self.refs -= 1;
         if (self.refs != 0) return;
+        self.allocator.free(self.indexed());
         releaseEntries(self.allocator, self.entries);
-        self.allocator.free(self.index);
         if (self.parent) |p| p.release();
         self.allocator.destroy(self);
     }
