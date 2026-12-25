@@ -18,7 +18,7 @@
 //! Zig caller then caught and carried on from never names a later call's
 //! error of the same name; and a conversion clears the record, taken or not.
 //!
-//! A call that succeeds costs only the entry's clear. A text with a value is
+//! A call that succeeds costs only the entry's question. A text with a value is
 //! written into the record, which is a thread's: no memory is asked for on the
 //! way to an exception, and a value is cut to what a person reads.
 
@@ -112,8 +112,12 @@ pub fn has(err: anyerror) bool {
 }
 
 /// A binding call begins: a text an earlier call left is not this call's.
+///
+/// There is nearly never one, and to ask costs a load. A null that is written
+/// over the record is written over all of its room, where the mode that ships
+/// fills what is undefined: 56 instructions of each call into the platform.
 pub inline fn beginBindingCall() void {
-    pending = null;
+    if (pending != null) pending = null;
 }
 
 /// The text recorded for the error named `error_name`, or null; either way
