@@ -12,6 +12,7 @@ const Allocator = std.mem.Allocator;
 const fetch = @import("fetch");
 const platform = @import("platform");
 const protocol = @import("protocol/root.zig");
+const body_text = @import("body_text.zig");
 const network_resources = @import("network_resources.zig");
 
 const InternalRequest = fetch.internal.InternalRequest;
@@ -383,9 +384,9 @@ fn describedWith(arena: Allocator, request: *const InternalRequest, headers: std
     };
     if (postBytesOf(request)) |bytes| if (bytes.len <= max_post_data) {
         // An empty one is an entry of nothing, and no text.
-        if (bytes.len > 0) result.postData = (try network_resources.reportedBody(arena, bytes, "text/plain", "")).text;
+        if (bytes.len > 0) result.postData = (try body_text.told(arena, bytes, .{ .mime_type = "text/plain" })).text;
         const entries = try arena.alloc(N.PostDataEntry, 1);
-        entries[0] = .{ .bytes = try network_resources.base64(arena, bytes) };
+        entries[0] = .{ .bytes = try body_text.base64(arena, bytes) };
         result.postDataEntries = entries;
     };
     return result;

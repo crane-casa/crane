@@ -2836,8 +2836,8 @@ fn runInField(keyboard: *Keyboard, target: *Instance, kind: TextControl, command
         .move_to_line_edge => moveTextControlByLines(keyboard, target, if (command.forward) .line_end else .line_start, command.extend),
         .move_to_text_edge => moveTextControlByLines(keyboard, target, if (command.forward) .text_end else .text_start, command.extend),
         .select_all => selectWholeField(target),
-        .delete_character => if (isMutable(target)) deleteContent(target, kind, if (command.forward) .forward else .backward),
-        .delete_word => if (isMutable(target)) deleteContent(target, kind, if (command.forward) .word_forward else .word_backward),
+        .delete_character => if (isMutable(target)) deleteContent(target, kind, if (command.forward) .forward else .backward, .user),
+        .delete_word => if (isMutable(target)) deleteContent(target, kind, if (command.forward) .word_forward else .word_backward, .user),
         .undo, .redo, .copy, .cut, .paste => invariant.fail(@src(), "the history's and the clipboard's returned above"),
     }
     return true;
@@ -3114,13 +3114,13 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
             // "\r" - never the character "\r" typed: a textarea gets its
             // line break, an input nothing (Blink: the key binding's
             // InsertNewline command, never InsertText of the key's text).
-            if (form_associated.isTextArea(target)) insertText(target, kind, "\n", "insertLineBreak");
+            if (form_associated.isTextArea(target)) insertText(target, kind, "\n", "insertLineBreak", .user);
         } else if (key.text) |text| {
-            if (!modifiers.ctrl and !modifiers.meta) insertText(target, kind, text, "insertText");
+            if (!modifiers.ctrl and !modifiers.meta) insertText(target, kind, text, "insertText", .user);
         } else if (isKey(key, "Backspace") or isKey(key, "Delete")) {
             const forward = isKey(key, "Delete");
             const by_word = (modifiers.ctrl or modifiers.alt) and hasWordModifier(target, modifiers);
-            deleteContent(target, kind, if (by_word) (if (forward) .word_forward else .word_backward) else if (forward) .forward else .backward);
+            deleteContent(target, kind, if (by_word) (if (forward) .word_forward else .word_backward) else if (forward) .forward else .backward, .user);
         }
         return;
     }
@@ -3908,13 +3908,29 @@ fn fireInputEvent(target: *Instance, comptime event_type: []const u8, input_type
     return dispatch(target, event);
 }
 
-/// The user types `text` into `target`: beforeinput, then (unless it was
-/// cancelled) the text replaces the selection - cut to the control's
-/// maxlength - and input fires.
-fn insertText(target: *Instance, kind: TextControl, text_in: []const u8, input_type: []const u8) void {
-    if (!fireInputEvent(target, "beforeinput", input_type, if (carriesData(input_type)) text_in else null)) return;
-    if (!isConnected(target)) return;
+/// Whose edit it is: the user's - a client's for them too - or a script's
+/// (execCommand). The page is asked about the user's before it is made
+/// (beforeinput, and the legacy textInput for what is inserted), and hears of
+/// its own when it is, by its input event alone: as in an editing host, and in
+/// all three browsers (GitHub #1362).
+const By = enum { user, script };
+
+/// The user types `text` into `target`: beforeinput and the legacy
+/// textInput, then (unless one was cancelled) the text replaces the
+/// selection - cut to the control's maxlength - and input fires.
+fn insertText(target: *Instance, kind: TextControl, text_in: []const u8, input_type: []const u8, by: By) void {
+    if (by == .user) {
+        if (!fireInputEvent(target, "beforeinput", input_type, if (carriesData(input_type)) text_in else null)) return;
+        if (!isConnected(target)) return;
+        if (!@import("text_input_event.zig").fire(target, text_in) or !isConnected(target)) return;
+    }
     var text = text_in;
+    var one_line: std.ArrayList(u8) = .empty;
+    defer one_line.deinit(target.ctx.allocator);
+    if (std.mem.indexOfAny(u8, text, "\r\n") != null and !form_associated.isTextArea(target)) {
+        inOneLine(target.ctx.allocator, text, &one_line) catch return;
+        text = one_line.items;
+    }
     var value = getValue(target) orelse return;
     defer value.deinit(target.ctx.allocator);
     const current = value.asSlice();
@@ -3922,6 +3938,8 @@ fn insertText(target: *Instance, kind: TextControl, text_in: []const u8, input_t
         const length = form_associated.utf16Length(current);
         break :blk .{ length, length };
     };
+    // Nothing but line breaks, and nothing that they would take the place of.
+    if (text.len == 0 and selection[0] == selection[1]) return;
     // A number input takes only what keeps it a number in the making.
     var filtered: std.ArrayList(u8) = .empty;
     defer filtered.deinit(target.ctx.allocator);
@@ -3942,6 +3960,26 @@ fn insertText(target: *Instance, kind: TextControl, text_in: []const u8, input_t
     const types = std.mem.eql(u8, input_type, "insertText") or std.mem.eql(u8, input_type, "insertLineBreak");
     if (!editField(target, kind, current, selection, text, if (types) .types else .apart)) return;
     _ = fireInputEvent(target, "input", input_type, if (carriesData(input_type)) text else null);
+}
+
+/// `text`, put into an input, as `out`: a line break is a space, CR LF as one,
+/// and those at the end are left out.
+///
+/// The browser prepares what the user puts in before the value sanitization
+/// algorithm of an input sees it, which strips newlines (HTML 4.10.5.1.2: what
+/// script that sets `value` gets): the words at the ends of two lines would
+/// become one. All three do this: Blink and WebKit in TextFieldInputType::
+/// HandleBeforeTextInsertedEvent, Gecko in TextEditor::
+/// HandleNewLinesInStringForSingleLineEditor (editor.singleLine.pasteNewlines
+/// is 2). (GitHub #1361, [ruling cmds1-19].)
+fn inOneLine(allocator: std.mem.Allocator, text: []const u8, out: *std.ArrayList(u8)) error{OutOfMemory}!void {
+    const kept = std.mem.trimEnd(u8, text, "\r\n");
+    try out.ensureTotalCapacity(allocator, kept.len);
+    for (kept, 0..) |byte, i| switch (byte) {
+        '\r' => if (kept[i + 1] != '\n') out.appendAssumeCapacity(' '),
+        '\n' => out.appendAssumeCapacity(' '),
+        else => out.appendAssumeCapacity(byte),
+    };
 }
 
 /// The user's edit of `target`, whose text is `current`: `text` takes the place of what is in
@@ -4057,7 +4095,7 @@ pub fn isMutableTextControl(element: *Instance) bool {
 pub fn pasteIntoTextControl(control: *Instance, text: []const u8) void {
     const kind = textControlKind(control);
     if (kind == .none or !isMutable(control)) return;
-    insertText(control, kind, text, "insertFromPaste");
+    insertText(control, kind, text, "insertFromPaste", .user);
 }
 
 /// HTML 6.11.5 step 4's drop default action into the text control
@@ -4073,7 +4111,7 @@ pub fn dropIntoTextControl(control: *Instance, text: []const u8) void {
         const end: u32 = @intCast(form_associated.utf16Length(value.asSlice()));
         dom.form_controls.setEditorSelection(control, .{ .start = end, .end = end, .backward = false });
     }
-    insertText(control, kind, text, "insertFromDrop");
+    insertText(control, kind, text, "insertFromDrop", .user);
 }
 
 /// HTML 6.11.5 step 10: a drag began, so the pointer's event stream is
@@ -4121,12 +4159,12 @@ pub fn releaseButtons(pointer: *Pointer, buttons: u16) void {
 pub fn deleteByCut(control: *Instance) void {
     const kind = textControlKind(control);
     if (kind == .none or !isMutable(control)) return;
-    deleteContent(control, kind, .cut);
+    deleteContent(control, kind, .cut, .user);
 }
 
 /// execCommand("insertText" / "insertHTML") while `document`'s focused area
 /// is a text control: the text goes into the control at its selection, as
-/// typed text does (beforeinput, the maxlength cut, input). The Editing spec's
+/// typed text does (the maxlength cut, input). The Editing spec's
 /// commands act on editing hosts and do not cover text controls; Chrome and
 /// Safari run these two in the control's own editor (Blink's inner editor in
 /// the control's UA shadow tree, WebKit's the same):
@@ -4134,11 +4172,32 @@ pub fn deleteByCut(control: *Instance) void {
 /// Null when no mutable text control is focused (the editing-host path then
 /// runs); otherwise whether the command ran.
 pub fn execInsertIntoTextControl(document: *Instance, text: []const u8, input_type: []const u8) ?bool {
+    return insertIntoFocusedControl(document, text, input_type, .script);
+}
+
+/// The user puts `text` into the text control that has the focus with no key
+/// for it, as a client does for them (CDP Input.insertText). Null and the
+/// answer as `execInsertIntoTextControl`'s.
+pub fn insertIntoTextControl(document: *Instance, text: []const u8) ?bool {
+    return insertIntoFocusedControl(document, text, "insertText", .user);
+}
+
+fn insertIntoFocusedControl(document: *Instance, text: []const u8, input_type: []const u8, by: By) ?bool {
     const focused = focusedTextControlOf(document) orelse return null;
     const kind = textControlKind(focused);
     if (!isMutable(focused)) return false;
-    // A text control holds no line breaks but a textarea's.
-    insertText(focused, kind, text, input_type);
+    insertText(focused, kind, text, input_type, by);
+    return true;
+}
+
+/// execCommand("insertLineBreak") or ("insertParagraph") with a text control
+/// focused: a text area's line is broken, and an input has none, where the
+/// command has run all the same, as in Chrome. Null as for
+/// `execInsertIntoTextControl`.
+pub fn execBreakLineInTextControl(document: *Instance, input_type: []const u8) ?bool {
+    const focused = focusedTextControlOf(document) orelse return null;
+    if (!isMutable(focused)) return false;
+    if (form_associated.isTextArea(focused)) insertText(focused, textControlKind(focused), "\n", input_type, .script);
     return true;
 }
 
@@ -4151,7 +4210,7 @@ pub fn execInsertIntoTextControl(document: *Instance, text: []const u8, input_ty
 pub fn execDeleteInTextControl(document: *Instance, forward: bool) ?bool {
     const focused = focusedTextControlOf(document) orelse return null;
     if (!isMutable(focused)) return false;
-    deleteContent(focused, textControlKind(focused), if (forward) .forward else .backward);
+    deleteContent(focused, textControlKind(focused), if (forward) .forward else .backward, .script);
     return true;
 }
 
@@ -4300,7 +4359,7 @@ fn deletedUnits(value: []const u8, offset: u32, direction: DeleteDirection) u32 
 
 /// Backspace (backward) or Delete (forward): the selection, or the code
 /// point, or the word, before (after) the caret.
-fn deleteContent(target: *Instance, kind: TextControl, direction: DeleteDirection) void {
+fn deleteContent(target: *Instance, kind: TextControl, direction: DeleteDirection, by: By) void {
     const input_type = switch (direction) {
         .backward => "deleteContentBackward",
         .forward => "deleteContentForward",
@@ -4319,8 +4378,10 @@ fn deleteContent(target: *Instance, kind: TextControl, direction: DeleteDirectio
         if (units == 0) return;
         if (direction == .backward or direction == .word_backward) range[0] -= units else range[1] += units;
     }
-    if (!fireInputEvent(target, "beforeinput", input_type, null)) return;
-    if (!isConnected(target)) return;
+    if (by == .user) {
+        if (!fireInputEvent(target, "beforeinput", input_type, null)) return;
+        if (!isConnected(target)) return;
+    }
     // A beforeinput listener may replace the value. Keep the pending
     // deletion range, as the previous setRangeText path did, but apply it
     // to the live editor text with both endpoints clamped (HTML 4.10.20,

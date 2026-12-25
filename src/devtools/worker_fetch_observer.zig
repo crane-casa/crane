@@ -80,6 +80,7 @@ const json_rpc = @import("json_rpc.zig");
 const events = @import("network_events.zig");
 const fetch_observer = @import("fetch_observer.zig");
 const fetch_interception = @import("fetch_interception.zig");
+const refusals = @import("refusals.zig");
 const fetch_domain = @import("domains/fetch.zig");
 const dispatch = @import("dispatch.zig");
 const ids = @import("ids.zig");
@@ -88,6 +89,8 @@ const WorkerDoor = @import("worker_relay.zig").WorkerDoor;
 const inspection = @import("html").worker_inspection;
 const WorkerSession = @import("worker_session.zig").WorkerSession;
 const TombstoneGuard = @import("infra").tombstones.TombstoneGuard;
+/// What a worker reads a script in (HTML "fetch a classic worker-imported script").
+const utf_8 = @import("html").parser.encoding_sniffing.utf_8;
 
 const observer = fetch.network.observer;
 const CacheBypass = observer.CacheBypass;
@@ -287,7 +290,7 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
     for (list) |s| {
         // The session keeps the request's record for getRequestPostData
         // and its body to come.
-        if (s.network.resources) |*res| res.requestWillBeSent(id, 0, post_bytes) catch {};
+        if (s.network.resources) |*res| res.requestWillBeSent(id, 0, post_bytes, if (events.resourceTypeOf(request) == .Script) utf_8 else null) catch {};
         const n_request = events.requestOf(arena, request, s.network.max_post_data_size) catch continue;
         // No frameId, loaderId "", the worker script's URL as documentURL
         // (result-chrome-4.txt).
@@ -497,7 +500,7 @@ pub fn tellScript(relay: *WorkerRelay) void {
         });
         if (s.network.resources) |*res| {
             // A worker's script is UTF-8 whatever its response says.
-            res.requestWillBeSent(state.id, 0, null) catch {};
+            res.requestWillBeSent(state.id, 0, null, utf_8) catch {};
             res.responseReceived(state.id, head.mime_type, "utf-8") catch {};
         }
         s.emit(N.responseReceived, .{
@@ -805,15 +808,20 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
         .errorText = error_text,
         .canceled = if (canceled) true else null,
     });
+    var arena_state: std.heap.ArenaAllocator = .init(relay.allocator);
+    defer arena_state.deinit();
+    const refusal: ?refusals.Told = if (canceled) null else refusals.of(arena_state.allocator(), request, "") catch null;
+    const blocked: ?N.BlockedReason = if (refused) .inspector else if (refusal) |told| told.blocked else null;
     for (sessionsOn(relay, &buffer)) |s| {
         s.emit(N.loadingFailed, .{
             .requestId = requestIdText(relay, request.request_id, &id_buffer),
             .timestamp = events.monotonicSeconds(),
             .type = networkTypeOf(relay, request),
             // As a page's (fetch_observer.zig loadingFailed).
-            .errorText = if (canceled) "net::ERR_ABORTED" else if (refused) "" else error_text,
-            .canceled = if (canceled) true else if (refused) false else null,
-            .blockedReason = if (refused) .inspector else null,
+            .errorText = if (canceled) "net::ERR_ABORTED" else if (blocked != null) "" else error_text,
+            .canceled = if (canceled) true else if (blocked != null) false else null,
+            .blockedReason = blocked,
+            .corsErrorStatus = if (refusal) |told| told.cors else null,
         });
     }
 }

@@ -1736,12 +1736,28 @@ pub fn navigateSequentially(document: *Instance, direction: Direction) void {
         // AdvanceFocusInDocumentOrder sets it to null when it finds no
         // element and hands the focus to the browser or a parent frame).
         dom.focused_area.unsetStartPoint(starting_document);
-        // Step 8: at the top-level traversable, focus would move to the user
-        // agent's own controls; a headless one has none, and stays put.
-        const container = containerOf(starting_document) orelse return;
+        // Step 8.
+        const container = containerOf(starting_document) orelse return leavePage(starting_document);
         // Step 9: continue from the child navigable's container.
         starting_point = container;
     }
+}
+
+/// Step 8 of sequential focus navigation, at the end of the page whose top-level
+/// document `document` is: "the user agent should transfer focus to its own
+/// controls appropriately (if any)". A headless one has none, and may start over
+/// at once; but in every browser a page sees its user leave the last field - it
+/// commits what was typed and hears `blur` - and the next Tab comes back in, at
+/// the end that its direction has. Pages save and check on that, and a page of one
+/// field would never hear it (GitHub #1343). So there is one stop outside the page
+/// here, which nothing shows. Blink's FocusController::AdvanceFocusInDocumentOrder
+/// and WebKit's advanceFocusInDocumentOrder clear the focused element and call
+/// ChromeClient::TakeFocus; Gecko's nsFocusManager goes to the tree owner
+/// (nsDocShell::TabToTreeOwner). The page keeps the keys, so its window hears of
+/// nothing: in a headless Chrome 160 it loses the focus and has it again at once.
+fn leavePage(document: *Instance) void {
+    if (hasSystemFocus(document)) return focusingSteps(document, null, .keyboard);
+    focusUpdateSteps(focusChain(designatedFocusedArea(document)), .{}, null, .keyboard, false, null);
 }
 
 // ============================================================================

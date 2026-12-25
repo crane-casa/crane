@@ -1731,6 +1731,15 @@ pub const StyleEngine = struct {
         };
     }
 
+    /// A tree of `document`, whose engine this is, has `records` by adoption: one
+    /// that may start a transition or an animation opens the gate, as the sheet of
+    /// an element does when it joins (`addOwner`). They have no owner to say it
+    /// for them, and where nobody read a style nobody else did (GitHub #1378).
+    pub fn sheetsAdopted(self: *StyleEngine, document: *runtime.Instance, records: []const *SheetRecord) void {
+        if (self.declaresAnimations()) return;
+        for (records) |record| if (record.mayAnimate()) return self.noteAnimationDeclaration(document);
+    }
+
     /// The sheets that the shadow root `root` of `document` adopted are others, or
     /// it came into the document with some (`adopts`), or left it. Nothing else
     /// says that a tree without a style element is in it: one that had adopted

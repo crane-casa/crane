@@ -62,6 +62,17 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - What was derived: the two tables' entries, in their order, as data.
 - License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line: Copyright 2012 The Chromium Authors.
 
+### `src/csp/violation_text.zig`, `src/devtools/refusals.zig` and `src/html/navigation/security_policies.zig`
+
+- Upstream project: Chromium, https://chromium.googlesource.com/chromium/src
+- Revision: tag `160.0.8195.19`
+- Upstream files:
+  - `third_party/blink/renderer/core/frame/csp/csp_directive_list.cc` and `content_security_policy.cc`, and `services/network/public/cpp/content_security_policy/content_security_policy.cc`: what the console says of a violation (`src/csp/violation_text.zig`)
+  - `third_party/blink/renderer/platform/loader/cors/cors_error_string.cc`, `third_party/blink/renderer/core/fetch/fetch_manager.cc` and `third_party/blink/renderer/core/loader/mixed_content_checker.cc`: what it says of a request that CORS or the rule of mixed content refused (`src/devtools/refusals.zig`)
+  - `content/browser/renderer_host/ancestor_throttle.cc`: what it says of `X-Frame-Options` (`adherenceText` in `src/html/navigation/security_policies.zig`)
+- What was derived: the texts of the messages, and which of them is for what.
+- License: BSD-3-Clause. `content_security_policy.cc` in Blink and `mixed_content_checker.cc`: text B below, with their own copyright lines, Copyright (C) 2011 Google, Inc. All rights reserved. and Copyright (C) 2012 Google Inc. All rights reserved. The others: Chromium's `LICENSE`, text C below (Copyright 2014, 2016, 2018 and 2019 The Chromium Authors).
+
 ### `src/dom/accessibility_roles.zig`
 
 - Upstream project: Chromium, https://chromium.googlesource.com/chromium/src
