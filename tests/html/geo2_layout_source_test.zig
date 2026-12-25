@@ -204,7 +204,7 @@ test "a flex container says how it places its items, an item what it takes of th
 }
 
 test "a grid container says its tracks, their lines and its areas, an item where it is to be, and any other element neither (CSS Grid 2 7, 8; GitHub #512)" {
-    const page = try Page.open("<!DOCTYPE html><div id=c style=\"display:grid; grid-template-columns:[a b] 10px repeat(2, [c] 1fr minmax(20%, max-content)) [d]; grid-template-rows:5px repeat(auto-fit, [r] 30px 40px [s]) fit-content(calc(10px + 5%)); grid-template-areas:'h h' 'n .'; grid-auto-rows:auto 7px; grid-auto-flow:column dense; justify-items:end; gap:1px 2px\"><p id=i style=\"grid-area:h; justify-self:start\">x</p><p id=j style=\"grid-row:span 2 / -1; grid-column:c 2 / span d\">y</p><p id=k>z</p></div><div id=b style=\"grid-template-columns:1fr\">z</div><div id=g style=\"display:grid\">w</div>");
+    const page = try Page.open("<!DOCTYPE html><div id=c style=\"display:grid; grid-template-columns:[a b] 10px repeat(2, [c] 1fr minmax(20%, max-content)) [d]; grid-template-rows:5px repeat(auto-fit, [r] 30px 40px [s]) 60px; grid-template-areas:'h h' 'n .'; grid-auto-rows:auto 7px fit-content(calc(10px + 5%)); grid-auto-flow:column dense; justify-items:end; gap:1px 2px\"><p id=i style=\"grid-area:h; justify-self:start\">x</p><p id=j style=\"grid-row:span 2 / -1; grid-column:c 2 / span d\">y</p><p id=k>z</p></div><div id=b style=\"grid-template-columns:1fr\">z</div><div id=g style=\"display:grid\">w</div>");
     defer page.close();
     const container = try page.style(try page.id("c"));
     const Length = platform.LayoutLength;
@@ -228,8 +228,9 @@ test "a grid container says its tracks, their lines and its areas, an item where
         try testing.expect(one.repeated);
         try testing.expectEqual(line, one.line);
     }
-    try testing.expectEqual(Track{ .max = .{ .kind = .length, .has_percent = true, .px = 10, .percent = 5 }, .kind = .fit_content }, grid.rows.explicit()[3]);
-    try testing.expectEqualDeep(@as([]const Track, &.{ .{}, .{ .min = Length.fixed(7), .max = Length.fixed(7) } }), grid.rows.implicit());
+    try testing.expectEqual(Track{ .min = Length.fixed(60), .max = Length.fixed(60) }, grid.rows.explicit()[3]);
+    const fitted: Track = .{ .max = .{ .kind = .length, .has_percent = true, .px = 10, .percent = 5 }, .kind = .fit_content };
+    try testing.expectEqualDeep(@as([]const Track, &.{ .{}, .{ .min = Length.fixed(7), .max = Length.fixed(7) }, fitted }), grid.rows.implicit());
     try testing.expectEqual([2]u32{ 2, 2 }, [2]u32{ grid.area_columns, grid.area_rows });
     try testing.expectEqual(@as(usize, 2), grid.areasOf().len);
     const header = grid.areasOf()[0];
