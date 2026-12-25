@@ -23,6 +23,7 @@ Times are US Eastern. `<sha>` is the release commit's full 40-digit SHA, `X.Y.Z`
 - **Main is green at `<sha>`:** its merge's gates (`merge_gate` for the last merge), the full worklist sweep of that commit, and the release smoke (`zig build crane-release -j2 -Dcpu=apple_m1`, then `crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>'` prints exactly `<html><head></head><body>42</body></html>`; AGENTS.md "The release crane runs before every merge").
 - **Code freeze, then the release numbers, measured at the release commit:** once the last change for the release has merged, main's head is the release commit `<sha>`, and nothing else merges until it is tagged. **Release numbers are always measured at the release commit** (the user, 2026-12-15 5:10 AM ET): a fresh WPT generation of `<sha>` (`zig build wpt-progress -j2`, `gh-pages` pushed) and a fresh performance round of `<sha>` (the performance site), after the freeze and before tagging - never an earlier generation's or round's. For 0.1.0 also the Lightpanda per-area comparison at that generation (the user's 0.1 goal, 2026-10-20). Their numbers fill the `{{GEN_*}}`, `{{LP_*}}` and `{{PERF_*}}` placeholders of README.md, CHANGELOG.md and crane-www in one final docs commit, which is the commit tagged. WPT subtests are the WPT files' alone: Crane's own tests (`tests/wpt/crane/`) are reported apart and never added to them.
 - **The nightly of `<sha>` built:** a nightly or `crane_release nightly --dry-run --commit=<sha>` passed every target and the package check.
+- **V8 is the newest of its branch:** `crane_release engine-age` says so ([Which V8, and how old](#which-v8-and-how-old)).
 
 ## Versions
 
@@ -121,6 +122,15 @@ gh release view toolchain-zig-0.17.1-dev.77c319a0f0 --repo crane-casa/crane --js
 ```
 
 **Rebuilding from tags alone** (a patch release, after an upstream is gone): download the `deps-vX.Y.Z` assets (`gh release download deps-vX.Y.Z --repo crane-casa/crane`), check them (`sha256sum -c SHA256SUMS`) and copy them unchanged into the build's global cache (`mkdir -p "$ZIG_GLOBAL_CACHE_DIR/p" && cp *.tar.gz "$ZIG_GLOBAL_CACHE_DIR/p/"`). Never `zig fetch <asset>`: Zig 0.17 stores a local tarball one directory too deep, and the build then rejects every package it holds with a hash mismatch (the 0.1.0 mirror's proof, 2026-12-15: with the copied cache and the network cut by a dead proxy, every package resolved and the build configured). Then the forks resolve by their `crane-X.Y.Z` tags' commits, V8 from `v8-prebuilt-16.0.141.32-1` (`.github/actions/setup-v8-prebuilt`), Zig from `toolchain-zig-0.17.1-dev.77c319a0f0` (`.github/actions/setup-zig-pinned`): nothing reaches a third-party host.
+
+### Which V8, and how old
+
+A page needs nothing but its own script to reach V8, and a flaw there is public with the change that repairs it. So Crane links a V8 whose branch is still repaired, and does not stay long behind it (GitHub #1354):
+
+- **The V8 of Chrome's extended stable milestone**, which is every fourth (156, 160, 164). Its branch is repaired for eight weeks, that of any other milestone for two or three. V8 16.0 is Chrome 160's. Crane moves on when the next one is out, and starts four weeks before.
+- **At most 28 days behind a patch of its branch.** Then the archives are built again from the newest one, a new number of V8's own and so a new directory and release. A flaw that Chrome says is used against people is not left for 28 days. A release of Crane always has the newest.
+
+`crane_release engine-age` asks V8's log of the branch and Chrome's schedule and says where Crane stands. The nightly asks each night, writes the answer into its log and raises an ALERT when V8 is late by these rules (the limits: [`tools/release/engine_age.zig`](../tools/release/engine_age.zig)).
 
 ## Branches and tags
 

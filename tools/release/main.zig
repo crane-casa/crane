@@ -21,6 +21,7 @@
 //!     crane_release ci-hook started|completed
 //!     crane_release scan <asset.tar.gz>... [--home=<dir>] [--user=<name>]
 //!     crane_release mac-check
+//!     crane_release engine-age
 //!
 //! Every build this tool runs on a pool host - a target's program, its
 //! library, the package check - holds a pool build slot of its own on that
@@ -131,6 +132,11 @@
 //! file, one valid Developer ID Application identity, the notarytool
 //! profile answering, and no nightly or dry run building there; it refuses
 //! with each thing missing. `mac-check` runs that check alone.
+//!
+//! `engine-age` says whether the V8 that the releases link still gets repairs
+//! and how many it lacks (tools/release/engine_age.zig; docs/releasing.md,
+//! "Which V8, and how old"): 0 when it is as it should be, 1 when it is late, 3
+//! when nobody answered. The nightly asks too, and one that is late is an ALERT.
 //! docs/releasing.md is the whole process.
 
 const std = @import("std");
@@ -153,6 +159,7 @@ const smoke = @import("release_smoke");
 const targets = @import("release_targets");
 const window_common = @import("window_common");
 const nightly_hold = @import("release_nightly_hold");
+const engine_age = @import("release_engine_age");
 const signing = @import("release_signing");
 const Channel = @import("crane_channel").Channel;
 
@@ -408,6 +415,7 @@ const usage =
     \\       crane_release ci-hook started|completed
     \\       crane_release scan <asset.tar.gz>... [--home=<dir>] [--user=<name>]
     \\       crane_release mac-check
+    \\       crane_release engine-age
     \\targets: linux-x86_64, linux-arm64, macos-arm64, macos-x86_64
     \\
 ;
@@ -557,6 +565,14 @@ pub fn main(init: std.process.Init) !u8 {
             return 1;
         };
     }
+    if (std.mem.eql(u8, command, "engine-age")) {
+        const age = engineAge(&c) catch |err| {
+            log.line("engine-age: could not be asked ({t})", .{err});
+            return 3;
+        };
+        log.line("{s}", .{age.text});
+        return @intFromBool(age.verdict == .late);
+    }
     if (std.mem.eql(u8, command, "prune")) {
         prune(&c) catch |err| {
             log.line("prune: FAILED: {t}", .{err});
@@ -591,6 +607,21 @@ pub fn main(init: std.process.Init) !u8 {
     }
     try Io.File.stderr().writeStreamingAll(io, usage);
     return 2;
+}
+
+const EngineAge = struct { verdict: engine_age.Verdict, text: []const u8 };
+
+/// Whether the V8 of this tool's releases still gets repairs and how many it
+/// lacks, asked of V8's log of its branch and of Chrome's schedule.
+fn engineAge(c: *Context) !EngineAge {
+    const ours = engine_age.Version.parse(engine_version) orelse return error.EngineVersion;
+    const next = engine_age.endsWith(ours.milestone());
+    const log = try c.capture(null, &.{ "curl", "-fsSL", "--max-time", "30", try engine_age.logUrl(c.arena, ours) });
+    const schedule = try c.capture(null, &.{ "curl", "-fsSL", "--max-time", "30", try engine_age.scheduleUrl(c.arena, next) });
+    const missing = try engine_age.missingOf(c.arena, ours, log);
+    const ends = try engine_age.stableDayOf(c.arena, next, schedule);
+    const today: engine_age.Day = .ofSeconds(nowSeconds(c.io));
+    return .{ .verdict = engine_age.judge(missing, ends, today), .text = try engine_age.say(c.arena, ours, missing, ends, today) };
 }
 
 /// What a run publishes: tonight's nightly, or the release a tag names
@@ -674,6 +705,11 @@ fn publishRun(c: *Context, what: Run, target_list: ?[]const u8, ref: []const u8,
     }
     const short_sha = try c.capture(c.paths.repo, &.{ "git", "rev-parse", "--short=9", "HEAD" });
     c.log.line("{s} is {s} ({s})", .{ if (std.mem.eql(u8, ref, "main")) "main" else "--commit", short_sha, full_sha });
+    // Nothing waits for this answer, and none holds nothing up.
+    if (engineAge(c)) |age| {
+        c.log.line("{s}", .{age.text});
+        if (age.verdict == .late and !c.dry_run) c.alert(age.text);
+    } else |err| c.log.line("engine-age: could not be asked ({t})", .{err});
     // A release publishes only the tree that says it is that version
     // (build.zig.zon, the one version string) at the commit its pushed tag
     // names: main tags first, then runs the release.
