@@ -113,6 +113,12 @@ pub const OriginRecord = struct {
         return std.mem.eql(u8, serialized, "null");
     }
 
+    /// Whether this record and `other` are of one opaque origin.
+    pub fn isSameOpaque(self: *const OriginRecord, other: *const OriginRecord) bool {
+        const nonce = self.opaque_nonce orelse return false;
+        return nonce != 0 and nonce == other.opaque_nonce;
+    }
+
     /// A serialization alone cannot identify an opaque origin. Export a
     /// stable nonzero nonce, as Blink SecurityOrigin's isolated copy does.
     pub fn opaqueNonce(self: *OriginRecord, browser: ?*@import("runtime").BrowserScope) error{OutOfMemory}!?u128 {
@@ -299,7 +305,5 @@ fn isOpaqueSerialization(serialized: []const u8) bool {
 fn sameOpaqueIdentity(a: Origin, b: Origin) bool {
     if (!isOpaqueSerialization(a.serialized) or !isOpaqueSerialization(b.serialized)) return false;
     const first = a.record orelse return false;
-    const second = b.record orelse return false;
-    const nonce = first.opaque_nonce orelse return false;
-    return nonce != 0 and nonce == second.opaque_nonce;
+    return first.isSameOpaque(b.record orelse return false);
 }

@@ -43,6 +43,10 @@ pub const Site = struct {
     /// The page whose answer waits (`hold`), and how many requests do.
     held: ?[]const u8 = null,
     waiting: u32 = 0,
+    /// The page whose answer stops in the middle of its body (`holdHalf`), and whether it
+    /// ends there.
+    halved: ?[]const u8 = null,
+    cut: bool = false,
     /// How long every answer takes, for a test that must not count on a quick one.
     takes_ms: std.atomic.Value(u32) = .init(0),
     lock: std.Io.Mutex = .init,
@@ -115,7 +119,14 @@ pub const Site = struct {
                 try out.print("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {d}\r\n{s}Connection: close\r\n\r\n{s}{s}{s}", .{ page[1].len - own_request.len + line.len, page[2], page[1][0..at], line, page[1][at + own_request.len ..] });
                 return out.flush();
             }
-            try out.print("HTTP/1.1 200 OK\r\nContent-Type: {s}\r\nContent-Length: {d}\r\n{s}Connection: close\r\n\r\n{s}", .{ if (std.mem.endsWith(u8, path, ".js")) "text/javascript" else "text/html", page[1].len, page[2], page[1] });
+            const half = page[1].len / 2;
+            try out.print("HTTP/1.1 200 OK\r\nContent-Type: {s}\r\nContent-Length: {d}\r\n{s}Connection: close\r\n\r\n{s}", .{ if (std.mem.endsWith(u8, path, ".js")) "text/javascript" else "text/html", page[1].len, page[2], page[1][0..half] });
+            if (self.isHalved(path)) {
+                try out.flush();
+                while (self.isHalved(path)) std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
+                if (self.cut) return;
+            }
+            try out.writeAll(page[1][half..]);
             return out.flush();
         };
         // No error for a favicon: a failed resource is a Log entry.
@@ -160,6 +171,22 @@ pub const Site = struct {
         std.Io.Threaded.mutexLockUncancelable(&self.lock);
         defer std.Io.Threaded.mutexUnlock(&self.lock);
         self.held = null;
+        self.halved = null;
+    }
+
+    /// From now on an answer for `path` has half of its body, and the rest once `letGo` is
+    /// called - or, with `cut`, ends there then. `path` is BORROWED until then.
+    pub fn holdHalf(self: *Site, path: []const u8, cut: bool) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        self.halved = path;
+        self.cut = cut;
+    }
+
+    fn isHalved(self: *Site, path: []const u8) bool {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        return std.mem.eql(u8, self.halved orelse return false, path);
     }
 
     /// Until a request waits for its answer. False when none came.

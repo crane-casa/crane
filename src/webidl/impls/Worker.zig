@@ -503,6 +503,7 @@ pub fn call_constructor(instance: *runtime.Instance, scriptURL: typedefs.Trusted
             return;
         };
         start.source = fetched.?.source;
+        start.source_type = fetched.?.content_type;
         start.script_url = fetched.?.final_url;
         start.module_fetch_options.response_referrer_policy = if (fetched.?.policy_container) |policy| policy.referrer_policy else .empty;
         // "Initialize a worker global scope's policy container" - this

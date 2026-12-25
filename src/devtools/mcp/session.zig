@@ -21,6 +21,7 @@ const paths_mod = @import("paths.zig");
 const logpoints_mod = @import("logpoints.zig");
 const heap_snapshot_mod = @import("heap_snapshot.zig");
 const tools_mod = @import("tools.zig");
+const downloads_mod = @import("downloads.zig");
 const url_policy_mod = @import("url_policy.zig");
 const TickClock = @import("tick_clock.zig").TickClock;
 
@@ -504,6 +505,8 @@ pub const Session = struct {
     categories: tools_mod.Categories = .{},
     /// Loaded and cached heap snapshots (HeapSnapshotManager).
     heap_snapshots: heap_snapshot_mod.Cache = .{},
+    /// What the pages have downloaded.
+    downloads: downloads_mod.Downloads = .{},
     /// `--blockedUrlPattern` / `--allowedUrlPattern` (url_policy.zig): the
     /// rules every page session gets, as Puppeteer's TargetManager sends
     /// them. OWNED (its compiled patterns).
@@ -557,6 +560,7 @@ pub const Session = struct {
         self.isolated_contexts.deinit(self.allocator);
         if (self.schemas) |*parsed| parsed.deinit();
         self.heap_snapshots.deinit(self.allocator);
+        self.downloads.deinit(self.allocator);
         self.paths.deinit();
         self.url_policy.deinit();
         self.allocator.destroy(self);
@@ -616,6 +620,23 @@ pub const Session = struct {
     pub fn setMaxNavigationSaved(self: *Session, n: u32) void {
         self.max_navigation_saved = n;
         for (self.pages.items) |page| page.keepNavigations(n);
+    }
+
+    /// The pages of a browser context - null: the default one - save what they download from
+    /// now on, and this client hears of it (domains/downloads.zig).
+    pub fn saveDownloads(self: *Session, context_id: ?[]const u8) !void {
+        const options = &self.downloads.options;
+        var params: std.Io.Writer.Allocating = .init(self.allocator);
+        defer params.deinit();
+        try std.json.Stringify.value(.{
+            .browserContextId = context_id,
+            .downloadPath = options.path,
+            .maxFiles = options.max_files,
+            .maxBytes = options.max_bytes,
+        }, .{ .emit_null_optional_fields = false }, &params.writer);
+        var answer = try self.client.call("Browser._craneSaveDownloads", params.written(), "", command_timeout_ms);
+        defer answer.deinit();
+        if (answer.errorMessage()) |message| log.warn("mcp: downloads are not saved: {s}", .{message});
     }
 
     /// Free the closed pages (at a call's start).
@@ -819,6 +840,9 @@ pub const Session = struct {
             }
             return;
         }
+        // The browser session's: every context's downloads (`saveDownloads`).
+        if (std.mem.eql(u8, method, "Browser.downloadWillBegin")) return self.downloads.began(self.allocator, p);
+        if (std.mem.eql(u8, method, "Browser.downloadProgress")) return self.downloads.progress(self.allocator, p);
         // The universe's events: set_logpoints' scripts and resolutions.
         if (session_id.len != 0) for (self.pages.items) |universe_page| {
             const universe = universe_page.debugger_session_id orelse continue;

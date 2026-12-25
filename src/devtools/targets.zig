@@ -56,7 +56,7 @@ pub const TargetType = enum {
 /// renderer processes. The first renderer is the context's `primary`; it
 /// keeps what is the context's and not a renderer's - its Profile and limit,
 /// whether it was made by Target.createBrowserContext, disposeOnDetach, the
-/// download behaviour, the proxy its later renderers start with. A target
+/// proxy its later renderers start with. A target
 /// names the renderer its tab runs on, and every message for the tab goes to
 /// that renderer's side.
 pub const Context = struct {
@@ -90,10 +90,6 @@ pub const Context = struct {
     /// Its Browser's workers' door (worker_relay.zig): the context's
     /// reference, closed when the context is retired.
     door: *worker_relay.WorkerDoor,
-    /// Browser.setDownloadBehavior for this context (the first renderer's).
-    download_behavior: DownloadBehavior = .default,
-    /// OWNED copy of the download path.
-    download_path: ?[]u8 = null,
     disposed: bool = false,
     /// This renderer's Browser crashed (GH #418): its thread ended it, and
     /// its page targets stay listed as crashed (`Target.crashed`) until
@@ -120,8 +116,6 @@ pub const Context = struct {
         return self.primary orelse self;
     }
 };
-
-pub const DownloadBehavior = @FieldType(protocol.Browser.setDownloadBehavior.Params, "behavior");
 
 /// A window's bounds, as Browser.getWindowForTarget reports them: by
 /// default the headless platform's window rect (kit/headless windowRect:
@@ -151,8 +145,13 @@ pub const Target = struct {
     /// (`navigated`): before it, Chrome reports the title "" - and a new
     /// tab's tab target the URL "" (vue-e2e protocol log l.2-18, l.103).
     committed: bool = false,
+    /// The page target of the tab whose page opened this one, while it is
+    /// there, and the frame whose document did (GitHub #1257).
     opener: ?ids.Token = null,
-    opened_by_page: bool = false,
+    opener_frame: ?ids.Token = null,
+    /// It can reach who opened it, as `window.opener` in it: not from a link
+    /// with target=_blank, nor with noopener. As it was when it was opened.
+    has_opener: bool = false,
     /// The tab target of a page target, the page target of a tab target.
     partner: ?*Target = null,
     /// The window it is shown in (one per tab).
@@ -374,6 +373,10 @@ pub const Session = struct {
     /// The contexts in which it set a permission's override (domains/permissions.zig),
     /// which end with it. Devtools thread; OWNED.
     permission_contexts: std.ArrayListUnmanaged(ids.Token) = .empty,
+    /// The contexts whose downloads it said something of (domains/downloads.zig), which
+    /// ends with it, and whether it hears of downloads. Devtools thread; OWNED.
+    download_contexts: std.ArrayListUnmanaged(ids.Token) = .empty,
+    download_events: bool = false,
     /// The server this session belongs to (for handlers).
     server: *anyopaque,
 
@@ -416,7 +419,8 @@ pub fn targetInfo(target: *const Target) protocol.Target.TargetInfo {
         .parentId = if (target.parent_id) |*p| p.slice() else null,
         .parentFrameId = if (target.parent_frame_id) |*p| p.slice() else null,
         .openerId = if (target.opener) |*o| o.slice() else null,
-        .canAccessOpener = target.opener != null and target.opened_by_page,
+        .openerFrameId = if (target.opener_frame) |*f| f.slice() else null,
+        .canAccessOpener = target.opener != null and target.has_opener,
         .browserContextId = target.context.id.slice(),
     };
 }

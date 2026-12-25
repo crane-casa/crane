@@ -16743,6 +16743,13 @@ void v8_FunctionCallbackInfo_KeepInFields(const FunctionCallbackInfo<Value>* inf
     if (object_field >= 0) kept->SetInternalField(object_field, owner);
 }
 
+/// What the receiver of the call `info` keeps in its field `owner_field` is kept by `object`, the wrapper just made of what one of its
+/// attributes is, in the field `object_field`: a controller's reason, which came before its signal did and is the signal's
+/// (`first_signal`, AbortController.zig). The receiver's field is the object's own next (v8_FunctionCallbackInfo_KeepInFields).
+void v8_FunctionCallbackInfo_PassOn(const FunctionCallbackInfo<Value>* info, int owner_field, Global<Object>* object, int object_field) {
+    object->Get(info->GetIsolate())->SetInternalField(object_field, info->This()->GetInternalField(owner_field));
+}
+
 /// The receiver of the call `info` keeps the value that the call's argument `index` is in its field `field`, which its interface's
 /// template gives every wrapper: a controller, the reason it was aborted with before anybody asked for its signal
 /// (AbortController.zig `direct_abort`).
@@ -30416,6 +30423,20 @@ size_t v8_Isolate_YoungSemispace(Isolate* isolate) {
     return 0;
 }
 
+/// [memory_limit] The pages that the isolate's old generation has now: every
+/// space's (HeapSpaceStatistics space_size, Space::CommittedMemory) but the
+/// young generation's two; V8 gives 0 for the read-only one. On the isolate's
+/// thread.
+size_t v8_Isolate_OldGenerationPages(Isolate* isolate) {
+    size_t pages = 0;
+    if (!isolate) return pages;
+    for (size_t i = 0; i < isolate->NumberOfHeapSpaces(); i++) {
+        HeapSpaceStatistics statistics;
+        if (isolate->GetHeapSpaceStatistics(&statistics, i) && strncmp(statistics.space_name(), "new_", 4) != 0) pages += statistics.space_size();
+    }
+    return pages;
+}
+
 /// [memory_limit] The cage budget's epilogue (memory_limit.zig), after every
 /// scavenge, minor mark-sweep and full collection. GCType and
 /// GCCallbackFlags are int-sized enums, so the Zig callback's int
@@ -33675,6 +33696,9 @@ struct CraneInspectorHooks {
     /// `asks` of the constructor template of each interface this isolate has
     /// registered, until it says yes: whether it did.
     bool (*any_interface)(void* host, void* data, bool (*asks)(void* data, Global<FunctionTemplate>* tpl));
+    /// A client's script is about to run in the current context as if the user had just
+    /// acted on its page (V8InspectorClient::beginUserGesture). Null: nothing of it.
+    void (*begin_user_gesture)(void* host);
 };
 
 /// THE agent's inspector (engine section 4.2b): one V8Inspector per isolate
@@ -33818,6 +33842,9 @@ public:
     }
     void runIfWaitingForDebugger(int group) override {
         if (hooks_.run_if_waiting) hooks_.run_if_waiting(hooks_.host, group);
+    }
+    void beginUserGesture() override {
+        if (hooks_.begin_user_gesture) hooks_.begin_user_gesture(hooks_.host);
     }
     Local<Context> ensureDefaultContextInGroup(int group) override {
         if (!hooks_.default_context) return Local<Context>();

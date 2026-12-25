@@ -29,6 +29,7 @@ pub const CapturedBlobEntry = @import("url_record").URLRecord.BlobEntry;
 const fetch_timing = @import("fetch_timing.zig");
 const UserAgentMetadata = @import("user_agent.zig").Metadata;
 const load_priority = @import("load_priority.zig");
+const InternalResponse = @import("response.zig").InternalResponse;
 const address_space = @import("../network/address_space.zig");
 
 /// What a request's client hears of the request's timing once its response
@@ -781,6 +782,12 @@ pub const InternalRequest = struct {
     /// 157 does (Blink `RequestContextType::FAVICON` / `InspectorPageAgent`).
     is_favicon: bool = false,
 
+    /// CDP Network.loadNetworkResource: a client's own load, which has a frame's origin,
+    /// cookies and policies and is no request of the page's: no observer hears of it
+    /// (FetchJob.observer), and no opaque response check keeps its bytes back
+    /// (http_fetch.safelistCheckMayApply).
+    is_devtools_load: bool = false,
+
     /// Fetch "fetch" step 12 appended this request's `Accept` (its value is
     /// the user agent's default for the destination), and step 13 its
     /// `Accept-Language`. Chrome sends a default it adds in another place
@@ -919,6 +926,10 @@ pub const InternalRequest = struct {
     /// navigation ID: CDP's loaderId, and its navigation request's
     /// requestId); 0 for any other request.
     navigation_id: u64 = 0,
+    /// A navigation's: whether `response` to it is a download, which goes on
+    /// by itself once it is handed over (html.downloads). Who watches the
+    /// fetch hears that the navigation ended there (FetchJob.observeHandover).
+    makes_download: ?*const fn (response: *const InternalResponse) bool = null,
     /// The redirect-taint the hops this request's URL list no longer holds
     /// gave it: set when it is not "same-origin". Fetch computes a request's
     /// redirect-taint from its URL list; a copy that keeps only the
@@ -1337,6 +1348,7 @@ pub const InternalRequest = struct {
             .document_resources = self.document_resources,
             .link_preload = self.link_preload,
             .is_favicon = self.is_favicon,
+            .is_devtools_load = self.is_devtools_load,
             .speculative_preload = self.speculative_preload,
             .integrity_violation_reporter = self.integrity_violation_reporter,
             .coep_violation_reporter = self.coep_violation_reporter,
@@ -1371,6 +1383,7 @@ pub const InternalRequest = struct {
             .timing_allow_failed = self.timing_allow_failed,
             .request_id = self.request_id,
             .navigation_id = self.navigation_id,
+            .makes_download = self.makes_download,
             .redirect_tainted = self.redirect_tainted,
             .dropped_urls_site = self.dropped_urls_site,
             .main_frame_navigation = self.main_frame_navigation,
