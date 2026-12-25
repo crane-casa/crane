@@ -375,7 +375,11 @@ test "a BroadcastChannel message to a cached page evicts it instead of running i
     try testing.expectEqual(@as(usize, 1), fixture.cached());
     const posted = try evaluateIn(activeRealm(bc).?, "new BroadcastChannel('bfb').postMessage('hi'); 'posted'");
     testing.allocator.free(posted);
-    try fixture.turn(50);
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the cached page's eviction")) {
+        if (fixture.cached() == 0) break;
+        try fixture.turn(10);
+    }
     try testing.expectEqual(@as(usize, 0), fixture.cached());
     try testing.expect(!realm.hasEngine());
 }
