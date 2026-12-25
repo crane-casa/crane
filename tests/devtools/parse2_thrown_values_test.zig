@@ -39,6 +39,37 @@ const told =
     \\Uncaught | string "observer" | 8:133 | seen
 ;
 
+/// Scripts that do not parse, and throws that take another way out.
+const others =
+    \\<!doctype html><title>others</title><p id=p></p><script>globalThis.left = 0; addEventListener('error', () => { if (++left === 7) console.log('all'); });</script>
+    \\<script>var 1;</script>
+    \\<script>
+    \\const ways = [() => setTimeout('var 2;'), () => { eval('throw "in eval"'); }, () => { try { throw 'first'; } catch (e) { throw e; } }, () => { [1].map(function each() { throw 'mapped'; }); },
+    \\  () => { new Function('var 3;'); }, () => { null.x; }];
+    \\const next = i => setTimeout(function timed() { if (i + 1 < ways.length) next(i + 1); ways[i](); });
+    \\next(0);
+    \\</script>
+;
+
+const others_told =
+    \\Uncaught | error SyntaxError: Unexpected number | 1:12 | no stack
+    \\Uncaught | string "in eval" | 0:0 | eval, ways, timed
+    \\Uncaught | error SyntaxError: Unexpected number | 0:4 | no stack
+    \\Uncaught | string "first" | 3:121 | ways, timed
+    \\Uncaught | string "mapped" | 3:169 | each, ways, timed
+    \\Uncaught | error SyntaxError: Unexpected number | 2:4 | ways, timed
+    \\Uncaught | error TypeError: Cannot read properties of null (reading 'x') | 4:50 | ways, timed
+;
+
+/// Every exception that the client was told of since `start`, a line each.
+fn all(f: *events.Fixture, start: usize) ![]const u8 {
+    const arena = f.arena_state.allocator();
+    var lines: std.ArrayList(u8) = .empty;
+    var from = start;
+    while (f.rec.eventIndex("Runtime.exceptionThrown", f.session, from, &.{})) |i| : (from = i + 1) try lines.print(arena, "{s}{s}", .{ if (lines.items.len == 0) "" else "\n", try said(arena, f.rec.at(i)) });
+    return lines.items;
+}
+
 /// `event`'s text, value, place and the functions of its stack.
 fn said(arena: std.mem.Allocator, event: std.json.Value) ![]const u8 {
     const details = cdp.at(event, "params.exceptionDetails") orelse return error.NoDetails;
@@ -46,7 +77,7 @@ fn said(arena: std.mem.Allocator, event: std.json.Value) ![]const u8 {
     try out.print(arena, "{s} | ", .{cdp.stringAt(details, "text") orelse "no text"});
     if (cdp.at(details, "exception")) |value| {
         try out.appendSlice(arena, cdp.stringAt(value, "subtype") orelse cdp.stringAt(value, "type") orelse "no type");
-        if (cdp.at(value, "value")) |plain| try out.print(arena, " {f}", .{std.json.fmt(plain, .{})}) else if (cdp.stringAt(value, "description")) |words| try out.print(arena, " {s}", .{words});
+        if (cdp.at(value, "value")) |plain| try out.print(arena, " {f}", .{std.json.fmt(plain, .{})}) else if (cdp.stringAt(value, "description")) |words| try out.print(arena, " {s}", .{std.mem.sliceTo(words, '\n')});
     } else try out.appendSlice(arena, "no value");
     try out.print(arena, " | {d}:{d} | ", .{ (cdp.at(details, "lineNumber") orelse return error.NoLine).integer, (cdp.at(details, "columnNumber") orelse return error.NoColumn).integer });
     const frames = cdp.at(details, "stackTrace.callFrames") orelse {
@@ -65,17 +96,25 @@ test "a thrown value that is no Error reaches a client with its value and the st
     try f.start(.{}, &.{.{ "/", page, "" }});
     defer f.stop();
     try f.enable();
-    const arena = f.arena_state.allocator();
     const start = f.rec.log.items.len;
     try f.navigate("/");
     _ = try f.rec.awaitEvent("Runtime.consoleAPICalled", f.session, start, &.{});
     // The report of the last one follows its event: what the page is asked now is answered behind it.
     const heard = try f.evaluate("seen.join(', ')");
-    var lines: std.ArrayList(u8) = .empty;
-    var from = start;
-    while (f.rec.eventIndex("Runtime.exceptionThrown", f.session, from, &.{})) |i| : (from = i + 1) try lines.print(arena, "{s}{s}", .{ if (lines.items.len == 0) "" else "\n", try said(arena, f.rec.at(i)) });
-    try testing.expectEqualStrings(told, lines.items);
+    try testing.expectEqualStrings(told, try all(&f, start));
     try testing.expectEqualStrings("run string 4:9, text string 7:21, 1 number 7:21, undefined undefined 7:21, null object 7:21, [object Object] object 7:21, true boolean 7:21, 10 bigint 7:21, Symbol(s) symbol 7:21, () => 1 function 7:21, listener string 8:50, job string 9:70, observer string 9:134", heard);
+}
+
+test "a script that does not parse, and a throw from eval, from a catch and from a function that the engine called, reach a client whole" {
+    var f: events.Fixture = .{};
+    try f.start(.{}, &.{.{ "/", others, "" }});
+    defer f.stop();
+    try f.enable();
+    const start = f.rec.log.items.len;
+    try f.navigate("/");
+    _ = try f.rec.awaitEvent("Runtime.consoleAPICalled", f.session, start, &.{});
+    try testing.expectEqualStrings("7", try f.evaluate("String(left)"));
+    try testing.expectEqualStrings(others_told, try all(&f, start));
 }
 
 test "a client that asks later is told of a thrown value too, with no stack: V8 takes one while a client listens" {
