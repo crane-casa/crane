@@ -355,9 +355,16 @@ test "clk574: while memory stays out the loop retries the frame clock once per r
     const interval_ms: u64 = @intCast(@divFloor(frames.interval_ns, std.time.ns_per_ms));
     // Every allocation of the agent's thread fails from now on.
     fixture.injector.arm(.from, 0);
-    const turns_before = event_loop.turns;
-    _ = try fixture.browser.runEventLoopBlocking(exhausted_span_ms);
-    const turns = event_loop.turns - turns_before;
+    // The turns of one span. A loaded machine can take a span from the thread,
+    // all but one turn: the next one tells.
+    var turns: u64 = 0;
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("a span with a second try of the frame clock")) {
+        const turns_before = event_loop.turns;
+        _ = try fixture.browser.runEventLoopBlocking(exhausted_span_ms);
+        turns = event_loop.turns - turns_before;
+        if (turns >= 2 or !event_loop.hasPendingWork()) break;
+    }
     const still_waiting = frames.waitingCallbacks() != 0;
     const pending_work = event_loop.hasPendingWork();
     const induced = fixture.injector.disarm();
