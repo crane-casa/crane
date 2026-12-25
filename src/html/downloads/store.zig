@@ -23,12 +23,11 @@ pub const Store = struct {
     lock: std.Io.Mutex = .init,
     /// What a client has said last.
     asked: ?Asked = null,
-    own: ?Own = null,
-    /// Whose `own` is, which goes with it; null for the host's.
-    own_by: ?Client = null,
-    /// The folder of `own`, once it has been needed. OWNED.
-    own_folder: ?[]u8 = null,
-    /// What is saved in it, and what is on its way there.
+    /// Who has asked for a folder of the browser's own: the first who is still there counts.
+    owns: std.ArrayListUnmanaged(Given) = .empty,
+    /// The one in the temporary directory, once it has been needed. OWNED.
+    temporary: ?[]u8 = null,
+    /// What is saved in the browser's own folder, and what is on its way there.
     files: u32 = 0,
     bytes: u64 = 0,
 
@@ -39,6 +38,8 @@ pub const Store = struct {
         folder: []u8,
         by: Client,
     };
+    /// Its folder is OWNED; `by` null: the host.
+    const Given = struct { own: Own, by: ?Client };
     /// Who says it: the id of a client's session.
     pub const Client = [32]u8;
 
@@ -73,8 +74,9 @@ pub const Store = struct {
 
     pub fn deinit(self: *Store) void {
         if (self.asked) |asked| self.allocator.free(asked.folder);
-        if (self.own) |own| if (own.folder) |folder| self.allocator.free(folder);
-        if (self.own_folder) |folder| self.allocator.free(folder);
+        for (self.owns.items) |given| if (given.own.folder) |folder| self.allocator.free(folder);
+        self.owns.deinit(self.allocator);
+        if (self.temporary) |folder| self.allocator.free(folder);
     }
 
     /// What `by` says from now on, of downloads that have not begun; `behavior` null:
@@ -88,16 +90,16 @@ pub const Store = struct {
     }
 
     /// The browser's own folder, from the host as it makes a Browser of the context (`by`
-    /// null), or from a client that saves what the pages of the context download. The first
-    /// counts.
+    /// null), or from a client that saves what the pages of the context download.
     pub fn setOwn(self: *Store, own: Own, by: ?Client) Allocator.Error!void {
         self.acquire();
         defer self.release();
-        if (self.own != null) return;
+        // The host says it with each Browser of the context.
+        if (self.givenBy(by) != null) return;
+        try self.owns.ensureUnusedCapacity(self.allocator, 1);
         var kept = own;
         if (own.folder) |folder| kept.folder = try absolute(self.allocator, folder);
-        self.own = kept;
-        self.own_by = by;
+        self.owns.appendAssumeCapacity(.{ .own = kept, .by = by });
     }
 
     /// `folder` as the path of a file in it begins, for whoever hears of the file: a relative
@@ -118,18 +120,31 @@ pub const Store = struct {
             self.allocator.free(asked.folder);
             self.asked = null;
         };
-        if (self.own_by) |owner| if (std.mem.eql(u8, &owner, &by)) {
-            const own = self.own.?;
-            self.own = null;
-            self.own_by = null;
-            // One in the temporary directory is the next client's too, with what it has.
-            const folder = own.folder orelse return;
-            self.allocator.free(folder);
-            if (self.own_folder) |made| self.allocator.free(made);
-            self.own_folder = null;
-            self.files = 0;
-            self.bytes = 0;
-        };
+        const i = self.givenBy(by) orelse return;
+        const folder = self.owns.orderedRemove(i).own.folder;
+        defer if (folder) |text| self.allocator.free(text);
+        // What was counted is in the folder of the first who is there, and that may be another
+        // now. The one in the temporary directory is one for all, and for who comes yet.
+        const same = if (self.current()) |next| sameFolder(folder, next.folder) else folder == null;
+        if (i != 0 or same) return;
+        self.files = 0;
+        self.bytes = 0;
+    }
+
+    fn givenBy(self: *const Store, by: ?Client) ?usize {
+        for (self.owns.items, 0..) |given, i| {
+            const one = given.by orelse if (by == null) return i else continue;
+            if (std.mem.eql(u8, &one, &(by orelse continue))) return i;
+        }
+        return null;
+    }
+
+    fn current(self: *const Store) ?Own {
+        return if (self.owns.items.len == 0) null else self.owns.items[0].own;
+    }
+
+    fn sameFolder(a: ?[]const u8, b: ?[]const u8) bool {
+        return if (a) |one| std.mem.eql(u8, one, b orelse return false) else b == null;
     }
 
     /// Where a download that begins now is saved, in a folder that is there; `error.TooMany`
@@ -143,7 +158,7 @@ pub const Store = struct {
             try platform.makeDirectoryPath(Str.from(asked.folder));
             return .{ .folder = try allocator.dupe(u8, asked.folder), .named = if (asked.behavior == .allow) .name else .id };
         }
-        const own = self.own orelse return null;
+        const own = self.current() orelse return null;
         if (self.files >= own.max_files) self.recount();
         if (self.files >= own.max_files) return error.TooMany;
         const folder = try allocator.dupe(u8, try self.ownFolder(own));
@@ -156,10 +171,9 @@ pub const Store = struct {
     fn ownFolder(self: *Store, own: Own) platform.Error![]const u8 {
         if (own.folder) |given| {
             try platform.makeDirectoryPath(Str.from(given));
-            if (self.own_folder == null) self.own_folder = try self.allocator.dupe(u8, given);
-            return self.own_folder.?;
+            return given;
         }
-        if (self.own_folder) |folder| {
+        if (self.temporary) |folder| {
             platform.makePrivateDirectory(Str.from(folder)) catch |err| if (err != error.AlreadyExists) return err;
             return folder;
         }
@@ -171,14 +185,14 @@ pub const Store = struct {
         errdefer self.allocator.free(folder);
         // A new one: whoever else writes in the temporary directory has put nothing there.
         try platform.makePrivateDirectory(Str.from(folder));
-        self.own_folder = folder;
+        self.temporary = folder;
         return folder;
     }
 
     /// The browser's own folder is full by what was counted: what has been taken out of it
     /// since makes room.
     fn recount(self: *Store) void {
-        const folder = self.own_folder orelse return;
+        const folder = (self.current() orelse return).folder orelse self.temporary orelse return;
         var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena_state.deinit();
         const arena = arena_state.allocator();
@@ -200,7 +214,7 @@ pub const Store = struct {
     pub fn grow(self: *Store, count: u64) bool {
         self.acquire();
         defer self.release();
-        if (self.own) |own| {
+        if (self.current()) |own| {
             if (count > own.max_bytes -| self.bytes) self.recount();
             if (count > own.max_bytes -| self.bytes) return false;
         }

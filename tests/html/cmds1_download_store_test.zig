@@ -135,6 +135,30 @@ test "a client says where downloads go, and the last that did is heard until it 
     try expectPlace(&store, a, .free_name);
 }
 
+test "the first client who is there says which folder the browser has, and the next when it has gone" {
+    var folder: Folder = .{};
+    try folder.make();
+    defer folder.remove();
+    const arena = folder.arena.allocator();
+    const a = try std.fmt.allocPrint(arena, "{s}/a", .{folder.path});
+    const b = try std.fmt.allocPrint(arena, "{s}/b", .{folder.path});
+    const third: Store.Client = @splat('3');
+    var store: Store = .init(testing.allocator);
+    defer store.deinit();
+    for ([_]Store.Client{ first, second, first, third }, [_][]const u8{ a, a, b, b }) |client, path| try store.setOwn(.{ .folder = path, .max_files = 1 }, client);
+    try expectPlace(&store, a, .free_name);
+    try std.testing.expect(store.grow(3));
+    _ = try folder.save("a/1", "123", .{});
+    try testing.expectError(error.TooMany, store.place(testing.allocator));
+    // One folder, with what is in it.
+    store.forget(first);
+    try testing.expectError(error.TooMany, store.place(testing.allocator));
+    store.forget(second);
+    try expectPlace(&store, b, .free_name);
+    store.forget(third);
+    try testing.expectEqual(null, try store.place(testing.allocator));
+}
+
 test "the browser's own folder has room for so many files and bytes, and what is canceled gives its room back" {
     var folder: Folder = .{};
     try folder.make();
