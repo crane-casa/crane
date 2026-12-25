@@ -33,6 +33,7 @@
 //!   pub fn linkArtifact(module: *std.Build.Module, target: std.Build.ResolvedTarget) void
 //!   pub fn afterTestBuild(b: *std.Build, test_exe: *std.Build.Step.Compile, run: *std.Build.Step.Run, name: []const u8) void
 //!   pub fn installDebugInfo(b: *std.Build, exe: *std.Build.Step.Compile, install: *std.Build.Step.InstallArtifact) void
+//!   pub fn layOut(exe: *std.Build.Step.Compile) void
 //!   pub fn needsStandIns(target: std.Build.ResolvedTarget) bool
 //!   pub fn addStandIns(b: *std.Build, module: *std.Build.Module, target: std.Build.ResolvedTarget) void
 //!
@@ -121,6 +122,11 @@ pub const Facts = struct {
     /// target whose objects have it, for the root build's tools that parse
     /// objects (`object_format_fixtures`); null when it declares none.
     object_format: ?ObjectFormatFixture = null,
+    /// A program that names the functions and lines of a ThreadSanitizer
+    /// report (`external_symbolizer_path`), by its source from the build root,
+    /// where the machine may have none that answers in seconds; null where
+    /// the system comes with one (`symbolizerFor`).
+    symbolizer: ?[]const u8 = null,
     /// The words that name this platform or an operating system it answers
     /// for: what `zig build lint-build` looks for (its `--platform=` keys)
     /// in the root build.zig and the neutral files it imports, written as
@@ -150,6 +156,7 @@ fn checkAdapter(comptime name: []const u8, comptime A: type) void {
     conforms(who, A, "linkArtifact", fn (*std.Build.Module, std.Build.ResolvedTarget) void);
     conforms(who, A, "afterTestBuild", fn (*std.Build, *std.Build.Step.Compile, *std.Build.Step.Run, []const u8) void);
     conforms(who, A, "installDebugInfo", fn (*std.Build, *std.Build.Step.Compile, *std.Build.Step.InstallArtifact) void);
+    conforms(who, A, "layOut", fn (*std.Build.Step.Compile) void);
     conforms(who, A, "needsStandIns", fn (std.Build.ResolvedTarget) bool);
     conforms(who, A, "addStandIns", fn (*std.Build, *std.Build.Module, std.Build.ResolvedTarget) void);
     conforms(who, A, "bind", fn (*std.Build.Module, std.Build.ResolvedTarget, BindRequest) void);
@@ -279,6 +286,17 @@ pub fn afterTestBuild(b: *std.Build, test_exe: *std.Build.Step.Compile, run: *st
     }
 }
 
+/// What a thread-checked test on `target` is given to name the functions and
+/// lines of a report, by its source (`Facts.symbolizer`); null: the runtime
+/// finds the system's own.
+pub fn symbolizerFor(target: std.Target) ?[]const u8 {
+    inline for (comptime std.meta.fieldNames(@TypeOf(adapters))) |name| {
+        const A = @field(adapters, name);
+        if (A.ownsTarget(target)) return A.facts.symbolizer;
+    }
+    return null;
+}
+
 /// What a shipped program's debug information needs beside it when it is
 /// installed, so that a crash on a machine that did not build it names its
 /// source lines (tools/crash_handler.zig prints std.debug's trace), as the
@@ -289,6 +307,18 @@ pub fn installDebugInfo(b: *std.Build, exe: *std.Build.Step.Compile, install: *s
     inline for (comptime std.meta.fieldNames(@TypeOf(adapters))) |adapter| {
         const A = @field(adapters, adapter);
         if (A.ownsTarget(exe.rootModuleTarget())) return A.installDebugInfo(b, exe, install);
+    }
+}
+
+/// Where a shipped program's code goes, as the adapter that answers for the
+/// program's target says: so that the system can map it in large pages, of
+/// which a processor remembers the addresses of far more code (GitHub #790).
+/// Asked of every program that is measured or shipped, so that two builds that
+/// are compared are laid out alike.
+pub fn layOut(exe: *std.Build.Step.Compile) void {
+    inline for (comptime std.meta.fieldNames(@TypeOf(adapters))) |adapter| {
+        const A = @field(adapters, adapter);
+        if (A.ownsTarget(exe.rootModuleTarget())) return A.layOut(exe);
     }
 }
 

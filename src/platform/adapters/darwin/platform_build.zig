@@ -300,6 +300,12 @@ pub fn installDebugInfo(b: *std.Build, exe: *std.Build.Step.Compile, install: *s
     install.step.dependOn(&install_bundle.step);
 }
 
+/// Nothing: a program's code is mapped in the system's pages of 16 KB, to which
+/// the linker aligns each segment.
+pub fn layOut(exe: *std.Build.Step.Compile) void {
+    _ = exe;
+}
+
 /// Its system libraries are found where Zig looks for them: no stand-ins.
 pub fn needsStandIns(target: std.Build.ResolvedTarget) bool {
     _ = target;
