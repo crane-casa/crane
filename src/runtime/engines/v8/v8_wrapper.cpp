@@ -16447,6 +16447,13 @@ void v8_FunctionCallbackInfo_KeepInFields(const FunctionCallbackInfo<Value>* inf
     if (object_field >= 0) kept->SetInternalField(object_field, owner);
 }
 
+/// What the receiver of the call `info` keeps in its field `owner_field` is kept by `object`, the wrapper just made of what one of its
+/// attributes is, in the field `object_field`: a controller's reason, which came before its signal did and is the signal's
+/// (`first_signal`, AbortController.zig). The receiver's field is the object's own next (v8_FunctionCallbackInfo_KeepInFields).
+void v8_FunctionCallbackInfo_PassOn(const FunctionCallbackInfo<Value>* info, int owner_field, Global<Object>* object, int object_field) {
+    object->Get(info->GetIsolate())->SetInternalField(object_field, info->This()->GetInternalField(owner_field));
+}
+
 /// The receiver of the call `info` keeps the value that the call's argument `index` is in its field `field`, which its interface's
 /// template gives every wrapper: a controller, the reason it was aborted with before anybody asked for its signal
 /// (AbortController.zig `direct_abort`).

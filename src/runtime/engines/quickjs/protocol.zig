@@ -943,6 +943,9 @@ pub fn traceValueChecked(_: *Instance, _: JSValue, _: engine.TracedSlot) Error!v
 pub fn valueInPlace(_: *Instance, _: u8) ?Owned {
     return null;
 }
+pub fn keepValueInPlace(_: *Instance, _: u8, _: JSValue) bool {
+    return false;
+}
 pub fn tracedValue(_: *Instance, _: engine.TracedSlot) ?Owned {
     return null;
 }

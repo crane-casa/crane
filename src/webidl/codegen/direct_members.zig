@@ -357,6 +357,7 @@ pub const entries = [_]Entry{
     .{ .definer = "Storage", .member = "getItem" },
     .{ .definer = "AbortController", .member = "abort" },
     .{ .definer = "AbortSignal", .member = "aborted" },
+    .{ .definer = "AbortSignal", .member = "reason" },
     .{ .definer = "AbortSignal", .member = "throwIfAborted" },
     .{ .definer = "EventTarget", .member = "addEventListener" },
     .{ .definer = "EventTarget", .member = "removeEventListener" },

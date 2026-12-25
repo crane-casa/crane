@@ -454,8 +454,22 @@ pub fn traceValueChecked(owner: *Instance, value: engine.JSValue, slot: TracedSl
 /// engine.valueInPlace: what the field `place` of `owner`'s wrapper holds.
 pub fn valueInPlace(owner: *Instance, place: u8) ?engine.Owned {
     invariant.assert(place < owner.vtable.traced_fields, @src());
-    const record = mainRecordOf(owner) orelse return null;
+    const record = mainRecordOf(owner) orelse {
+        if (builtin.mode == .debug) checkOwnerWrapperLive(owner, .{ .name = "a value in a place" });
+        return null;
+    };
     return support.owned(ffi.v8_Object_TracedField(ffi.v8_Isolate_GetCurrent() orelse return null, record.handle(), place) orelse return null);
+}
+
+/// engine.keepValueInPlace: the field `place` of `owner`'s wrapper holds `value` from here.
+pub fn keepValueInPlace(owner: *Instance, place: u8, value: engine.JSValue) bool {
+    invariant.assert(place < owner.vtable.traced_fields, @src());
+    const record = mainRecordOf(owner) orelse return false;
+    const held = support.handleOf(value) orelse support.lentWrapper(switch (value) {
+        .instance => |instance| instance,
+        else => return false,
+    }) orelse return false;
+    return ffi.v8_Object_SetTracedField(ffi.v8_Isolate_GetCurrent() orelse return false, record.handle(), place, held);
 }
 
 /// engine.tracedValue: the private property `traceValue` set on `owner`'s

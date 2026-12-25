@@ -5263,6 +5263,9 @@ pub extern fn v8_Object_TracedField(isolate: *Isolate, owner: *Object, field: c_
 /// The receiver of the call `info` keeps `object`, the wrapper just made of what one of its [SameObject] attributes is, in its internal field
 /// `owner_field`, and `object` the receiver in `object_field`, or with -1 not. Inside a callback; both have the fields.
 pub extern fn v8_FunctionCallbackInfo_KeepInFields(info: *const FunctionCallbackInfo, owner_field: c_int, object: *Object, object_field: c_int) void;
+/// What the receiver of the call `info` has in its internal field `owner_field` is in the field `object_field` of `object` from here as well: a
+/// value that `object`, whose place `owner_field` is to be, takes over. Inside a callback; both have the fields.
+pub extern fn v8_FunctionCallbackInfo_PassOn(info: *const FunctionCallbackInfo, owner_field: c_int, object: *Object, object_field: c_int) void;
 /// The items of argument `index` of the call `info`, an Array that iterates by default and has `room` of them at most, each a value of its
 /// own: tagged addresses, valid until the next thing that can collect. How many, or -1 for any other value. Runs nothing.
 pub extern fn v8_FunctionCallbackInfo_ArgumentItems(info: *const FunctionCallbackInfo, index: c_int, items: [*]usize, room: c_int) c_int;

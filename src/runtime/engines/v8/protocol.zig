@@ -1842,6 +1842,7 @@ pub const traceChildFromWrappers = protocol_tracing.traceChildFromWrappers;
 pub const forgetTracedChild = protocol_tracing.forgetTracedChild;
 pub const traceValueChecked = protocol_tracing.traceValueChecked;
 pub const valueInPlace = protocol_tracing.valueInPlace;
+pub const keepValueInPlace = protocol_tracing.keepValueInPlace;
 pub const tracedValue = protocol_tracing.tracedValue;
 pub const joinOpaqueRoot = @import("wrapper_cache.zig").joinOpaqueRoot;
 pub const leaveOpaqueRoot = @import("wrapper_cache.zig").leaveOpaqueRoot;
