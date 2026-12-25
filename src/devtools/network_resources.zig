@@ -16,6 +16,10 @@
 //! committing navigation's (InspectorNetworkAgent::DidCommitLoad ->
 //! NetworkResourcesData::Clear(loader id)).
 //!
+//! The limits count bytes, as Blink's do, so what a body takes has to stay near its
+//! bytes (GitHub #1473): one that is whole takes no more, and one that still
+//! arrives has little room before it.
+//!
 //! Browser thread only; the session's allocator.
 
 const std = @import("std");
@@ -161,15 +165,25 @@ pub const NetworkResources = struct {
             return;
         }
         if (!self.ensureFreeSpace(bytes.len) or r.evicted) return;
-        r.content.appendSlice(self.allocator, bytes) catch {
-            self.evict(r);
-            return;
-        };
+        const len = r.content.items.len + bytes.len;
+        if (len > r.content.capacity) {
+            // Room before it, so that a body that comes in small pieces is not
+            // copied for each: half as much again, and of a large one, which the
+            // allocator moves without a copy, a sixteenth.
+            const room = len + @min(len / 2, @max(small_body, len / 16));
+            r.content.ensureTotalCapacityPrecise(self.allocator, @intCast(@min(room, self.max_resource))) catch return self.evict(r);
+        }
+        r.content.appendSliceAssumeCapacity(bytes);
         self.content_size += bytes.len;
     }
 
+    const small_body = 256 * 1024;
+
+    /// The body is whole: it takes what its bytes do.
     pub fn finished(self: *NetworkResources, id: u64) void {
-        if (self.by_id.getPtr(id)) |r| r.finished = true;
+        const r = self.by_id.getPtr(id) orelse return;
+        r.finished = true;
+        r.content.shrinkAndFree(self.allocator, r.content.items.len);
     }
 
     pub fn body(self: *const NetworkResources, id: u64) Body {
@@ -275,6 +289,33 @@ test "past the per-resource limit a body is evicted; the oldest content makes ro
     res.addData(4, "!");
     try testing.expect(res.body(2) == .evicted);
     try testing.expectEqualStrings("vwxyz", res.body(3).content.bytes);
+}
+
+test "a body takes what its bytes do once it is whole, and little more while it arrives" {
+    var counted: testing.FailingAllocator = .init(testing.allocator, .{});
+    var res = resourcesFor(counted.allocator(), 24 << 20, 16 << 20);
+    defer res.deinit();
+    const piece: [8000]u8 = @splat('x');
+    var moved: usize = 0;
+    for (0..3) |id| {
+        try res.requestWillBeSent(id, 0, null, null);
+        try res.responseReceived(id, "text/plain", "");
+        // 9 MiB of it: two of them are kept, and a third takes the place of the first.
+        for (0..(9 << 20) / piece.len) |_| {
+            const place = res.by_id.getPtr(id).?.content.items.ptr;
+            res.addData(id, &piece);
+            if (res.by_id.getPtr(id).?.content.items.ptr != place) moved += 1;
+            const held = counted.allocated_bytes - counted.freed_bytes;
+            try testing.expect(held <= res.content_size + @max(256 * 1024, res.content_size / 16) + 4096);
+        }
+        res.finished(id);
+        // The records of three requests are the rest.
+        try testing.expect(counted.allocated_bytes - counted.freed_bytes <= res.content_size + 4096);
+    }
+    try testing.expect(res.body(0) == .evicted);
+    try testing.expectEqual(res.content_size, res.body(1).content.bytes.len + res.body(2).content.bytes.len);
+    // 3,538 pieces, and a hundredth as many places.
+    try testing.expect(moved < 3 * 80);
 }
 
 test "a main-frame commit keeps only the committing navigation's records" {

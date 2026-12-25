@@ -57,6 +57,8 @@ tail -f ~/crane-mcp.log
 
 The daemon (`crane` without `--mcp`) serves MCP at `http://127.0.0.1:9223/mcp` beside CDP, so several agents - or an agent and Playwright - can share one browser. Every request carries the bearer token the daemon prints on start (`Authorization: Bearer <token>`): any program on the machine can reach a loopback port, and a web page can reach it through DNS rebinding, so the token is what keeps them from driving your browser.
 
+A client that comes to a browser that is already open finds what its pages have asked for since they were loaded (`list_network_requests`). The bodies of the answers are kept from the first client on, up to 200 MB for each page, and not before: `get_network_request` says of an earlier one that it is not available. With `--mcp-port=off` there is no server and nothing is kept.
+
 In Claude Code:
 
 ```bash
