@@ -43,21 +43,24 @@
 //! what may be issued back into the order of its addresses (`putInOrder`). PartitionAlloc sorts a span's free slots so, by a
 //! bit for each (Chromium's partition_page.cc, SlotSpanMetadata::SortFreelist).
 //!
-//! HOW MANY WAIT, AND UNTIL WHEN. As many as the maker made in the busiest of its last three periods (`busiest`), a period being
-//! what lies between two safe points that free a collection's dead, beside the newest, which nobody may take. What waits stays through such a safe point (`open`), and what
-//! that one's dead leave fills it up to that number. So a page that goes on asks the heap for next to none, whenever its
-//! collections come: one right behind another, a full one in the middle of what the page is making, or one whose dead are freed in
-//! slices with script between them (`openMore`): each slice has room for what the maker took since the one before. What one
-//! collection found that has to wait for a callback's end joins so too, late as it comes. And what waits is never more than the
-//! page made between two collections: a maker that stops has it for three more periods. (What a maker does not take by the next safe
-//! point is no sign that it wants less: a page that drops 200,000 texts in each of its tasks has a third of its dead only when the
-//! task is over. Given back there, they and as many new ones went through the heap: 1,500 to 2,200 instructions a text, for 1,180
-//! where nothing came between; GitHub #1075.)
+//! HOW MANY WAIT, AND UNTIL WHEN. As many as the maker made in the busiest of its last three periods (`busiest`), beside the
+//! newest, which nobody may take yet. A period is what lies between two safe points that free a collection's dead. What waits
+//! stays through such a safe point (`open`), and what that one's dead leave fills it up to that number. So a page that goes
+//! on asks the heap for next to none, whenever its collections come: one right behind another, a full one in the middle of
+//! what the page is making, or one whose dead are freed in slices with script between them (`openMore`), each of which has
+//! room for what the maker took since the one before. What a collection found that has to wait for a callback's end joins so
+//! too, late as it comes. And what waits is never more than the page made between two collections: a maker that stops has it
+//! for three more periods.
 //!
-//! A safe point that frees fewer than an eighth of what waits is in the middle of a period, not at its end: those few join the others
-//! (`openFor`; GitHub #758). What goes back to the heap is what waited longest. All of it goes at the first idle turn, with a release of memory, when the maker lets go (`letGo`),
-//! after which only what it makes from there leaves any, and when several collections came one after another and nobody took any or
-//! left any between them (`Busy.collectionOver`): the page does something else now.
+//! (That a maker did not take what waits by the next safe point is no sign that it wants less. A page that drops 200,000
+//! texts in each of its tasks has a third of its dead only when the task is over. Given back there, they and as many new ones
+//! went through the heap: 1,500 to 2,200 instructions a text, for 1,180 where nothing came between; GitHub #1075.)
+//!
+//! A safe point that frees fewer than an eighth of what waits is in the middle of a period, not at its end: those few join
+//! the others (`openFor`; GitHub #758). What goes back to the heap is what waited longest. All of it goes at the first idle
+//! turn, with a release of memory, when the maker lets go (`letGo`), after which only what it makes from there leaves any,
+//! and when several collections came one after another and nobody took any or left any between them (`Busy.collectionOver`):
+//! the page does something else now.
 //!
 //! OBJECTS THAT ARE NO NODES leave theirs so too (`DeadObjectStorage`; dead_objects.zig): an Instance slot and a block of the
 //! engine's word and the State (SlabAllocator), kept side by side here, and each in the order of its own addresses when they
