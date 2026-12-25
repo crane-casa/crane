@@ -363,6 +363,24 @@ fn documentUrlOf(arena: Allocator, who: Attribution, request: *const InternalReq
     return frames.documentUrl(arena, document) catch "";
 }
 
+/// What the page reads the script or the style sheet in that `request` is for,
+/// where that names no encoding (body_text.zig Source.page): a classic script's
+/// is its element's or its document's, and a module's UTF-8. Null for any other
+/// request.
+fn pageEncodingOf(who: Attribution, request: *const InternalRequest) ?@import("body_text.zig").Encoding {
+    switch (events.resourceTypeOf(request)) {
+        // A script that is loaded ahead of its element knows only the document.
+        .Script => if (!request.link_preload) return request.no_cors_javascript_fallback_encoding,
+        .Stylesheet => if (request.environment_encoding) |encoding| return encoding,
+        else => return null,
+    }
+    const encodings = html.parser.encoding_sniffing;
+    const document = who.document orelse return encodings.utf_8;
+    var name = @import("interfaces").Document.get_characterSet(document) catch return encodings.utf_8;
+    defer name.deinit(document.ctx.allocator);
+    return encodings.lookup(name.asSlice()) orelse encodings.utf_8;
+}
+
 /// The Network.RequestId text of `id`, as `session` (any session of the
 /// Browser) prints it: a navigation request's is its loaderId
 /// (frames.loaderToken - Chrome's loaderId IS the navigation request's
@@ -491,10 +509,11 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
     var loader_buffer: [32]u8 = undefined;
     var frame_buffer: [32]u8 = ids.frameId(side.token, who.frame).text;
     const document_url = documentUrlOf(arena, who, request);
+    const page_encoding = pageEncodingOf(who, request);
     for (sessions) |s| {
         // The session keeps the request's record (its post data) for
         // getRequestPostData and its body to come.
-        if (s.states.Network.resources) |*res| res.requestWillBeSent(id, who.loader, post_bytes) catch {};
+        if (s.states.Network.resources) |*res| res.requestWillBeSent(id, who.loader, post_bytes, page_encoding) catch {};
         const n_request = requestOf(arena, request, s.states.Network.max_post_data_size) catch continue;
         s.emit(N.requestWillBeSent, .{
             .requestId = requestIdText(s, id, &id_buffer),

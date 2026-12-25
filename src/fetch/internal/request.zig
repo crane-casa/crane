@@ -644,6 +644,12 @@ pub const InternalRequest = struct {
     /// static table entry; UTF-8 unless set.
     no_cors_javascript_fallback_encoding: *const encoding.Encoding = encoding.UTF_8,
 
+    /// CSS Syntax 3 "environment encoding" of the style sheet that this is
+    /// for: what it is read in where neither its response nor itself names an
+    /// encoding. A static table entry; null where nobody said it. For who
+    /// observes the request, and tells the body as its page has it.
+    environment_encoding: ?*const encoding.Encoding = null,
+
     /// Destination type
     destination: Destination = .empty,
 
@@ -1316,6 +1322,7 @@ pub const InternalRequest = struct {
             .initiator = self.initiator,
             .no_cors_media_request_state = self.no_cors_media_request_state,
             .no_cors_javascript_fallback_encoding = self.no_cors_javascript_fallback_encoding,
+            .environment_encoding = self.environment_encoding,
             .destination = self.destination,
             .priority = self.priority,
             .internal_priority = self.internal_priority,

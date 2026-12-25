@@ -86,6 +86,8 @@ const ids = @import("ids.zig");
 const WorkerRelay = @import("worker_relay.zig").WorkerRelay;
 const WorkerSession = @import("worker_session.zig").WorkerSession;
 const TombstoneGuard = @import("infra").tombstones.TombstoneGuard;
+/// What a worker reads a script in (HTML "fetch a classic worker-imported script").
+const utf_8 = @import("html").parser.encoding_sniffing.utf_8;
 
 const observer = fetch.network.observer;
 const CacheBypass = observer.CacheBypass;
@@ -248,7 +250,7 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
     for (list) |s| {
         // The session keeps the request's record for getRequestPostData
         // and its body to come.
-        if (s.network.resources) |*res| res.requestWillBeSent(id, 0, post_bytes) catch {};
+        if (s.network.resources) |*res| res.requestWillBeSent(id, 0, post_bytes, if (events.resourceTypeOf(request) == .Script) utf_8 else null) catch {};
         const n_request = events.requestOf(arena, request, s.network.max_post_data_size) catch continue;
         // No frameId, loaderId "", the worker script's URL as documentURL
         // (result-chrome-4.txt).

@@ -1194,6 +1194,7 @@ fn startFetchOrFail(load: *Load, url: []const u8, parent: ?*Sheet, import_index:
     request.credentials_mode = if (cors == .anonymous) .same_origin else .include;
     request.use_url_credentials = true;
     request.render_blocking = load.fetch_render_blocking;
+    if (destination == .style) request.environment_encoding = sheetEnvironmentEncoding(sheet);
     // "Set request's referrer policy to options's referrer policy."
     request.referrer_policy = options.referrer_policy;
     // HTML "create a link request", steps 6-7 and 10: the link's integrity,
