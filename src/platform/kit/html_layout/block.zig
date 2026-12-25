@@ -627,7 +627,7 @@ fn throughRatio(style: *const LayoutStyle, length: f64, across: bool, extra_h: f
 
 /// The content height an auto height takes from the content width through
 /// the preferred aspect ratio.
-fn ratioHeight(style: *const LayoutStyle, content_width: f64, extra_h: f64, extra_v: f64) ?f64 {
+pub fn ratioHeight(style: *const LayoutStyle, content_width: f64, extra_h: f64, extra_v: f64) ?f64 {
     if (style.aspect_ratio <= 0) return null;
     return @max(0, style_mod.bounded((content_width + extra_h) / style.aspect_ratio) - extra_v);
 }
@@ -889,16 +889,24 @@ noinline fn takesHeight(ctx: *Context, index: Index, available: *const Available
 
 /// An item of whose height box `index` has a percentage, or is moved by one, is
 /// told so (`takesHeight`).
-pub fn readsHeight(tree: *const Tree, index: Index) void {
+pub fn readsHeight(ctx: *const Context, index: Index) void {
+    const tree = ctx.tree;
     const style = tree.get(index).style;
     if (!style.height.has_percent and !style.min_height.has_percent and !style.max_height.has_percent and
         (style.position != .relative or (!style.inset[top].has_percent and !style.inset[bottom].has_percent))) return;
-    // An anonymous block and an inline box are ignored by a percentage in them.
     var at = tree.get(index).parent;
-    while (at != box_tree.none and (tree.get(at).kind == .anonymous_block or tree.get(at).kind == .inline_box)) at = tree.get(at).parent;
-    if (at != box_tree.none) if (tree.itemOf(at)) |item| {
-        item.reads_height = true;
-    };
+    while (at != box_tree.none) : (at = tree.get(at).parent) {
+        const around = tree.get(at);
+        // An anonymous block and an inline box are ignored by a percentage in them.
+        if (around.kind == .anonymous_block or around.kind == .inline_box) continue;
+        if (tree.itemOf(at)) |item| if (!item.reads_height) {
+            item.reads_height = true;
+            tree.heights_read +%= 1;
+        };
+        // Quirks Mode 3.5: a `height` goes past a block that has none of its own.
+        if (ctx.quirks != .quirks or !style.height.has_percent or !passesQuirkHeight(around)) return;
+        if (around.style.height.kind == .length and !around.style.height.has_percent) return;
+    }
 }
 
 /// A box's layout while its contents are laid out: what its end needs of its
@@ -931,6 +939,9 @@ pub const Midway = struct {
     content_height: f64,
     /// Its last line's end, where a block in an inline box comes after it.
     lines_end: ?f64,
+    /// The margin that ends its blocks and that is in it for its own height alone: it is
+    /// below what it would be of itself.
+    margin_below: f64,
     specified_height: ?f64,
     ratio_height: ?f64,
     floats_before: usize,
@@ -955,7 +966,7 @@ pub const Midway = struct {
         level.unfinished = ctx.unfinished;
         // The line that it is on is by its baseline, which only a layout says.
         if (box.kind == .atomic_inline) ctx.measuring = false;
-        if (tree.items.items.len != 0) readsHeight(tree, index);
+        if (tree.items.items.len != 0) readsHeight(ctx, index);
         const given = givenTo(tree, index);
         const given_width: ?f64 = numberOrNull(given.width);
         const given_height: ?f64 = numberOrNull(given.height);
@@ -989,7 +1000,7 @@ pub const Midway = struct {
         // (An anonymous box is ignored by a percentage in it, CSS 2 9.2.1.1: that is of
         // what the box is in.)
         const ignored = box.kind == .anonymous_block;
-        const known: Known = .{ .box = index, .height = if (ignored) available.height else known_height, .quirk_height = known_height orelse if (passesQuirkHeight(box)) available.quirk_height else null };
+        const known: Known = if (ignored) .{ .box = index, .height = available.height, .quirk_height = available.quirk_height } else .{ .box = index, .height = known_height, .quirk_height = known_height orelse if (passesQuirkHeight(box)) available.quirk_height else null };
         const sizes: ?Intrinsic = if (box.replaced == .no and isHeldByContents(style) and (given_width == null or growsWithContents(style)))
             // (What its contents take where its height is known is what the ratio says.)
             (if (style.aspect_ratio > 0 and known_height != null) evenly(ratioWidth(style, known_height.?, extra_h, extra_v)) else bothByRatio(style, try widthsAs(ctx, known), height_basis, extra_h, extra_v))
@@ -1080,7 +1091,7 @@ pub const Midway = struct {
             // walk here; an auto-height block container passes its own
             // ancestor's on; anything else (absolutely positioned, not a block
             // container, a table cell) stops it at auto.
-            .quirk_height = definite_height orelse known.quirk_height,
+            .quirk_height = if (ignored) available.quirk_height else definite_height orelse known.quirk_height,
             .baseline = askedInside(box, available.baseline),
             .clamp = if (shares) available.clamp else null,
         };
@@ -1102,6 +1113,7 @@ pub const Midway = struct {
         level.content_height = replaced_height orelse 0;
         if (box.replaced != .no) box.baseline = replaced.baseline(box, tree.naturals.get(index), replaced_height.?) orelse std.math.nan(f64);
         level.lines_end = null;
+        level.margin_below = 0;
         level.frame_v = frame_v;
         level.extra_v = extra_v;
         level.specified_height = specified_height;
@@ -1143,7 +1155,7 @@ pub const Midway = struct {
         level.content_height = lines.height;
         if (lines.baseline) |b| box.baseline = border[top] + box.padding[top] + b;
         if (lines.flow) |*flow| {
-            level.content_height = level.flowEnds(index, flow);
+            level.content_height = level.flowEnds(index, box, flow);
             level.lines_end = lines.lines_end;
         } else if (level.cutOff(index)) |cut| {
             cut.whole = lines.height;
@@ -1175,8 +1187,9 @@ pub const Midway = struct {
         return clamp.endOf(index);
     }
 
-    /// How high the content of `index` is whose blocks came to `flow`: what of it is shown, where a line-clamp container cuts it off.
-    fn flowEnds(level: *Midway, index: Index, flow: *const FlowResult) f64 {
+    /// How high the content of `box` is whose blocks came to `flow`: what of it is shown, where a line-clamp container cuts it off.
+    fn flowEnds(level: *Midway, index: Index, box: *const Box, flow: *const FlowResult) f64 {
+        if (level.specified_height != null and !level.bfc and box.padding[bottom] == 0 and box.border()[bottom] == 0) level.margin_below = flow.trailing.sum();
         const cut = level.cutOff(index) orelse return endFlow(flow.*, level.bottom_separated, level.may_collapse_through, &level.result);
         var result = level.result;
         cut.whole = endFlow(flow.*, level.bottom_separated, level.may_collapse_through, &result);
@@ -1200,7 +1213,7 @@ pub const Midway = struct {
             box.baseline = if (level.flow.baseline) |b| b + border[top] + box.padding[top] else std.math.nan(f64);
         } else if (level.contents == .blocks) {
             const flow = &level.flow;
-            content_height = level.flowEnds(index, flow);
+            content_height = level.flowEnds(index, box, flow);
             const baseline = if (level.cutOff(index)) |cut| cut.baseline else flow.baseline;
             box.baseline = if (baseline) |b| b + border[top] + box.padding[top] else std.math.nan(f64);
             // A list item that has blocks and none of them a line: the box is as
@@ -1223,8 +1236,9 @@ pub const Midway = struct {
         // floats; but those of a line-clamp container "do not introduce any
         // clearance that would make the line-clamp container increase its height"
         // (CSS Overflow 4 5.3.1), whether it cuts anything off or not (Chrome, and
-        // WPT css-overflow/line-clamp/line-clamp-with-floats-016 and -017).
-        if (bfc and level.specified_height == null and style.line_clamp == 0) if (own_floats.lowest()) |bottom_edge| {
+        // WPT css-overflow/line-clamp/line-clamp-with-floats-016 and -017). (What a
+        // box would be of itself contains them too, for one that is held by that.)
+        if (bfc and (level.specified_height == null or isHeldHigh(style)) and style.line_clamp == 0) if (own_floats.lowest()) |bottom_edge| {
             content_height = @max(content_height, bottom_edge);
         };
         const contents_height = content_height;
@@ -1299,11 +1313,21 @@ pub const Midway = struct {
         var height = level.specified_height orelse contained(box, contents);
         // CSS Sizing 4 4.3: its automatic minimum is what its contents take.
         if (level.ratio_height) |h| height = if (style.min_height.kind == .auto and !style_mod.scrolls(style.overflow_y)) @max(height, h) else h;
-        height = style_mod.clamp(style, height, style.min_height, style.max_height, available.height, level.extra_v);
+        height = withinHeight(style, height, available.height, level.extra_v, level.ofItself(box, contents));
         // Quirks Mode 3.6 and 3.7: the root fills the viewport, the body the
         // root - each at least its normal size.
         if (quirkFill(ctx, index, available.*)) |high| height = @max(height, high - level.frame_v);
         return height;
+    }
+
+    /// What `min-content` and its like say of its least or its largest height, null for a
+    /// box that has none of them: as high as it would be of itself, with `contents` so high.
+    fn ofItself(level: *const Midway, box: *const Box, contents: f64) ?f64 {
+        const style = box.style;
+        // (A replaced one's height is held by its own: replaced.zig.)
+        if (!isHeldHigh(style) or box.replaced != .no) return null;
+        const extra_h = style_mod.sizingExtra(style, box.padding, box.border(), true);
+        return level.ratio_height orelse ratioHeight(style, level.child_available.width, extra_h, level.extra_v) orelse contained(box, contents - level.margin_below);
     }
 
     /// CSS Contain 2 3.2: size containment lays the contents out but sizes the box
@@ -1995,6 +2019,22 @@ pub fn within(style: *const LayoutStyle, width: f64, basis: ?f64, extra: f64, si
     const held = @min(width, most);
     const least = if (isNamed(style.min_width)) ofContents(own, room, style.min_width.kind) else style_mod.clamp(style, held, style.min_width, .{ .kind = .none }, basis, extra);
     return @max(held, least, if (growsWithContents(style)) own.min else 0);
+}
+
+/// Whether the least or the largest height of a box of `style` is of what is in it.
+pub fn isHeldHigh(style: *const LayoutStyle) bool {
+    return isNamed(style.min_height) or isNamed(style.max_height);
+}
+
+/// `height`, of the content box of a box of `style`, held to its largest and then to its
+/// least one (CSS 2 10.7), percentages of `basis`. `own`, for one that `isHeldHigh`: how
+/// high it is of itself, which `min-content`, `max-content` and `fit-content` are (CSS
+/// Sizing 3 3.2: "for a box's block size ... equivalent to its automatic size"; Chrome.
+/// Firefox has no limit there).
+pub fn withinHeight(style: *const LayoutStyle, height: f64, basis: ?f64, extra: f64, own: ?f64) f64 {
+    const itself = own orelse return style_mod.clamp(style, height, style.min_height, style.max_height, basis, extra);
+    const held = if (isNamed(style.max_height)) @min(height, itself) else style_mod.clamp(style, height, .{}, style.max_height, basis, extra);
+    return if (isNamed(style.min_height)) @max(held, itself) else style_mod.clamp(style, held, style.min_height, .{ .kind = .none }, basis, extra);
 }
 
 pub const Intrinsic = struct { min: f64 = 0, max: f64 = 0 };

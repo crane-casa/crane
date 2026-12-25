@@ -556,3 +556,396 @@ test "an item with an aspect ratio in a column that is as wide as its contents (
         },
     });
 }
+
+test "what `min-content` and its like say of the least or the largest width of a picture is the width that its height gives it (CSS Sizing 3 5.1)" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "max-width: min-content",
+            .page =
+            \\<canvas t=c width=40 height=20 style="width:200px;max-width:min-content;display:block"></canvas>
+            ,
+            .browser = "c=0,0,40,20",
+        },
+        .{
+            .what = "max-width: max-content",
+            .page =
+            \\<canvas t=c width=40 height=20 style="width:200px;max-width:max-content;display:block"></canvas>
+            ,
+            .browser = "c=0,0,40,20",
+        },
+        .{
+            .what = "max-width: fit-content",
+            .page =
+            \\<canvas t=c width=40 height=20 style="width:200px;max-width:fit-content;display:block"></canvas>
+            ,
+            .browser = "c=0,0,40,20",
+        },
+        .{
+            .what = "max-width: fit-content, with a height",
+            .page =
+            \\<canvas t=c width=40 height=20 style="width:200px;max-width:fit-content;height:10px;display:block"></canvas>
+            ,
+            .browser = "c=0,0,20,10",
+        },
+        .{
+            .what = "min-width: min-content",
+            .page =
+            \\<canvas t=c width=40 height=20 style="width:10px;min-width:min-content;display:block"></canvas>
+            ,
+            .browser = "c=0,0,40,20",
+        },
+        .{
+            .what = "min-width: max-content, with a height",
+            .page =
+            \\<canvas t=c width=40 height=20 style="width:10px;min-width:max-content;height:50px;display:block"></canvas>
+            ,
+            .browser = "c=0,0,100,50",
+        },
+        .{
+            .what = "max-width, box-sizing",
+            .page =
+            \\<canvas t=c width=40 height=20 style="width:200px;max-width:min-content;padding:5px;border:1px solid;box-sizing:border-box;display:block"></canvas>
+            ,
+            .browser = "c=0,0,52,32",
+        },
+        .{
+            .what = "max-width, box-sizing, with a height",
+            .page =
+            \\<canvas t=c width=40 height=20 style="width:200px;max-width:min-content;height:32px;padding:5px;border:1px solid;box-sizing:border-box;display:block"></canvas>
+            ,
+            .browser = "c=0,0,52,32",
+        },
+        .{
+            .what = "max-width, no width",
+            .page =
+            \\<canvas t=c width=40 height=20 style="max-width:min-content;height:30px;max-height:10px;display:block"></canvas>
+            ,
+            .browser = "c=0,0,20,10",
+        },
+        .{
+            .what = "a frame, max-width",
+            .page =
+            \\<iframe t=c style="width:400px;max-width:min-content;border:0;display:block"></iframe>
+            ,
+            .browser = "c=0,0,300,150",
+        },
+        .{
+            .what = "a frame, min-width",
+            .page =
+            \\<iframe t=c style="width:10px;min-width:max-content;border:0;display:block"></iframe>
+            ,
+            .browser = "c=0,0,300,150",
+        },
+        .{
+            .what = "width: min-content",
+            .page =
+            \\<canvas t=c width=40 height=20 style="width:min-content;height:100px;display:block"></canvas>
+            ,
+            .browser = "c=0,0,200,100",
+        },
+        .{
+            .what = "wider than what it is in",
+            .page =
+            \\<canvas t=c width=500 height=20 style="width:fit-content;display:block"></canvas>
+            ,
+            .browser = "c=0,0,500,20",
+        },
+        .{
+            .what = "wider than what it is in, max-width",
+            .page =
+            \\<canvas t=c width=500 height=20 style="max-width:fit-content;display:block"></canvas>
+            ,
+            .browser = "c=0,0,500,20",
+        },
+        .{
+            .what = "item of a row",
+            .page =
+            \\<div style="display:flex"><canvas t=c width=40 height=20 style="width:200px;max-width:min-content"></canvas></div>
+            ,
+            .browser = "c=0,0,40,20",
+        },
+        .{
+            .what = "item of a row that grows",
+            .page =
+            \\<div style="display:flex"><canvas t=c width=40 height=20 style="flex:1;max-width:min-content"></canvas></div>
+            ,
+            .browser = "c=0,0,40,20",
+        },
+        .{
+            .what = "item of a row that shrinks",
+            .page =
+            \\<div style="display:flex;width:30px"><canvas t=c width=40 height=20 style="flex:1;min-width:min-content"></canvas></div>
+            ,
+            .browser = "c=0,0,40,20",
+        },
+        .{
+            .what = "item of a column",
+            .page =
+            \\<div style="display:flex;flex-direction:column"><canvas t=c width=40 height=20 style="width:200px;max-width:min-content"></canvas></div>
+            ,
+            .browser = "c=0,0,40,20",
+        },
+        .{
+            .what = "item of a column that grows",
+            .page =
+            \\<div style="display:flex;flex-direction:column;height:100px"><canvas t=c width=40 height=20 style="flex:1;width:200px;max-width:min-content"></canvas></div>
+            ,
+            .browser = "c=0,0,200,100",
+        },
+        .{
+            .what = "stretched in a column",
+            .page =
+            \\<div style="display:flex;flex-direction:column"><canvas t=c width=40 height=20 style="max-width:min-content"></canvas></div>
+            ,
+            .browser = "c=0,0,40,20",
+        },
+        .{
+            .what = "item of a column, min-width",
+            .page =
+            \\<div style="display:flex;flex-direction:column"><canvas t=c width=40 height=20 style="min-width:max-content;width:10px"></canvas></div>
+            ,
+            .browser = "c=0,0,40,20",
+        },
+        .{
+            .what = "in a float",
+            .page =
+            \\<div style="float:left" t=f><canvas t=c width=40 height=20 style="width:200px;max-width:min-content;display:block"></canvas></div>
+            ,
+            .browser = "f=0,0,40,20 | c=0,0,40,20",
+        },
+        .{
+            .what = "in a float, in percent",
+            .page =
+            \\<div style="float:left" t=f><canvas t=c width=40 height=20 style="width:100%;max-width:min-content;display:block"></canvas></div>
+            ,
+            .browser = "f=0,0,40,20 | c=0,0,40,20",
+        },
+        .{
+            .what = "absolute",
+            .page =
+            \\<div style="position:absolute;height:100px;width:200px"><canvas t=c width=40 height=20 style="width:200px;height:25%;max-width:fit-content;position:absolute"></canvas></div>
+            ,
+            .browser = "c=0,0,50,25",
+        },
+        .{
+            .what = "absolute, between two insets",
+            .page =
+            \\<div style="position:absolute;height:100px;width:200px"><canvas t=c width=40 height=20 style="left:0;right:0;width:100%;max-width:max-content;position:absolute"></canvas></div>
+            ,
+            .browser = "c=0,0,40,20",
+        },
+        .{
+            .what = "another ratio",
+            .page =
+            \\<canvas t=c width=40 height=20 style="width:200px;max-width:min-content;aspect-ratio:1/1;display:block"></canvas>
+            ,
+            .browser = "c=0,0,40,40",
+        },
+        .{
+            .what = "another ratio, with a height",
+            .page =
+            \\<canvas t=c width=40 height=20 style="width:200px;max-width:min-content;aspect-ratio:1/1;height:50px;display:block"></canvas>
+            ,
+            .browser = "c=0,0,50,50",
+        },
+        .{
+            .what = "item of a column with a basis, min-height",
+            .page =
+            \\<div style="display:flex;flex-direction:column"><canvas t=c width=40 height=40 style="flex:auto;width:60px;max-width:min-content;min-height:20px"></canvas></div>
+            ,
+            .browser = "c=0,0,40,40",
+        },
+        .{
+            .what = "item of a column, in percent",
+            .page =
+            \\<div style="display:flex;flex-direction:column"><canvas t=c width=20 height=20 style="flex-basis:max-content;width:100%;max-width:fit-content;margin-right:auto"></canvas></div>
+            ,
+            .browser = "c=0,0,20,20",
+        },
+        .{
+            .what = "item of a column, in percent, min-height",
+            .page =
+            \\<div style="display:flex;flex-direction:column"><canvas t=c width=20 height=20 style="flex-basis:max-content;width:100%;max-width:fit-content;min-height:50px"></canvas></div>
+            ,
+            .browser = "c=0,0,50,50",
+        },
+    });
+}
+
+test "and of its height, the one that its width gives it; each within the limits of the other (Chrome 160, as WPT css-sizing/replaced-max-height-min-content.html has it. Firefox 162 lets a height have no such limit, and takes no other limit into account)" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "max-height: min-content",
+            .page =
+            \\<canvas t=c width=40 height=20 style="height:200px;max-height:min-content;display:block"></canvas>
+            ,
+            .browser = "c=0,0,40,20",
+        },
+        .{
+            .what = "max-height: max-content",
+            .page =
+            \\<canvas t=c width=40 height=20 style="height:200px;max-height:max-content;display:block"></canvas>
+            ,
+            .browser = "c=0,0,40,20",
+        },
+        .{
+            .what = "min-height: min-content",
+            .page =
+            \\<canvas t=c width=40 height=20 style="height:10px;min-height:min-content;display:block"></canvas>
+            ,
+            .browser = "c=0,0,40,20",
+        },
+        .{
+            .what = "min-height: fit-content",
+            .page =
+            \\<canvas t=c width=40 height=20 style="height:10px;min-height:fit-content;display:block"></canvas>
+            ,
+            .browser = "c=0,0,40,20",
+        },
+        .{
+            .what = "min-height, with a width",
+            .page =
+            \\<canvas t=c width=40 height=20 style="width:100px;height:10px;min-height:fit-content;display:block"></canvas>
+            ,
+            .browser = "c=0,0,100,50",
+        },
+        .{
+            .what = "item of a row, max-height",
+            .page =
+            \\<div style="display:flex"><canvas t=c width=20 height=20 style="flex-basis:max-content;height:100px;max-height:fit-content"></canvas></div>
+            ,
+            .browser = "c=0,0,20,20",
+        },
+        .{
+            .what = "item of a row, max-height, no basis",
+            .page =
+            \\<div style="display:flex"><canvas t=c width=20 height=20 style="height:100px;max-height:min-content"></canvas></div>
+            ,
+            .browser = "c=0,0,20,20",
+        },
+        .{
+            .what = "min-width: fit-content, held by max-height",
+            .page =
+            \\<canvas t=c width=40 height=20 style="width:10px;min-width:fit-content;max-height:10px;display:block"></canvas>
+            ,
+            .browser = "c=0,0,20,10",
+        },
+        .{
+            .what = "max-width: min-content, held by min-height",
+            .page =
+            \\<canvas t=c width=40 height=20 style="width:200px;max-width:min-content;min-height:30px;display:block"></canvas>
+            ,
+            .browser = "c=0,0,60,30",
+        },
+        .{
+            .what = "max-width: min-content, with a height that max-height holds",
+            .page =
+            \\<canvas t=c width=40 height=20 style="width:100px;max-width:min-content;height:30px;max-height:10px;display:block"></canvas>
+            ,
+            .browser = "c=0,0,20,10",
+        },
+    });
+}
+
+test "a width that the contents hold holds the height that an aspect ratio makes of it, and the least height of an item too (CSS Flexbox 1 4.5)" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "item of a column at its start",
+            .page =
+            \\<div style="display:flex;flex-direction:column;align-items:flex-start"><div t=e style="aspect-ratio:2/1;width:100px;max-width:min-content"><div style="width:30px;height:100px"></div><div style="width:60px;height:10px"></div></div></div>
+            ,
+            .browser = "e=0,0,60,30",
+        },
+        .{
+            .what = "item of a column that grows",
+            .page =
+            \\<div style="display:flex;flex-direction:column"><div t=e style="flex:1 0 auto;aspect-ratio:2/1;width:100px;max-width:min-content"><div style="width:30px;height:100px"></div><div style="width:60px;height:10px"></div></div></div>
+            ,
+            .browser = "e=0,0,60,30",
+        },
+        .{
+            .what = "a column in a column",
+            .page =
+            \\<div style="display:flex;flex-direction:column"><div t=e style="flex:1 0 auto;aspect-ratio:2/1;width:100px;max-width:min-content;display:flex;flex-direction:column"><div style="width:30px;height:100px"></div><div style="width:60px;height:10px"></div></div></div>
+            ,
+            .browser = "e=0,0,60,30",
+        },
+        .{
+            .what = "a column that wraps in a column",
+            .page =
+            \\<div style="display:flex;flex-direction:column"><div t=e style="flex:1 0 auto;aspect-ratio:2/1;width:100px;max-width:min-content;display:flex;flex-direction:column;flex-wrap:wrap"><div style="width:30px;height:100px"></div><div style="width:60px;height:10px"></div></div></div>
+            ,
+            .browser = "e=0,0,60,30",
+        },
+        .{
+            .what = "words in a column that wraps",
+            .page =
+            \\<div style="display:flex;flex-direction:column"><div t=e3 style="flex:1 0 auto;box-sizing:border-box;aspect-ratio:2/1;display:flex;flex-direction:column;flex-wrap:wrap;align-items:baseline;align-content:flex-end;width:25%;max-width:min-content"><div t=e4 style="width:30px;min-height:100px;padding:0px"><div t=e5 style="width:25%">AAA BB C</div></div><div t=e6 style="flex:1 0 auto">AAAAAA BB AAAAA B</div></div></div>
+            ,
+            .browser = "e3=0,0,60,30 | e4=-30,0,30,100 | e5=-30,0,7.5,30 | e6=0,0,60,40",
+        },
+        .{
+            .what = "a column that wraps, with boxes",
+            .page =
+            \\<div style="display:flex;flex-direction:column"><div t=e3 style="flex:1 0 auto;aspect-ratio:2/1;display:flex;flex-direction:column;flex-wrap:wrap;width:100px;max-width:min-content"><div t=e4 style="width:30px;height:100px"></div><div t=e6 style="width:60px;height:10px"></div></div></div>
+            ,
+            .browser = "e3=0,0,60,30 | e4=0,0,30,30 | e6=30,0,60,10",
+        },
+        .{
+            .what = "the same with a length",
+            .page =
+            \\<div style="display:flex;flex-direction:column"><div t=e3 style="aspect-ratio:2/1;display:flex;flex-direction:column;flex-wrap:wrap;width:100px;max-width:60px"><div t=e4 style="width:30px;height:100px"></div><div t=e6 style="width:60px;height:10px"></div></div></div>
+            ,
+            .browser = "e3=0,0,60,30 | e4=0,0,30,30 | e6=30,0,60,10",
+        },
+        .{
+            .what = "a column that wraps",
+            .page =
+            \\<div t=e style="aspect-ratio:2/1;width:100px;max-width:min-content;display:flex;flex-direction:column;flex-wrap:wrap"><div style="width:30px;height:100px"></div><div style="width:60px;height:10px"></div></div>
+            ,
+            .browser = "e=0,0,60,100",
+        },
+        .{
+            .what = "a block",
+            .page =
+            \\<div t=e style="aspect-ratio:2/1;width:100px;max-width:min-content"><div style="width:30px;height:100px"></div><div style="width:60px;height:10px"></div></div>
+            ,
+            .browser = "e=0,0,60,110",
+        },
+        .{
+            .what = "a block, min-height 0",
+            .page =
+            \\<div t=e style="aspect-ratio:2/1;width:100px;max-width:min-content;min-height:0"><div style="width:30px;height:100px"></div><div style="width:60px;height:10px"></div></div>
+            ,
+            .browser = "e=0,0,60,30",
+        },
+        .{
+            .what = "a block, max-width: max-content",
+            .page =
+            \\<div t=e style="aspect-ratio:2/1;width:100px;max-width:max-content;min-height:0"><div style="width:30px;height:100px"></div><div style="width:60px;height:10px"></div></div>
+            ,
+            .browser = "e=0,0,60,30",
+        },
+        .{
+            .what = "a block, min-width: min-content",
+            .page =
+            \\<div t=e style="aspect-ratio:2/1;width:10px;min-width:min-content;min-height:0"><div style="width:30px;height:100px"></div><div style="width:60px;height:10px"></div></div>
+            ,
+            .browser = "e=0,0,60,30",
+        },
+        .{
+            .what = "a block with a height, min-width",
+            .page =
+            \\<div t=e style="aspect-ratio:2/1;height:10px;min-width:min-content;min-height:0"><div style="width:30px;height:100px"></div><div style="width:60px;height:10px"></div></div>
+            ,
+            .browser = "e=0,0,20,10",
+        },
+        .{
+            .what = "a block with a height, max-width",
+            .page =
+            \\<div t=e style="aspect-ratio:2/1;height:100px;max-width:min-content;min-height:0"><div style="width:30px;height:100px"></div><div style="width:60px;height:10px"></div></div>
+            ,
+            .browser = "e=0,0,200,100",
+        },
+    });
+}

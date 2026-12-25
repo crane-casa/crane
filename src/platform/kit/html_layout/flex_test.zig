@@ -3186,3 +3186,80 @@ test "in quirks mode a percentage is of the height that an item is stretched to,
         },
     });
 }
+
+test "in quirks mode a percentage past a block that has no height is of the item's, once that is known, and of nothing while it is measured (Quirks Mode 3.5)" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "a line and a block beside it",
+            .page =
+            \\<div style="display:flex;flex-direction:column;height:100px"><div t=i>AAA<b><div t=a style="height:50%">B</div></b></div></div>
+            ,
+            .quirks = true,
+            .browser = "i=0,0,400,20 | a=0,10,400,10",
+        },
+        .{
+            .what = "an item that grows",
+            .page =
+            \\<div style="display:flex;flex-direction:column;height:100px"><div t=i style="flex:1"><div t=m><div t=a style="height:50%">B</div></div></div></div>
+            ,
+            .quirks = true,
+            .browser = "i=0,0,400,100 | m=0,0,400,50 | a=0,0,400,50",
+        },
+        .{
+            .what = "a line in it",
+            .page =
+            \\<div style="display:flex;flex-direction:column;height:100px"><div t=i style="flex:1"><div t=m>A<div t=a style="height:50%">B</div></div></div></div>
+            ,
+            .quirks = true,
+            .browser = "i=0,0,400,100 | m=0,0,400,60 | a=0,10,400,50",
+        },
+        .{
+            .what = "an item as high as it is of itself",
+            .page =
+            \\<div style="display:flex;flex-direction:column;height:100px"><div t=i><div t=m><div t=a style="height:50%">BB BB</div></div></div></div>
+            ,
+            .quirks = true,
+            .browser = "i=0,0,400,10 | m=0,0,400,5 | a=0,0,400,5",
+        },
+        .{
+            .what = "an item with a height",
+            .page =
+            \\<div style="display:flex;flex-direction:column"><div t=i style="height:80px"><div t=m><div t=a style="height:50%">BB BB</div></div></div></div>
+            ,
+            .quirks = true,
+            .browser = "i=0,0,400,80 | m=0,0,400,40 | a=0,0,400,40",
+        },
+        .{
+            .what = "a column that has no height",
+            .page =
+            \\<div style="height:80px"><div style="display:flex;flex-direction:column"><div t=i><div t=m><div t=a style="height:50%">BB BB</div></div></div></div></div>
+            ,
+            .quirks = true,
+            .browser = "i=0,0,400,10 | m=0,0,400,10 | a=0,0,400,10",
+        },
+        .{
+            .what = "a row that has none",
+            .page =
+            \\<div style="height:80px"><div style="display:flex"><div t=i><div t=m><div t=a style="height:50%">BB BB</div></div></div></div></div>
+            ,
+            .quirks = true,
+            .browser = "i=0,0,50,10 | m=0,0,50,5 | a=0,0,50,5",
+        },
+        .{
+            .what = "a row that has one",
+            .page =
+            \\<div style="height:80px;display:flex"><div t=i><div t=m><div t=a style="height:50%">BB BB</div></div></div></div>
+            ,
+            .quirks = true,
+            .browser = "i=0,0,50,80 | m=0,0,50,40 | a=0,0,50,40",
+        },
+        .{
+            .what = "an item that does not flex",
+            .page =
+            \\<div style="display:flex;flex-direction:column;height:100px"><div t=i style="flex:none"><div t=m><div t=a style="height:50%"></div></div><div t=z style="height:30px"></div></div></div>
+            ,
+            .quirks = true,
+            .browser = "i=0,0,400,30 | m=0,0,400,15 | a=0,0,400,15 | z=0,15,400,30",
+        },
+    });
+}

@@ -265,7 +265,7 @@ pub const Collector = struct {
                 const border = c.border();
                 c.margin = .{ 0, margins[right] orelse 0, 0, margins[left] orelse 0 };
                 if (c.style.position == .relative) {
-                    if (tree.items.items.len != 0) block.readsHeight(tree, child);
+                    if (tree.items.items.len != 0) block.readsHeight(self.ctx, child);
                     try tree.setOffset(self.ctx.allocator, child, block.relativeOffset(tree, child, self.container_width, self.available.height));
                 }
                 if (!self.turns) self.turns = line_order.turns(c.style);

@@ -193,6 +193,27 @@ pub const Fixture = struct {
 
     /// Lay out what was reported (a read), then compare with a whole-
     /// document layout of the same tree, which reads every style itself.
+    fn sameNodes(kept: []const platform.LayoutNode, anew: []const platform.LayoutNode) bool {
+        if (kept.len != anew.len) return false;
+        for (kept, anew) |a, b| if (a.id != b.id) return false;
+        return true;
+    }
+
+    /// Whether the two layouts agree on what is at the four points beside `point`: it is on
+    /// the edge of a box then, which the last digit of a sum put on one side of it here
+    /// and on the other there (verify.zig has that for the same place).
+    fn isOnAnEdge(self: *Fixture, whole: *root.Layout, point: platform.Point) !bool {
+        for ([_]f64{ -1, 1 }) |x| for ([_]f64{ -1, 1 }) |y| {
+            const beside: platform.Point = .{ .x = point.x + x * 1e-5, .y = point.y + y * 1e-5 };
+            const kept = try self.layout.hitTest(TestTree.document, beside, .all, testing.allocator);
+            defer testing.allocator.free(kept);
+            const anew = try whole.hitTest(TestTree.document, beside, .all, testing.allocator);
+            defer testing.allocator.free(anew);
+            if (!sameNodes(kept, anew)) return false;
+        };
+        return true;
+    }
+
     pub fn expectWhole(self: *Fixture) !void {
         const laid_out = self.layout.ensure(TestTree.document) orelse return error.NoLayout;
         try self.expectStylesHeld();
@@ -242,9 +263,7 @@ pub const Fixture = struct {
             defer testing.allocator.free(kept);
             const anew = try whole.hitTest(TestTree.document, point, .all, testing.allocator);
             defer testing.allocator.free(anew);
-            if (kept.len == anew.len and for (kept, anew) |a, b| {
-                if (a.id != b.id) break false;
-            } else true) continue;
+            if (sameNodes(kept, anew) or try self.isOnAnEdge(&whole, point)) continue;
             std.debug.print("after: {s}\nat {d},{d} is another order of nodes: {any}, the whole layout {any}, the top layer {any}\n", .{ self.log.items, point.x, point.y, kept, anew, self.tree.top_layer.items });
             return error.TestUnexpectedResult;
         }
@@ -910,6 +929,42 @@ test "a node that went to another document and came back has the boxes of what i
         f.adopted(other);
         try testing.expectEqual(0, f.doc().reports.items.len);
     };
+}
+
+test "so it is in a size container whose children are read before what is in it, for one that is elsewhere by now (GitHub #1046, #1125)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    f.marks = true;
+    _, const body = try test_tree.page(&f.tree);
+    const container = try f.tree.element(body, "div", sizeContainer(200));
+    const away = try f.tree.element(container, "div", test_tree.block());
+    const after = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
+    const elsewhere = try f.tree.element(body, "div", test_tree.block());
+    var others: [4]u64 = undefined;
+    for (&others) |*other| other.* = try f.tree.element(body, "div", test_tree.block());
+    try f.start();
+    const guest = try f.tree.element(container, "p", sized(test_tree.block(), null, 5));
+    f.inserted(container, guest);
+    // So many changes lie between that and what follows, that they are not one report.
+    for (others) |other| f.restyled(other);
+    f.tree.remove(away);
+    f.removed(container, away);
+    f.adopted(away);
+    f.elsewhere = true;
+    try addRow(&f, away, 4);
+    f.elsewhere = false;
+    // In an element that was in no document before.
+    const around = try f.tree.create(.{ .kind = .element, .name = "div", .style = test_tree.block() });
+    try f.tree.insertBefore(around, away, 0);
+    f.inserted(around, away);
+    try f.tree.insertBefore(container, around, 0);
+    f.inserted(container, around);
+    f.tree.remove(guest);
+    f.removed(container, guest);
+    try f.tree.insertBefore(elsewhere, guest, 0);
+    f.inserted(elsewhere, guest);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 4), (try f.rect(after)).y);
 }
 
 test "a row that came into what went to another document, got a child there and came back alone, in one batch, has the box of that child" {
@@ -2639,8 +2694,10 @@ const Fuzz = struct {
     /// 24: and a third of the block containers are held to so many lines; 25: and
     /// words of Hebrew, Arabic and numbers, in boxes with any `unicode-bidi`; 26:
     /// and half of the boxes that can be one are flex containers, of every kind,
-    /// whose items have factors, bases, orders and alignments; 27: and positioned
-    /// boxes are aligned in their containing blocks, in grids too).
+    /// whose items have factors, bases, orders and alignments; 27: and the least or
+    /// the largest size of some is what is in them, and the height of some a part of
+    /// another's; 28: and positioned boxes are aligned in their containing blocks, in
+    /// grids too).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -2896,6 +2953,8 @@ const Fuzz = struct {
         self.asContainer(&s);
         self.asItem(&s);
         if (self.version < 27) return s;
+        self.asHeld(&s);
+        if (self.version < 28) return s;
         if (r.uintLessThan(u8, 3) == 0) s.justify_items = self.alignment();
         if (s.display.box == .normal and s.display.outer == .block and s.display.inner == .flow and r.uintLessThan(u8, 8) == 0) {
             s.display.inner = .grid;
@@ -2919,6 +2978,15 @@ const Fuzz = struct {
         for (out.own[12..15]) |*step| step.* = @floatFromInt(@as(i32, @intCast(r.uintLessThan(u32, 90))) - 30);
         if (r.uintLessThan(u8, 5) == 0) out.contents[2 * 4 + 3] = -1.0 / 200.0;
         return out;
+    }
+
+    /// Sizes that the contents of a box say, and one that is a part of what the box is in.
+    fn asHeld(self: *Fuzz, s: *LayoutStyle) void {
+        const r = self.rand;
+        for ([_]*LayoutLength{ &s.min_height, &s.max_height, &s.min_width, &s.max_width }, [_]u8{ 5, 6, 12, 12 }) |limit, each| {
+            if (r.uintLessThan(u8, each) == 0) limit.* = .{ .kind = ([_]LayoutLength.Kind{ .min_content, .max_content, .fit_content })[r.uintLessThan(usize, 3)] };
+        }
+        if (r.uintLessThan(u8, 5) == 0) s.height = LayoutLength.percentage(@floatFromInt(r.uintLessThan(u32, 150)));
     }
 
     /// Half of the boxes that can be one are flex containers.
@@ -3990,14 +4058,57 @@ test "a measure leaves nothing behind it: what stands, is scrolled and is placed
     try testing.expectEqual(was[2], f.layout.layoutBox(test_tree.TestTree.document, .{ .id = scroller }).?.scroll_height);
 }
 
+test "in quirks mode a percentage is of an item's height past a block between them, and the item is measured again when what has it changes (Quirks Mode 3.5; GitHub #512)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    f.tree.quirks = .quirks;
+    _, const body = try test_tree.page(&f.tree);
+    var style = flexbox(.column);
+    style.height = LayoutLength.fixed(100);
+    const column = try f.tree.element(body, "div", style);
+    const item = try f.tree.element(column, "div", itemStyle());
+    const between = try f.tree.element(item, "div", test_tree.block());
+    var half = test_tree.block();
+    half.height = LayoutLength.percentage(50);
+    half.width = LayoutLength.fixed(20);
+    const p = try f.tree.element(between, "p", half);
+    const text = try f.tree.text(p, "XX");
+    try f.start();
+    try f.expectWhole();
+    // (Chrome 160 and Firefox 162.)
+    try testing.expectEqual(@as(f64, 10), (try f.rect(item)).height);
+    try testing.expectEqual(@as(f64, 5), (try f.rect(p)).height);
+    f.tree.at(text).text = "XX XX";
+    f.mutated(text, .text);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 20), (try f.rect(item)).height);
+    try testing.expectEqual(@as(f64, 10), (try f.rect(p)).height);
+    // Another, which had none until now.
+    f.tree.at(p).style.height = .{};
+    f.restyled(p);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 20), (try f.rect(p)).height);
+    const late = try f.tree.element(between, "p", half);
+    _ = try f.tree.text(late, "XX XX XX");
+    f.inserted(between, late);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 50), (try f.rect(item)).height);
+    try testing.expectEqual(@as(f64, 25), (try f.rect(late)).height);
+}
+
 test "fuzz (version 26): flex containers in one another, rows and columns that wrap or not, whose items grow, shrink, are ordered, aligned and measured: every box is where the whole layout has it (GitHub #512)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x512);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 26, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
 }
 
-test "fuzz (version 27): positioned boxes that are aligned between their insets or where they were met, in blocks, on lines, in flex and in grid containers: every one is where the whole layout has it (GitHub #1325)" {
+test "fuzz (version 27): the same, with sizes that are held by what is in the box, and heights in percent: every box is where the whole layout has it (GitHub #512)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x2512);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 27, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
+test "fuzz (version 28): positioned boxes that are aligned between their insets or where they were met, in blocks, on lines, in flex and in grid containers: every one is where the whole layout has it (GitHub #1325)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1325);
-    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 27, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 28, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
 }
 
 test "fuzz (version 26), of few changes: what a container keeps of its items is old once something in one of them is another one (GitHub #512)" {

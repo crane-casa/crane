@@ -1462,4 +1462,5 @@ test {
     _ = @import("flex_test.zig");
     _ = @import("ratio_test.zig");
     _ = @import("floats_test.zig");
+    _ = @import("heights_test.zig");
 }

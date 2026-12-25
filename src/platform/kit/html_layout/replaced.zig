@@ -18,6 +18,7 @@ const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const style_mod = @import("style.zig");
 const text_metrics = @import("text_metrics.zig");
+const block = @import("block.zig");
 
 const Box = box_tree.Box;
 
@@ -31,11 +32,15 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, 
     var ratio: ?f64 = if (natural.ratio > 0) natural.ratio else if (keepsRatio(box.replaced) and natural.has_width and natural.has_height and natural.width > 0 and natural.height > 0) natural.width / natural.height else null;
     if (style.aspect_ratio > 0 and !(style.aspect_ratio_auto and ratio != null)) ratio = style.aspect_ratio;
     // CSS 2 10.4 and 10.7: the least and the largest of each, the least winning.
-    const least: [2]f64 = .{ style_mod.clamp(style, 0, style.min_width, .{ .kind = .none }, cb_width, extra_h), style_mod.clamp(style, 0, style.min_height, .{ .kind = .none }, cb_height, extra_v) };
-    const most: [2]f64 = .{
-        @max(least[0], style_mod.clamp(style, platform.max_layout_length, .{}, style.max_width, cb_width, extra_h)),
-        @max(least[1], style_mod.clamp(style, platform.max_layout_length, .{}, style.max_height, cb_height, extra_v)),
+    var least: [2]f64 = .{ style_mod.clamp(style, 0, style.min_width, .{ .kind = .none }, cb_width, extra_h), style_mod.clamp(style, 0, style.min_height, .{ .kind = .none }, cb_height, extra_v) };
+    var most: [2]f64 = .{
+        style_mod.clamp(style, platform.max_layout_length, .{}, style.max_width, cb_width, extra_h),
+        style_mod.clamp(style, platform.max_layout_length, .{}, style.max_height, cb_height, extra_v),
     };
+    for ([_]platform.LayoutLength{ style.min_width, style.min_height, style.max_width, style.max_height }, [_]*f64{ &least[0], &least[1], &most[0], &most[1] }, 0..) |limit, held, i| {
+        if (block.isNamed(limit)) held.* = ofItself(box, own, cb_width, cb_height, extra_h, extra_v, block_level, i % 2);
+    }
+    for (&most, least) |*held, low| held.* = @max(held.*, low);
     const held = struct {
         fn at(value: f64, low: f64, high: f64) f64 {
             return @max(low, @min(high, style_mod.bounded(value)));
@@ -63,6 +68,29 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, 
         break :around .{ all, all / r };
     };
     return withinLimits(style_mod.bounded(w), style_mod.bounded(h), least, most);
+}
+
+/// What `min-content`, `max-content` and `fit-content` say of the least or the largest
+/// width (`axis` 0) or height (1) of a replaced box: the size that it has there with
+/// nothing said of that, by its other one and the limits of that (CSS Sizing 3 5.1: "its
+/// natural size"; Chrome. Firefox takes no limit of the other one into account, and lets a
+/// height have none of these: WPT css-sizing/replaced-max-height-min-content.html).
+noinline fn ofItself(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, cb_height: ?f64, extra_h: f64, extra_v: f64, block_level: bool, axis: usize) f64 {
+    var style = box.style.*;
+    if (axis == 0) {
+        style.width = .{};
+        style.min_width = .{};
+        style.max_width = .{ .kind = .none };
+    } else {
+        style.height = .{};
+        style.min_height = .{};
+        style.max_height = .{ .kind = .none };
+    }
+    var other = box.*;
+    other.style = &style;
+    // (Once more at the most: that has one of the two axes left to ask for.)
+    const size = contentSize(&other, own, cb_width, cb_height, extra_h, extra_v, block_level);
+    return if (axis == 0) size[0] else size[1];
 }
 
 /// `contentSize` of an item whose container has made its width, its height, or

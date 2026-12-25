@@ -535,8 +535,9 @@ pub const Item = struct {
     /// Its last measure: in what and at which width it was made, and what it came
     /// to.
     measured: Measure = .{},
-    /// Its container measured it when it was asked how wide it is itself.
-    measured_for_widths: bool = false,
+    /// Its container measured it at another width too: when it was asked how wide it is
+    /// itself, or with an item on its line that is collapsed.
+    measured_before: bool = false,
     /// How wide it was when it was laid out for that alone (flex.zig `askAcross`), and
     /// in what. As old as the measure is.
     across: Across = .{},
@@ -751,6 +752,9 @@ pub const Tree = struct {
     /// the tree's life: what a test reads to see a change laid out only what
     /// it reached.
     layouts: u64 = 0,
+    /// How many times an item got its `Item.reads_height`: an incremental layout asks
+    /// whether one did.
+    heights_read: u32 = 0,
     /// How many source nodes box generation read (`Builder.childOf`: a
     /// child's kind, its style, its box), over the tree's life: what a test
     /// reads to see an insertion generate the inserted node alone, not its
