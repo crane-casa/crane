@@ -1256,7 +1256,7 @@ fn isOnALine(display: platform.LayoutDisplay) bool {
 /// Whether it takes the element to say which containments a box of the style `values` has: `skipsNothing`, `containAtomic`.
 fn containmentAsksWhose(values: *const ComputedStyle) bool {
     const computed: Read = .{ .style = values };
-    if (computed.keyword(.content_visibility) == .hidden) return true;
+    if (computed.keyword(.content_visibility) == .hidden and !computed.display().canSizeContain(false)) return true;
     const display = displayOf(computed.display());
     return isOnALine(display) and atomicContainment(computed, display).any;
 }
