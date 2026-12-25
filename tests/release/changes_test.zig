@@ -812,8 +812,7 @@ test "a release's notes are its version's section of CHANGELOG.md, with links th
         \\
         \\### New
         \\
-        \\- **Scrolling** (#640): see [`docs/cli.md`](https://github.com/crane-casa/crane/blob/v9.9.0/docs/cli.md), [the site](https://crane.casa/)
-        \\  and [what broke](https://github.com/crane-casa/crane/blob/v9.9.0/CHANGELOG.md#breaking). A page writes it as `[text](address)`.
+        \\- **Scrolling** (#640): see [`docs/cli.md`](https://github.com/crane-casa/crane/blob/v9.9.0/docs/cli.md), [the site](https://crane.casa/) and [what broke](https://github.com/crane-casa/crane/blob/v9.9.0/CHANGELOG.md#breaking). A page writes it as `[text](address)`.
         \\
         \\### Breaking
         \\
@@ -834,6 +833,96 @@ test "a release's notes are its version's section of CHANGELOG.md, with links th
         \\
         \\
     , try releaseText(arena.allocator(), "v9.8.7", null, changelog));
+}
+
+test "a paragraph and a list item are one line each in a release's notes, where GitHub shows every line end (GitHub #1500)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const text = try releaseText(arena.allocator(), "v9.9.0", null,
+        \\## [9.9.0] - 2026-12-31
+        \\
+        \\A paragraph that goes on
+        \\on a second line, and on a third
+        \\#640 begins and is no heading.
+        \\Two spaces at the end are a line break,  
+        \\and so is a backslash.\
+        \\The end, in
+        \\2026. A year is no list.
+        \\
+        \\### New
+        \\- An item whose words
+        \\  go on (#640, `a code
+        \\  span`).
+        \\  - One below it, which
+        \\    goes on as well.
+        \\- The next.
+        \\
+        \\  Its second paragraph, on
+        \\  two lines.
+        \\1. A numbered one, on
+        \\   two lines.
+        \\2. The second.
+        \\
+        \\```bash
+        \\crane --version
+        \\  # two lines
+        \\```
+        \\Below the code
+        \\again.
+        \\
+        \\    code by its
+        \\    four spaces
+        \\
+        \\| A | table |
+        \\|---|---|
+        \\| of | rows |
+        \\
+        \\> A quotation
+        \\> of two lines.
+        \\
+        \\Words above
+        \\***
+        \\below.
+        \\
+    );
+    try testing.expectEqualStrings(
+        \\## What is new in Crane 9.9.0
+        \\
+        \\A paragraph that goes on on a second line, and on a third #640 begins and is no heading. Two spaces at the end are a line break,  
+        \\and so is a backslash.\
+        \\The end, in 2026. A year is no list.
+        \\
+        \\### New
+        \\- An item whose words go on (#640, `a code span`).
+        \\  - One below it, which goes on as well.
+        \\- The next.
+        \\
+        \\  Its second paragraph, on two lines.
+        \\1. A numbered one, on two lines.
+        \\2. The second.
+        \\
+        \\```bash
+        \\crane --version
+        \\  # two lines
+        \\```
+        \\Below the code again.
+        \\
+        \\    code by its
+        \\    four spaces
+        \\
+        \\| A | table |
+        \\|---|---|
+        \\| of | rows |
+        \\
+        \\> A quotation
+        \\> of two lines.
+        \\
+        \\Words above
+        \\***
+        \\below.
+        \\
+        \\
+    , text);
 }
 
 test "the library's release points at the program's for what is new" {
