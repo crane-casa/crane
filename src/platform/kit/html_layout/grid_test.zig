@@ -2474,3 +2474,23 @@ test "a grid container is scrolled to the end of its tracks and of what is in th
     }
     if (failed != 0) return error.TestUnexpectedResult;
 }
+
+test "as many repeated tracks as there is room for in the largest size of a grid that is as wide as what is in it, less the paddings that are a part of that (CSS Grid 2 7.2.3.2, CSS Sizing 3 3.3)" {
+    // (Chrome 160 and Firefox 162.)
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "rows",
+            .page =
+            \\<div t=c style="float:left;display:grid;grid-template-rows:repeat(auto-fill,20px);grid-auto-flow:column;max-height:50px;box-sizing:border-box;padding:10px"><div t=a style="width:50px;height:20px"></div><div t=b style="width:50px;height:20px"></div><div t=d style="width:50px;height:20px"></div></div>
+            ,
+            .browser = "c=0,0,170,40 | a=10,10,50,20 | b=60,10,50,20 | d=110,10,50,20",
+        },
+        .{
+            .what = "columns",
+            .page =
+            \\<div t=c style="float:left;display:grid;grid-template-columns:repeat(auto-fill,50px);max-width:120px;box-sizing:border-box;padding:5px"><div t=a style="width:50px;height:20px"></div><div t=b style="width:50px;height:20px"></div><div t=d style="width:50px;height:20px"></div></div>
+            ,
+            .browser = "c=0,0,110,50 | a=5,5,50,20 | b=55,5,50,20 | d=5,25,50,20",
+        },
+    });
+}
