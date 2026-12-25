@@ -165,16 +165,15 @@ pub const Settings = struct {
 };
 
 /// Whether the origin of `global`'s settings object is its top-level origin: the
-/// page's own documents and workers, not a frame of another origin. False where
-/// either is opaque or unknown: two of those are no one origin.
+/// page's own documents and workers, not a frame of another origin. An opaque one
+/// - a page of a file, a sandboxed frame - is told by its identity, which the key
+/// for non-storage purposes has beside the page's. False where either is unknown.
 pub fn hasTopLevelOrigin(global: *runtime.Instance) error{OutOfMemory}!bool {
-    const settings = of(global) orelse return false;
-    const allocator = global.ctx.allocator;
+    const key = (try storageKeyForNonStoragePurposesOf(global)) orelse return false;
+    if (std.mem.eql(u8, key.origin, "null")) return key.origin_nonce != null and key.origin_nonce == key.top_level_nonce;
     const top = (try topLevelOriginOf(global)) orelse return false;
-    defer allocator.free(top);
-    const own = settings.origin(global) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else false;
-    defer allocator.free(own);
-    return std.mem.eql(u8, top, own);
+    defer global.ctx.allocator.free(top);
+    return std.mem.eql(u8, top, key.origin);
 }
 
 /// `global`'s settings object's storage key for non-storage purposes,

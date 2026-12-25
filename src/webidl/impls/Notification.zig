@@ -177,6 +177,8 @@ fn requestedPermission(realm: runtime.Context) permissions.PermissionState {
 fn keepDenied(realm: runtime.Context) !void {
     const global = relevantGlobal(realm) orelse return;
     const scope = realm.browserScope() orelse return;
+    // An opaque origin's, a page of a file among them: no other page has it, and
+    // Chrome keeps nothing of it either.
     const key = (try @import("dom").global_settings.topLevelOriginOf(global)) orelse return;
     defer global.ctx.allocator.free(key);
     const store = try scope.of(permissions.BrowserStore);
