@@ -314,10 +314,16 @@ pub const Remark = struct {
 
     /// The day on the first line ("2026-12-25"), what is to be said below it.
     pub fn parse(arena: Allocator, round: u32, bytes: []const u8) error{ NoDay, NoText, OutOfMemory }!Remark {
-        _ = arena;
-        _ = round;
-        _ = bytes;
-        return error.NoDay;
+        const end = std.mem.indexOfScalar(u8, bytes, '\n') orelse bytes.len;
+        const date = std.mem.trimEnd(u8, bytes[0..end], " \r");
+        const day = chart.dayOf(date) orelse return error.NoDay;
+        // Nothing else on that line, and a day that the calendar has.
+        if (!std.mem.eql(u8, date, try isoText(arena, day))) return error.NoDay;
+        var text: std.ArrayList(u8) = .empty;
+        var it = std.mem.tokenizeAny(u8, bytes[end..], " \t\r\n");
+        while (it.next()) |word| try text.print(arena, "{s}{s}", .{ if (text.items.len == 0) "" else " ", word });
+        if (text.items.len == 0) return error.NoText;
+        return .{ .round = round, .day = day, .text = text.items };
     }
 };
 
@@ -965,7 +971,7 @@ fn unlike(arena: Allocator, a: *const journal.Host, b: *const journal.Host) ![]c
 }
 
 /// Every round in numbers, the newest first, behind its summary.
-fn writeRounds(w: W, p: *const Page, s: *const Series, archive_href: []const u8) !void {
+fn writeRounds(w: W, p: *const Page, s: *const Series, remarks: []const Remark, archive_href: []const u8) !void {
     try w.writeAll("<details class=\"more\" id=\"rounds\"><summary>Every round in numbers</summary>\n<div class=\"table-wrap\"><table class=\"listing\"><thead><tr><th scope=\"col\">Round</th><th scope=\"col\">Date</th><th scope=\"col\" class=\"n\">Wall time, s</th><th scope=\"col\" class=\"n\">Memory, MB</th><th scope=\"col\" class=\"n\">Instructions, billion</th><th scope=\"col\" class=\"n\">CPU cycles, billion</th></tr></thead><tbody>\n");
     var i = s.rounds.len;
     while (i > 0) {
@@ -997,6 +1003,15 @@ fn writeRounds(w: W, p: *const Page, s: *const Series, archive_href: []const u8)
     }
     if (dayFrom(s, report.ownTasksFrom(p.rows.m)) != null) try w.print("\n<p class=\"cap\">From round {d}L on, each repeat of a test is counted with its own clean-up, and no longer with a part of the warm-up&rsquo;s: a change in the way of measuring, not in Crane.</p>", .{report.ownTasksFrom(p.rows.m).?});
     if (dayFrom(s, report.countedFrom(p.rows.m)) != null) try w.print("\n<p class=\"cap\">From round {d}L on, Crane is built with a counted profile: its compiler is told how often each part of its code runs while pages do what pages do, as Chrome&rsquo;s is. None of the pages that were counted is a test here.</p>", .{report.countedFrom(p.rows.m).?});
+    for (remarks) |r| {
+        const is_shown = for (s.rounds) |x| {
+            if (x.round == r.round) break true;
+        } else false;
+        const day = try dayText(p.arena, r.day, false);
+        if (is_shown) try w.print("\n<p class=\"cap\">{s}, round {d}L: ", .{ day, r.round }) else try w.print("\n<p class=\"cap\">{s}: round {d}L is not shown. ", .{ day, r.round });
+        try html.text(w, r.text);
+        try w.writeAll("</p>");
+    }
     try w.writeAll("</details>\n");
 }
 
@@ -1325,31 +1340,34 @@ fn timesText(arena: Allocator, n: usize) ![]const u8 {
 }
 
 /// How often a test ran: as often in each browser, or in Crane and in the others, where these are not as many. A round of
-/// Crane alone takes more runs than the one from which the others' rows stand.
+/// Crane alone takes more runs than the one from which the others' rows stand. Nor has each test of one round as many:
+/// what ran beside other work is left out of it (GitHub #1503). A run that failed is one: it has its row in the journal.
 fn runsText(p: *const Page) ![]const u8 {
-    var crane: usize = 0;
-    var least: usize = std.math.maxInt(usize);
-    var most: usize = 0;
+    const Runs = struct {
+        least: usize = std.math.maxInt(usize),
+        most: usize = 0,
+
+        fn text(r: @This(), arena: Allocator) ![]const u8 {
+            if (r.least >= r.most) return timesText(arena, r.most);
+            return std.fmt.allocPrint(arena, "{s} to {s} times", .{ try countWord(arena, r.least), try countWord(arena, r.most) });
+        }
+    };
+    var crane: Runs = .{};
+    var theirs: Runs = .{};
     var others: usize = 0;
     for (shown) |e| {
-        // A round's runs are the most that a test of it has: an engine that failed to start has fewer rows, not fewer runs.
-        var of: std.AutoArrayHashMapUnmanaged(u32, usize) = .empty;
+        const runs = if (e == .crane) &crane else &theirs;
+        var ran = false;
         for (p.tests) |t| if (p.cell(e, t)) |c| {
-            const runs = try of.getOrPutValue(p.arena, c.round, 0);
-            runs.value_ptr.* = @max(runs.value_ptr.*, c.runs);
+            runs.least = @min(runs.least, c.runs);
+            runs.most = @max(runs.most, c.runs);
+            ran = true;
         };
-        if (e != .crane and of.count() > 0) others += 1;
-        for (of.values()) |runs| if (e == .crane) {
-            crane = runs;
-        } else {
-            least = @min(least, runs);
-            most = @max(most, runs);
-        };
+        if (ran and e != .crane) others += 1;
     }
-    if (others == 0) return std.fmt.allocPrint(p.arena, "Crane runs every test {s}", .{try timesText(p.arena, crane)});
-    if (least == crane and most == crane) return std.fmt.allocPrint(p.arena, "Each browser runs every test {s}", .{try timesText(p.arena, crane)});
-    const often = if (least == most) try timesText(p.arena, most) else try std.fmt.allocPrint(p.arena, "{s} to {s} times", .{ try countWord(p.arena, least), try countWord(p.arena, most) });
-    return std.fmt.allocPrint(p.arena, "Crane runs every test {s}, the other browser{s} {s},", .{ try timesText(p.arena, crane), if (others == 1) "" else "s", often });
+    if (others == 0) return std.fmt.allocPrint(p.arena, "Crane runs every test {s}", .{try crane.text(p.arena)});
+    if (std.meta.eql(crane, theirs)) return std.fmt.allocPrint(p.arena, "Each browser runs every test {s}", .{try crane.text(p.arena)});
+    return std.fmt.allocPrint(p.arena, "Crane runs every test {s}, the other browser{s} {s},", .{ try crane.text(p.arena), if (others == 1) "" else "s", try theirs.text(p.arena) });
 }
 
 /// From which rounds the other browsers' figures are, where not all of them
@@ -1544,7 +1562,7 @@ pub fn render(arena: Allocator, in: Inputs, o: report.Options) !report.Output {
         try writeDays(w, &p, &series, k);
         try w.writeAll("</div>\n");
     }
-    try writeRounds(w, &p, &series, in.archive_href);
+    try writeRounds(w, &p, &series, in.remarks, in.archive_href);
     try w.writeAll("</section>\n<section id=\"behind\">\n");
     try writePanels(w, &p, writeBehind);
     try w.writeAll("</section>\n<section id=\"round\"><h2>Every test</h2>\n<div class=\"toolbar\" id=\"test-tools\" hidden><input type=\"search\" class=\"filter\" id=\"test-filter\" placeholder=\"Find a test, such as query\" aria-label=\"Find a test\"><label><input type=\"checkbox\" id=\"test-behind\"> Only where Crane is behind Chrome</label><p class=\"shown\" id=\"test-count\" role=\"status\"></p></div>\n");

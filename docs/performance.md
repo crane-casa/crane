@@ -2883,6 +2883,16 @@ Each step's end is one events line through its host's keeper (the relay copies i
 the round's headline, or an ALERT naming what failed. The rounds are numbered on from 14L: a daily round is the last
 round + 1, labelled `<n>L`, its note generated from the merges.
 
+**When other work ran beside a round** (GitHub #1503). The page is made anew every hour from the rounds' journals, so
+nothing that is written into it by hand stays. What it is to say of one day stands in the round's directory on linux-1,
+in `remark.txt`: the day on the first line (`2026-12-25`), below it a sentence for a reader who knows nothing of how the
+rounds are made. The page has it under "Every round in numbers", for a round that is shown and for one without a journal
+(`linux_report.zig` `Remark`). Launches that ran beside other work are left out by one count that is not their own
+figure, new processes a second on the host beside them, and by one bar for every browser; a launch is never left out
+because its time looks wrong. The journal as it was measured stays beside the one without them, read-only, with its
+sha256 and the list of the launches, under a name that does not end in `.jsonl`: the report reads every such file below
+a round. Two clean runs of a test are a figure, and the page says how often a test ran at least and at most.
+
 **Logs and stopping.** The build job's and the window's output are the keeper's job logs on their hosts
 (`~/crane-work/daily-linux-build/tmp/crane-pool-run-<jid>.log` on linux-2, `~/crane-work/daily-linux/tmp/...` on
 linux-1, the round's own `run.log` and `report.log` beside its journal under `~/crane-work/daily-linux/tmp/round-*`);
