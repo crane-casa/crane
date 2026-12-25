@@ -74,8 +74,9 @@ pub fn combine(allocator: Allocator, a: Value, b: Value, p: f64, op: Op) Allocat
     // Firefox and Safari pass). A pair that needs a matrix has it at 0 too, as
     // in all three: an animation above goes on from that, and not from the
     // functions in it (WPT web-animations/animation-model/combining-effects/
-    // applying-interpolated-transform.html).
-    if (op == .interpolate and p == 0 and !endsInMatrix(la, lb) and (box_transform_values.matrixOf(la) == null or box_transform_values.matrixOf(lb) == null)) {
+    // applying-interpolated-transform.html). And `none` has at 0 the identities that
+    // it is extended by, as in all three (the same file; Transforms 1 9).
+    if (op == .interpolate and p == 0 and la.len != 0 and !endsInMatrix(la, lb) and (box_transform_values.matrixOf(la) == null or box_transform_values.matrixOf(lb) == null)) {
         a.retain();
         return a;
     }
