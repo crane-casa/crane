@@ -311,7 +311,7 @@ test "equal computed values are the same style whatever their padding bytes; any
     b.width = LayoutLength.fixed(11);
     try testing.expect(!sameStyle(&a, &b));
     var c = a;
-    c.font_family[63] = 'x';
+    c.font_family[c.font_family.len - 1] = 'x';
     try testing.expect(!sameStyle(&a, &c));
     var d = a;
     d.picker_open = true;
