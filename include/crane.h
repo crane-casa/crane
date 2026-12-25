@@ -136,8 +136,8 @@ typedef enum {
                                                  and every later call on it fails;
                                                  detail: crane_crash_reason */
     CRANE_EVENT_NETWORK_ALMOST_IDLE = 19,     /* the document's network has had no more
-                                                 than two fetches in flight for 500 ms;
-                                                 once per document */
+                                                 than two fetches in flight for 500 ms,
+                                                 its icon's aside; once per document */
     CRANE_EVENT_NETWORK_IDLE = 20             /* none in flight for 500 ms (Puppeteer's
                                                  networkidle0); once per document */
 } crane_event_kind;

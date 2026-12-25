@@ -69,6 +69,8 @@ const CURLOPT_FORBID_REUSE: c_uint = 75;
 const CURLINFO_CONN_ID: c_uint = 0x600000 + 64;
 /// CURLINFO CURLINFO_USED_PROXY (CURLINFO_LONG 0x200000 + 66; libcurl 8.7).
 const CURLINFO_USED_PROXY: c_uint = 0x200000 + 66;
+/// CURLINFO CURLINFO_POSTTRANSFER_TIME_T (CURLINFO_OFF_T + 67; libcurl 8.10).
+const CURLINFO_POSTTRANSFER_TIME_T: c_uint = 0x600000 + 67;
 
 /// A multi handle. Made, driven and ended on the network thread; `wakeup`
 /// from any thread.
@@ -196,6 +198,15 @@ pub fn connectionId(easy: *anyopaque) i64 {
     var id: i64 = -1;
     if (curl_easy_getinfo(easy, CURLINFO_CONN_ID, &id) != 0) return -1;
     return id;
+}
+
+/// Whether the last byte of `easy`'s request has been handed to the system
+/// (CURLINFO_POSTTRANSFER_TIME_T, 0 until then), which sends it on whatever
+/// becomes of this process. On the thread that drives it, between two calls of
+/// `Multi.perform`.
+pub fn requestHasLeft(easy: *anyopaque) bool {
+    var at_us: i64 = 0;
+    return curl_easy_getinfo(easy, CURLINFO_POSTTRANSFER_TIME_T, &at_us) == code_ok and at_us != 0;
 }
 
 /// The connection of `easy`'s transfer is not kept for another when the

@@ -12,13 +12,20 @@
 //! - Opens `[url]` (default `about:blank`) and streams live structured logs of
 //!   navigations, `console.*` messages, uncaught JS exceptions, unhandled
 //!   promise rejections, and tab lifecycle events until `Ctrl-C` (`SIGINT` /
-//!   `SIGTERM`) or `Browser.close` shuts everything down cleanly with 0 leaks.
+//!   `SIGTERM`) or `Browser.close` shuts everything down.
+//!
+//! The end of a run, whichever: what the profile keeps is written, what a page
+//! wants sent whatever becomes of it has left, and a release ends there with
+//! its process, whose memory the system takes back at once
+//! (Browser.leave, GitHub #1106). A debug build, and `--check-leaks`, take
+//! every page apart first and give all of it back.
 //!
 //! Alternate transport modes:
 //! - `--mcp`: Chrome DevTools MCP over stdin/stdout (no banner/logs on stdout).
 //! - `--remote-debugging-pipe`: CDP over inherited descriptors 3 (in) and 4 (out).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const engine = @import("engine");
 const browser_mod = @import("browser");
 const Browser = browser_mod.Browser;
@@ -32,6 +39,7 @@ const crane_options = @import("crane_options");
 const crane_channel = @import("crane_channel");
 /// crane's command line (pub: tests/cli reads it, and its first window).
 pub const browser_cli = @import("browser_cli");
+const infra = @import("infra");
 
 /// No debug log spam in user-facing output; no 256 KiB thread-local signal
 /// stack (main attaches the platform alternate signal stack instead so every
@@ -529,7 +537,7 @@ fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: browse
     // The default context's Profile (--renderer-process-limit): let go
     // after the server and the Browser below have stopped.
     const default_profile = try browser_cli.defaultProfile(allocator, options);
-    defer if (default_profile) |p| p.release();
+    defer if (default_profile) |p| options.ending.ofProfile(p);
     const config = browser_cli.browserConfigWith(options, if (proxy_rules) |*rules| rules else null, default_profile);
 
     // Async-signal-safe wake pipe for SIGINT, SIGTERM, and Browser.close.
@@ -707,6 +715,10 @@ fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: browse
         http_srv_opt = null;
         dt_server_opt = null;
     }
+    if (options.ending == .with_the_process) {
+        host.endsWithProcess();
+        if (comptime devtools.enabled) if (servers.devtools) |s| s.endsWithProcess();
+    }
     stopServing(&logger, host, &servers);
     // The rest of the end is the defers': the logger lets go of the
     // Browser, then the Browser stops.
@@ -796,6 +808,66 @@ noinline fn smokeMergedChecks(values: [4]u8) u8 {
     return sum;
 }
 
+/// The page of `--smoke-crash=script`. Its script has the engine's C++ call
+/// the console, as the `toJSON` of what it writes, because of how a walk of
+/// the stack goes (Zig std's StackIterator): by the program's unwind table
+/// until it comes to a function without an entry, then by the frame pointers
+/// to the end. The engine's compiled code has no entry. Where that calls the
+/// console, as for `console.log(1)`, the table is never asked for the
+/// engine's C++, and the trace is whole in a program that describes all of it
+/// wrongly (tests/v8/rel1102_who_calls_a_native_function_test.zig,
+/// tests/cli/rel1102_crash_page_test.zig).
+///
+/// The script has no function of its own: the frames of an interpreted call
+/// inside another have one return address, and a trace with several of them
+/// would look like one that stands still.
+pub const smoke_crash_page = "data:text/html,<script>JSON.stringify({toJSON:console.log})</script>";
+
+/// `--smoke-crash=script` (GitHub #1102): a panic below a page's script. The
+/// script has the engine call the console, and what hears the console panics,
+/// so the trace goes from Crane's code through the engine - its C++, what it
+/// compiled, its C++ again - into Crane's, down to `main`: the page is run on
+/// this thread, as a dump's is. A fault in how the engine's functions are
+/// described to a reader of the stack shows in such a trace only; the release
+/// tool reads it from every program that it packs (tools/release/smoke.zig
+/// `traceProblem`, which looks for `crashInConsole` by its name).
+fn smokeCrashInScript(allocator: std.mem.Allocator, options: Options, err_out: *std.Io.Writer) !u8 {
+    const browser = try Browser.init(allocator, browser_cli.browserConfigWith(options, null, null));
+    defer browser.deinit();
+    try browser.attachDeveloperConsole(.{ .context = browser, .report = crashInConsole });
+    defer browser.detachDeveloperConsole();
+    const tab = browser.hostTraversableId() orelse return error.NoWindow;
+    try browser.navigateTraversable(tab, smoke_crash_page);
+    _ = try browser.spinEventLoopUntil(.{ .context = browser, .met = never }, 60 * std.time.ms_per_s);
+    try err_out.writeAll("crane: --smoke-crash=script: the page's script never reached the console\n");
+    try err_out.flush();
+    return 1;
+}
+
+noinline fn crashInConsole(_: *anyopaque, _: *const developer_console.Message) void {
+    @panic("crane --smoke-crash=script test panic");
+}
+
+fn never(_: *anyopaque) bool {
+    return false;
+}
+
+/// `--smoke-crash=hot-check` (GitHub #790): a list of bytes says that it holds
+/// more than its place has, and a byte is appended to it. The function that
+/// appends is one that pages run all the time, so the counted profile knows it
+/// well, and knows that nobody ever came to this: the optimizer lays such a
+/// path far from the rest of the function. The check there still has to end
+/// the process.
+fn smokeHotCheck(allocator: std.mem.Allocator) void {
+    const Bytes = infra.ListWithCapacity(u8, 4);
+    var bytes: Bytes = .init(allocator);
+    // A length that the optimizer cannot see.
+    const len: *volatile usize = &bytes.len;
+    len.* = 9;
+    // The function itself, never a copy of it laid out here.
+    @call(.never_inline, Bytes.append, .{ &bytes, 'x' }) catch {};
+}
+
 pub fn main(init: std.process.Init) !u8 {
     _ = platform.attachSignalStack();
     crash_handler.installSignalHandlers(build_info);
@@ -834,7 +906,7 @@ pub fn main(init: std.process.Init) !u8 {
     }
 
     var bad: []const u8 = "";
-    const options = parseOptions(rest, &bad) catch |err| {
+    var options = parseOptions(rest, &bad) catch |err| {
         try browser_cli.writeOptionsError(err_out, "crane", err, bad, usage);
         try err_out.flush();
         return 2;
@@ -863,6 +935,7 @@ pub fn main(init: std.process.Init) !u8 {
         const values: *volatile [4]u8 = &buffer;
         _ = smokeMergedChecks(values.*);
     }
+    if (options.smoke_crash_hot) smokeHotCheck(init.gpa);
 
     if (options.version) {
         try channel.writeVersionLine(std_out, build_info.version, build_info.git_sha);
@@ -899,6 +972,7 @@ pub fn main(init: std.process.Init) !u8 {
         }
     }
 
+    if (builtin.mode != .debug and !options.check_leaks) options.ending = .with_the_process;
     var leak_check: std.heap.DebugAllocator(.{ .stack_trace_frames = 0, .safety = true }) = .init;
     var leak_trace: std.heap.DebugAllocator(.{ .stack_trace_frames = 6, .safety = true }) = .init;
     const traces = if (init.environ_map.get("CRANE_LEAK_TRACES")) |v| v.len != 0 and v[0] != '0' else false;
@@ -922,6 +996,21 @@ pub fn main(init: std.process.Init) !u8 {
     var process = try browser_mod.Process.init(.{});
     defer process.deinit();
 
+    if (options.smoke_crash_script) {
+        crash_handler.setEntry(.cli);
+        return smokeCrashInScript(allocator, options, err_out);
+    }
+
+    // What is left once a run is over is the system's to take back, all of
+    // it at once (GitHub #1106): a release takes no page apart for it, unless
+    // it is to look for leaks. A failed run ends as any program.
+    const code = try run(allocator, options, init, std_out, err_out);
+    if (options.ending == .with_the_process) platform.endProcess(code);
+    return code;
+}
+
+/// The run that `options` ask for, from the first window to its last byte of output: its exit code.
+fn run(allocator: std.mem.Allocator, options: Options, init: std.process.Init, std_out: *std.Io.Writer, err_out: *std.Io.Writer) !u8 {
     // --html-dump / --dump-dom (GitHub #465): load the URL, print the
     // document in each format, exit - as Chrome's headless --dump-dom does.
     if (options.dumping()) {

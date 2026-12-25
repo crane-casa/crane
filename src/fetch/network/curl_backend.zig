@@ -858,6 +858,13 @@ pub const Transfer = struct {
         return self.ctx.requests_sent;
     }
 
+    /// Whether the last byte of the request has been handed to the system,
+    /// which sends it on whatever becomes of this process
+    /// (kit_curl.multi.requestHasLeft).
+    pub fn requestHasLeft(self: *const Transfer) bool {
+        return kit_curl.multi.requestHasLeft(self.handle);
+    }
+
     /// Whether the connection the request went out on negotiated HTTP/2
     /// (ALPN), known as soon as it went out - before any response
     /// (`CallbackContext.connection_http2`). Read on the thread that drives

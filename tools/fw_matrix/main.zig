@@ -13,8 +13,8 @@
 //!       (~/crane-frameworks on the run host), the trees made
 //!   fw_matrix run --frameworks-dir=<dir> --crane=<crane> --crane-commit=<sha>
 //!                 --label=<l> --out=<dir> [--generation=<n>] [--suite=<id>,...]
-//!                 [--pages=<id>,...] [--parallel=<n>] [--no-exclusions]
-//!                 [--stop-file=<f>]
+//!                 [--pages=<id>,...] [--parallel=<n>] [--suites-at-once=<n>]
+//!                 [--no-exclusions] [--stop-file=<f>]
 //!       each suite's pages in a fresh crane per page, driven over CDP
 //!       (run.zig); <out>/journal.jsonl (crane-fw/1) and
 //!       <out>/console/<suite>-<page>.{out,err} (the page's output, the
@@ -206,6 +206,7 @@ pub fn main(init: std.process.Init) !void {
         gpa.free(console_bytes);
         const generation: ?u32 = if (args.get("generation")) |g| std.fmt.parseInt(u32, g, 10) catch fail("--generation={s} is not a number", .{g}) else null;
         const parallel = if (args.get("parallel")) |p| std.fmt.parseInt(u32, p, 10) catch fail("--parallel={s} is not a number", .{p}) else 2;
+        const suites_at_once = if (args.get("suites-at-once")) |p| std.fmt.parseInt(u32, p, 10) catch fail("--suites-at-once={s} is not a number", .{p}) else 1;
         const totals = try run.run(gpa, io, .{
             .suites = try runnableSuites(arena, m, try args.list(arena, "suite")),
             .frameworks_dir = args.need("frameworks-dir"),
@@ -220,6 +221,7 @@ pub fn main(init: std.process.Init) !void {
             .pages = try args.list(arena, "pages"),
             .no_exclusions = args.has("no-exclusions"),
             .parallel = parallel,
+            .suites_at_once = suites_at_once,
             .stop_file = args.get("stop-file"),
             .environ = init.environ_map,
             .browser = args.get("browser"),

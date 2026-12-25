@@ -2452,12 +2452,15 @@ pub fn instancesAreBornWithOwnProperties(comptime Interface: type) bool {
 }
 
 /// Whether an object of `Interface` is a DOMException, which has a `stack`
-/// from the moment it is made, by the binding's constructor or by the browser
-/// (conversions.makeException): WebIDL, "DOMException custom bindings", asks
+/// from the moment it is made: WebIDL, "DOMException custom bindings", asks
 /// for one where an Error has one
 /// (webidl/ecmascript-binding/es-exceptions/DOMException-custom-bindings.any.js),
 /// and an object of an interface that inherits from it is one.
 ///
+/// One that a script makes, by the binding's constructor, keeps the calls that
+/// led there, and Error.prototype's accessor tells of them (exception_stacks.zig,
+/// GitHub #928). One that the browser makes (conversions.makeException) gets an
+/// own property from the engine:
 /// v8::Exception::CaptureStackTrace on the new wrapper - Blink's
 /// V8ThrowDOMException::AttachStackProperty. It replaced a script that set the
 /// instance as a global property through `Context::Global()` and read it back
@@ -3546,7 +3549,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 // (CreateDataPropertyOrThrow) - one function object.
                 if (v8.v8_Symbol_GetIterator(isolate)) |symbol| {
                     defer v8.v8_Symbol_Dispose(symbol);
-                    defineIterationStart(isolate, context, proto, symbol, v8.MemberFunction.of(.{ .kind = .operation, .name = "entries", .callback = entriesCallback }));
+                    defineIterationStart(isolate, context, proto, symbol, entries_member);
                 }
                 // Steps 2.2-2.4: keys, values and forEach, each named for
                 // itself; forEach's length is 1.
@@ -4446,24 +4449,23 @@ pub fn V8Interface(comptime Interface: type) type {
                 // Each function runs WebIDL's security check for a
                 // cross-origin `this` unless HTML lists it (cross_origin.zig).
                 const Getter = PropertyGetterCallback(interface_name, prop[1]);
-                const getter: v8.TemplateFunction = .{
-                    .callback = getter_cb,
-                    .accepts_any_receiver = comptime acceptsAnyReceiver(prop_name, .getter),
-                    .receiver = if (comptime Getter.signed) template.? else null,
-                    .fast = comptime if (Getter.fast) |fast| fast.function else null,
-                    .fast_answer = comptime if (Getter.fast) |fast| fast.answer else .boolean,
-                };
-                const setter: ?v8.TemplateFunction = if (setter_cb) |callback| .{
-                    .callback = callback,
-                    .accepts_any_receiver = comptime acceptsAnyReceiver(prop_name, .setter),
-                    // (SetterCallback reads its receiver's fields.)
-                    .receiver = if (comptime of_numbers) template.? else null,
-                } else null;
-                v8.v8_ObjectTemplate_SetMemberAccessor(
+                binding_plumbing.registerAttribute(
                     if (unforgeable) instance_tmpl else proto_tmpl,
                     prop_name_str,
-                    &getter,
-                    if (setter) |*with| with else null,
+                    template,
+                    getter_cb,
+                    comptime .{
+                        .accepts_any_receiver = acceptsAnyReceiver(prop_name, .getter),
+                        .signed = Getter.signed,
+                        .fast_answer = if (Getter.fast) |fast| fast.answer else .boolean,
+                    },
+                    comptime if (Getter.fast) |fast| fast.function else null,
+                    setter_cb,
+                    comptime .{
+                        .accepts_any_receiver = acceptsAnyReceiver(prop_name, .setter),
+                        // (SetterCallback reads its receiver's fields.)
+                        .signed = of_numbers,
+                    },
                     // [LegacyUnforgeable]: { [[Configurable]]: false }.
                     if (unforgeable) v8.PropertyAttribute.DontDelete else v8.PropertyAttribute.None,
                 );
@@ -4890,7 +4892,7 @@ pub fn V8Interface(comptime Interface: type) type {
             defer args.release();
 
             const arg_count: usize = @intCast(@max(info.length(), 0));
-            const chosen = webidl.overload_resolution.select(set, arg_count, &args) catch |err| {
+            const chosen = chooseOverload(set, info, &args) catch |err| {
                 switch (err) {
                     error.TypeError => {
                         args.release();
@@ -5787,13 +5789,11 @@ pub fn V8Interface(comptime Interface: type) type {
             attributes: c_int,
         ) void {
             const Callback = MethodCallback(zig_name);
-            binding_plumbing.registerMethod(isolate, proto_tmpl, &.{
-                .callback = Callback.callback,
-                .accepts_any_receiver = comptime !engineChecksReceiver(method_name, zig_name),
-                .receiver = if (comptime Callback.signed) receiver_template else null,
-                .fast = comptime if (Callback.fast) |fast| fast.function else null,
-                .fast_answer = comptime if (Callback.fast) |fast| fast.answer else .boolean,
-            }, method_name, arity, attributes);
+            binding_plumbing.registerMethod(isolate, proto_tmpl, receiver_template, Callback.callback, comptime .{
+                .accepts_any_receiver = !engineChecksReceiver(method_name, zig_name),
+                .signed = Callback.signed,
+                .fast_answer = if (Callback.fast) |fast| fast.answer else .boolean,
+            }, comptime if (Callback.fast) |fast| fast.function else null, method_name, arity, attributes);
         }
 
         /// Constructor callback for V8
@@ -7937,6 +7937,16 @@ pub fn V8Interface(comptime Interface: type) type {
         fn entriesCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
             beginPairs(info, .entries);
         }
+        const entries_member = v8.MemberFunction.of(.{ .kind = .operation, .name = "entries", .callback = entriesCallback });
+
+        /// Whether a page that goes over `source`, the wrapper of an object of this interface, is given what `getEntriesForIterable` has:
+        /// the members above and the iterators' `next` are the ones that the binding made. Nothing of the page's runs.
+        pub fn iteratesAsMade(isolate: *v8.Isolate, source: conv.PairsSource) bool {
+            return switch (source) {
+                .argument => |argument| v8.v8_FunctionCallbackInfo_ArgumentIteratesAsMade(argument.info, argument.index, entries_member, &PairIterators.objects),
+                .value => |value| v8.v8_Value_IteratesAsMade(isolate, value, entries_member, &PairIterators.objects),
+            };
+        }
 
         /// keys() (step 2.2).
         fn keysCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
@@ -9797,6 +9807,35 @@ pub const OverloadArgs = struct {
         if (self.takeFound()) |method| v8.v8_Value_Dispose(method);
     }
 };
+
+/// The overload of `set` that the call `info` means (webidl.overload_resolution.select, with `args`, of the same call): at once where the
+/// argument that tells is a String, a small integer, null, undefined or not passed, with no handle of it.
+pub fn chooseOverload(comptime set: []const webidl.overload_resolution.Overload, info: *const v8.FunctionCallbackInfo, args: *OverloadArgs) !usize {
+    const resolution = webidl.overload_resolution;
+    const plans = comptime resolution.plansOf(set);
+    const arg_count: usize = @intCast(@max(info.length(), 0));
+    const plan = &plans[@min(arg_count, plans.len - 1)];
+    const told = plan.answers[if (plan.asked) |index| @backingInt(typeAtOnce(args.isolate, info, @intCast(index)) orelse return resolution.select(set, arg_count, args)) else 0];
+    // What throws is the long way's: it says which argument's conversion comes first.
+    if (told == resolution.Plan.throws) return resolution.select(set, arg_count, args);
+    if (comptime @import("builtin").mode == .debug) {
+        const slow = resolution.select(set, arg_count, args) catch resolution.Plan.throws;
+        invariant.assert(slow == told, @src());
+        @import("protocol_agents.zig").countReadPath(args.isolate, "overloads_told_at_once");
+    }
+    return told;
+}
+
+/// The type of argument `index` of the call `info`, for a value that says it in a word or two; null for an Object, and for any other.
+inline fn typeAtOnce(isolate: *v8.Isolate, info: *const v8.FunctionCallbackInfo, index: c_int) ?webidl.overload_resolution.Primitive {
+    const layout = v8.v8_layout;
+    switch (layout.nullishArgument(isolate, info, index)) {
+        .missing, .undefined => return .undefined,
+        .null => return .null,
+        .other => {},
+    }
+    return if (layout.isString(layout.heapObjectArgument(info, index) orelse return .number)) .string else null;
+}
 
 /// One JavaScript argument, answering the questions of the overload
 /// resolution algorithm's step 12. `value` is null for an argument that was

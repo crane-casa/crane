@@ -394,7 +394,7 @@ pub const Construction = struct {
             if (interface.adoptExistingWrapperIn(self.info, self.handle(), instance, self.constructor_context, self.realm)) return;
             self.bind(instance) catch |err| return self.failed(instance, current_context, err);
         }
-        if (self.constructor.gets_a_stack) v8.v8_FunctionCallbackInfo_CaptureStack(self.info);
+        if (self.constructor.gets_a_stack) @import("exception_stacks.zig").keep(self.info, instance);
     }
 
     /// A receiver that cannot be bound - no API object, which V8 never makes
@@ -2801,25 +2801,59 @@ pub fn convertReturnValue(
 // Installation
 // ============================================================================
 
+/// `callback` as its template is made from it: with `template` for its v8::Signature when it is `kind.signed`.
+fn templateFunction(callback: v8.FunctionCallback, kind: v8.FunctionKind, template: ?*v8.FunctionTemplate, fast: ?*const anyopaque) v8.TemplateFunction {
+    return .{
+        .callback = callback,
+        .accepts_any_receiver = kind.accepts_any_receiver,
+        .fast_answer = kind.fast_answer,
+        .receiver = if (kind.signed) template.? else null,
+        .fast = fast,
+    };
+}
+
+/// Register attribute `name` on `tmpl`: an accessor property of `getter`, whose fast call is `fast` if it has one, and of `setter` if the
+/// attribute has one. Never inlined: what V8 is told of the two is written here, and is no constant of the program (v8.FunctionKind).
+pub noinline fn registerAttribute(
+    tmpl: *v8.ObjectTemplate,
+    name: *v8.String,
+    template: ?*v8.FunctionTemplate,
+    getter: v8.FunctionCallback,
+    getter_kind: v8.FunctionKind,
+    fast: ?*const anyopaque,
+    setter: ?v8.FunctionCallback,
+    setter_kind: v8.FunctionKind,
+    attributes: c_int,
+) void {
+    const get = templateFunction(getter, getter_kind, template, fast);
+    const set = templateFunction(setter orelse getter, setter_kind, template, null);
+    v8.v8_ObjectTemplate_SetMemberAccessor(tmpl, name, &get, if (setter != null) &set else null, attributes);
+}
+
 /// Register operation `method_name` on `proto_tmpl`: a FunctionTemplate of
-/// `function`, of length `arity`, no prototype, `attributes`.
+/// `callback`, of length `arity`, no prototype, `attributes`.
 ///
-/// `function.receiver` is the template V8 checks `this` against before it
-/// calls, its v8::Signature: a direct member's interface's own (interface.zig
-/// `signs_receivers`), which every realm's objects of the interface are made
-/// from. Null for every other operation, whose callback validates `this` by
-/// its instance's state ancestry (`operationReceiver`).
-/// `function.accepts_any_receiver` is false for V8's security check of a
+/// `template` is what V8 checks `this` against before it calls, where the
+/// function is `kind.signed`, its v8::Signature: a direct member's interface's
+/// own (interface.zig `signs_receivers`), which every realm's objects of the
+/// interface are made from. Every other operation's callback validates `this`
+/// by its instance's state ancestry (`operationReceiver`).
+/// `kind.accepts_any_receiver` is false for V8's security check of a
 /// cross-origin `this` (V8Interface.engineChecksReceiver).
-pub fn registerMethod(
+/// Never inlined, for `registerAttribute`'s reason.
+pub noinline fn registerMethod(
     isolate: *v8.Isolate,
     proto_tmpl: *v8.ObjectTemplate,
-    function: *const v8.TemplateFunction,
+    template: *v8.FunctionTemplate,
+    callback: v8.FunctionCallback,
+    kind: v8.FunctionKind,
+    fast: ?*const anyopaque,
     method_name: []const u8,
     arity: c_int,
     attributes: c_int,
 ) void {
-    const method_tmpl = v8.v8_FunctionTemplate_NewMember(isolate, function) orelse {
+    const function = templateFunction(callback, kind, template, fast);
+    const method_tmpl = v8.v8_FunctionTemplate_NewMember(isolate, &function) orelse {
         std.debug.panic("Failed to create function template for method", .{});
     };
     // ObjectTemplate::Set below keeps the method template itself.

@@ -328,6 +328,18 @@ pub fn set_value(instance: *runtime.Instance, value: runtime.DOMString) anyerror
     try dom.element_attributes.change(current, name.namespace_uri, name.local_name, verified);
 }
 
+/// `set_value` of an attribute that is no element's (step 1 of "set an existing attribute value"), a direct member (codegen
+/// direct_members.zig): its value is its own, and nobody is told. An element's is the setter's.
+pub fn direct_set_value(attr: *NodeBase, value: *dom.CallText) error{AskGeneric}!void {
+    const instance = attr.instance();
+    const internal = getInternal(instance) orelse return error.AskGeneric;
+    if (liveElement(internal) != null) return error.AskGeneric;
+    const scope = runtime.BrowserScope.ofInstance(instance);
+    const given = values.internText(scope, value) catch return error.AskGeneric;
+    values.release(scope, internal.value);
+    internal.value = given;
+}
+
 /// A detached attribute's value is its own.
 fn setDetachedValue(instance: *const runtime.Instance, internal: *InternalState, value: []const u8) error{OutOfMemory}!void {
     const scope = runtime.BrowserScope.ofInstance(instance);

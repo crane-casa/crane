@@ -48,8 +48,9 @@ const made = [_]struct { []const u8, []const u8 }{
     .{ "structuredClone(() => {})", "DataCloneError 25 true stack true true [object DOMException] true true true" },
     .{ "document.createEvent('Event').initEvent && new EventTarget().dispatchEvent(document.createEvent('Event'))", "InvalidStateError 11 true stack true true [object DOMException] true true true" },
     .{ "crypto.getRandomValues(new Uint8Array(65537))", "QuotaExceededError 22 true stack true true [object QuotaExceededError] true true true" },
-    .{ "(() => { throw new DOMException('mine', 'AbortError'); })()", "AbortError 20 true stack true true [object DOMException] true true true" },
-    .{ "(() => { throw new DOMException('mine', 'A name of a page'); })()", "A name of a page 0 true stack true true [object DOMException] true true true" },
+    // (A script's own has no property of its own: its `stack` is Error.prototype's, node650_exception_stack_test.zig.)
+    .{ "(() => { throw new DOMException('mine', 'AbortError'); })()", "AbortError 20 true  true true [object DOMException] true true true" },
+    .{ "(() => { throw new DOMException('mine', 'A name of a page'); })()", "A name of a page 0 true  true true [object DOMException] true true true" },
     .{ "AbortSignal.abort().throwIfAborted()", "AbortError 20 true stack true true [object DOMException] true true true" },
 };
 

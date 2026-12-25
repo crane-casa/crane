@@ -92,7 +92,7 @@ pub const PointerSource = struct {
 /// owns it, and gives it up when the session ends (`gone`).
 pub const Mouse = struct {
     top: u64,
-    pointer: user_input.Pointer = .{},
+    pointer: user_input.Pointer = .{ .stays = true },
 
     pub fn gone(self: *Mouse) void {
         user_input.pointerGone(&self.pointer);

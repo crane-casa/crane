@@ -307,6 +307,9 @@ pub const screen_orientation = @import("screen_orientation.zig");
 /// W3C Geolocation API: getCurrentPosition, watchPosition, clearWatch,
 /// permissions/policy/visibility checks, and §12 emulation.
 pub const geolocation = @import("geolocation.zig");
+
+/// The time zone that a client gives a tab (GitHub #718).
+pub const emulated_time_zone = @import("emulated_time_zone.zig");
 pub const user_agent_override = @import("user_agent_override.zig");
 pub const close_watchers = @import("close_watchers.zig");
 
@@ -332,6 +335,21 @@ pub const pseudo_classes = @import("pseudo_classes.zig");
 pub const user_input = @import("user_input.zig");
 pub const pointer_lock = @import("pointer_lock.zig");
 pub const pointer_point = @import("pointer_point.zig");
+/// What a page hears when it moves under a mouse that stands still.
+pub const still_pointer = @import("still_pointer.zig");
+/// What a press in a field selects.
+pub const field_press = @import("field_press.zig");
+/// ... and one on the text of a page.
+pub const page_press = @import("page_press.zig");
+/// The places between the letters of a page.
+pub const page_text = @import("page_text.zig");
+/// The lines of a page, for a caret that goes over them.
+pub const page_lines = @import("page_lines.zig");
+/// The rectangles of a Range.
+pub const range_rects = @import("range_rects.zig");
+/// Where the caret of a field is, for its user and for the page.
+pub const field_caret = @import("field_caret.zig");
+pub const caret_view = @import("caret_view.zig");
 /// Drags, those that a client of the browser directs among them (HTML 6.11.5).
 pub const drag_and_drop = @import("drag_and_drop.zig");
 

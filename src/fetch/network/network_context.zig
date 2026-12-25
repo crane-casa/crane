@@ -384,6 +384,21 @@ pub const NetworkContext = struct {
         return .{ .allocator = allocator, .preflight_cache = .init(allocator), .auth_entries = .init(allocator), .trust = .init(allocator) };
     }
 
+    /// Forget every answer of a server's that this context keeps: the HTTP
+    /// cache's responses, on the disk level too, with those on their way, and
+    /// the permissions that CORS preflights gave. Any thread. A Profile's
+    /// Browsers share one context, and so its caches.
+    ///
+    /// It is what CDP's Network.clearBrowserCache asks for: Chrome's
+    /// NetworkHandler::ClearBrowserCache has the BrowsingDataRemover remove
+    /// DATA_TYPE_CACHE over all time, and Chrome 160 then asks the server
+    /// again for both (2026-12-24). The cookies, the connections and what the
+    /// user has entered are no part of it.
+    pub fn clearCaches(self: *NetworkContext) void {
+        if (self.http_cache) |cache| cache.clear();
+        self.preflight_cache.clearAll();
+    }
+
     /// The end, with the Browser's scope - after every transfer of the
     /// Browser has ended (every agent's scheduler has closed): the share
     /// closes the connections it kept, an HTTP/2 one with a GOAWAY. A

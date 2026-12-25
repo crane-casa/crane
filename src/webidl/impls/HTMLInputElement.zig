@@ -2746,6 +2746,7 @@ fn selectionchangeScheduled(instance: *runtime.Instance) ?*bool {
 /// order in which Chrome 160 and Firefox 162 fire them (no text orders the two).
 fn setSelectionRange(instance: *runtime.Instance, start: ?u32, end: ?u32, direction: ?[]const u8) void {
     const internal = getInternal(instance) orelse return;
+    @import("html").field_caret.selectedByScript(instance);
     const length = relevantValueLength(instance);
     if (internal.selection.setRange(start, end, direction, length)) {
         form_associated.queueSelectEvent(instance, &pendingSelectTasks);

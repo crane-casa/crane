@@ -297,7 +297,7 @@ fn sheetOf(instance: *runtime.Instance) ?*dom.style.SheetRecord {
     return (getInternal(instance) orelse return null).sheet;
 }
 
-fn sheetArrived(instance: *runtime.Instance, text: []const u8, url: []const u8, origin_clean: bool) void {
+fn sheetArrived(instance: *runtime.Instance, arrived: *const dom.style.hooks.Arrived) void {
     const internal = getInternal(instance) orelse return;
     if (!internal.in_prolog or !std.mem.eql(u8, internal.target, "xml-stylesheet")) return;
     var attributes = Attributes.init(internal.allocator);
@@ -305,16 +305,13 @@ fn sheetArrived(instance: *runtime.Instance, text: []const u8, url: []const u8, 
     attributes.parse(dom.character_data.dataOf(instance) orelse "") catch return;
     const document = (interfaces.Node.get_ownerDocument(instance) catch null) orelse return;
     removeSheet(internal);
-    const record = dom.style.SheetRecord.create(instance.ctx.allocator, text, .{
-        .owner_node = instance,
-        .title = attributes.get("title") orelse "",
-        .alternate = std.mem.eql(u8, attributes.get("alternate") orelse "", "yes"),
-        .media = attributes.get("media") orelse "",
-        .location = url,
-        .base_url = url,
-        .origin_clean = origin_clean,
-        .mode = .{ .quirks = dom.document_internals.getMode(document) == .quirks },
-    }) catch return;
+    var options = arrived.options();
+    options.owner_node = instance;
+    options.title = attributes.get("title") orelse "";
+    options.alternate = std.mem.eql(u8, attributes.get("alternate") orelse "", "yes");
+    options.media = attributes.get("media") orelse "";
+    options.mode = .{ .quirks = dom.document_internals.getMode(document) == .quirks };
+    const record = dom.style.SheetRecord.create(instance.ctx.allocator, arrived.text, options) catch return;
     internal.sheet = record;
     internal.sheet_document = document;
     internal.sheet_document_generation = runtime.SlabAllocator.generationOf(document);
