@@ -27,6 +27,17 @@
 //! whose block is over the budget fails its own build and is told its largest
 //! thread-local symbols. The budget only goes down: `--lower` refuses a rise.
 //!
+//! And WHERE the block lies (Mach-O). A variable lies in a thread's block
+//! where it lies in the image, counted from the block's start: the start of
+//! the first thread-local section. So the start has to be a multiple of the
+//! greatest alignment that any of the sections asks for, or every variable
+//! that asks for more than the start gives is off by the rest, on every
+//! thread. A linker that lays the block out sees to it (Apple's, lld); Zig's
+//! own Mach-O linker aligns the first section for itself alone
+//! (src/platform/adapters/darwin/thread_locals.zig, which makes it right, and
+//! says how it came out). A block that begins elsewhere fails the build that
+//! made it (`Misplaced`).
+//!
 //! The block is read from the headers, never guessed from names:
 //! - Mach-O: the span of the image's thread-local sections, from the first
 //!   S_THREAD_LOCAL_REGULAR or S_THREAD_LOCAL_ZEROFILL section's start to the
@@ -116,7 +127,14 @@ pub const Block = struct {
     /// Its largest symbols, largest first (at most `largest_kept`); none
     /// when the binary has no symbol table.
     largest: []const Symbol = &.{},
+    /// Mach-O, a linked image: where the block begins when that is not where
+    /// its sections need it.
+    misplaced: ?Misplaced = null,
 };
+
+/// A block that begins `off` bytes after a multiple of `alignment`, the
+/// greatest that a section of it asks for.
+pub const Misplaced = struct { start: u64, off: u64, alignment: u64 };
 
 fn readAt(reader: Reader, offset: u64, buffer: []u8) anyerror!void {
     return reader.readAtFn(reader.context, offset, buffer);
@@ -157,7 +175,7 @@ fn blockMachO(arena: Allocator, reader: Reader) anyerror!Block {
 
     // A thread-local data section: its ordinal (what a symbol's n_sect
     // names, counted from 1 across every segment) and its extent.
-    const Section = struct { ordinal: u32, addr: u64, end: u64 };
+    const Section = struct { ordinal: u32, addr: u64, end: u64, alignment: u64 };
     var sections: std.ArrayList(Section) = .empty;
     const Symtab = struct { symoff: u32, nsyms: u32, stroff: u32, strsize: u32 };
     var symtab: ?Symtab = null;
@@ -189,7 +207,10 @@ fn blockMachO(arena: Allocator, reader: Reader) anyerror!Block {
                     if (kind != 0x11 and kind != 0x12) continue;
                     const addr = std.mem.readInt(u64, section[32..40], .little);
                     const size = std.mem.readInt(u64, section[40..48], .little);
-                    try sections.append(arena, .{ .ordinal = ordinal, .addr = addr, .end = addr +| size });
+                    // The alignment is written as its power of two.
+                    const power = std.mem.readInt(u32, section[52..56], .little);
+                    if (power >= 64) return error.Truncated;
+                    try sections.append(arena, .{ .ordinal = ordinal, .addr = addr, .end = addr +| size, .alignment = @as(u64, 1) << @intCast(power) });
                 }
             },
             // LC_SYMTAB
@@ -209,10 +230,12 @@ fn blockMachO(arena: Allocator, reader: Reader) anyerror!Block {
     var low: u64 = std.math.maxInt(u64);
     var high: u64 = 0;
     var sum: u64 = 0;
+    var alignment: u64 = 1;
     for (sections.items) |section| {
         low = @min(low, section.addr);
         high = @max(high, section.end);
         sum +|= section.end - section.addr;
+        alignment = @max(alignment, section.alignment);
     }
     // A linked image's block is the span (dyld copies from the first
     // thread-local section to the end of the last, alignment between them
@@ -221,6 +244,7 @@ fn blockMachO(arena: Allocator, reader: Reader) anyerror!Block {
     // summed, as an ELF object's are.
     const is_object = std.mem.readInt(u32, header[12..16], .little) == 1;
     var block: Block = .{ .size = if (is_object) sum else high - low };
+    if (!is_object and low % alignment != 0) block.misplaced = .{ .start = low, .off = low % alignment, .alignment = alignment };
 
     const table_at = symtab orelse return block;
     const strings = try readAlloc(arena, reader, table_at.stroff, table_at.strsize);
@@ -472,9 +496,17 @@ pub fn main(init: std.process.Init) !void {
             );
             std.process.exit(1);
         }
+        if (block.misplaced) |place| {
+            std.debug.print(
+                "thread_local_size: {s}: the block of thread-local variables that each thread has a copy of begins at 0x{x}, {d} bytes after a multiple of {d}, the greatest alignment that a section of it asks for: on every thread the variables that ask for it are {d} bytes off. The linker aligned the first section for itself alone: an initialized thread-local of that alignment makes it right (src/platform/adapters/darwin/thread_locals.zig; tools/thread_local_size.zig).\n",
+                .{ label, place.start, place.off, place.alignment, place.off },
+            );
+            std.process.exit(1);
+        }
         try out.print("thread_local_size: {s}: thread-local block {d} bytes, within the budget of {d}; largest: {s}\n", .{ label, block.size, limit, largest });
     } else {
         try out.print("thread_local_size: {s}: thread-local block {d} bytes; largest: {s}\n", .{ label, block.size, largest });
+        if (block.misplaced) |place| try out.print("thread_local_size: {s}: the block begins at 0x{x}, {d} bytes after a multiple of {d}, which a section of it asks for\n", .{ label, place.start, place.off, place.alignment });
     }
     try out.flush();
 }
@@ -496,8 +528,9 @@ fn usage() noreturn {
 const testing = std.testing;
 
 /// A section of a synthetic binary: its Mach-O type (or, for ELF, whether it
-/// is SHF_TLS: any non-zero type), address and size.
-const TestSection = struct { kind: u32, addr: u64, size: u64 };
+/// is SHF_TLS: any non-zero type), address, size and - Mach-O only - the
+/// power of two of its alignment.
+const TestSection = struct { kind: u32, addr: u64, size: u64, power: u32 = 0 };
 /// A symbol of a synthetic binary: its section (index into the sections),
 /// address, and - ELF only - size.
 const TestSymbol = struct { name: []const u8, section: u8, addr: u64, size: u64 = 0, thread_local: bool = true };
@@ -546,6 +579,7 @@ fn buildMachO(allocator: Allocator, sections: []const TestSection, symbols: []co
         var entry: [80]u8 = @splat(0);
         std.mem.writeInt(u64, entry[32..40], section.addr, .little);
         std.mem.writeInt(u64, entry[40..48], section.size, .little);
+        std.mem.writeInt(u32, entry[52..56], section.power, .little);
         std.mem.writeInt(u32, entry[64..68], section.kind, .little);
         try bytes.appendSlice(allocator, &entry);
     }
@@ -673,6 +707,48 @@ test "a Mach-O image's block is the span of its thread-local sections, and its s
     try testing.expectEqualStrings("_index$tlv$init", block.largest[2].name);
     try testing.expectEqual(@as(u64, 8), block.largest[2].size);
     try testing.expectEqual(@as(u64, 4), block.largest[3].size);
+}
+
+test "a Mach-O image's block begins at a multiple of the greatest alignment that a section of it asks for" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const Case = struct { sections: []const TestSection, wanted: ?Misplaced };
+    for ([_]Case{
+        // The release of December 24, 2026: one initialized thread-local, of
+        // four bytes, and an address that is right for four. Every pointer
+        // and every map behind it was four bytes off its place.
+        .{ .sections = &.{
+            .{ .kind = 0x11, .addr = 0x105b270d4, .size = 4, .power = 2 },
+            .{ .kind = 0x12, .addr = 0x105b270d8, .size = 0x191, .power = 3 },
+        }, .wanted = .{ .start = 0x105b270d4, .off = 4, .alignment = 8 } },
+        // The one before it: an initialized one of eight, which nobody had
+        // asked for.
+        .{ .sections = &.{
+            .{ .kind = 0x11, .addr = 0x105a24a88, .size = 0x34, .power = 3 },
+            .{ .kind = 0x12, .addr = 0x105a24ac0, .size = 0x1b9, .power = 3 },
+        }, .wanted = null },
+        // Eight is enough for eight, and not for sixteen.
+        .{ .sections = &.{
+            .{ .kind = 0x11, .addr = 0x900408, .size = 8, .power = 3 },
+            .{ .kind = 0x12, .addr = 0x900410, .size = 64, .power = 4 },
+        }, .wanted = .{ .start = 0x900408, .off = 8, .alignment = 16 } },
+        // The descriptors ask for nothing here, nor does a section that is not
+        // thread-local.
+        .{ .sections = &.{
+            .{ .kind = 0x0, .addr = 0x900000, .size = 8, .power = 14 },
+            .{ .kind = 0x13, .addr = 0x9000f4, .size = 24, .power = 5 },
+            .{ .kind = 0x12, .addr = 0x900110, .size = 64, .power = 4 },
+        }, .wanted = null },
+    }) |case| {
+        const bytes = try buildMachO(testing.allocator, case.sections, &.{});
+        defer testing.allocator.free(bytes);
+        try testing.expectEqual(case.wanted, (try blockOfBytes(arena.allocator(), bytes)).misplaced);
+    }
+    // An object file is not laid out yet.
+    const object = try buildMachO(testing.allocator, &.{.{ .kind = 0x12, .addr = 4, .size = 8, .power = 3 }}, &.{});
+    defer testing.allocator.free(object);
+    std.mem.writeInt(u32, object[12..16], 1, .little);
+    try testing.expectEqual(null, (try blockOfBytes(arena.allocator(), object)).misplaced);
 }
 
 test "a linked ELF's block is its PT_TLS memory size, and its STT_TLS symbols carry their own sizes" {
