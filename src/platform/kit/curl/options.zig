@@ -30,6 +30,12 @@ const CURLOPT_SSL_VERIFYHOST: c_uint = 81;
 const CURLOPT_NOPROXY: c_uint = 10177;
 const CURLOPT_FRESH_CONNECT: c_uint = 74;
 const CURLOPT_FORBID_REUSE: c_uint = 75;
+/// CURLOPTTYPE_SLISTPOINT + 228 and CURLOPTTYPE_VALUES + 229, with
+/// CURLHEADER_SEPARATE (1 << 0): the headers that the proxy alone is told
+/// (tests/devtools/evt657_proxy_tunnel_test.zig reads both sides of it).
+const CURLOPT_PROXYHEADER: c_uint = 10228;
+const CURLOPT_HEADEROPT: c_uint = 229;
+const CURLHEADER_SEPARATE: c_long = 1 << 0;
 /// CURLOPTTYPE_LONG + 99 (tests/fetch/sig1_curl_signals_test.zig checks it
 /// against curl.h).
 pub const CURLOPT_NOSIGNAL: c_uint = 99;
@@ -328,6 +334,15 @@ pub fn forbidReuse(handle: *anyopaque) void {
 /// retry of a 421. The connection it opens joins the pool as any other.
 pub fn freshConnect(handle: *anyopaque) void {
     _ = curl_easy_setopt(handle, CURLOPT_FRESH_CONNECT, @as(c_long, 1));
+}
+
+/// `headers` (a curl_slist, which stays the caller's and outlives the
+/// transfer) are for the transfer's proxy alone: they go with the CONNECT that
+/// opens a tunnel through it, or with a request that it answers itself, and to
+/// no site.
+pub fn setProxyHeaders(handle: *anyopaque, headers: *anyopaque) void {
+    _ = curl_easy_setopt(handle, CURLOPT_HEADEROPT, CURLHEADER_SEPARATE);
+    _ = curl_easy_setopt(handle, CURLOPT_PROXYHEADER, headers);
 }
 
 /// Cap download and/or upload throughput on `handle` in bytes per second
