@@ -76,9 +76,3 @@ pub fn call_values(instance: *runtime.Instance) anyerror!runtime.JSValue {
     _ = instance;
     return error.NotImplemented;
 }
-
-/// Operation: getAsyncIterator (iterable)
-pub fn call_getAsyncIterator(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    _ = instance;
-    return error.NotImplemented;
-}

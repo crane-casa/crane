@@ -202,11 +202,6 @@ pub fn call_values(instance: *runtime.Instance, options: webidl.Opt(dictionaries
     return sw.give(try srd.values(realm, instance, opts.preventCancel orelse false));
 }
 
-/// `[Symbol.asyncIterator](options)` - the same iterator as values().
-pub fn call_getAsyncIterator(instance: *runtime.Instance, options: webidl.Opt(dictionaries.ReadableStreamIteratorOptions)) anyerror!runtime.JSValue {
-    return call_values(instance, options);
-}
-
 /// Post-construction hooks the V8 binding calls. The start algorithm already
 /// ran inside the constructor, where SetUpReadableStreamDefaultController
 /// step 9 puts it, so there is nothing left to do. The engine's controller
