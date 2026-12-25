@@ -19,6 +19,8 @@ globalThis.movedRows = [
   // A drawing is moved with its box.
   ['<div id=a class=b style="transform: scale(2); transform-origin: 0 0"><svg id=s width=50 height=40 style="display: block; border: 1px solid"><rect id=c x=10 y=5 width=20 height=10 /></svg></div>', 'a 30 30 200 100, s 30 30 104 84, c 52 42 40 20'],
   ['<div class=b><svg id=s width=50 height=40 style="display: block; transform: rotate(90deg)"><rect id=c x=10 y=5 width=20 height=10 /></svg></div>', 's 35 25 40 50, c 60 35 10 20'],
+  // (Chrome's. Firefox turns the box that the shape has in the drawing, and has the box around that.)
+  ['<div class=b style="transform: rotate(-30deg)"><svg id=s width=50 height=40 style="display: block"><g transform="rotate(30)"><rect id=c x=10 y=5 width=20 height=10 /></g></svg></div>', 's 24.2 33.35 63.3 59.64, c 34.2 63.35 20 10'],
   // In three dimensions, and made flat at each box that does not say otherwise.
   ['<div id=a class=b style="transform: rotateY(60deg)"></div>', 'a 55 30 50 50'],
   ['<div id=a class=b style="transform: perspective(200px) rotateY(45deg)"></div>', 'a 37.05 24.63 72.99 60.74'],

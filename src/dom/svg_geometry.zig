@@ -635,16 +635,23 @@ pub const Drawing = struct {
     pub fn pageBoxOf(self: *Drawing, element: *NodeBase, parts: Parts) Error!?Rect {
         const placed = (try self.placedOf(element)) orelse return null;
         if (placed.stripped) return null;
+        // Where the page turns it once more it is the box around the shape that is turned by both (Chrome, Safari), and not one around its box in the
+        // drawing (Firefox).
+        if (self.seen) |seen| if (seen.b != 0 or seen.c != 0) return (try self.boxUnder(element, self.onPage(placed.matrix), parts)).rect();
         const asked: Memo.Asked = .{ .node = element, .parts = parts, .placed = true };
         const known = if (self.memo) |memo| memo.bounds.get(asked) else null;
         if (builtin.mode != .debug) if (known) |box| return self.placedRect(box.?);
-        const box = (try self.bounds(element, placed.matrix, parts)) orelse nothing: {
-            const at = placed.matrix.apply(if (self.kindOf(element) == .use) try self.placeIn(element) else .{ .x = 0, .y = 0 });
-            break :nothing Box{ .left = at.x, .top = at.y, .right = at.x, .bottom = at.y };
-        };
+        const box = try self.boxUnder(element, placed.matrix, parts);
         if (known) |kept| invariant.assert(std.meta.eql(kept.?, box), @src());
         if (self.keeping()) |memo| try memo.bounds.put(memo.allocator, asked, box);
         return self.placedRect(box);
+    }
+
+    /// The box of `element` where `matrix` takes it, or the point there where it begins.
+    fn boxUnder(self: *Drawing, element: *NodeBase, matrix: Matrix, parts: Parts) Error!Box {
+        if (try self.bounds(element, matrix, parts)) |box| return box;
+        const at = matrix.apply(if (self.kindOf(element) == .use) try self.placeIn(element) else .{ .x = 0, .y = 0 });
+        return .{ .left = at.x, .top = at.y, .right = at.x, .bottom = at.y };
     }
 
     /// `box`, in the content box of the outermost svg element, on the page.
