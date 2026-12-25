@@ -398,7 +398,7 @@ The user decided this on 2026-12-09 ("go 1+2"; lane drain1). Before, a dry run h
   - Queued windows do not count: the dry run's hold stops any drain there, so its builds wait only for the running window.
   - When no Mac can take it, the dry run stops at once and names each Mac's reason (`tools/release/nightly_hold.zig` `chooseMac`).
   - It holds only those two hosts, under `nightly-dryrun`.
-- **The nightly is unchanged.** It keeps linux-1, macos-1.local (`CRANE_MAC_HOST`), its timer and the CI runner, and it ignores `CRANE_MAC_HOSTS`.
+- **The nightly** builds on the Linux host that is free at 2:00 AM, or is free first: the timer of each starts `tmp/remote/crane-pick.sh`, and one of them starts the nightly on the host that it chose. Its macOS targets are built on macos-1.local (`CRANE_MAC_HOST`); it ignores `CRANE_MAC_HOSTS`.
 - **A dry run prepares the release root as the nightly does.** It makes the `zig-lib` and `v8` links and the caches (`tools/release/targets.zig` `prepareRoot`). Until 2026-12-09 a dry run only named them, so the first dry run on a fresh root would have found neither.
 - **The hosts that can take one**, set up on 2026-12-09:
   - Linux: linux-1, and linux-2 (root made `/opt/crane`; its Sentry files and sentry-cli were copied from linux-1, host to host, mode 0600).
