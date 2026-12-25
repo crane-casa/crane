@@ -137,3 +137,52 @@ fn guarded() !void {
 test "what a tree does not have in common with another of the same sheets is each element's own" {
     try helpers.onFreshThread(guarded);
 }
+
+/// Random pages of hosts in hosts, whose trees have one of four random sheets, and random changes of them; after each the page is measured, which asks every
+/// element for its style. A Debug build matches in full each element that took an answer, and fails on another one.
+const random_page =
+    \\{ let seed = @SEED@; const next = (n) => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % n; }, one = (list) => list[next(list.length)];
+    \\const rules = [':host { color: red }', ':host(.a) { color: blue }', ':host(.a) p { margin: 1px }', ':host([x]) .b { color: green }', ':host(:not(.a)) > p { padding: 1px }', ':host p b { color: blue }', ':host > .a { top: 3px }',
+    \\  '.b p { margin: 2px }', 'p.b { color: red }', 'p > b { padding: 2px }', ':not(:host(.b)) p { top: 1px }', ':is(:host(.a), .b) b { left: 1px }', ':where(:host([x])) i { left: 3px }', '::slotted(.a) { color: red }', '::slotted(p) { margin: 4px }',
+    \\  '.a ::slotted(*) { top: 5px }', ':host(.b) ::slotted(b) { right: 2px }', 'p:lang(fr) { color: blue }', ':lang(en) b { margin: 1px }', 'i + p { color: red }', 'p:nth-child(2) { left: 2px }', ':host:has(.b) p { right: 1px }', '.a:has(b) { bottom: 1px }',
+    \\  'x-r::part(q) { color: red }', 'x-r.a::part(q) { top: 9px }', 'x-r.b::part(q)::before { content: "q" }', 'p::before { content: "x" }', ':host(.b)::after { content: "y" }', '::slotted(.b)::after { content: "z" }', '@layer l { p { color: green } }',
+    \\  '@media (min-width: 1px) { p { z-index: 1 } }', '@container (min-width: 50px) { p { z-index: 2 } }', ':host { container-type: inline-size; display: block }', 'p:hover { color: red }', 'p:empty { top: 7px }', '[x] p { left: 8px }', '[x="1"] { right: 8px }',
+    \\  '@scope (.a) to (.b) { p { left: 6px } }', 'b:only-child { top: 4px }', 'p { &.a { right: 4px } }', '#k p { top: 2px }', 'x-r { top: 6px }', '* { outline-offset: var(--ink) }', 'slot { margin: 3px }'];
+    \\const sheet = () => Array.from({ length: 3 + next(12) }, () => one(rules)).join(' '), sheets = [sheet(), sheet(), sheet(), sheet()], all = [];
+    \\const attributes = (e) => { e.className = one(['', '', 'a', 'b', 'a b', 'c']); if (next(5) === 0) e.setAttribute('x', next(3)); if (next(8) === 0) e.lang = one(['fr', 'en', 'de']); if (next(6) === 0) e.setAttribute('part', one(['q', 'r'])); if (next(12) === 0) e.id = 'k'; return e; };
+    \\const make = (into, count, depth) => { for (let i = 0; i < count; i++) { const e = attributes(document.createElement(one(depth > 0 ? ['p', 'b', 'i', 'x-r', 'x-r', 'div'] : ['p', 'b', 'i', 'div'])));
+    \\  if (next(9) === 0) e.slot = 'n'; into.append(e); all.push(e); if (e.localName === 'x-r') host(e, depth - 1); if (depth > 0 && next(2)) make(e, 1 + next(3), depth - 1); else if (next(2)) e.append('text'); } };
+    \\const host = (e, depth) => { const root = e.attachShadow({ mode: 'open' }), style = document.createElement('style'); style.textContent = one(sheets); root.append(style); make(root, 1 + next(4), depth); for (let i = next(3); i > 0; i--) { const slot = attributes(document.createElement('slot')); if (next(3) === 0) slot.name = 'n'; root.append(slot); } all.push(e); };
+    \\const style = document.createElement('style'); style.textContent = sheet(); document.head.append(style); make(document.body, 14, 3); document.body.offsetHeight;
+    \\const changes = [() => attributes(one(all)), () => attributes(one(all)), () => one(all).classList.toggle('a'), () => one(all).remove(), () => make(one(all).shadowRoot ?? one(all), 1 + next(3), 2), () => { const e = one(all), to = one(all); if (!e.contains(to)) to.append(e); },
+    \\  () => { const r = one(all).shadowRoot; if (r) r.querySelector('style').textContent = one(sheets); }, () => { const s = one(all).shadowRoot?.querySelector('style').sheet; if (s) s.insertRule(one(rules), next(s.cssRules.length + 1)); },
+    \\  () => { const s = one(all).shadowRoot?.querySelector('style').sheet; if (s && s.cssRules.length) s.deleteRule(next(s.cssRules.length)); }, () => { const r = one(all).shadowRoot; if (r) { const s = new CSSStyleSheet(); s.replaceSync(one(sheets)); r.adoptedStyleSheets = next(3) ? [s] : []; } },
+    \\  () => { style.textContent = sheet(); }, () => { one(all).slot = one(['', 'n', 'm']); }, () => document.documentElement.classList.toggle('b'), () => { document.documentElement.lang = one(['fr', 'en', '']); }];
+    \\for (let i = 0; i < @STEPS@; i++) { try { one(changes)(); } catch (e) { if (!(e instanceof DOMException)) throw e; } if (next(3) === 0) document.documentElement.style.setProperty('--ink', i + 'px'); document.body.offsetHeight; if (next(4) === 0) getComputedStyle(one(all)).color; } }
+;
+
+fn randomTrees() !void {
+    if (builtin.mode != .debug) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(std.testing.random_seed ^ 0x1241);
+    var shared: usize = 0;
+    for (0..4) |_| {
+        const seed = prng.random().int(u31) | 1;
+        errdefer std.debug.print("a random page of seed {d}\n", .{seed});
+        const page = try helpers.Page.open();
+        defer page.close();
+        var number: [16]u8 = undefined;
+        const with_seed = try std.mem.replaceOwned(u8, a, random_page, "@SEED@", try std.fmt.bufPrint(&number, "{d}", .{seed}));
+        defer a.free(with_seed);
+        const script = try std.mem.replaceOwned(u8, a, with_seed, "@STEPS@", "60");
+        defer a.free(script);
+        try page.run(script);
+        shared += try sharedMatches(page);
+    }
+    if (shared < 2000) std.debug.print("{d} matches were shared\n", .{shared});
+    try std.testing.expect(shared >= 2000);
+}
+
+test "on random pages of hosts in hosts each match that is taken is the one that a full match finds" {
+    try helpers.onFreshThread(randomTrees);
+}
