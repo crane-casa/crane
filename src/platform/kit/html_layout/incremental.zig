@@ -238,6 +238,9 @@ const Pass = struct {
         for (try self.scratch.dupe(Index, tree.drawings.keys())) |index| {
             // (One that is in another's may be gone by now.)
             if (!tree.drawings.contains(index) or tree.get(index).more.waits or tree.skips(tree.get(index).style)) continue;
+            // (Nor one that is elsewhere by now, in another drawing it may be, whose
+            // leaving a later round reads: what is in it would have two boxes.)
+            if (!self.stands(index)) continue;
             // They inherit from elements that have no box either: a report that says so
             // of one of those reaches none of them (`inheritedChanged`).
             var it = tree.children(index);
@@ -1578,7 +1581,23 @@ const Pass = struct {
         // known here, and what is read of the box is let go with it.)
         var up = self.reader.parent(self.tree.get(child).node);
         while (self.tree.contents.contains(up.id)) up = self.reader.parent(up);
+        // (Nothing between a foreignObject and the drawing has a box.)
+        if (self.tree.get(index).isDrawing()) while (up.id != 0 and self.tree.of(up) == null) {
+            up = self.reader.parent(up);
+        };
         return self.tree.of(up) == index;
+    }
+
+    /// Whether the node of box `index` is where the box is, and so is each node around it.
+    fn stands(self: *Pass, index: Index) bool {
+        if (!self.lists_moved) return true;
+        var at = index;
+        while (true) {
+            const up = self.levelParent(at);
+            if (up == none) return true;
+            if (!self.lists(up, at)) return false;
+            at = up;
+        }
     }
 
     /// `restyled` and `attributed`, of the reports there are by now.
