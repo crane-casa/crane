@@ -2805,6 +2805,33 @@ test "what the source had no style of when its level was made has a box as soon 
     try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
 }
 
+test "a foreignObject is no size container, whatever its style says: while a pseudo-element of it waits for the size of its drawing, something of the foreignObject is another one (GitHub #1366, #1117)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    f.tree.draws = true;
+    _, const body = try test_tree.page(&f.tree);
+    const around = try f.tree.element(body, "div", sizeContainer(100));
+    f.tree.at(around).style.width = LayoutLength.fixed(400);
+    const drawing = try f.tree.element(around, "svg", sized(test_tree.block(), 200, 50));
+    f.tree.at(drawing).namespace = .svg;
+    const shown = try f.tree.element(drawing, "foreignObject", sizeContainer(null));
+    f.tree.at(shown).foreign = .{ .width = 400, .height = 50, .matrix = .{ .a = 1, .b = 0, .c = 0, .d = 1, .e = 0, .f = 0 } };
+    const before = try f.tree.create(.{ .kind = .before, .text = "X", .style = test_tree.block(), .of_container = 50 });
+    try f.tree.insertBefore(shown, before, 0);
+    const beside = try f.tree.element(body, "p", sized(test_tree.block(), null, 10));
+    try f.start();
+    try testing.expectEqual(@as(f64, 200), (try f.rect(before)).width);
+    // (Something in no container, so that a round of the pass comes before the one that reads the others.)
+    f.tree.at(beside).style.height = LayoutLength.fixed(20);
+    f.restyled(beside);
+    f.restyled(shown);
+    f.tree.at(drawing).style = sizeContainer(50);
+    f.tree.at(drawing).style.width = LayoutLength.fixed(200);
+    f.restyled(drawing);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 100), (try f.rect(before)).width);
+}
+
 test "a foreignObject that left its drawing and came back has another box there: what was said of what is in it while it was elsewhere was said of no box (GitHub #1366, #1117)" {
     var f = try Fixture.init();
     defer f.deinit();
