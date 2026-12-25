@@ -7,6 +7,7 @@ const std = @import("std");
 const testing = std.testing;
 const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
+const Held = @import("cmds1_held.zig").Held;
 const Harness = @import("mcp1_harness.zig").Harness;
 const Tab = @import("cmds1_tabs.zig").Tab;
 
@@ -315,6 +316,32 @@ test "a frame that may not be shown says whose header keeps it out" {
     }
     try page.tab.go("/strict");
     try page.expect(try page.tab.format(frame, .{"OTHER/p"}), "nothing", .log, "security error: Framing 'OTHER/p'" ++ at ++ ": \"frame-src 'self'\". The request has been blocked. | SITE/strict\n");
+}
+
+test "a request that would be mixed content is told as that" {
+    var page: Refused = .{};
+    try page.start("/p");
+    defer page.stop();
+    // A site that the client alone answers for, as Playwright's route.fulfill() does.
+    _ = try page.tab.ok("Fetch.enable", .{ .patterns = [_]struct { urlPattern: []const u8 }{.{ .urlPattern = "https://secure.test/*" }} });
+    const from = page.fx.rec.log.items.len;
+    const going = try page.tab.tell("Page.navigate", .{ .url = "https://secure.test/p" });
+    const paused = cdp.at(page.fx.rec.at(try page.tab.hears("Fetch.requestPaused", from, &.{})), "params").?;
+    const held: Held = .{ .tab = page.tab, .id = cdp.stringAt(paused, "requestId").?, .headers = .null, .paused = paused };
+    try held.answer(200, &.{.{ .name = "Content-Type", .value = "text/html" }}, "<!doctype html><title>secure</title><link rel=icon href=data:,>");
+    _ = try page.tab.answerAt(going);
+    _ = try page.tab.hears("Page.loadEventFired", from, &.{});
+    for ([_][2][]const u8{
+        .{ "fetch('http://other.test/x').then(() => 'answered', e => e.name)", "resource" },
+        .{ "new Promise(done => { const x = new XMLHttpRequest; x.open('GET', 'http://other.test/x'); x.onerror = () => done('TypeError'); x.send(); })", "XMLHttpRequest endpoint" },
+    }) |case| {
+        const script, const kind = case;
+        try page.expect(script, "TypeError", .requests_too, try page.tab.format(
+            \\security error: Mixed Content: The page at 'https://secure.test/p' was loaded over HTTPS, but requested an insecure {s} 'http://other.test/x'. This request has been blocked; the content must be served over HTTPS. | https://secure.test/p
+            \\failed '' mixed-content
+            \\
+        , .{kind}));
+    }
 }
 
 test "list_console_messages has what a policy blocked" {

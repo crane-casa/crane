@@ -36,7 +36,7 @@ pub fn of(arena: Allocator, request: *const InternalRequest, page: []const u8) e
         .csp => .{ .blocked = .csp },
         .mixed_content => .{ .blocked = .@"mixed-content", .said = .{
             .source = .security,
-            .text = try std.fmt.allocPrint(arena, "Mixed Content: The page at '{s}' was loaded over HTTPS, but requested an insecure {s} '{s}'. This request has been blocked; the content must be served over HTTPS.", .{ page, kindOf(request), request.currentUrl() }),
+            .text = try std.fmt.allocPrint(arena, "Mixed Content: The page at '{s}' was loaded over HTTPS, but requested an insecure {s} '{s}'. This request has been blocked; the content must be served over HTTPS.", .{ page, insecureKindOf(request), request.currentUrl() }),
         } },
         .same_origin_mode => .{ .blocked = .origin, .said = try corsSaid(arena, request, refusal) },
         else => |rule| .{
@@ -138,6 +138,26 @@ fn kindOf(request: *const InternalRequest) []const u8 {
     };
 }
 
+/// What the rule of mixed content calls it (mixed_content_checker.cc, RequestContextName).
+fn insecureKindOf(request: *const InternalRequest) []const u8 {
+    return switch (request.destination) {
+        .style => "stylesheet",
+        .frame, .iframe => "frame",
+        .object, .embed => "plugin resource",
+        .worker => "Worker script",
+        .sharedworker => "Shared Worker script",
+        .serviceworker => "Service Worker script",
+        .audio => "audio file",
+        .empty => if (request.is_event_source) "EventSource endpoint" else switch (request.initiator_type orelse .other) {
+            .xmlhttprequest => "XMLHttpRequest endpoint",
+            .beacon => "Beacon endpoint",
+            .ping => "hyperlink auditing endpoint",
+            else => "resource",
+        },
+        else => kindOf(request),
+    };
+}
+
 /// What a server said, printable: a header may have any byte.
 const Hint = struct {
     value: []const u8,
@@ -194,4 +214,5 @@ test "a refusal in Chrome's words: the kind of request, its address and where it
     try expect(.{ .rule = .no_cors_redirect_mode }, .NoCorsRedirectModeNotFollow, "", "Fetch API cannot load https://b.test/x. Request mode is \"no-cors\" but the redirect mode is not \"follow\".");
     try expect(.{ .rule = .same_origin_mode, .by = .script, .destination = .worker }, null, "", "Access to script at 'https://b.test/x'" ++ from ++ "Cross origin requests are not allowed by request mode.");
     try expect(.{ .rule = .mixed_content, .by = .img, .destination = .image, .url = "http://b.test/x.png" }, null, "", "Mixed Content: The page at 'https://a.test/p' was loaded over HTTPS, but requested an insecure image 'http://b.test/x.png'. This request has been blocked; the content must be served over HTTPS.");
+    try expect(.{ .rule = .mixed_content, .by = .xmlhttprequest, .url = "http://b.test/x" }, null, "", "Mixed Content: The page at 'https://a.test/p' was loaded over HTTPS, but requested an insecure XMLHttpRequest endpoint 'http://b.test/x'. This request has been blocked; the content must be served over HTTPS.");
 }
