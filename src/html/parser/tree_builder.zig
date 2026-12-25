@@ -912,6 +912,9 @@ pub const TreeBuilder = struct {
     /// This survives an input suspension, but not an intervening comment/tag.
     skip_next_lf: bool = false,
     detached_nodes: ?*TreeNode = null,
+    /// Debug builds: how many nodes on that list were looked at to find one.
+    /// A test reads it.
+    detached_looks: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
     dom_adapter_on_inserted: ?*const fn (InsertionLocation, *TreeNode, ?*anyopaque) void = null,
     dom_adapter_on_removed: ?*const fn (*TreeNode, ?*anyopaque) void = null,
     dom_adapter_on_children_moved: ?*const fn (*TreeNode, *TreeNode, ?*anyopaque) void = null,
@@ -5443,7 +5446,10 @@ pub const TreeBuilder = struct {
 
     fn keepDetached(self: *TreeBuilder, node: *TreeNode) void {
         var current = self.detached_nodes;
-        while (current) |entry| : (current = entry.detached_next) if (entry == node) return;
+        while (current) |entry| : (current = entry.detached_next) {
+            if (builtin.mode == .debug) self.detached_looks += 1;
+            if (entry == node) return;
+        }
         node.detached_next = self.detached_nodes;
         self.detached_nodes = node;
     }
@@ -5451,6 +5457,7 @@ pub const TreeBuilder = struct {
     fn releaseDetached(self: *TreeBuilder, node: *TreeNode) void {
         var slot = &self.detached_nodes;
         while (slot.*) |entry| {
+            if (builtin.mode == .debug) self.detached_looks += 1;
             if (entry == node) {
                 slot.* = entry.detached_next;
                 entry.detached_next = null;
