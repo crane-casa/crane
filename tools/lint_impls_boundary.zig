@@ -915,7 +915,12 @@ fn constantOf(statement: []const u8) ?[]const u8 {
     const value = statement["return ".len .. statement.len - 1];
     if (value.len == 0) return null;
     if (contains(&.{ "null", "true", "false", "{}", ".{}", "&.{}", "\"\"" }, value)) return value;
-    for ([_][]const u8{ ".initEmpty()", ".jsNull", ".jsUndefined" }) |end| if (std.mem.endsWith(u8, value, end)) return value;
+    // `runtime.DOMString.initEmpty()`, and not `(try textOf(x)) orelse .initEmpty()`.
+    const path = std.mem.cutSuffix(u8, value, "()") orelse value;
+    const is_path = for (path) |c| {
+        if (c != '.' and !isIdentChar(c)) break false;
+    } else true;
+    if (is_path) for ([_][]const u8{ ".initEmpty()", ".jsNull", ".jsUndefined" }) |end| if (std.mem.endsWith(u8, value, end)) return value;
     if (std.ascii.isDigit(value[0]) and std.mem.indexOfNone(u8, value, "0123456789._") == null) return value;
     // One value of an enumeration, or one error.
     const start: usize = if (std.mem.startsWith(u8, value, "error.")) "error.".len else if (value[0] == '.') 1 else return null;
@@ -2121,6 +2126,9 @@ test "a member that looks at something, one that nobody sees and a constructor w
         \\}
         \\pub fn set_first(instance: *runtime.Instance, item: *runtime.Instance) anyerror!void {
         \\    _ = try (try listOf(instance)).replaceItem(item, 0);
+        \\}
+        \\pub fn get_text(instance: *runtime.Instance) anyerror!runtime.DOMString {
+        \\    return (try textOf(instance)) orelse runtime.DOMString.initEmpty();
         \\}
         \\pub fn call_reset(instance: *runtime.Instance) anyerror!void {
         \\    clear(instance);
