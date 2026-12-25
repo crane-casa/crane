@@ -2430,3 +2430,255 @@ test "a collapsed item takes no room on its line, which stays as high as with it
         },
     });
 }
+
+test "a scroll container stands by a baseline that is on it, wherever its lines are (CSS Align 3 9)" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "row, baseline, a scroller whose text begins below it",
+            .page =
+            \\<div t=c style="display:flex;align-items:baseline"><div t=a style="overflow:hidden;width:30px;height:10px"><div style="height:30px"></div>A</div><div t=b>B</div></div>
+            ,
+            .browser = "c=0,0,400,12 | a=0,0,30,10 | b=30,2,10,10",
+        },
+        .{
+            .what = "row, baseline, one that is not",
+            .page =
+            \\<div t=c style="display:flex;align-items:baseline"><div t=a style="width:30px;height:10px"><div style="height:30px"></div>A</div><div t=b>B</div></div>
+            ,
+            .browser = "c=0,0,400,40 | a=0,0,30,10 | b=30,30,10,10",
+        },
+        .{
+            .what = "row, baseline, clip",
+            .page =
+            \\<div t=c style="display:flex;align-items:baseline"><div t=a style="overflow:clip;width:30px;height:10px"><div style="height:30px"></div>A</div><div t=b>B</div></div>
+            ,
+            .browser = "c=0,0,400,40 | a=0,0,30,10 | b=30,30,10,10",
+        },
+        .{
+            .what = "row, last baseline, a scroller",
+            .page =
+            \\<div t=c style="display:flex;align-items:last baseline"><div t=a style="overflow:auto;width:30px;height:20px">AAA BBB CCC DDD</div><div t=b>B</div></div>
+            ,
+            .browser = "c=0,0,400,22 | a=0,0,30,20 | b=30,12,10,10",
+        },
+        .{
+            .what = "row, last baseline, one that is not",
+            .page =
+            \\<div t=c style="display:flex;align-items:last baseline"><div t=a style="width:30px;height:20px">AAA BBB CCC DDD</div><div t=b>B</div></div>
+            ,
+            .browser = "c=0,0,400,40 | a=0,0,30,20 | b=30,30,10,10",
+        },
+        .{
+            .what = "row, last baseline, a scroller with a margin and a frame",
+            .page =
+            \\<div t=c style="display:flex;align-items:last baseline"><div t=a style="overflow:auto;width:30px;height:20px;margin:3px;padding:2px;border:1px solid">AAA BBB CCC DDD</div><div t=b>B</div></div>
+            ,
+            .browser = "c=0,0,400,32 | a=3,3,36,26 | b=42,21,10,10",
+        },
+        .{
+            .what = "row, last baseline, a scroller with room",
+            .page =
+            \\<div t=c style="display:flex;align-items:last baseline"><div t=a style="overflow:auto;width:30px;height:60px">AAA BBB</div><div t=b>B</div></div>
+            ,
+            .browser = "c=0,0,400,60 | a=0,0,30,60 | b=30,10,10,10",
+        },
+        .{
+            .what = "row, baseline, scrolls across alone",
+            .page =
+            \\<div t=c style="display:flex;align-items:baseline"><div t=a style="overflow-x:hidden;overflow-y:clip;width:30px;height:10px"><div style="height:30px"></div>A</div><div t=b>B</div></div>
+            ,
+            .browser = "c=0,0,400,12 | a=0,0,30,10 | b=30,2,10,10",
+        },
+        .{
+            .what = "row, baseline, a scroller in an item",
+            .page =
+            \\<div t=c style="display:flex;align-items:baseline"><div t=a style="width:30px"><div t=x style="overflow:hidden;height:10px"><div style="height:30px"></div>A</div></div><div t=b>B</div></div>
+            ,
+            .browser = "c=0,0,400,12 | a=0,0,30,10 | x=0,0,30,10 | b=30,2,10,10",
+        },
+        .{
+            .what = "row, last baseline, a scroller in an item",
+            .page =
+            \\<div t=c style="display:flex;align-items:last baseline"><div t=a style="width:30px"><div t=x style="overflow:hidden;height:20px">AAA BBB CCC DDD</div></div><div t=b>B</div></div>
+            ,
+            .browser = "c=0,0,400,22 | a=0,0,30,20 | x=0,0,30,20 | b=30,12,10,10",
+        },
+        .{
+            .what = "inline-flex that scrolls, first item out of it",
+            .page =
+            \\<span t=d>D</span><div t=c style="display:inline-flex;overflow:auto;width:30px;height:30px"><div t=a style="margin-top:-20px">A</div></div>
+            ,
+            .browser = "d=0,0,10,10 | c=10,8,30,30 | a=10,-12,10,50",
+        },
+        .{
+            .what = "inline-flex that scrolls, first item below",
+            .page =
+            \\<span t=d>D</span><div t=c style="display:inline-flex;overflow:auto;width:30px;height:30px"><div t=a style="margin-top:50px">A</div></div>
+            ,
+            .browser = "d=0,22,10,10 | c=10,0,30,30 | a=10,50,10,0",
+        },
+        .{
+            .what = "inline-flex, first item below",
+            .page =
+            \\<span t=d>D</span><div t=c style="display:inline-flex;width:30px;height:30px"><div t=a style="margin-top:50px">A</div></div>
+            ,
+            .browser = "d=0,50,10,10 | c=10,0,30,30 | a=10,50,10,0",
+        },
+        .{
+            .what = "inline-flex, first item above",
+            .page =
+            \\<span t=d>D</span><div t=c style="display:inline-flex;width:30px;height:30px"><div t=a style="margin-top:-20px">A</div></div>
+            ,
+            .browser = "d=0,0,10,10 | c=10,20,30,30 | a=10,0,10,50",
+        },
+        .{
+            .what = "an inline-block with a scroller in it",
+            .page =
+            \\<span t=d>D</span><div t=c style="display:inline-block;width:30px"><div t=x style="overflow:hidden;height:20px">AAA BBB CCC DDD</div></div>
+            ,
+            .browser = "d=0,12,10,10 | c=10,0,30,20 | x=10,0,30,20",
+        },
+        .{
+            .what = "inline-block that scrolls",
+            .page =
+            \\<span t=d>D</span><div t=c style="display:inline-block;overflow:hidden;width:30px;height:20px">AAA BBB CCC DDD</div>
+            ,
+            .browser = "d=0,12,10,10 | c=10,0,30,20",
+        },
+        .{
+            .what = "column, baseline, a scroller",
+            .page =
+            \\<div t=o style="display:flex;align-items:baseline"><div t=c style="display:flex;flex-direction:column"><div t=a style="overflow:hidden;width:30px;height:10px;flex:none"><div style="height:30px"></div>A</div></div><div t=b>B</div></div>
+            ,
+            .browser = "o=0,0,400,12 | c=0,0,30,10 | a=0,0,30,10 | b=30,2,10,10",
+        },
+    });
+}
+
+test "the items of a column that are aligned by a baseline have their left edges on one line (CSS Flexbox 1 8.3, CSS Align 3 9.3)" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "column, baseline",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;align-items:baseline"><div t=a>AAAA</div><div t=b style="margin-left:5px">B</div></div>
+            ,
+            .browser = "c=0,0,400,20 | a=5,0,40,10 | b=5,10,10,10",
+        },
+        .{
+            .what = "column, baseline, rtl",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;align-items:baseline;direction:rtl"><div t=a>AAAA</div><div t=b style="margin-left:5px">B</div><div t=d style="margin-right:7px">D</div></div>
+            ,
+            .browser = "c=0,0,400,30 | a=360,0,40,10 | b=360,10,10,10 | d=360,20,10,10",
+        },
+        .{
+            .what = "column, last baseline",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;align-items:last baseline"><div t=a>AAAA</div><div t=b style="margin-left:5px">B</div><div t=d style="margin-right:7px">D</div></div>
+            ,
+            .browser = "c=0,0,400,30 | a=360,0,40,10 | b=360,10,10,10 | d=360,20,10,10",
+        },
+        .{
+            .what = "column, last baseline, rtl",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;align-items:last baseline;direction:rtl"><div t=a>AAAA</div><div t=b style="margin-left:5px">B</div><div t=d style="margin-right:7px">D</div></div>
+            ,
+            .browser = "c=0,0,400,30 | a=5,0,40,10 | b=5,10,10,10 | d=5,20,10,10",
+        },
+        .{
+            .what = "column, baseline, wrap-reverse",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;flex-wrap:wrap-reverse;align-items:baseline"><div t=a>AAAA</div><div t=b style="margin-left:5px">B</div><div t=d style="margin-right:7px">D</div></div>
+            ,
+            .browser = "c=0,0,400,30 | a=360,0,40,10 | b=360,10,10,10 | d=360,20,10,10",
+        },
+        .{
+            .what = "column, last baseline, wrap-reverse",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;flex-wrap:wrap-reverse;align-items:last baseline"><div t=a>AAAA</div><div t=b style="margin-left:5px">B</div><div t=d style="margin-right:7px">D</div></div>
+            ,
+            .browser = "c=0,0,400,30 | a=5,0,40,10 | b=5,10,10,10 | d=5,20,10,10",
+        },
+        .{
+            .what = "column, one alone, last baseline",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column"><div t=a style="align-self:last baseline">AAAA</div><div t=b style="align-self:baseline;margin-left:5px">B</div><div t=d>D</div></div>
+            ,
+            .browser = "c=0,0,400,30 | a=360,0,40,10 | b=5,10,10,10 | d=0,20,400,10",
+        },
+    });
+}
+
+test "fit-content on the main axis is of the room that the line has for the item (CSS Sizing 3 5.1)" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "row, max-width fit-content",
+            .page =
+            \\<div t=c style="display:flex"><div t=a style="flex:2;max-width:fit-content;padding:2px 5px">AAAA BBBB CCCC DDDD</div><div t=b style="flex:1">B</div></div>
+            ,
+            .browser = "c=0,0,400,14 | a=0,0,200,14 | b=200,0,200,14",
+        },
+        .{
+            .what = "row, min-width fit-content",
+            .page =
+            \\<div t=c style="display:flex;width:50px"><div t=a style="min-width:fit-content">AA BB</div><div t=b>BBBB</div></div>
+            ,
+            .browser = "c=0,0,50,10 | a=0,0,50,10 | b=50,0,40,10",
+        },
+        .{
+            .what = "row, min-width fit-content, margin",
+            .page =
+            \\<div t=c style="display:flex;width:45px"><div t=a style="min-width:fit-content;margin:0 10px">AA BB</div><div t=b>B</div></div>
+            ,
+            .browser = "c=0,0,45,20 | a=10,0,25,20 | b=45,0,10,20",
+        },
+        .{
+            .what = "row, basis fit-content",
+            .page =
+            \\<div t=c style="display:flex;width:45px"><div t=a style="flex:none;flex-basis:fit-content;margin:0 10px">AA BB</div><div t=b>B</div></div>
+            ,
+            .browser = "c=0,0,45,20 | a=10,0,25,20 | b=45,0,10,20",
+        },
+        .{
+            // Firefox 162: in Chrome the container is 30 px wide.
+            .what = "in a container as wide as its contents",
+            .page =
+            \\<div t=c style="display:flex;float:left"><div t=a style="min-width:fit-content;flex-basis:0px">AA BB</div><div t=b style="">B</div></div>
+            ,
+            .browser = "c=0,0,60,10 | a=0,0,50,10 | b=50,0,10,10",
+        },
+    });
+}
+
+test "a picture in a column is as wide as its height makes it once it has flexed (CSS Flexbox 1 9.4 step 7)" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "column, a picture shrinks",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;height:30px;align-items:flex-start"><canvas t=a width=40 height=20 style="flex:0 1 50px;min-height:0"></canvas><div t=b style="flex:none;height:10px">B</div></div>
+            ,
+            .browser = "c=0,0,400,30 | a=0,0,40,20 | b=0,20,10,10",
+        },
+        .{
+            .what = "column, wrap, a picture grows",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;flex-wrap:wrap;height:60px;align-content:flex-start"><canvas t=a width=20 height=10 style="flex:1 1 100px"></canvas><div t=b>B</div></div>
+            ,
+            .browser = "c=0,0,400,60 | a=0,0,120,60 | b=120,0,10,10",
+        },
+        .{
+            .what = "column, wrap, a picture of a height shrinks",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;flex-wrap:wrap;height:25px;align-content:flex-start"><canvas t=a width=10 height=40 style="height:120px"></canvas><div t=b>B</div></div>
+            ,
+            .browser = "c=0,0,400,25 | a=0,0,10,40 | b=10,0,10,10",
+        },
+        .{
+            .what = "column, wrap, a picture grows, max-width",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;flex-wrap:wrap;height:60px;align-content:flex-start"><canvas t=a width=20 height=10 style="flex:1 1 100px;max-width:50px"></canvas><div t=b>B</div></div>
+            ,
+            .browser = "c=0,0,400,60 | a=0,0,50,60 | b=50,0,10,10",
+        },
+    });
+}
