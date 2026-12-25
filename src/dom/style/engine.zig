@@ -9969,7 +9969,7 @@ pub fn leftBehindForTest(document: *runtime.Instance) Error!usize {
     while (nodes.next()) |node| {
         if (node.node_type != NodeBase.ELEMENT_NODE) continue;
         var slotted = false;
-        const shown = !isSkippedContent(node) and switch (flatParent(node, &slotted)) {
+        const shown = isInFlatTree(node) and !isSkippedContent(node) and switch (flatParent(node, &slotted)) {
             .none => false,
             .root => true,
             .element => |parent| if (element_style.existingOfNode(parent)) |state| if (state.cached) |cached| cached.rendered else true else true,
