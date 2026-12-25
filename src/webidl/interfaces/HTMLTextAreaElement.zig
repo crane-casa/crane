@@ -736,8 +736,7 @@ pub const HTMLTextAreaElement = struct {
     }
 
     pub fn get_willValidate(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_willValidate) @compileError("HTMLTextAreaElementImpl declares no get_willValidate: HTMLTextAreaElement.willValidate is not implemented");
-        return try HTMLTextAreaElementImpl.get_willValidate(instance);
+        return if (comptime @hasDecl(HTMLTextAreaElementImpl, "get_willValidate")) try HTMLTextAreaElementImpl.get_willValidate(instance) else try @import("dom").direct_getter.value(bool, instance, direct_willValidate);
     }
 
     pub fn get_validity(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -746,8 +745,7 @@ pub const HTMLTextAreaElement = struct {
     }
 
     pub fn get_validationMessage(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_validationMessage) @compileError("HTMLTextAreaElementImpl declares no get_validationMessage: HTMLTextAreaElement.validationMessage is not implemented");
-        return try HTMLTextAreaElementImpl.get_validationMessage(instance);
+        return if (comptime @hasDecl(HTMLTextAreaElementImpl, "get_validationMessage")) try HTMLTextAreaElementImpl.get_validationMessage(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_validationMessage);
     }
 
     pub const kept_labels = HTMLTextAreaElementImpl.kept_labels;
@@ -843,8 +841,11 @@ pub const HTMLTextAreaElement = struct {
     pub const direct_type = HTMLTextAreaElementImpl.direct_type;
     pub const direct_value = HTMLTextAreaElementImpl.direct_value;
     pub const direct_textLength = HTMLTextAreaElementImpl.direct_textLength;
+    pub const direct_willValidate = HTMLTextAreaElementImpl.direct_willValidate;
+    pub const direct_validationMessage = HTMLTextAreaElementImpl.direct_validationMessage;
     pub const direct_selectionStart = HTMLTextAreaElementImpl.direct_selectionStart;
     pub const direct_selectionEnd = HTMLTextAreaElementImpl.direct_selectionEnd;
+    pub const direct_checkValidity = HTMLTextAreaElementImpl.direct_checkValidity;
 
     /// The reflecting setters as direct members (codegen writer.zig
     /// writeReflectingSetters).
@@ -923,9 +924,9 @@ pub const HTMLTextAreaElement = struct {
         .get_value = true,
         .set_value = @hasDecl(HTMLTextAreaElementImpl, "set_value"),
         .get_textLength = true,
-        .get_willValidate = @hasDecl(HTMLTextAreaElementImpl, "get_willValidate"),
+        .get_willValidate = true,
         .get_validity = @hasDecl(HTMLTextAreaElementImpl, "get_validity"),
-        .get_validationMessage = @hasDecl(HTMLTextAreaElementImpl, "get_validationMessage"),
+        .get_validationMessage = true,
         .get_labels = @hasDecl(HTMLTextAreaElementImpl, "get_labels"),
         .get_selectionStart = true,
         .set_selectionStart = @hasDecl(HTMLTextAreaElementImpl, "set_selectionStart"),

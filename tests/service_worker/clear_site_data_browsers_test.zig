@@ -187,7 +187,7 @@ test "Clear-Site-Data on one Browser's fetching thread clears its registrations,
         std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
     }
     if (!shared.abandoned.load(.acquire)) {
-        if (shared.clearer) |clearer| clearer.clear(clearer.context, origin, .{ .storage = true });
+        if (shared.clearer) |clearer| clearer.clear(clearer.context, .{ .origin = origin, .partition = .initBorrowed(origin) }, .{ .storage = true });
     }
     shared.cleared.store(true, .release);
 

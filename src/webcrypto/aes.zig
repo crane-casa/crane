@@ -8,10 +8,29 @@ const core = std.crypto.core.aes;
 
 pub const Direction = enum { encrypt, decrypt };
 
+/// §27.7.1/2 steps 1-2: the counter block and how much of it counts.
+pub fn checkCounter(counter: []const u8, counter_bits: u32) error{OperationError}!void {
+    if (counter.len != 16 or counter_bits == 0 or counter_bits > 128) return error.OperationError;
+}
+
+/// §28.4.1/2 step 1.
+pub fn checkInitialBlock(iv: []const u8) error{OperationError}!void {
+    if (iv.len != 16) return error.OperationError;
+}
+
+/// §29.4.1 step 3 / §29.4.2 step 1: the length of the tag in bits, 128 where none is given.
+pub fn tagBits(given: ?u8) error{OperationError}!u8 {
+    const bits = given orelse 128;
+    return switch (bits) {
+        32, 64, 96, 104, 112, 120, 128 => bits,
+        else => error.OperationError,
+    };
+}
+
 /// CTR increments only the rightmost `counter_bits`, including across wraparound.
 pub fn ctr(allocator: std.mem.Allocator, key: []const u8, counter: []const u8, counter_bits: u8, input: []const u8) ![]u8 {
     // §27.7.1/2 steps 1-2: the block and counter width are checked first.
-    if (counter.len != 16 or counter_bits == 0 or counter_bits > 128) return error.OperationError;
+    try checkCounter(counter, counter_bits);
     // SP 800-38A B.1: counter blocks must be distinct within this message.
     const blocks = input.len / 16 + @intFromBool(input.len % 16 != 0);
     if (counter_bits < @bitSizeOf(usize) and blocks > (@as(usize, 1) << @intCast(counter_bits))) return error.OperationError;
@@ -40,7 +59,7 @@ pub fn ctr(allocator: std.mem.Allocator, key: []const u8, counter: []const u8, c
 /// CBC uses mandatory PKCS#7 padding, including a whole block for aligned input.
 pub fn cbc(allocator: std.mem.Allocator, direction: Direction, key: []const u8, iv: []const u8, input: []const u8) ![]u8 {
     // §28.4.1 step 1 / §28.4.2 steps 1-2.
-    if (iv.len != 16) return error.OperationError;
+    try checkInitialBlock(iv);
     if (direction == .decrypt and (input.len == 0 or input.len % 16 != 0)) return error.OperationError;
     const output_length = if (direction == .encrypt)
         std.math.add(usize, input.len, 16 - input.len % 16) catch return error.OperationError
@@ -91,11 +110,7 @@ pub fn cbc(allocator: std.mem.Allocator, direction: Direction, key: []const u8, 
 /// GCM returns ciphertext followed by the tag, or authenticated plaintext.
 pub fn gcm(allocator: std.mem.Allocator, direction: Direction, key: []const u8, iv: []const u8, additional_data: []const u8, tag_bits: ?u8, input: []const u8) ![]u8 {
     // §29.4.1 steps 1-4 / §29.4.2 steps 1-4. Byte slices cannot exceed usize.
-    const bits = tag_bits orelse 128;
-    switch (bits) {
-        32, 64, 96, 104, 112, 120, 128 => {},
-        else => return error.OperationError,
-    }
+    const bits = try tagBits(tag_bits);
     const tag_length: usize = bits / 8;
     if (direction == .decrypt and input.len < tag_length) return error.OperationError;
     if (direction == .encrypt and input.len > (@as(u64, 1) << 39) - 256) return error.OperationError;

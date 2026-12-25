@@ -81,7 +81,7 @@ pub fn seenRects(element: *runtime.Instance, allocator: std.mem.Allocator) ![]co
 
 /// The one rectangle of an element that is in a drawing, or none.
 fn drawnRect(element: *runtime.Instance, parts: dom.svg_geometry.Parts, allocator: std.mem.Allocator) ![]const Rect {
-    var inside = (try drawingOf(element, allocator)) orelse return &.{};
+    const inside = (try drawingOf(element, allocator)) orelse return &.{};
     defer inside.deinit();
     const box = (try inside.drawing.pageBoxOf(inside.node, parts)) orelse return &.{};
     const out = try allocator.alloc(Rect, 1);
@@ -91,16 +91,16 @@ fn drawnRect(element: *runtime.Instance, parts: dom.svg_geometry.Parts, allocato
 
 /// The drawing that an SVG element is in, and its node there.
 pub const Inside = struct {
-    drawing: dom.svg_geometry.Drawing,
+    drawing: *dom.svg_geometry.Drawing,
     node: *dom.NodeBase,
 
-    pub fn deinit(self: *Inside) void {
-        self.drawing.deinit();
+    pub fn deinit(self: Inside) void {
+        self.drawing.end();
     }
 };
 
-/// The drawing around `element`, an SVG element that is in one, OWNED, as the
-/// renderer places it: null for any other element, and for one in a drawing
+/// The drawing around `element`, an SVG element that is in one, for one read,
+/// as the renderer places it: null for any other element, and for one in a drawing
 /// that has no box. The outermost svg element is in its own.
 pub fn drawingOf(element: *runtime.Instance, allocator: std.mem.Allocator) std.mem.Allocator.Error!?Inside {
     if (platform.capabilities.layout == .unsupported) return null;
@@ -109,7 +109,7 @@ pub fn drawingOf(element: *runtime.Instance, allocator: std.mem.Allocator) std.m
     if (data.name.namespace != .svg) return null;
     const svg = dom.svg_geometry.outermostOf(node) orelse return null;
     const place = (try placeOf(svg.registeredInstance() orelse return null, allocator)) orelse return null;
-    return .{ .drawing = dom.svg_geometry.Drawing.of(allocator, svg, place, prefersLanguage) orelse return null, .node = node };
+    return .{ .drawing = (try dom.svg_geometry.Drawing.begin(allocator, svg, place, prefersLanguage)) orelse return null, .node = node };
 }
 
 /// `drawingOf`, and also of an SVG element that no renderer places, in no
@@ -118,7 +118,7 @@ pub fn shapeOf(element: *runtime.Instance, allocator: std.mem.Allocator) std.mem
     if (try drawingOf(element, allocator)) |inside| return inside;
     const node = dom.instance_bridge.getNodeBase(element) orelse return null;
     const svg = dom.svg_geometry.outermostOf(node) orelse node;
-    return .{ .drawing = dom.svg_geometry.Drawing.alone(allocator, svg, prefersLanguage) orelse return null, .node = node };
+    return .{ .drawing = (try dom.svg_geometry.Drawing.beginAlone(allocator, svg, prefersLanguage)) orelse return null, .node = node };
 }
 
 /// The content box of `svg` on the page, or null where it has no box.
@@ -179,7 +179,7 @@ pub fn isShown(element: *runtime.Instance) bool {
         const browser, const document = laidOut(element, .size) orelse return false;
         if (!isDrawn(element)) return platform.isRendered(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
         // Of what is inside an svg element that is shown.
-        var found = (drawingOf(element, element.ctx.allocator) catch return false) orelse return false;
+        const found = (drawingOf(element, element.ctx.allocator) catch return false) orelse return false;
         defer found.deinit();
         if (!platform.isRendered(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(found.drawing.svg.instance()))) return false;
         return found.drawing.isShown(found.node) catch false;
@@ -211,7 +211,7 @@ pub fn contentBox(element: *runtime.Instance) ?platform.ContentBox {
         if (!isDrawn(element)) return platform.contentBox(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
         // An element in a drawing "that does not have an associated CSS layout
         // box" has its bounding box for both (Resize Observer 3.4.8).
-        var inside = (drawingOf(element, element.ctx.allocator) catch return null) orelse return null;
+        const inside = (drawingOf(element, element.ctx.allocator) catch return null) orelse return null;
         defer inside.deinit();
         const box = (inside.drawing.boxOf(inside.node, .{}) catch return null) orelse return null;
         return .{ .offset = .{ .width = box.width, .height = box.height }, .content = .{ .width = box.width, .height = box.height }, .inline_box = false };
@@ -516,7 +516,7 @@ pub fn clipAround(element: *runtime.Instance, within: ?*runtime.Instance) ?Clip 
     } else {
         const browser, const document = laidOut(element, .place) orelse return null;
         if (isDrawn(element)) {
-            var inside = (drawingOf(element, element.ctx.allocator) catch return null) orelse return null;
+            const inside = (drawingOf(element, element.ctx.allocator) catch return null) orelse return null;
             defer inside.deinit();
             const end = if (within) |root| dom.instance_bridge.getNodeBase(root) else null;
             if (inside.drawing.clipAround(inside.node, end) catch return null) |clip| {
@@ -575,12 +575,12 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
 /// not say (`visibility`, `pointer-events`; protocol 6.9 hitTest). Any other
 /// element is.
 fn drawnAt(svg: *runtime.Instance, x: f64, y: f64, targets: platform.HitTargets, allocator: std.mem.Allocator, out: *std.ArrayList(*runtime.Instance)) !bool {
-    var inside = (try drawingOf(svg, allocator)) orelse return true;
+    const inside = (try drawingOf(svg, allocator)) orelse return true;
     defer inside.deinit();
     if (inside.node != inside.drawing.svg) return true;
     var found: std.ArrayList(*dom.NodeBase) = .empty;
     defer found.deinit(allocator);
-    try inside.drawing.elementsAt(x, y, switch (targets) {
+    try inside.drawing.elementsAt(allocator, x, y, switch (targets) {
         .pointer => .pointer,
         .all => .all,
     }, &found);

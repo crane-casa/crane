@@ -618,6 +618,9 @@ const TransactionTask = struct {
         if (self.finished) {
             if (self.instance.getState(State).own._internal) |internal| {
                 internal.task = null;
+                // To its connection it has no task any more (IDBDatabase
+                // `runsNothing`).
+                self.backend.wake_hook = null;
                 dom.indexeddb.databaseTransactionFinished(internal.database.?);
             }
             return self.destroy();
@@ -652,6 +655,17 @@ const TransactionTask = struct {
     fn perform(self: *TransactionTask) !void {
         if (self.backend.state != .finished and !self.backend.canStart()) return;
         const internal = self.instance.getState(State).own._internal orelse return error.InvalidStateError;
+        // It was aborted below this binding: its connection was closed by
+        // force (ED 5.2 step 2: "abort a transaction with transaction and
+        // newly created "AbortError" DOMException"). Its requests fail first.
+        if (!internal.aborted and self.backend.state == .finished) if (self.backend.err) |reason| {
+            internal.aborted = true;
+            const exception = try makeException(self.instance, reason);
+            keepException(self.instance, internal, exception, self.realm) catch |err| {
+                runtime.gc.releaseOwned(exception);
+                return err;
+            };
+        };
         if (self.pending.items.len == 0) {
             if (self.backend.state == .active) return;
             // Null: the commit is being written; its job wakes this task.

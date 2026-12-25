@@ -89,8 +89,12 @@ pub const InputType = enum {
     /// case-insensitively, else Text.
     pub fn fromAttribute(value: ?[]const u8) InputType {
         const v = value orelse return .text;
-        inline for (comptime std.meta.fieldNames(InputType), @typeInfo(InputType).@"enum".field_values) |field_name, field_value| {
-            if (std.ascii.eqlIgnoreCase(v, field_name)) return @fromBackingInt(@intCast(field_value));
+        // By its length first: of the seven words that are the longest list of one length, most say no at their first letter.
+        switch (v.len) {
+            inline 3...8, 14 => |length| inline for (comptime std.meta.fieldNames(InputType), @typeInfo(InputType).@"enum".field_values) |field_name, field_value| {
+                if (field_name.len == length and std.ascii.eqlIgnoreCase(v, field_name)) return @fromBackingInt(@intCast(field_value));
+            },
+            else => {},
         }
         return .text;
     }
@@ -238,6 +242,12 @@ pub const InternalState = struct {
     /// legacy-canceled-activation behaviour (`Rest.saved_checked_radio` too).
     saved_checkedness: bool = false,
     saved_indeterminate: bool = false,
+    /// What the value comes to beside the input's own attributes, once somebody asked (`judgedOf`; GitHub #946). It stands until the value, a
+    /// user's edit of it or one of those attributes is written: each writer below, and the attribute change steps, forget it.
+    judged: Judged = .{},
+
+    /// Its value beside its attributes: `forms.Problems.of_the_value`, and whether it is the empty string.
+    const Judged = packed struct(u16) { problems: u7 = 0, known: bool = false, empty: bool = false, _: u7 = 0 };
 
     /// What few inputs have. A page writes most of those it makes a type, a value or a check, and its inputs are made as copies of one
     /// another, so each has the bytes above and only these have a block.
@@ -308,7 +318,9 @@ pub const InternalState = struct {
         self.value = null;
     }
 
+    /// The first step of each of the two above, and of the end.
     fn clearEditor(self: *InternalState) void {
+        self.judged = .{};
         const rest = self.rest orelse return;
         if (rest.editor_text) |raw| self.allocator.free(raw);
         rest.editor_text = null;
@@ -384,46 +396,102 @@ fn validationState(instance: *runtime.Instance) !*forms.Validation {
 }
 
 fn constraintFlags(instance: *runtime.Instance) forms.ValidityFlags {
+    return problemsOf(nodeOf(instance)).flags();
+}
+
+fn nodeOf(instance: *const runtime.Instance) *dom.NodeBase {
+    return dom.node_base.ofState(instance.state);
+}
+
+/// What the input suffers from (HTML 4.10.21.1, and each state's own constraints).
+fn problemsOf(element: *const dom.NodeBase) forms.Problems {
+    const instance = element.instance();
+    const given: forms.Given = .of(dom.element_data.ofElement(element));
     const internal = stateOf(instance);
-    const allocator = instance.ctx.allocator;
-    var flags = forms.ValidityFlags{ .customError = !internal.restNow().validation.custom_error.isEmpty() };
-    const input_type = typeOf(instance);
-    const value = valueIn(instance, input_type) catch return flags;
-    defer allocator.free(value);
-    // HTML 4.10.5.3.4 and each state's constraint definition. Text-entry
-    // requiredness depends on mutability; checkbox/file requiredness does not.
-    flags.valueMissing = switch (input_type) {
-        .radio => radioValueMissing(instance),
-        .checkbox => hasAttribute(instance, "required") and !internal.checkedness,
-        .file => blk: {
-            if (!hasAttribute(instance, "required")) break :blk false;
-            const files = liveFiles(internal) orelse break :blk true;
-            break :blk (interfaces.FileList.get_length(files) catch 0) == 0;
+    const rest = internal.restNow();
+    var found: forms.Problems = .{ .custom_error = !rest.validation.custom_error.isEmpty() };
+    const input_type: InputType = if (given.type) typeIn(element) else .text;
+    // Text-entry requiredness depends on mutability; checkbox and file requiredness does not.
+    switch (input_type) {
+        .hidden, .submit, .image, .reset, .button, .color => return found,
+        .radio => {
+            found.value_missing = !internal.checkedness and radioValueMissing(instance);
+            return found;
         },
-        .text, .search, .url, .tel, .email, .password, .date, .month, .week, .time, .@"datetime-local", .number => hasAttribute(instance, "required") and isMutable(instance, input_type) and value.len == 0,
-        else => false,
-    };
-    flags.typeMismatch = switch (input_type) {
-        .email => forms.emailTypeMismatch(value, hasAttribute(instance, "multiple")),
-        .url => forms.urlTypeMismatch(allocator, value) catch false,
-        else => false,
-    };
-    const text_constraints = switch (input_type) {
-        .text, .search, .tel, .url, .email, .password => true,
-        else => false,
-    };
-    if (text_constraints) {
-        // HTML 4.10.5.3.6: only these states support the pattern attribute.
-        flags.patternMismatch = patternMismatch(instance, input_type, value);
-        // HTML 4.10.19.3–4: a dirty value last changed by a user edit,
-        // measured in UTF-16 code units. Empty never suffers tooShort.
-        if (internal.restNow().editor_text != null) {
-            const length = form_associated.utf16Length(value);
-            const maximum = interfaces.HTMLInputElement.get_maxLength(instance) catch -1;
-            const minimum = interfaces.HTMLInputElement.get_minLength(instance) catch -1;
-            flags.tooLong = maximum >= 0 and length > @as(u32, @intCast(maximum));
-            flags.tooShort = value.len != 0 and minimum >= 0 and length < @as(u32, @intCast(minimum));
-        }
+        .checkbox => {
+            found.value_missing = given.required and !internal.checkedness;
+            return found;
+        },
+        .file => {
+            found.value_missing = given.required and (if (liveFiles(internal)) |files| (interfaces.FileList.get_length(files) catch 0) == 0 else true);
+            return found;
+        },
+        // A text with no pattern beside it, that no user has typed, can only be missing.
+        .text, .search, .tel, .password => if (!given.pattern and rest.editor_text == null) {
+            if (given.required and isEmptyText(element, internal)) found.value_missing = isMutable(instance, input_type);
+            return found;
+        },
+        .url, .email, .date, .month, .week, .time, .@"datetime-local", .number, .range => {},
+    }
+    const judged = judgedOf(instance, input_type) catch return found;
+    found = @bitCast(@as(u16, @bitCast(found)) | judged.problems);
+    // The value attribute may have given a control a value since whose dirty value flag is false.
+    found.bad_input = judged.empty and rest.bad_input;
+    if (judged.empty and given.required and input_type != .range) found.value_missing = isMutable(instance, input_type);
+    return found;
+}
+
+/// Whether the value of an input in one of the four states of plain text is the empty string. Their sanitization takes newlines out of what the
+/// attribute gives, and does nothing else.
+fn isEmptyText(element: *const dom.NodeBase, internal: *const InternalState) bool {
+    if (internal.value) |own| return own.len == 0;
+    const data = dom.element_data.ofElement(element);
+    const given = data.valueAt(data.indexOfLocal("value") orelse return true).?;
+    return std.mem.indexOfNone(u8, given, "\r\n") == null;
+}
+
+/// What the value of `instance` comes to beside its attributes: what is kept of it, or worked out now and kept (`InternalState.judged`).
+fn judgedOf(instance: *runtime.Instance, input_type: InputType) !InternalState.Judged {
+    const kept = stateOf(instance).judged;
+    if (kept.known) {
+        if (@import("builtin").mode == .debug) @import("invariant").assert(kept == try judge(instance, input_type), @src());
+        return kept;
+    }
+    const judged = try judge(instance, input_type);
+    if (getInternal(instance)) |internal| internal.judged = judged;
+    return judged;
+}
+
+fn judge(instance: *runtime.Instance, input_type: InputType) !InternalState.Judged {
+    const value = try valueIn(instance, input_type);
+    defer instance.ctx.allocator.free(value);
+    const found = problemsOfValue(instance, input_type, value);
+    return .{ .known = true, .empty = value.len == 0, .problems = @truncate(@as(u16, @bitCast(found))) };
+}
+
+/// The constraints of `value`, the input's own in the state `input_type`, beside the attributes that it stands with (HTML 4.10.5.3).
+fn problemsOfValue(instance: *runtime.Instance, input_type: InputType, value: []const u8) forms.Problems {
+    var found: forms.Problems = .{};
+    switch (input_type) {
+        .email => found.type_mismatch = forms.emailTypeMismatch(value, hasAttribute(instance, "multiple")),
+        .url => found.type_mismatch = forms.urlTypeMismatch(instance.ctx.allocator, value) catch false,
+        else => {},
+    }
+    switch (input_type) {
+        .text, .search, .tel, .url, .email, .password => {
+            // HTML 4.10.5.3.6: only these states support the pattern attribute.
+            found.pattern_mismatch = patternMismatch(instance, input_type, value);
+            // HTML 4.10.19.3–4: a dirty value last changed by a user edit,
+            // measured in UTF-16 code units. Empty never suffers tooShort.
+            if (stateOf(instance).restNow().editor_text != null) {
+                const length = form_associated.utf16Length(value);
+                const maximum = interfaces.HTMLInputElement.get_maxLength(instance) catch -1;
+                const minimum = interfaces.HTMLInputElement.get_minLength(instance) catch -1;
+                found.too_long = maximum >= 0 and length > @as(u32, @intCast(maximum));
+                found.too_short = value.len != 0 and minimum >= 0 and length < @as(u32, @intCast(minimum));
+            }
+        },
+        else => {},
     }
     if (input_type.numeric()) if (stringToNumber(input_type, value)) |number| {
         // HTML 4.10.5.3.7: only Time has a periodic domain. A reversed
@@ -432,23 +500,21 @@ fn constraintFlags(instance: *runtime.Instance) forms.ValidityFlags {
         const maximum = maximumOf(instance, input_type);
         if (input_type == .time and minimum != null and maximum != null and minimum.? > maximum.?) {
             const in_gap = number < minimum.? and number > maximum.?;
-            flags.rangeUnderflow = in_gap;
-            flags.rangeOverflow = in_gap;
+            found.range_underflow = in_gap;
+            found.range_overflow = in_gap;
         } else {
-            flags.rangeUnderflow = if (minimum) |min| number < min else false;
-            flags.rangeOverflow = if (maximum) |max| number > max else false;
+            found.range_underflow = if (minimum) |min| number < min else false;
+            found.range_overflow = if (maximum) |max| number > max else false;
         }
         // HTML 4.10.5.3.8: an integral number of allowed steps from base.
         if (allowedValueStep(instance, input_type)) |step| {
-            flags.stepMismatch = if (input_type == .number or input_type == .range)
+            found.step_mismatch = if (input_type == .number or input_type == .range)
                 numericStepMismatch(instance, value, step)
             else
                 !isIntegral((number - stepBase(instance, input_type)) / step);
         }
     };
-    // The value attribute may have given a control a value since whose dirty value flag is false.
-    flags.badInput = internal.restNow().bad_input and value.len == 0;
-    return flags;
+    return found;
 }
 
 /// HTML 4.10.5.3.6, the pattern attribute's two constraint validation
@@ -577,6 +643,7 @@ fn userEdit(instance: *runtime.Instance, edit: dom.form_controls.UserEdit) !void
     dom.style.engine.resource_loading.font_loading.controlValueChanged(instance, internal.has_style_state);
     if (dom.inspector_probes.active()) dom.inspector_probes.controlValueChanged(instance);
     rest.editor_text = raw;
+    internal.judged = .{};
     // The text of a number that is none, and the parts of a date that is none: "suffering from bad
     // input" (HTML 4.10.21.1, 4.10.5.1.7 to 4.10.5.1.12).
     rest.bad_input = (input_type == .number or edit.value != null) and raw.len != 0 and empty;
@@ -705,11 +772,39 @@ fn isInput(instance: *runtime.Instance) bool {
 // ============================================================================
 
 /// The attributes `attributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
-const Stepped = enum { type, src, multiple, alpha, colorspace, checked, name, form };
+const Stepped = enum {
+    // Those that the judgement of the value reads (`InternalState.judged`), and nothing else of the steps: a direct writer makes such a change.
+    value,
+    pattern,
+    min,
+    max,
+    step,
+    minlength,
+    maxlength,
+    type,
+    src,
+    multiple,
+    alpha,
+    colorspace,
+    checked,
+    name,
+    form,
+
+    fn isOfTheValueAlone(self: Stepped) bool {
+        return switch (self) {
+            .value, .pattern, .min, .max, .step, .minlength, .maxlength => true,
+            else => false,
+        };
+    }
+};
 
 /// dom.attribute_change_steps for input elements.
 fn attributeChangeSteps(instance: *runtime.Instance, name: Stepped, old_value: ?[]const u8, value: ?[]const u8) void {
     if (!isInput(instance)) return;
+    if (name.isOfTheValueAlone() or name == .type or name == .multiple) if (madeState(instance)) |made| {
+        made.judged = .{};
+    };
+    if (name.isOfTheValueAlone()) return;
     const internal = stateOf(instance);
     if (name == .type) {
         const previous = InputType.fromAttribute(old_value);
@@ -760,6 +855,7 @@ fn changesQuietly(instance: *runtime.Instance, name: Stepped) bool {
         .type => madeState(instance) == null and dom.element_data.ofElement(dom.node_base.ofState(instance.state)).indexOfStatic(comptime dom.attribute_names.comptimeLocalId("src")) == null,
         .multiple, .alpha, .colorspace => madeState(instance) == null,
         .checked, .name, .form => true,
+        .value, .pattern, .min, .max, .step, .minlength, .maxlength => true,
     };
 }
 
@@ -2426,22 +2522,25 @@ pub fn set_valueAsDate(instance: *runtime.Instance, value: ?runtime.JSValue) any
 /// barred: not hidden, reset or button; not disabled; not readonly where
 /// readonly is specified; no datalist ancestor.
 pub fn get_willValidate(instance: *runtime.Instance) anyerror!bool {
-    const input_type = typeOf(instance);
-    switch (input_type) {
+    return isCandidate(nodeOf(instance));
+}
+
+pub fn direct_willValidate(element: *const dom.NodeBase) bool {
+    return isCandidate(element);
+}
+
+fn isCandidate(element: *const dom.NodeBase) bool {
+    const given: forms.Given = .of(dom.element_data.ofElement(element));
+    if (given.type) switch (typeIn(element)) {
         .hidden, .reset, .button => return false,
         else => {},
-    }
-    if (form_associated.isDisabled(instance)) return false;
+    };
     // HTML 4.10.5.3.3 bars validation when readonly is specified, even for
     // color/file/submit where readonly does not change mutability. Blink
     // ListedElement::RecalcWillValidate agrees; aligned stable cc74d2669f
     // form-validation-willValidate.html is C/F/S 73/73, 73/73, 73/73.
-    if (hasAttribute(instance, "readonly")) return false;
-    var ancestor = form_associated.parentOf(instance);
-    while (ancestor) |a| : (ancestor = form_associated.parentOf(a)) {
-        if (form_associated.isElementNamed(a, "datalist")) return false;
-    }
-    return true;
+    if (given.disabled or given.readonly) return false;
+    return !forms.validity.isBarredFromAround(element);
 }
 
 /// Getter for validity
@@ -2463,7 +2562,14 @@ pub fn get_validity(instance: *runtime.Instance) anyerror!*runtime.Instance {
 
 /// Getter for validationMessage
 pub fn get_validationMessage(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    return forms.validationMessage(instance.ctx.allocator, try get_willValidate(instance), constraintFlags(instance), stateOf(instance).restNow().validation.custom_error);
+    return runtime.DOMString.initDupe(instance.ctx.allocator, direct_validationMessage(nodeOf(instance)));
+}
+
+/// HTML 4.10.21.3: "Return the empty string if this element is not a candidate for constraint validation or if this element satisfies its
+/// constraints", else the words for what is wrong with it.
+pub fn direct_validationMessage(element: *const dom.NodeBase) []const u8 {
+    const found = problemsOf(element);
+    return if (found.any() and isCandidate(element)) found.message(stateOf(element.instance()).restNow().validation.custom_error.asSlice()) else "";
 }
 
 /// The list of `labels` that has an instance, while it lives: a page's has none (codegen held_results.zig, "Kept objects").
@@ -2605,12 +2711,21 @@ pub fn call_setCustomValidity(instance: *runtime.Instance, @"error": runtime.DOM
 
 /// Operation: checkValidity
 pub fn call_checkValidity(instance: *runtime.Instance) anyerror!bool {
-    return forms.checkValidity(instance, try get_willValidate(instance), constraintFlags(instance));
+    const element = nodeOf(instance);
+    const found = problemsOf(element);
+    return !found.any() or try forms.checkValidity(instance, isCandidate(element), found.flags());
+}
+
+/// One with nothing wrong has no event to fire, and what is around it does not matter.
+pub fn direct_checkValidity(element: *const dom.NodeBase) error{AskGeneric}!bool {
+    return if (problemsOf(element).any() and isCandidate(element)) error.AskGeneric else true;
 }
 
 /// Operation: reportValidity
 pub fn call_reportValidity(instance: *runtime.Instance) anyerror!bool {
-    return forms.reportValidity(instance, try get_willValidate(instance), constraintFlags(instance));
+    const element = nodeOf(instance);
+    const found = problemsOf(element);
+    return !found.any() or try forms.reportValidity(instance, isCandidate(element), found.flags());
 }
 
 // ============================================================================

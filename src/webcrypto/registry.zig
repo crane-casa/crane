@@ -64,6 +64,26 @@ pub const Dictionary = enum {
     hmac,
     hkdf,
     pbkdf2,
+
+    /// The members of the dictionary, beside the `name` that each has from Algorithm.
+    pub fn members(self: Dictionary) []const []const u8 {
+        return switch (self) {
+            .algorithm => &.{},
+            .rsa_hashed_key_gen => &.{ "modulusLength", "publicExponent", "hash" },
+            .rsa_hashed_import, .ecdsa => &.{"hash"},
+            .rsa_pss => &.{"saltLength"},
+            .rsa_oaep => &.{"label"},
+            .ec_key => &.{"namedCurve"},
+            .ecdh => &.{"public"},
+            .aes_ctr => &.{ "counter", "length" },
+            .aes_cbc => &.{"iv"},
+            .aes_gcm => &.{ "iv", "additionalData", "tagLength" },
+            .aes_length => &.{"length"},
+            .hmac => &.{ "hash", "length" },
+            .hkdf => &.{ "hash", "salt", "info" },
+            .pbkdf2 => &.{ "salt", "iterations", "hash" },
+        };
+    }
 };
 
 pub const Registration = struct { id: Id, dictionary: Dictionary };
