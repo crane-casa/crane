@@ -1,12 +1,12 @@
 //! The build side of kit/image_codecs (src/platform/kit/kit_build.zig): the
-//! testing image codecs - libjpeg-turbo, Expat and NanoSVG under the kit's
-//! own jpeg.c and svg.c - built from their pinned sources. Moved whole from
+//! testing image codecs - libjpeg-turbo, libwebp, Expat and NanoSVG under the
+//! kit's own jpeg.c, webp.c and svg.c - built from their pinned sources. Moved whole from
 //! the root build.zig (build migration batch P2).
 const std = @import("std");
 const kit_build = @import("../kit_build.zig");
 
 /// The words that name this part's libraries (kit_build.lint_words).
-pub const words = [_][]const u8{ "jpeg", "expat", "nanosvg" };
+pub const words = [_][]const u8{ "jpeg", "webp", "expat", "nanosvg" };
 
 /// The testing image decoders. Unmodified pinned sources; no tools, test
 /// corpus, system JPEG/XML dependency, or build-time interpreter. JPEG has no
@@ -17,6 +17,7 @@ pub fn buildImageCodecs(b: *std.Build, target: std.Build.ResolvedTarget, optimiz
     const jpeg = b.lazyDependency("jpeg", .{}) orelse return null;
     const nanosvg = b.lazyDependency("nanosvg", .{}) orelse return null;
     const expat = b.lazyDependency("expat", .{}) orelse return null;
+    const webp = buildWebp(b, target, optimize, sanitize_c, prepare) orelse return null;
     const headers = b.addWriteFiles();
     _ = headers.add("jconfig.h",
         \\#define JPEG_LIB_VERSION 62
@@ -92,7 +93,7 @@ pub fn buildImageCodecs(b: *std.Build, target: std.Build.ResolvedTarget, optimiz
     lib.root_module.addIncludePath(expat.path("expat/lib"));
     lib.root_module.addIncludePath(nanosvg.path("src"));
     lib.root_module.addCMacro("XML_STATIC", "1");
-    lib.root_module.addCSourceFiles(.{ .root = b.path("src/platform/kit/image_codecs"), .files = &.{ "jpeg.c", "jpeg_vectors.c", "svg.c" }, .flags = &.{"-std=c11"} });
+    lib.root_module.addCSourceFiles(.{ .root = b.path("src/platform/kit/image_codecs"), .files = &.{ "jpeg.c", "jpeg_vectors.c", "svg.c", "webp.c" }, .flags = &.{"-std=c11"} });
     // The JPEG's vector code once more for the processors that have more of it
     // (jpeg_kernels_avx2.zig): compiled as Crane's own is, with every check. As
     // an object of its own it has to say two things that a program under the
@@ -112,6 +113,7 @@ pub fn buildImageCodecs(b: *std.Build, target: std.Build.ResolvedTarget, optimiz
             .pic = true,
         }) }));
     }
+    lib.root_module.linkLibrary(webp);
     lib.root_module.linkLibrary(jpeg_lib);
     lib.root_module.linkLibrary(xml_lib);
     if (target.result.os.tag == .linux) lib.root_module.linkSystemLibrary("m", .{});
@@ -231,4 +233,95 @@ const jpeg_sources = [_][]const u8{
     "jaricom.c",
     "jcarith.c",
     "jdarith.c",
+};
+
+/// libwebp's decoder and demuxer (GitHub #171), as Chrome builds them
+/// (third_party/libwebp/BUILD.gn): with a lock around the one choice of vector
+/// code that a process makes, and the conversions to orders of colours that
+/// nobody asks for left out. Its memory is the decode's (codec_memory.h). Its
+/// asserts are for whoever changes it, so an optimized build has none, as every
+/// release of it; the checks for undefined behaviour stand in every mode.
+fn buildWebp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, sanitize_c: ?std.zig.SanitizeC, prepare: ?kit_build.PrepareC) ?*std.Build.Step.Compile {
+    const upstream = b.lazyDependency("webp", .{}) orelse return null;
+    const x86 = target.result.cpu.arch == .x86_64;
+    const Part = struct { name: []const u8, feature: ?std.Target.x86.Feature = null, files: []const []const u8 };
+    // Code for a processor that has more than the target's every one is a
+    // library of its own: the build gives a source file its module's features.
+    const parts = [_]Part{
+        .{ .name = "webp", .files = &webp_sources },
+        .{ .name = "webp_sse41", .feature = .sse4_1, .files = &.{ "dsp/alpha_processing_sse41.c", "dsp/dec_sse41.c", "dsp/lossless_sse41.c", "dsp/upsampling_sse41.c", "dsp/yuv_sse41.c" } },
+        .{ .name = "webp_avx2", .feature = .avx2, .files = &.{"dsp/lossless_avx2.c"} },
+    };
+    var flags: std.ArrayList([]const u8) = .empty;
+    flags.appendSlice(b.allocator, &.{ "-std=c99", "-DWEBP_USE_THREAD=1", "-DWEBP_REDUCE_CSP=1" }) catch @panic("OOM");
+    if (optimize != .debug) flags.append(b.allocator, "-DNDEBUG") catch @panic("OOM");
+    if (x86) flags.appendSlice(b.allocator, &.{ "-DWEBP_HAVE_SSE2=1", "-DWEBP_HAVE_SSE41=1", "-DWEBP_HAVE_AVX2=1" }) catch @panic("OOM");
+    var whole: ?*std.Build.Step.Compile = null;
+    for (parts) |part| {
+        if (part.feature != null and !x86) continue;
+        var query = target.query;
+        if (part.feature) |feature| query.cpu_features_add.addFeature(@backingInt(feature));
+        const lib = b.addLibrary(.{ .name = part.name, .linkage = .static, .root_module = b.createModule(.{
+            .target = if (part.feature == null) target else b.resolveTargetQuery(query),
+            .optimize = optimize,
+            .link_libc = true,
+            .sanitize_c = sanitize_c,
+        }) });
+        lib.root_module.addIncludePath(upstream.path(""));
+        lib.root_module.addCSourceFiles(.{ .root = upstream.path("src"), .files = part.files, .flags = flags.items });
+        if (prepare) |p| p.module(lib.root_module);
+        if (whole) |first| first.root_module.linkLibrary(lib) else whole = lib;
+    }
+    const lib = whole.?;
+    lib.root_module.addCSourceFiles(.{ .root = b.path("src/platform/kit/image_codecs"), .files = &.{"webp_utils.c"}, .flags = flags.items });
+    lib.installHeadersDirectory(upstream.path("src/webp"), "webp", .{});
+    return lib;
+}
+
+/// Of libwebp's src/dec, src/demux, src/dsp (libwebpdspdecode) and src/utils
+/// Makefile.am, what a decoder is; a file for another processor is empty.
+const webp_sources = [_][]const u8{
+    "dec/alpha_dec.c",
+    "dec/buffer_dec.c",
+    "dec/frame_dec.c",
+    "dec/idec_dec.c",
+    "dec/io_dec.c",
+    "dec/quant_dec.c",
+    "dec/tree_dec.c",
+    "dec/vp8_dec.c",
+    "dec/vp8l_dec.c",
+    "dec/webp_dec.c",
+    "demux/demux.c",
+    "dsp/alpha_processing.c",
+    "dsp/alpha_processing_neon.c",
+    "dsp/alpha_processing_sse2.c",
+    "dsp/cpu.c",
+    "dsp/dec.c",
+    "dsp/dec_clip_tables.c",
+    "dsp/dec_neon.c",
+    "dsp/dec_sse2.c",
+    "dsp/filters.c",
+    "dsp/filters_neon.c",
+    "dsp/filters_sse2.c",
+    "dsp/lossless.c",
+    "dsp/lossless_neon.c",
+    "dsp/lossless_sse2.c",
+    "dsp/rescaler.c",
+    "dsp/rescaler_neon.c",
+    "dsp/rescaler_sse2.c",
+    "dsp/upsampling.c",
+    "dsp/upsampling_neon.c",
+    "dsp/upsampling_sse2.c",
+    "dsp/yuv.c",
+    "dsp/yuv_neon.c",
+    "dsp/yuv_sse2.c",
+    "utils/bit_reader_utils.c",
+    "utils/color_cache_utils.c",
+    "utils/filters_utils.c",
+    "utils/huffman_utils.c",
+    "utils/palette.c",
+    "utils/quant_levels_dec_utils.c",
+    "utils/random_utils.c",
+    "utils/rescaler_utils.c",
+    "utils/thread_utils.c",
 };
