@@ -127,7 +127,6 @@ pub const HTMLElement = struct {
             .{ "headingReset", "get_headingReset", "set_headingReset" },
             .{ "containerTiming", "get_containerTiming", "set_containerTiming" },
             .{ "containerTimingIgnore", "get_containerTimingIgnore", "set_containerTimingIgnore" },
-            .{ "scrollParent", "get_scrollParent", null },
             .{ "offsetParent", "get_offsetParent", null },
             .{ "offsetTop", "get_offsetTop", null },
             .{ "offsetLeft", "get_offsetLeft", null },
@@ -434,7 +433,6 @@ pub const HTMLElement = struct {
             .{ "headingReset", "get_headingReset", "set_headingReset" },
             .{ "containerTiming", "get_containerTiming", "set_containerTiming" },
             .{ "containerTimingIgnore", "get_containerTimingIgnore", "set_containerTimingIgnore" },
-            .{ "scrollParent", "get_scrollParent", null },
             .{ "offsetParent", "get_offsetParent", null },
             .{ "offsetTop", "get_offsetTop", null },
             .{ "offsetLeft", "get_offsetLeft", null },
@@ -723,7 +721,6 @@ pub const HTMLElement = struct {
         .get_onwheel = if (implemented.get_onwheel) &get_onwheel else null,
         .get_outerText = if (implemented.get_outerText) &get_outerText else null,
         .get_popover = if (implemented.get_popover) &get_popover else null,
-        .get_scrollParent = if (implemented.get_scrollParent) &get_scrollParent else null,
         .get_spellcheck = if (implemented.get_spellcheck) &get_spellcheck else null,
         .get_style = if (implemented.get_style) &get_style else null,
         .get_tabIndex = if (implemented.get_tabIndex) &get_tabIndex else null,
@@ -1313,11 +1310,6 @@ pub const HTMLElement = struct {
 
         if (comptime @hasDecl(HTMLElementImpl, "set_containerTimingIgnore")) return try HTMLElementImpl.set_containerTimingIgnore(instance, value);
         try reflection.set(bool, instance, .{ .name = "containertimingignore" }, value);
-    }
-
-    pub fn get_scrollParent(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_scrollParent) @compileError("HTMLElementImpl declares no get_scrollParent: HTMLElement.scrollParent is not implemented");
-        return try HTMLElementImpl.get_scrollParent(instance);
     }
 
     pub fn get_offsetParent(instance: *runtime.Instance) anyerror!?*runtime.Instance {
@@ -2004,7 +1996,6 @@ pub const HTMLElement = struct {
         .set_containerTiming = true,
         .get_containerTimingIgnore = true,
         .set_containerTimingIgnore = true,
-        .get_scrollParent = @hasDecl(HTMLElementImpl, "get_scrollParent"),
         .get_offsetParent = true,
         .get_offsetTop = true,
         .get_offsetLeft = true,
