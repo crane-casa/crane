@@ -241,6 +241,15 @@ pub const Flags = packed struct(u16) {
     block_line: bool = false,
 };
 
+/// What of a text a fragment of its box has, in a formatting context whose lines are put in order (line_order.zig): from the first byte to behind the
+/// last, and their level: from right to left where that is odd. (Of a text as its style has it, which is as long as its node's: `text_metrics.
+/// transformed`.) None: one that begins and ends at 0.
+pub const TextRun = struct {
+    first: u32 = 0,
+    last: u32 = 0,
+    level: u8 = 0,
+};
+
 /// More of `Flags`, which has no room left.
 pub const More = packed struct(u8) {
     /// Known with `extent_right` and `extent_bottom`: a child with no area, which
@@ -486,6 +495,14 @@ pub const Tree = struct {
     /// Fragment slots no box uses any more: the list is compacted when they
     /// pass half of it and `compact_at` (`compactFragments`).
     fragment_garbage: usize = 0,
+    /// The `TextRun` of each of `fragments`, from the first line on that was put in
+    /// order (`has_runs`): empty in a tree with none, which most are.
+    runs: std.ArrayList(TextRun) = .empty,
+    has_runs: bool = false,
+    /// How far below the top of its content box each line of such a formatting
+    /// context begins, by its block container: what is on one line is not in the
+    /// order of the page there (page_text.zig).
+    line_tops: std.AutoArrayHashMapUnmanaged(Index, []f64) = .empty,
     /// The garbage below which the list is never compacted: a copy is not
     /// worth it for less. The incremental fuzz lowers it, so its short runs
     /// compact as a long-lived page does.
@@ -614,6 +631,9 @@ pub const Tree = struct {
         self.boxes.deinit(allocator);
         self.free.deinit(allocator);
         self.fragments.deinit(allocator);
+        self.runs.deinit(allocator);
+        for (self.line_tops.values()) |tops| allocator.free(tops);
+        self.line_tops.deinit(allocator);
         self.by_node.deinit(allocator);
         self.contents.deinit(allocator);
         self.positioned.deinit(allocator);
@@ -652,6 +672,10 @@ pub const Tree = struct {
         self.boxes.clearRetainingCapacity();
         self.free.clearRetainingCapacity();
         self.fragments.clearRetainingCapacity();
+        self.runs.clearRetainingCapacity();
+        self.has_runs = false;
+        for (self.line_tops.values()) |tops| allocator.free(tops);
+        self.line_tops.clearRetainingCapacity();
         self.fragment_garbage = 0;
         self.by_node.clearRetainingCapacity();
         self.contents.clearRetainingCapacity();
@@ -837,6 +861,7 @@ pub const Tree = struct {
         if (box.more.contents_shifted) _ = self.content_shifts.swapRemove(index);
         self.dropContentEnd(index);
         self.showAll(index);
+        self.dropLineTops(allocator, index);
         if (box.isSizeContainer()) {
             self.noteSized(index);
             self.containers -= 1;
@@ -889,15 +914,54 @@ pub const Tree = struct {
         if (count <= box.fragment_count) {
             self.fragment_garbage += box.fragment_count - count;
             box.fragment_count = count;
+            if (self.has_runs) @memset(self.runs.items[box.fragment_start..][0..count], .{});
             return self.fragments.items[box.fragment_start..][0..count];
         }
         const start: u32 = @intCast(self.fragments.items.len);
+        if (self.has_runs) try self.runs.appendNTimes(allocator, .{}, count);
+        errdefer if (self.has_runs) self.runs.shrinkRetainingCapacity(start);
         try self.fragments.resize(allocator, self.fragments.items.len + count);
         const b = self.get(index);
         self.fragment_garbage += b.fragment_count;
         b.fragment_start = start;
         b.fragment_count = count;
         return self.fragments.items[start..][0..count];
+    }
+
+    /// The `TextRun`s of the fragments of text box `index`, which were reserved.
+    pub fn setRuns(self: *Tree, allocator: Allocator, index: Index, runs: []const TextRun) Allocator.Error!void {
+        if (!self.has_runs) {
+            try self.runs.resize(allocator, self.fragments.items.len);
+            @memset(self.runs.items, .{});
+            self.has_runs = true;
+        }
+        const box = self.get(index);
+        @memcpy(self.runs.items[box.fragment_start..][0..box.fragment_count], runs);
+    }
+
+    /// Null for a text on lines that are in the order of the page.
+    pub fn runsOf(self: *const Tree, index: Index) ?[]const TextRun {
+        const box = self.get(index);
+        if (!self.has_runs or box.fragment_count == 0) return null;
+        const own = self.runs.items[box.fragment_start..][0..box.fragment_count];
+        return if (own[0].last == 0) null else own;
+    }
+
+    /// `line_tops` of block container `index`: `count` of them, for the caller to write.
+    pub fn setLineTops(self: *Tree, allocator: Allocator, index: Index, count: usize) Allocator.Error![]f64 {
+        const entry = try self.line_tops.getOrPut(allocator, index);
+        if (!entry.found_existing) entry.value_ptr.* = &.{};
+        if (entry.value_ptr.len != count) {
+            errdefer self.dropLineTops(allocator, index);
+            const tops = try allocator.alloc(f64, count);
+            allocator.free(entry.value_ptr.*);
+            entry.value_ptr.* = tops;
+        }
+        return entry.value_ptr.*;
+    }
+
+    pub inline fn dropLineTops(self: *Tree, allocator: Allocator, index: Index) void {
+        if (self.line_tops.count() != 0) if (self.line_tops.fetchSwapRemove(index)) |entry| allocator.free(entry.value);
     }
 
     /// Drop the fragment slots no box uses once they are more than half
@@ -908,6 +972,9 @@ pub const Tree = struct {
         var fresh: std.ArrayList(platform.Rect) = .empty;
         errdefer fresh.deinit(allocator);
         try fresh.ensureTotalCapacity(allocator, self.fragments.items.len - self.fragment_garbage);
+        var fresh_runs: std.ArrayList(TextRun) = .empty;
+        errdefer fresh_runs.deinit(allocator);
+        if (self.has_runs) try fresh_runs.ensureTotalCapacity(allocator, fresh.capacity);
         for (self.boxes.items) |*box| {
             // One with none points nowhere: where it pointed is gone.
             if (box.flags.free or box.fragment_count == 0) {
@@ -916,10 +983,13 @@ pub const Tree = struct {
             }
             const start: u32 = @intCast(fresh.items.len);
             fresh.appendSliceAssumeCapacity(self.fragments.items[box.fragment_start..][0..box.fragment_count]);
+            if (self.has_runs) fresh_runs.appendSliceAssumeCapacity(self.runs.items[box.fragment_start..][0..box.fragment_count]);
             box.fragment_start = start;
         }
         self.fragments.deinit(allocator);
         self.fragments = fresh;
+        self.runs.deinit(allocator);
+        self.runs = fresh_runs;
         self.fragment_garbage = 0;
     }
 
@@ -2230,6 +2300,11 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.hyphens = parent.hyphens;
     style.overflow_wrap = parent.overflow_wrap;
     style.direction = parent.direction;
+    // What of it is said of the lines of a block, and not of an inline box: these hold some of them.
+    switch (parent.unicode_bidi) {
+        .bidi_override, .isolate_override, .plaintext => style.unicode_bidi = parent.unicode_bidi,
+        .normal, .embed, .isolate => {},
+    }
     style.writing_mode = parent.writing_mode;
     style.list_style_position = parent.list_style_position;
     return style;

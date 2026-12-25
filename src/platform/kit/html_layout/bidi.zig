@@ -26,6 +26,17 @@ pub const Character = packed struct(u32) {
     }
 };
 
+/// Whether a line with `cp` on it may be in another order than its text: the letter runs from right to left, or is a control that has others do so.
+pub fn turns(cp: u21) bool {
+    // Hebrew, Arabic and what is beside them, the controls, the letters' forms, and the scripts of old.
+    const near = (cp >= 0x590 and cp < 0x900) or (cp >= 0x200F and cp < 0x2070) or (cp >= 0xFB1D and cp < 0x10000) or cp >= 0x10800;
+    if (!near) return false;
+    return switch (classes.of(cp)) {
+        .r, .al, .an, .rle, .rlo, .rli => true,
+        else => false,
+    };
+}
+
 /// The paragraph's level by its first strong character, but for those in an isolate (P2, P3); null where it has none.
 pub fn firstStrong(text: []const Character) ?Level {
     var isolates: usize = 0;

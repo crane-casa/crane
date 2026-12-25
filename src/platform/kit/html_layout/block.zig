@@ -775,6 +775,7 @@ const Midway = struct {
         const available = offered.*;
         const tree = ctx.tree;
         tree.layouts += 1;
+        tree.dropLineTops(ctx.allocator, index);
         const box = tree.get(index);
         const style = box.style;
         if (style.direction == .rtl and !tree.has_rtl) try tree.keepLefts(ctx.allocator);

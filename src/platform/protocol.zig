@@ -2116,6 +2116,9 @@ pub const LayoutStyle = extern struct {
     hyphens: Hyphens = .manual,
     overflow_wrap: OverflowWrap = .normal,
     direction: Direction = .ltr,
+    /// `unicode-bidi` (CSS Writing Modes 4 2.2): the controls that an inline box
+    /// stands for in the text that the Unicode Bidirectional Algorithm has.
+    unicode_bidi: UnicodeBidi = .normal,
     writing_mode: WritingMode = .horizontal_tb,
     vertical_align: LayoutVerticalAlign = .{},
     list_style_position: ListStylePosition = .outside,
@@ -2254,6 +2257,8 @@ pub const LayoutStyle = extern struct {
     pub const SizeContainment = enum(u8) { none = 0, inline_size = 1, size = 2 };
 
     pub const BaselineSource = enum(u8) { auto = 0, first = 1, last = 2 };
+
+    pub const UnicodeBidi = enum(u8) { normal = 0, embed = 1, isolate = 2, bidi_override = 3, isolate_override = 4, plaintext = 5 };
 
     pub const FlexDirection = enum(u8) { row = 0, row_reverse = 1, column = 2, column_reverse = 3 };
 

@@ -1764,6 +1764,7 @@ pub const layout_longhands = [_]Longhand{
     .flex_direction,       .flex_wrap,           .column_gap,              .list_style_type,
     .list_style_image,     .counter_reset,       .counter_increment,       .counter_set,
     .quotes,               .line_break,          .hyphens,                 .max_lines,
+    .unicode_bidi,
 };
 
 const Longhand = css.properties.Longhand;
@@ -2183,6 +2184,14 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         out.overflow_wrap = .anywhere;
     }
     out.direction = if (computed.keyword(.direction) == .rtl) .rtl else .ltr;
+    out.unicode_bidi = switch (computed.keyword(.unicode_bidi)) {
+        .embed => .embed,
+        .isolate => .isolate,
+        .bidi_override => .bidi_override,
+        .isolate_override => .isolate_override,
+        .plaintext => .plaintext,
+        else => .normal,
+    };
     out.writing_mode = switch (computed.keyword(.writing_mode)) {
         .vertical_rl => .vertical_rl,
         .vertical_lr => .vertical_lr,

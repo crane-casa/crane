@@ -2552,7 +2552,8 @@ const Fuzz = struct {
     /// told; 21: and a third of the blocks are list items, and a quarter of the
     /// boxes have a least height above most of their contents'; 22: soft hyphens and
     /// `<wbr>`s; 23: boxes that are transformed, or hold or stack what is in them;
-    /// 24: and a third of the block containers are held to so many lines).
+    /// 24: and a third of the block containers are held to so many lines; 25: and
+    /// words of Hebrew, Arabic and numbers, in boxes with any `unicode-bidi`).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -2799,6 +2800,8 @@ const Fuzz = struct {
         if (is_block_container and r.uintLessThan(u8, 3) == 0) s.line_clamp = if (r.uintLessThan(u8, 8) == 0) std.math.maxInt(u32) else 1 + r.uintLessThan(u32, 4);
         // (Most of the boxes have a height by now.)
         if (r.uintLessThan(u8, 3) != 0) s.height = .{};
+        if (self.version < 25) return s;
+        if (r.uintLessThan(u8, 3) == 0) s.unicode_bidi = r.enumValue(LayoutStyle.UnicodeBidi);
         return s;
     }
 
@@ -2876,9 +2879,26 @@ const Fuzz = struct {
     }
 
     fn word(self: *Fuzz) []const u8 {
+        if (self.version >= 25 and self.rand.uintLessThan(u8, 3) != 0) return turned_words[self.rand.uintLessThan(usize, turned_words.len)];
         if (self.version >= 22 and self.rand.uintLessThan(u8, 3) == 0) return soft_words[self.rand.uintLessThan(usize, soft_words.len)];
         return words[self.rand.uintLessThan(usize, words.len)];
     }
+
+    /// Letters from both sides, what has none of its own, and characters that say
+    /// how what follows them runs.
+    const turned_words = [_][]const u8{
+        "\u{5D0}\u{5D1}\u{5D2}",
+        "XX \u{5D0}\u{5D1} XXX \u{5D2}\u{5D3} X",
+        "\u{5D0}\u{5D1} 12 (X) \u{5D2}",
+        "\u{627}\u{628} 3,4 X",
+        "[\u{5D0}",
+        "XX] \u{AD}\u{5D0}",
+        " 12 ",
+        "\u{200F}",
+        "\u{2067}XX \u{5D0}",
+        "\u{202E}X\u{2069} X",
+        "\u{5D0}\u{5D1}\u{5D2}\u{5D3}\u{5D4}\u{5D5}\u{5D6}\u{5D7}XX",
+    };
 
     const soft_words = [_][]const u8{ "XX\u{AD}XXXX", "XXX\u{AD}XX\u{AD}XXXXX XX", "\u{AD}", "XX\u{AD}", "\u{AD}XXXX\u{AD}XX" };
 
@@ -3402,6 +3422,11 @@ test "a fuzz round that once differed (version 23): a turned box reaches as far 
 test "fuzz (version 24): boxes that are held to so many lines, in one another and in floats, whose lines come and go: what is cut off and how high each box is are the whole layout's (GitHub #1326)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1326);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 24, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
+}
+
+test "fuzz (version 25): words of Hebrew, Arabic and numbers among the others, in boxes with any direction and any `unicode-bidi`: every line is in the order that the whole layout puts it in (GitHub #1324)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1324);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 25, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
 }
 
 /// A relatively positioned box of `style` whose left and right insets are both

@@ -25,8 +25,10 @@
 const std = @import("std");
 const sorting = @import("sorting");
 const platform = @import("platform");
+const bidi = @import("bidi.zig");
 const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
+const line_order = @import("line_order.zig");
 const line_breaks = @import("line_breaks.zig");
 const style_mod = @import("style.zig");
 const text_metrics = @import("text_metrics.zig");
@@ -45,9 +47,9 @@ const left = style_mod.left;
 
 /// `block`: an in-flow block-level box in an inline box, which has a line of its
 /// own (CSS 2 9.2.1.1). `word_break`: a `<wbr>`, between its two edges.
-const PieceKind = enum(u8) { word, space, open, close, atomic, forced_break, out_of_flow, block, word_break };
+pub const PieceKind = enum(u8) { word, space, open, close, atomic, forced_break, out_of_flow, block, word_break };
 
-const Piece = struct {
+pub const Piece = struct {
     kind: PieceKind,
     box: Index,
     width: f64 = 0,
@@ -65,6 +67,10 @@ const Piece = struct {
     /// element that the word goes on from: a line that has no better place
     /// breaks after it (`Collector.splitLongWords`, `Collector.goesOn`).
     splits: bool = false,
+    /// Its level, and whether it has the paragraph's where it ends a line: in a
+    /// formatting context whose lines are put in order (line_order.zig `resolve`).
+    level: bidi.Level = 0,
+    trails: bool = false,
     /// Which bytes of its box's text a word, a space or a line break there is.
     from: u32 = 0,
     len: u32 = 0,
@@ -100,7 +106,7 @@ pub const Lines = struct {
     shown_height: ?f64 = null,
 };
 
-const Collector = struct {
+pub const Collector = struct {
     ctx: *block.Context,
     /// The formatting context's scratch arena (block.Scratch): the pieces,
     /// and a text-transformed copy while it is segmented.
@@ -129,6 +135,11 @@ const Collector = struct {
     place: line_breaks.Before = .{},
     /// How wide the hyphen is of the soft one that `place` ends with (`softHyphen`).
     hyphen: f32 = 0,
+    /// A letter runs from right to left here, or a box: what is on a line may be in
+    /// another order than the text.
+    turns: bool = false,
+    /// `line_order.resolve`'s.
+    paragraphs: std.ArrayList(line_order.Paragraph) = .empty,
 
     fn emit(self: *Collector, piece: Piece) Allocator.Error!void {
         try self.pieces.append(self.allocator, piece);
@@ -253,7 +264,9 @@ const Collector = struct {
                 const border = c.border();
                 c.margin = .{ 0, margins[right] orelse 0, 0, margins[left] orelse 0 };
                 if (c.style.position == .relative) try tree.setOffset(self.ctx.allocator, child, block.relativeOffset(tree, child, self.container_width, self.available.height));
-                try self.emit(.{ .kind = .open, .box = child, .width = c.margin[left] + border[left] + c.padding[left] });
+                if (!self.turns) self.turns = line_order.turns(c.style);
+                const side = startOf(c.style);
+                try self.emit(.{ .kind = .open, .box = child, .width = c.margin[side] + border[side] + c.padding[side] });
                 if (c.html_role == .word_break) try self.breaksWord(child);
                 return .inline_box;
             },
@@ -274,7 +287,8 @@ const Collector = struct {
     /// What is in inline box `child` of box `parent` was met.
     noinline fn close(self: *Collector, child: Index, parent: Index) Allocator.Error!void {
         const c = self.ctx.tree.get(child);
-        try self.emit(.{ .kind = .close, .box = child, .width = c.margin[right] + c.border()[right] + c.padding[right] });
+        const side = endOf(c.style);
+        try self.emit(.{ .kind = .close, .box = child, .width = c.margin[side] + c.border()[side] + c.padding[side] });
         self.leaves(child, parent);
     }
 
@@ -395,6 +409,7 @@ const Collector = struct {
                 i = next;
                 continue;
             }
+            if (!self.turns) self.turns = bidi.turns(cp);
             const space_before = it.behind == .space;
             self.settle(&it, data[0..i]);
             const goes_on = it.start == null and !space_before and self.place.parts(cp);
@@ -535,12 +550,12 @@ const Collector = struct {
     }
 
     /// The text whose words are taken apart, read once for all of them.
-    const Letters = struct {
+    pub const Letters = struct {
         box: Index = box_tree.none,
         data: []const u8 = "",
 
         /// The letters of `piece`, a word.
-        fn of(self: *Letters, ctx: *const block.Context, allocator: Allocator, piece: *const Piece) Allocator.Error![]const u8 {
+        pub fn of(self: *Letters, ctx: *const block.Context, allocator: Allocator, piece: *const Piece) Allocator.Error![]const u8 {
             if (self.box != piece.box) self.* = .{ .box = piece.box, .data = try text_metrics.transformed(allocator, box_tree.textOf(ctx.tree, ctx.reader, piece.box), ctx.tree.get(piece.box).style.text_transform) };
             return self.data[piece.from..][0..piece.len];
         }
@@ -593,7 +608,7 @@ fn rulesOf(style: *const LayoutStyle) line_breaks.Rules {
     };
 }
 
-const Line = struct {
+pub const Line = struct {
     start: usize,
     end: usize,
     width: f64,
@@ -630,6 +645,7 @@ pub fn layout(ctx: *block.Context, index: Index, available: *const block.Availab
     const level = try ctx.scratch.enter();
     defer level.leave();
     var collector: Collector = .{ .ctx = ctx, .allocator = level.allocator(), .available = available.*, .container_width = available.width };
+    collector.turns = ctx.tree.get(index).style.direction == .rtl;
     // Room for a short paragraph's pieces at once: an arena's list that
     // grows is an allocation and a copy each time it doubles.
     try collector.pieces.ensureTotalCapacity(collector.allocator, 32);
@@ -642,6 +658,9 @@ pub fn layout(ctx: *block.Context, index: Index, available: *const block.Availab
 /// collected (box_tree.max_depth).
 noinline fn inLines(collector: *Collector, index: Index, top_separated: bool, parent_top: *box_tree.Strut, lines: *Lines) Allocator.Error!void {
     if (collector.may_split) try collector.splitLongWords(collector.container_width, indentOf(collector.ctx.tree, index, collector.container_width));
+    // (A control is asked for its lines, and has them from left to right yet.)
+    if (collector.ctx.lines_of_text != null) collector.turns = false;
+    if (collector.turns) try line_order.resolve(collector, index);
     var breaker: Breaker = undefined;
     try breaker.begin(collector, index, top_separated, parent_top);
     try breaker.breakLines(collector.pieces.items);
@@ -675,6 +694,9 @@ pub const TextLine = struct {
     /// How wide the hyphen is that it ends with, at a soft one: it is no letter of
     /// the text, and before `right`.
     hyphen: f64 = 0,
+    /// Its letters run from right to left where this is odd (box_tree.TextRun): the
+    /// first one is at `right`, and the hyphen at `left`.
+    level: bidi.Level = 0,
 };
 
 /// Where a layout's lines go to when they are asked for.
@@ -888,12 +910,24 @@ const Breaker = struct {
     /// boxes their fragments.
     noinline fn finish(self: *Breaker, collector: *const Collector, index: Index) Allocator.Error!void {
         const pieces = collector.pieces.items;
-        for (self.lines.items) |*line| try place(self.ctx, index, self.width, pieces, line);
-        // The text of a control is asked for its lines, and for nothing else.
-        if (self.ctx.lines_of_text) |out| try keepLines(pieces, self.lines.items, out) else try collectFragments(self.ctx, self.allocator, pieces, self.lines.items, self.cut orelse self.lines.items.len);
-        if (self.cut) |cut| for (pieces[self.lines.items[cut].start..]) |*p| switch (p.kind) {
-            .atomic, .block => try self.ctx.tree.suppressed.put(self.ctx.allocator, p.box, 0),
-            .out_of_flow => if (self.ctx.tree.get(p.box).out_of_flow.isFloat()) try self.ctx.tree.suppressed.put(self.ctx.allocator, p.box, 0),
+        const lines = self.lines.items;
+        const tree = self.ctx.tree;
+        const cut = self.cut orelse lines.len;
+        if (collector.turns) {
+            var placing: line_order.Placing = .{ .ctx = self.ctx, .scratch = self.allocator, .index = index, .width = self.width, .indent = self.indent, .pieces = pieces, .lines = lines };
+            try placing.all(collector.paragraphs.items);
+            for (try tree.setLineTops(self.ctx.allocator, index, lines.len), lines) |*own, *line| own.* = line.top;
+            try keepFragments(self.ctx, self.allocator, placing.spans.items, lines, cut);
+        } else {
+            for (lines) |*line| try place(self.ctx, index, self.width, pieces, line);
+            // The text of a control is asked for its lines, and for nothing else.
+            if (self.ctx.lines_of_text) |out| try keepLines(pieces, lines, out) else {
+                try keepFragments(self.ctx, self.allocator, try spansOf(tree, self.allocator, pieces, lines), lines, cut);
+            }
+        }
+        if (cut < lines.len) for (pieces[lines[cut].start..]) |*p| switch (p.kind) {
+            .atomic, .block => try tree.suppressed.put(self.ctx.allocator, p.box, 0),
+            .out_of_flow => if (tree.get(p.box).out_of_flow.isFloat()) try tree.suppressed.put(self.ctx.allocator, p.box, 0),
             .word, .space, .open, .close, .forced_break, .word_break => {},
         };
         if (collector.has_block) self.result.flow = self.stack.finish();
@@ -1303,8 +1337,8 @@ fn shows(tree: *const Tree, p: *const Piece) bool {
         // One with an edge at its start or its end makes a line, as in the three
         // browsers and CSS Inline 3 2.1 ("inline-axis margins, padding, or
         // borders"); one with an edge above or below alone makes none.
-        .open => hasEdge(tree.get(p.box), left),
-        .close => hasEdge(tree.get(p.box), right),
+        .open => hasEdge(tree.get(p.box), startOf(tree.get(p.box).style)),
+        .close => hasEdge(tree.get(p.box), endOf(tree.get(p.box).style)),
         // A block has a line of its own (`placeBlock`).
         .out_of_flow, .block => false,
     };
@@ -1331,14 +1365,23 @@ pub fn aloneOnLine(tree: *const Tree, container: Index, child: Index, available:
     const band_left, const band_right = bandAt(available, available.width, style_mod.lineHeight(style, Font.of(style)), y);
     var indent = style_mod.resolveOr(style, style.text_indent, available.width, 0);
     if (indent != 0 and !tree.isFirstInFlow(child)) indent = 0;
-    const at = band_left + aligned(style, band_right - band_left - indent);
+    const at = band_left + aligned(style, style.direction == .rtl, band_right - band_left - indent);
     return if (style.direction == .rtl) at else at + indent;
 }
 
+/// The side that an inline box of `style` begins at, and the one where it ends:
+/// by its own direction, as in Chrome, Firefox and Safari (`line_order.Placing`).
+fn startOf(style: *const LayoutStyle) usize {
+    return if (style.direction == .rtl) right else left;
+}
+
+fn endOf(style: *const LayoutStyle) usize {
+    return if (style.direction == .rtl) left else right;
+}
+
 /// How far to the right `text-align` moves what is on a line of a container of
-/// `style` that has `slack` left.
-fn aligned(style: *const LayoutStyle, slack: f64) f64 {
-    const rtl = style.direction == .rtl;
+/// `style` that has `slack` left; `rtl`: the line runs from right to left.
+pub fn aligned(style: *const LayoutStyle, rtl: bool, slack: f64) f64 {
     // Contents too long for the line "are start-aligned: any content that
     // doesn't fit overflows the line box's end edge" (CSS Text 3 6.1).
     if (slack < 0) return if (rtl) slack else 0;
@@ -1362,55 +1405,67 @@ fn place(ctx: *block.Context, index: Index, width: f64, pieces: []Piece, line: *
     // `Breaker.placeBlock` put the block there: `text-align` does not move it.
     if (line.block) return;
     const tree = ctx.tree;
-    const container = tree.get(index);
-    const shift = aligned(container.style, line.room - (line.width - line.left));
-    const rtl = container.style.direction == .rtl;
-    // Whether something shows on the line before piece `asked`.
-    var shown = false;
-    var asked = line.start;
+    const style = tree.get(index).style;
+    // (Of a control alone it may be a right-to-left one: what is on the line begins at its right side.)
+    const shift = aligned(style, style.direction == .rtl, line.room - (line.width - line.left));
+    var shown: Shown = .{ .asked = line.start };
     for (pieces[line.start..line.end], line.start..) |*p, i| {
         p.x += shift;
         switch (p.kind) {
-            .atomic => {
-                const a = tree.get(p.box);
-                a.x = p.x + a.margin[left];
-                const base = atomicBaseline(a);
-                const outer_height = a.height + a.margin[top] + a.margin[bottom];
-                a.y = baselineOn(line, alignOf(tree, p.box, base, outer_height - base)) - base + a.margin[top];
-            },
-            .out_of_flow => {
-                const o = tree.get(p.box);
-                switch (o.out_of_flow) {
-                    // Where its first box would be, had it not been positioned
-                    // (CSS 2 10.3.7, 10.6.4): an inline one here on the line, a
-                    // block's under what the line has before it, at the left.
-                    .absolute, .fixed, .fixed_held, .page => if (o.style.display.was_inline) {
-                        // What the line has before it is at its right in a
-                        // right-to-left one.
-                        const x = if (rtl) line.left + line.width + 2 * shift - p.x else p.x;
-                        try block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = x, .y = line.top, .from_right = rtl });
-                    } else {
-                        while (!shown and asked < i) : (asked += 1) shown = shows(tree, &pieces[asked]);
-                        try block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = block.startSide(container.style, width), .y = if (shown) line.top + line.height else line.top, .from_right = rtl });
-                    },
-                    // Placed as the lines were built (Breaker).
-                    .float_left, .float_right => {},
-                    .no => {},
-                }
-            },
+            .atomic => placeAtomic(tree, line, p),
+            .out_of_flow => try placePositioned(ctx, index, width, pieces, line, i, &shown),
             else => {},
         }
     }
 }
 
-/// The fragments of each inline box and text box in the context: one rect
-/// per line it is on (CSS 2 9.4.2, CSSOM View 6's getClientRects: the
-/// border box of each fragment). Those of the lines from `cut` on are cut off.
-fn collectFragments(ctx: *block.Context, scratch: Allocator, pieces: []const Piece, lines: []const Line, cut: usize) Allocator.Error!void {
+/// The box of `p`, an atomic inline on `line` that has its `x`.
+pub fn placeAtomic(tree: *Tree, line: *const Line, p: *const Piece) void {
+    const a = tree.get(p.box);
+    a.x = p.x + a.margin[left];
+    const base = atomicBaseline(a);
+    const outer_height = a.height + a.margin[top] + a.margin[bottom];
+    a.y = baselineOn(line, alignOf(tree, p.box, base, outer_height - base)) - base + a.margin[top];
+}
+
+/// Whether something shows on a line before one of its pieces, for who asks it of
+/// one after the other.
+pub const Shown = struct {
+    asked: usize,
+    first: ?usize = null,
+
+    fn before(self: *Shown, tree: *const Tree, pieces: []const Piece, at: usize) bool {
+        while (self.first == null and self.asked < at) : (self.asked += 1) {
+            if (shows(tree, &pieces[self.asked])) self.first = self.asked;
+        }
+        return (self.first orelse return false) < at;
+    }
+};
+
+/// The static position of piece `at`, a box out of the flow that has its `x` on
+/// `line`: where its first box would be, had it not been positioned (CSS 2 10.3.7,
+/// 10.6.4) - an inline one there, a block's under what the line has before it, at
+/// the side where the lines begin. In a right-to-left block it goes on to the left.
+pub fn placePositioned(ctx: *block.Context, index: Index, width: f64, pieces: []const Piece, line: *const Line, at: usize, shown: *Shown) Allocator.Error!void {
     const tree = ctx.tree;
+    const p = &pieces[at];
+    const o = tree.get(p.box);
+    // Placed as the lines were built (Breaker).
+    if (!o.out_of_flow.isPositioned()) return;
+    const style = tree.get(index).style;
+    const rtl = style.direction == .rtl;
+    if (o.style.display.was_inline) return block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = p.x, .y = line.top, .from_right = rtl });
+    const y = if (shown.before(tree, pieces, at)) line.top + line.height else line.top;
+    try block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = block.startSide(style, width), .y = y, .from_right = rtl });
+}
+
+/// What an inline box or a text has of a line, from its left to its right.
+pub const Span = struct { box: Index, line: usize, x0: f64, x1: f64, run: box_tree.TextRun = .{} };
+
+/// Those of the lines of a formatting context that are in the order of its text.
+fn spansOf(tree: *const Tree, scratch: Allocator, pieces: []const Piece, lines: []const Line) Allocator.Error![]Span {
     // Per line, a span per box: [first x, last x] - and which boxes were
     // open at its start.
-    const Span = struct { box: Index, line: usize, x0: f64, x1: f64, starts: bool, ends: bool };
     var spans: std.ArrayList(Span) = .empty;
     try spans.ensureTotalCapacity(scratch, pieces.len + lines.len);
     var open: std.ArrayList(usize) = .empty; // indexes into spans, per box currently open
@@ -1421,7 +1476,7 @@ fn collectFragments(ctx: *block.Context, scratch: Allocator, pieces: []const Pie
         // Boxes open from before continue on this line.
         open.clearRetainingCapacity();
         for (open_boxes.items) |b| {
-            try spans.append(scratch, .{ .box = b, .line = li, .x0 = std.math.inf(f64), .x1 = -std.math.inf(f64), .starts = false, .ends = false });
+            try spans.append(scratch, .{ .box = b, .line = li, .x0 = std.math.inf(f64), .x1 = -std.math.inf(f64) });
             try open.append(scratch, spans.items.len - 1);
         }
         // A block's line is each open box's, from side to side, as in Chrome
@@ -1438,7 +1493,7 @@ fn collectFragments(ctx: *block.Context, scratch: Allocator, pieces: []const Pie
             switch (p.kind) {
                 .open => {
                     const b = tree.get(p.box);
-                    try spans.append(scratch, .{ .box = p.box, .line = li, .x0 = p.x + b.margin[left], .x1 = p.x + p.width, .starts = true, .ends = false });
+                    try spans.append(scratch, .{ .box = p.box, .line = li, .x0 = p.x + b.margin[left], .x1 = p.x + p.width });
                     try open.append(scratch, spans.items.len - 1);
                     try open_boxes.append(scratch, p.box);
                     text_span = null;
@@ -1451,7 +1506,6 @@ fn collectFragments(ctx: *block.Context, scratch: Allocator, pieces: []const Pie
                         if (s.box != p.box) continue;
                         s.x0 = @min(s.x0, p.x);
                         s.x1 = @max(s.x1, p.x + p.width - b.margin[right]);
-                        s.ends = true;
                         _ = open.orderedRemove(k - 1);
                         break;
                     }
@@ -1474,7 +1528,7 @@ fn collectFragments(ctx: *block.Context, scratch: Allocator, pieces: []const Pie
                         // line's end (BRFrame.cpp), WebKit as a
                         // RenderLineBreak (RenderLineBreak.cpp); each
                         // reports that box from getClientRects.
-                        try spans.append(scratch, .{ .box = p.box, .line = li, .x0 = p.x, .x1 = p.x, .starts = true, .ends = true });
+                        try spans.append(scratch, .{ .box = p.box, .line = li, .x0 = p.x, .x1 = p.x });
                         text_span = null;
                     } else if (p.kind == .word or p.kind == .space) {
                         // The hyphen that the line ends with has a rectangle of
@@ -1486,10 +1540,10 @@ fn collectFragments(ctx: *block.Context, scratch: Allocator, pieces: []const Pie
                             const own = &spans.items[text_span.?];
                             own.x1 = @max(own.x1, x1 - hyphen);
                         } else {
-                            try spans.append(scratch, .{ .box = p.box, .line = li, .x0 = p.x, .x1 = x1 - hyphen, .starts = true, .ends = true });
+                            try spans.append(scratch, .{ .box = p.box, .line = li, .x0 = p.x, .x1 = x1 - hyphen });
                             text_span = spans.items.len - 1;
                         }
-                        if (hyphen != 0) try spans.append(scratch, .{ .box = p.box, .line = li, .x0 = x1 - hyphen, .x1 = x1, .starts = true, .ends = true });
+                        if (hyphen != 0) try spans.append(scratch, .{ .box = p.box, .line = li, .x0 = x1 - hyphen, .x1 = x1 });
                     } else {
                         text_span = null;
                     }
@@ -1498,23 +1552,33 @@ fn collectFragments(ctx: *block.Context, scratch: Allocator, pieces: []const Pie
             }
         }
     }
+    return spans.items;
+}
+
+/// The fragments of each inline box and text box in the context: one rect
+/// per span that it has (CSS 2 9.4.2, CSSOM View 6's getClientRects: the
+/// border box of each fragment). Those of the lines from `cut` on are cut off.
+fn keepFragments(ctx: *block.Context, scratch: Allocator, spans: []Span, lines: []const Line, cut: usize) Allocator.Error!void {
+    const tree = ctx.tree;
     // Fragments in box order: each box's spans, in the order they were
     // met (line by line), become its rects - the spans sorted by box, stably.
-    sorting.stable(Span, spans.items, {}, struct {
+    sorting.stable(Span, spans, {}, struct {
         fn lessThan(_: void, a: Span, b: Span) bool {
             return a.box < b.box;
         }
     }.lessThan);
     var rects: std.ArrayList(platform.Rect) = .empty;
+    var runs: std.ArrayList(box_tree.TextRun) = .empty;
     var first: usize = 0;
-    while (first < spans.items.len) {
-        const box_index = spans.items[first].box;
+    while (first < spans.len) {
+        const box_index = spans[first].box;
         var end = first;
-        while (end < spans.items.len and spans.items[end].box == box_index) end += 1;
-        const own = spans.items[first..end];
+        while (end < spans.len and spans[end].box == box_index) end += 1;
+        const own = spans[first..end];
         first = end;
         const b = tree.get(box_index);
         rects.clearRetainingCapacity();
+        runs.clearRetainingCapacity();
         // Its rectangle without the lines of the blocks in it.
         var area: ?platform.Rect = null;
         var on_block_line = false;
@@ -1549,12 +1613,14 @@ fn collectFragments(ctx: *block.Context, scratch: Allocator, pieces: []const Pie
                 rect.height += b.padding[top] + b.padding[bottom] + border[top] + border[bottom];
             }
             try rects.append(scratch, rect);
+            if (sp.run.last != 0) try runs.append(scratch, sp.run);
             area = if (area) |a| around(a, rect) else rect;
         }
         if (on_block_line) try tree.setLineArea(ctx.allocator, box_index, area orelse .{});
         // In the box's own slots while they are enough (Tree.reserveFragments).
         const slots = try tree.reserveFragments(ctx.allocator, box_index, @intCast(rects.items.len));
         @memcpy(slots, rects.items);
+        if (runs.items.len != 0) try tree.setRuns(ctx.allocator, box_index, runs.items);
         if (shown) |count| try tree.suppressed.put(ctx.allocator, box_index, @intCast(count));
         // The inline box's own rectangle (for offset* and hit testing): the
         // union of its fragments.
@@ -1729,7 +1795,8 @@ noinline fn flattenOne(collector: *Collector, child: Index) Allocator.Error!enum
         .inline_box => {
             const pad = style_mod.paddings(c.style, 0);
             const margins = style_mod.margins(c.style, 0);
-            try collector.emit(.{ .kind = .open, .box = child, .width = (margins[left] orelse 0) + c.style.border[left] + pad[left] });
+            const side = startOf(c.style);
+            try collector.emit(.{ .kind = .open, .box = child, .width = (margins[side] orelse 0) + c.style.border[side] + pad[side] });
             if (c.html_role == .word_break) try collector.breaksWord(child);
             return .inline_box;
         },
@@ -1740,7 +1807,8 @@ noinline fn flattenOne(collector: *Collector, child: Index) Allocator.Error!enum
 
 noinline fn flattenEnd(collector: *Collector, child: Index, parent: Index) Allocator.Error!void {
     const style = collector.ctx.tree.get(child).style;
-    try collector.emit(.{ .kind = .close, .box = child, .width = (style_mod.margins(style, 0)[right] orelse 0) + style.border[right] + style_mod.paddings(style, 0)[right] });
+    const side = endOf(style);
+    try collector.emit(.{ .kind = .close, .box = child, .width = (style_mod.margins(style, 0)[side] orelse 0) + style.border[side] + style_mod.paddings(style, 0)[side] });
     collector.leaves(child, parent);
 }
 

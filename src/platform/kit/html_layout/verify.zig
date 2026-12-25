@@ -41,6 +41,7 @@ pub fn differsAt(incremental: *Tree, whole: *Tree, buffer: []u8, at: *At) ?[]con
     if (incremental.by_node.count() != whole.by_node.count()) return check.say("{d} nodes with a box, the whole layout {d}", .{ incremental.by_node.count(), whole.by_node.count() });
     if (incremental.styles.count() != whole.styles.count()) return check.say("{d} distinct styles kept, the whole layout {d} (a style reference not released)", .{ incremental.styles.count(), whole.styles.count() });
     if (incremental.offsets.count() != whole.offsets.count()) return check.say("{d} boxes moved by relative positioning, the whole layout {d}", .{ incremental.offsets.count(), whole.offsets.count() });
+    if (incremental.line_tops.count() != whole.line_tops.count()) return check.say("{d} blocks whose lines were put in order, the whole layout {d}", .{ incremental.line_tops.count(), whole.line_tops.count() });
     if (incremental.suppressed.count() != whole.suppressed.count()) return check.say("{d} boxes that a line-clamp container cuts off, the whole layout {d}", .{ incremental.suppressed.count(), whole.suppressed.count() });
     if (incremental.positioned.count() != whole.positioned.count()) return check.say("{d} positioned boxes, the whole layout {d}", .{ incremental.positioned.count(), whole.positioned.count() });
     return null;
@@ -103,6 +104,16 @@ const Check = struct {
                     return self.say("node {d}: fragment {d} at {d},{d} {d}x{d}, the whole layout {d},{d} {d}x{d}", .{ node, i, oax + ra.x, oay + ra.y, ra.width, ra.height, obx + rb.x, oby + rb.y, rb.width, rb.height });
             }
         }
+        const runs_a = self.a.runsOf(ia);
+        const runs_b = self.b.runsOf(ib);
+        if ((runs_a == null) != (runs_b == null)) return self.say("node {d}: put in order={}, the whole layout {}", .{ node, runs_a != null, runs_b != null });
+        if (runs_a) |own| for (own, runs_b.?, 0..) |x, y, i| {
+            if (!std.meta.eql(x, y)) return self.say("node {d}: fragment {d} has {d} to {d} at level {d}, the whole layout {d} to {d} at level {d}", .{ node, i, x.first, x.last, x.level, y.first, y.last, y.level });
+        };
+        const tops_a: []const f64 = self.a.line_tops.get(ia) orelse &.{};
+        const tops_b: []const f64 = self.b.line_tops.get(ib) orelse &.{};
+        if (tops_a.len != tops_b.len) return self.say("node {d}: {d} lines in order, the whole layout {d}", .{ node, tops_a.len, tops_b.len });
+        for (tops_a, tops_b, 0..) |x, y, i| if (!near(x, y)) return self.say("node {d}: line {d} at {d}, the whole layout {d}", .{ node, i, x, y });
         if (self.a.shownFragments(ia).len != self.b.shownFragments(ib).len or self.a.isSuppressed(ia) != self.b.isSuppressed(ib))
             return self.say("node {d}: {d} fragments shown, cut off={}, the whole layout {d}, {}", .{ node, self.a.shownFragments(ia).len, self.a.isSuppressed(ia), self.b.shownFragments(ib).len, self.b.isSuppressed(ib) });
         const wa, const ha = fragments.overflow(self.a, ia);
