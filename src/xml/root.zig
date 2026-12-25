@@ -15,6 +15,7 @@ pub const Attribute = parser.Attribute;
 pub const XmlDeclaration = parser.XmlDeclaration;
 pub const Position = parser.Position;
 pub const Failure = parser.Failure;
+pub const Outcome = parser.Outcome;
 pub const declaredEncoding = parser.declaredEncoding;
 pub const xml_namespace = parser.xml_namespace;
 pub const xmlns_namespace = parser.xmlns_namespace;

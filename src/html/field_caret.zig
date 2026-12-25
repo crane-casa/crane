@@ -8,7 +8,7 @@
 //! (wpt-results/lanes/str652/1067-evidence/fieldviews.txt), and Firefox's but for a script that sets
 //! the selection, which scrolls there, and focus(), which does not. What scrolls the least shows the
 //! whole line of the caret, and sideways the caret; focus() has it in the middle, where it was out of
-//! sight. (An undo scrolls in neither.)
+//! sight, in the field and in what is around it. (An undo scrolls in neither.)
 //!
 //! The text of a field is laid out for who asks for it (html_layout's control_text.zig), and that is
 //! nobody in most pages that a user types into. So a letter only leaves word that the caret has moved
@@ -185,10 +185,10 @@ pub fn moved(field: *Instance) void {
     caret_view.moved(field);
 }
 
-/// Whether anybody may hear an event of `event_type` that is fired at `field` and does not bubble: a
-/// listener of its own, or one that captures around it. No is exact. (Most pages listen to their
-/// window's scroll: that is not this.)
-fn isHeard(field: *Instance, event_type: *const types.Key) bool {
+/// Whether anybody may hear an event of `event_type` that is fired at `field`, a field or any other
+/// element, and does not bubble: a listener of its own, or one that captures around it. No is exact.
+/// (Most pages listen to their window's scroll: that is not this.)
+pub fn isHeard(field: *Instance, event_type: *const types.Key) bool {
     if (types.hears(field, event_type)) return true;
     var node = dom.instance_bridge.getNodeBase(field) orelse return false;
     while (node.parent_node) |parent| {
@@ -210,13 +210,16 @@ pub fn settle(element: *Instance) void {
     if (carets.placeOf(element) != null) bringInto(element, .nearest);
 }
 
-/// focus() has come to `field`: its selection is in view.
-pub fn focused(field: *Instance) void {
+/// focus() has come to `field`: its selection is in view. `around` says how in the boxes around it and
+/// in the window, where they have no room for all of the field and may show a part without (Blink's
+/// TextControlElement::UpdateSelectionOnFocus reveals the selection alone; Firefox 162 and Safari 27.3
+/// show it as well: WPT textarea-scroll-selection.html).
+pub fn focused(field: *Instance, around: ?scrolling.Reveal) void {
     if (!has_layout) return;
     const selection = dom.form_controls.editorSelection(field) orelse return;
-    // At the start of a text that is not scrolled, which it is in most fields.
-    if (selection.start == 0 and layout_reads.isAtItsStart(field)) return;
-    bringInto(field, .if_needed);
+    // At the start of a text that is not scrolled, which it is in most fields, the field shows it.
+    if (selection.start != 0 or !layout_reads.isAtItsStart(field)) bringInto(field, .if_needed);
+    if (around) |how| scrolling.revealArea(field, selected(field, .all) orelse return, how);
 }
 
 /// Scrolls `field` until its caret is in view, as far as `how` says; `.if_needed` until something of
@@ -225,17 +228,21 @@ fn bringInto(field: *Instance, how: scrolling.Align) void {
     if (existing(field)) |carets| if (carets.placeOf(field)) |i| {
         _ = carets.unseen.swapRemove(i);
     };
-    const selection = dom.form_controls.editorSelection(field) orelse return;
-    var shown = Shown.of(field) orelse return;
+    _ = scrolling.showWithin(field, selected(field, if (how == .if_needed) .all else .caret) orelse return, how);
+}
+
+/// Where the caret of `field` is in its page's viewport, or `.all` that is selected, from its one end
+/// to the other.
+fn selected(field: *Instance, what: enum { caret, all }) ?scrolling.Area {
+    const selection = dom.form_controls.editorSelection(field) orelse return null;
+    var shown = Shown.of(field) orelse return null;
     defer shown.deinit();
     const caret = if (selection.backward) selection.start else selection.end;
-    const place = shown.at(caret, isUpstream(field, caret)) orelse return;
-    var area = areaOf(&place);
-    if (how == .if_needed and selection.start != selection.end) if (shown.at(if (selection.backward) selection.end else selection.start, false)) |other| {
-        const its = areaOf(&other);
-        area = .{ .left = @min(area.left, its.left), .top = @min(area.top, its.top), .right = @max(area.right, its.right), .bottom = @max(area.bottom, its.bottom) };
-    };
-    _ = scrolling.showWithin(field, area, how);
+    const place = shown.at(caret, isUpstream(field, caret)) orelse return null;
+    const area = areaOf(&place);
+    if (what == .caret or selection.start == selection.end) return area;
+    const its = areaOf(&(shown.at(if (selection.backward) selection.end else selection.start, false) orelse return area));
+    return .{ .left = @min(area.left, its.left), .top = @min(area.top, its.top), .right = @max(area.right, its.right), .bottom = @max(area.bottom, its.bottom) };
 }
 
 /// What is to be seen of a caret: its line, and across the caret alone.
@@ -328,11 +335,7 @@ fn linesOfPage(field: *Instance, line: f64) f64 {
 pub fn lineOf(field: *Instance) ?scrolling.Area {
     if (!has_layout) return null;
     settle(field);
-    const selection = dom.form_controls.editorSelection(field) orelse return null;
-    var shown = Shown.of(field) orelse return null;
-    defer shown.deinit();
-    const caret = if (selection.backward) selection.start else selection.end;
-    return areaOf(&(shown.at(caret, isUpstream(field, caret)) orelse return null));
+    return selected(field, .caret);
 }
 
 /// Where a caret stands before the code unit at `offset` of `field`'s text, in its page's viewport.

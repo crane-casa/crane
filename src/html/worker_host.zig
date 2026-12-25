@@ -3000,6 +3000,7 @@ const SharedConnect = struct {
             // request's same-site mode (Fetch "determine the same-site
             // mode" step 4).
             .client_has_cross_site_ancestor = creatorHasCrossSiteAncestor(self.owner_realm),
+            .client_reach = @import("dom").local_network.reachOfRealm(self.owner_realm) catch return self.fireError(),
             .shared = true,
             // The outside settings' policy container: its CSP decides
             // whether the script may be fetched at all.

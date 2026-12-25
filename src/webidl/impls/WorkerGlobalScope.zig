@@ -373,10 +373,22 @@ fn settingsTopLevelSite(instance: *runtime.Instance) error{OutOfMemory}!?[]u8 {
     return try instance.ctx.allocator.dupe(u8, site);
 }
 
+/// HTML "set up a worker environment settings object" steps 9 and 10: a dedicated worker's top-level origin is its owner's, and what a shared
+/// and a service worker's is, the user agent says. Here it is their own origin: a permission that a site was granted is its workers' too, as
+/// in Chrome (PermissionControllerImpl::GetPermissionStatusForWorker) and Firefox, and a service worker that is pushed to may show a
+/// notification. One that the page of another site embeds has none, and so no permission: it is no page's of its site.
 fn settingsTopLevelOrigin(instance: *runtime.Instance) error{OutOfMemory}!?[]u8 {
     const internal = instance.getState(State).own._internal orelse return null;
-    const origin = internal.top_level_origin orelse return null;
-    return try instance.ctx.allocator.dupe(u8, origin);
+    const allocator = instance.ctx.allocator;
+    if (internal.top_level_origin) |origin| return try allocator.dupe(u8, origin);
+    if (instance.stateAs(interfaces.DedicatedWorkerGlobalScope.State) != null) return null;
+    if (internal.origin.len == 0 or std.mem.eql(u8, internal.origin, "null") or internal.has_cross_site_ancestor) return null;
+    if (internal.storage_top_level_site) |site| {
+        const own = @import("html").agent_clusters.siteOf(allocator, internal.origin) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else null;
+        defer allocator.free(own);
+        if (!std.mem.eql(u8, own, site)) return null;
+    }
+    return try allocator.dupe(u8, internal.origin);
 }
 
 fn settingsReporting(instance: *runtime.Instance) ?*@import("dom").reporting.State {

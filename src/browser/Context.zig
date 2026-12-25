@@ -1350,7 +1350,11 @@ fn runTimerSteps(opaque_data: ?*anyopaque) void {
     // If scripting is disabled for settings object, then abort these
     // steps" - for a Window whose document is sandboxed without
     // allow-scripts, whoever set the timer (an embedder reaching in with
-    // allow-same-origin, through frame.contentWindow.setTimeout).
+    // allow-same-origin, through frame.contentWindow.setTimeout), and in a
+    // tab whose scripts a client has switched off (html.emulated_scripting):
+    // an isolated world's timers wait too, as in Blink, whose DOMTimer asks
+    // the window (LocalDOMWindow::CanExecuteScripts).
+    if (runtime.TabScope.scriptingDisabled(data.realm)) return;
     if (realmWindow(data.realm)) |window| {
         if (interfaces.Window.get_document(window) catch null) |document| {
             if (dom_mod.document_scripts.scriptsSandboxed(document)) return;

@@ -21,7 +21,8 @@
 //! A fourth sheet, fullscreen.css: Fullscreen 5.2's user-agent rules, which
 //! the style engine matches only while a document has a fullscreen element
 //! (as Blink's EnsureDefaultStyleSheetForFullscreen and WebKit add theirs on
-//! demand), after html.css and before html-quirks.css.
+//! demand), after html.css and before html-quirks.css. And a fifth, marker.css:
+//! the rule of CSS Lists 3 for a ::marker, matched for one alone.
 //! Changed, stated in html.css: the link colors are LinkText, VisitedText and
 //! ActiveText rather than their light hex values, as in all three browsers
 //! (an anchor's color follows the element color scheme; whatwg/html#12761).
@@ -42,6 +43,7 @@ pub const svg_css = @embedFile("svg.css");
 pub const hints_css = @embedFile("html-hints.css");
 pub const quirks_css = @embedFile("html-quirks.css");
 pub const fullscreen_css = @embedFile("fullscreen.css");
+pub const marker_css = @embedFile("marker.css");
 
 pub const Sheets = struct {
     rules: *Contents,
@@ -50,6 +52,12 @@ pub const Sheets = struct {
     /// Fullscreen 5.2's rules (fullscreen.css), matched only for a document
     /// that has a fullscreen element.
     fullscreen: *Contents,
+    /// The rule for a ::marker (marker.css), matched for one alone.
+    marker: *Contents,
+
+    pub fn all(self: *const Sheets) [5]*Contents {
+        return .{ self.rules, self.hints, self.quirks, self.fullscreen, self.marker };
+    }
 };
 
 /// The process's allocator for the UA sheets (malloc: thread-safe).
@@ -87,10 +95,13 @@ pub fn buildWith(a: std.mem.Allocator) std.mem.Allocator.Error!Sheets {
     errdefer destroyContents(quirks);
     const fullscreen = try Contents.parse(a, fullscreen_css, .{ .user_agent = true });
     errdefer destroyContents(fullscreen);
+    const marker = try Contents.parse(a, marker_css, .{ .user_agent = true });
+    errdefer destroyContents(marker);
+    const sheets: Sheets = .{ .rules = rules, .hints = hints, .quirks = quirks, .fullscreen = fullscreen, .marker = marker };
     // Every thread reads them, so nothing of them is made at a first use.
-    for ([_]*Contents{ rules, hints, quirks, fullscreen }) |c| try c.readNames();
-    for ([_]*Contents{ rules, hints, quirks, fullscreen }) |c| makeImmortal(c);
-    return .{ .rules = rules, .hints = hints, .quirks = quirks, .fullscreen = fullscreen };
+    for (sheets.all()) |c| try c.readNames();
+    for (sheets.all()) |c| makeImmortal(c);
+    return sheets;
 }
 
 /// The UA rules: html.css, then SVG 2's svg.css, as one rule set in that
@@ -130,6 +141,7 @@ pub fn destroySheets(s: Sheets) void {
     destroyContents(s.hints);
     destroyContents(s.quirks);
     destroyContents(s.fullscreen);
+    destroyContents(s.marker);
 }
 
 /// Every text value is uncounted from now on; `destroyContents` frees them.
@@ -230,7 +242,7 @@ test "the UA rules hold SVG 2's user agent rules, in the SVG namespace" {
 test "the UA sheets set no scroll margin and no scroll padding, as engine.maySetScrollSides has it" {
     const s = try buildWith(std.testing.allocator);
     defer destroySheets(s);
-    for ([_]*Contents{ s.rules, s.hints, s.quirks, s.fullscreen }) |contents| {
+    for (s.all()) |contents| {
         for (contents.rules.items) |*rule| try std.testing.expect(!@import("engine.zig").setsScrollSides(rule.block));
     }
 }

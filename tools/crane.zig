@@ -180,6 +180,13 @@ pub const usage =
     \\Browser & network options:
     \\  --user-data-dir=<dir>            Profile directory (also --userDataDir)
     \\  --isolated                       In-memory Browser without a profile dir
+    \\  --download-path=<dir>            Save what pages download in dir, unless a client
+    \\                                   gives a folder of its own. Without it: a new
+    \\                                   folder in the temporary directory for an MCP
+    \\                                   client's pages, and nothing over CDP
+    \\  --max-downloads=<n>              How many downloads that folder may have, for each
+    \\                                   browser context (default 100)
+    \\  --max-download-bytes=<n>         How many bytes in all (default 1073741824)
     \\  --renderer-process-limit=<n>     Run a context's tabs on up to n threads (default:
     \\                                   Chrome's figure for this machine, at most
     \\                                   max(4, its logical processors))
@@ -190,6 +197,12 @@ pub const usage =
     \\  --proxy=system|direct|<url>      Proxy mode (default: system)
     \\  --proxy-server=<rules>           Chrome proxy rules
     \\  --proxy-bypass-list=<rules>      Chrome proxy bypass rules
+    \\  --disable-features=LocalNetworkAccessChecks
+    \\                                   Let public pages reach the local network and
+    \\                                   this machine without a permission
+    \\  --ip-address-space-overrides=<list>
+    \\                                   Say whether addresses are loopback, local or
+    \\                                   public: <ip>:<port>=<space>,<ip>/<bits>=<space>
     \\  --no-startup-window              Do not navigate the initial tab on startup
     \\  --disable-back-forward-cache     Keep no page in the back/forward cache (a
     \\                                   traversal back loads the page again)

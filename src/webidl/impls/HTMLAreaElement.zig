@@ -167,8 +167,8 @@ fn hasActivationBehavior(target: *runtime.Instance) bool {
 /// dom.activation: the area element's activation behaviour (HTML 4.6.4): "if
 /// element has no href attribute, then return"; otherwise follow the
 /// hyperlink (dom.navigables), auditing it (hyperlink_auditing: the ping
-/// attribute). Downloading (the download attribute) and the image map
-/// coordinates of an ismap image are not modelled.
+/// attribute), or download it. The image map coordinates of an ismap image
+/// are not modelled.
 fn runActivationBehavior(target: *runtime.Instance, event: *runtime.Instance, _: *runtime.Instance) void {
     const data = element_data.of(target) orelse return;
     if (element_data.getAttributeByNamespaceAndLocalName(data, null, "href") == null) return;
@@ -176,10 +176,10 @@ fn runActivationBehavior(target: *runtime.Instance, event: *runtime.Instance, _:
     // HTML 4.6.6: following it sends the element's pings, before the
     // navigation starts.
     @import("html").hyperlink_auditing.audit(target);
-    // "Let userInvolvement be event's user navigation involvement." "If
-    // element has a download attribute ... download the hyperlink created by
-    // element ... with userInvolvement"; otherwise follow it.
-    const user_involvement = @import("html").user_activation.userNavigationInvolvement(event);
+    // As an a element's (HTMLAnchorElement, steps 4-7).
+    const user_activation = @import("html").user_activation;
+    if (user_activation.prefersDownload(event)) return navigables.downloadHyperlink(target, .browser_ui);
+    const user_involvement = user_activation.userNavigationInvolvement(event);
     if (element_data.getAttributeByNamespaceAndLocalName(data, null, "download") != null) return navigables.downloadHyperlink(target, user_involvement);
     navigables.followHyperlink(target, user_involvement);
 }

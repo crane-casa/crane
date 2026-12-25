@@ -266,7 +266,7 @@ pub fn requestEventTimingDispatch(document: *runtime.Instance) void {
 // Who waits for a change, and what of one there is for them
 // ============================================================================
 //
-// Four steps of an update find what script changed and nobody told them of:
+// Five steps of an update find what script changed and nobody told them of:
 //
 // - 16.2.1, the style update, in a document that declares transitions or
 //   animations: a style that changed may start one.
@@ -276,6 +276,10 @@ pub fn requestEventTimingDispatch(document: *runtime.Instance) void {
 // - 17, the focus fixup, which designates the viewport when the focused area
 //   "is no longer a focusable area": a `:focus { display: none }` rule,
 //   `disabled`, `hidden`, `inert`.
+// - 16.2.1, the layout, where something is scrolled: it is moved back when there
+//   is less of it (scroll_events.zig `settle`). And where a page that was loaded
+//   again is shorter than it was: it goes on when it grows (fragment_scroll.zig
+//   `grown`).
 //
 // The browsers know of a change when it happens and schedule the next frame
 // there: Blink marks the style or the layout dirty (Document::
@@ -288,7 +292,7 @@ pub fn requestEventTimingDispatch(document: *runtime.Instance) void {
 // (LocalFrameViewLayoutContext, Document::scheduleRenderingUpdate).
 //
 // Crane reads styles and boxes only when somebody asks for them and draws
-// nothing, so nobody hears of a change but the four above. While one of them
+// nothing, so nobody hears of a change but those above. While one of them
 // waits, the document is WATCHED (refcount `DocumentCounts.version`): the next
 // change of what is in it is noted, once, and looked at when the task that
 // made it is over and its microtasks have run (`look`). Whoever waits is asked
@@ -391,7 +395,8 @@ fn somebodyWaits(document: *runtime.Instance) bool {
     // The lazy targets are read only of a live Document (its counts, which
     // the watch itself needs).
     if (refcount.documentCounts(document) == null) return false;
-    return style_engine.declaresAnimations(document) or @import("focused_area.zig").get(document) != null or boxesAreWaitedFor(document);
+    return style_engine.declaresAnimations(document) or @import("focused_area.zig").get(document) != null or boxesAreWaitedFor(document) or
+        @import("scroll_events.zig").isScrolled(document) or @import("fragment_scroll.zig").isShort(document);
 }
 
 /// Something of `document`, which is watched, changed: it is looked at when
@@ -445,6 +450,15 @@ pub fn look(document: *runtime.Instance) Look {
     if (counts.boxes_asked and boxesAreWaitedFor(document)) {
         waits = true;
         if (@import("html").layout_reads.boxesMoved(document)) return .work;
+    }
+    const scroll_events = @import("scroll_events.zig");
+    if (scroll_events.isScrolled(document)) {
+        waits = true;
+        if (scroll_events.mayMoveBack(document)) return .work;
+    }
+    if (@import("fragment_scroll.zig").isShort(document)) {
+        waits = true;
+        if (!@import("html").layout_reads.isCurrent(document)) return .work;
     }
     if (@import("focused_area.zig").get(document) != null) {
         waits = true;
@@ -534,6 +548,9 @@ pub fn styleAndLayout(document: *runtime.Instance, frame: Frame) void {
     animations.commitPendingAnimations(document);
     // What was found of a drawing before the change that this frame is for (Crane's own: the browsers' layout keeps it and is told).
     @import("svg_geometry.zig").Kept.sweep(document);
+    // What is scrolled, where there is less of it, and a page that is to go on, where there is more.
+    @import("fragment_scroll.zig").grown(document);
+    @import("scroll_events.zig").settle(document);
     // 4.
     @import("resize_observations.zig").run(document);
 }

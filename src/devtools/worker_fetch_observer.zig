@@ -196,6 +196,7 @@ pub fn observerFor(relay: *WorkerRelay) observer.Observer {
         .loading_finished = loadingFinished,
         .loading_failed = loadingFailed,
         .bypass_cache = bypassCache,
+        .bypass_service_worker = bypassServiceWorker,
         .refuses_request = refusesRequest,
     };
 }
@@ -624,7 +625,7 @@ fn responseHeadReceived(context: *anyopaque, request: *const InternalRequest, ne
         .requestId = networkIdOf(relay, request, main, &id_buffer),
         .blockedCookies = &.{},
         .headers = .{ .object = headers },
-        .resourceIPAddressSpace = events.addressSpaceOf(network_response.remote_ip),
+        .resourceIPAddressSpace = events.addressSpaceOf(network_response.address_space),
         .statusCode = network_response.status,
     });
 }
@@ -754,6 +755,14 @@ fn bypassCache(context: *anyopaque, request: *const InternalRequest) CacheBypass
         if (s.network.enabled and s.network.cache_disabled) return .no_store;
     }
     return .none;
+}
+
+/// Network.setBypassServiceWorker on one of the worker's sessions.
+fn bypassServiceWorker(context: *anyopaque, _: *const InternalRequest) bool {
+    for (relayOf(context).sessions.items) |s| {
+        if (s.network.enabled and s.network.bypass_service_worker) return true;
+    }
+    return false;
 }
 
 /// Network.setBlockedURLs on one of the worker's sessions: whether it refuses

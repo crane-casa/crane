@@ -188,12 +188,13 @@ pub const Event = union(enum) {
     /// Its response is in and decided, before anything unloads (CDP
     /// Page.navigate's reply: loaderId, errorText, isDownload). `body`: for
     /// the `.download` outcome only - HTML "load a document"'s "handing the
-    /// resource off to external software" - the response's whole body (such
-    /// a response is committed whole, so it has arrived), which a host that
-    /// is that software reads here (GitHub #465: the CLI prints a
-    /// text/markdown answer as served, [ruling md1-11]); "" for every other
-    /// outcome. BORROWED for the call, as every field: a host copies what
-    /// it keeps. Nothing of it reaches the page.
+    /// resource off to external software" - the response's whole body, for a
+    /// host that is that software and says so (`Observer.takes_downloads`;
+    /// GitHub #465: the CLI prints a text/markdown answer as served, [ruling
+    /// md1-11]): the response waits until it has arrived. "" for every other
+    /// host, whose downloads go to their files as they come (html.downloads),
+    /// and for every other outcome. BORROWED for the call, as every field: a
+    /// host copies what it keeps. Nothing of it reaches the page.
     ready_to_commit: struct { url: []const u8, outcome: ReadyOutcome, status: u16 = 0, mime_type: []const u8 = "", error_text: []const u8 = "", body: []const u8 = "" },
     /// The new document is its Window's associated Document and the
     /// navigable's active document, before its parser runs a script (CDP
@@ -280,6 +281,10 @@ pub const Observer = struct {
     /// its fetch; the observer answers true while the navigable is paused.
     /// Null never holds.
     hold_first_navigation: ?*const fn (context: *anyopaque, navigable_id: u64) bool = null,
+    /// Whether the host is the external software that HTML hands a download
+    /// to: `ready_to_commit` has the whole body of one then, and Crane saves
+    /// none. Null never is.
+    takes_downloads: ?*const fn (context: *anyopaque) bool = null,
 };
 
 /// Tell `navigables`' observer, if it has one.
@@ -296,6 +301,13 @@ pub fn holds(navigables: ?*const Navigables, navigable_id: u64) bool {
     const observer = list.observer orelse return false;
     const hold = observer.hold_first_navigation orelse return false;
     return hold(observer.context, navigable_id);
+}
+
+/// Whether `navigables`' observer takes the downloads of their navigations.
+pub fn takesDownloads(navigables: ?*const Navigables) bool {
+    const observer = (navigables orelse return false).observer orelse return false;
+    const takes = observer.takes_downloads orelse return false;
+    return takes(observer.context);
 }
 
 /// Resume navigable `navigable_id`'s navigations held before their fetch

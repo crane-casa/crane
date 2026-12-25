@@ -9,4 +9,6 @@
 
 **Fix**: `tools/symbolizer.zig` answers in `llvm-symbolizer`'s words. A thread-checked build compiles it and the launcher hands it to the runtime by its path (`external_symbolizer_path`), so that no host's PATH counts, and prints which program names the functions. It reads the symbol table and the line table of the one unit an address is in, not the entries of every function: 2.0 s and 0.6 GB for a program of 2.2 GB, where `llvm-symbolizer` took 1.6 s and 0.8 GB, with the same names and lines (GitHub #1081).
 
+**Status**: 2026-12-24, GitHub #1223. The 2.0 s were those of a report whose first frames are V8's. A frame of the test program's own code took 14 s and 3.9 GB, until the symbolizer read the line table where it lies ([Ask a tool one question of each kind before it ships](performance-ask-a-tool-one-question-of-each-kind-before-it-ships.md)).
+
 **Takeaway**: **When a step is split into many processes, look at what each process starts, not only at what it computes: a tool found on PATH is a cost nobody chose.**

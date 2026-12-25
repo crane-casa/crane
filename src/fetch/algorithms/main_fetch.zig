@@ -195,6 +195,7 @@ pub fn mainFetchStart(
     // Step 6: "Upgrade a mixed content request to a potentially trustworthy
     // URL, if appropriate" (Mixed Content 4.1). UIR runs first and may
     // upgrade destinations and IP hosts that Mixed Content does not upgrade.
+    mixed_content.nameLocalTarget(request) catch return MainFetchError.OutOfMemory;
     mixed_content.upgradeRequest(request) catch return MainFetchError.OutOfMemory;
 
     // Step 7 (Mixed Content 4.4): blocked is a network error. Redirect

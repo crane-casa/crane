@@ -322,10 +322,7 @@ test "a tab that crashed has the time zone again in its new page" {
     const page: Tab = .first(&fx);
     try page.go("/page");
     _ = try page.ok(set, .{ .timezoneId = "Asia/Tokyo" });
-    const from = fx.rec.log.items.len;
-    _ = try page.ok("Inspector.enable", .{});
-    _ = try fx.rec.send("Runtime.evaluate", "{\"expression\":\"const keep = []; for (;;) keep.push(new Array(8192).fill(0));\"}", page.session);
-    _ = try fx.rec.awaitEvent("Inspector.targetCrashed", page.session, from, &.{});
+    try page.crash();
     try page.goOn("/page");
     try page.expect(tokyo, "zone()");
     try page.expect(tokyo, "ask(new Worker('/worker.js'))");

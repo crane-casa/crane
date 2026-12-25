@@ -672,6 +672,7 @@ pub fn copyRequestForWorker(allocator: Allocator, request: *const InternalReques
     copy.history_navigation = request.history_navigation;
     copy.referrer_policy = request.referrer_policy;
     copy.service_workers_mode = request.service_workers_mode;
+    copy.target_address_space = request.target_address_space;
     switch (request.referrer) {
         .url => |url| try copy.setReferrerUrl(url),
         .no_referrer => copy.setReferrer(.no_referrer),
