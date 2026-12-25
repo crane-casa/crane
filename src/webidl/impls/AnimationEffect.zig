@@ -60,22 +60,18 @@ fn modelOf(instance: *runtime.Instance) !*InternalState {
     return effectOf(instance) orelse error.InvalidStateError;
 }
 
-/// Getter for parent (Web Animations 2): no group effects in Crane.
+// The timing hierarchy (Web Animations 2 4.3): dom.animations.groups.
+
 pub fn get_parent(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    _ = instance;
-    return null;
+    return animations.groups.parentOf(instance);
 }
 
-/// Getter for previousSibling (Web Animations 2).
 pub fn get_previousSibling(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    _ = instance;
-    return null;
+    return animations.groups.siblingOf(instance, .previous);
 }
 
-/// Getter for nextSibling (Web Animations 2).
 pub fn get_nextSibling(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    _ = instance;
-    return null;
+    return animations.groups.siblingOf(instance, .next);
 }
 
 /// Operation: updateTiming (6.5.4).
@@ -92,30 +88,21 @@ pub fn call_updateTiming(instance: *runtime.Instance, timing: webidl.Opt(diction
     animations.registry.valuesChanged(instance.ctx);
 }
 
-/// Operation: replace (Web Animations 2): "If there is no parent group,
-/// abort these steps" - and no effect has one in Crane.
 pub fn call_replace(instance: *runtime.Instance, effects: []const *runtime.Instance) anyerror!void {
-    _ = instance;
-    _ = effects;
+    return animations.groups.replace(instance, effects);
 }
 
-/// Operation: before (Web Animations 2): no parent group, nothing to do.
 pub fn call_before(instance: *runtime.Instance, effects: []const *runtime.Instance) anyerror!void {
-    _ = instance;
-    _ = effects;
+    return animations.groups.before(instance, effects);
 }
 
-/// Operation: after (Web Animations 2): no parent group, nothing to do.
 pub fn call_after(instance: *runtime.Instance, effects: []const *runtime.Instance) anyerror!void {
-    _ = instance;
-    _ = effects;
+    return animations.groups.after(instance, effects);
 }
 
-/// Operation: remove (Web Animations 2): out of its parent group or its
-/// animation.
+/// Out of its parent group or its animation.
 pub fn call_remove(instance: *runtime.Instance) anyerror!void {
-    const effect = try modelOf(instance);
-    if (effect.animationModel()) |animation| animation.setEffect(null);
+    animations.groups.remove(instance);
 }
 
 /// Operation: getTiming (6.5): the specified timing properties.
@@ -159,9 +146,9 @@ pub fn call_getComputedTiming(instance: *runtime.Instance) anyerror!dictionaries
             .playbackRate = 1,
         },
         // Web Animations 2 4.6: the effect's start time, the time its parent
-        // group schedules it at; with no group (Crane has none) it is 0.
-        .startTime = .{ .double = 0 },
-        .endTime = .{ .double = t.endTime() },
+        // group schedules it at.
+        .startTime = .{ .double = animations.groups.startTimeOf(instance) },
+        .endTime = .{ .double = animations.groups.endTimeOf(instance, effect) },
         .activeDuration = .{ .double = t.activeDuration() },
         // The method steps set these three, null included: present members
         // (WebIDL converts a present null to null).

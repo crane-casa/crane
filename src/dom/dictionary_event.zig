@@ -93,9 +93,16 @@ pub fn DictionaryEvent(comptime Interface: type, comptime Dict: type) type {
         pub fn construct(event: *Instance, event_type: runtime.DOMString, given: anytype) !void {
             const dict: Dict = if (@TypeOf(given) == Dict) given else if (given.was_passed) given.value else emptyOf(Dict);
             try constructParent(Interface.Meta.ParentInterface, event, event_type, dict.base);
-            const self = of(event) orelse return error.InvalidStateError;
+            try keep(event, dict);
+        }
+
+        /// The second half of `construct`, and the whole of it for an interface that is no event (`DictionaryObject`): each
+        /// attribute is initialized to the dictionary's member of its name.
+        pub fn keep(object: *Instance, given: anytype) !void {
+            const dict: Dict = if (@TypeOf(given) == Dict) given else if (given.was_passed) given.value else emptyOf(Dict);
+            const self = of(object) orelse return error.InvalidStateError;
             inline for (comptime std.meta.fieldNames(Kept(Interface, Dict))) |name| {
-                if (valueOf(Dict, dict, name)) |value| try @field(self.kept, name).take(event, name, value);
+                if (valueOf(Dict, dict, name)) |value| try @field(self.kept, name).take(object, name, value);
             }
         }
 
@@ -117,6 +124,11 @@ pub fn DictionaryEvent(comptime Interface: type, comptime Dict: type) type {
         }
     };
 }
+
+/// The state and the steps of an interface that is no event and is made of a dictionary too, of which it returns the members
+/// (GitHub #223): VideoColorSpace, RTCSessionDescription, the attributes RTCError adds to a DOMException. Its constructor calls
+/// `keep`.
+pub const DictionaryObject = DictionaryEvent;
 
 /// The steps of an event's parent interfaces, `dict` being the dictionary its own inherits from: DOM's inner event creation
 /// steps, UIEvent's, and those of a parent that is a dictionary event itself.
@@ -409,9 +421,7 @@ const KeptConverted = struct {
         defer conversion.end();
         // WebIDL 3.2.27: an attribute's sequence is a frozen array.
         if (@typeInfo(@TypeOf(value)) != .pointer) return self.kept.take(event, name, try conversion.scriptValue(value));
-        const array = try engine.createFrozenArray(event.ctx, try conversion.elements(value));
-        defer array.release();
-        try self.kept.take(event, name, array.value);
+        try self.kept.take(event, name, try conversion.frozenArray(value));
     }
     fn read(self: *const KeptConverted, event: *Instance) !?runtime.JSValue {
         return self.kept.read(event);
@@ -520,6 +530,14 @@ const Conversion = struct {
             return err;
         };
         return owned.value;
+    }
+    /// `items` as a FrozenArray, and a list in it as one too: an attribute is of no other type of list.
+    fn frozenArray(self: *Conversion, items: anytype) !runtime.JSValue {
+        const Item = std.meta.Elem(@TypeOf(items));
+        if (@typeInfo(Item) != .pointer or Item == *Instance or Item == runtime.USVString) return self.keep(try engine.createFrozenArray(self.realm, try self.elements(items)));
+        const values = try self.arena.alloc(runtime.JSValue, items.len);
+        for (items, values) |item, *value| value.* = try self.frozenArray(item);
+        return self.keep(try engine.createFrozenArray(self.realm, values));
     }
     fn elements(self: *Conversion, items: anytype) ![]const runtime.JSValue {
         const values = try self.arena.alloc(runtime.JSValue, items.len);

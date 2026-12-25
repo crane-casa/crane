@@ -1,77 +1,52 @@
 //! Implementation for CSSParserAtRule interface
+//!
+//! https://wicg.github.io/css-parser-api/#cssparseratrule
 
-const std = @import("std");
-const runtime = @import("runtime");
+const dom = @import("dom");
+const engine = @import("engine");
 const interfaces = @import("interfaces");
+const runtime = @import("runtime");
 const typedefs = @import("typedefs");
-const enums = @import("enums");
-const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
 const webidl = @import("webidl");
+const records = dom.css_parser_records;
 const CSSParserAtRule = interfaces.CSSParserAtRule;
 
 pub const State = CSSParserAtRule.State;
 
-pub const ImplError = error{
-    NotImplemented,
-};
+const Attributes = struct { name: runtime.DOMString, prelude: []const typedefs.CSSToken, body: ?[]const *runtime.Instance };
+pub const InternalState = dom.dictionary_event.DictionaryObject(CSSParserAtRule, Attributes);
+pub const initOwn = InternalState.initOwn;
+pub const deinitOwn = InternalState.deinitOwn;
 
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
-}
-
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
+/// "nullable to handle at-statements": a rule with no body, `@import "a";`, has null for it.
 pub fn call_constructor(instance: *runtime.Instance, name: runtime.DOMString, prelude: []const typedefs.CSSToken, body: webidl.Opt(?[]const *runtime.Instance)) !void {
-    _ = instance;
-    _ = name;
-    _ = prelude;
-    _ = body;
-    // TODO: Implement constructor logic with parameters
+    return InternalState.keep(instance, Attributes{ .name = name, .prelude = prelude, .body = if (body.was_passed) body.value else null });
 }
 
-/// Getter for name
 pub fn get_name(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    _ = instance;
-    return error.NotImplemented;
+    return InternalState.get(instance, .name);
 }
 
-/// Getter for prelude
 pub fn get_prelude(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    _ = instance;
-    return error.NotImplemented;
+    return InternalState.get(instance, .prelude);
 }
 
-/// Getter for body
 pub fn get_body(instance: *runtime.Instance) anyerror!?runtime.JSValue {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .body);
 }
 
-/// Stringifier - serialize method for toString
 pub fn serialize(instance: *runtime.Instance) anyerror!runtime.USVString {
-    // TODO: CSS Parser API stringification of CSSParserAtRule (https://wicg.github.io/css-parser-api/). Until then, the placeholder - as a copy: the binding frees
-    // the string toString() returns, and freeing a literal faulted in
-    // Allocator.free's memset.
-    return instance.ctx.allocator.dupe(u8, "[object]");
+    return records.textOf(instance, &write);
+}
+
+fn write(instance: *runtime.Instance, text: *records.Text) !void {
+    const name = try InternalState.get(instance, .name);
+    const prelude: engine.Owned = .{ .value = try InternalState.get(instance, .prelude) };
+    defer prelude.release();
+    try text.add("@");
+    try text.add(name.asSlice());
+    try text.addPrelude(prelude.value);
+    const body: engine.Owned = .{ .value = (try InternalState.get(instance, .body)) orelse return text.add(";") };
+    defer body.release();
+    try text.addBody(body.value);
 }

@@ -330,6 +330,59 @@ test "a buffer detached after its conversion borrows as empty" {
     }.check);
 }
 
+// ---------------------------------------------------------------------------
+// engine.writeIntoBufferSource: WebIDL's "write"
+// ---------------------------------------------------------------------------
+
+/// `code` makes `whole`, ten bytes of 9, and answers the buffer source over them that is written into: afterwards the bytes are
+/// `expected`.
+fn expectWritten(code: []const u8, bytes: []const u8, expected: []const u8) !void {
+    try setUp();
+    const handle = try eval(code);
+    const source = try convert(handle);
+    defer iface.freeConvertedArg(AllowSharedBufferSource, testing_allocator, source);
+    const written = engine.writeIntoBufferSource(test_realm.?, source.jsValue(runtime.JSValue).?, bytes);
+    const whole = try eval("new Uint8Array(whole)");
+    const read = try convert(whole);
+    defer iface.freeConvertedArg(AllowSharedBufferSource, testing_allocator, read);
+    const now = try bytesAtTheStep(read);
+    defer testing_allocator.free(now);
+    try std.testing.expectEqualSlices(u8, expected, now);
+    try std.testing.expectEqual(!std.mem.eql(u8, expected, &@as([10]u8, @splat(9))), written);
+}
+
+test "writeIntoBufferSource writes from the beginning of a buffer, shared or not, and of a view's own window" {
+    defer test_agent.close();
+    inline for (.{ "ArrayBuffer", "SharedArrayBuffer" }) |kind| {
+        const make = "globalThis.whole = new " ++ kind ++ "(10); new Uint8Array(whole).fill(9); ";
+        try expectWritten(make ++ "whole", &.{ 1, 2 }, &.{ 1, 2, 9, 9, 9, 9, 9, 9, 9, 9 });
+        try expectWritten(make ++ "new Uint8Array(whole, 3, 2)", &.{ 1, 2 }, &.{ 9, 9, 9, 1, 2, 9, 9, 9, 9, 9 });
+        try expectWritten(make ++ "new Uint16Array(whole, 4)", &.{ 1, 2, 3 }, &.{ 9, 9, 9, 9, 1, 2, 3, 9, 9, 9 });
+        try expectWritten(make ++ "new DataView(whole, 9)", &.{1}, &.{ 9, 9, 9, 9, 9, 9, 9, 9, 9, 1 });
+        // Room for fewer: nothing is written, not even what there is room for.
+        try expectWritten(make ++ "new Uint8Array(whole, 3, 2)", &.{ 1, 2, 3 }, &@as([10]u8, @splat(9)));
+        try expectWritten(make ++ "whole", &@as([11]u8, @splat(1)), &@as([10]u8, @splat(9)));
+    }
+}
+
+test "writeIntoBufferSource refuses a detached buffer and what is no buffer source, and has nothing to do for no bytes" {
+    defer test_agent.close();
+    try setUp();
+    const cases = [_]struct { []const u8, usize, bool }{
+        .{ "(() => { const b = new ArrayBuffer(4); b.transfer(); return b; })()", 1, false },
+        .{ "(() => { const v = new Uint8Array(4); v.buffer.transfer(); return v; })()", 1, false },
+        .{ "({ byteLength: 4 })", 1, false },
+        .{ "new ArrayBuffer(0)", 0, true },
+        .{ "new Uint8Array(4)", 4, true },
+    };
+    for (cases) |case| {
+        const handle = try eval(case[0]);
+        defer ffi.v8_Value_Dispose(handle);
+        try std.testing.expectEqual(case[2], engine.writeIntoBufferSource(test_realm.?, runtime.JSValue.fromHandle(handle), (&[_]u8{ 1, 2, 3, 4 })[0..case[1]]));
+    }
+    try std.testing.expect(!engine.writeIntoBufferSource(test_realm.?, .{ .number = 1 }, &.{1}));
+}
+
 test "anything else is a TypeError" {
     defer test_agent.close();
     try setUp();

@@ -160,6 +160,9 @@ pub const Hook = hook.Hook;
 pub const event_construction = @import("event_construction.zig");
 /// An event whose attributes are the members of its init dictionary.
 pub const dictionary_event = @import("dictionary_event.zig");
+pub const encoded_chunks = @import("encoded_chunks.zig");
+pub const scroll_timelines = @import("scroll_timelines.zig");
+pub const ice_candidates = @import("ice_candidates.zig");
 pub const navigables = @import("navigables.zig");
 pub const navigation_api = @import("navigation_api.zig");
 pub const navigation_objects = @import("navigation_objects.zig");
@@ -537,6 +540,7 @@ pub const image_decodes = @import("image_decodes.zig");
 pub const image_bitmaps = @import("image_bitmaps.zig");
 /// HTML 4.12.5.1 / 4.12.5.3.1: a 2D rendering context's state, shared by its mixins.
 pub const canvas_2d = @import("canvas_2d.zig");
+pub const css_parser_records = @import("css_parser_records.zig");
 /// HTML 4.12.5.1.6-4.12.5.1.8: a canvas path (a context's current default
 /// path, a Path2D's) and the 2D transformation matrix.
 pub const canvas_path = @import("canvas_path.zig");

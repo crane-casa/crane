@@ -217,6 +217,8 @@ pub const style_sheet_loading = @import("style_sheet_loading.zig");
 pub const style_block = @import("style_block.zig");
 // Media owner tasks, events and incremental resource fetching.
 pub const media_runtime = @import("media/runtime.zig");
+/// The audio and the video tracks of a media element's resource.
+pub const resource_tracks = @import("media/resource_tracks.zig");
 /// The WebVTT parser (WebVTT 6.1-6.3): what a <track> element's resource is
 /// passed to.
 pub const webvtt = @import("media/webvtt.zig");
@@ -294,6 +296,10 @@ pub const worklet_host = @import("worklet_host.zig");
 /// The Web Locks API's lock managers (a BrowserScope supplement) and the hook
 /// LockManager makes Lock objects through.
 pub const web_locks = @import("web_locks/root.zig");
+/// Web NFC's messages and records.
+pub const web_nfc = @import("web_nfc.zig");
+/// The Generic Sensor API's sensors, on a platform that has none.
+pub const sensors = @import("sensors.zig");
 
 /// HTML 6.4 user activation.
 pub const user_activation = @import("user_activation.zig");

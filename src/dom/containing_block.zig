@@ -22,8 +22,8 @@
 //! "Generates a box" is the style engine's: display none on the element or
 //! a flat-tree ancestor, display: contents on the element, skipped contents
 //! and a document with no browsing context generate none (Blink: no
-//! LayoutObject). Its one user is Intersection Observer 3.2.10 step 6, whose
-//! in-chain targets still get Crane's stand-in geometry (see the caller).
+//! LayoutObject). It is for Intersection Observer 3.2.10 step 6 and for
+//! scrollParent() (CSSOM View 7).
 const std = @import("std");
 const runtime = @import("runtime");
 const css = @import("css");
@@ -49,6 +49,24 @@ pub fn isContainingBlockAncestor(descendant: *Instance, ancestor: *Instance) boo
         if (next == ancestor) return true;
         current = next;
     }
+}
+
+/// What contains the box of an element.
+pub const Container = union(enum) {
+    element: *Instance,
+    /// The initial containing block, which moves as the page is scrolled.
+    initial,
+    /// The viewport, of a fixed box that no ancestor contains: it moves with nothing.
+    viewport,
+};
+
+/// What contains the box of `element`, which has one.
+pub fn containerOf(element: *Instance) Container {
+    if (container(element)) |found| return .{ .element = found };
+    if (svgContent(element)) return .initial;
+    const held = (style_engine.computedStyle(element, null) catch return .viewport) orelse return .viewport;
+    defer held.release();
+    return if (held.style.keyword(.position) == .fixed) .viewport else .initial;
 }
 
 /// Blink LayoutObject::Container for `element`'s box: null for the

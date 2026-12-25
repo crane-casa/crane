@@ -236,6 +236,7 @@ pub const HTMLUserMediaElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

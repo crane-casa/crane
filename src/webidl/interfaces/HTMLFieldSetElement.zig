@@ -249,6 +249,7 @@ pub const HTMLFieldSetElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

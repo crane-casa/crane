@@ -1,60 +1,29 @@
 //! Implementation for RTCSessionDescription interface
+//!
+//! https://w3c.github.io/webrtc-pc/#rtcsessiondescription-class
 
-const std = @import("std");
-const runtime = @import("runtime");
-const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
 const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
-const RTCSessionDescription = interfaces.RTCSessionDescription;
+const dictionary_event = @import("dom").dictionary_event;
+const enums = @import("enums");
+const runtime = @import("runtime");
+const RTCSessionDescription = @import("interfaces").RTCSessionDescription;
 
 pub const State = RTCSessionDescription.State;
 
-pub const ImplError = error{
-    NotImplemented,
-};
+/// What it is: its dictionary's members (dom.dictionary_event).
+pub const InternalState = dictionary_event.DictionaryObject(RTCSessionDescription, dictionaries.RTCSessionDescriptionInit);
+pub const initOwn = InternalState.initOwn;
+pub const deinitOwn = InternalState.deinitOwn;
 
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
-}
-
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
+/// WebRTC 4.7.2: "takes a dictionary argument, description, whose content is used to initialize the new RTCSessionDescription object."
 pub fn call_constructor(instance: *runtime.Instance, descriptionInitDict: dictionaries.RTCSessionDescriptionInit) !void {
-    _ = instance;
-    _ = descriptionInitDict;
-    // TODO: Implement constructor logic with parameters
+    try InternalState.keep(instance, descriptionInitDict);
 }
 
-/// Getter for type
 pub fn get_type(instance: *runtime.Instance) anyerror!enums.RTCSdpType {
-    _ = instance;
-    return error.NotImplemented;
+    return InternalState.get(instance, .type);
 }
 
-/// Getter for sdp
 pub fn get_sdp(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    _ = instance;
-    return error.NotImplemented;
+    return InternalState.get(instance, .sdp);
 }

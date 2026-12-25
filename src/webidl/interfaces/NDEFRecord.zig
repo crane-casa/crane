@@ -239,7 +239,7 @@ pub const NDEFRecord = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_recordType = false, // NDEFRecordImpl.get_recordType is a NotImplemented stub
+        .get_recordType = @hasDecl(NDEFRecordImpl, "get_recordType"),
         .get_mediaType = @hasDecl(NDEFRecordImpl, "get_mediaType"),
         .get_id = @hasDecl(NDEFRecordImpl, "get_id"),
         .get_data = @hasDecl(NDEFRecordImpl, "get_data"),
