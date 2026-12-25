@@ -96,6 +96,10 @@ pub const read_only_bytes: usize = 16 * mib;
 /// 32 MB, src/flags/flag-definitions.h), the cage's fragmentation under large
 /// objects, a killed agent's unwinding raises (memory_limit.zig: 4 x 16 MiB)
 /// and what V8 allocates past its ceiling on purpose (AlwaysAllocateScope).
+/// Not the one piece that an agent asks for at its ceiling
+/// (memory_limit.piece_room, up to 1 GiB): that is there where the agents hold
+/// less than they were granted, as nearly always, and where it is not V8 ends
+/// the process, as it did for want of the raise.
 pub const headroom_bytes: usize = 256 * mib;
 /// The budget of a process: 3,824 MiB.
 pub const production_capacity: usize = cage_bytes - read_only_bytes - headroom_bytes;

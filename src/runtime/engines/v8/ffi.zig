@@ -5896,6 +5896,8 @@ pub extern fn v8_Isolate_YoungSemispace(isolate: *Isolate) usize;
 pub const CollectionEpilogue = *const fn (isolate: *Isolate, gc_type: c_int, flags: c_int, data: ?*anyopaque) callconv(.c) void;
 /// GCType kGCTypeMarkSweepCompact (include/v8-callbacks.h).
 pub const gc_type_mark_sweep_compact: c_int = 1 << 2;
+/// GCCallbackFlags kGCCallbackFlagLastResort: a collection for an allocation that failed after the ones before it.
+pub const gc_callback_flag_last_resort: c_int = 1 << 7;
 /// [memory_limit] Isolate::AddGCEpilogueCallback for scavenges, minor
 /// mark-sweeps and full collections; Remove takes off the one with the same
 /// callback and data. On the isolate's thread.
