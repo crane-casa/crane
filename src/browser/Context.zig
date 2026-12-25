@@ -499,17 +499,9 @@ pub fn realmNavigable(realm: runtime.Context, window: *runtime.Instance) ?*html_
 /// `window.onerror`.
 fn reportToWindow(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
     const window: *runtime.Instance = @ptrCast(@alignCast(host orelse return));
-    const extracted = runtime.ErrorInfo{
-        .message = info.message,
-        .filename = info.filename,
-        .lineno = info.lineno,
-        .colno = info.colno,
-        .error_value = if (info.error_value == .undefined) null else info.error_value,
-        .muted = info.muted,
-        // The realm that threw (an isolated world's: its error event is that
-        // world's only - report_exception).
-        .realm = info.realm,
-    };
+    // The realm that threw (an isolated world's: its error event is that
+    // world's only - report_exception).
+    const extracted = html_mod.report_exception.errorInfoOf(info, info.realm);
     _ = html_mod.report_exception.reportErrorInfo(window, &extracted, .{});
 }
 

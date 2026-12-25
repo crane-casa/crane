@@ -417,7 +417,7 @@ const BlobTask = struct {
         // 4.2.2. "Invoke callback with « result » and "report"" - its
         // generated invoker converts the Blob? (null, or its wrapper).
         const returned = callbacks.call.BlobCallback.invoke(realm, &self.callback, .undefined, .{ .blob = blob }, .{
-            .report = .{ .report = reportCallbackException, .host = realm },
+            .report = @import("html").report_exception.realmReporter(realm),
         }, self.allocator) catch |err| {
             log.debug("toBlob: the callback was not invoked: {s}", .{@errorName(err)});
             return;
@@ -428,23 +428,6 @@ const BlobTask = struct {
         }
     }
 };
-
-/// HTML "report an exception" for the global of the realm the engine names -
-/// the callback's - or else the canvas's (`host`).
-fn reportCallbackException(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
-    const canvas_realm: runtime.Context = @ptrCast(@alignCast(host orelse return));
-    const realm = info.realm orelse canvas_realm;
-    const global = realmGlobal(realm) orelse return;
-    const extracted: runtime.ErrorInfo = .{
-        .message = info.message,
-        .filename = info.filename,
-        .lineno = info.lineno,
-        .colno = info.colno,
-        .error_value = if (info.error_value == .undefined) null else info.error_value,
-        .muted = info.muted,
-    };
-    _ = @import("html").report_exception.reportErrorInfo(global, &extracted, .{});
-}
 
 /// Operation: transferControlToOffscreen
 pub fn call_transferControlToOffscreen(instance: *runtime.Instance) anyerror!*runtime.Instance {

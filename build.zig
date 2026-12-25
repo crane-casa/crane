@@ -35,10 +35,9 @@ const crane_channel = @import("tools/crane_channel.zig");
 /// `crane_version`) - so a release bumps one line and nothing else.
 const package_version: []const u8 = @import("build.zig.zon").version;
 
-// Crane builds with a Zig from the 0.17.x branch pinned at 77c319a0f00a
-// (0.17.1-dev+77c319a0f0) until 0.17.1 ships, and refuses every other Zig by
-// name: anything older than 0.17 (0.16 was retired on 2026-11-21) and 0.17.0
-// itself (ziglang/zig#37061, #37142) - tools/zig_toolchain.zig `refusal`.
+// Crane builds with Zig 0.17.1 and refuses every older Zig by name: anything
+// before 0.17 (0.16 was retired on 2026-11-21) and 0.17.0 itself
+// (ziglang/zig#37061, #37142) - tools/zig_toolchain.zig `refusal`.
 // build.zig.zon's minimum_zig_version is not enforced.
 comptime {
     const builtin = @import("builtin");
@@ -3877,7 +3876,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "release_retention", .module = b.createModule(.{ .root_source_file = b.path("tools/release/retention.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_targets", .module = b.createModule(.{ .root_source_file = b.path("tools/release/targets.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "crane_channel", .module = release_channel }} }) },
             .{ .name = "release_package", .module = b.createModule(.{ .root_source_file = b.path("tools/release/package.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "crane_channel", .module = release_channel }} }) },
-            .{ .name = "release_smoke", .module = b.createModule(.{ .root_source_file = b.path("tools/release/smoke.zig"), .target = target, .optimize = optimize, .link_libc = true }) },
+            .{ .name = "release_smoke", .module = b.createModule(.{ .root_source_file = b.path("tools/release/smoke.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "cdp_ws", .module = b.createModule(.{ .root_source_file = b.path("tools/perf_bench/cdp.zig"), .target = target, .optimize = optimize }) }} }) },
             .{ .name = "release_workflows", .module = b.createModule(.{ .root_source_file = b.path("tools/release/workflows.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_pool_slot", .module = b.createModule(.{ .root_source_file = b.path("tools/release/pool_slot.zig"), .target = target, .optimize = optimize, .link_libc = true }) },
             .{ .name = "release_remote", .module = b.createModule(.{ .root_source_file = b.path("tools/release/remote.zig"), .target = target, .optimize = optimize }) },
@@ -5900,6 +5899,25 @@ pub fn build(b: *std.Build) void {
     const check_release_linkage_step = b.step("check-release-linkage", "Fail when the release crane loads a library that is not the system's, or needs a glibc above -Dtarget's (tools/release/linkage.zig)");
     check_release_linkage_step.dependOn(&check_release_linkage.step);
 
+    // The program that ships, started as its users start it (tools/release/
+    // smoke.zig): what a merge runs with the release crane that it just built,
+    // beside the page dump, and the nightly with each of its programs. A fault
+    // of the link shows nowhere else: the tests' programs are linked another
+    // way (GitHub #1394).
+    const crane_smoke = b.addRunArtifact(b.addExecutable(.{
+        .name = "crane_smoke",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/release/smoke.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+            .link_libc = true,
+            .imports = &.{.{ .name = "cdp_ws", .module = b.createModule(.{ .root_source_file = b.path("tools/perf_bench/cdp.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) }},
+        }),
+    }));
+    crane_smoke.addArtifactArg(crane_release_exe);
+    crane_smoke.has_side_effects = true;
+    b.step("crane-smoke", "Run the release crane that this build makes, as its users do: a page, an evaluation with arguments over the DevTools port and over MCP, Ctrl-C; prints one line, crane-smoke: PASS or FAIL (tools/release/smoke.zig)").dependOn(&crane_smoke.step);
+
     // The nightly's own tool (tools/release/main.zig, `crane_release`), for
     // this machine: the systemd unit builds it from the checkout it releases
     // (tools/release/systemd/), and the nightly builds it on its other build host
@@ -5927,7 +5945,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "release_panic_sites", .module = b.createModule(.{ .root_source_file = b.path("tools/release/panic_sites.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_signing", .module = b.createModule(.{ .root_source_file = b.path("tools/release/signing.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .imports = &.{.{ .name = "crane_channel", .module = release_tool_channel }} }) },
                 .{ .name = "release_retention", .module = b.createModule(.{ .root_source_file = b.path("tools/release/retention.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
-                .{ .name = "release_smoke", .module = b.createModule(.{ .root_source_file = b.path("tools/release/smoke.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true }) },
+                .{ .name = "release_smoke", .module = b.createModule(.{ .root_source_file = b.path("tools/release/smoke.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{.{ .name = "cdp_ws", .module = b.createModule(.{ .root_source_file = b.path("tools/perf_bench/cdp.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) }} }) },
                 .{ .name = "release_targets", .module = b.createModule(.{ .root_source_file = b.path("tools/release/targets.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .imports = &.{.{ .name = "crane_channel", .module = release_tool_channel }} }) },
                 .{ .name = "crane_channel", .module = release_tool_channel },
                 .{ .name = "window_common", .module = b.createModule(.{ .root_source_file = b.path("tools/window_common.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
@@ -7476,6 +7494,19 @@ pub fn build(b: *std.Build) void {
     line_break_tables_run.addPassthruArgs();
     b.step("line-break-tables", "Regenerate the pinned Unicode line breaking classes from local inputs").dependOn(&line_break_tables_run.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = line_break_tables_module }), "tools-line_break_tables", null).step);
+
+    // Which way a character runs in a line, for the same layout.
+    const bidi_tables_module = b.createModule(.{
+        .root_source_file = b.path("tools/unicode/generate_bidi_tables.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const bidi_tables_run = b.addRunArtifact(b.addExecutable(.{ .name = "bidi_tables", .root_module = bidi_tables_module }));
+    bidi_tables_run.setCwd(b.path("."));
+    bidi_tables_run.has_side_effects = true;
+    bidi_tables_run.addPassthruArgs();
+    b.step("bidi-tables", "Regenerate the pinned Unicode bidirectional classes from local inputs").dependOn(&bidi_tables_run.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = bidi_tables_module }), "tools-bidi_tables", null).step);
 
     const unicode_identifier_module = b.createModule(.{
         .root_source_file = b.path("tools/unicode/generate_identifier_tables.zig"),
@@ -9410,9 +9441,13 @@ fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Buil
         }
         fn program(owner: *std.Build, optimizer: *std.Build.Step.Compile, compiled: *std.Build.Step.Compile, name: []const u8, counts: kit_build.Counts) Made {
             const module = compiled.root_module;
-            const optimized = kit_build.optimizeAtLink(owner, .{ .name = name, .target = module.resolved_target.?.result, .tool = optimizer, .code = &.{compiled.getEmittedLlvmBc()}, .archives = &.{}, .counts = counts });
+            // C code that calls a function of the program by its name.
+            const library = owner.addLibrary(.{ .name = "counted_library", .linkage = .static, .root_module = owner.createModule(.{ .target = module.resolved_target, .optimize = module.optimize, .link_libc = true }) });
+            library.root_module.addCSourceFile(.{ .file = owner.path("tests/release/counted_library.c") });
+            const optimized = kit_build.optimizeAtLink(owner, .{ .name = name, .target = module.resolved_target.?.result, .tool = optimizer, .code = &.{compiled.getEmittedLlvmBc()}, .archives = &.{library.getEmittedBin()}, .counts = counts });
             const exe = owner.addExecutable(.{ .name = name, .root_module = owner.createModule(.{ .target = module.resolved_target, .optimize = module.optimize, .link_libc = true }) });
             for (optimized.objects) |object| exe.root_module.addObjectFile(object);
+            exe.root_module.linkLibrary(library);
             return .{ .exe = exe, .optimized = optimized };
         }
     };
@@ -10987,6 +11022,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         devtools_mod.addImport("engine", engine_mod);
         devtools_mod.addImport("fetch", fetch_mod);
         devtools_mod.addImport("infra", infra_mod);
+        devtools_mod.addImport("css", css_mod); // the encoding that a style sheet names (body_text.zig)
         devtools_mod.addImport("url", url_mod); // the MCP server's validateUrl (lane mcp1)
         devtools_mod.addImport("cookiestore", cookiestore_mod); // the CDP cookie commands (lane cookie1, GH #229)
         devtools_mod.addImport("credentials", credentials_mod); // the WebAuthn domain (lane webauthn1)

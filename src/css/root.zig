@@ -139,6 +139,7 @@ pub const container_sizes = @import("container_sizes.zig");
 pub const computed_style = @import("computed_style.zig");
 pub const used_values = @import("used_values.zig");
 pub const used_transform = @import("used_transform.zig");
+pub const used_corners = @import("used_corners.zig");
 pub const cascade = @import("cascade.zig");
 pub const text_transform = @import("text_transform.zig");
 pub const color_scheme = @import("color_scheme.zig");

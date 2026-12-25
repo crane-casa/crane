@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const platform = @import("platform");
+const Used = @import("rel805_used_memory.zig").Used;
 
 const testing = std.testing;
 const limits: platform.ImageLimits = .{ .max_dimension = 1 << 15, .max_pixels = 1 << 24 };
@@ -63,6 +64,9 @@ fn paeth(a: i32, b: i32, c: i32) i32 {
 test "every filter, on rows of every colour type and any width, whole and cut" {
     if (platform.capabilities.image_decoding == .unsupported) return;
     const allocator = testing.allocator;
+    // A page never reads what was in the memory of its pixels before.
+    var used: Used = .{ .child = testing.allocator };
+    const memory = used.allocator();
     var prng: std.Random.DefaultPrng = .init(testing.random_seed);
     const random = prng.random();
     var palette: [256 * 3]u8 = undefined;
@@ -130,8 +134,8 @@ test "every filter, on rows of every colour type and any width, whole and cut" {
         const sizes = [_]struct { usize, u32 }{ .{ file.items.len, height }, .{ @min(cut, file.items.len), rows_left } };
         for (sizes[0..if (parts == 1) 2 else 1]) |size| {
             const bytes, const rows = size;
-            const image = try platform.decodeImage(allocator, platform.Str.from("image/png"), platform.Bytes.from(file.items[0..bytes]), limits);
-            defer allocator.free(image.pixels.slice());
+            const image = try platform.decodeImage(memory, platform.Str.from("image/png"), platform.Bytes.from(file.items[0..bytes]), limits);
+            defer memory.free(image.pixels.slice());
             try testing.expectEqual(width, image.width);
             try testing.expectEqual(height, image.height);
             // Every row there is all of the image, whatever is missing after it.

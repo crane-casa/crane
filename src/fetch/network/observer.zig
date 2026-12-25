@@ -42,13 +42,39 @@ pub const CacheBypass = enum {
     reload,
 };
 
+/// What happens to a WebSocket (WebSockets 2.2, 3.1 and 4), in the order in which its Window or worker does it and hears it. The
+/// texts and bytes are BORROWED for the call.
+pub const WebSocketEvent = union(enum) {
+    /// The constructor made it, for this URL.
+    created: []const u8,
+    /// Its handshake went out: the request's head as it was on the wire. (Over HTTP/2: its fields alone, here and below.)
+    handshake_sent: []const u8,
+    /// And was answered so that the connection is established.
+    handshake_answered: struct { request: []const u8, status: u16, response: []const u8 },
+    /// send() was given a message, and one was received: whole, as the page has it.
+    sent: WebSocketMessage,
+    received: WebSocketMessage,
+    /// The connection had to be failed: why, in Chromium's words.
+    failed: []const u8,
+    /// It is closed, whoever closed it and however.
+    closed,
+};
+
+pub const WebSocketMessage = struct { binary: bool, bytes: []const u8 };
+
 pub const Observer = struct {
     context: *anyopaque,
+
+    /// `event` happened to a WebSocket that the Window or the worker with the global object `global` (a *runtime.Instance)
+    /// made. `id` is what the last call for that socket answered, 0 for the first: what the observer names it by.
+    web_socket: ?*const fn (context: *anyopaque, id: u64, global: *anyopaque, event: WebSocketEvent) u64 = null,
 
     /// Fetch begins (main fetch), and again for each redirect it follows
     /// (`redirect_received` told of the response first). Answers the id it
     /// names the fetch by (InternalRequest.request_id), kept across its
-    /// redirects; 0 names none.
+    /// redirects; 0 names none. A CORS preflight that the fetch needs is told as
+    /// a request of its own (InternalRequest.preflight_of), where `request_sent`
+    /// is asked for: it begins, is held, answered and over like any other.
     will_send_request: ?*const fn (context: *anyopaque, request: *const InternalRequest) u64 = null,
 
     /// HTTP fetch is about to follow `response`, a redirect, with
@@ -99,6 +125,13 @@ pub const Observer = struct {
     /// waits for (main fetch step 23). BORROWED for the call.
     data_received: ?*const fn (context: *anyopaque, request: *const InternalRequest, bytes: []const u8) void = null,
 
+    /// An EventSource has read a message out of its response's body (HTML 9.2.6
+    /// "dispatch the event"): Blink's probe::WillDispatchEventSourceEvent.
+    /// `request` is the EventSource's own, which that of each of its connections
+    /// is a copy of. It may come after the response's end was told, for a body that
+    /// came with it. BORROWED for the call.
+    event_source_message: ?*const fn (context: *anyopaque, request: *const InternalRequest, message: *const EventSourceMessage) void = null,
+
     /// The handed-over response's body ended: received whole, with
     /// `encoded_length` bytes of it as they came over the network.
     loading_finished: ?*const fn (context: *anyopaque, request: *const InternalRequest, encoded_length: u64) void = null,
@@ -138,6 +171,10 @@ pub const Observer = struct {
     /// went): the `Interception` it holds for `request_id` is dead.
     interception_dropped: ?*const fn (context: *anyopaque, request_id: u64) void = null,
 };
+
+/// A message of an EventSource: the request_id of the connection that it came
+/// over, its event's type, the last event ID by then and its data.
+pub const EventSourceMessage = struct { request_id: u64, event_type: []const u8, last_event_id: []const u8, data: []const u8 };
 
 /// What the network gave a request held at the response stage.
 pub const NetworkAnswer = union(enum) {
@@ -180,7 +217,8 @@ pub const Decision = union(enum) {
 pub const Overrides = struct {
     url: ?[]const u8 = null,
     method: ?[]const u8 = null,
-    /// Replaces the request's headers whole.
+    /// In place of the headers that the holder was told; what the network adds
+    /// to every request comes after them (algorithms/told_headers.zig).
     headers: ?[]const NetworkRequest.Header = null,
     body: ?[]const u8 = null,
 };
@@ -223,6 +261,28 @@ pub const FailReason = enum {
     blocked_by_client,
     blocked_by_response,
 
+    /// The error that the request has failed with, by its name in Chrome
+    /// (content/browser/devtools/protocol/network_handler.cc
+    /// NetErrorFromErrorReason; probed: each reason's errorText).
+    pub fn netError(reason: FailReason) @import("../internal/response.zig").NetError {
+        return switch (reason) {
+            .failed => .failed,
+            .aborted => .aborted,
+            .timed_out => .timed_out,
+            .access_denied => .access_denied,
+            .connection_closed => .connection_closed,
+            .connection_reset => .connection_reset,
+            .connection_refused => .connection_refused,
+            .connection_aborted => .connection_aborted,
+            .connection_failed => .connection_failed,
+            .name_not_resolved => .name_not_resolved,
+            .internet_disconnected => .internet_disconnected,
+            .address_unreachable => .address_unreachable,
+            .blocked_by_client => .blocked_by_client,
+            .blocked_by_response => .blocked_by_response,
+        };
+    }
+
     /// The network error a driver resumes with for `reason`.
     pub fn networkError(reason: FailReason) backend.NetworkError {
         return switch (reason) {
@@ -253,6 +313,13 @@ pub fn bypassesServiceWorker(request: *const InternalRequest) bool {
     const observer = of(request) orelse return false;
     const bypasses = observer.bypass_service_worker orelse return false;
     return bypasses(observer.context, request);
+}
+
+/// The observer of `request`, whose agent's own is in `agent` (AgentFetches.
+/// observer: a worker's DevTools relay's), else the Browser's (`of`).
+pub fn forAgent(request: *const InternalRequest, agent: ?*const ?Observer) ?*const Observer {
+    if (agent) |slot| if (slot.*) |*o| return o;
+    return of(request);
 }
 
 /// Where a held response's whole body goes (`Interception.readBody`):

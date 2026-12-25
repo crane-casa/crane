@@ -75,7 +75,7 @@ pub const Hold = struct {
         const to = placeAt(document, host, point) orelse return;
         const selection = selectionOf(document) orelse return;
         // From where it begins now: a page may have moved that since (an editor does).
-        if (self.by == .letters) return interfaces.Selection.call_extend(selection, to.position.node, .passed(to.position.offset)) catch {};
+        if (self.by == .letters) return dom.selection.extend(selection, to.position.node, to.position.offset) catch {};
         const taken: Span = .{ .start = self.start.get() orelse return, .end = self.end.get() orelse return };
         const span = spanAt(to, self.by) orelse Span{ .start = to.position, .end = to.position };
         // Before what the press took the selection goes back from its end, and after it on from its start.
@@ -95,7 +95,7 @@ pub const Hold = struct {
     /// selection was previously empty or the previously associated range was collapsed", at the node where the
     /// new range begins.
     fn selects(self: *const Hold, anchor: Mark, focus: Mark) bool {
-        if (interfaces.Selection.get_isCollapsed(self.selectionNow() orelse return false) catch true) {
+        if (dom.selection.isCollapsed(self.selectionNow() orelse return false)) {
             if (!@import("execcommand/root.zig").fireSelectStart((anchor.get() orelse return false).node)) return false;
         }
         select(self.selectionNow() orelse return false, anchor.get() orelse return false, focus.get() orelse return false);
@@ -165,10 +165,10 @@ fn begun(hit: *Instance, point: ?pointer_point.Point, how: Press) ?Hold {
         hold.end = .of(span.end);
         return if (hold.selects(hold.start, hold.end)) hold else null;
     }
-    if (how.extends) if (interfaces.Selection.get_anchorNode(selection) catch null) |anchor| {
+    if (how.extends) if (dom.selection.endsOf(selection)) |ends| {
         // Not out of an editing host, nor into one.
-        if ((editing.editingHostOf(anchor) catch null) == host) {
-            const from: Mark = .of(.{ .node = anchor, .offset = interfaces.Selection.get_anchorOffset(selection) catch 0 });
+        if ((editing.editingHostOf(ends.anchor.node) catch null) == host) {
+            const from: Mark = .of(.{ .node = ends.anchor.node, .offset = ends.anchor.offset });
             return if (hold.selects(from, hold.start)) hold else null;
         }
     };
@@ -198,7 +198,7 @@ fn startsSelection(hit: *Instance) bool {
 
 /// The place that is nearest to `point` in `document`, or in `host` where the press was in one.
 fn placeAt(document: *Instance, host: ?*Instance, point: ?pointer_point.Point) ?page_text.Nearest {
-    const at = (point orelse return null).minus(pointer_point.viewportOrigin(document));
+    const at = pointer_point.fromPage(document, point orelse return null);
     const hit = page_text.elementAt(document, at.x, at.y) orelse host orelse (interfaces.Document.get_documentElement(document) catch null) orelse return null;
     const from = if (host) |element| (if (contains(element, hit)) hit else element) else hit;
     if (host == null and !inner_text.isSelectable(from)) return null;
@@ -209,7 +209,7 @@ fn placeAt(document: *Instance, host: ?*Instance, point: ?pointer_point.Point) ?
 /// the edge.
 fn placeFrom(element: *Instance, host: ?*Instance, point: ?pointer_point.Point) ?page_text.Nearest {
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return null;
-    const at = (point orelse return null).minus(pointer_point.viewportOrigin(document));
+    const at = pointer_point.fromPage(document, point orelse return null);
     var found = page_text.nearestIn(element, at.x, at.y) orelse return null;
     const own = editing.editingHostOf(found.position.node) catch null;
     if (own == host) return found;
@@ -270,16 +270,16 @@ fn order(a: usize, b: usize) std.math.Order {
 
 fn select(selection: *Instance, anchor: Position, focus: Position) void {
     if (anchor.node == focus.node and anchor.offset == focus.offset) {
-        interfaces.Selection.call_collapse(selection, anchor.node, .passed(anchor.offset)) catch {};
+        dom.selection.collapse(selection, anchor.node, anchor.offset) catch {};
     } else {
-        interfaces.Selection.call_setBaseAndExtent(selection, anchor.node, anchor.offset, focus.node, focus.offset) catch {};
+        dom.selection.setEnds(selection, .{ .node = anchor.node, .offset = anchor.offset }, .{ .node = focus.node, .offset = focus.offset }) catch {};
     }
 }
 
 /// Whether something is selected, and `at` is in it or at its edge.
 fn holds(selection: *Instance, at: Position) bool {
-    if (interfaces.Selection.get_isCollapsed(selection) catch true) return false;
-    const range = interfaces.Selection.call_getRangeAt(selection, 0) catch return false;
+    if (dom.selection.isCollapsed(selection)) return false;
+    const range = dom.selection.rangeOf(selection) orelse return false;
     return (interfaces.Range.call_isPointInRange(range, at.node, at.offset) catch false);
 }
 
