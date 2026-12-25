@@ -38,6 +38,7 @@ const dom = @import("dom");
 const v8 = @import("ffi.zig");
 const conv = @import("conversions.zig");
 const interface = @import("interface.zig");
+const binding_plumbing = @import("binding_plumbing.zig");
 const context_manager = @import("context_manager.zig");
 const isolate_templates = @import("isolate_templates.zig");
 const layout = @import("v8_layout.zig");
@@ -126,7 +127,7 @@ fn Callback(comptime factory: Factory) type {
 
             // WebIDL: "If NewTarget is undefined, then throw a TypeError."
             if (!info.isConstructCall()) {
-                conv.throwTypeErrorFromContext(isolate, context, comptime @import("conversion_texts.zig").withoutNew(factory.name));
+                binding_plumbing.refuseConstruction(isolate, context, factory.name, binding_plumbing.without_new);
                 return;
             }
 

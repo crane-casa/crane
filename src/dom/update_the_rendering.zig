@@ -360,8 +360,14 @@ pub fn boxesAreWaitedFor(document: *runtime.Instance) bool {
 /// Whether something in a frame of `document`, or in a frame of one, hears of
 /// the size of its viewport (NodeBase.DocumentBits.frame_viewports_heard).
 fn frameViewportsHeard(document: *runtime.Instance) bool {
-    const node = @import("instance_bridge.zig").getNodeBase(document) orelse return false;
-    return node.node_type == @import("node_base.zig").NodeBase.DOCUMENT_NODE and node.documentBits().frame_viewports_heard;
+    return heardInFrames(document).viewport;
+}
+
+fn heardInFrames(document: *runtime.Instance) HeardAround {
+    const node = @import("instance_bridge.zig").getNodeBase(document) orelse return .{};
+    if (node.node_type != @import("node_base.zig").NodeBase.DOCUMENT_NODE) return .{};
+    const bits = node.documentBits();
+    return .{ .viewport = bits.frame_viewports_heard, .animations = bits.frame_animations_heard };
 }
 
 /// Whether something in `document`, a frame's, hears of the size of its
@@ -378,12 +384,21 @@ pub fn viewportIsHeard(document: *runtime.Instance) bool {
 /// in it hears of its size: every document around it is watched, for a change
 /// of its boxes.
 pub fn watchAround(document: *runtime.Instance) void {
+    watchAroundFor(document, .{ .viewport = true });
+}
+
+/// What a frame hears of the documents around it at a rendering opportunity: the size of its box, and whether it has one, which begins and
+/// ends its CSS animations and transitions.
+const HeardAround = struct { viewport: bool = false, animations: bool = false };
+
+fn watchAroundFor(document: *runtime.Instance, heard: HeardAround) void {
     var inner = document;
     while (true) {
         const container = @import("html").focus.containerOf(inner) orelse return;
         const around = (@import("interfaces").Node.get_ownerDocument(container) catch null) orelse return;
         const node = @import("instance_bridge.zig").getNodeBase(around) orelse return;
-        node.documentBits().frame_viewports_heard = true;
+        if (heard.viewport) node.documentBits().frame_viewports_heard = true;
+        if (heard.animations) node.documentBits().frame_animations_heard = true;
         refcount.watchRendering(around, true);
         inner = around;
     }
@@ -395,7 +410,7 @@ fn somebodyWaits(document: *runtime.Instance) bool {
     // The lazy targets are read only of a live Document (its counts, which
     // the watch itself needs).
     if (refcount.documentCounts(document) == null) return false;
-    return style_engine.declaresAnimations(document) or @import("focused_area.zig").get(document) != null or boxesAreWaitedFor(document) or
+    return style_engine.declaresAnimations(document) or @import("focused_area.zig").get(document) != null or heardInFrames(document).animations or boxesAreWaitedFor(document) or
         @import("scroll_events.zig").isScrolled(document) or @import("fragment_scroll.zig").isShort(document);
 }
 
@@ -413,6 +428,12 @@ pub fn noteChange(document: *runtime.Instance) void {
 /// mutation is, when the document is watched.
 pub fn changed(document: *runtime.Instance) void {
     style_engine.resource_loading.stale(document);
+    boxesMayMove(document);
+}
+
+/// `changed` where no other image or font is asked for: an animation of
+/// something in `document` has other values (dom.animations.registry).
+pub fn boxesMayMove(document: *runtime.Instance) void {
     const counts = refcount.documentCounts(document) orelse return;
     if (!counts.version.rendering_watch) return;
     counts.version.rendering_watch = false;
@@ -460,14 +481,20 @@ pub fn look(document: *runtime.Instance) Look {
         waits = true;
         if (!@import("html").layout_reads.isCurrent(document)) return .work;
     }
-    if (@import("focused_area.zig").get(document) != null) {
+    // What hears of a style that moved: the frames, which may be shown now or hidden, and the focus.
+    const framed = heardInFrames(document).animations;
+    const focused = @import("focused_area.zig").get(document) != null;
+    if (framed or focused) {
         waits = true;
+        const moved = style_engine.stylesMoved(document);
+        if (moved and framed) return .work;
         const focus = @import("html").focus;
-        if (style_engine.stylesMoved(document) and focus.fixupWaits(document)) {
+        if (moved and focus.fixupWaits(document)) {
             style_engine.stylesStillMoved(document);
             return .work;
         }
-        if (audits and focus.fixupActs(document)) invariant.fail(@src(), "nothing was found that takes the focus from an element that is no focusable area any more");
+        if (focused and focus.fixupWaitsForBoxes(document)) return .work;
+        if (audits and focused and focus.fixupActs(document)) invariant.fail(@src(), "nothing was found that takes the focus from an element that is no focusable area any more");
     }
     return if (waits) .nothing else .nobody;
 }
@@ -480,13 +507,16 @@ pub fn watch(document: *runtime.Instance) void {
     const counts = refcount.documentCounts(document) orelse return;
     counts.boxes_asked = false;
     if (somebodyWaits(document)) counts.version.rendering_watch = true;
-    if (@import("html").focus.containerOf(document) != null and viewportIsHeard(document)) watchAround(document);
+    if (@import("html").focus.containerOf(document) == null) return;
+    const heard: HeardAround = .{ .viewport = viewportIsHeard(document), .animations = style_engine.declaresAnimations(document) };
+    if (heard.viewport or heard.animations) watchAroundFor(document, heard);
 }
 
 /// What the frames of `document` hear of is found again (`watch`).
 pub fn forgetFrames(document: *runtime.Instance) void {
     const node = @import("instance_bridge.zig").getNodeBase(document) orelse return;
     node.documentBits().frame_viewports_heard = false;
+    node.documentBits().frame_animations_heard = false;
 }
 
 // ============================================================================
@@ -553,6 +583,31 @@ pub fn styleAndLayout(document: *runtime.Instance, frame: Frame) void {
     @import("scroll_events.zig").settle(document);
     // 4.
     @import("resize_observations.zig").run(document);
+}
+
+/// The styles of `document`, brought up to date apart from its frames: Document
+/// asks as its parser ends and before its `load` event, so that what the page
+/// changes from then on starts its transitions from what it had until then
+/// (GitHub #1378). CSS Transitions 1, 3, "does not define when a style change
+/// event occurs". Firefox 162 has one before the load event
+/// (nsDocumentViewer::LoadComplete flushes the layout "so it's up-to-date by
+/// the time onload is called"); Blink and WebKit as the parser ends
+/// (Document::FinishedParsing, Document::finishedParsing). Both here: a timer of
+/// the page may come before a load that waits for a picture. The first frame
+/// finds the styles as they are and makes none of them again.
+///
+/// As in step 16, where nothing of the document may start a transition or an
+/// animation nobody could tell, and none is made. A client's DOM and CSS agents
+/// are told as there: one that goes on at the load has heard of the page's
+/// sheets (GitHub #1407; Chrome 160 tells of them between DOMContentLoaded and
+/// the load event). The images and the fonts that the styles use are not
+/// selected here: a frame does that, and holds no load back.
+pub fn styleAsItLoads(document: *runtime.Instance) void {
+    if (style_engine.declaresAnimations(document)) {
+        @import("engine").runInRealm(document.ctx, recalculateStyles, document) catch {};
+    }
+    const inspector_probes = @import("inspector_probes.zig");
+    if (inspector_probes.active()) inspector_probes.renderingUpdated(document);
 }
 
 fn recalculateStyles(context: ?*anyopaque) void {

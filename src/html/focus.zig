@@ -185,6 +185,9 @@ fn isFocusableByDefault(element: *Instance) bool {
     // WebKit HTMLDialogElement::supportsFocus returns true:
     // https://github.com/WebKit/WebKit/blob/main/Source/WebCore/html/HTMLDialogElement.cpp
     if (named(element, "dialog")) return true;
+    // Not in the text either: a video or an audio that shows its controls (Blink's HTMLMediaElement::SupportsFocus; Firefox 162 too),
+    // which the keyboard could not come to otherwise.
+    if (named(element, "video") or named(element, "audio")) return form_associated.hasAttribute(element, "controls");
     return isSummaryForParentDetails(element) or isNavigableContainer(element) or isEditingHost(element);
 }
 
@@ -489,6 +492,15 @@ pub fn fixupWaits(document: *Instance) bool {
     if (delegatingShadowRoot(element) != null or isActuallyDisabled(element) or isHostInert(element)) return true;
     if (!dom.style.engine.isKnownRenderedForFocus(element)) return true;
     return !dom.svg_geometry.isDrawable(dom.instance_bridge.getNodeBase(element) orelse return true);
+}
+
+/// `fixupWaits` of what takes the focus from an element while no style of its document moves: a frame around the document is
+/// not shown any more, or may not be (GitHub #787), and a scroll container has the focus for as long as there is more in its
+/// box than it shows (`isScrollRegion`), which only a layout can say.
+pub fn fixupWaitsForBoxes(document: *Instance) bool {
+    const element = designatedAreaOf(document) orelse return dom.focused_area.get(document) != null;
+    if (!dom.style.engine.isKnownShown(document)) return true;
+    return tabindexValue(element) == null and !isFocusableByDefault(element) and !@import("layout_reads.zig").isCurrent(document);
 }
 
 /// Whether the top-level traversable `document` is in has system focus
@@ -1739,12 +1751,28 @@ pub fn navigateSequentially(document: *Instance, direction: Direction) void {
         // AdvanceFocusInDocumentOrder sets it to null when it finds no
         // element and hands the focus to the browser or a parent frame).
         dom.focused_area.unsetStartPoint(starting_document);
-        // Step 8: at the top-level traversable, focus would move to the user
-        // agent's own controls; a headless one has none, and stays put.
-        const container = containerOf(starting_document) orelse return;
+        // Step 8.
+        const container = containerOf(starting_document) orelse return leavePage(starting_document);
         // Step 9: continue from the child navigable's container.
         starting_point = container;
     }
+}
+
+/// Step 8 of sequential focus navigation, at the end of the page whose top-level
+/// document `document` is: "the user agent should transfer focus to its own
+/// controls appropriately (if any)". A headless one has none, and may start over
+/// at once; but in every browser a page sees its user leave the last field - it
+/// commits what was typed and hears `blur` - and the next Tab comes back in, at
+/// the end that its direction has. Pages save and check on that, and a page of one
+/// field would never hear it (GitHub #1343). So there is one stop outside the page
+/// here, which nothing shows. Blink's FocusController::AdvanceFocusInDocumentOrder
+/// and WebKit's advanceFocusInDocumentOrder clear the focused element and call
+/// ChromeClient::TakeFocus; Gecko's nsFocusManager goes to the tree owner
+/// (nsDocShell::TabToTreeOwner). The page keeps the keys, so its window hears of
+/// nothing: in a headless Chrome 160 it loses the focus and has it again at once.
+fn leavePage(document: *Instance) void {
+    if (hasSystemFocus(document)) return focusingSteps(document, null, .keyboard);
+    focusUpdateSteps(focusChain(designatedFocusedArea(document)), .{}, null, .keyboard, false, null);
 }
 
 // ============================================================================

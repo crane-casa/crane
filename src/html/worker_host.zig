@@ -1118,6 +1118,8 @@ pub const WorkerHost = struct {
         const self: *Self = @ptrCast(@alignCast(context));
         const realm = self.realm orelse return;
         @import("dom").service_worker_clients.workerSuspended(realm, suspended);
+        // What it committed is over for everybody else, as its page's is.
+        if (suspended) @import("dom").indexeddb.pageKept(realm);
     }
 
     /// What the suspended worker holds passed its hold budget (runtime.
@@ -1640,6 +1642,11 @@ pub const WorkerHost = struct {
         // host (GitHub #146): `wpt serve` defines `self.GLOBAL` in every
         // wrapper it generates (tools/serve/serve.py), and testharness.js
         // defines `done`.
+
+        // Its DevTools sessions can run script in it.
+        if (self.inspection) |relay| if (self.realm) |realm| {
+            relay.realmMade(realm, if (self.shared) |shared| shared.name else self.name, self.script_url);
+        };
     }
 
     /// `createWorkerRealm`'s `on_realm`: the realm exists, and its global
@@ -1875,6 +1882,10 @@ pub const WorkerHost = struct {
             not_handled = self.fireErrorAtGlobalScope(&shown);
         }
         if (!not_handled) return;
+        // The worker's own DevTools sessions hear it, whatever its Worker
+        // object does with it (Blink: WorkerGlobalScope::ExceptionThrown ->
+        // WorkerThreadDebugger::ExceptionThrown).
+        if (self.realm) |realm| @import("report_exception.zig").reportToInspector(realm, info, false);
         // HTML 10.2.5 "runtime script errors": a dedicated worker's error
         // goes to its Worker object, and unhandled there the owner's global
         // reports it - to the developer console, at its step 7. "For shared

@@ -369,6 +369,33 @@ test "a whole layout of 3,000 elements, none of them editable, asks :read-write 
     try testing.expectEqual(before + 1, try readWriteTests(browser));
 }
 
+test "a whole layout of 200 components, none of them editable, asks :read-write of the document element alone" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const browser = try open("<!doctype html><body></body>");
+    defer browser.deinit();
+    try expectAnswer(browser,
+        \\for (let i = 0; i < 200; i++) document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' }).innerHTML = '<p>a</p><section><b>b</b></section><slot></slot>';
+        \\String(document.body.childElementCount)
+    , "200");
+    const before = try readWriteTests(browser);
+    try expectAnswer(browser, "String(document.body.offsetHeight > 0)", "true");
+    // Three elements of each are children of its shadow root, which only their own attribute makes editable (GitHub #1256). (The document
+    // element is asked again, where its own box is.)
+    const asked = try readWriteTests(browser) - before;
+    if (asked > 3) std.debug.print("{d} elements were asked\n", .{asked});
+    try testing.expect(asked <= 3);
+}
+
+test "an editing host's empty line in a shadow tree: an element with the attribute has it whatever its host is, and no other" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const browser = try open("<!doctype html><style>div { font: 14px sans-serif }</style><body><div id=a></div><div id=b contenteditable></div></body>");
+    defer browser.deinit();
+    try expectAnswer(browser,
+        \\for (const host of [a, b]) host.attachShadow({ mode: 'open' }).innerHTML = '<style>div { font: 14px sans-serif }</style><div id=own contenteditable></div><div id=plain></div>';
+        \\[a, b].map((host) => ['own', 'plain'].map((id) => host.shadowRoot.getElementById(id).offsetHeight > 0).join()).join(' ')
+    , "true,false true,false");
+}
+
 /// An editing host's empty line: an element whose box would have no line
 /// box keeps one, the strut's (Blink LayoutBlock::HasLineIfEmpty), when it
 /// is the root of an editable region.

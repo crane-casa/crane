@@ -143,9 +143,19 @@ pub fn clientRects(browser: *BrowserPlatform, document: LayoutNode, node: Layout
     return allocator.alloc(platform.Rect, 0);
 }
 
+pub fn mapRect(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, rect: platform.Rect, way: platform.BoxWay) ?platform.Rect {
+    _ = .{ browser, document, node, rect, way };
+    return null;
+}
+
 pub fn textRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, first: usize, last: usize, allocator: std.mem.Allocator) Error![]platform.Rect {
     _ = .{ browser, document, node, first, last };
     return allocator.alloc(platform.Rect, 0);
+}
+
+pub fn textBoxes(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: std.mem.Allocator) Error![]platform.TextBox {
+    _ = .{ browser, document, node };
+    return allocator.alloc(platform.TextBox, 0);
 }
 
 pub fn textMetrics(browser: *BrowserPlatform, family: Str, generic: platform.LayoutGenericFamily, request: platform.FontRequest) ?platform.FontMetrics {

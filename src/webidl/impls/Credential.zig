@@ -2,8 +2,9 @@
 //!
 //! Credential Management Level 1 2.2: a credential's id, its interface
 //! object's [[type]] slot - "public-key", "password" or "federated" - and the
-//! name and the icon of its user (2.2.1, credentials.user_data). All are given
-//! when the object is made (construction argument `credential`).
+//! name and the icon of its user (2.2.1, credentials.user_data). A public key's
+//! are given when the object is made (construction argument `credential`), the
+//! two others' by their constructors.
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -66,9 +67,18 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
     Own.remove(instance);
 }
 
-/// The hook this impl owns: what CredentialUserData's members say.
+/// The hooks this impl owns: what a credential is made with, and what CredentialUserData's members say.
 pub fn installHooks() void {
-    credentials.user_data.install(&userDataOf);
+    credentials.user_data.install(.{ .begin = &begin, .of = &userDataOf });
+}
+
+fn begin(instance: *runtime.Instance, given: credentials.client.Credential) anyerror!void {
+    const own = Own.get(instance) orelse return error.InvalidStateError;
+    const allocator = runtime.allocatorOf(instance);
+    own.type = given.type;
+    own.id = try allocator.dupe(u8, given.id);
+    own.name = try allocator.dupe(u8, given.name);
+    own.icon_url = try allocator.dupe(u8, given.icon_url);
 }
 
 fn userDataOf(instance: *runtime.Instance) ?credentials.user_data.UserData {

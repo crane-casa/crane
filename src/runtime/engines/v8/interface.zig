@@ -3338,6 +3338,11 @@ pub fn V8Interface(comptime Interface: type) type {
             // Without this, prototype objects would differ and instanceof would fail.
             const cached = template_registry.getTemplate(global_name);
             const template = cached orelse blk: {
+                // Without a place for it nothing is made: the read of the global that asks throws, which leaves its lazy property to the next read.
+                template_registry.makeRoom(isolate, inheritance) catch {
+                    conv.throwWebIDLError(isolate, "OutOfMemory");
+                    return null;
+                };
                 const new_template = createTemplate(isolate);
                 template_registry.register(global_name, new_template, isolate);
                 break :blk new_template;
@@ -3494,6 +3499,15 @@ pub fn V8Interface(comptime Interface: type) type {
 
             return constructor;
         }
+
+        /// This interface's name and those of all that it inherits from: the
+        /// templates that making this one's can make (template_registry.makeRoom).
+        pub const inheritance: []const []const u8 = blk: {
+            var names: []const []const u8 = &.{};
+            var of_chain: ?type = Interface;
+            while (of_chain) |I| : (of_chain = V8Interface(I).InheritedInterface) names = names ++ .{I.Meta.name};
+            break :blk names;
+        };
 
         /// The interface this one inherits from - the parent whose template
         /// createTemplate Inherit()s - or null.
@@ -5876,7 +5890,6 @@ pub fn V8Interface(comptime Interface: type) type {
         /// every interface.
         const constructor_plumbing: binding_plumbing.Constructor = .{
             .interface_name = interface_name,
-            .new_required_message = conversion_texts.withoutNew(interface_name),
             // Released unless converting a constructor argument makes the
             // engine keep the context (`new MutationObserver(callback)`) -
             // the same allowlist gate as MethodCallback's. The first
@@ -5993,14 +6006,7 @@ pub fn V8Interface(comptime Interface: type) type {
         /// Per WebIDL spec §3.12 (Legacy callback interface objects):
         /// - Must throw TypeError, NOT a generic Error
         fn nonConstructorCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
-            const isolate = info.getIsolate();
-            // Owned handle; the null branch has none to release.
-            const function_ctx = info.getFunctionCreationContext() orelse {
-                conv.throwTypeError(isolate, "Failed to construct '" ++ name ++ "': Illegal constructor");
-                return;
-            };
-            defer v8.v8_Context_Dispose(function_ctx);
-            conv.throwTypeErrorFromContext(isolate, function_ctx, "Failed to construct '" ++ name ++ "': Illegal constructor");
+            binding_plumbing.notConstructible(info, name);
         }
 
         /// HTMLAllCollection's legacy caller: `document.all(nameOrIndex)`.
@@ -8938,6 +8944,7 @@ pub fn V8Interface(comptime Interface: type) type {
 
         const css_setter_plumbing: binding_plumbing.Setter = .{
             .interface_name = interface_name,
+            .name = "",
             .ce_reactions = true,
             .value_retains_context = false,
             .checks_receiver = false,
@@ -9076,13 +9083,10 @@ pub fn V8Interface(comptime Interface: type) type {
             frame: *CallFrame,
             value: *binding_plumbing.SetterValue,
             value_handed_over: *bool,
-        ) void {
+        ) anyerror!void {
             const isolate_inner = info.getIsolate();
             const allocator = instance.ctx.allocator;
-            const index = cssAttributeIndex(info) orelse {
-                binding_plumbing.throwInFunctionRealm(frame, .webidl, "TypeError");
-                return;
-            };
+            const index = cssAttributeIndex(info) orelse return error.TypeError;
             value_handed_over.* = true;
             var buffer: [conv.argument_buffer_len]u8 = undefined;
             const converted_value: conv.ConversionError!runtime.DOMString = converted: {
@@ -9099,22 +9103,9 @@ pub fn V8Interface(comptime Interface: type) type {
                 const context = frame.currentContext() orelse break :converted conv.ConversionError.TypeError;
                 break :converted convertV8ToZig(runtime.DOMString, null, allocator, isolate_inner, context, value.get());
             };
-            const zig_value = converted_value catch |err| {
-                if (err == conv.ConversionError.ExceptionPending) return;
-                binding_plumbing.throwInFunctionRealm(frame, .webidl, @errorName(err));
-                return;
-            };
+            const zig_value = try converted_value;
             defer freeConvertedValue(runtime.DOMString, allocator, zig_value);
-            Interface.setCssPropertyAttribute(instance, index, zig_value) catch |err| {
-                if (err == error.ExceptionPending) return;
-                if (frame.functionContext()) |realm| {
-                    throwMemberError(isolate_inner, realm, err);
-                } else {
-                    conv.throwError(isolate_inner, @errorName(err));
-                }
-                return;
-            };
-            conv.setReturnUndefined(info);
+            try Interface.setCssPropertyAttribute(instance, index, zig_value);
         }
 
         /// Async iterator callback for Symbol.asyncIterator
@@ -9341,6 +9332,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// attribute of every interface.
                 const plumbing: binding_plumbing.Setter = .{
                     .interface_name = interface_name,
+                    .name = setter_name_param["set_".len..] ++ "",
                     .ce_reactions = runsCEReactions(Interface, setter_name_param),
                     // Released unless converting the value may keep it - the
                     // allowlist every other binding path consults.
@@ -9371,13 +9363,15 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// The attribute's own steps for `instance`: its value
                 /// converted (`value_handed_over` set when the conversion
                 /// took its handle), checked, and given to the impl's setter.
+                /// What fails is thrown by binding_plumbing.setterFailed: there
+                /// are thousands of these.
                 fn write(
                     info: *const v8.FunctionCallbackInfo,
                     instance: *runtime.Instance,
                     frame: *CallFrame,
                     value: *binding_plumbing.SetterValue,
                     value_handed_over: *bool,
-                ) void {
+                ) anyerror!void {
                     const isolate_inner = info.getIsolate();
                     // Analyze setter signature
                     const fn_info = @typeInfo(@TypeOf(zig_setter)).@"fn";
@@ -9416,7 +9410,6 @@ pub fn V8Interface(comptime Interface: type) type {
                         break :blk false;
                     };
                     const value_interface = comptime argumentInterface(Interface, setter_name_param, 0);
-                    const setter_member: runtime.exception_text.Member = .{ .kind = .setter, .interface_name = interface_name, .member_name = setter_name_param["set_".len..] };
                     // A String that fits is lent to the setter from this frame,
                     // as an operation's argument is (`convertArgAtBorrowing`):
                     // the value was always freed when the setter returned, so a
@@ -9470,19 +9463,12 @@ pub fn V8Interface(comptime Interface: type) type {
                         // A strict callback rejects before taking its Global.
                         // The setter's defer still owns that failed argument.
                         if (comptime isCallbackValueType(ValueType) or isOptionalCallbackType(ValueType)) value_handed_over.* = false;
-                        // ExceptionPending means an exception was already rethrown
-                        if (err == conv.ConversionError.ExceptionPending) {
-                            return;
-                        }
-                        // For enum types, silently ignore invalid values (no-op)
-                        if (@typeInfo(ValueType) == .@"enum" and err == error.TypeError) {
-                            // Return undefined without calling setter - this is spec-compliant behavior
-                            conv.setReturnUndefined(info);
-                            return;
-                        }
+                        // WebIDL 3.7.6, the attribute setter's step 4.6, of an
+                        // enumeration: "If S is not one of the enumeration's
+                        // values, then return undefined."
+                        if (@typeInfo(ValueType) == .@"enum" and err == error.TypeError) return;
                         conversion_texts.ofValue(err, comptime conversion_texts.wanted(ValueType, value_interface));
-                        binding_plumbing.throwForMember(frame, err, setter_member);
-                        return;
+                        return err;
                     };
                     defer endOfLoan(&buffer);
                     defer if (comptime !borrows) freeConvertedValue(ValueType, allocator, zig_value) else if (!conv.standsIn(ValueType, zig_value, &buffer)) freeConvertedValue(ValueType, allocator, zig_value);
@@ -9511,8 +9497,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     if (comptime restrictedFloatMask(Interface, setter_name_param) & 1 != 0) {
                         conv.requireFinite(ValueType, zig_value) catch |err| {
                             conversion_texts.ofValue(err, "is not a finite number.");
-                            binding_plumbing.throwForMember(frame, err, setter_member);
-                            return;
+                            return err;
                         };
                     }
                     // A ByteString (`byte_string_arguments`): a code unit
@@ -9520,35 +9505,16 @@ pub fn V8Interface(comptime Interface: type) type {
                     if (comptime byteStringMask(Interface, setter_name_param) & 1 != 0) {
                         conv.encodeByteStringOwned(ValueType, allocator, &zig_value) catch |err| {
                             conversion_texts.ofValue(err, "has a character above U+00FF in it.");
-                            binding_plumbing.throwForMember(frame, err, setter_member);
-                            return;
+                            return err;
                         };
                     }
 
-                    // Call the setter (handle error union return)
-                    const ReturnType = fn_info.return_type.?;
-                    const return_type_info = @typeInfo(ReturnType);
-
-                    if (return_type_info == .error_union) {
-                        // ExceptionPending - script's own exception, which
-                        // the impl's conversion left pending (an iterator, a
-                        // toString) - is rethrown as it is: throwMemberError
-                        // throws nothing over it.
-                        zig_setter(instance, zig_value) catch |err| {
-                            if (err == error.ExceptionPending) return;
-                            if (frame.functionContext()) |realm| {
-                                throwMemberErrorFor(isolate_inner, realm, err, setter_member);
-                            } else {
-                                conv.throwError(isolate_inner, @errorName(err));
-                            }
-                            return;
-                        };
+                    // Call the setter (handle error union return).
+                    if (@typeInfo(fn_info.return_type.?) == .error_union) {
+                        try zig_setter(instance, zig_value);
                     } else {
                         zig_setter(instance, zig_value);
                     }
-
-                    // Setter succeeded - return undefined
-                    conv.setReturnUndefined(info);
                 }
             };
         }

@@ -49,6 +49,15 @@
 //! begin late - a table below a long navigation - loses at most the pause
 //! they began in.
 //!
+//! An element of a shadow tree has its path below its tree's, which stands for
+//! the sheets that the tree has (`Memo.treePath`): two components of one kind have
+//! the same rules, whoever holds them, and nothing that is above a tree is seen
+//! by a selector of its sheets but the host, and the language that comes from
+//! there: a match that reads either has read more than its path. Rules of other
+//! trees - `:host` ones for a host, `::slotted()` and `::part()` - say what they
+//! say of one element, and are matched for each after the answers it takes
+//! (engine.zig `matchFromOtherTrees`). (GitHub #1241.)
+//!
 //! Prior art, read for the design: Stylo's style sharing cache
 //! (style/sharing/mod.rs `test_candidate`) shares a whole style between
 //! elements its checks and its "revalidation selectors" - chosen by selector
@@ -79,6 +88,8 @@ pub const unknown: Path = 0;
 pub const document_path: Path = 1;
 pub const untracked: Path = std.math.maxInt(Path);
 const first_entry: Path = 2;
+/// The shadow trees' (`Memo.treePath`): no element has one of these.
+const first_tree: Path = 1 << 31;
 
 const id_name = attribute_names.comptimeLocalId("id");
 const class_name = attribute_names.comptimeLocalId("class");
@@ -233,6 +244,19 @@ pub const Mentions = struct {
         try self.sheets.append(self.allocator, contents);
     }
 
+    /// `contents`, a shadow tree's, beside those that are there: an element of the
+    /// tree says in its path what this one names. The others say it too from now
+    /// on, which makes other paths of some, and wrong ones of none. False where it is among them.
+    fn addTreeContents(self: *Mentions, contents: *sheet_mod.Contents) Allocator.Error!bool {
+        for (self.sheets.items) |known| if (known == contents) return false;
+        try contents.readNames();
+        try self.addContents(contents);
+        self.static = @splat(.unasked);
+        self.last_name = "";
+        self.last_kept = false;
+        return true;
+    }
+
     /// What the paths say of an attribute with this local name.
     fn read(self: *const Mentions, local_name: []const u8) Told {
         var buffer: [64]u8 = undefined;
@@ -303,6 +327,10 @@ pub const Memo = struct {
     matched: std.ArrayList(Matched) = .empty,
     retests: std.ArrayList(Retest) = .empty,
     generated: std.ArrayList(GeneratedStep) = .empty,
+    /// The lists of sheets of the shadow trees whose elements have paths
+    /// (`treePath`), each a span of `tree_sheets`.
+    trees: std.ArrayList(Span) = .empty,
+    tree_sheets: std.ArrayList(TreeSheet) = .empty,
     /// Open addressing, linear probing, at most half full: an entry's index
     /// plus one, or 0.
     table: []u32 = &.{},
@@ -343,6 +371,22 @@ pub const Memo = struct {
     /// The largest table `clear` keeps, and the most declarations (115 KB).
     const kept_table = 2048;
     const kept_matched = 2048;
+    /// The most lists of sheets of shadow trees: a page has some dozens of kinds
+    /// of component. A tree of any other has no paths.
+    const max_trees = 128;
+
+    /// A sheet of a shadow tree as far as its rules' answers go into the
+    /// cascade. The contents are named by their address, which is another's only
+    /// after a build that moves the epoch (engine.zig `mentionsEpoch`).
+    pub const TreeSheet = struct {
+        contents: *sheet_mod.Contents,
+        version: u64,
+        /// Its rules' order of appearance begins here.
+        order: u32,
+        /// Its layers' places in the tree's order, and that of the layer it was
+        /// imported into, by their hash.
+        layers: u64,
+    };
 
     const Trial = struct { paths: u32 = 0, elements: u32 = 0, repeats: u32 = 0 };
 
@@ -408,6 +452,8 @@ pub const Memo = struct {
         self.matched.deinit(allocator);
         self.retests.deinit(allocator);
         self.generated.deinit(allocator);
+        self.trees.deinit(allocator);
+        self.tree_sheets.deinit(allocator);
         if (self.table.len != 0) allocator.free(self.table);
         if (self.asked) |asked| allocator.destroy(asked);
         self.* = .{ .run = self.run +% 1 };
@@ -434,6 +480,8 @@ pub const Memo = struct {
         self.matched_rules = 0;
         self.pause = first_pause;
         self.trial = .{};
+        self.trees.items.len = 0;
+        self.tree_sheets.items.len = 0;
         if (self.table.len == 0) return;
         if (self.table.len > kept_table) return self.deinit(allocator);
         self.entries.items.len = 0;
@@ -481,6 +529,27 @@ pub const Memo = struct {
             self.pause *|= 2;
         }
         self.trial = .{};
+    }
+
+    /// The path that the elements at the top of a shadow tree with `sheets` are
+    /// below, whichever tree that is: every one with the same list has it.
+    /// `untracked` past the cap. (Its host is not in it: most are in another
+    /// shadow tree's slots, no two of them alike, and few rules ask.)
+    pub fn treePath(self: *Memo, allocator: Allocator, mentions: *Mentions, sheets: []const TreeSheet) Allocator.Error!Path {
+        for (self.trees.items, 0..) |span, i| {
+            const known = span.of(self.tree_sheets.items);
+            if (known.len != sheets.len) continue;
+            for (known, sheets) |*a, *b| {
+                if (!std.meta.eql(a.*, b.*)) break;
+            } else return first_tree + @as(Path, @intCast(i));
+        }
+        if (self.trees.items.len >= max_trees) return untracked;
+        for (sheets) |*sheet| if (try mentions.addTreeContents(sheet.contents)) if (self.asked) |asked| if (self.scope) |scope| asked.letGo(scope);
+        try self.trees.ensureUnusedCapacity(allocator, 1);
+        const start: u32 = @intCast(self.tree_sheets.items.len);
+        try self.tree_sheets.appendSlice(allocator, sheets);
+        self.trees.appendAssumeCapacity(.{ .start = start, .len = @intCast(sheets.len) });
+        return first_tree + @as(Path, @intCast(self.trees.items.len - 1));
     }
 
     /// The path of the element `view` under `parent`, made when new;
@@ -603,7 +672,7 @@ pub const Memo = struct {
     }
 
     fn entryOf(self: *Memo, path: Path) ?*PathEntry {
-        if (path < first_entry or path == untracked) return null;
+        if (path < first_entry or path >= first_tree) return null;
         return &self.entries.items[path - first_entry];
     }
 

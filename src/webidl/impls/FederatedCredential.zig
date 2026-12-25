@@ -10,9 +10,6 @@ const std = @import("std");
 
 pub const State = interfaces.FederatedCredential.State;
 
-/// 4.1 `provider` and `protocol` (credentials.stored.Provider); copied.
-pub const construction_args = .{"federated"};
-
 pub const InternalState = struct {
     pub const embedded_in_state = true;
 
@@ -22,18 +19,8 @@ pub const InternalState = struct {
 };
 const Own = runtime.OwnState(State, InternalState);
 
-pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime Made: type, args: anytype) !void {
-    if (comptime !@hasField(@TypeOf(args), "federated")) {
-        Own.createFor(Made, instance).* = .{};
-        return;
-    }
-    const allocator = runtime.allocatorOf(instance);
-    const given: credentials.stored.Provider = args.federated;
-    const provider = try allocator.dupe(u8, given.provider);
-    errdefer allocator.free(provider);
-    const protocol = if (given.protocol) |protocol| try allocator.dupe(u8, protocol) else null;
-    // (Nothing fails from here on.)
-    Own.createFor(Made, instance).* = .{ .provider = provider, .protocol = protocol };
+pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime Made: type, _: anytype) !void {
+    Own.createFor(Made, instance).* = .{};
 }
 
 pub fn deinitOwn(instance: *runtime.Instance) void {
@@ -43,8 +30,13 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
     Own.remove(instance);
 }
 
-pub fn call_constructor(ctx: runtime.Context, data: dictionaries.FederatedCredentialInit) !*runtime.Instance {
-    return credentials.stored.federatedOfData(ctx, data);
+/// 4.2, "Create a FederatedCredential from FederatedCredentialInit".
+pub fn call_constructor(instance: *runtime.Instance, data: dictionaries.FederatedCredentialInit) !void {
+    try credentials.stored.checkFederated(data);
+    try credentials.user_data.begin(instance, .{ .id = data.base.id, .type = "federated", .name = data.name orelse "", .icon_url = data.iconURL orelse "" });
+    const own = Own.get(instance) orelse return error.InvalidStateError;
+    own.provider = try runtime.allocatorOf(instance).dupe(u8, data.provider);
+    own.protocol = if (data.protocol) |protocol| try runtime.allocatorOf(instance).dupe(u8, protocol.asSlice()) else null;
 }
 
 pub fn get_provider(instance: *runtime.Instance) anyerror!runtime.USVString {

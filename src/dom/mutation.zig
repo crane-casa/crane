@@ -4755,10 +4755,11 @@ inline fn customElementStepsDueConnected(node: *const NodeBase) bool {
     }
 }
 
-/// Whether a definition may be for `node`, an element in the "undefined" state: by its name, or by the is value that one of a static name has.
+/// Whether a definition may be for `node`, an element in the "undefined" state: by its name, or by the is value that one of a static name has. Or whether its
+/// registry wants to know of it as of one that waits (dom.waiting_elements).
 inline fn mayBeDefined(node: *const NodeBase) bool {
     const name = element_data.ofElement(node).name;
-    if (name.is_static or name.defined) return true;
+    if (name.is_static or name.defined or name.listed) return true;
     if (builtin.mode == .debug) invariant.assert(custom_elements.lookup(interfaces.Element.get_customElementRegistry(node.instance()) catch null, name.namespace_uri, name.local_name, null) == null, @src());
     return false;
 }

@@ -16,6 +16,13 @@ const std = @import("std");
 /// "The normalized key value for a raw key key": the table's second column
 /// for a WebDriver key code, else the key itself (UTF-8, borrowed from
 /// `raw` or static).
+///
+/// Departure from the table, which has "Return" for U+E006, Selenium's
+/// `Keys.RETURN`: UI Events has no such key, no page asks for one, and what a
+/// key does is Enter's. Firefox's table (remote/shared/webdriver/
+/// KeyData.sys.mjs) and WPT's own tests (webdriver/tests/support/keys.py)
+/// have "Enter"; Chromium's Element Send Keys sends it (GitHub #1389, [ruling
+/// cmds1-22]; docs/deviations.md).
 pub fn normalizedKey(raw: u21, raw_utf8: []const u8) []const u8 {
     return switch (raw) {
         0xE000 => "Unidentified",
@@ -24,8 +31,7 @@ pub fn normalizedKey(raw: u21, raw_utf8: []const u8) []const u8 {
         0xE003 => "Backspace",
         0xE004 => "Tab",
         0xE005 => "Clear",
-        0xE006 => "Return",
-        0xE007 => "Enter",
+        0xE006, 0xE007 => "Enter",
         0xE008, 0xE050 => "Shift",
         0xE009, 0xE051 => "Control",
         0xE00A, 0xE052 => "Alt",
@@ -209,12 +215,12 @@ pub fn isModifier(raw: u21) bool {
 /// code; 0 when there is none.
 pub fn keyCode(key: []const u8, key_code: ?[]const u8) u32 {
     const named = [_]struct { []const u8, u32 }{
-        .{ "Cancel", 3 },    .{ "Backspace", 8 },   .{ "Tab", 9 },        .{ "Clear", 12 },
-        .{ "Enter", 13 },    .{ "Return", 13 },     .{ "Shift", 16 },     .{ "Control", 17 },
-        .{ "Alt", 18 },      .{ "Pause", 19 },      .{ "Escape", 27 },    .{ "PageUp", 33 },
-        .{ "PageDown", 34 }, .{ "End", 35 },        .{ "Home", 36 },      .{ "ArrowLeft", 37 },
-        .{ "ArrowUp", 38 },  .{ "ArrowRight", 39 }, .{ "ArrowDown", 40 }, .{ "Insert", 45 },
-        .{ "Delete", 46 },   .{ "Help", 47 },       .{ "Meta", 91 },      .{ "ZenkakuHankaku", 244 },
+        .{ "Cancel", 3 },      .{ "Backspace", 8 },  .{ "Tab", 9 },              .{ "Clear", 12 },
+        .{ "Enter", 13 },      .{ "Shift", 16 },     .{ "Control", 17 },         .{ "Alt", 18 },
+        .{ "Pause", 19 },      .{ "Escape", 27 },    .{ "PageUp", 33 },          .{ "PageDown", 34 },
+        .{ "End", 35 },        .{ "Home", 36 },      .{ "ArrowLeft", 37 },       .{ "ArrowUp", 38 },
+        .{ "ArrowRight", 39 }, .{ "ArrowDown", 40 }, .{ "Insert", 45 },          .{ "Delete", 46 },
+        .{ "Help", 47 },       .{ "Meta", 91 },      .{ "ZenkakuHankaku", 244 },
     };
     for (named) |entry| if (std.mem.eql(u8, key, entry[0])) return entry[1];
     if (key.len > 1 and key[0] == 'F') {
@@ -241,6 +247,7 @@ test "normalized key values" {
     try std.testing.expectEqualStrings("Backspace", normalizedKey(0xE003, "\u{E003}"));
     try std.testing.expectEqualStrings("Shift", normalizedKey(0xE050, "\u{E050}"));
     try std.testing.expectEqualStrings(" ", normalizedKey(0xE00D, "\u{E00D}"));
+    try std.testing.expectEqualStrings("Enter", normalizedKey(0xE006, "\u{E006}"));
     try std.testing.expectEqualStrings("a", normalizedKey('a', "a"));
     try std.testing.expectEqualStrings("\u{E0FF}", normalizedKey(0xE0FF, "\u{E0FF}"));
 }
@@ -350,7 +357,9 @@ test "normalizedKey matches WebDriver's normalized key value table" {
         var spans: [4][]const u8 = undefined;
         if (codeSpans(line, &spans) != 2) continue;
         const raw = cellCodePoint(spans[0]) orelse return error.TestUnexpectedCell;
-        try std.testing.expectEqualStrings(unquote(spans[1]), normalizedKey(raw, ""));
+        // The one key that is told by another name (`normalizedKey`).
+        const wanted = if (raw == 0xE006) "Return" else normalizedKey(raw, "");
+        try std.testing.expectEqualStrings(unquote(spans[1]), wanted);
         checked += 1;
     }
     try std.testing.expect(checked > 60);

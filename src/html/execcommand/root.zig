@@ -42,6 +42,7 @@ const interfaces = @import("interfaces");
 const dictionaries = @import("dictionaries");
 const webidl = @import("webidl");
 const dom = @import("dom");
+const text_input_event = @import("../text_input_event.zig");
 
 pub const common = @import("common.zig");
 pub const whitespace = @import("whitespace.zig");
@@ -245,6 +246,17 @@ pub const Command = enum {
         };
     }
 
+    /// What the user puts in with it, as `textInput` tells it: the text, or
+    /// "\n" for a new line; null for a command that puts in none (UI Events'
+    /// algorithms, "fire key input events" steps 4.3-4.6).
+    fn typedText(self: Command, value: []const u8) ?[]const u8 {
+        return switch (self) {
+            .insert_text => value,
+            .insert_line_break, .insert_paragraph => "\n",
+            else => null,
+        };
+    }
+
     /// The commands Blink runs as TypingCommands - from a key and from
     /// execCommand alike (editor_command.cc ExecuteInsertText, ExecuteDelete,
     /// ExecuteForwardDelete, ExecuteInsertLineBreak,
@@ -270,6 +282,10 @@ fn beginEdit(document: *Instance, scratch: std.mem.Allocator) !?Edit {
 /// some editing host is an inclusive ancestor of both - and, for a command
 /// that must not be enabled in a plaintext-only editing host, that host is
 /// not one.
+///
+/// And the document is on screen, where it is a frame's: Chrome and Firefox
+/// enable none of them in the document of a frame that has no box (GitHub
+/// #787), which has no caret; Chrome none in a frame that something skips.
 fn isEnabledIn(edit: *Edit, command: Command) !bool {
     // "Among commands defined in this specification, those listed in
     // Miscellaneous commands are always enabled, except for the cut command
@@ -281,7 +297,7 @@ fn isEnabledIn(edit: *Edit, command: Command) !bool {
     if (!try common.isEditableOrEditingHost(end.node)) return false;
     const host = (try affectedEditingHostOf(start.node, end.node)) orelse return false;
     if (!command.enabledInPlaintextOnly() and try isPlaintextOnly(host)) return false;
-    return true;
+    return dom.style.documentIsShown(edit.document);
 }
 
 /// Whether the editing host `host` is in the plaintext-only state - the
@@ -416,6 +432,10 @@ pub fn execCommand(document: *Instance, command: Command, value: []const u8) boo
         else
             value;
         if (@import("../user_input.zig").execInsertIntoTextControl(document, text, command.inputType())) |ran| return ran;
+    }
+    // A line break and a paragraph are one there: the next line.
+    if (command == .insert_line_break or command == .insert_paragraph) {
+        if (@import("../user_input.zig").execBreakLineInTextControl(document, command.inputType())) |ran| return ran;
     }
     // And delete and forwardDelete delete in its editor.
     if (command == .delete or command == .forward_delete) {
@@ -815,7 +835,9 @@ pub fn insertFromPaste(document: *Instance, markup: ?[]const u8, text: ?[]const 
     const host = (affectedEditingHost(&edit) catch null) orelse return false;
     if (!fireInputEventWith(host, "beforeinput", "insertFromPaste", null, data_transfer, selectionTargetRange(&edit))) return true;
     if (!isConnected(host)) return true;
-    // A beforeinput listener may have moved or removed the selection.
+    // Its data is the beforeinput's, null, and so the empty string.
+    if (!text_input_event.fire(host, "") or !isConnected(host)) return true;
+    // A listener may have moved or removed the selection.
     if (!(isEnabledIn(&edit, command) catch false)) return true;
     const affected = (affectedEditingHost(&edit) catch null) orelse return true;
     // A paste is its own step (Blink's ReplaceSelectionCommand), not typing.
@@ -847,7 +869,8 @@ pub fn insertFromDrop(document: *Instance, text: []const u8, data_transfer: ?*In
     const host = (affectedEditingHost(&edit) catch null) orelse return false;
     if (!fireInputEventWith(host, "beforeinput", "insertFromDrop", null, data_transfer, selectionTargetRange(&edit))) return true;
     if (!isConnected(host)) return true;
-    // A beforeinput listener may have moved or removed the selection.
+    if (!text_input_event.fire(host, "") or !isConnected(host)) return true;
+    // A listener may have moved or removed the selection.
     if (!(isEnabledIn(&edit, .insert_text) catch false)) return true;
     const affected = (affectedEditingHost(&edit) catch null) orelse return true;
     // A drop is its own step, not typing (Blink's DragController::
@@ -902,6 +925,7 @@ fn commandByKey(target: *Instance, command: Command, value: []const u8) void {
     const host = (affectedEditingHost(&edit) catch null) orelse return;
     if (!fireInputEventWith(host, "beforeinput", command.inputType(), command.inputData(value), null, selectionTargetRange(&edit))) return;
     if (!isConnected(host)) return;
+    if (command.typedText(value)) |text| if (!text_input_event.fire(host, text) or !isConnected(host)) return;
     if (!(isEnabledIn(&edit, command) catch false)) return;
     const affected = (affectedEditingHost(&edit) catch null) orelse return;
     const result = runRecorded(&edit, command, value, affected) catch |err| {

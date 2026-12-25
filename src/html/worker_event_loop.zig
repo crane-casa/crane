@@ -23,8 +23,9 @@
 //!    asynchronous WebAssembly compile settling its promise);
 //! 4. this thread's fetches in flight;
 //! 5. with nothing queued, a wait: until the next timer, a post or a notify
-//!    since the turn began, or - while the engine or the network has work
-//!    in flight that will not post - at most a millisecond;
+//!    since the turn began, or - while the engine has work in flight that
+//!    will not post - at most a millisecond, or as long as this thread's
+//!    fetches say (AgentFetches.sleepBoundMs);
 //! 6. the timers that came due, then a checkpoint.
 //!
 //! Before step 1, the worker's DevTools sessions' tasks run, from its
@@ -306,14 +307,16 @@ pub const WorkerEventLoop = struct {
         }
         // 4c. Nothing else is runnable: the background tasks of the worker's
         // scheduler.
+        var ran_behind = false;
         if (self.scheduled.any(.behind)) {
             @branchHint(.unlikely);
-            if (self.runBehind()) did_work = true;
+            ran_behind = self.runBehind();
+            if (ran_behind) did_work = true;
             if (!self.link.runsTasks()) return did_work;
         }
 
         // 5. Nothing queued: wait for a post, the next timer, or - with work
-        // in flight that will not post - a slice. Not while the inspector
+        // in flight that will not post - a slice (`waitBound`). Not while the inspector
         // channel holds a task: DevTools posts to the channel before it
         // posts the wake to the sink, so the wake of a task posted after
         // step 0 took the channel may already be gone, taken and run by
@@ -321,8 +324,10 @@ pub const WorkerEventLoop = struct {
         // command never answered; tests/html/workers/
         // worker_inspector_wake_test.zig). waitForDebugger checks the
         // same way. A worker with no DevTools relay has no channel
-        // (`inspector` null): this reads the field and goes on.
-        if (self.tasks.items.len == 0 and self.scheduled.count() == 0 and !self.inspectorHasPosted()) {
+        // (`inspector` null): this reads the field and goes on. Nor in a turn
+        // that ran a task of 4c, which may have done what a fetch waits for
+        // after the look at the fetches (4).
+        if (!ran_behind and self.tasks.items.len == 0 and self.scheduled.count() == 0 and !self.inspectorHasPosted()) {
             const wait_bound = self.waitBound();
             if (comptime builtin.is_test) if (self.probe.before_wait) |hold| hold.call(hold.context);
             if (wait_bound) |bound| {
@@ -402,8 +407,9 @@ pub const WorkerEventLoop = struct {
     }
 
     /// Run what the inspector channel holds, in the order it was posted:
-    /// DevTools tasks, not the worker's (no microtask checkpoint follows -
-    /// none runs script). Whether any ran. Also the script fetch's hand pump,
+    /// DevTools tasks, not the worker's (no microtask checkpoint follows: the
+    /// one that runs script, a Runtime command, has run the microtasks of it -
+    /// engine.inspectorDispatch). Whether any ran. Also the script fetch's hand pump,
     /// before the loop's first turn (worker_host.zig fetchScript).
     pub fn runInspectorTasks(self: *WorkerEventLoop) bool {
         const channel = self.inspector orelse return false;
@@ -458,7 +464,6 @@ pub const WorkerEventLoop = struct {
         }
     }
 
-    /// How long a turn may wait (ns): 0 not at all, null with no limit.
     /// The network thread's news for `fetches` wakes this loop's wait (its
     /// TaskSink), from now on: set once per fetches, on its first turn. The
     /// target holds a reference to the sink, which the fetches' scheduler
@@ -479,6 +484,10 @@ pub const WorkerEventLoop = struct {
         sink.release();
     }
 
+    /// How long a turn may wait (ns): 0 not at all, null with no limit - news
+    /// that wakes nobody is then never heard of. docs/event-loop-wake-ups.md
+    /// lists each thing that a turn looks at with what wakes the loop for it:
+    /// a new one needs its row.
     fn waitBound(self: *WorkerEventLoop) ?u64 {
         if (self.sink.hasPosted()) return 0;
         // A tree still waiting for its teardown: the next turn frees more.
@@ -497,8 +506,11 @@ pub const WorkerEventLoop = struct {
         if (self.agent) |agent| if (engine.nextEngineTaskDelay(agent)) |ns| {
             bound = @min(bound orelse ns, ns);
         };
-        const busy = (if (self.fetches) |fetches| fetches.inFlight() > 0 else false) or
-            (if (self.agent) |agent| engine.hasPendingEngineWork(agent) else false);
+        if (self.fetches) |fetches| if (fetches.sleepBoundMs()) |ms| {
+            const ns = ms *| std.time.ns_per_ms;
+            bound = @min(bound orelse ns, ns);
+        };
+        const busy = if (self.agent) |agent| engine.hasPendingEngineWork(agent) else false;
         if (busy) bound = @min(bound orelse busy_slice_ns, busy_slice_ns);
         return bound;
     }

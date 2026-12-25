@@ -16,41 +16,30 @@ const Allocator = std.mem.Allocator;
 const Instance = runtime.Instance;
 const exception_text = runtime.exception_text;
 
-/// 3.3.5: "Create a PasswordCredential from PasswordCredentialData".
-pub fn passwordOfData(realm: runtime.Context, data: dictionaries.PasswordCredentialData) !*Instance {
-    // 2. (Of the origin where it is given: specs/supplementary/credential-origin.idl.)
+/// What a PasswordCredential is made with: the data itself (3.3.5, "Create a PasswordCredential from PasswordCredentialData"), or what a form
+/// says of its fields (3.3.4). BORROWED from `args`, or `arena`'s.
+pub fn passwordData(arena: Allocator, realm: runtime.Context, args: interfaces.PasswordCredential.ConstructorArgs) !dictionaries.PasswordCredentialData {
+    const data = switch (args) {
+        .PasswordCredentialData => |data| data,
+        .HTMLFormElement => |form| try dataOfForm(arena, realm, form),
+    };
+    // 3.3.5 step 2. (Of the origin where it is given: specs/supplementary/credential-origin.idl.)
     try refuseEmpty(&.{ .{ "id", data.base.id }, .{ "origin", data.origin orelse "-" }, .{ "password", data.password } });
-    // 1, 3-4.
-    return interfaces.PasswordCredential.initWith(realm.allocator, realm, .{
-        .credential = client.Credential{ .id = data.base.id, .type = "password", .name = data.name orelse "", .icon_url = data.iconURL orelse "" },
-        .password = data.password,
-    });
+    return data;
 }
 
-/// 4.2: "Create a FederatedCredential from FederatedCredentialInit".
-pub fn federatedOfData(realm: runtime.Context, data: dictionaries.FederatedCredentialInit) !*Instance {
-    // 2.
+/// 4.2 step 2 of "Create a FederatedCredential from FederatedCredentialInit".
+pub fn checkFederated(data: dictionaries.FederatedCredentialInit) !void {
     try refuseEmpty(&.{ .{ "id", data.base.id }, .{ "origin", data.origin orelse "-" }, .{ "provider", data.provider } });
-    // 1, 3-4.
-    return interfaces.FederatedCredential.initWith(realm.allocator, realm, .{
-        .credential = client.Credential{ .id = data.base.id, .type = "federated", .name = data.name orelse "", .icon_url = data.iconURL orelse "" },
-        .federated = Provider{ .provider = data.provider, .protocol = if (data.protocol) |protocol| protocol.asSlice() else null },
-    });
 }
-
-/// What a FederatedCredential is made with beside `client.Credential`.
-pub const Provider = struct { provider: []const u8, protocol: ?[]const u8 };
 
 /// "If any of the following are the empty string, throw a TypeError exception."
 fn refuseEmpty(values: []const struct { []const u8, []const u8 }) error{TypeError}!void {
     for (values) |value| if (value[1].len == 0) return exception_text.failWith(error.TypeError, "'{s}' must not be empty.", .{value[0]});
 }
 
-/// 3.3.4: "Create a PasswordCredential from an HTMLFormElement", for a page of `realm`, whose origin is the credential's.
-pub fn passwordOfForm(realm: runtime.Context, form: *Instance) !*Instance {
-    var arena_state: std.heap.ArenaAllocator = .init(realm.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
+/// 3.3.4: "Create a PasswordCredential from an HTMLFormElement", as far as its data, for a page of `realm`, whose origin is the credential's.
+fn dataOfForm(arena: Allocator, realm: runtime.Context, form: *Instance) !dictionaries.PasswordCredentialData {
     // 1-2.
     const global = dom.global_settings.liveGlobalOf(realm) orelse return error.InvalidStateError;
     var data: dictionaries.PasswordCredentialData = .{ .base = .{ .id = "" }, .origin = try client.originOf(arena, global), .password = "" };
@@ -94,7 +83,7 @@ pub fn passwordOfForm(realm: runtime.Context, form: *Instance) !*Instance {
         }
     }
     // 7-9.
-    return passwordOfData(realm, data);
+    return data;
 }
 
 /// The autofill detail tokens that 3.3.4 step 6.4 asks for.

@@ -17,15 +17,19 @@
 //! else. It never changes what a program computes, and no check goes with it.
 //!
 //!   counted_profile optimize [--profile=<file> --indexed=<out> --report=<out> --least=<percent> | --record=<out>]
-//!                            [--code=<LLVM code>...] [--taken=<out> --library=<file>...]
+//!                            [--code=<LLVM code>...] [--library=<file>...] [--taken=<out>] [--format=elf|macho]
 //!                            -- <the linker and its arguments>
 //!       the step that optimizes a program at its link, with a profile: the
 //!       counts are handed over, and the report says how much of the profile
 //!       the program still has, and that it is to be recorded again when that
 //!       is less than --least; or for the recording program: each block gets
 //!       its counter, and the names of the program's functions are written.
-//!       With --taken the program is a Mach-O one (`Unread`): the linker is
-//!       told what those libraries take from it (taken_symbols.zig)
+//!       With --taken the linker is told what those libraries take from the
+//!       program (taken_symbols.zig), and that file has the names. Of every
+//!       program the objects that come of it are read: none may show the last
+//!       link a function of the program's own under a name of a library's.
+//!       A Mach-O program (--format=macho; else it is ELF) is one of which
+//!       the linker makes the objects and nothing more (`Unread`)
 //!   counted_profile check <report> [--warn=true]
 //!       says the report: exit 1 when there is no profile or it is to be
 //!       recorded again, with --warn 0
@@ -799,6 +803,7 @@ fn runOptimize(gpa: Allocator, arena: Allocator, io: Io, all: []const []const u8
     var command: std.ArrayList([]const u8) = .empty;
     try command.appendSlice(arena, all[divide + 1 ..]);
 
+    const format = if (option(args, "format")) |name| std.meta.stringToEnum(taken_symbols.Format, name) orelse fail("--format=: elf or macho, not {s}", .{name}) else .elf;
     const profile_path = option(args, "profile");
     const record_path = option(args, "record");
     if (profile_path != null and record_path != null) fail("optimize: either --profile= or --record=", .{});
@@ -838,22 +843,21 @@ fn runOptimize(gpa: Allocator, arena: Allocator, io: Io, all: []const []const u8
         try writeIndexed(gpa, fitted.records, &bytes.writer);
         write(io, indexed_path, bytes.written());
         try command.appendSlice(arena, &with_counts);
-        if (option(args, "taken") == null) try command.appendSlice(arena, &apart_with_counts);
+        if (format == .elf) try command.appendSlice(arena, &apart_with_counts);
         try command.appendSlice(arena, &.{ "-mllvm", try std.fmt.allocPrint(arena, "-pgo-test-profile-file={s}", .{indexed_path}) });
     }
 
-    var unread: ?Unread = null;
+    var taken: taken_symbols.Taken = .{};
+    for (args) |arg| if (std.mem.cutPrefix(u8, arg, "--library=")) |library|
+        taken.add(arena, read(arena, io, library)) catch |err| fail("{s}: {t}", .{ library, err });
     if (option(args, "taken")) |path| {
-        var taken: taken_symbols.Taken = .{};
-        for (args) |arg| if (std.mem.cutPrefix(u8, arg, "--library=")) |library|
-            taken.add(arena, read(arena, io, library)) catch |err| fail("{s}: {t}", .{ library, err });
         var text: Io.Writer.Allocating = .init(arena);
         var at: usize = 0;
-        while (taken.next(&at)) |name| try text.writer.print("-u\n{s}\n", .{name});
+        while (taken.next(&at, format)) |name| try text.writer.print("-u\n{s}\n", .{name});
         write(io, path, text.written());
         try command.append(arena, try std.fmt.allocPrint(arena, "@{s}", .{path}));
-        unread = .{};
     }
+    var unread: ?Unread = if (format == .macho) .{} else null;
 
     var child = std.process.spawn(io, .{ .argv = command.items, .stdin = .ignore, .stderr = .pipe }) catch |err| fail("{s}: {t}", .{ command.items[0], err });
     var refused: std.StringHashMapUnmanaged(void) = .empty;
@@ -877,6 +881,11 @@ fn runOptimize(gpa: Allocator, arena: Allocator, io: Io, all: []const []const u8
     };
     if (code != 0) {
         if (unread == null or !unread.?.isAll(code) or !try wroteItsObjects(arena, io, command.items)) return code;
+    }
+    for (try objectsOf(arena, command.items)) |path| {
+        const seen = taken.exposedBy(arena, read(arena, io, path)) catch |err| fail("{s}: {t}", .{ path, err });
+        for (seen) |name| std.debug.print("counted_profile: {s} shows {s} to the last link, and a library uses or has it too: the link could give the library this one, whose arguments the optimizer may have changed (tools/release/taken_symbols.zig; GitHub #1394)\n", .{ path, name });
+        if (seen.len > 0) return 1;
     }
     if (profile) |p| {
         const least = std.fmt.parseFloat(f64, need(args, "least")) catch fail("--least=: a number", .{});
@@ -910,16 +919,22 @@ const Unread = struct {
     }
 };
 
+/// The objects that `command`, a link, is to write.
+fn objectsOf(arena: Allocator, command: []const []const u8) ![]const []const u8 {
+    const first = option(command, "lto-obj-path") orelse return &.{};
+    const paths = try arena.alloc([]const u8, std.fmt.parseInt(usize, option(command, "lto-partitions") orelse "1", 10) catch return &.{});
+    for (paths, 0..) |*path, i| path.* = if (i == 0) first else try std.fmt.allocPrint(arena, "{s}{d}", .{ first, i });
+    return paths;
+}
+
 /// Whether every object is there that `command`, a link, was to write.
 fn wroteItsObjects(arena: Allocator, io: Io, command: []const []const u8) !bool {
-    const first = option(command, "lto-obj-path") orelse return false;
-    const parts = std.fmt.parseInt(usize, option(command, "lto-partitions") orelse "1", 10) catch return false;
-    for (0..parts) |i| {
-        const path = if (i == 0) first else try std.fmt.allocPrint(arena, "{s}{d}", .{ first, i });
+    const paths = try objectsOf(arena, command);
+    for (paths) |path| {
         const stat = Io.Dir.cwd().statFile(io, path, .{}) catch return false;
         if (stat.size == 0) return false;
     }
-    return true;
+    return paths.len > 0;
 }
 
 fn runRecord(init: std.process.Init, args: []const []const u8) !u8 {

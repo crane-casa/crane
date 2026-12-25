@@ -538,6 +538,26 @@ pub fn perspectiveNeedsBox(position: *const Position) bool {
     return false;
 }
 
+/// The used `perspective-origin` of an element whose reference box is `box`, from its corner across and down; null for one that is no computed
+/// position.
+pub fn usedPerspectiveOrigin(position: *const Position, allocator: Allocator, box: [2]f64) Allocator.Error!?[2]f64 {
+    if (position.data != .computed) return null;
+    var out: [2]f64 = undefined;
+    for (position.data.computed, box, &out) |offset, size, *used| {
+        const from_edge = switch (offset.value) {
+            .length => |length| if (length.unit == .percent) length.value * size / 100 else length.value,
+            .calculation => |expression| calculated: {
+                const computed = try expression.compute(allocator, .{ .percentage_basis = size });
+                defer computed.unref();
+                break :calculated (computed.computedNumber() orelse return null).value;
+            },
+            else => return null,
+        };
+        used.* = if (offset.complement) size - from_edge else from_edge;
+    }
+    return out;
+}
+
 /// `serializePerspectiveOrigin` for an element whose reference box is `box`,
 /// across and down.
 pub fn serializePerspectiveUsed(position: *const Position, box: [2]f64, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {

@@ -19,13 +19,16 @@ pub const ImplError = error{
 pub const InternalState = struct {
     /// Nothing to end (dom.plain_teardown).
     pub const plain_teardown: @import("dom").plain_teardown.Level = .nothing;
-    /// Its document has HTML in a drawing from now on (dom.svg_geometry `isDrawable`).
-    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionSteps };
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &inserted };
 };
 
-fn insertionSteps(node: *dom.NodeBase) bool {
-    if (node.node_type != dom.NodeBase.ELEMENT_NODE or node.instance().vtable != &SVGForeignObjectElement.vtable) return false;
-    node.noteInDocument("foreign_objects_seen");
+/// Its document's drawings may show one from here on (dom.layout_source `foreignObjectsBegin`; SVG 2 12.1, GitHub #1117).
+fn inserted(node: *dom.NodeBase) bool {
+    const data = dom.element_data.ofNode(node) orelse return false;
+    if (!data.name.is(.svg, "foreignObject")) return false;
+    const document = node.documentBase() orelse return false;
+    if (document.documentBits().foreign_objects_seen) return false;
+    dom.layout_source.foreignObjectsBegin(document);
     return true;
 }
 

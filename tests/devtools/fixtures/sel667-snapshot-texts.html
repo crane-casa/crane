@@ -1,0 +1,26 @@
+<!doctype html><title>Texts</title><style>
+* { margin: 0 } html { scrollbar-width: none } body { font: 16px/20px "Liberation Sans", Arial, sans-serif; width: 200px }
+.b::before { content: "Before " } .b::after { content: " after it" }
+</style><p>The quick brown fox jumps over the lazy dog, <b>and does it</b> again and again.</p>
+<p>  lead   and   trail  </p>
+<pre style="font: inherit">one
+two  three
+
+four
+</pre>
+<p style="white-space: pre-line">one   two
+  three</p>
+<p style="text-transform: uppercase">some words of more than one line</p>
+<p class=b>text</p>
+<p style="display: none">gone</p><p style="visibility: hidden">hid</p>
+<p>a<br>b<i></i><span> </span>c</p>
+<p>x <i>y</i> </p>
+<p style="width: 60px">un&shy;fold&shy;ing&shy;words</p>
+<p style="width: 60px; overflow-wrap: anywhere">incomprehensibilities</p>
+<p style="width: 60px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">cut off by the box</p>
+<p style="font-size: 0">a&#x1F600;b  c</p>
+<div><button>push it</button></div>
+<div style="width: 50px; transform: scale(2); transform-origin: 0 0">big</div>
+<div id=s style="height: 30px; overflow: auto; scrollbar-width: none"><p>scrolled</p><p>under <a href="#">a link</a></p></div>
+<div style="position: absolute; top: 700px; left: 300px; width: 100px; height: 900px">far</div>
+<script>document.getElementById('s').scrollTop = 15; scrollTo(0, 40)</script>

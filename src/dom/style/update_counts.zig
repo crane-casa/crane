@@ -61,7 +61,8 @@ pub const GenerationCause = enum(u4) {
     svg_animation,
     /// A script property registration (registerProperty).
     registered_property,
-    /// The page's supported color schemes (HTML 4.2.5.1's re-run).
+    /// The page's supported color schemes (HTML 4.2.5.1's re-run), or the
+    /// colors that its body names for its links (15.3.2).
     color_schemes,
     /// The page's default language (HTML 4.2.5.3's pragma).
     language,
@@ -70,6 +71,8 @@ pub const GenerationCause = enum(u4) {
     /// A slot assignment change with no room for the slot version
     /// (moveSlotVersion's fallback).
     slot_fallback,
+    /// The frame that the document is in was hidden or shown (observeFrame).
+    frame_shown,
 };
 
 pub const generation_cause_count = @typeInfo(GenerationCause).@"enum".field_names.len;
@@ -109,6 +112,7 @@ pub const Cause = enum(u8) {
     language,
     view_transition,
     slot_fallback,
+    frame_shown,
     /// The generation moved with no cause recorded (a move before the
     /// document's rare state existed); a test pins it at 0 for every site.
     generation_other,

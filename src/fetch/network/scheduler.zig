@@ -198,6 +198,9 @@ pub const NetworkScheduler = struct {
     /// How many `pump`s are running: a client's callback may pump again
     /// (a nested wait). Only the outermost gives delivered buffers back.
     pump_depth: u32 = 0,
+    /// What another thread than the network's tells of what it has for the
+    /// agent: it wakes whom the network wakes (`setWake`).
+    waker: Waker = .{},
 
     /// A wake target: the agent's event loop, whose wait the network ends
     /// when it has something for the agent (`WakeTarget`).
@@ -228,6 +231,7 @@ pub const NetworkScheduler = struct {
     /// the wake target go; end this scheduler's own network thread, if it
     /// made one.
     pub fn deinit(self: *NetworkScheduler) void {
+        self.waker.set(null);
         while (self.jobs.items.len > 0) self.cancel(self.jobs.items[self.jobs.items.len - 1]);
         self.jobs.deinit(self.allocator);
         if (self.port) |port| {
@@ -244,6 +248,7 @@ pub const NetworkScheduler = struct {
     /// Who to wake when the network has something for this agent (null:
     /// no one); the previous target is let go.
     pub fn setWake(self: *NetworkScheduler, target: ?Wake) void {
+        self.waker.set(target);
         if (self.port) |port| return port.setWake(target);
         if (self.wake) |old| if (old.release) |release| release(old.context);
         self.wake = target;
@@ -468,10 +473,20 @@ pub const NetworkScheduler = struct {
     /// ran.
     pub fn pump(self: *NetworkScheduler) bool {
         const port = self.port orelse return false;
+        // News that there was no memory to list, or to take, last time: any
+        // transfer may have it.
+        if (port.left_behind.load(.acquire)) {
+            @branchHint(.unlikely);
+            port.left_behind.store(false, .release);
+            for (self.jobs.items) |job| port.listAgain(job.exchange);
+        }
         var news: std.ArrayListUnmanaged(*Exchange) = .empty;
         defer news.deinit(self.allocator);
         // Out of memory: the news stays listed for the next pump.
-        port.take(&news, self.allocator) catch return false;
+        port.take(&news, self.allocator) catch {
+            port.left_behind.store(true, .release);
+            return false;
+        };
         self.pump_depth += 1;
         defer self.pump_depth -= 1;
         var delivered = false;
@@ -489,6 +504,14 @@ pub const NetworkScheduler = struct {
             ex.release();
         }
         return delivered;
+    }
+
+    /// Whether news waits that nothing tells of again: there was no memory
+    /// to list it or to take it. The loop asks for it again by itself, after
+    /// a while (`AgentFetches.sleepBoundMs`).
+    pub fn leftNewsBehind(self: *const NetworkScheduler) bool {
+        const port = self.port orelse return false;
+        return port.left_behind.load(.acquire);
     }
 
     /// One thing `ex` has for `job`'s client. Whether it delivered one.
@@ -544,6 +567,7 @@ pub const NetworkScheduler = struct {
                     // pump.
                     ex.taken.appendSlice(ex.allocator, ex.body.items) catch {
                         unlock(&ex.mutex);
+                        ex.port.left_behind.store(true, .release);
                         return false;
                     };
                     ex.body.clearRetainingCapacity();
@@ -633,6 +657,32 @@ pub const WakeTarget = struct {
     release: ?*const fn (context: *anyopaque) void = null,
 };
 
+/// How a thread other than the network's says that it has something for an
+/// agent: a service worker's answer, or a piece of a body that crosses threads
+/// (service_worker_fetch.zig). It wakes whom the network wakes, the agent's
+/// event loop, which then asks each of its fetches (`AgentFetches.pump`).
+///
+/// The agent's scheduler has it, and whoever tells borrows it: under a lock of
+/// its own, beneath which the agent takes it back before its scheduler ends.
+pub const Waker = struct {
+    mutex: std.Io.Mutex = .init,
+    /// BORROWED: the scheduler, or its port, holds the reference.
+    target: ?WakeTarget = null,
+
+    /// From any thread.
+    pub fn wake(self: *Waker) void {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        if (self.target) |t| t.wake(t.context);
+    }
+
+    fn set(self: *Waker, target: ?WakeTarget) void {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        self.target = target;
+    }
+};
+
 /// An agent scheduler's door from the network thread: the exchanges with
 /// news since the agent last looked, in the order the news came.
 pub const Port = struct {
@@ -655,6 +705,9 @@ pub const Port = struct {
     /// run (browser/event_loop.zig `runBetweenTasks`; GH #220). Cleared by
     /// `take`, which takes every news with it.
     navigation_news: std.atomic.Value(u32) = .init(0),
+    /// There is news that is not listed, or was not taken, for want of
+    /// memory: the next pump looks at every transfer of the agent's.
+    left_behind: std.atomic.Value(bool) = .init(false),
 
     pub fn create(allocator: Allocator) Allocator.Error!*Port {
         const self = try allocator.create(Port);
@@ -709,19 +762,34 @@ pub const Port = struct {
             unlock(&self.mutex);
             return;
         }
-        self.ready.append(self.allocator, ex.retain()) catch {
-            // Out of memory: not listed now; the next news lists it.
-            unlock(&self.mutex);
-            ex.release();
-            return;
-        };
-        ex.listed = true;
-        if (ex.navigation) self.navigation_news.store(1, .release);
-        const first = self.ready.items.len == 1;
+        // Out of memory it is not listed: the agent is told so, and its next
+        // pump lists it.
+        const first = !self.list(ex) or self.ready.items.len == 1;
         const target = self.target;
         if (first) if (target) |t| t.wake(t.context);
         unlock(&self.mutex);
         self.bump();
+    }
+
+    /// The agent: `ex` may have news that is not listed (`left_behind`). It
+    /// is asked for by the pump that calls this, so nobody is woken.
+    fn listAgain(self: *Port, ex: *Exchange) void {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        if (!self.closed and !ex.listed) _ = self.list(ex);
+    }
+
+    /// Under `mutex`: `ex`, with a reference, at the end of `ready`. False
+    /// when there is no memory for it (`left_behind`).
+    fn list(self: *Port, ex: *Exchange) bool {
+        self.ready.append(self.allocator, ex) catch {
+            self.left_behind.store(true, .release);
+            return false;
+        };
+        _ = ex.retain();
+        ex.listed = true;
+        if (ex.navigation) self.navigation_news.store(1, .release);
+        return true;
     }
 
     fn bump(self: *Port) void {

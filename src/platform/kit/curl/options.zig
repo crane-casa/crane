@@ -337,8 +337,9 @@ pub fn freshConnect(handle: *anyopaque) void {
 }
 
 /// `headers` (a curl_slist, which stays the caller's and outlives the
-/// transfer) go with the CONNECT that opens the transfer's tunnel through a
-/// proxy, and not with the request: no header of the one goes with the other.
+/// transfer) are for the transfer's proxy alone: they go with the CONNECT that
+/// opens a tunnel through it, or with a request that it answers itself, and to
+/// no site.
 pub fn setProxyHeaders(handle: *anyopaque, headers: *anyopaque) void {
     _ = curl_easy_setopt(handle, CURLOPT_HEADEROPT, CURLHEADER_SEPARATE);
     _ = curl_easy_setopt(handle, CURLOPT_PROXYHEADER, headers);

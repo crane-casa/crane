@@ -39,7 +39,7 @@ fn pressEnter(page: helpers.Page) !void {
 /// puts it there.
 fn insertText(page: helpers.Page, text: []const u8) !void {
     const document = try documentOf(page);
-    try std.testing.expectEqual(@as(?bool, true), user_input.execInsertIntoTextControl(document, text, "insertText"));
+    try std.testing.expectEqual(@as(?bool, true), user_input.insertIntoTextControl(document, text));
 }
 
 fn typeKey(page: helpers.Page, character: []const u8) !void {

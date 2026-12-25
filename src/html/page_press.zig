@@ -198,7 +198,7 @@ fn startsSelection(hit: *Instance) bool {
 
 /// The place that is nearest to `point` in `document`, or in `host` where the press was in one.
 fn placeAt(document: *Instance, host: ?*Instance, point: ?pointer_point.Point) ?page_text.Nearest {
-    const at = (point orelse return null).minus(pointer_point.viewportOrigin(document));
+    const at = pointer_point.fromPage(document, point orelse return null);
     const hit = page_text.elementAt(document, at.x, at.y) orelse host orelse (interfaces.Document.get_documentElement(document) catch null) orelse return null;
     const from = if (host) |element| (if (contains(element, hit)) hit else element) else hit;
     if (host == null and !inner_text.isSelectable(from)) return null;
@@ -209,7 +209,7 @@ fn placeAt(document: *Instance, host: ?*Instance, point: ?pointer_point.Point) ?
 /// the edge.
 fn placeFrom(element: *Instance, host: ?*Instance, point: ?pointer_point.Point) ?page_text.Nearest {
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return null;
-    const at = (point orelse return null).minus(pointer_point.viewportOrigin(document));
+    const at = pointer_point.fromPage(document, point orelse return null);
     var found = page_text.nearestIn(element, at.x, at.y) orelse return null;
     const own = editing.editingHostOf(found.position.node) catch null;
     if (own == host) return found;
