@@ -182,7 +182,8 @@ pub const ImportMap = struct {
     ///
     /// STATED DEVIATION (docs/deviations.md): step 6.1.1 drops an entry of the new map's `imports` whose name BEGINS WITH a resolved one, which would
     /// take "/app/helper2" for "/app/helper" and leave the folder "/app/" that says another address for it. The example below the step, step 4.1 for
-    /// the scopes, Chrome 160 and Firefox 162 drop the name itself and the folders that it is in, as here.
+    /// the scopes, Chrome 160 and Firefox 162 drop the name itself and the folders that it is in, as here (Firefox also "lod" for "lodash", as the
+    /// repair that waits upstream has it: whatwg/html#12167).
     pub fn merge(self: *ImportMap, allocator: Allocator, new: *ImportMap, resolved: *const Resolved) error{OutOfMemory}!void {
         defer new.deinit(allocator);
         // Steps 4.1 and 6.

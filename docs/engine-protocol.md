@@ -703,8 +703,12 @@ and a static import's is parseModule's SyntaxError),
 `importMetaUrl` (HostGetImportMetaProperties steps 1-3, import.meta.url),
 `importMetaResolve` (its steps 4-6: the engine makes the builtin
 `import.meta.resolve` beside `url`, does its ToString, and asks the host to
-resolve a module specifier given the module's realm and base URL - null is
-the TypeError), `promiseRejectionTracker` (HostPromiseRejectionTracker, with
+resolve a module specifier given the module's realm and base URL. The answer
+is a `MetaResolution`, OWNED: the URL, or the message of the TypeError, which
+the host has since it alone knows why a name stands for nothing - no import
+map has it, an entry of null, an address outside its folder; the engine makes
+the error and throws it. Null is neither: the host has no memory or no
+settings object, a TypeError in the engine's own words), `promiseRejectionTracker` (HostPromiseRejectionTracker, with
 the rejection reason), `reportPromiseJobException` (HTML HostEnqueuePromiseJob
 step 2.4: a promise job that itself ended with an exception - a capability's
 own reject function threw - with the job's realm; V8: its message listener,

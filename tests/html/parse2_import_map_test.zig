@@ -166,7 +166,7 @@ fn whyANameHasNoAddress() !void {
 }
 
 /// "Merge existing and new import maps". Its step 6.1.1 drops a new name that BEGINS WITH a resolved one; the example below it, and Chrome and
-/// Firefox, drop the name itself and the folders that it is in.
+/// Firefox, drop the name itself and the folders that it is in (docs/deviations.md).
 fn aFurtherMap() !void {
     var page: Page = try .init();
     defer page.deinit();
@@ -180,7 +180,7 @@ fn aFurtherMap() !void {
         .{ "s", "/1/s.js" },
     });
     try page.addMap(
-        \\{ "imports": { "a": "/2/a.js", "a/": "/2/a/", "ab": "/2/ab.js", "b": "/2/b.js", "shared": "/2/shared.js", "foo/": "/2/foo/", "/x/": "/2/x/", "/x/helper": "/2/helper.js", "/x/helper2": "/2/helper2.js" },
+        \\{ "imports": { "a": "/2/a.js", "a/": "/2/a/", "ab": "/2/ab.js", "b": "/2/b.js", "shared": "/2/shared.js", "foo/": "/2/foo/", "/x/": "/2/x/", "/x/helper": "/2/helper.js", "/x/helper2": "/2/helper2.js", "/x/hel": "/2/hel.js" },
         \\  "scopes": { "/app/": { "s": "/2/s.js", "t": "/2/t.js", "/x/": "/2/scoped/" }, "/else/": { "/x/": "/2/else/" }, "/": { "a": "/2/wide.js", "u": "/2/u.js" } } }
     , "nothing");
     try page.expect(&.{
@@ -197,6 +197,8 @@ fn aFurtherMap() !void {
         .{ "ab", "/2/ab.js" },
         .{ "foo/bar", "/2/foo/bar" },
         .{ "/x/helper2", "/2/helper2.js" },
+        // No folder, so it never stood for "/x/helper": kept, as in Chrome. Firefox drops it.
+        .{ "/x/hel", "/2/hel.js" },
         .{ "t", "/2/t.js" },
         .{ "u", "/2/u.js" },
     });
