@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>svg/path/parsing/ - Crane WPT Results</title>
+<meta name="description" content="Crane&#39;s web-platform-tests results for one directory of the WPT tree: its subtest numbers, every subdirectory, and every test file in it with its subtests and failure messages.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#15171a" media="(prefers-color-scheme: dark)">
+<link rel="preload" href="../../../fonts/source-serif-4-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="../../../fonts/public-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../../../site.css">
+<link rel="icon" href="data:,">
+<script src="../../../site.js" defer></script>
+</head>
+<body>
+<div class="frame">
+<main class="doc" id="main">
+<header class="head head-page">
+<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../">Crane WPT results</a></li><li><a href="../../../svg/"><code>svg/</code></a></li><li><a href="../../../svg/path/"><code>path/</code></a></li><li aria-current="page"><code>parsing/</code></li></ol></nav>
+<h1 class="page-title"><code>svg/<wbr>path/<wbr>parsing/</code></h1>
+<div class="figures" role="group" aria-label="svg/path/parsing/">
+<p class="figures-main"><span class="fg-pass">129</span><span class="fg-of"> / 129</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div><dt>Failed</dt><dd>0</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>13</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+</div>
+<p class="figures-ref"><span class="ref-name">Chrome</span> <span class="quiet">none reported</span> WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">13 without a result</span></p>
+</header>
+<div class="boxes">
+<aside class="box conf" aria-label="Conformance of svg/path/parsing/">
+<div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">13 files</span></div>
+<div class="conf-body">
+<div class="meter" role="img" aria-label="13 clean, 0 with failures, 0 blocking, 0 with no subtests, 0 not run, of 13 files"><span class="m-clean" style="width:100.000%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>13</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>0</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
+</div>
+</aside>
+<div class="box tests">
+<div class="box-head"><h2 class="box-title">Tests</h2><span class="box-sub">13 test files here</span></div>
+<div class="tf-list has-ref">
+<p class="tf-hint">Each test file opens in place to its subtests, and each subtest that did not pass to its message.</p>
+<div class="tf-head"><span>Test file</span><span>Subtests passing</span><span>Chrome</span><span>Failed</span><span>Standing</span></div>
+<details class="tf" id="arc-commands.html" data-gate="clean" data-pass="12" data-of="12" data-failed="0"><summary><span class="tf-name"><code>arc-<wbr>commands.<wbr>html</code></span><span class="tf-n"><b>12</b> / 12<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/path/parsing/arc-commands.html"><code>svg/<wbr>path/<wbr>parsing/<wbr>arc-<wbr>commands.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>12 passing subtests</summary><ol class="pass-list"><li>Absolute arc: A 50,50 0 0,1 200,100</li><li>Relative arc: a 50,50 0 0,1 100,0 from (100,150)</li><li>Arc endpoint is correct</li><li>Large arc flag: A 50,50 0 1,1 200,200</li><li>Sweep flag variations: 0 vs 1</li><li>X-axis rotation: A 50,25 45 0,1 200,300</li><li>Multiple arc arguments</li><li>Arc flags without comma: 01 instead of 0,1</li><li>Arc flags with spaces: 0 1 instead of 0,1</li><li>Elliptical arc: A 75,25 (different rx and ry)</li><li>Arc with zero radius becomes line</li><li>Arc with negative radius uses absolute value</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="curveto-commands.html" data-gate="clean" data-pass="11" data-of="11" data-failed="0"><summary><span class="tf-name"><code>curveto-<wbr>commands.<wbr>html</code></span><span class="tf-n"><b>11</b> / 11<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/path/parsing/curveto-commands.html"><code>svg/<wbr>path/<wbr>parsing/<wbr>curveto-<wbr>commands.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>11 passing subtests</summary><ol class="pass-list"><li>Absolute curveto: C 100,25 150,75 200,50</li><li>Relative curveto: c 50,-25 100,25 150,0 from (50,50)</li><li>Curveto endpoints are correct</li><li>Multiple curveto triplets: C x1,y1 x2,y2 x,y x1,y1 x2,y2 x,y</li><li>Smooth curveto: S 175,200 200,150</li><li>Smooth curveto after C: reflects control point</li><li>Relative smooth curveto: s x2,y2 x,y</li><li>Smooth curveto without preceding curve</li><li>Multiple smooth curveto pairs</li><li>Curveto with space separators (no commas)</li><li>Curveto with all comma separators</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="error-handling.html" data-gate="clean" data-pass="12" data-of="12" data-failed="0"><summary><span class="tf-name"><code>error-<wbr>handling.<wbr>html</code></span><span class="tf-n"><b>12</b> / 12<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/path/parsing/error-handling.html"><code>svg/<wbr>path/<wbr>parsing/<wbr>error-<wbr>handling.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>12 passing subtests</summary><ol class="pass-list"><li>Error: Invalid command letter &#39;X&#39; stops rendering</li><li>Error: Incomplete coordinate pair stops rendering</li><li>Error: Odd number of coordinates renders last complete pair</li><li>Error: Incomplete curveto (missing coordinates)</li><li>Error: Invalid arc flag (must be 0 or 1)</li><li>Edge case: Path without initial moveto</li><li>Empty path data string</li><li>Path data value &#39;none&#39; disables rendering</li><li>Error: Multiple errors - stops at first one</li><li>Error: Incomplete second curveto</li><li>Error: Valid commands after error are ignored</li><li>Error: Invalid command letter (case-sensitive)</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="lineto-commands.html" data-gate="clean" data-pass="13" data-of="13" data-failed="0"><summary><span class="tf-name"><code>lineto-<wbr>commands.<wbr>html</code></span><span class="tf-n"><b>13</b> / 13<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/path/parsing/lineto-commands.html"><code>svg/<wbr>path/<wbr>parsing/<wbr>lineto-<wbr>commands.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>13 passing subtests</summary><ol class="pass-list"><li>Absolute lineto: L 150,150</li><li>Relative lineto: l 100,100 from (50,50) equals L 150,150</li><li>Horizontal lineto: H 150 from (50,200) creates 100-unit line</li><li>Vertical lineto: V 150 from (200,50) creates 100-unit line</li><li>Multiple lineto coordinates: L 10,0 20,0 30,0</li><li>Multiple horizontal lineto: H 10 20 30</li><li>Multiple vertical lineto: V 10 20 30</li><li>Relative horizontal lineto: h 100 from (50,50)</li><li>Relative vertical lineto: v 100 from (50,50)</li><li>Negative relative lineto: h -50 v -50 from (100,100)</li><li>Combined lineto and closepath: creates square</li><li>Mixed absolute and relative lineto</li><li>Closepath: Z and z are case-insensitive</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="moveto-absolute.html" data-gate="clean" data-pass="9" data-of="9" data-failed="0"><summary><span class="tf-name"><code>moveto-<wbr>absolute.<wbr>html</code></span><span class="tf-n"><b>9</b> / 9<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/path/parsing/moveto-absolute.html"><code>svg/<wbr>path/<wbr>parsing/<wbr>moveto-<wbr>absolute.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>9 passing subtests</summary><ol class="pass-list"><li>Single moveto: M 100,100</li><li>Single moveto has no path length</li><li>Moveto followed by implicit lineto: M 50,50 150,50</li><li>Moveto with multiple coordinate pairs creates implicit lineto commands</li><li>Multiple coordinate pairs after M become implicit lineto</li><li>Moveto without whitespace: M100,100</li><li>Multiple moveto commands create separate subpaths</li><li>Moveto with comma and spaces: M 100 , 200</li><li>Moveto without comma: M 100 200</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="moveto-relative.html" data-gate="clean" data-pass="7" data-of="7" data-failed="0"><summary><span class="tf-name"><code>moveto-<wbr>relative.<wbr>html</code></span><span class="tf-n"><b>7</b> / 7<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/path/parsing/moveto-relative.html"><code>svg/<wbr>path/<wbr>parsing/<wbr>moveto-<wbr>relative.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>7 passing subtests</summary><ol class="pass-list"><li>Initial moveto: &#39;m 100,100&#39; is treated as absolute &#39;M 100,100&#39;</li><li>Subsequent moveto is relative: M 50,50 L 100,50 m 0,50</li><li>Relative moveto adds to current position: m 10,10 from (50,0) = (60,10)</li><li>Multiple coordinate pairs after initial &#39;m&#39;: m 10,10 20,20 30,30</li><li>Negative relative moveto: M 100,100 m -50,-50</li><li>Zero relative moveto: m 0,0</li><li>Chained relative moveto: m 5,5 m 5,5</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="number-edge-case-consecutive.html" data-gate="clean" data-pass="4" data-of="4" data-failed="0"><summary><span class="tf-name"><code>number-<wbr>edge-<wbr>case-<wbr>consecutive.<wbr>html</code></span><span class="tf-n"><b>4</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/path/parsing/number-edge-case-consecutive.html"><code>svg/<wbr>path/<wbr>parsing/<wbr>number-<wbr>edge-<wbr>case-<wbr>consecutive.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>Number parsing: M 100-200 parses as M 100,-200</li><li>Number parsing: First coordinate is 100, second is -200</li><li>Number parsing: M 50+100 parses as M 50,+100</li><li>Number parsing: M 10-20+30-40 parses as M 10,-20,30,-40 (implicit lineto)</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="number-edge-case-decimal.html" data-gate="clean" data-pass="6" data-of="6" data-failed="0"><summary><span class="tf-name"><code>number-<wbr>edge-<wbr>case-<wbr>decimal.<wbr>html</code></span><span class="tf-n"><b>6</b> / 6<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/path/parsing/number-edge-case-decimal.html"><code>svg/<wbr>path/<wbr>parsing/<wbr>number-<wbr>edge-<wbr>case-<wbr>decimal.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>Number parsing: M 0.6.5 parses as M 0.6,0.5</li><li>Number parsing: First coordinate is 0.6, second is 0.5</li><li>Number parsing: L 10.5.6 parses as L 10.5,0.6</li><li>Number parsing: M .5.6 parses as M 0.5,0.6</li><li>Number parsing: M 1.2.3.4.5 parses as M 1.2,0.3,0.4,0.5 (implicit lineto)</li><li>Number parsing: Decimal followed by integer with space</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="number-error-trailing-decimal.html" data-gate="clean" data-pass="5" data-of="5" data-failed="0"><summary><span class="tf-name"><code>number-<wbr>error-<wbr>trailing-<wbr>decimal.<wbr>html</code></span><span class="tf-n"><b>5</b> / 5<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/path/parsing/number-error-trailing-decimal.html"><code>svg/<wbr>path/<wbr>parsing/<wbr>number-<wbr>error-<wbr>trailing-<wbr>decimal.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>5 passing subtests</summary><ol class="pass-list"><li>Error handling: Path renders up to (not including) trailing decimal error</li><li>Error handling: Path ends at last valid segment before error</li><li>Error handling: First trailing decimal stops rendering</li><li>Error handling: Trailing decimal in first coordinate of pair</li><li>Error handling: Complete valid subpath renders before trailing decimal error</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="number-exponent.html" data-gate="clean" data-pass="9" data-of="9" data-failed="0"><summary><span class="tf-name"><code>number-<wbr>exponent.<wbr>html</code></span><span class="tf-n"><b>9</b> / 9<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/path/parsing/number-exponent.html"><code>svg/<wbr>path/<wbr>parsing/<wbr>number-<wbr>exponent.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>9 passing subtests</summary><ol class="pass-list"><li>Number parsing: 1e2 equals 100, 2E2 equals 200, 1.5e2 equals 150</li><li>Number parsing: 1e2 = 100</li><li>Number parsing: 2E2 = 200, 1.5e2 = 150</li><li>Number parsing: Positive exponent (e+2)</li><li>Number parsing: Negative exponent (e-1)</li><li>Number parsing: &#39;e&#39; and &#39;E&#39; are case-insensitive</li><li>Number parsing: Fractional base with exponent (1.5e2)</li><li>Number parsing: Zero exponent (5e0 = 5)</li><li>Number parsing: Consecutive exponent numbers (1e2-1e2 = 100,-100)</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="path-length-invalid.tentative.svg" data-gate="clean" data-pass="13" data-of="13" data-failed="0"><summary><span class="tf-name"><code>path-<wbr>length-<wbr>invalid.<wbr>tentative.<wbr>svg</code></span><span class="tf-n"><b>13</b> / 13<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/path/parsing/path-length-invalid.tentative.svg"><code>svg/<wbr>path/<wbr>parsing/<wbr>path-<wbr>length-<wbr>invalid.<wbr>tentative.<wbr>svg</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>13 passing subtests</summary><ol class="pass-list"><li>e.style[&#39;path-length&#39;] = &quot;-1&quot; should not set the property value</li><li>e.style[&#39;path-length&#39;] = &quot;-0.5&quot; should not set the property value</li><li>e.style[&#39;path-length&#39;] = &quot;auto&quot; should not set the property value</li><li>e.style[&#39;path-length&#39;] = &quot;1&quot; should not set the property value</li><li>e.style[&#39;path-length&#39;] = &quot;0.5&quot; should not set the property value</li><li>e.style[&#39;path-length&#39;] = &quot;100&quot; should not set the property value</li><li>e.style[&#39;path-length&#39;] = &quot;1e2&quot; should not set the property value</li><li>e.style[&#39;path-length&#39;] = &quot;-10px&quot; should not set the property value</li><li>e.style[&#39;path-length&#39;] = &quot;10%&quot; should not set the property value</li><li>e.style[&#39;path-length&#39;] = &quot;calc(10px + 5%)&quot; should not set the property value</li><li>e.style[&#39;path-length&#39;] = &quot;calc(infinity)&quot; should not set the property value</li><li>e.style[&#39;path-length&#39;] = &quot;1 2&quot; should not set the property value</li><li>e.style[&#39;path-length&#39;] = &quot;none 1&quot; should not set the property value</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="quadratic-bezier-commands.html" data-gate="clean" data-pass="14" data-of="14" data-failed="0"><summary><span class="tf-name"><code>quadratic-<wbr>bezier-<wbr>commands.<wbr>html</code></span><span class="tf-n"><b>14</b> / 14<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/path/parsing/quadratic-bezier-commands.html"><code>svg/<wbr>path/<wbr>parsing/<wbr>quadratic-<wbr>bezier-<wbr>commands.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>14 passing subtests</summary><ol class="pass-list"><li>Absolute quadratic bezier: Q 100,25 150,50</li><li>Relative quadratic bezier: q 50,-25 100,0 from (50,50)</li><li>Quadratic bezier endpoints are correct</li><li>Multiple quadratic bezier pairs: Q x1,y1 x,y x1,y1 x,y</li><li>Smooth quadratic bezier: T 150,150</li><li>Smooth quadratic bezier after Q: reflects control point</li><li>Relative smooth quadratic bezier: t x,y</li><li>Smooth quadratic bezier without preceding Q</li><li>Multiple smooth quadratic bezier coordinates</li><li>Chain of T commands: each T reflects previous control point</li><li>Quadratic bezier with space separators (no commas)</li><li>Quadratic bezier with all comma separators</li><li>Smooth quadratic bezier after cubic curve</li><li>Quadratic bezier after smooth quadratic bezier</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="whitespace-basic.html" data-gate="clean" data-pass="14" data-of="14" data-failed="0"><summary><span class="tf-name"><code>whitespace-<wbr>basic.<wbr>html</code></span><span class="tf-n"><b>14</b> / 14<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/path/parsing/whitespace-basic.html"><code>svg/<wbr>path/<wbr>parsing/<wbr>whitespace-<wbr>basic.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>14 passing subtests</summary><ol class="pass-list"><li>Whitespace: Space (0x20) as separator</li><li>Whitespace: Tab (0x09) as separator</li><li>Whitespace: Line Feed (0x0A) as separator</li><li>Whitespace: Carriage Return (0x0D) as separator</li><li>Whitespace: Form Feed (0x0C) as separator</li><li>Whitespace: Mixed whitespace characters</li><li>Whitespace: Leading whitespace in path data</li><li>Whitespace: Trailing whitespace in path data</li><li>Whitespace: No whitespace (where optional)</li><li>Whitespace: Multiple consecutive spaces</li><li>Whitespace: Comma with surrounding spaces</li><li>Whitespace: Comma without spaces</li><li>Whitespace: Spaces before comma</li><li>Whitespace: Spaces after comma</li></ol></details>
+</div>
+</div>
+</details>
+</div>
+</div>
+</div>
+<footer class="foot">
+<p>Written as HTML by <code>tools/wpt_site/generate.zig</code> from the runner&rsquo;s journals and result streams; <code>site.js</code> adds the interactive chart, sorting, filtering and search. Faces: Source Serif 4, Public Sans and Source Code Pro, under the SIL Open Font License. <a href="https://github.com/crane-casa/crane">Crane on GitHub</a>.</p>
+</footer>
+</main>
+<nav class="toc" aria-labelledby="toc-title">
+<p class="toc-title" id="toc-title">Contents</p>
+<ol class="toc-list">
+<li class="toc-front"><a href="../../../"><span class="secno"></span><span class="toc-name">Subtest totals</span></a></li>
+<li class="toc-front"><a href="../../../#status"><span class="secno"></span><span class="toc-name">Status of this document</span></a></li>
+<li class="toc-front"><a href="../../../chrome.html"><span class="secno"></span><span class="toc-name">Crane and Chrome</span></a></li>
+<li class="toc-suite"><a href="../../../FileAPI/"><span class="secno">1</span><span class="toc-name">FileAPI/</span><span class="toc-count" title="74 test files">74</span></a></li>
+<li class="toc-suite"><a href="../../../IndexedDB/"><span class="secno">2</span><span class="toc-name">IndexedDB/</span><span class="toc-count" title="228 test files">228</span></a></li>
+<li class="toc-suite"><a href="../../../WebCryptoAPI/"><span class="secno">3</span><span class="toc-name">WebCryptoAPI/</span><span class="toc-count" title="83 test files">83</span></a></li>
+<li class="toc-suite"><a href="../../../accessibility/"><span class="secno">4</span><span class="toc-name">accessibility/</span><span class="toc-count" title="59 test files">59</span></a></li>
+<li class="toc-suite"><a href="../../../accname/"><span class="secno">5</span><span class="toc-name">accname/</span><span class="toc-count" title="17 test files">17</span></a></li>
+<li class="toc-suite"><a href="../../../beacon/"><span class="secno">6</span><span class="toc-name">beacon/</span><span class="toc-count" title="16 test files">16</span></a></li>
+<li class="toc-suite"><a href="../../../clear-site-data/"><span class="secno">7</span><span class="toc-name">clear-site-data/</span><span class="toc-count" title="12 test files">12</span></a></li>
+<li class="toc-suite"><a href="../../../clipboard-apis/"><span class="secno">8</span><span class="toc-name">clipboard-apis/</span><span class="toc-count" title="32 test files">32</span></a></li>
+<li class="toc-suite"><a href="../../../compression/"><span class="secno">9</span><span class="toc-name">compression/</span><span class="toc-count" title="19 test files">19</span></a></li>
+<li class="toc-suite"><a href="../../../console/"><span class="secno">10</span><span class="toc-name">console/</span><span class="toc-count" title="11 test files">11</span></a></li>
+<li class="toc-suite"><a href="../../../content-security-policy/"><span class="secno">11</span><span class="toc-name">content-security-policy/</span><span class="toc-count" title="883 test files">883</span></a></li>
+<li class="toc-suite"><a href="../../../cookies/"><span class="secno">12</span><span class="toc-name">cookies/</span><span class="toc-count" title="76 test files">76</span></a></li>
+<li class="toc-suite"><a href="../../../cookiestore/"><span class="secno">13</span><span class="toc-name">cookiestore/</span><span class="toc-count" title="55 test files">55</span></a></li>
+<li class="toc-suite"><a href="../../../core-aam/"><span class="secno">14</span><span class="toc-name">core-aam/</span><span class="toc-count" title="1 test file">1</span></a></li>
+<li class="toc-suite"><a href="../../../cors/"><span class="secno">15</span><span class="toc-name">cors/</span><span class="toc-count" title="24 test files">24</span></a></li>
+<li class="toc-suite"><a href="../../../crane/"><span class="secno">16</span><span class="toc-name">crane/</span><span class="toc-count" title="2,580 test files">2,580</span></a></li>
+<li class="toc-suite"><a href="../../../css/"><span class="secno">17</span><span class="toc-name">css/</span><span class="toc-count" title="2,599 test files">2,599</span></a></li>
+<li class="toc-suite"><a href="../../../custom-elements/"><span class="secno">18</span><span class="toc-name">custom-elements/</span><span class="toc-count" title="208 test files">208</span></a></li>
+<li class="toc-suite"><a href="../../../dom/"><span class="secno">19</span><span class="toc-name">dom/</span><span class="toc-count" title="634 test files">634</span></a></li>
+<li class="toc-suite"><a href="../../../domparsing/"><span class="secno">20</span><span class="toc-name">domparsing/</span><span class="toc-count" title="97 test files">97</span></a></li>
+<li class="toc-suite"><a href="../../../domxpath/"><span class="secno">21</span><span class="toc-name">domxpath/</span><span class="toc-count" title="31 test files">31</span></a></li>
+<li class="toc-suite"><a href="../../../dpub-aam/"><span class="secno">22</span><span class="toc-name">dpub-aam/</span><span class="toc-count" title="1 test file">1</span></a></li>
+<li class="toc-suite"><a href="../../../ecmascript/"><span class="secno">23</span><span class="toc-name">ecmascript/</span><span class="toc-count" title="2 test files">2</span></a></li>
+<li class="toc-suite"><a href="../../../editing/"><span class="secno">24</span><span class="toc-name">editing/</span><span class="toc-count" title="279 test files">279</span></a></li>
+<li class="toc-suite"><a href="../../../encoding/"><span class="secno">25</span><span class="toc-name">encoding/</span><span class="toc-count" title="155 test files">155</span></a></li>
+<li class="toc-suite"><a href="../../../event-timing/"><span class="secno">26</span><span class="toc-name">event-timing/</span><span class="toc-count" title="9 test files">9</span></a></li>
+<li class="toc-suite"><a href="../../../eventsource/"><span class="secno">27</span><span class="toc-name">eventsource/</span><span class="toc-count" title="67 test files">67</span></a></li>
+<li class="toc-suite"><a href="../../../fetch/"><span class="secno">28</span><span class="toc-name">fetch/</span><span class="toc-count" title="318 test files">318</span></a></li>
+<li class="toc-suite"><a href="../../../forced-colors-mode/"><span class="secno">29</span><span class="toc-name">forced-colors-mode/</span><span class="toc-count" title="15 test files">15</span></a></li>
+<li class="toc-suite"><a href="../../../fullscreen/"><span class="secno">30</span><span class="toc-name">fullscreen/</span><span class="toc-count" title="88 test files">88</span></a></li>
+<li class="toc-suite"><a href="../../../geolocation/"><span class="secno">31</span><span class="toc-name">geolocation/</span><span class="toc-count" title="24 test files">24</span></a></li>
+<li class="toc-suite"><a href="../../../graphics-aria/"><span class="secno">32</span><span class="toc-name">graphics-aria/</span><span class="toc-count" title="1 test file">1</span></a></li>
+<li class="toc-suite"><a href="../../../hr-time/"><span class="secno">33</span><span class="toc-name">hr-time/</span><span class="toc-count" title="13 test files">13</span></a></li>
+<li class="toc-suite"><a href="../../../html-aam/"><span class="secno">34</span><span class="toc-name">html-aam/</span><span class="toc-count" title="26 test files">26</span></a></li>
+<li class="toc-suite"><a href="../../../html/"><span class="secno">35</span><span class="toc-name">html/</span><span class="toc-count" title="3,597 test files">3,597</span></a></li>
+<li class="toc-suite"><a href="../../../intersection-observer/"><span class="secno">36</span><span class="toc-name">intersection-observer/</span><span class="toc-count" title="8 test files">8</span></a></li>
+<li class="toc-suite"><a href="../../../long-animation-frame/"><span class="secno">37</span><span class="toc-name">long-animation-frame/</span><span class="toc-count" title="40 test files">40</span></a></li>
+<li class="toc-suite"><a href="../../../longtask-timing/"><span class="secno">38</span><span class="toc-name">longtask-timing/</span><span class="toc-count" title="19 test files">19</span></a></li>
+<li class="toc-suite"><a href="../../../mathml/"><span class="secno">39</span><span class="toc-name">mathml/</span><span class="toc-count" title="35 test files">35</span></a></li>
+<li class="toc-suite"><a href="../../../mimesniff/"><span class="secno">40</span><span class="toc-name">mimesniff/</span><span class="toc-count" title="4 test files">4</span></a></li>
+<li class="toc-suite"><a href="../../../mixed-content/"><span class="secno">41</span><span class="toc-name">mixed-content/</span><span class="toc-count" title="384 test files">384</span></a></li>
+<li class="toc-suite"><a href="../../../navigation-api/"><span class="secno">42</span><span class="toc-name">navigation-api/</span><span class="toc-count" title="449 test files">449</span></a></li>
+<li class="toc-suite"><a href="../../../navigation-timing/"><span class="secno">43</span><span class="toc-name">navigation-timing/</span><span class="toc-count" title="59 test files">59</span></a></li>
+<li class="toc-suite"><a href="../../../page-visibility/"><span class="secno">44</span><span class="toc-name">page-visibility/</span><span class="toc-count" title="10 test files">10</span></a></li>
+<li class="toc-suite"><a href="../../../performance-timeline/"><span class="secno">45</span><span class="toc-name">performance-timeline/</span><span class="toc-count" title="44 test files">44</span></a></li>
+<li class="toc-suite"><a href="../../../permissions/"><span class="secno">46</span><span class="toc-name">permissions/</span><span class="toc-count" title="15 test files">15</span></a></li>
+<li class="toc-suite"><a href="../../../pointerlock/"><span class="secno">47</span><span class="toc-name">pointerlock/</span><span class="toc-count" title="15 test files">15</span></a></li>
+<li class="toc-suite"><a href="../../../quirks/"><span class="secno">48</span><span class="toc-name">quirks/</span><span class="toc-count" title="11 test files">11</span></a></li>
+<li class="toc-suite"><a href="../../../referrer-policy/"><span class="secno">49</span><span class="toc-name">referrer-policy/</span><span class="toc-count" title="1,478 test files">1,478</span></a></li>
+<li class="toc-suite"><a href="../../../resize-observer/"><span class="secno">50</span><span class="toc-name">resize-observer/</span><span class="toc-count" title="17 test files">17</span></a></li>
+<li class="toc-suite"><a href="../../../resource-timing/"><span class="secno">51</span><span class="toc-name">resource-timing/</span><span class="toc-count" title="118 test files">118</span></a></li>
+<li class="toc-suite"><a href="../../../sanitizer-api/"><span class="secno">52</span><span class="toc-name">sanitizer-api/</span><span class="toc-count" title="47 test files">47</span></a></li>
+<li class="toc-suite"><a href="../../../scheduler/"><span class="secno">53</span><span class="toc-name">scheduler/</span><span class="toc-count" title="24 test files">24</span></a></li>
+<li class="toc-suite"><a href="../../../screen-orientation/"><span class="secno">54</span><span class="toc-name">screen-orientation/</span><span class="toc-count" title="8 test files">8</span></a></li>
+<li class="toc-suite"><a href="../../../selection/"><span class="secno">55</span><span class="toc-name">selection/</span><span class="toc-count" title="116 test files">116</span></a></li>
+<li class="toc-suite"><a href="../../../service-workers/"><span class="secno">56</span><span class="toc-name">service-workers/</span><span class="toc-count" title="280 test files">280</span></a></li>
+<li class="toc-suite"><a href="../../../shadow-dom/"><span class="secno">57</span><span class="toc-name">shadow-dom/</span><span class="toc-count" title="232 test files">232</span></a></li>
+<li class="toc-suite"><a href="../../../streams/"><span class="secno">58</span><span class="toc-name">streams/</span><span class="toc-count" title="96 test files">96</span></a></li>
+<li class="toc-suite"><a href="../../../subresource-integrity/"><span class="secno">59</span><span class="toc-name">subresource-integrity/</span><span class="toc-count" title="7 test files">7</span></a></li>
+<li class="toc-suite"><a href="../../../svg-aam/"><span class="secno">60</span><span class="toc-name">svg-aam/</span><span class="toc-count" title="5 test files">5</span></a></li>
+<li class="toc-suite"><a href="../../../svg/" aria-current="page"><span class="secno">61</span><span class="toc-name">svg/</span><span class="toc-count" title="737 test files">737</span></a></li>
+<li class="toc-suite"><a href="../../../trusted-types/"><span class="secno">62</span><span class="toc-name">trusted-types/</span><span class="toc-count" title="225 test files">225</span></a></li>
+<li class="toc-suite"><a href="../../../upgrade-insecure-requests/"><span class="secno">63</span><span class="toc-name">upgrade-insecure-requests/</span><span class="toc-count" title="194 test files">194</span></a></li>
+<li class="toc-suite"><a href="../../../url/"><span class="secno">64</span><span class="toc-name">url/</span><span class="toc-count" title="34 test files">34</span></a></li>
+<li class="toc-suite"><a href="../../../urlpattern/"><span class="secno">65</span><span class="toc-name">urlpattern/</span><span class="toc-count" title="6 test files">6</span></a></li>
+<li class="toc-suite"><a href="../../../user-timing/"><span class="secno">66</span><span class="toc-name">user-timing/</span><span class="toc-count" title="38 test files">38</span></a></li>
+<li class="toc-suite"><a href="../../../wai-aria/"><span class="secno">67</span><span class="toc-name">wai-aria/</span><span class="toc-count" title="21 test files">21</span></a></li>
+<li class="toc-suite"><a href="../../../wasm/"><span class="secno">68</span><span class="toc-name">wasm/</span><span class="toc-count" title="340 test files">340</span></a></li>
+<li class="toc-suite"><a href="../../../web-animations/"><span class="secno">69</span><span class="toc-name">web-animations/</span><span class="toc-count" title="179 test files">179</span></a></li>
+<li class="toc-suite"><a href="../../../web-locks/"><span class="secno">70</span><span class="toc-name">web-locks/</span><span class="toc-count" title="28 test files">28</span></a></li>
+<li class="toc-suite"><a href="../../../webauthn/"><span class="secno">71</span><span class="toc-name">webauthn/</span><span class="toc-count" title="54 test files">54</span></a></li>
+<li class="toc-suite"><a href="../../../webidl/"><span class="secno">72</span><span class="toc-name">webidl/</span><span class="toc-count" title="45 test files">45</span></a></li>
+<li class="toc-suite"><a href="../../../webmessaging/"><span class="secno">73</span><span class="toc-name">webmessaging/</span><span class="toc-count" title="132 test files">132</span></a></li>
+<li class="toc-suite"><a href="../../../websockets/"><span class="secno">74</span><span class="toc-name">websockets/</span><span class="toc-count" title="202 test files">202</span></a></li>
+<li class="toc-suite"><a href="../../../webstorage/"><span class="secno">75</span><span class="toc-name">webstorage/</span><span class="toc-count" title="54 test files">54</span></a></li>
+<li class="toc-suite"><a href="../../../webvtt/"><span class="secno">76</span><span class="toc-name">webvtt/</span><span class="toc-count" title="75 test files">75</span></a></li>
+<li class="toc-suite"><a href="../../../workers/"><span class="secno">77</span><span class="toc-name">workers/</span><span class="toc-count" title="290 test files">290</span></a></li>
+<li class="toc-suite"><a href="../../../x-frame-options/"><span class="secno">78</span><span class="toc-name">x-frame-options/</span><span class="toc-count" title="6 test files">6</span></a></li>
+<li class="toc-suite"><a href="../../../xhr/"><span class="secno">79</span><span class="toc-name">xhr/</span><span class="toc-count" title="329 test files">329</span></a></li>
+<li class="toc-back"><a href="../../../#history"><span class="secno">80</span><span class="toc-name">Revision history</span></a></li>
+</ol>
+</nav>
+</div>
+</body>
+</html>
