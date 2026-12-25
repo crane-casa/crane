@@ -869,7 +869,11 @@ fn runOptimize(gpa: Allocator, arena: Allocator, io: Io, all: []const []const u8
     }
     const code: u8 = switch (try child.wait(io)) {
         .exited => |code| code,
-        else => 1,
+        // It says nothing itself then: a host that ran out of memory ended it.
+        else => |end| ended: {
+            std.debug.print("counted_profile: the linker was {f}\n", .{end});
+            break :ended 1;
+        },
     };
     if (code != 0) {
         if (unread == null or !unread.?.isAll(code) or !try wroteItsObjects(arena, io, command.items)) return code;
