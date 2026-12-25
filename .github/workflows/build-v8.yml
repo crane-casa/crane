@@ -197,6 +197,7 @@ jobs:
           for req in \
             include/v8.h \
             include/v8-gn.h \
+            include/inspector/Runtime.h \
             libcxx/flags.txt \
             icu/flags.txt \
             system-libs.txt \
