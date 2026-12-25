@@ -22,15 +22,22 @@ globalThis.lineEndRows = [
   ['한국어 한국어', '', '한|국|어|한|국|어'],
   ['日本2024年Crane版', '', '日|本|2024|年|Crane|版'],
   ['100％￥5〜9', '', '100％|￥5〜|9'],
+  // A minus sign behind an ideograph, and a tag behind a brace.
+  ['日-0 a-0', '', '日-0|a-|0'],
+  ['a}&lt;b a!&lt;b', '', 'a}|<b|a!|<b'],
   // word-break.
   ['한국어 日本語。日本', 'word-break: keep-all', '한국어|日本語。|日本'],
   ['ab, (cd) 12.', 'word-break: break-all', 'a|b,|(c|d)|1|2.', 'Firefox lets a line begin with the comma'],
   ['日ab本', 'word-break: break-all', '日|a|b|本'],
+  ['a!b c/d {e}f', 'word-break: break-all', 'a!|b|c/|d|{e}|f'],
+  ['a/(b) $(c)', 'word-break: break-all', 'a/|(b)|$(c)'],
+  ['人々ゝ 人ッ', 'word-break: break-all', '人々ゝ|人|ッ'],
   // line-break, by the language of the text where it says so.
   ['<span lang=ja>ニュース々日…‥</span>', 'line-break: loose', 'ニ|ュ|ー|ス|々|日|…|‥', 'Chrome lets a line end between the two alone'],
   ['<span lang=ja>日〜日</span> <span lang=de>日〜日</span>', 'line-break: normal', '日|〜|日|日〜|日'],
   ['<span lang=zh>日・日！</span> <span lang=ko>日・日！</span>', 'line-break: loose', '日|・|日|！|日・|日！', 'Chrome has it for Korean as for Chinese and Japanese'],
   ['<span lang=ja>日・日！ニュース</span>', 'line-break: strict', '日・|日！|ニュー|ス'],
+  ['<span lang=ja>日30℃日 ℃a ￥5</span>', 'line-break: loose', '日|30|℃|日|℃a|￥|5', 'Firefox ends no line beside a digit and one of these'],
   ['a.b, cd', 'line-break: anywhere', 'a|.|b|,|c|d'],
   // Through elements, whose own ends are no place for a line.
   ['<b>日本</b>。<i>「</i>日<i>」</i>', '', '日|本。|「日」'],
@@ -38,6 +45,15 @@ globalThis.lineEndRows = [
   ['<span style="white-space: nowrap">日本-日</span>日', '', '日本-日|日'],
   ['日<span style="white-space: nowrap">日本</span>', '', '日|日本'],
   ['日本 well-known', 'white-space: nowrap', '日本 well-known'],
+  // A space that collapses into one before it, which wraps nothing, "retains its soft wrap opportunity" (CSS Text 3 4.1.1).
+  ['<span style="white-space: nowrap">a b </span> c', '', 'ab|c'],
+  // A word that has no room, in several elements: behind each letter whose own element lets it be taken apart.
+  ['a<b>b</b><i>c</i>', 'overflow-wrap: anywhere', 'a|b|c'],
+  ['<b>aa</b>bb', 'overflow-wrap: break-word', 'a|a|b|b'],
+  ['<b style="overflow-wrap: anywhere">aa</b>bb', '', 'a|a|bb', 'Firefox ends the line inside the element alone'],
+  ['aa<b style="overflow-wrap: anywhere">bb</b>cc', '', 'aab|b|cc', 'Firefox: aa|b|bcc'],
+  // What is one letter for a reader stays whole.
+  ['👨‍👩‍👧👍🏽🇯🇵🇫🇷', 'overflow-wrap: anywhere', '👨‍👩‍👧|👍🏽|🇯🇵|🇫🇷'],
 ];
 globalThis.lineEnds = (rows = lineEndRows) => {
   const off = [], range = document.createRange(), box = document.createElement('div'); document.body.append(box);
