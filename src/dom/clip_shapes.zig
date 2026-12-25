@@ -126,10 +126,16 @@ const Lengths = struct {
     /// A <position> (css position_values.zig).
     fn position(self: *const Lengths, value: anytype) Point {
         return switch (value.data) {
-            .computed => |axes| .{ .x = self.along(axes[0].value, 0), .y = self.along(axes[1].value, 1) },
+            .computed => |axes| .{ .x = self.offset(axes[0], 0), .y = self.offset(axes[1], 1) },
             // (A computed shape has none of these.)
             .specified => .{ .x = 0, .y = 0 },
         };
+    }
+
+    /// How far a computed offset of a <position> is from the left or the top: one that a page gave from the other side is kept as that.
+    fn offset(self: *const Lengths, value: anytype, axis: usize) f64 {
+        const from_side = self.along(value.value, axis);
+        return if (value.complement) self.whole[axis] - from_side else from_side;
     }
 
     /// A pair of a command: a place in the box, or so far from `from`.

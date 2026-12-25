@@ -108,6 +108,8 @@ globalThis.alignedRows = [
     'normal, stretch, start at 0,10 20x20; F:end at 380,60 20x20; F:center at 190,35 20x20'],
   ['', 'width: 20px; height: 20px; left: 30px; right: 40px', '', '<p style="height: 15px"></p>', '',
     'normal, stretch, start at 30,15 20x20; F:end at 340,-5 20x20; F:center at 185,5 20x20'],
+  ['direction: rtl', 'width: 20px; height: 20px', '', '', '',
+    'normal, stretch, start, self-start at 380,0 20x20; F:end, F:self-end at 0,-20 20x20; F:center at 190,-10 20x20'],
   // One on a line is at its place there, and one with nothing beside it is not aligned.
   ['', 'display: inline; width: 20px; height: 20px', '', 'XXX ', ' YYYY',
     'normal, stretch, start at 40,0 20x20; F:end at 20,-10 20x20; F:center at 30,-5 20x20'],
@@ -117,6 +119,8 @@ globalThis.alignedRows = [
     'normal, stretch, start, end, center at 0,0 20x20'],
   ['', 'display: inline; width: 20px; height: 20px', '', '<p style="height: 15px"></p>', '',
     'normal, stretch, start, end, center at 0,15 20x20'],
+  ['direction: rtl', 'display: inline; width: 20px; height: 20px', '', '', '',
+    'normal, stretch, start, end, center at 380,0 20x20'],
   // A block that is met on a line is under it, and in Chrome its rectangle is no wider there than that of the others.
   ['', 'width: 20px; height: 20px', '', 'XXX ', ' YYYY',
     'normal, stretch, start at 0,10 20x20; F:end at -20,0 20x20; F:center at -10,5 20x20; F:right at -20,10 20x20'],

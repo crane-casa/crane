@@ -4,8 +4,9 @@
 // browser runs as it stands, with WPT's Ahem.)
 //
 // Chrome 160 and Firefox 162 have all of these but for the rows with an F, which are Chrome's: Firefox finds the corners that are cut round, or otherwise, of
-// a box that is all there is to the path; and nothing of an inline box that is on two lines. The one with a C is by the text: the corners of a content box are
-// those of the border box less the border and the padding (CSS Backgrounds 3 5.2), and Chrome's are less round.
+// a box that is all there is to the path; and nothing of an inline box that is on two lines. Those with a C are by the text: the corners of a padding or a
+// content box are those of the border box less the border and the padding (CSS Backgrounds 3 5.2). Chrome asks whether a whole px at the point has any of
+// such a box, and its content box is less round.
 const CHILD = '<i style="position: absolute; left: -20px; top: -20px; width: 140px; height: 100px"></i>';
 globalThis.clipRows = [
   // Rectangles, with round corners too.
@@ -119,8 +120,10 @@ globalThis.clipRows = [
     '............../............../............../...iiiiii...../...iiiiii...../............../............../............../............../..............'],
   ['F', 'clip-path: border-box; border-radius: 30px', CHILD, 0,
     '............../............../...iiiiiiii.../..iiiiiiiiii../..iiiiiiiiii../..iiiiiiiiii../..iiiiiiiiii../...iiiiiiii.../............../..............'],
-  ['F', 'clip-path: padding-box; box-sizing: border-box; border: 10px solid; border-radius: 30px', CHILD, 0,
-    '............../............../............../...iiiiiii..../...iiiiiiii.../...iiiiiiii.../....iiiiii..../............../............../..............'],
+  ['CF', 'clip-path: padding-box; box-sizing: border-box; border: 10px solid; border-radius: 30px', CHILD, 0,
+    '............../............../............../....iiiiii..../...iiiiiiii.../...iiiiiiii.../....iiiiii..../............../............../..............'],
+  ['', 'clip-path: circle(20px at right 40px bottom 30px)', '', 0,
+    '............../............../............../.......##...../......####..../......####..../.......##...../............../............../..............'],
   ['F', 'clip-path: margin-box; margin: 10px; border-radius: 30px', CHILD, 0,
     '............../............../....iiiiiiii../...iiiiiiiiii./..iiiiiiiiiiii/..iiiiiiiiiiii/..iiiiiiiiiiii/..iiiiiiiiiiii/...iiiiiiiiii./....iiiiiiii..'],
   ['CF', 'clip-path: content-box; box-sizing: border-box; border: 10px solid; padding: 5px; border-radius: 35px', CHILD, 0,

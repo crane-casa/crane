@@ -232,6 +232,8 @@ pub const Placing = struct {
     indent: f64,
     pieces: []Piece,
     lines: []const Line,
+    /// Anything is on the lines but boxes out of the flow (inline.zig `Shown`).
+    in_flow: bool,
     spans: std.ArrayList(Span) = .empty,
     /// The inline boxes that go on from the line before.
     open: std.ArrayList(Index) = .empty,
@@ -430,7 +432,7 @@ pub const Placing = struct {
         self.found.clearRetainingCapacity();
         self.ranges.clearRetainingCapacity();
         self.around.clearRetainingCapacity();
-        var shown: inline_layout.Shown = .{ .asked = own.start };
+        var shown: inline_layout.Shown = .{ .asked = own.start, .in_flow = self.in_flow };
         // The text that the last leaf was, in `found`, which the next one may go on.
         var text: ?usize = null;
         for (order) |logical| {

@@ -924,13 +924,13 @@ const Breaker = struct {
         const lines = self.lines.items;
         const tree = self.ctx.tree;
         const cut = self.cut orelse lines.len;
+        const in_flow = holdsMore(pieces);
         if (collector.turns) {
-            var placing: line_order.Placing = .{ .ctx = self.ctx, .scratch = self.allocator, .index = index, .width = self.width, .indent = self.indent, .pieces = pieces, .lines = lines };
+            var placing: line_order.Placing = .{ .ctx = self.ctx, .scratch = self.allocator, .index = index, .width = self.width, .indent = self.indent, .pieces = pieces, .lines = lines, .in_flow = in_flow };
             try placing.all(collector.paragraphs.items);
             for (try tree.setLineTops(self.ctx.allocator, index, lines.len), lines) |*own, *line| own.* = line.top;
             try keepFragments(self.ctx, self.allocator, placing.spans.items, lines, cut);
         } else {
-            const in_flow = holdsMore(pieces);
             for (lines) |*line| try place(self.ctx, index, self.width, pieces, line, in_flow);
             // The text of a control is asked for its lines, and for nothing else.
             if (self.ctx.lines_of_text) |out| try keepLines(pieces, lines, out) else {
@@ -1509,7 +1509,7 @@ pub const Shown = struct {
     asked: usize,
     first: ?usize = null,
     /// Anything is on the lines of the container but boxes out of the flow.
-    in_flow: bool = true,
+    in_flow: bool,
 
     fn before(self: *Shown, tree: *const Tree, pieces: []const Piece, at: usize) bool {
         while (self.first == null and self.asked < at) : (self.asked += 1) {
