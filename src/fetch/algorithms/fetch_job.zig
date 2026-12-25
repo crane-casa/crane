@@ -683,7 +683,7 @@ pub const FetchJob = struct {
                 copy.* = .{ .name = try ownedCopy(allocator, &owned, header.name), .value = try ownedCopy(allocator, &owned, header.value) };
                 if (std.ascii.eqlIgnoreCase(header.name, "Cookie")) cookie_given = true;
             }
-            headers = try told_headers.continued(allocator, self.watchedRequest() orelse self.request, request.headers, copies);
+            headers = try told_headers.continued(allocator, self.watchedRequest() orelse self.request, request.headers, copies, overrides.body != null);
         } else try headers.appendSlice(allocator, request.headers);
         if (!cookie_given and !self.network_request_is_preflight) {
             const cookies_now = if (http_fetch.httpNetworkFetchUsesCookies(self.request)) cookies.requestCookieHeaderTo(allocator, self.request, url) catch return error.OutOfMemory else null;

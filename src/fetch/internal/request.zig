@@ -9,6 +9,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const header_list = @import("header_list.zig");
 const HeaderList = header_list.HeaderList;
+const validation = @import("validation.zig");
 const body_mod = @import("body.zig");
 const origins = @import("origins.zig");
 const cookiestore = @import("cookiestore");
@@ -554,6 +555,11 @@ pub const InternalRequest = struct {
     /// Header list
     header_list: HeaderList,
 
+    /// The request-body headers that this had until a redirect took them with
+    /// the body (`loseBodyHeaders`), for a client that gives a redirect's
+    /// request the headers of the one before it (algorithms/told_headers.zig).
+    lost_body_headers: []header_list.Header = &.{},
+
     /// Request body (null, byte sequence, or Body)
     body: ?RequestBody = null,
 
@@ -1050,6 +1056,28 @@ pub const InternalRequest = struct {
         try snapshot.setUserAgentMetadata(self.allocator, metadata);
     }
 
+    /// HTTP-redirect fetch step 12.2: "for each headerName of
+    /// request-body-header name, delete headerName from request's header list".
+    pub fn loseBodyHeaders(self: *Self) Allocator.Error!void {
+        const list = &self.header_list;
+        var count: usize = 0;
+        for (list.entries.items) |header| count += @intFromBool(validation.isRequestBodyHeaderName(header.name));
+        if (count == 0) return;
+        const lost = try self.allocator.alloc(header_list.Header, count);
+        var i: usize = 0;
+        for (lost) |*header| {
+            while (!validation.isRequestBodyHeaderName(list.entries.items[i].name)) i += 1;
+            header.* = list.takeAt(i);
+        }
+        self.freeLostBodyHeaders();
+        self.lost_body_headers = lost;
+    }
+
+    fn freeLostBodyHeaders(self: *Self) void {
+        for (self.lost_body_headers) |*header| header.deinit(self.allocator);
+        self.allocator.free(self.lost_body_headers);
+    }
+
     /// Deinitialize the request.
     pub fn deinit(self: *Self) void {
         if (self.override_snapshot) |snapshot| snapshot.destroy(self.allocator);
@@ -1058,6 +1086,7 @@ pub const InternalRequest = struct {
         if (self.blob_storage_key) |key| self.allocator.free(key);
         self.allocator.free(self.method);
         self.header_list.deinit();
+        self.freeLostBodyHeaders();
 
         // A URL referrer is owned - see the field's doc comment.
         if (self.referrer == .url) self.allocator.free(self.referrer.url);

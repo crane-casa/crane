@@ -770,7 +770,7 @@ pub fn httpRedirectFetchStart(
         request.body = null;
 
         // Step 12.2: delete each request-body-header name.
-        for (request_body_header_names) |name| request.header_list.delete(name);
+        request.loseBodyHeaders() catch return HttpFetchError.OutOfMemory;
     }
 
     // Step 13: crossing to another origin drops `Authorization`, the one CORS
@@ -827,16 +827,6 @@ pub fn httpRedirectFetchFinish(
 
     return response;
 }
-
-/// Request-body-header names.
-///
-/// Spec: https://fetch.spec.whatwg.org/#request-body-header-name
-const request_body_header_names = [_][]const u8{
-    "Content-Encoding",
-    "Content-Language",
-    "Content-Location",
-    "Content-Type",
-};
 
 /// Referrer Policy "parse a referrer policy from a Referrer-Policy header"
 /// on `response`: the last of its `Referrer-Policy` values that is a
