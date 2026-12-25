@@ -2314,7 +2314,7 @@ fn childViewport(instance: *runtime.Instance, internal: *InternalState) [2]i32 {
     // #685): a geometry read asks them on every read.
     if (internal.browsing_context.parent == null) return default;
     const container = containerOf(instance) orelse return default;
-    const size = switch (containerRead(container)) {
+    const size = switch (containerRead(instance, container)) {
         .size => |size| size,
         .none => .{ 0, 0 },
         .unplaced => default,
@@ -2339,8 +2339,9 @@ fn childViewport(instance: *runtime.Instance, internal: *InternalState) [2]i32 {
 /// (html.layout_reads.BoxRead.unknown: its layout ran out of memory part way).
 const ContainerRead = union(enum) { size: [2]i32, none, unplaced, unknown };
 
-fn containerRead(container: *runtime.Instance) ContainerRead {
+fn containerRead(window: *runtime.Instance, container: *runtime.Instance) ContainerRead {
     const layout_reads = @import("html").layout_reads;
+    @import("dom").frame_reads.containerAsked(window);
     const box = layout_reads.contentBox(container) orelse switch (layout_reads.readLayoutBox(container)) {
         .none => return if (layout_reads.isUnplaced(container)) .unplaced else .none,
         .unknown => return .unknown,
@@ -2416,7 +2417,7 @@ fn resizeViewport(window: *runtime.Instance, internal: *InternalState, heard: bo
     const default: [2]i32 = .{ internal.inner_width, internal.inner_height };
     const container = containerOf(window) orelse return default;
     if (!heard and !@import("html").layout_reads.documentLaidOut(container)) return null;
-    return switch (containerRead(container)) {
+    return switch (containerRead(window, container)) {
         .size => |size| size,
         .none => if (internal.resize_seen == null) .{ 0, 0 } else null,
         .unplaced => default,
