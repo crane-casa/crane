@@ -69,17 +69,36 @@ fn engagesFor(comptime made: []const u8) !void {
     try testing.expect(try askedOf(scope, page, round(made)) >= round_size);
     try twice(page, made);
     const newest = neverIssued(try objectsOf(page));
-    for (0..3) |_| {
+    try testing.expect(newest >= 512);
+    for (0..3) |turn| {
         const asked = try askedOf(scope, page, round(made));
-        errdefer std.debug.print("{s}: {d} asked of the heap, the newest {d} may not be issued\n", .{ made, asked, newest });
-        // All but the newest were written into dead ones: a run of them at a time, and a few of the last round's live.
-        try testing.expect(newest >= 512 and asked >= newest and asked <= newest + 100);
+        errdefer std.debug.print("{s}, round {d}: {d} asked of the heap, the newest {d} may not be issued\n", .{ made, turn, asked, newest });
+        // All but the newest were written into dead ones: a run of them at a time, and a few of the last round's live. From the next
+        // round on those are the first to be old enough, and the heap is asked for none.
+        try testing.expect(if (turn == 0) asked >= newest and asked <= newest + 100 else asked <= 100);
         try page.run("TestUtils.gc();");
     }
 }
 
 fn engagesForEvents() !void {
     try engagesFor(event);
+}
+
+/// One script that goes on through several young collections, two kinds in turn.
+fn engagesInOneScript() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    const scope = try scopeOf(page);
+    const aborts = "(function () { for (let i = 0; i < 30000; i++) new AbortController().abort(); })();";
+    _ = try askedOf(scope, page, aborts);
+    const asked = try askedOf(scope, page, aborts);
+    // Of 60,000 objects. (Those that are made between a collection and the end of its dead are the heap's.)
+    errdefer std.debug.print("{d} of 60,000 asked of the heap\n", .{asked});
+    try testing.expect(asked <= 15_000);
+}
+
+test "node650: a script that makes and drops two kinds of objects through many collections asks the heap for few" {
+    try h.onFreshThread(engagesInOneScript);
 }
 
 fn engagesForCustomEvents() !void {
