@@ -92,6 +92,8 @@ pub const Runner = struct {
     /// checks, its smoke, its assets. Whether it passed. One target at a time:
     /// they share the host's tools, and a release's keychain.
     finish: *const fn (ctx: *anyopaque, target: usize) bool,
+    /// How long a build waits for memory before the host is asked again.
+    look_again: Io.Timeout = .none,
 };
 
 /// One host's part of a run, on that host: its window queue held, the builds

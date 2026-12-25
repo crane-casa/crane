@@ -53,6 +53,9 @@ const Stage = struct {
     finishing: usize = 0,
     /// What each look at the memory left for a build that then had to wait.
     rooms: std.ArrayList(u64) = .empty,
+    /// How often the schedule has asked for the host's memory.
+    looks: usize = 0,
+    look_again: Io.Timeout = .none,
     failed: usize = 0,
     thread: ?std.Thread = null,
 
@@ -96,7 +99,7 @@ const Stage = struct {
     }
 
     fn runner(s: *Stage) phases.Runner {
-        return .{ .ctx = s, .hold = hold, .release = release, .memory = memory, .waits = waits, .build = build, .finish = finish };
+        return .{ .ctx = s, .hold = hold, .release = release, .memory = memory, .waits = waits, .build = build, .finish = finish, .look_again = s.look_again };
     }
     fn of(ctx: *anyopaque) *Stage {
         return @ptrCast(@alignCast(ctx));
@@ -117,6 +120,7 @@ const Stage = struct {
         const s = of(ctx);
         s.lock();
         defer s.unlock();
+        s.looks += 1;
         var free = s.free_mb;
         for (held, 0..) |*h, i| {
             h.* = if (s.under_way[i] and i < s.holds_mb.len) s.holds_mb[i] else 0;
@@ -169,6 +173,27 @@ const Stage = struct {
             s.record(.{ .finish_end = target });
             return s.finish_fails != target;
         }
+    }
+
+    /// Something else on the host gives `mb` of its memory back.
+    fn give(s: *Stage, mb: u64) void {
+        s.lock();
+        defer s.unlock();
+        s.free_mb += mb;
+    }
+
+    /// Waits until the schedule has asked for the memory `more` times more.
+    fn expectLooks(s: *Stage, more: usize) !void {
+        s.lock();
+        const enough = s.looks + more;
+        s.unlock();
+        const waiting: give_up.Deadline = .start(give_up.floor_ms);
+        while (waiting.on("the schedule to look at the memory again")) : (testing.io.sleep(.fromMilliseconds(1), .awake) catch {}) {
+            s.lock();
+            defer s.unlock();
+            if (s.looks >= enough) return;
+        }
+        return error.NeverLookedAgain;
     }
 
     /// Build `index` ends now.
@@ -335,6 +360,31 @@ test "a smaller build goes ahead of one that does not fit" {
     try s.expectUnderWay(&.{ 0, 3 });
     s.end(0, true);
     try s.expectUnderWay(&.{ 1, 3 });
+    try testing.expectEqual(@as(usize, 0), s.finished());
+}
+
+test "a build that waits for memory starts when something else on the host gives it back, though none of the run's own is over" {
+    // A Mac at 9:37 AM ET on 2026-12-25: another link held 20 GB there and ended
+    // at 9:43, and three builds waited until 10:10, when the run's first was over.
+    const mac = [_]phases.Build{
+        .{ .part = .program, .target = 0, .memory_mb = 31_000 },
+        .{ .part = .program, .target = 1, .memory_mb = 16_000 },
+        .{ .part = .library, .target = 0, .memory_mb = 21_000 },
+        .{ .part = .library, .target = 1, .memory_mb = 18_000 },
+    };
+    var s: Stage = .{ .builds = &mac, .free_mb = 41_000, .holds_mb = &.{ 2_000, 1_000, 1_000, 1_000 }, .look_again = .{ .duration = .{ .raw = .fromMilliseconds(1), .clock = .awake } } };
+    defer s.deinit();
+    try s.begin();
+    try s.expectUnderWay(&.{0});
+    // Each that waits is told so once, however often the memory is looked at.
+    try s.expectLooks(3);
+    try testing.expectEqualSlices(u64, &.{ 10_000, 10_000, 10_000 }, s.rooms.items);
+    s.give(20_000);
+    try s.expectEvent(.{ .start = 1 });
+    try testing.expectEqual(@as(?usize, null), s.indexOf(.{ .end = 0 }));
+    // 61 less 31 and 16: no room for a library yet.
+    try s.expectLooks(3);
+    try s.expectUnderWay(&.{ 0, 1 });
     try testing.expectEqual(@as(usize, 0), s.finished());
 }
 
