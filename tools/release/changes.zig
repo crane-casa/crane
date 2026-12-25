@@ -194,7 +194,7 @@ pub fn releaseSection(a: Allocator, repo_slug: []const u8, tag: []const u8, prev
     var out: std.ArrayList(u8) = .empty;
     try out.print(a, "## What is new in Crane {s}\n\n", .{version});
     const start = out.items.len;
-    try outwardLinks(a, &out, found.body, try std.fmt.allocPrint(a, "https://github.com/{s}/blob/{s}/", .{ repo_slug, tag }));
+    try outwardLinks(a, &out, try unwrapped(a, found.body), try std.fmt.allocPrint(a, "https://github.com/{s}/blob/{s}/", .{ repo_slug, tag }));
     const length = out.items.len - start;
     if (length > section_most) return .{ .refused = try std.fmt.allocPrint(a, "the section [{s}] of CHANGELOG.md has {d} characters: more than the {d} that leave the rest of the notes its room in the {d} that GitHub takes", .{ version, length, section_most, github_most }) };
     try out.appendSlice(a, "\n\n");
@@ -243,6 +243,61 @@ fn isLinkDefinition(line: []const u8) bool {
     if (!std.mem.startsWith(u8, line, "[")) return false;
     const close = std.mem.indexOfScalar(u8, line, ']') orelse return false;
     return std.mem.startsWith(u8, line[close..], "]: ");
+}
+
+/// `text` with each paragraph and each list item on one line. A file breaks its
+/// lines where it likes; in a release's notes GitHub shows every line end as a
+/// line break. What is no running text keeps its lines: code, tables, HTML and
+/// quotations, and a line break that was meant.
+fn unwrapped(a: Allocator, text: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var fenced = false;
+    // The line before is running text, which this one may go on with.
+    var open = false;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        const words = std.mem.trimStart(u8, line, " \t");
+        const fence = std.mem.startsWith(u8, words, "```") or std.mem.startsWith(u8, words, "~~~");
+        if (open and !fence and words.len > 0 and !beginsBlock(words)) {
+            try out.append(a, ' ');
+            try out.appendSlice(a, words);
+        } else {
+            if (line.ptr != text.ptr) try out.append(a, '\n');
+            try out.appendSlice(a, line);
+            // After an empty line four spaces are code, unless a list goes on.
+            const code = !open and line.len - words.len >= 4 and !isListItem(words);
+            open = !fenced and !fence and !code and words.len > 0 and (isListItem(words) or !beginsBlock(words));
+        }
+        if (fence) fenced = !fenced;
+        if (std.mem.endsWith(u8, line, "  ") or std.mem.endsWith(u8, line, "\\")) open = false;
+    }
+    return out.toOwnedSlice(a);
+}
+
+/// Whether a line of these words is one that no paragraph goes on with.
+fn beginsBlock(words: []const u8) bool {
+    if (isListItem(words)) return true;
+    switch (words[0]) {
+        '|', '<', '>' => return true,
+        '#' => {
+            const after = std.mem.trimStart(u8, words, "#");
+            return after.len == 0 or after[0] == ' ';
+        },
+        // A rule, or the line below a heading.
+        '-', '=', '*', '_' => {
+            for (words) |c| if (c != words[0] and c != ' ') return false;
+            return true;
+        },
+        else => return isLinkDefinition(words),
+    }
+}
+
+fn isListItem(words: []const u8) bool {
+    if (words.len > 1 and std.mem.indexOfScalar(u8, "-*+", words[0]) != null) return words[1] == ' ';
+    var digits: usize = 0;
+    while (digits < words.len and std.ascii.isDigit(words[digits])) digits += 1;
+    // A longer number that ends a sentence is a year.
+    return digits > 0 and digits < 3 and words.len > digits + 1 and (words[digits] == '.' or words[digits] == ')') and words[digits + 1] == ' ';
 }
 
 /// `text`, with each link to a file of the repository, or to a place in
