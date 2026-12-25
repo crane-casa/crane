@@ -2929,18 +2929,14 @@ const kPromiseHandlerAddedAfterReject = 1;
 /// of the agent whose isolate this is. HTML's steps 1-4 choose the settings
 /// object - the running script's, or the current one: V8 hands the callback
 /// neither script nor muted-errors flag, so the realm is the current realm
-/// (the promise's own when no context is current), and step 2's return for a
-/// muted-errors classic script is not taken.
+/// (the promise's own when no context is current), and the flag is asked of
+/// the script that runs.
 fn onPromiseReject(isolate: *ffi.Isolate, event: c_int, promise: *ffi.Value, reason: ?*ffi.Value) callconv(.c) void {
     var handed_on = false;
     defer if (!handed_on) {
         ffi.v8_Global_Dispose(promise);
         if (reason) |r| ffi.v8_Global_Dispose(r);
     };
-
-    // HTML HostPromiseRejectionTracker steps 1-2: a running script with
-    // muted errors suppresses both reject and handle. Nothing is adopted.
-    if (ffi.v8_Isolate_CurrentScriptHasMutedErrors(isolate)) return;
 
     // A V8 callback, on the isolate's thread: the record with no lock.
     const record = callbackRecordOf(isolate) orelse return;
@@ -2951,6 +2947,12 @@ fn onPromiseReject(isolate: *ffi.Isolate, event: c_int, promise: *ffi.Value, rea
         else => return,
     };
     const realm: Context = current_realm.currentRealm() orelse support.associatedRealm(promise) orelse return;
+    // HTML HostPromiseRejectionTracker steps 1-2: of a running script with
+    // muted errors the page hears neither the rejection nor its handler. The
+    // agent's inspector does (GitHub #1463), and where none knows the realm,
+    // which is read with no lock, nothing is adopted.
+    const muted = ffi.v8_Isolate_CurrentScriptHasMutedErrors(isolate);
+    if (muted and !protocol_inspector.mayBeRegistered(realm)) return;
     handed_on = true;
     // The rejection's value goes with "reject" (PromiseRejectionEvent's
     // reason); "handle" has none.
@@ -2961,7 +2963,7 @@ fn onPromiseReject(isolate: *ffi.Isolate, event: c_int, promise: *ffi.Value, rea
             break :blk null;
         },
     };
-    tracker(record.host, realm, support.owned(promise), operation, handed_reason);
+    tracker(record.host, realm, support.owned(promise), operation, handed_reason, muted);
 }
 
 /// The process's dispatchers for what V8 says of promises, for every agent.

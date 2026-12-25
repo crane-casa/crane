@@ -705,7 +705,8 @@ and a static import's is parseModule's SyntaxError),
 `import.meta.resolve` beside `url`, does its ToString, and asks the host to
 resolve a module specifier given the module's realm and base URL - null is
 the TypeError), `promiseRejectionTracker` (HostPromiseRejectionTracker, with
-the rejection reason), `reportPromiseJobException` (HTML HostEnqueuePromiseJob
+the rejection reason, and a mark on one of a script whose errors are muted, of
+which the host tells the agent's inspector alone), `reportPromiseJobException` (HTML HostEnqueuePromiseJob
 step 2.4: a promise job that itself ended with an exception - a capability's
 own reject function threw - with the job's realm; V8: its message listener,
 which hears uncaught exceptions of engine calls too and tells them apart by

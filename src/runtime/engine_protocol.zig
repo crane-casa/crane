@@ -905,8 +905,12 @@ pub const HostHooks = struct {
     /// OWNED. `reason` OWNED: on "reject" the rejection value - the promise's
     /// [[PromiseResult]] from then on, which the host keeps beside the promise
     /// because no operation reads [[PromiseResult]] (JavaScriptCore has none);
-    /// null on "handle".
-    promiseRejectionTracker: ?*const fn (host: ?*anyopaque, realm: Context, promise: Owned, operation: RejectionOperation, reason: ?Owned) void = null,
+    /// null on "handle". `muted`: the running script is a classic script whose
+    /// errors are muted, and HTML's step 2 returns: the host fires no event for
+    /// this one and tells the agent's inspector alone, as Blink does
+    /// (RejectedPromises::Message::Report); an engine calls this for one only
+    /// where the realm is registered with an inspector.
+    promiseRejectionTracker: ?*const fn (host: ?*anyopaque, realm: Context, promise: Owned, operation: RejectionOperation, reason: ?Owned, muted: bool) void = null,
     /// HTML HostEnqueuePromiseJob step 2.4: a
     /// promise job itself ended with an exception - a capability's reject
     /// function threw, which only a species constructor's own can - and the
@@ -2432,6 +2436,10 @@ pub const InspectorExceptionDetails = struct {
     /// two).
     detailed_message: ?[]const u8 = null,
     url: []const u8 = "",
+    /// The realm's own address, the report's URL where neither `url`, `stack`
+    /// nor the exception names a script: what the browser itself rejects, as
+    /// Blink's SourceLocation::FromMessage takes the execution context's Url().
+    page_url: []const u8 = "",
     line: u32 = 0,
     column: u32 = 0,
     /// Where it happened, captured then (`inspectorCaptureStack`): the

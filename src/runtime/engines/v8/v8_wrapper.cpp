@@ -34372,7 +34372,9 @@ bool v8_Inspector_CanDispatch(const uint8_t* method, size_t length) {
 
 /// V8Inspector::exceptionThrown in `context`, for `exception` (BORROWED); the
 /// exception id (0 on failure). The stack is the current one when script
-/// runs, else the exception's own.
+/// runs, else the exception's own. `page_url`: the address where neither `url`,
+/// `site` nor the exception names a script, as Blink's SourceLocation::
+/// FromMessage takes the execution context's Url() (GitHub #1463).
 // A stack the inspector captured for a later report (engine.inspectorCaptureStack).
 struct CraneInspectorStack {
     std::unique_ptr<v8_inspector::V8StackTrace> trace;
@@ -34394,6 +34396,7 @@ unsigned v8_Inspector_ExceptionThrown(CraneInspector* inspector, Global<Context>
                                       const uint8_t* message, size_t message_length,
                                       const uint8_t* detailed_message, size_t detailed_message_length,
                                       const uint8_t* url, size_t url_length,
+                                      const uint8_t* page_url, size_t page_url_length,
                                       unsigned line, unsigned column, const CraneInspectorStack* site, const V8ErrorInfo* thrown) {
     if (!inspector || !inspector->inspector() || !context || context->IsEmpty()) return 0;
     Isolate* isolate = inspector->isolate();
@@ -34443,10 +34446,7 @@ unsigned v8_Inspector_ExceptionThrown(CraneInspector* inspector, Global<Context>
             Local<Value> name = message->GetScriptOrigin().ResourceName();
             if (!name.IsEmpty() && name->IsString()) {
                 String::Utf8Value utf8(isolate, name);
-                if (*utf8 && utf8.length() > 0) {
-                    message_url.assign(*utf8, utf8.length());
-                    url_view = CraneMessageView(reinterpret_cast<const uint8_t*>(message_url.data()), message_url.size(), wide_url);
-                }
+                if (*utf8 && utf8.length() > 0) message_url.assign(*utf8, utf8.length());
             }
             line = static_cast<unsigned>(message->GetLineNumber(local).FromMaybe(0));
             int start = message->GetStartColumn(local).FromMaybe(-1);
@@ -34456,6 +34456,8 @@ unsigned v8_Inspector_ExceptionThrown(CraneInspector* inspector, Global<Context>
                 if (!trace.IsEmpty() && trace->GetFrameCount() > 0) stack = inspector->inspector()->createStackTrace(trace);
             }
         }
+        if (message_url.empty() && page_url) message_url.assign(reinterpret_cast<const char*>(page_url), page_url_length);
+        if (!message_url.empty()) url_view = CraneMessageView(reinterpret_cast<const uint8_t*>(message_url.data()), message_url.size(), wide_url);
     }
     // Of a throw that V8 took no stack of there is none: what runs now is its caller.
     if (!stack && !thrown) stack = inspector->inspector()->captureStackTrace(false);
