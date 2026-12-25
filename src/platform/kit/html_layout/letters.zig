@@ -78,6 +78,25 @@ pub const Letters = struct {
     }
 };
 
+/// Protocol 6.9 measureText: `text` on a line of its own, with the spaces that it has.
+pub fn measure(style: *const LayoutStyle, text: []const u8, advances: []f64) platform.TextMeasure {
+    var letters: Letters = .of(style, text, 0, text.len, 0);
+    letters.collapses = false;
+    // Once behind a letter, however many marks stand on it (CSS Text 3 8.2).
+    const spacing = letters.font.letter_spacing;
+    letters.font.letter_spacing = 0;
+    @memset(advances[0..text.len], std.math.nan(f64));
+    var width: f64 = 0;
+    var at: usize = 0;
+    while (at < text.len) {
+        const len = text_metrics.letterLength(text[at..]);
+        advances[at] = letters.widthOf(at, len) + spacing;
+        width += advances[at];
+        at += len;
+    }
+    return .{ .ascent = letters.font.ascent(), .descent = letters.font.descent(), .x_height = letters.font.xHeight(), .width = width };
+}
+
 pub fn isSpace(byte: u8) bool {
     return switch (byte) {
         ' ', '\t', '\n', '\r', 0x0c => true,
@@ -88,4 +107,28 @@ pub fn isSpace(byte: u8) bool {
 /// Whether several spaces are one in a text of `style` (CSS Text 3 4.1.1).
 pub fn collapsesSpaces(style: *const LayoutStyle) bool {
     return style.white_space_collapse == .collapse or style.white_space_collapse == .preserve_breaks;
+}
+
+test "a text is measured letter by letter, with its marks, its spacings and its capitals" {
+    var style: LayoutStyle = .{ .font_size = 20, .letter_spacing = 1, .word_spacing = 5, .text_transform = .uppercase };
+    const family = "ahem";
+    @memcpy(style.font_family[0..family.len], family);
+    style.font_family_len = family.len;
+    const text = " e\u{301}\u{65e5}b ";
+    var advances: [text.len]f64 = undefined;
+    const measured = measure(&style, text, &advances);
+    // A space, the e and its accent, a letter of three bytes, b, and the last space.
+    const wanted = [_]?f64{ 26, 21, null, null, 21, null, null, 21, 26 };
+    for (wanted, advances) |want, got| {
+        if (want) |far| try std.testing.expectEqual(far, got) else try std.testing.expect(std.math.isNan(got));
+    }
+    try std.testing.expectEqual(115, measured.width);
+    try std.testing.expectEqual([3]f64{ 16, 4, 16 }, [3]f64{ measured.ascent, measured.descent, measured.x_height });
+    // In a face whose letters differ, by the capitals that are shown.
+    style = .{ .font_size = 2048, .font_generic = .serif, .text_transform = .capitalize };
+    var few: [4]f64 = undefined;
+    _ = measure(&style, "a ab", &few);
+    try std.testing.expectEqual([4]f64{ 1479, 512, 1479, 1024 }, few);
+    // No text has the height of its font.
+    try std.testing.expectEqual(1825, measure(&style, "", &.{}).ascent);
 }
