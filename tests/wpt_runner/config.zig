@@ -30,7 +30,8 @@
 //!   mathml/, css/, editing/, quirks/
 //! - lane a11y1's accessibility files (2026-11-24): core-aam/, dpub-aam/,
 //!   graphics-aria/, svg-aam/
-//! - the page's own scheduler (2026-12-24, GitHub #58): scheduler/
+//! - the page's own scheduler (2026-12-24, GitHub #58): scheduler/,
+//!   longtask-timing/
 //! - SVG without its pixels, and Clear-Site-Data (2026-12-24): svg/,
 //!   clear-site-data/
 //!
@@ -205,6 +206,7 @@ pub const in_scope_categories: []const TestCategory = &.{
     .{ .name = "performance-timeline", .description = "Performance Timeline" },
     .{ .name = "long-animation-frame", .description = "Long Animation Frames" },
     .{ .name = "scheduler", .description = "Prioritized Task Scheduling" },
+    .{ .name = "longtask-timing", .description = "Long Tasks" },
     .{ .name = "event-timing", .description = "Event Timing" },
     .{ .name = "hr-time", .description = "High Resolution Time" },
     .{ .name = "beacon", .description = "Beacon" },
