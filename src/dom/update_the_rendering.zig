@@ -567,11 +567,17 @@ pub fn styleAndLayout(document: *runtime.Instance, frame: Frame) void {
 /// finds the styles as they are and makes none of them again.
 ///
 /// As in step 16, where nothing of the document may start a transition or an
-/// animation nobody could tell, and none is made. Nor are the images and the
-/// fonts selected that the styles use: a frame does that, and holds no load back.
+/// animation nobody could tell, and none is made. A client's DOM and CSS agents
+/// are told as there: one that goes on at the load has heard of the page's
+/// sheets (GitHub #1407; Chrome 160 tells of them between DOMContentLoaded and
+/// the load event). The images and the fonts that the styles use are not
+/// selected here: a frame does that, and holds no load back.
 pub fn styleAsItLoads(document: *runtime.Instance) void {
-    if (!style_engine.declaresAnimations(document)) return;
-    @import("engine").runInRealm(document.ctx, recalculateStyles, document) catch {};
+    if (style_engine.declaresAnimations(document)) {
+        @import("engine").runInRealm(document.ctx, recalculateStyles, document) catch {};
+    }
+    const inspector_probes = @import("inspector_probes.zig");
+    if (inspector_probes.active()) inspector_probes.renderingUpdated(document);
 }
 
 fn recalculateStyles(context: ?*anyopaque) void {
