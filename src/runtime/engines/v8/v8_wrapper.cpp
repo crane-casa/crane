@@ -5937,8 +5937,9 @@ struct IsolateData {
     /// Exceptions that were thrown with no v8::Message ("AN EXCEPTION KNOWS WHERE IT
     /// WAS THROWN"; COUNT_FOR_TESTS).
     uint64_t throws_with_no_message = 0;
-    /// The agent has an inspector (v8_Inspector_New): it has, or had, a DevTools client.
-    bool inspected = false;
+    /// How many commands of DevTools clients V8's inspector is at, one inside the other
+    /// (InspectorAnswers).
+    uint32_t inspector_commands = 0;
     /// The interfaces whose objects have no state (stateless_objects.zig): how
     /// many there are, and the instance that stands for those of the one
     /// numbered `number`, from 1 on, in the realm registered as `realm_entry`.
@@ -31693,9 +31694,11 @@ V8_NOINLINE static CraneScriptTrace* makeTrace(Isolate* isolate, IsolateData* re
 //
 // Not where the exception has no calls, since the page asked for none
 // (Error.stackTraceLimit). Nor for what a script throws, or throws again: that may be a
-// text, or an exception from elsewhere. Nor in an agent that has a DevTools client: V8's
-// inspector evaluates for it in a catch of its own, and what it answers of an exception is
-// what the message says (src/inspector/injected-script.cc createExceptionDetails).
+// text, or an exception from elsewhere. Nor while V8's inspector does what a DevTools
+// client asked for: it evaluates in a catch of its own, and what it answers of an exception
+// is what the message says (src/inspector/injected-script.cc createExceptionDetails). What a
+// page does by itself is as ever while a client is there, which it is in each page that
+// Puppeteer opens; and every agent of a Browser has an inspector, client or none.
 //
 // Blink throws with a message, always (platform/bindings/v8_throw_exception.cc). Gecko
 // keeps one place for both, the exception's (js/src/jsexn.cpp ErrorObject, from the saved
@@ -31730,7 +31733,7 @@ extern "C" void v8_Isolate_ThrowMade(Isolate* isolate, Global<Value>* exception)
     TryCatch* around = nullptr;
     Local<Context> its;
     KeptMember kept;
-    if (record && !record->inspected && thrown->IsObject() && thrown.As<Object>()->GetCreationContext(isolate).ToLocal(&its) &&
+    if (record && record->inspector_commands == 0 && thrown->IsObject() && thrown.As<Object>()->GetCreationContext(isolate).ToLocal(&its) &&
         stackTraceLimit(isolate, record, its, &kept) > 0) {
         TryCatch here(isolate);
         around = here.*theOneAround(OfACatch{});
@@ -34029,6 +34032,25 @@ private:
     Global<Value> value_;
 };
 
+/// While V8's inspector does what a client asked for: what it evaluates it evaluates in a
+/// catch of its own, whose message it answers with (v8_Isolate_ThrowMade).
+class InspectorAnswers {
+    CPPGC_STACK_ALLOCATED();
+
+public:
+    explicit InspectorAnswers(Isolate* isolate) : record_(isolateData(isolate)) {
+        if (record_) record_->inspector_commands += 1;
+    }
+    ~InspectorAnswers() {
+        if (record_) record_->inspector_commands -= 1;
+    }
+    InspectorAnswers(const InspectorAnswers&) = delete;
+    InspectorAnswers& operator=(const InspectorAnswers&) = delete;
+
+private:
+    IsolateData* const record_;
+};
+
 /// A command of the inspector, whose script's microtasks are part of it
 /// (GitHub #803): while it runs, the isolate's microtask queues have the policy
 /// that Chrome's always have, kScoped. V8's inspector opens a
@@ -34216,6 +34238,7 @@ public:
         std::vector<uint16_t> wide;
         InspectorTimeZone time_zone(owner_, group_);
         InspectorCommandScope command(isolate);
+        InspectorAnswers answers(isolate);
         session_->dispatchProtocolMessage(CraneMessageView(utf8, length, wide));
     }
 
@@ -34227,6 +34250,7 @@ public:
         std::vector<uint16_t> wide;
         InspectorTimeZone time_zone(owner_, group_);
         NativeStepScope native_step(owner_->isolate());
+        InspectorAnswers answers(owner_->isolate());
         session_->dispatchProtocolMessage(CraneMessageView(utf8, length, wide));
     }
 
@@ -34351,15 +34375,12 @@ CraneInspector* v8_Inspector_New(Isolate* isolate) {
         delete inspector;
         return nullptr;
     }
-    if (IsolateData* record = isolateData(isolate)) record->inspected = true;
     return inspector;
 }
 
 /// Delete the inspector, every session of it deleted first. With the isolate
 /// entered, before it is disposed.
 void v8_Inspector_Delete(CraneInspector* inspector) {
-    IsolateData* record = inspector ? isolateData(inspector->isolate()) : nullptr;
-    if (record) record->inspected = false;
     delete inspector;
 }
 
@@ -34807,6 +34828,7 @@ public:
         // agent's next checkpoint - or here, for input that does not parse.
         InspectorTimeZone time_zone(owner_, group);
         NativeStepScope native_step(isolate_);
+        InspectorAnswers answers(isolate_);
         current_ = session;
         session->dispatchProtocolMessage(v8_inspector::StringView(json, length));
     }
