@@ -10,7 +10,6 @@
 const std = @import("std");
 const testing = std.testing;
 const engine = @import("engine");
-const runtime = @import("runtime");
 const v8 = @import("v8");
 const ffi = v8.ffi;
 const Page = @import("evt657_page.zig").Page;
@@ -20,11 +19,11 @@ fn isolateOf(page: *const Page) *ffi.Isolate {
     return @ptrCast(@alignCast(page.agent));
 }
 
-fn counter(name: []const u8) !i64 {
-    const counters = try engine.diagnosticCounters(testing.allocator);
-    defer testing.allocator.free(counters);
-    for (counters) |c| if (std.mem.eql(u8, c.name, name)) return c.value;
-    return error.CounterMissing;
+/// V8's young collections of the page's agent so far. Read alone: engine.diagnosticCounters asks V8 for its heap's figures too, for which it
+/// gives back the area that script allocates in, and the event loop has nothing to ask about then until script makes something more
+/// (v8_wrapper.cpp youngGenerationIsFull).
+fn collections(page: *const Page) u64 {
+    return ffi.v8_Debug_MinorGCCount(isolateOf(page));
 }
 
 /// Garbage of V8's own, `bytes` of it and a little more: arrays of small integers, four bytes each.
@@ -36,11 +35,11 @@ fn garbage(page: *Page, bytes: usize) !void {
 
 /// A young collection has just run: the allocation that found no room.
 fn collected(page: *Page) !void {
-    const before = try counter("minor_gc_count");
+    const before = collections(page);
     const step = ffi.v8_Isolate_YoungSemispace(isolateOf(page)) / 64;
     for (0..200) |_| {
         try garbage(page, step);
-        if (try counter("minor_gc_count") != before) return;
+        if (collections(page) != before) return;
     }
     return error.NoCollection;
 }
@@ -65,10 +64,10 @@ test "node650: V8 posts its young collection by the name that the adapter knows,
         try garbage(&page, 1);
         try testing.expect(ffi.v8_Debug_KeepsYoungCollection(isolateOf(&page)));
         // Nothing of it is on the platform's queue: the engine's tasks run, and it is there still.
-        const before = try counter("minor_gc_count");
+        const before = collections(&page);
         while (engine.runEngineTasks(page.agent)) {}
         try testing.expect(ffi.v8_Debug_KeepsYoungCollection(isolateOf(&page)));
-        try testing.expectEqual(before, try counter("minor_gc_count"));
+        try testing.expectEqual(before, collections(&page));
     }
 }
 
@@ -81,16 +80,16 @@ test "node650: a young collection has its turn when the event loop is about to w
     for (0..3) |_| {
         try collected(&page);
         const capacity = ffi.v8_Isolate_YoungSemispace(isolateOf(&page));
-        const before = try counter("minor_gc_count");
+        const before = collections(&page);
         try garbage(&page, capacity / 100 * 50);
         try loopWaits(&page);
-        try testing.expectEqual(before, try counter("minor_gc_count"));
+        try testing.expectEqual(before, collections(&page));
         try testing.expect(ffi.v8_Debug_KeepsYoungCollection(isolateOf(&page)));
         try garbage(&page, capacity / 100 * 36);
         // (The allocation did not find it full: this is about the turn.)
-        try testing.expectEqual(before, try counter("minor_gc_count"));
+        try testing.expectEqual(before, collections(&page));
         try loopWaits(&page);
-        try testing.expectEqual(before + 1, try counter("minor_gc_count"));
+        try testing.expectEqual(before + 1, collections(&page));
         try testing.expect(!ffi.v8_Debug_KeepsYoungCollection(isolateOf(&page)));
     }
 }
@@ -128,11 +127,11 @@ test "node650: a young collection runs between two tasks once the agent's object
     for (0..3) |_| {
         try collected(&page);
         try garbage(&page, 1);
-        const before = try counter("minor_gc_count");
+        const before = collections(&page);
         try testing.expect(!ffi.v8_Isolate_RunYoungCollection(isolate, most / 2, most));
-        try testing.expectEqual(before, try counter("minor_gc_count"));
+        try testing.expectEqual(before, collections(&page));
         try testing.expect(ffi.v8_Isolate_RunYoungCollection(isolate, most, most));
-        try testing.expectEqual(before + 1, try counter("minor_gc_count"));
+        try testing.expectEqual(before + 1, collections(&page));
     }
 }
 
@@ -142,15 +141,15 @@ test "node650: objects that are no nodes count as nodes do" {
     const isolate = isolateOf(&page);
     try ok(page.realm, "for (let i = 0; i < 100; i++) new Event('x'); 'ok'");
     try collected(&page);
-    const before = try counter("minor_gc_count");
+    const before = collections(&page);
     // (An event holds hundreds of bytes, and it is a fraction of the young generation.)
     try ok(page.realm, "for (let i = 0; i < 2000; i++) new Event('x'); 'ok'");
-    try testing.expectEqual(before, try counter("minor_gc_count"));
+    try testing.expectEqual(before, collections(&page));
     ffi.v8_Isolate_Enter(isolate);
     defer ffi.v8_Isolate_Exit(isolate);
     try testing.expect(!ffi.v8_Isolate_RunYoungCollection(isolate, 0, v8.young_rounds.most_grown));
     try testing.expect(ffi.v8_Isolate_RunYoungCollection(isolate, 0, 200_000));
-    try testing.expectEqual(before + 1, try counter("minor_gc_count"));
+    try testing.expectEqual(before + 1, collections(&page));
 }
 
 /// What `collectNow()` answered, called by script.
@@ -180,10 +179,10 @@ test "node650: with script on the stack no young collection runs, in a loop that
     }
     try collected(&page);
     try garbage(&page, 1);
-    const before = try counter("minor_gc_count");
+    const before = collections(&page);
     try ok(page.realm, "collectNow(); 'ok'");
     try testing.expectEqual(@as(?bool, false), answered);
-    try testing.expectEqual(before, try counter("minor_gc_count"));
+    try testing.expectEqual(before, collections(&page));
     // It waits still, for the turn that comes.
     try testing.expect(ffi.v8_Debug_KeepsYoungCollection(isolate));
 }
@@ -201,9 +200,9 @@ test "node650: a young collection that is due while V8 marks for a full one does
         // Nodes with wrappers, which the marking and what comes after it must both know.
         try ok(page.realm, "globalThis.kept = Array.from({ length: 200 }, (_, i) => { const e = document.createElement('p'); e.id = 'k' + i; return e; }); 'ok'");
         try testing.expect(ffi.v8_test_Isolate_StartIncrementalMarking(isolate));
-        const before = try counter("minor_gc_count");
+        const before = collections(&page);
         try testing.expect(ffi.v8_Isolate_RunYoungCollection(isolate, most, most));
-        try testing.expectEqual(before, try counter("minor_gc_count"));
+        try testing.expectEqual(before, collections(&page));
         try ok(page.realm, "kept.every((e, i) => e.id === 'k' + i) ? 'ok' : 'lost while it marked'");
         // The marking ends, and the page's nodes are what they were.
         ffi.v8_Isolate_RequestGarbageCollection(isolate);
@@ -211,9 +210,9 @@ test "node650: a young collection that is due while V8 marks for a full one does
         try ok(page.realm, "kept.every((e, i) => e.id === 'k' + i) ? 'ok' : 'lost after it'");
         errdefer std.debug.print("round {d}\n", .{round});
         try garbage(&page, 1);
-        const after = try counter("minor_gc_count");
+        const after = collections(&page);
         try testing.expect(ffi.v8_Isolate_RunYoungCollection(isolate, most, most));
-        try testing.expectEqual(after + 1, try counter("minor_gc_count"));
+        try testing.expectEqual(after + 1, collections(&page));
         try ok(page.realm, "kept.every((e, i) => e.id === 'k' + i) ? 'ok' : 'lost in the young one'");
     }
 }

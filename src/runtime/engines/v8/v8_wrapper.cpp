@@ -11659,7 +11659,9 @@ bool v8_Isolate_HasJavaScriptOnStack(Isolate* isolate);
 /// back to say how full it is, which costs a turn of the event loop 5,000 instructions, so
 /// it is asked once for every 64 KB that script has made. (Its young area says where that
 /// is, src/heap/linear-allocation-area.h: start, top and limit, and nothing after it was
-/// given back.) The new space is the second that V8 lists, after the read-only one.
+/// given back. So a wait right after somebody else asked V8 for its heap's figures asks
+/// nothing, and the first after script made anything more does.) The new space is the
+/// second that V8 lists, after the read-only one.
 static bool youngGenerationIsFull(Isolate* isolate, IsolateData* record) {
     constexpr size_t percent = 80;
     constexpr uintptr_t step = 64 * 1024;
