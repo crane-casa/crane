@@ -746,8 +746,9 @@ pub const Tree = struct {
     positioned: std.AutoArrayHashMapUnmanaged(Index, Static) = .empty,
     /// Every box of a sticky element (sticky.zig).
     sticky: std.AutoArrayHashMapUnmanaged(Index, void) = .empty,
-    /// Every box that `isDrawing`.
+    /// Every box that `isDrawing`, and whether one ever had a box in it.
     drawings: std.AutoArrayHashMapUnmanaged(Index, void) = .empty,
+    has_foreign: bool = false,
     styles: StyleStore = .{},
     /// What is known of the flex items (`itemOf`), and the places in it that are
     /// free. A tree without any has none.
@@ -850,6 +851,7 @@ pub const Tree = struct {
         self.positioned.clearRetainingCapacity();
         self.sticky.clearRetainingCapacity();
         self.drawings.clearRetainingCapacity();
+        self.has_foreign = false;
         self.items.clearRetainingCapacity();
         self.free_items.clearRetainingCapacity();
         self.invalidatePaintOrder(allocator);
@@ -1962,7 +1964,10 @@ pub const Builder = struct {
         const replaced: Replaced = if (base_select) .no else if (framed) .frame else if (html) try self.replacedKind(node, local) else if (foreign_svg) .svg else .no;
         if (is_input and replaced == .no and role == .other) role = .input_button;
         // (Nothing else has a box there: `foreignIn`.)
-        if (parent != none and self.tree.get(parent).isDrawing()) role = .foreign_object;
+        if (parent != none and self.tree.get(parent).isDrawing()) {
+            role = .foreign_object;
+            self.tree.has_foreign = true;
+        }
         const floats = parent == none or !self.tree.get(parent).isFlexContainer();
         const kind, var out_of_flow = kindOf(style, replaced, if (is_br) .line_break else if (role.isButton()) .button else .other, floats);
         if (style.top_layer) self.tree.has_top_layer = true;

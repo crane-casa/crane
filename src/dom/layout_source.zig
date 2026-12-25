@@ -356,6 +356,7 @@ pub const Source = struct {
             .transform = boxTransforms,
             .corners = boxCorners,
             .clipPathAt = clipPathAt,
+            .foreignObjects = foreignObjects,
         };
     }
 };
@@ -1221,6 +1222,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     out.preserves_3d = effects.preserves_3d and out.overflow_x == .visible and out.overflow_y == .visible and !out.paint_containment;
     out.hides_back = effects.hides_back;
     out.clip_path = effects.clips;
+    if (resolved.pseudo == .none and isForeignObject(resolved.node)) asForeign(out);
     return true;
 }
 
@@ -1272,6 +1274,67 @@ fn boxCorners(context: ?*anyopaque, id: LayoutNode, width: f64, height: f64, out
     }) orelse return false;
     out.* = .{ .radii = used.radii, .shapes = used.shapes };
     return true;
+}
+
+/// The foreignObject elements that the drawing of an svg element shows (LayoutSource.foreignObjects; SVG 2 12.1, GitHub #1117), and of a document whether it
+/// may have any.
+fn foreignObjects(context: ?*anyopaque, id: LayoutNode, size: platform.Size, out: [*]platform.ForeignBox, capacity: u32) callconv(.c) u32 {
+    const source = sourceOf(context);
+    const resolved = source.resolveRead(id) orelse return 0;
+    const node = (if (resolved.pseudo == .none) resolved.nodeBase() else null) orelse return 0;
+    const document = if (node.node_type == NodeBase.DOCUMENT_NODE) node else node.documentBase() orelse return 0;
+    if (!document.documentBits().foreign_objects_seen) return 0;
+    if (node == document) return 1;
+    var found: std.ArrayList(svg_geometry.Drawing.Foreign) = .empty;
+    defer found.deinit(source.allocator);
+    foreignIn(source.allocator, node, size, &found) catch {
+        noteOutOfMemory(source);
+        return 0;
+    };
+    for (found.items[0..@min(found.items.len, capacity)], out) |*one, *box| {
+        const m = &one.matrix;
+        box.* = .{ .node = idOf(one.node.instance(), .none), .width = one.width, .height = one.height, .matrix = .{ .a = m.a, .b = m.b, .c = m.c, .d = m.d, .e = m.e, .f = m.f } };
+    }
+    return @intCast(found.items.len);
+}
+
+fn foreignIn(allocator: std.mem.Allocator, svg: *NodeBase, size: platform.Size, found: *std.ArrayList(svg_geometry.Drawing.Foreign)) std.mem.Allocator.Error!void {
+    const drawing = (try svg_geometry.Drawing.beginInside(allocator, svg, .{ size.width, size.height })) orelse return;
+    defer drawing.end();
+    try drawing.foreignObjects(allocator, found, hearsOf);
+}
+
+/// The layout hears from here on of the style and the attributes of `foreign` and of each element that it is in, up to `svg`: they say whether it is shown,
+/// how large it is and where.
+fn hearsOf(svg: *NodeBase, foreign: *NodeBase) void {
+    const counts = refcount.countsOfDocumentNode(foreign.documentBase() orelse return) orelse return;
+    var at = foreign;
+    while (true) {
+        if (element_data.ofNode(at)) |data| counts.boxReads(data.name);
+        if (element_style.existingOfNode(at)) |state| state.layout.answered(.{});
+        if (at == svg) return;
+        at = at.parent_node orelse return;
+    }
+}
+
+/// Whether `element` is a foreignObject, whose box is as the drawing has it, and not as its style says.
+fn isForeignObject(element: *Instance) bool {
+    const data = element_data.of(element) orelse return false;
+    return data.name.is(.svg, "foreignObject");
+}
+
+/// `out`, the style of a foreignObject, as its box has it: a block, "implicitly absolutely-positioned for the purposes of CSS layout" (12.1), which holds and
+/// stacks what is in it as a transformed one does. What the drawing does of it itself, its clip path and which side it shows, is the drawing's.
+fn asForeign(out: *LayoutStyle) void {
+    if (out.display.box != .none) out.display = .{ .outer = .block };
+    out.position = .static;
+    out.float = .none;
+    out.holds = .any;
+    out.stacks = true;
+    out.transformed = true;
+    out.preserves_3d = false;
+    out.hides_back = false;
+    out.clip_path = false;
 }
 
 /// What the clip path of `id`'s box has at a point (LayoutSource.clipPathAt; CSS Masking 1 5).
@@ -1331,6 +1394,7 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
     const now = source.stateOf(id, element, held.style);
     // A filter of the document element holds nothing, and that of any other one what is in it (`Effects.of`).
     if (Effects.isFiltered(held.style) and isDocumentElement(element)) return 0;
+    if (isForeignObject(element)) return 0;
     const entry = pass.numbered.getOrPutAdapted(source.allocator, NumberedStyle.Asked{ .style = held.style, .state = now }, NumberedStyle.Adapted{}) catch return 0;
     if (!entry.found_existing) {
         entry.key_ptr.* = .{ .held = held_style.hold(element.ctx, held.style), .state = now };

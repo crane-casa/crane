@@ -431,9 +431,10 @@ pub const Layout = struct {
         // (A pass that is running has its own number.)
         if (!doc.in_pass) doc.epoch = self.nextNumber();
         const index = tree.of(node) orelse {
-            // One with `display: contents` has no box and may have such in it.
-            // Any other's next box asks for itself.
-            if (tree.contents.contains(node.id)) doc.moves.stale = true;
+            // One with `display: contents` has no box and may have such in it, and
+            // so may an element of a drawing (foreign.zig). Any other's next box asks
+            // for itself.
+            if (tree.has_foreign or tree.contents.contains(node.id)) doc.moves.stale = true;
             return;
         };
         // Told in the middle of a question: the extents are being found.
@@ -1464,6 +1465,7 @@ test {
     _ = @import("lazy635_oom_pass_test.zig");
     _ = @import("flex_test.zig");
     _ = @import("frames.zig");
+    _ = @import("foreign.zig");
     _ = @import("ratio_test.zig");
     _ = @import("floats_test.zig");
     _ = @import("heights_test.zig");

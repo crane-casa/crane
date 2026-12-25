@@ -4,7 +4,7 @@
 //! A drawing is one box for the layout, an svg element's, and nothing in it has one but these: they are the svg element's own boxes here, whatever elements of
 //! the drawing they are in (`Builder.foreignIn`). Each stands in the corner of the svg element's content box, and what takes it to its place is a matrix, as a
 //! transform is (moved.zig). The drawing is the source's: which there are, how large and where (LayoutSource.foreignObjects). No report names a box of ours when
-//! that changes, so each pass asks again (`Drawings.read`), of a document that has any.
+//! that changes, so each pass asks again (incremental.zig `readDrawings`), of a document that has any.
 //!
 //! Blink has a block in its layout tree for each (LayoutSVGForeignObject, a LayoutBlockFlow in the tree of SVG boxes, whose transforms are the drawing's), Gecko
 //! a frame with a block frame in it (SVGForeignObjectFrame), WebKit a block as well (RenderSVGForeignObject). There the elements between it and the svg
@@ -88,17 +88,17 @@ fn sizeOf(tree: *const Tree, index: Index) platform.Size {
     return .{ .width = content.width, .height = content.height };
 }
 
-/// The matrices of the boxes in drawing `index`, by its children, to `out`.
-pub noinline fn matrices(tree: *const Tree, src: platform.LayoutSource, index: Index, context: anytype, comptime keep: fn (@TypeOf(context), Index, platform.BoxTransforms) void) void {
+/// What takes each box in drawing `index` to its place in the content box of the drawing, to `keep`. Without memory for a long list it is asked for again.
+pub noinline fn eachMatrix(tree: *const Tree, src: platform.LayoutSource, allocator: Allocator, index: Index, context: anytype, comptime keep: fn (@TypeOf(context), Index, platform.BoxTransforms) void) void {
     const ask = src.foreignObjects orelse return;
-    var buffer: [64]ForeignBox = undefined;
+    const node = tree.get(index).node;
     const size = sizeOf(tree, index);
-    const count = ask(src.context, tree.get(index).node, size, &buffer, buffer.len);
-    const allocator = tree.general orelse return;
-    const more: ?[]ForeignBox = if (count > buffer.len) allocator.alloc(ForeignBox, count) catch null else null;
-    defer if (more) |list| allocator.free(list);
-    if (more) |list| _ = ask(src.context, tree.get(index).node, size, list.ptr, count);
-    var list: List = .{ .found = more orelse buffer[0..@min(count, buffer.len)] };
+    var buffer: [32]ForeignBox = undefined;
+    const count = ask(src.context, node, size, &buffer, buffer.len);
+    const more = if (count > buffer.len) allocator.alloc(ForeignBox, count) catch return else null;
+    defer if (more) |all| allocator.free(all);
+    if (more) |all| _ = ask(src.context, node, size, all.ptr, count);
+    var list: List = .{ .found = more orelse buffer[0..count] };
     var it = tree.children(index);
     while (it.next()) |child| {
         const found = list.of(tree.get(child).node) orelse continue;

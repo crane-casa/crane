@@ -38,6 +38,7 @@ const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
 const flex = @import("flex.zig");
+const foreign = @import("foreign.zig");
 const source_mod = @import("source.zig");
 const style_mod = @import("style.zig");
 const root_mod = @import("root.zig");
@@ -99,11 +100,17 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platfo
         for (reports) |report| if (report.reason == .adopted) try pass.remade.put(scratch, report.node);
     }
     var i: usize = 0;
-    while (i < doc.reports.items.len) : (i += 1) {
-        const report = doc.reports.items[i];
-        // (Asked of each: one before it may have made a container.)
-        if (doc.tree.containers != 0 and try pass.postpones(report)) continue;
-        try pass.process(report);
+    while (true) {
+        while (i < doc.reports.items.len) : (i += 1) {
+            const report = doc.reports.items[i];
+            // (Asked of each: one before it may have made a container.)
+            if (doc.tree.containers != 0 and try pass.postpones(report)) continue;
+            try pass.process(report);
+            try pass.allKept();
+        }
+        if (pass.reads_drawings) break;
+        // What a style that is read for them brings is read too.
+        try pass.readDrawings();
         try pass.allKept();
     }
     doc.reports.clearRetainingCapacity();
@@ -169,6 +176,8 @@ const Pass = struct {
     lists_moved: bool = false,
     /// The Browser's count of how reported styles were checked.
     rechecks: *root_mod.Rechecks,
+    /// The drawings are being read, or were (`readDrawings`).
+    reads_drawings: bool = false,
 
     const Remade = struct {
         // tombstones: short-lived - one pass's, in its scratch arena.
@@ -216,6 +225,26 @@ const Pass = struct {
             .adopted => {},
             // (Heard as it was told: Layout.boxMoved.)
             .transform => {},
+        }
+    }
+
+    /// What the drawings of the document show of foreignObject elements is asked for
+    /// again: a report of anything that says which, how large or where names an
+    /// element that has no box (foreign.zig).
+    noinline fn readDrawings(self: *Pass) Error!void {
+        self.reads_drawings = true;
+        const tree = self.tree;
+        if (tree.drawings.count() == 0 or !self.reader.hasForeignObjects(self.document)) return;
+        for (try self.scratch.dupe(Index, tree.drawings.keys())) |index| {
+            // (One that is in another's may be gone by now.)
+            if (!tree.drawings.contains(index) or tree.get(index).more.waits) continue;
+            switch (try foreign.stateOf(tree, self.reader, index)) {
+                .same => {},
+                .resized => try self.markLayout(index),
+                .others => try self.regenerateLevel(index, true),
+            }
+            var it = tree.children(index);
+            while (it.next()) |child| self.doc.moves.forget(child);
         }
     }
 
@@ -1591,7 +1620,8 @@ const Pass = struct {
         if (self.stale(index)) return;
         // It is made when the source knows how large the container is.
         if (tree.get(index).more.waits) return;
-        if (tree.get(index).isChildless()) return self.relabel(index);
+        // (What a drawing holds is asked for once, at the end: `readDrawings`.)
+        if (tree.get(index).isChildless() and !(self.reads_drawings and tree.get(index).isDrawing())) return self.relabel(index);
         const node = tree.get(index).node;
         try self.readLevel(index);
         // What one of its reports did gave its node another box, whose level is
@@ -1672,6 +1702,8 @@ const Pass = struct {
                 // No children.
             } else if (style.base_select) {
                 try builder.selectChildren(index, node, style);
+            } else if (box.isDrawing()) {
+                try builder.foreignIn(index, node, style);
             } else {
                 try builder.childrenOf(index, node, style);
             }

@@ -23,7 +23,15 @@ pub const ImplError = error{
 pub const InternalState = struct {
     /// Nothing to end (dom.plain_teardown).
     pub const plain_teardown: @import("dom").plain_teardown.Level = .nothing;
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &inserted };
 };
+
+/// Its document's drawings may show one from here on (dom.layout_source `foreignObjects`; SVG 2 12.1, GitHub #1117).
+fn inserted(node: *dom.NodeBase) bool {
+    const document = node.documentBase() orelse return false;
+    document.documentBits().foreign_objects_seen = true;
+    return false;
+}
 
 /// SVG 2 embedded.html 12.4.1: x reflects the x attribute, an SVGAnimatedLength (SVG 2 types.html
 /// 4.6; dom.svg_reflection.lengths_of.x), one object per element kept by the generated [SameObject]
