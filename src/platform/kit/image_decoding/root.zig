@@ -18,6 +18,7 @@
 //! | image/jpeg | pinned libjpeg-turbo, through kit/image_codecs |
 //! | image/webp | pinned libwebp, through kit/image_codecs |
 //! | image/avif | avif.zig and pinned dav1d, through kit/image_codecs |
+//! | image/x-icon, image/vnd.microsoft.icon | ico.zig (Windows icons and cursors: the largest of their pictures, a PNG or a bitmap) |
 //! | image/svg+xml | pinned Expat + NanoSVG, through kit/image_codecs |
 //!
 //! Anything else is `UnsupportedFormat`: the image is broken.
@@ -27,6 +28,7 @@ const platform = @import("platform");
 const png = @import("png.zig");
 const bmp = @import("bmp.zig");
 const gif = @import("gif.zig");
+const ico = @import("ico.zig");
 const image_codecs = @import("kit_image_codecs");
 
 const Decoder = struct {
@@ -47,6 +49,9 @@ const decoders = [_]Decoder{
     .{ .essence = "image/jpeg", .decode = image_codecs.jpeg, .metadata = image_codecs.jpegMetadata },
     .{ .essence = "image/webp", .decode = image_codecs.webp.decode, .metadata = image_codecs.webp.metadata },
     .{ .essence = "image/avif", .decode = image_codecs.avif.decode, .metadata = image_codecs.avif.metadata },
+    // MIME Sniffing has the first name, IANA the second.
+    .{ .essence = "image/x-icon", .decode = ico.decode, .metadata = ico.metadata },
+    .{ .essence = "image/vnd.microsoft.icon", .decode = ico.decode, .metadata = ico.metadata },
     .{ .essence = "image/svg+xml", .decode = image_codecs.svg, .metadata = image_codecs.svgMetadata },
 };
 
