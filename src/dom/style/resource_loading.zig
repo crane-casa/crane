@@ -259,7 +259,7 @@ pub const KeyContext = struct {
 };
 
 /// What the fetch of an image, or of an SVG document, that a document's styles
-/// use holds back: the document's load event, if it was still to come as the
+/// use holds back: the document's load event, if the load was under way as the
 /// fetch began, until the fetch has ended (GitHub #1418). As for an img, and as
 /// a font's (font_loading, `FaceLoad.beginLoadEventDelay`): in Blink a request of
 /// the document's ResourceFetcher, in Gecko one of its load group. One that a
@@ -273,7 +273,7 @@ pub const LoadDelay = struct {
 
     pub fn begin(self: *LoadDelay, document: *runtime.Instance, url: []const u8) void {
         const lifecycle = @import("../document_lifecycle.zig");
-        if (self.document != null or std.mem.startsWith(u8, url, "data:") or lifecycle.isReadyForPostLoadTasks(document)) return;
+        if (self.document != null or std.mem.startsWith(u8, url, "data:") or !lifecycle.loadUnderWay(document)) return;
         self.* = .{ .document = document, .generation = runtime.SlabAllocator.generationOf(document) };
         lifecycle.delayLoadEvent(document);
     }
@@ -286,6 +286,18 @@ pub const LoadDelay = struct {
         @import("../document_lifecycle.zig").undelayLoadEvent(document);
     }
 };
+
+/// Whether something that the styles of `document` use is on its way, and holds
+/// its load event back: an image, an SVG document or a face of its font set. A
+/// frame may have asked for it, when the load was about to come.
+pub fn holdsLoad(document: *runtime.Instance) bool {
+    const engine = hooks.engineOf(document) orelse return false;
+    const state = engine.resourceState() orelse return false;
+    var entries = state.cache.entries.valueIterator();
+    while (entries.next()) |entry| if (entry.*.delay.document != null) return true;
+    if (state.svg.holdsLoad()) return true;
+    return if (state.fontSet()) |set| set.holdsLoad() else false;
+}
 
 /// A cache entry is address-stable while an asynchronous fetch refers to it.
 pub const Entry = struct {
@@ -623,19 +635,52 @@ fn abortDocument(document: *runtime.Instance) void {
     while (entries.next()) |entry| if (entry.*.abort_marked) entry.*.cancel();
 }
 
-/// An allocation-free interest scan, not a CSS parser or cascade. Escaped
-/// function names go through the existing tokenizer's name comparison.
-/// Ordinary color/length declarations have neither '(' nor '@' nor '\\'.
+/// What is asked of a text. An allocation-free scan of its functions, not a CSS
+/// parser or cascade; escaped names go through the existing tokenizer's name
+/// comparison.
+const Asked = enum {
+    /// Whether it names a resource itself: url(), src(), an image-set(), or
+    /// @font-face. Where no text of a page does, none of its styles uses one:
+    /// a var() stands for what is written somewhere, in a sheet, a style
+    /// attribute, a script's initial value; an attr() stands for no address
+    /// (CSS Values 5 8.7.2), and an env() neither.
+    names,
+    /// Or whether a function in it may be given one at computed-value time.
+    may_be_given,
+};
+
+/// Whether `text`, a value's, names a resource itself (`Asked.names`): what
+/// makes its document look for the images, the fonts and the SVG documents that
+/// its styles use (`State.css_interested`). Nearly every page of today has a
+/// var() in its sheets, and most of those stand for colours and lengths (GitHub
+/// #1418).
+pub fn namesResource(text: []const u8) bool {
+    return css.block_text.mayNameResource(text) and tokensSay(.names, text);
+}
+
+/// Whether `text` names a resource, or a function in it may be given one (CSS
+/// Variables 1 2.1): a url() that var() brings resolves against this
+/// declaration's base, which is captured for it as it is parsed. Ordinary
+/// color/length declarations have neither '(' nor '@' nor '\\'.
 pub fn mayHaveResources(text: []const u8) bool {
     if (!opensAny(text)) return false;
     return lookMayHaveResources(&.at(text));
 }
 
-/// `mayHaveResources` of a sheet's text, which is asked when the sheet arrives: its tokens say it where its bytes do not (css.block_text.namesResource).
+/// `mayHaveResources` of a sheet's text: its tokens say it where its bytes do not (css.block_text.namesResource).
 pub fn sheetTextMayHaveResources(text: []const u8) bool {
-    const may = css.block_text.namesResource(text) orelse return mayHaveResources(text);
-    if (builtin.mode == .debug and text.len <= 4096) invariant.assert(may == mayHaveResources(text), @src());
-    return may;
+    return sheetTextSays(.may_be_given, text);
+}
+
+/// `namesResource` of a sheet's text, which is asked when the sheet arrives.
+pub fn sheetTextNamesResource(text: []const u8) bool {
+    return sheetTextSays(.names, text);
+}
+
+fn sheetTextSays(asked: Asked, text: []const u8) bool {
+    const says = css.block_text.namesResource(text, asked == .may_be_given) orelse return tokensSay(asked, text);
+    if (builtin.mode == .debug and text.len <= 4096) invariant.assert(says == tokensSay(asked, text), @src());
+    return says;
 }
 
 /// Whether `text` has a '(', a '@' or a '\\'.
@@ -651,13 +696,13 @@ fn lookMayHaveResources(look: *const css.value_text.Look) bool {
     // Most values with a function: `translate(1px, 2px)`, `rgb(1, 2, 3)`.
     if (look.plain) |plain| {
         const may = plain.images or plain.substitution;
-        if (builtin.mode == .debug) invariant.assert(may == tokensMayHaveResources(look.text), @src());
+        if (builtin.mode == .debug) invariant.assert(may == tokensSay(.may_be_given, look.text), @src());
         return may;
     }
-    return opensAny(look.text) and tokensMayHaveResources(look.text);
+    return opensAny(look.text) and tokensSay(.may_be_given, look.text);
 }
 
-fn tokensMayHaveResources(text: []const u8) bool {
+fn tokensSay(asked: Asked, text: []const u8) bool {
     var tokens = css.Tokenizer.init(text);
     while (true) {
         const token = tokens.next();
@@ -668,10 +713,7 @@ fn tokensMayHaveResources(text: []const u8) bool {
                 css.tokenizer.nameEql(token.value, "src") or
                 css.tokenizer.nameEql(token.value, "image-set") or
                 css.tokenizer.nameEql(token.value, "-webkit-image-set") or
-                // CSS Variables 1 §2.1: a url() that var()/env()/random-item()
-                // substitutes resolves against THIS declaration's base, so
-                // the base is captured for a value that may bring one in.
-                css.substitution.functionId(token.value) != null) return true,
+                (asked == .may_be_given and css.substitution.functionId(token.value) != null)) return true,
             .at_keyword => if (css.tokenizer.nameEql(token.value, "font-face")) return true,
             else => {},
         }
@@ -737,7 +779,7 @@ fn nodeDocument(node: *NodeBase, instance: *runtime.Instance) ?*runtime.Instance
 fn attributeMayIntroduce(local_name: []const u8, value: ?[]const u8) bool {
     if (!canCarryResource(local_name)) return false;
     const text = value orelse return false;
-    return if (std.mem.eql(u8, local_name, "background")) text.len != 0 else mayHaveResources(text);
+    return if (std.mem.eql(u8, local_name, "background")) text.len != 0 else namesResource(text);
 }
 
 /// An element's `background` attribute changed (in no namespace): the hint
@@ -795,56 +837,43 @@ fn noteInterestOf(engine: *StyleEngine, document: *runtime.Instance) void {
     state.noteInterest();
 }
 
-/// `mayHaveResources` of the text of `element`'s inline block, asked of its
-/// declarations one by one, by what each kind of value can hold. A Debug build
-/// asks the text too, where it is made (engine.checkInlineText).
+/// `namesResource` of the text of `element`'s inline block, asked of its
+/// declarations one by one. A Debug build asks the text too, where it is made
+/// (engine.checkInlineText).
 pub fn inlineMayHaveResources(element: *runtime.Instance) bool {
     const state = @import("element_style.zig").existingOf(element) orelse return false;
-    const block = if (state.inline_block) |*b| b else return false;
-    for (block.entries.items) |*entry| {
-        switch (entry.*) {
-            .typed => |declaration| switch (declaration.value) {
-                .css_wide => continue,
-                .value => |value| switch (value) {
-                    // var() and the rest: what one brings resolves against
-                    // this declaration's base.
-                    .pending => return true,
-                    // Those that keep their text.
-                    .text => |text| if (mayHaveResources(text.bytes)) return true else continue,
-                    .content => |content| if (mayHaveResources(content.serialization)) return true else continue,
-                    .cursor => |cursor| if (mayHaveResources(cursor.text.bytes)) return true else continue,
-                    // Null where nothing of the value may name one.
-                    .filter => |filter| if (filter.text) |text| if (mayHaveResources(text.bytes)) return true else continue else continue,
-                    .layers => |layers| if (layers.text) |text| if (mayHaveResources(text.bytes)) return true else continue else continue,
-                    .image => |image| if (image.text) |text| if (mayHaveResources(text.bytes)) return true else continue else continue,
-                    // A url may be a part of these.
-                    .paint, .motion_path, .shape => {},
-                    // No grammar of the others takes one.
-                    else => continue,
-                },
+    return blockNamesResource(if (state.inline_block) |*block| block else return false);
+}
+
+/// Whether a declaration of `block`, a rule's or a style attribute's, names a
+/// resource.
+fn blockNamesResource(block: *const css.declarations.DeclarationBlock) bool {
+    for (block.entries.items) |*entry| switch (entry.*) {
+        .typed => |*declaration| switch (declaration.value) {
+            .css_wide => {},
+            .value => |value| switch (value) {
+                .text => |text| if (namesResource(text.bytes)) return true,
+                .content => |content| if (namesResource(content.serialization)) return true,
+                // What a var() in it falls back to. (`var(--x)` alone falls back to nothing.)
+                .pending => |pending| if (!pending.reference and namesResource(pending.text)) return true,
+                // CSS Values 4 4.5.4: a typed value keeps the addresses in it
+                // when the text is gone.
+                else => if (value.resourceUrls().len != 0) return true,
             },
-            .unparsed => |unparsed| {
-                if (mayHaveResources(unparsed.value)) return true;
-                continue;
-            },
-            .custom => |custom| switch (custom.value) {
-                .css_wide => continue,
-                .text => |text| {
-                    if (mayHaveResources(text.bytes)) return true;
-                    continue;
-                },
-                .pending => |pending| {
-                    if (mayHaveResources(pending.text)) return true;
-                    continue;
-                },
-            },
-        }
-        var text: std.ArrayList(u8) = .empty;
-        defer text.deinit(block.allocator);
-        css.properties.serializeAssigned(entry.typed.longhand, entry.typed.value, &text, block.allocator) catch return true;
-        if (mayHaveResources(text.items)) return true;
-    }
+        },
+        // What a var() stands for.
+        .custom => |*custom| if (customNamesResource(custom.value)) return true,
+        .unparsed => |*unparsed| if (namesResource(unparsed.value)) return true,
+    };
     return false;
+}
+
+fn customNamesResource(value: css.custom_properties.Specified) bool {
+    return switch (value) {
+        .css_wide => false,
+        .text => |text| namesResource(text.bytes),
+        .pending => |pending| !pending.reference and namesResource(pending.text),
+    };
 }
 
 /// An inserted subtree can bring resource-bearing inline/presentation
@@ -880,10 +909,11 @@ pub fn insertionSteps(node: *NodeBase) bool {
     return false;
 }
 
-/// Sheet creation/CSSOM changes only mark interest. The actual rules and
-/// cascade decide which URLs are used at the rendering opportunity.
+/// Sheet creation/CSSOM changes only mark interest (`namesResource`). The
+/// actual rules and cascade decide which URLs are used at the rendering
+/// opportunity.
 pub fn sheetMayHaveResources(record: *@import("sheet.zig").SheetRecord) bool {
-    if (record.text) |text| if (sheetTextMayHaveResources(text)) return true;
+    if (record.text) |text| if (sheetTextNamesResource(text)) return true;
     if (record.rules) |rules| for (rules.items) |rule| {
         if (ruleMayHaveResources(rule)) return true;
     };
@@ -891,26 +921,23 @@ pub fn sheetMayHaveResources(record: *@import("sheet.zig").SheetRecord) bool {
 }
 
 pub fn ruleMayHaveResources(rule: *@import("rules.zig").Rule) bool {
-    if (rule.data == .font_face) return true;
-    if (rule.data == .import) if (rule.data.import.child) |child| {
-        if (sheetMayHaveResources(child)) return true;
-    };
-    // (One whose declarations are in the sheet's text still loads nothing: css.block_text.laterEnd.)
-    if (rule.blockPlace()) |block| for (block.entries.items) |entry| switch (entry) {
-        .typed => |declaration| switch (declaration.value) {
-            .value => |value| switch (value) {
-                .text => |text| if (mayHaveResources(text.bytes)) return true,
-                .content => |content| if (mayHaveResources(content.serialization)) return true,
-                // Values4 §4.5.4: typed values retain their resource URLs
-                // after CSSOM parsing discards the sheet's source text.
-                .layers, .image => if (value.resourceUrls().len != 0) return true,
-                else => {},
-            },
-            else => {},
+    switch (rule.data) {
+        .font_face => return true,
+        .import => |*import| if (import.child) |child| {
+            if (sheetMayHaveResources(child)) return true;
         },
-        // A custom property's value loads nothing until var() substitutes it.
-        .unparsed, .custom => {},
-    };
+        // What a var() stands for where nothing else is said: the initial value
+        // of a registered property, the default of a custom function's parameter.
+        .property => |registration| if (registration.initial_text) |text| {
+            if (namesResource(text)) return true;
+        },
+        .function => |*function| for (function.definition.parameters) |*parameter| {
+            if (parameter.default) |value| if (customNamesResource(value)) return true;
+        },
+        else => {},
+    }
+    // (One whose declarations are in the sheet's text still loads nothing: css.block_text.laterEnd.)
+    if (rule.blockPlace()) |block| if (blockNamesResource(block)) return true;
     if (rule.children()) |children| for (children.items) |child| {
         if (ruleMayHaveResources(child)) return true;
     };

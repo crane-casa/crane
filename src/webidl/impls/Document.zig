@@ -6472,11 +6472,13 @@ fn isShownByItsWindow(document: *runtime.Instance) bool {
     return shown == document;
 }
 
-/// Nothing delays the load event of `document` any more ("the end" step 8), and it
-/// is about to come. Its styles are made, and what they use is asked for
+/// Nothing delayed the load event of `document` any more ("the end" step 8), and
+/// it is about to come. Its styles are made, and what they use is asked for
 /// (dom.update_the_rendering.styleAsItLoads): an image or a font that is on its
-/// way since then holds the load back again. True then: the load is asked for
-/// anew as the last of them ends (`lifecycleLoadDelayMayHaveEnded`).
+/// way then holds the load back again, whether it was asked for now or by a frame
+/// that came between. True then: the load is asked for anew as the last of them
+/// ends (`lifecycleLoadDelayMayHaveEnded`). Nothing else holds it, whatever a task
+/// between has put into the page (`QueuedLoad`).
 ///
 /// Asked at the end of the parser and in the load's own task, and not where a
 /// delay ends (`queueLoadUnlessDelayed`): that is inside whatever ended it, a
@@ -6485,11 +6487,10 @@ fn stylesHoldLoad(document: *runtime.Instance) bool {
     const internal = getInternal(document) orelse return false;
     // A navigation of the page's ended it: no load event is to come (`completeLoading`).
     if (internal.load_aborted) return false;
-    // Until the load is decided a fetch delays it (`resource_loading.LoadDelay`).
+    // Until it is decided the load is under way, and a fetch delays it (`resource_loading.LoadDelay`).
     internal.ready_for_post_load_tasks = false;
-    const held = internal.load_event_delay_count;
     styleAsItLoads(document);
-    if (internal.load_event_delay_count > held) {
+    if (@import("dom").style.engine.resource_loading.holdsLoad(document)) {
         internal.load_waiting_on_delay = true;
         traceLoadDelay(document, "the end waits for what the styles use (step 8)");
         return true;

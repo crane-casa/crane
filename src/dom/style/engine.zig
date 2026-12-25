@@ -1636,7 +1636,9 @@ pub const StyleEngine = struct {
         const registry = try self.ensurePropertyRegistry();
         try registry.register(options, definition);
         self.moveGeneration(.registered_property);
-        if (self.resourceState()) |resources| resources.invalidate();
+        if (if (definition.initial_value) |text| resource_loading.namesResource(text) else false) {
+            (try self.ensureResourceState(document)).noteInterest();
+        } else if (self.resourceState()) |resources| resources.invalidate();
         self.askForUpdate(document);
     }
 
@@ -9882,7 +9884,7 @@ pub fn inlineStyleChanged(write: *const @import("../element_attributes.zig").Sty
 /// `text`, asked where the text is made.
 pub fn checkInlineText(element: *runtime.Instance, block: *const css.declarations.DeclarationBlock, text: []const u8) void {
     if (blockDeclaresAnimations(block) and !css.block_text.mayAnimate(text)) invariant.fail(@src(), "a style attribute's declarations animate, and its text does not say so");
-    if (resource_loading.mayHaveResources(text) and !resource_loading.inlineMayHaveResources(element)) invariant.fail(@src(), "a style attribute's text may name a resource that its declarations do not");
+    if (resource_loading.namesResource(text) and !resource_loading.inlineMayHaveResources(element)) invariant.fail(@src(), "a style attribute's text names a resource that its declarations do not");
 }
 
 /// The class that selectors match on `node`'s element was `old` and is `new`,

@@ -308,6 +308,13 @@ pub const Cache = struct {
         return self.entries.get(key);
     }
 
+    /// `resource_loading.holdsLoad`.
+    pub fn holdsLoad(self: *const Cache) bool {
+        var it = self.entries.valueIterator();
+        while (it.next()) |resource| if (resource.*.delay.document != null) return true;
+        return false;
+    }
+
     pub fn markAbort(self: *Cache) bool {
         var marked = false;
         var it = self.entries.valueIterator();

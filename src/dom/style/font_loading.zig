@@ -2784,6 +2784,16 @@ pub const Set = struct {
         return self.realm.hasEngine() and runtime.SlabAllocator.generationOf(self.owner) == self.generation;
     }
 
+    /// Whether a face of the set holds the document's load event back
+    /// (`resource_loading.holdsLoad`).
+    pub fn holdsLoad(self: *const Set) bool {
+        for (self.members.items) |member| if (member.state == .loading and member.face.isLive()) {
+            const face = hooks.fontFaceOf(member.face.instance) orelse continue;
+            if (face.load) |under_way| if (under_way.delaying_load_event) return true;
+        };
+        return false;
+    }
+
     fn takeDescribed(self: *Set) Allocator.Error!*Described {
         if (self.described) |kept| if (!kept.stands()) self.forgetDescribed();
         const kept = self.described orelse return Described.of(self, true);
