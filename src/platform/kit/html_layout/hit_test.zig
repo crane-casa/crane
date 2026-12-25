@@ -108,7 +108,8 @@ const Layer = struct {
 /// 3, CSS Color 4 3.2). For one that is positioned and no more "any positioned
 /// descendants and descendants which actually create a new stacking context should
 /// be considered part of the parent stacking context" (Appendix E.2, step 8): a
-/// menu is above what comes after the box that it hangs in.
+/// menu is above what comes after the box that it hangs in. (A layer that is not
+/// positioned at all is an item with a `z-index`, or stacks for another reason.)
 fn isContext(box: *const Box) bool {
     return switch (box.style.position) {
         .static, .fixed, .sticky => true,
@@ -119,10 +120,10 @@ fn isContext(box: *const Box) bool {
 /// What is in the flow of a stacking context, in the order that it is painted in
 /// (CSS 2 Appendix E.2): the boxes of the blocks (step 4), the floats (5) and what
 /// stands on the lines (7). So a float is above the block whose lines it is beside,
-/// and a text above the box of the block after it. A float and an atomic inline are
-/// painted "as if it created a new stacking context", all that is in one at its
-/// place (`inOnePlace`), but for the positioned boxes, which are among those of the
-/// context around it.
+/// and a text above the box of the block after it. A float, an atomic inline and an
+/// item of a flex or a grid container are painted "as if it created a new stacking
+/// context", all that is in one at its place (`inOnePlace`), but for the positioned
+/// boxes, which are among those of the context around it.
 const Flow = struct {
     blocks: std.ArrayList(Index) = .empty,
     floats: std.ArrayList(Index) = .empty,
@@ -166,11 +167,14 @@ fn collect(tree: *const Tree, arena: Allocator, index: Index, flow: *Flow, layer
     if (box.kind == .text) return flow.lines.append(arena, index);
     // One in the top layer is no part of what is around it.
     if (box.style.top_layer) return;
+    const item = isItem(tree, box);
     // A box that holds its contents is a stacking context, `z-index` or not
     // (CSS Contain 2 3.3, 3.4), and so is one with a transform, an opacity and
     // the like, which are seen as one picture (CSS Transforms 1 3, Color 4 3.2).
-    if (box.stacks()) {
-        const at_0 = box.style.z_index_auto or box.style.position == .static;
+    // "z-index values other than auto create a stacking context even if position is
+    // static" for an item (CSS Flexbox 1 5.4).
+    if (box.stacks() or (item and !box.style.z_index_auto)) {
+        const at_0 = box.style.z_index_auto or (box.style.position == .static and !item);
         const place = layers.items.len;
         try layers.append(arena, .{ .z = if (at_0) 0 else box.style.z_index, .order = place, .box = index });
         if (isContext(box)) return;
@@ -179,7 +183,7 @@ fn collect(tree: *const Tree, arena: Allocator, index: Index, flow: *Flow, layer
         return;
     }
     const floats = box.out_of_flow == .float_left or box.out_of_flow == .float_right;
-    if (floats or box.kind == .atomic_inline) return (if (floats) &flow.floats else &flow.lines).appendSlice(arena, try inOnePlace(tree, arena, index, layers));
+    if (floats or box.kind == .atomic_inline or item) return (if (floats) &flow.floats else &flow.lines).appendSlice(arena, try inOnePlace(tree, arena, index, layers));
     // An inline box is around the blocks in it too, and under them.
     const on_lines = box.isInlineLevel() and !box.flags.block_line;
     try (if (on_lines) &flow.lines else &flow.blocks).append(arena, index);
@@ -187,10 +191,47 @@ fn collect(tree: *const Tree, arena: Allocator, index: Index, flow: *Flow, layer
 }
 
 fn collectIn(tree: *const Tree, arena: Allocator, index: Index, flow: *Flow, layers: *std.ArrayList(Layer)) Allocator.Error!void {
+    const box = tree.get(index);
     // What a box skips is not painted, nor hit (CSS Contain 2 4).
-    if (tree.get(index).style.content_visibility_hidden) return;
+    if (box.style.content_visibility_hidden) return;
+    if (holdsItems(box)) {
+        for (try inOrder(tree, arena, index)) |child| try collect(tree, arena, child, flow, layers);
+        return;
+    }
     var it = tree.children(index);
     while (it.next()) |child| try collect(tree, arena, child, flow, layers);
+}
+
+/// Whether the boxes in `container` are items of a flex or a grid container.
+fn holdsItems(container: *const Box) bool {
+    return container.isFlexContainer() or (container.style.display.inner == .grid and container.isFrame() and container.replaced == .no and container.html_role != .input_button);
+}
+
+/// Whether `box` is one: painted as an inline-block is, and by its `z-index` though it
+/// is not positioned (CSS Flexbox 1 5.4, CSS Grid 1 17). (An absolutely positioned one
+/// is none.)
+fn isItem(tree: *const Tree, box: *const Box) bool {
+    return box.parent != box_tree.none and box.out_of_flow == .no and holdsItems(tree.get(box.parent));
+}
+
+/// The boxes in `container` in "order-modified document order" (CSS Display 4 4.1), in
+/// which they are painted, the absolutely positioned ones too.
+fn inOrder(tree: *const Tree, arena: Allocator, container: Index) Allocator.Error![]const Index {
+    const Item = struct {
+        order: i32,
+        box: Index,
+
+        fn lessThan(_: void, a: @This(), b: @This()) bool {
+            return a.order < b.order;
+        }
+    };
+    var items: std.ArrayList(Item) = .empty;
+    var it = tree.children(container);
+    while (it.next()) |child| try items.append(arena, .{ .order = tree.get(child).style.order, .box = child });
+    sorting.stable(Item, items.items, {}, Item.lessThan);
+    const out = try arena.alloc(Index, items.items.len);
+    for (out, items.items) |*box, item| box.* = item.box;
+    return out;
 }
 
 /// Whether nothing of `box` itself is painted for a point to be on: a table's row,

@@ -1381,7 +1381,7 @@ const Pass = struct {
         tree.get(index).style = new;
         if (tree.get(index).replaced == .select and !style_mod.sameText(old, new)) tree.relabel(index);
         try self.restyleLevel(index, old, new);
-        if (old.z_index != new.z_index or old.z_index_auto != new.z_index_auto or old.stacks != new.stacks or old.holds != new.holds) self.paint_order_stale = true;
+        if (old.z_index != new.z_index or old.z_index_auto != new.z_index_auto or old.stacks != new.stacks or old.holds != new.holds or old.order != new.order or old.display.inner != new.display.inner) self.paint_order_stale = true;
         if (old.transformed or new.transformed) {
             // Where it is seen, what is around it reaches (fragments.extent).
             tree.any_moved = true;
