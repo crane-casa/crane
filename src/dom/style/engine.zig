@@ -6475,8 +6475,12 @@ fn isSelectButton(select: *runtime.Instance, child: *NodeBase) bool {
 }
 
 /// Whether the picker of `select`, which is closed, is there all the same, since a
-/// transition of its `display` runs (`shownByEffects`).
+/// transition of its `display` runs (`shownByEffects`). One that has no style yet was
+/// never shown, so that nothing in it can be leaving: none is made to know that, for
+/// each of a page's selects.
 pub fn pickerLeaves(select: *runtime.Instance) bool {
+    const state = element_style.existingOf(select) orelse return false;
+    if (state.pseudoCached("picker") == null and animations.effect_stack.component(select, "picker") == 0) return false;
     if (selectKind(select) != .drop_down) return false;
     _ = (resolvedStyle(select, "picker") catch null) orelse return false;
     const picker = element_style.existingOf(select).?.pseudoCached("picker") orelse return false;
