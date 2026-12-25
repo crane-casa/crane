@@ -277,7 +277,9 @@ pub fn requestEventTimingDispatch(document: *runtime.Instance) void {
 //   "is no longer a focusable area": a `:focus { display: none }` rule,
 //   `disabled`, `hidden`, `inert`.
 // - 16.2.1, the layout, where something is scrolled: it is moved back when there
-//   is less of it (scroll_events.zig `settle`).
+//   is less of it (scroll_events.zig `settle`). And where a page that was loaded
+//   again is shorter than it was: it goes on when it grows (fragment_scroll.zig
+//   `grown`).
 //
 // The browsers know of a change when it happens and schedule the next frame
 // there: Blink marks the style or the layout dirty (Document::
@@ -394,7 +396,7 @@ fn somebodyWaits(document: *runtime.Instance) bool {
     // the watch itself needs).
     if (refcount.documentCounts(document) == null) return false;
     return style_engine.declaresAnimations(document) or @import("focused_area.zig").get(document) != null or boxesAreWaitedFor(document) or
-        @import("scroll_events.zig").isScrolled(document);
+        @import("scroll_events.zig").isScrolled(document) or @import("fragment_scroll.zig").isShort(document);
 }
 
 /// Something of `document`, which is watched, changed: it is looked at when
@@ -453,6 +455,10 @@ pub fn look(document: *runtime.Instance) Look {
     if (scroll_events.isScrolled(document)) {
         waits = true;
         if (scroll_events.mayMoveBack(document)) return .work;
+    }
+    if (@import("fragment_scroll.zig").isShort(document)) {
+        waits = true;
+        if (!@import("html").layout_reads.isCurrent(document)) return .work;
     }
     if (@import("focused_area.zig").get(document) != null) {
         waits = true;
@@ -542,7 +548,8 @@ pub fn styleAndLayout(document: *runtime.Instance, frame: Frame) void {
     animations.commitPendingAnimations(document);
     // What was found of a drawing before the change that this frame is for (Crane's own: the browsers' layout keeps it and is told).
     @import("svg_geometry.zig").Kept.sweep(document);
-    // What is scrolled, where there is less of it.
+    // What is scrolled, where there is less of it, and a page that is to go on, where there is more.
+    @import("fragment_scroll.zig").grown(document);
     @import("scroll_events.zig").settle(document);
     // 4.
     @import("resize_observations.zig").run(document);

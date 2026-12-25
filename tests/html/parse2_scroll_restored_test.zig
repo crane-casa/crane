@@ -24,6 +24,8 @@ const routes = [_]http.Route{
     // Long some time after its load: `grow()`; and one that says where it is first, or goes on to another entry.
     .{ .path = "/grows.html", .content_type = "text/html", .body = head ++ "<title>grows</title><div id=d style='height:1000px'></div><script>const grow = () => { d.style.height = '3000px' }</script>" },
     .{ .path = "/frame.html", .content_type = "text/html", .body = head ++ "<title>frame</title><iframe id=f src=/long.html></iframe><script>const loaded = () => new Promise(done => { f.onload = () => done() })</script>" },
+    // Writes itself anew when its parser is done, before its load.
+    .{ .path = "/writes.html", .content_type = "text/html", .body = head ++ "<title>writes</title><div style='height:500px'></div><p id=t style=margin:0>x</p><div style='height:3000px'></div><script>addEventListener('DOMContentLoaded', () => { document.open(); document.write(\"<!doctype html><title>written</title><body style='margin:0'><div style='height:1000px'></div><p id=t style=margin:0>x</p><div style='height:3000px'></div>\"); document.close() }, { once: true })</script>" },
     .{ .path = "/other.html", .content_type = "text/html", .body = head ++ "<title>other</title>" },
 };
 
@@ -196,4 +198,22 @@ fn inAFrame() !void {
 test "a frame that is loaded again is where it was scrolled to (GitHub #990)" {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
     try helpers.onFreshThread(inAFrame);
+}
+
+fn openedAgain() !void {
+    var site: Site = undefined;
+    try site.start();
+    defer site.end();
+    // While it is still short, and while its fragment's element is kept in view: a document that is written anew begins anew.
+    try site.go("location.href = '/grows.html'", "grows");
+    try site.go("grow(); scrollTo(0, 800); location.href = '/other.html'", "other");
+    try site.go("history.back()", "grows");
+    try site.say("document.open(); document.write('<body style=\"margin: 0\"><div style=\"height: 5000px\"></div>'); document.close()", "0");
+    try site.go("location.href = '/writes.html#t'", "written");
+    try site.say("0", "1000");
+}
+
+test "a document that is written anew while it is on its way to a place begins anew (GitHub #990)" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    try helpers.onFreshThread(openedAgain);
 }
