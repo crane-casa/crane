@@ -231,3 +231,23 @@ fn counts() !void {
 test "sibling-index() and sibling-count() count in a registered property, in a rule and in keyframes, but in no rule from outside of a shadow tree" {
     try helpers.onFreshThread(counts);
 }
+
+fn taints() !void {
+    try answers("smallTaints()",
+        \\from nothing: nothing, no image, ["initial","url(\"data:,a\")"]
+        \\to nothing: url("data:,a"), an image, ["url(\"data:,a\")","initial"]
+        \\from an attribute: url("data:,a"), no image, ["url(\"data:,a\")","none"]
+        \\to the same text, tainted: url("data:,a"), an image, ["url(\"data:,a\")","url(\"data:,a\")"]
+        \\between two: 2, an image
+        \\from a tainted one, at its beginning: 1, no image
+        \\half way from it: 2, no image
+        \\at the end: 3, no image
+        \\to a tainted one, at the beginning: 3, no image
+        \\added to one: 42, no image
+        \\to a tainted number that is the same: 42, no image, an image before true, in a transition
+    );
+}
+
+test "a custom property goes from no value to one and to none in a transition, and what an animation makes of an attribute's value loads nothing" {
+    try helpers.onFreshThread(taints);
+}

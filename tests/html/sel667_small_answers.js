@@ -108,3 +108,27 @@ globalThis.smallCounts = () => {
   const now = (name) => said.push(`${name}: ${['.rule', '.frames'].map((s) => { const c = getComputedStyle(at.querySelector(s)); return `${c.getPropertyValue('--smallN')} ${c.getPropertyValue('--smallL')}`; }).join(', ')}, ${getComputedStyle(shadow.lastChild).getPropertyValue('--smallN')}`);
   now('first'); at.querySelector('i').remove(); now('one less'); at.append(document.createElement('i')); now('one more'); at.remove(); return said.join('\n');
 };
+// A transition of a custom property from no value and to none; and what a value that an animation makes of two keeps of the taint of one (CSS Values 5 8.7.2: no url() is loaded that would tell
+// what an attribute says). Chrome 160 has all of these, but that the keyframe of no value says nothing, where Firefox 162 says `initial` as here. Firefox begins no transition to the same text
+// where only its taint is another.
+globalThis.smallTaints = () => {
+  const said = [], number = '@property --smallW { syntax: "<number>"; inherits: false; initial-value: 0 }', url = 'url("data:,a")';
+  const row = (name, css, step) => { const at = smallAt(`<style>${css}</style><i data-n=42 data-m=1 data-u='${url}'></i>`), i = at.lastChild, c = getComputedStyle(i); c.backgroundImage; const more = step(i, i.getAnimations()[0]);
+    said.push(`${name}: ${c.getPropertyValue('--smallW') || 'nothing'}, ${c.backgroundImage === 'none' ? 'no image' : 'an image'}${more === undefined ? '' : `, ${more}`}`); at.remove(); };
+  const go = (i) => { i.className = 'go'; const all = i.getAnimations(); return all.length ? JSON.stringify(all[0].effect.getKeyframes().map((k) => k['--smallW'])) : 'no transition'; };
+  const discrete = 'i { transition: --smallW 100s allow-discrete; background-image: var(--smallW) }';
+  row('from nothing', `${discrete} .go { --smallW: ${url} }`, go);
+  row('to nothing', `${discrete} i { --smallW: ${url} } .go { --smallW: initial }`, go);
+  row('from an attribute', `${discrete} i { --smallW: attr(data-u type(*)) } .go { --smallW: none }`, go);
+  row('to the same text, tainted', `${discrete} i { --smallW: ${url} } .go { --smallW: attr(data-u type(*)) }`, go);
+  const frames = (from, to, at, value, more = '') => `${number} @keyframes smallF { from { --smallW: ${from} } to { --smallW: ${to} } } i { animation: smallF 100s linear -${at}s both paused; background-image: if(style(--smallW: ${value}): ${url}; else: none); ${more} }`;
+  const tainted = 'attr(data-m type(<number>))';
+  row('between two', frames('1', '3', 50, 2), () => {});
+  row('from a tainted one, at its beginning', frames(tainted, '3', 0, 1), () => {});
+  row('half way from it', frames(tainted, '3', 50, 2), () => {});
+  row('at the end', frames(tainted, '3', 100, 3), () => {});
+  row('to a tainted one, at the beginning', frames('3', tainted, 0, 3), () => {});
+  row('added to one', frames('0', '0', 0, 42, '--smallW: attr(data-n type(<number>)); animation-composition: add'), () => {});
+  row('to a tainted number that is the same', `${number} i { --smallW: 42; transition: --smallW 100s steps(1, start); background-image: if(style(--smallW: 42): ${url}; else: none) } @starting-style { i { --smallW: 0 } } .go { --smallW: attr(data-n type(<number>)) }`, (i, running) => { const before = getComputedStyle(i).backgroundImage !== 'none'; i.className = 'go'; return `an image before ${before}, ${running ? 'in a transition' : 'no transition'}`; });
+  return said.join('\n');
+};
