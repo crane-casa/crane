@@ -16,6 +16,7 @@ const ffi = @import("ffi.zig");
 const realm_entry = @import("realm_entry.zig");
 const js_scope = @import("js_scope.zig");
 const protocol_agents = @import("protocol_agents.zig");
+const protocol_script_stream = @import("protocol_script_stream.zig");
 const context_manager = @import("context_manager.zig");
 const conversions = @import("conversions.zig");
 const support = @import("protocol_support.zig");
@@ -263,6 +264,8 @@ const SourceText = struct {
                 const offsets = originOffsets(embedded.start);
                 break :blk .{ .text = made, .made = made, .line_offset = offsets.line, .column_offset = offsets.column };
             },
+            // The same, that another thread has parsed (`evaluate`).
+            .parsed => |parsed| of(isolate, .{ .utf8 = parsed.utf8 }),
             // A string value, kept with every code unit.
             .string => |value| blk: {
                 const handle = support.handleOf(value) orelse return error.TypeError;
@@ -302,7 +305,15 @@ fn evaluate(scope: ScriptScope, source: engine.ScriptSource, url: []const u8, ho
     defer if (name) |n| ffi.v8_String_Dispose(n);
     if (url.len > 0) name = try support.newString(isolate, url);
 
-    var evaluation = Evaluation{ .compiled = ffi.v8_Script_CompileWithHostDefined_Safe(context, text.text, name, text.line_offset, text.column_offset, host_defined, muted_errors) };
+    // Another thread's parse of it, where that has read the text to its end: V8 finishes the script from it, an error at its place too.
+    const parse: ?*ffi.ScriptStream = switch (source) {
+        .parsed => |parsed| protocol_script_stream.takeEnded(parsed.stream),
+        else => null,
+    };
+    var evaluation = Evaluation{ .compiled = if (parse) |stream|
+        ffi.v8_Script_CompileStreamed_Safe(context, text.text, name, host_defined, muted_errors, stream)
+    else
+        ffi.v8_Script_CompileWithHostDefined_Safe(context, text.text, name, text.line_offset, text.column_offset, host_defined, muted_errors) };
     // Step 3, the host's (ClassicScriptOptions.evaluation_starting): Long
     // Animation Frames "record classic script execution start time", once
     // the script is created and before it is evaluated - parsed or not,

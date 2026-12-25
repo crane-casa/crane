@@ -215,9 +215,13 @@ struct PlatformStart {
     int64_t flag_writes = 0;
     /// How many streaming parses (engine.scriptStream*, lane orb1) hold one
     /// of the process's kScriptStreamSlots: claimed by v8_ScriptStream_New,
-    /// freed by v8_ScriptStream_Delete after the parse's thread is joined -
-    /// so at most that many parse threads exist ([ruling orb1-18]).
+    /// given back when the parse's thread is joined (v8_ScriptStream_Joined,
+    /// v8_ScriptStream_Delete) - so at most that many parse threads exist
+    /// ([ruling orb1-18]).
     std::atomic<int> script_streams = 0;
+    /// The bytes of text that these parses hold copies of, until each stops
+    /// (kScriptStreamBytes).
+    std::atomic<size_t> script_stream_bytes = 0;
 };
 // process-wide: V8's platform - V8::InitializePlatform once per process, never again after V8::Dispose; its start, flags and end are ordered by its own mutex, and `started` is read with acquire.
 static PlatformStart g_platform;
@@ -27478,6 +27482,11 @@ bool v8_Isolate_CurrentScriptHasMutedErrors(Isolate* isolate) {
            array->Get(isolate, 2)->IsTrue();
 }
 
+struct CraneScriptStream;
+static ScriptCompiler::StreamedSource* streamedSourceOf(CraneScriptStream* stream);
+static V8ScriptCompileResult* compileClassicScript(Global<Context>* context, Global<String>* source, Global<String>* resource_name,
+                                                   int line_offset, int column_offset, void* host_defined, bool muted_errors, CraneScriptStream* stream);
+
 /// Compile a classic script with a ScriptOrigin naming `resource_name` (null:
 /// the empty string), at `line_offset` / `column_offset` in it (0-based: an
 /// inline script's start in its document, the engine protocol's
@@ -27493,6 +27502,35 @@ V8ScriptCompileResult* v8_Script_CompileWithHostDefined_Safe(
     int column_offset,
     void* host_defined,
     bool muted_errors
+) {
+    return compileClassicScript(context, source, resource_name, line_offset, column_offset, host_defined, muted_errors, nullptr);
+}
+
+/// v8_Script_CompileWithHostDefined_Safe of a text that `stream` has parsed to
+/// its end (v8_ScriptStream_State 2), once: `source` is that text.
+V8ScriptCompileResult* v8_Script_CompileStreamed_Safe(
+    Global<Context>* context,
+    Global<String>* source,
+    Global<String>* resource_name,
+    void* host_defined,
+    bool muted_errors,
+    CraneScriptStream* stream
+) {
+    return compileClassicScript(context, source, resource_name, 0, 0, host_defined, muted_errors, stream);
+}
+
+} // extern "C"
+
+/// The two above: made here from `source`, or from the parse that `stream` has of it.
+static V8ScriptCompileResult* compileClassicScript(
+    Global<Context>* context,
+    Global<String>* source,
+    Global<String>* resource_name,
+    int line_offset,
+    int column_offset,
+    void* host_defined,
+    bool muted_errors,
+    CraneScriptStream* stream
 ) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
@@ -27519,7 +27557,9 @@ V8ScriptCompileResult* v8_Script_CompileWithHostDefined_Safe(
     ScriptOrigin origin(local_resource_name, line_offset, column_offset, !muted_errors, -1, Local<Value>(), muted_errors, false, false, host_defined_options);
 
     TryCatch try_catch(isolate);
-    MaybeLocal<Script> maybe_script = Script::Compile(local_context, local_source, &origin);
+    MaybeLocal<Script> maybe_script = stream
+        ? ScriptCompiler::Compile(local_context, streamedSourceOf(stream), local_source, origin)
+        : Script::Compile(local_context, local_source, &origin);
     if (try_catch.HasCaught()) {
         result->error = extractException(isolate, &try_catch);
         return result;
@@ -27538,6 +27578,8 @@ V8ScriptCompileResult* v8_Script_CompileWithHostDefined_Safe(
     result->script = trackHandle(new Global<Script>(isolate, maybe_script.ToLocalChecked()));
     return result;
 }
+
+extern "C" {
 
 /// HTML "run a classic script" with rethrow errors true (steps 5-8), for the
 /// engine protocol's runClassicScriptRethrowingErrors: compile `source` as a
@@ -33281,7 +33323,21 @@ class CraneScriptSourceStream final : public ScriptCompiler::ExternalSourceStrea
     CraneScriptStream* owner_;
 };
 
+/// At most this many streaming parses in the process ([ruling orb1-18]).
+static constexpr int kScriptStreamSlots = 4;
+/// The most text that the process's parses hold copies of together, but for a stream whose owner has no other way (Fetch's check): V8 owns what it is
+/// handed and keeps it until the parse stops, and whoever runs the script needs the text after that, so a parse takes its text twice while it runs.
+static constexpr size_t kScriptStreamBytes = 16 * 1024 * 1024;
+/// The most text in one of the pieces that GetMoreData hands over: a parse that is cancelled has at most this much left to read.
+static constexpr size_t kScriptStreamPiece = 64 * 1024;
+
 struct CraneScriptStream {
+    /// Refused the text with which the copies would pass kScriptStreamBytes.
+    bool bounded = false;
+    /// It holds one of the process's slots.
+    bool holds_slot = true;
+    /// The text pushed, in bytes, that is part of the process's `script_stream_bytes`: until the parse stops.
+    size_t counted = 0;
     /// Orders everything below between the agent's thread and the parse's.
     std::mutex mutex;
     std::condition_variable cv;
@@ -33312,15 +33368,31 @@ size_t CraneScriptSourceStream::GetMoreData(const uint8_t** src) {
     return 0;
 }
 
-/// At most this many streaming parses in the process ([ruling orb1-18]).
-static constexpr int kScriptStreamSlots = 4;
+static ScriptCompiler::StreamedSource* streamedSourceOf(CraneScriptStream* stream) {
+    return stream->source.get();
+}
+
+/// The slot goes back, once.
+static void giveBackSlot(CraneScriptStream* stream) {
+    if (!stream->holds_slot) return;
+    stream->holds_slot = false;
+    g_platform.script_streams.fetch_sub(1, std::memory_order_acq_rel);
+}
+
+/// No copy of the text is left: V8 has freed what it took (its parse is over), and the rest goes here. With the stream's mutex, or with nobody else there.
+static void forgetText(CraneScriptStream* stream) {
+    stream->chunks.clear();
+    g_platform.script_stream_bytes.fetch_sub(stream->counted, std::memory_order_acq_rel);
+    stream->counted = 0;
+}
 
 extern "C" {
 
 /// A streaming parse of a classic Script in `isolate` (entered), its task
-/// made and not yet run. `*status`: 1 made; -1 busy (kScriptStreamSlots
+/// made and not yet run; `bounded`: under kScriptStreamBytes with the others.
+/// `*status`: 1 made; -1 busy (kScriptStreamSlots
 /// parses hold the process's slots); -2 out of memory.
-CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, int* status) {
+CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, bool bounded, int* status) {
     int used = g_platform.script_streams.load(std::memory_order_relaxed);
     do {
         if (used >= kScriptStreamSlots) {
@@ -33334,6 +33406,7 @@ CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, int* status) {
         *status = -2;
         return nullptr;
     }
+    stream->bounded = bounded;
     stream->source = std::make_unique<ScriptCompiler::StreamedSource>(
         std::make_unique<CraneScriptSourceStream>(stream), ScriptCompiler::StreamedSource::UTF8);
     {
@@ -33355,20 +33428,42 @@ CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, int* status) {
 void v8_ScriptStream_Run(CraneScriptStream* stream) {
     stream->task->Run();
     std::lock_guard<std::mutex> lock(stream->mutex);
+    forgetText(stream);
     stream->run_returned = true;
     stream->cv.notify_all();
 }
 
-/// More text, copied; dropped once the input ended. 1 queued; -2 out of
-/// memory.
+/// More text, copied, in pieces of kScriptStreamPiece at most; dropped once
+/// the input ended or the parse stopped. 1 queued; -2 out of memory, or a
+/// bounded stream's text would pass kScriptStreamBytes: none of it is queued.
 int v8_ScriptStream_Push(CraneScriptStream* stream, const uint8_t* data, size_t len) {
     if (len == 0) return 1;
-    std::unique_ptr<uint8_t[]> copy(new (std::nothrow) uint8_t[len]);
-    if (!copy) return -2;
-    memcpy(copy.get(), data, len);
+    const size_t held = g_platform.script_stream_bytes.fetch_add(len, std::memory_order_acq_rel) + len;
+    std::deque<std::pair<std::unique_ptr<uint8_t[]>, size_t>> pieces;
+    size_t at = 0;
+    if (!stream->bounded || held <= kScriptStreamBytes) {
+        while (at < len) {
+            size_t size = std::min(kScriptStreamPiece, len - at);
+            // Whole code points: a piece ends before one's first byte.
+            while (at + size < len && size > 1 && (data[at + size] & 0xC0) == 0x80) --size;
+            std::unique_ptr<uint8_t[]> copy(new (std::nothrow) uint8_t[size]);
+            if (!copy) break;
+            memcpy(copy.get(), data + at, size);
+            pieces.emplace_back(std::move(copy), size);
+            at += size;
+        }
+    }
+    if (at < len) {
+        g_platform.script_stream_bytes.fetch_sub(len, std::memory_order_acq_rel);
+        return -2;
+    }
     std::lock_guard<std::mutex> lock(stream->mutex);
-    if (stream->input_ended) return 1;
-    stream->chunks.emplace_back(std::move(copy), len);
+    if (stream->input_ended || stream->run_returned) {
+        g_platform.script_stream_bytes.fetch_sub(len, std::memory_order_acq_rel);
+        return 1;
+    }
+    stream->counted += len;
+    for (auto& piece : pieces) stream->chunks.push_back(std::move(piece));
     stream->cv.notify_all();
     return 1;
 }
@@ -33423,13 +33518,24 @@ int v8_ScriptStream_Finish(Isolate* isolate, PatternMatcher* matcher, CraneScrip
     return 0;
 }
 
-/// Free `stream` and its slot: its parse has stopped and its thread is
+/// The parse has stopped and its thread is joined: its slot is another's, while what it made waits here for its script to run.
+void v8_ScriptStream_Joined(CraneScriptStream* stream) {
+    giveBackSlot(stream);
+}
+
+/// Free `stream`, and its slot if it has one still: its parse has stopped and its thread is
 /// joined, or it never ran.
 void v8_ScriptStream_Delete(CraneScriptStream* stream) {
     stream->task.reset();
     stream->source.reset();
+    forgetText(stream);
+    giveBackSlot(stream);
     delete stream;
-    g_platform.script_streams.fetch_sub(1, std::memory_order_acq_rel);
+}
+
+/// The bytes of text that the process's parses hold copies of (tests).
+size_t v8_ScriptStream_BytesHeld() {
+    return g_platform.script_stream_bytes.load(std::memory_order_acquire);
 }
 
 /// How many of the process's slots streaming parses hold (tests).

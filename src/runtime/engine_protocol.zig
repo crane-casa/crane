@@ -416,6 +416,11 @@ pub const ScriptSource = union(enum) {
     /// An inline script's text (`utf8`), which starts at `start` in its
     /// document: what it reports, it reports in the document's lines.
     embedded: struct { utf8: []const u8, start: SourcePosition },
+    /// A text that another thread has parsed (`scriptStreamBegin`): `utf8` is
+    /// exactly what was pushed. The script is made from that parse where it
+    /// has ended, and from `utf8` here where it was rejected or has not. The
+    /// stream stays its owner's, who releases it after the call.
+    parsed: struct { utf8: []const u8, stream: *ScriptStream },
 };
 
 /// HTML "getting the current value of the event handler", step 3: an event
@@ -4037,12 +4042,17 @@ pub inline fn parseTextAsScript(agent: *Agent, source_text: []const u8) error{ N
 /// text's end. OWNED by the caller from `scriptStreamBegin` until
 /// `scriptStreamRelease`.
 ///
+/// And the parse of a script that is going to run (`ScriptSource.parsed`): the
+/// agent's thread then only finishes it, however large it is. V8: 5 M
+/// instructions for 42 scripts of 5.9 MB, against 653 M compiled here.
+///
 /// Threading: every operation on the agent's thread. The parse itself runs
 /// on a thread of the adapter's own (V8: ScriptStreamingTask::Run on a
 /// platform thread, which waits for text inside V8's parked region, so a
 /// parse waiting for text never holds up a collection), and at most four run
-/// in the process: a fifth `scriptStreamBegin` is Busy until one is
-/// released. No stream outlives its agent: the agent's end ends every parse
+/// in the process: a fifth `scriptStreamBegin` is Busy until one has stopped
+/// and its agent's turn has come (`runEngineTasks`), or it is released. No
+/// stream outlives its agent: the agent's end ends every parse
 /// still running and waits for it, a bounded wait; a stream its owner holds
 /// past that is a shell, rejected, that only `scriptStreamRelease` frees.
 pub const ScriptStream = opaque {};
@@ -4057,16 +4067,31 @@ pub const ScriptStreamState = enum(u8) {
     ended,
 };
 
-/// Start a streaming parse of a classic Script for `agent`. Busy: the
-/// process runs as many as it allows (four) - ask again later.
+/// Who is told that a parse has stopped, read to its text's end or not
+/// (`scriptStreamState` says which).
+pub const ScriptStreamEnded = struct {
+    context: *anyopaque,
+    /// Once, on the agent's thread, from `runEngineTasks`: never from inside
+    /// an operation of the stream, never after its release. The agent's loop
+    /// is woken for it (AgentOptions.engine_task_sink), and has pending work
+    /// until then. The steps may begin and release streams, this one too.
+    steps: *const fn (context: *anyopaque) void,
+};
+
+/// Start a streaming parse of a classic Script for `agent`, and tell `ended`
+/// when it has stopped; null for an owner that asks (`scriptStreamState`).
+/// Busy: the process runs as many as it allows (four) - ask again later.
 /// NotSupported where the adapter has none (JavaScriptCore with no engine
 /// linked, QuickJS, the test adapter): the caller parses the whole text with
-/// `parseTextAsScript`.
-pub inline fn scriptStreamBegin(agent: *Agent) error{ NotSupported, Busy, OutOfMemory }!*ScriptStream {
-    return impl.scriptStreamBegin(agent);
+/// `parseTextAsScript`, or where it runs.
+pub inline fn scriptStreamBegin(agent: *Agent, ended: ?ScriptStreamEnded) error{ NotSupported, Busy, OutOfMemory }!*ScriptStream {
+    return impl.scriptStreamBegin(agent, ended);
 }
 
-/// More text: UTF-8 in whole code points, copied. Never blocks.
+/// More text: UTF-8 in whole code points, copied. Never blocks. A stream that
+/// tells its owner is refused the text (OutOfMemory) with which the copies of
+/// the process's parses would pass 16 MB together: the script is compiled
+/// where it runs.
 pub inline fn scriptStreamPush(stream: *ScriptStream, utf8: []const u8) error{OutOfMemory}!void {
     return impl.scriptStreamPush(stream, utf8);
 }

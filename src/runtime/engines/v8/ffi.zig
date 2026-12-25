@@ -5419,6 +5419,10 @@ pub extern fn v8_CompileEventHandlerWithParameters(
 /// carries `host_defined` (null: none). Free the result with
 /// v8_FreeScriptCompileResult; its script is OWNED.
 pub extern fn v8_Script_CompileWithHostDefined_Safe(context: *Context, source: *String, resource_name: ?*String, line_offset: c_int, column_offset: c_int, host_defined: ?*anyopaque, muted_errors: bool) *V8ScriptCompileResult;
+/// The same of a text that `stream` has parsed to its end
+/// (v8_ScriptStream_State 2), once: `source` is that text, a resource of its
+/// own.
+pub extern fn v8_Script_CompileStreamed_Safe(context: *Context, source: *String, resource_name: ?*String, host_defined: ?*anyopaque, muted_errors: bool, stream: *ScriptStream) *V8ScriptCompileResult;
 /// HostPromiseRejectionTracker step 2: the running script's muted-errors
 /// flag, read from its host-defined options. No handles leave this query.
 pub extern fn v8_Isolate_CurrentScriptHasMutedErrors(isolate: *Isolate) bool;
@@ -6097,12 +6101,14 @@ pub extern fn v8_ParseTextAsScript(isolate: *Isolate, matcher: ?*PatternMatcher,
 /// CraneScriptStream), OWNED: v8_ScriptStream_Delete, once its parse stopped
 /// and its thread is joined - or it never ran.
 pub const ScriptStream = opaque {};
-/// A streaming parse in `isolate` (entered). `status`: 1 made; -1 busy (the
-/// process's four slots are held); -2 out of memory.
-pub extern fn v8_ScriptStream_New(isolate: *Isolate, status: *c_int) ?*ScriptStream;
+/// A streaming parse in `isolate` (entered); `bounded`: the copies of its text
+/// count under the process's bound, and it is refused what would pass it.
+/// `status`: 1 made; -1 busy (the process's four slots are held); -2 out of memory.
+pub extern fn v8_ScriptStream_New(isolate: *Isolate, bounded: bool, status: *c_int) ?*ScriptStream;
 /// The parse, start to stop, on its own thread - never the agent's.
 pub extern fn v8_ScriptStream_Run(stream: *ScriptStream) void;
-/// More text, copied. 1 queued (or dropped: the input ended); -2 out of memory.
+/// More text, copied. 1 queued (or dropped: the input ended, or the parse
+/// stopped); -2 out of memory, or a bounded stream's would pass the bound.
 pub extern fn v8_ScriptStream_Push(stream: *ScriptStream, data: [*]const u8, len: usize) c_int;
 /// The input's end after what was queued; `drop_queued`: at once, the text V8
 /// has not taken dropped (a cancel).
@@ -6114,7 +6120,11 @@ pub extern fn v8_ScriptStream_WaitReturned(stream: *ScriptStream, ms: u32) bool;
 /// Once ended: 1 a Script; 0 a list of errors; -2 no context or string; -3
 /// the isolate is terminating. A native step.
 pub extern fn v8_ScriptStream_Finish(isolate: *Isolate, matcher: ?*PatternMatcher, stream: *ScriptStream, source: [*]const u8, source_len: c_int) c_int;
+/// Its thread is joined: its slot is free, and what it parsed is kept.
+pub extern fn v8_ScriptStream_Joined(stream: *ScriptStream) void;
 pub extern fn v8_ScriptStream_Delete(stream: *ScriptStream) void;
+/// The bytes of text that the process's parses hold copies of (tests).
+pub extern fn v8_ScriptStream_BytesHeld() usize;
 /// The process's slots held (tests).
 pub extern fn v8_ScriptStream_SlotsInUse() c_int;
 // ---- end lane: orb1 ----

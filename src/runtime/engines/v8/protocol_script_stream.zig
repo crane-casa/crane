@@ -6,6 +6,10 @@
 //! of dots (web-platform-tests/wpt#66863). V8's script streaming answers a
 //! syntax error as soon as its parser reaches one.
 //!
+//! And the parse of a script that is going to run, off the thread that runs
+//! it (engine.ScriptSource.parsed; GitHub #1369): `takeEnded` hands the
+//! finished parse to the compile.
+//!
 //! Each stream is V8's streaming task (v8_wrapper.cpp CraneScriptStream) run
 //! on a platform thread of its own (platform.spawnThread), which blocks in
 //! GetMoreData for the agent's next push - inside V8's parked region, so it
@@ -17,7 +21,12 @@
 //! - Threads: a stream holds one of the process's four slots
 //!   (v8_wrapper.cpp kScriptStreamSlots) from its begin until its thread is
 //!   joined; a fifth begin is Busy, and Fetch's check waits for a slot or
-//!   parses the whole body at its end. Never one thread per response.
+//!   parses the whole body at its end. Never one thread per response. The
+//!   thread is joined on the agent's turn once the parse has stopped: what it
+//!   made of a script that waits for its place among others holds no slot.
+//! - Memory: V8 owns the text that it is handed, and frees it when the parse
+//!   stops. The parses that tell their owner (`Stream.ended`) hold 16 MB of
+//!   it together at most, in the process ([ruling bst598-92]).
 //! - Lifetime: the agent keeps every stream in its record (`Streams`).
 //!   Released while its parse runs, a stream is ended at once and reaped on
 //!   the agent's turn (`reap`, from runEngineTasks) once its parse stops.
@@ -52,12 +61,17 @@ pub const end_slice_ms: u32 = 5;
 pub const Stream = struct {
     /// V8's side; null once it was freed (a shell).
     native: ?*ffi.ScriptStream,
+    /// Null once it was joined: the parse has stopped, and holds no slot.
     thread: ?platform.Thread = null,
     allocator: std.mem.Allocator,
     /// The agent's list while V8's side lives; null for a shell.
     list: ?*Streams,
     /// Its owner released it while its parse ran: the agent frees it.
     released: bool = false,
+    /// Whom the agent's turn tells that the parse has stopped, until it has.
+    ended: ?engine.ScriptStreamEnded = null,
+    /// V8 has made a script of it, which it does once.
+    taken: bool = false,
     prev: ?*Stream = null,
     next: ?*Stream = null,
 
@@ -76,11 +90,27 @@ pub const Stream = struct {
         return ffi.v8_ScriptStream_WaitReturned(native, 0);
     }
 
+    /// The parse has stopped: its thread is joined, and its slot is free.
+    fn join(self: *Stream) void {
+        const thread = self.thread orelse return;
+        platform.joinThread(thread);
+        self.thread = null;
+        if (self.native) |native| ffi.v8_ScriptStream_Joined(native);
+        if (self.list) |list| list.running -= 1;
+    }
+
+    /// Its owner is not to be told any more.
+    fn forgetOwner(self: *Stream) void {
+        if (self.ended == null) return;
+        self.ended = null;
+        if (self.list) |list| list.telling -= 1;
+    }
+
     /// V8's side freed, its thread joined (the parse has stopped): the
     /// stream leaves its agent's list.
     fn freeNative(self: *Stream) void {
-        if (self.thread) |thread| platform.joinThread(thread);
-        self.thread = null;
+        self.join();
+        self.forgetOwner();
         if (self.native) |native| ffi.v8_ScriptStream_Delete(native);
         self.native = null;
         if (self.list) |list| list.remove(self);
@@ -98,6 +128,10 @@ fn runThread(context: ?*anyopaque) callconv(.c) void {
 pub const Streams = struct {
     head: ?*Stream = null,
     count: usize = 0,
+    /// Those whose thread is not joined.
+    running: usize = 0,
+    /// Those whose owner waits to be told (`Stream.ended`).
+    telling: usize = 0,
 
     fn add(self: *Streams, stream: *Stream) void {
         stream.prev = null;
@@ -105,6 +139,8 @@ pub const Streams = struct {
         if (self.head) |head| head.prev = stream;
         self.head = stream;
         self.count += 1;
+        self.running += @intFromBool(stream.thread != null);
+        self.telling += @intFromBool(stream.ended != null);
     }
 
     fn remove(self: *Streams, stream: *Stream) void {
@@ -115,16 +151,44 @@ pub const Streams = struct {
         self.count -= 1;
     }
 
-    /// The agent's turn: every released stream whose parse stopped is
-    /// joined and freed. Never blocks.
+    /// Every stream whose parse has stopped is joined, and freed where it was
+    /// released. Never blocks.
     pub fn reap(self: *Streams) void {
+        if (self.running == 0) return;
         var at = self.head;
         while (at) |stream| {
             at = stream.next;
-            if (!stream.released or !stream.stopped()) continue;
+            if (stream.thread == null or !stream.stopped()) continue;
+            stream.join();
+            if (!stream.released) continue;
             stream.freeNative();
             stream.allocator.destroy(stream);
         }
+    }
+
+    /// The agent's turn: `reap`, and the owners that wait for a parse are told that it has stopped, the one that began first before the others.
+    /// Whether any was.
+    pub fn turn(self: *Streams) bool {
+        self.reap();
+        var told = false;
+        // The steps may begin and release streams: the list is read from its head after each.
+        while (self.oldestToTell()) |stream| {
+            const ended = stream.ended.?;
+            stream.forgetOwner();
+            ended.steps(ended.context);
+            told = true;
+        }
+        return told;
+    }
+
+    fn oldestToTell(self: *const Streams) ?*Stream {
+        if (self.telling == 0) return null;
+        var oldest: ?*Stream = null;
+        var at = self.head;
+        while (at) |stream| : (at = stream.next) {
+            if (stream.ended != null and stream.thread == null) oldest = stream;
+        }
+        return oldest;
     }
 
     /// The agent's end: every parse still running ends, and the agent waits
@@ -136,6 +200,7 @@ pub const Streams = struct {
         var report: EndReport = .{ .streams = self.count };
         var at = self.head;
         while (at) |stream| : (at = stream.next) {
+            stream.forgetOwner();
             if (stream.native) |native| ffi.v8_ScriptStream_EndInput(native, true);
         }
         while (!self.allStopped(0)) {
@@ -180,11 +245,11 @@ pub const EndReport = struct {
 };
 
 /// engine.scriptStreamBegin.
-pub fn scriptStreamBegin(agent: *engine.Agent) error{ NotSupported, Busy, OutOfMemory }!*engine.ScriptStream {
+pub fn scriptStreamBegin(agent: *engine.Agent, ended: ?engine.ScriptStreamEnded) error{ NotSupported, Busy, OutOfMemory }!*engine.ScriptStream {
     const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
     const record = protocol_agents.recordOf(isolate) orelse return error.NotSupported;
     const list = &record.script_streams;
-    // The agent's turn may not have come since a released parse stopped.
+    // The agent's turn may not have come since a parse stopped.
     list.reap();
     const allocator = record.allocator;
     const stream = try allocator.create(Stream);
@@ -193,7 +258,7 @@ pub fn scriptStreamBegin(agent: *engine.Agent) error{ NotSupported, Busy, OutOfM
     if (entered) ffi.v8_Isolate_Enter(isolate);
     defer if (entered) ffi.v8_Isolate_Exit(isolate);
     var status: c_int = 0;
-    const native = ffi.v8_ScriptStream_New(isolate, &status) orelse return switch (status) {
+    const native = ffi.v8_ScriptStream_New(isolate, ended != null, &status) orelse return switch (status) {
         -1 => error.Busy,
         else => error.OutOfMemory,
     };
@@ -203,7 +268,7 @@ pub fn scriptStreamBegin(agent: *engine.Agent) error{ NotSupported, Busy, OutOfM
         // a slot.
         return error.Busy;
     };
-    stream.* = .{ .native = native, .thread = thread, .allocator = allocator, .list = list };
+    stream.* = .{ .native = native, .thread = thread, .allocator = allocator, .list = list, .ended = ended };
     list.add(stream);
     return stream.handle();
 }
@@ -232,8 +297,7 @@ pub fn scriptStreamState(handle: *engine.ScriptStream) engine.ScriptStreamState 
 
 /// engine.scriptStreamFinish.
 pub fn scriptStreamFinish(agent: *engine.Agent, handle: *engine.ScriptStream, source_text: []const u8) error{OutOfMemory}!bool {
-    const native = Stream.of(handle).native orelse return false;
-    if (ffi.v8_ScriptStream_State(native) != 2) return false;
+    const native = takeEnded(handle) orelse return false;
     const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
     const entered = ffi.v8_Isolate_GetCurrent() != isolate;
     if (entered) ffi.v8_Isolate_Enter(isolate);
@@ -246,6 +310,16 @@ pub fn scriptStreamFinish(agent: *engine.Agent, handle: *engine.ScriptStream, so
     };
 }
 
+/// V8's side of a parse that has read its text to the end, for the one script that V8 makes of it; null for any other: one that stopped at an error, or has not
+/// stopped, one that a script was made of already, and a shell.
+pub fn takeEnded(handle: *engine.ScriptStream) ?*ffi.ScriptStream {
+    const stream = Stream.of(handle);
+    const native = stream.native orelse return null;
+    if (stream.taken or ffi.v8_ScriptStream_State(native) != 2) return null;
+    stream.taken = true;
+    return native;
+}
+
 /// engine.scriptStreamRelease: freed now when its parse stopped; else ended
 /// at once and left to the agent, which frees it once it stops.
 pub fn scriptStreamRelease(agent: *engine.Agent, handle: *engine.ScriptStream) void {
@@ -256,6 +330,7 @@ pub fn scriptStreamRelease(agent: *engine.Agent, handle: *engine.ScriptStream) v
         stream.allocator.destroy(stream);
         return;
     }
+    stream.forgetOwner();
     if (stream.stopped()) {
         stream.freeNative();
         stream.allocator.destroy(stream);
@@ -276,6 +351,11 @@ pub fn liveStreams(agent: *engine.Agent) usize {
 /// How many of the process's slots streaming parses hold (tests).
 pub fn slotsInUse() usize {
     return @intCast(ffi.v8_ScriptStream_SlotsInUse());
+}
+
+/// The bytes of text that the process's parses hold copies of (tests).
+pub fn bytesHeld() usize {
+    return ffi.v8_ScriptStream_BytesHeld();
 }
 
 /// What the agent's end does first, for a test to read its report: every

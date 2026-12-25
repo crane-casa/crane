@@ -687,7 +687,7 @@ pub fn parseTextAsScript(_: *Agent, _: []const u8) error{ NotSupported, OutOfMem
 
 /// engine.scriptStream*: no streaming parse here - Fetch parses the whole
 /// text with parseTextAsScript ([ruling orb1-18]). TODO(GH #569): JavaScriptCore has no public streaming parse; JSCheckScriptSyntax over the whole text is its parse.
-pub fn scriptStreamBegin(_: *Agent) error{ NotSupported, Busy, OutOfMemory }!*engine.ScriptStream {
+pub fn scriptStreamBegin(_: *Agent, _: ?engine.ScriptStreamEnded) error{ NotSupported, Busy, OutOfMemory }!*engine.ScriptStream {
     return error.NotSupported;
 }
 // No stream is ever begun here: the rest answer as a parse that found
