@@ -876,9 +876,10 @@ const Flex = struct {
         return if (across) .widths else .height;
     }
 
-    /// 4.5: a scroll container has no automatic least size. (Nor has one with `contain:
-    /// size` in Chrome, whatever `contain-intrinsic-size` says that its contents
-    /// take; it is held by that here, as the text says and Firefox does.)
+    /// 4.5: a scroll container has no automatic least size, nor has a body whose overflow
+    /// is the viewport's (Chrome and Firefox). (Nor has one with `contain: size` in Chrome,
+    /// whatever `contain-intrinsic-size` says that its contents take; it is held by that
+    /// here, as the text says and Firefox does.)
     fn hasAutomaticMinimum(self: *const Flex, box: *const Box) bool {
         const style = box.style;
         if (self.axes.across) return style.min_width.kind == .auto and !style_mod.scrolls(style.overflow_x);

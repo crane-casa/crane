@@ -650,8 +650,9 @@ pub fn establishesBfc(tree: *const Tree, box: *const Box) bool {
     if (style.display.box == .internal) return true;
     // Layout and paint containment (CSS Contain 2 3.3, 3.4, 4).
     if (style.holdsContents()) return true;
-    if (style.overflow_x != .visible and style.overflow_x != .clip) return true;
-    if (style.overflow_y != .visible and style.overflow_y != .clip) return true;
+    // "... block boxes with 'overflow' other than 'visible' (except when that value has
+    // been propagated to the viewport)" (CSS 2 9.4.1).
+    if (style_mod.isScrollContainer(style) and !isViewportsBody(tree, box)) return true;
     // "If the box is a block container, then it must establish an independent
     // formatting context that also becomes a line-clamp container" (CSS Overflow 4
     // 5.3).
@@ -662,10 +663,18 @@ pub fn establishesBfc(tree: *const Tree, box: *const Box) bool {
     return false;
 }
 
+/// Whether `box` is the body whose overflow is the viewport's.
+fn isViewportsBody(tree: *const Tree, box: *const Box) bool {
+    if (box.html_role != .body) return false;
+    const body = fragments.bodyOfViewport(tree);
+    return body != box_tree.none and tree.get(body).node.id == box.node.id;
+}
+
 /// Lay out the document from its root box (the initial containing block is
 /// the viewport: CSS 2 10.1), then its positioned boxes.
 pub fn layoutDocument(ctx: *Context) Allocator.Error!void {
     if (ctx.tree.root == box_tree.none) return;
+    ctx.tree.viewport_body = fragments.bodyOfViewport(ctx.tree);
     try layoutRoot(ctx);
     try layoutPositioned(ctx);
 }
