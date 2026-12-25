@@ -159,24 +159,30 @@ pub const DocumentCallbacks = struct {
 /// These identities are borrowed; before each turn, resolve the navigable id
 /// again and check both slab generations without dereferencing an old realm.
 pub const FrameDocument = struct {
-    navigable_id: u64,
     window: *runtime.Instance,
     window_generation: u64,
     document: *runtime.Instance,
     document_generation: u64,
     realm: runtime.Context,
 
+    /// Whether a navigable shows it still: script of an update's earlier step
+    /// may have taken its frame away, or navigated it.
+    ///
+    /// Asked for each document in each step, so it is a few loads: the document's
+    /// Window has its navigable, which its end clears. Blink asks its snapshot's
+    /// documents the same (`document->View()`, the frame that Document has through
+    /// its LocalDOMWindow, core/page/page_animator.cc). WebKit goes over the tree
+    /// of frames again in each step (Page::forEachRenderableDocument), and so
+    /// does Gecko, in the steps that somebody needs (nsRefreshDriver::
+    /// RunRenderingPhase); the standard collects the documents once, at step 2.
     fn current(self: FrameDocument) bool {
         if (runtime.SlabAllocator.generationOf(self.window) != self.window_generation or
             runtime.SlabAllocator.generationOf(self.document) != self.document_generation) return false;
         if (instance_lifecycle.isCleanupStarted(self.window) or
             instance_lifecycle.isCleanupStarted(self.document)) return false;
-        const navigables = dom_mod.browser_state.navigablesOf(self.realm) orelse return false;
-        const navigable = navigables.byId(self.navigable_id) orelse return false;
-        if (navigable.is_closed or navigable.orphaned) return false;
-        if (navigable.active_window != @as(?*anyopaque, @ptrCast(self.window)) or
-            navigable.active_document != @as(?*anyopaque, @ptrCast(self.document))) return false;
-        return self.window.ctx == self.realm and self.realm.hasEngine();
+        if (self.window.ctx != self.realm or !self.realm.hasEngine()) return false;
+        const navigable = Context.realmNavigable(self.realm, self.window) orelse return false;
+        return !navigable.is_closed and navigable.active_document == @as(?*anyopaque, @ptrCast(self.document));
     }
 };
 
@@ -675,18 +681,15 @@ pub fn lookAtChanges(loop: *EventLoop) void {
     }
 }
 
-/// Where a document is shown: the window that has it, and the navigable of that.
-const ShownAt = struct { window: *runtime.Instance, navigable_id: u64 };
-
-/// Where `document` is shown: it is the active document of a navigable. Null for one that no update of the rendering is for
-/// (HTML 8.1.7.3 "update the rendering" goes over the documents that are fully active): its frame was removed or navigated, or
-/// it is being torn down, or its realm ended.
-fn whereShown(document: *runtime.Instance) ?ShownAt {
+/// The window that shows `document`: it is the active document of a navigable. Null for one that no update of the rendering is
+/// for (HTML 8.1.7.3 "update the rendering" goes over the documents that are fully active): its frame was removed or navigated,
+/// or it is being torn down, or its realm ended.
+fn whereShown(document: *runtime.Instance) ?*runtime.Instance {
     if (instance_lifecycle.isCleanupStarted(document) or !document.ctx.hasEngine()) return null;
     const window = Context.realmWindow(document.ctx) orelse return null;
     const navigable = Context.realmNavigable(document.ctx, window) orelse return null;
     if (navigable.active_document != @as(?*anyopaque, @ptrCast(document))) return null;
-    return .{ .window = window, .navigable_id = navigable.id };
+    return window;
 }
 
 /// `since`: the moment from which the frame is due, when that is before now.
@@ -697,7 +700,7 @@ fn askForFrame(document: *runtime.Instance, event_timing_only: bool, since: ?i64
     const frames = framesOf(realm) orelse return;
     if (isAskedFor(frames, document, event_timing_only)) return;
     // A document that is shown nowhere has no next frame.
-    const shown = whereShown(document) orelse return;
+    const window = whereShown(document) orelse return;
     retireRequests(frames);
     for (frames.requests.items) |*request| {
         if (request.document.document == document) {
@@ -710,9 +713,8 @@ fn askForFrame(document: *runtime.Instance, event_timing_only: bool, since: ?i64
         }
     }
     frames.requests.append(frames.allocator, .{ .asked_in = frames.frame_number, .event_timing_only = event_timing_only, .document = .{
-        .navigable_id = shown.navigable_id,
-        .window = shown.window,
-        .window_generation = runtime.SlabAllocator.generationOf(shown.window),
+        .window = window,
+        .window_generation = runtime.SlabAllocator.generationOf(window),
         .document = document,
         .document_generation = runtime.SlabAllocator.generationOf(document),
         .realm = realm,
@@ -1541,7 +1543,6 @@ fn collectDocumentsCounting(
         if (disposition(realm) != .ready) continue;
         const document: *runtime.Instance = @ptrCast(@alignCast(navigable.active_document orelse continue));
         entries.appendAssumeCapacity(.{ .navigable = navigable, .document = .{
-            .navigable_id = navigable.id,
             .window = window,
             .window_generation = runtime.SlabAllocator.generationOf(window),
             .document = document,
@@ -1866,6 +1867,11 @@ test "a paced update puts the next opportunity 3 times its cost after its start,
     try std.testing.expectEqual(20 * interval, pacedFrom(20 * interval, 0, interval));
 }
 
+/// For the tests of the order: which navigable shows `document`.
+fn idShowing(document: FrameDocument) u64 {
+    return Context.realmNavigable(document.realm, document.window).?.id;
+}
+
 /// For the tests of the maps: a realm with a Window on a navigable of its
 /// Browser, and no engine that an operation could reach.
 const Shown = struct {
@@ -1977,7 +1983,7 @@ test "an opportunity armed only for Event Timing is no rendering deadline; work 
     var window: runtime.Instance = undefined;
     var document: runtime.Instance = undefined;
     var realm: runtime.ContextData = undefined;
-    const identity: FrameDocument = .{ .navigable_id = 1, .window = &window, .window_generation = 1, .document = &document, .document_generation = 1, .realm = &realm };
+    const identity: FrameDocument = .{ .window = &window, .window_generation = 1, .document = &document, .document_generation = 1, .realm = &realm };
     // As if armed (no timer exists: the frames have no loop).
     frames.timer_id = 7;
     frames.timer_due_ns = 100;
@@ -2108,7 +2114,6 @@ test "frame document identities reject replacement and slab reuse of the same ad
             defer navigable.deinit();
             navigable.setActiveDocument(original, window);
             const document: FrameDocument = .{
-                .navigable_id = navigable.id,
                 .window = window,
                 .window_generation = runtime.SlabAllocator.generationOf(window),
                 .document = original,
@@ -2260,7 +2265,7 @@ test "ordering a rendering update's documents reads their frames' containers' an
             // their navigables' ids rise.
             try std.testing.expect(documents.items[0].document == context.document_instance.?);
             for (documents.items[1 .. documents.items.len - 1], documents.items[2..]) |earlier, later| {
-                try std.testing.expect(earlier.navigable_id < later.navigable_id);
+                try std.testing.expect(idShowing(earlier) < idShowing(later));
             }
             // The whole sort reads fewer nodes than one walk of the document.
             if (stats.visits >= 10_000) std.debug.print("ordering 31 documents read {d} nodes\n", .{stats.visits});
@@ -2311,10 +2316,9 @@ test "a container inside a container comes after it: an object's frame after the
                 documents = try collectDocuments(std.testing.allocator, null, context.realm.?);
             }
             try std.testing.expectEqual(@as(usize, 4), documents.items.len);
-            const navigables = dom_mod.browser_state.navigablesOf(context.realm.?).?;
             var names: [4][]const u8 = undefined;
             for (documents.items, &names) |document, *name| {
-                const navigable = navigables.byId(document.navigable_id).?;
+                const navigable = Context.realmNavigable(document.realm, document.window).?;
                 const container: *runtime.Instance = @ptrCast(@alignCast(navigable.container orelse {
                     name.* = "top";
                     continue;
@@ -2326,7 +2330,7 @@ test "a container inside a container comes after it: an object's frame after the
             try std.testing.expectEqualStrings("iframe", names[2]);
             try std.testing.expectEqualStrings("iframe", names[3]);
             // The object's frame (inserted first) before the following one.
-            try std.testing.expect(documents.items[2].navigable_id < documents.items[3].navigable_id);
+            try std.testing.expect(idShowing(documents.items[2]) < idShowing(documents.items[3]));
         }
     };
     var exercise: Exercise = .{};

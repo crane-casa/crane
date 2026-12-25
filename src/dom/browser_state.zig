@@ -77,8 +77,33 @@ const debug_checks = builtin.mode == .debug;
 /// Window's browsing context, while it is the active window of one), on
 /// its Browser's list. `window` is live: its realm is read.
 pub fn browsingContextOf(window: *runtime.Instance) ?*BrowsingContext {
-    const navigables = navigablesOf(window.ctx) orelse return null;
-    return navigables.ofWindow(@ptrCast(window));
+    return navigableShowing(window.ctx, window);
+}
+
+/// `browsingContextOf`, for a Window that may be gone: it is asked of `realm`,
+/// whose global it is or was, which stays a readable record.
+///
+/// The realm names the navigable that its Window holds
+/// (runtime.ContextData.navigable), and that one says whether it shows the
+/// Window. It is asked for each document in each step of an update of the
+/// rendering, and a page has hundreds of frames (GitHub #1461).
+pub fn navigableShowing(realm: runtime.Context, window: *runtime.Instance) ?*BrowsingContext {
+    const shown: *anyopaque = @ptrCast(window);
+    if (realm.navigable) |held| {
+        const navigable: *BrowsingContext = @ptrCast(@alignCast(held));
+        checkLives(realm, navigable);
+        if (navigable.active_window == shown and !navigable.orphaned) return navigable;
+    }
+    const navigables = navigablesOf(realm) orelse return null;
+    return navigables.ofWindow(shown);
+}
+
+/// Debug: a navigable that a realm names is held by the realm's Window, and so
+/// is one of its Browser's.
+fn checkLives(realm: runtime.Context, navigable: *BrowsingContext) void {
+    if (comptime !debug_checks) return;
+    const navigables = navigablesOf(realm) orelse return;
+    if (std.mem.indexOfScalar(*BrowsingContext, navigables.contexts(), navigable) == null) @panic("a realm names a navigable that is none of its Browser's");
 }
 
 /// The network context (fetch.network.NetworkContext) of the Browser `realm`

@@ -153,8 +153,7 @@ pub fn call_getLayoutMap(instance: *runtime.Instance) anyerror!runtime.JSValue {
 fn inActiveTopLevelBrowsingContext(instance: *runtime.Instance) bool {
     const record = instance.ctx.getRealm() orelse return false;
     const window = record.global_object orelse return false;
-    const navigables = @import("dom").browser_state.navigablesOf(instance.ctx) orelse return false;
-    const bc = navigables.ofWindow(window) orelse return false;
+    const bc = @import("dom").browser_state.navigableShowing(instance.ctx, @ptrCast(@alignCast(window))) orelse return false;
     return bc.isTopLevel();
 }
 

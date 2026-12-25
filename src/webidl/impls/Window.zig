@@ -1192,8 +1192,8 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
             navigables.forgetWindow(@ptrCast(instance), if (associated_document) |d| @ptrCast(d) else null);
         }
 
-        // Its realm lets its tab go (`carryTab`).
-        dropTab(instance);
+        // Its realm lets its navigable and its tab go (`carryNavigable`).
+        dropNavigable(instance);
         // And its window agent's state (`carryWindowAgent`).
         dropWindowAgent(instance, internal);
 
@@ -1342,6 +1342,7 @@ pub fn replaceBrowsingContext(instance: *runtime.Instance, bc_ptr: *anyopaque) v
     // Deinitialize the auto-created browsing context (created by Window.init)
     // Note: We must deinit it because it was allocated during init and we own it
     // - or let go of the one it held.
+    instance.ctx.navigable = null;
     if (internal.owns_browsing_context) {
         internal.browsing_context.deinit();
     } else {
@@ -1354,8 +1355,8 @@ pub fn replaceBrowsingContext(instance: *runtime.Instance, bc_ptr: *anyopaque) v
     const existing_bc: *BrowsingContext = @ptrCast(@alignCast(bc_ptr));
     internal.browsing_context = existing_bc;
     existing_bc.holdForWindow();
-    // Its realm is of the tab this browsing context is of, from now on.
-    carryTab(instance, existing_bc);
+    // Its realm names it, and is of the tab that it is of, from now on.
+    carryNavigable(instance, existing_bc);
 
     // Mark that we DON'T own this browsing context - iframe cleanup will free it
     // This prevents double-free when both Window.deinit and HTMLIFrameElement.deinit run
@@ -1401,19 +1402,21 @@ fn releaseBrowsingContext(instance: *runtime.Instance) ?*anyopaque {
     // Still read by this Window until its end: held, as any Window holds the
     // context it shows and does not own (BrowsingContext.window_holds).
     internal.browsing_context.holdForWindow();
-    // Its realm is of the tab this top-level context is the record of.
-    carryTab(instance, internal.browsing_context);
+    // Its realm names it, and is of the tab that it is the record of.
+    carryNavigable(instance, internal.browsing_context);
     return @ptrCast(internal.browsing_context);
 }
 
-/// The Window's realm carries the tab of `bc`, the browsing context the
-/// Window shows from now on (runtime.ContextData.tab_scope; docs/instances.md
-/// rule 2: "a realm will carry its Browser's scope and its Tab's scope") - a
-/// counted reference, given back at the Window's end (`dropTab`). Called
-/// where a Window's browsing context becomes final: a frame's and a popup's
-/// as they replace the one Window.init made, a page's as its host takes it.
-fn carryTab(instance: *runtime.Instance, bc: *BrowsingContext) void {
+/// The Window's realm names `bc`, the browsing context the Window shows and
+/// holds from now on (runtime.ContextData.navigable), and carries its tab
+/// (runtime.ContextData.tab_scope; docs/instances.md rule 2: "a realm will
+/// carry its Browser's scope and its Tab's scope") - a counted reference, given
+/// back at the Window's end (`dropNavigable`). Called where a Window's browsing
+/// context becomes final: a frame's and a popup's as they replace the one
+/// Window.init made, a page's as its host takes it.
+fn carryNavigable(instance: *runtime.Instance, bc: *BrowsingContext) void {
     const realm = instance.ctx;
+    realm.navigable = @ptrCast(bc);
     const tab = bc.tabScope() orelse return;
     if (realm.tab_scope) |held| {
         if (held == tab) return;
@@ -1422,11 +1425,12 @@ fn carryTab(instance: *runtime.Instance, bc: *BrowsingContext) void {
     realm.tab_scope = tab.retain();
 }
 
-/// The Window ends: its realm is of no tab from here on - the engine keeps a
-/// realm's record past its end (an inert one), which must name no tab that
-/// may be freed.
-fn dropTab(instance: *runtime.Instance) void {
+/// The Window ends: its realm names no navigable and is of no tab from here on
+/// - the engine keeps a realm's record past its end (an inert one), which must
+/// name neither when they may be freed.
+fn dropNavigable(instance: *runtime.Instance) void {
     const realm = instance.ctx;
+    realm.navigable = null;
     const held = realm.tab_scope orelse return;
     realm.tab_scope = null;
     held.release();

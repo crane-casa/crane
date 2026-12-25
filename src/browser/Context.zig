@@ -486,12 +486,11 @@ pub fn realmWindow(realm: runtime.Context) ?*runtime.Instance {
     return @ptrCast(@alignCast(global));
 }
 
-/// The browsing context whose active window is `window`, `realm`'s global,
-/// on the list of `realm`'s Browser - asked of the realm, which stays a
-/// readable record after it retires, never of a Window that may be gone.
+/// The browsing context whose active window is `window`, `realm`'s global -
+/// asked of the realm, which stays a readable record after it retires, never
+/// of a Window that may be gone.
 pub fn realmNavigable(realm: runtime.Context, window: *runtime.Instance) ?*html_mod.BrowsingContext {
-    const navigables = dom_mod.browser_state.navigablesOf(realm) orelse return null;
-    return navigables.ofWindow(@ptrCast(window));
+    return dom_mod.browser_state.navigableShowing(realm, window);
 }
 
 /// HTML "report an exception" for the Window `host`, with the error

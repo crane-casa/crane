@@ -2003,7 +2003,7 @@ fn frameBelow(document: *NodeBase, parent: *const NodeBase) bool {
     // One is the page itself.
     if (navigables.contexts().len < 2) return false;
     const window = (interfaces.Document.get_defaultView(instance) catch return true) orelse return false;
-    const navigable = navigables.ofWindow(@ptrCast(window)) orelse return false;
+    const navigable = browser_state.browsingContextOf(window) orelse return false;
     for (navigable.children.items) |child| {
         var at: ?*NodeBase = instance_bridge.getNodeBase(@ptrCast(@alignCast(child.container orelse continue)));
         while (at) |node| : (at = refcount.hostIncludingParent(node)) if (node == parent) return true;
