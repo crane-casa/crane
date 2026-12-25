@@ -408,6 +408,12 @@ pub fn noteChange(document: *runtime.Instance) void {
 /// mutation is, when the document is watched.
 pub fn changed(document: *runtime.Instance) void {
     style_engine.resource_loading.stale(document);
+    boxesMayMove(document);
+}
+
+/// `changed` where no other image or font is asked for: an animation of
+/// something in `document` has other values (dom.animations.registry).
+pub fn boxesMayMove(document: *runtime.Instance) void {
     const counts = refcount.documentCounts(document) orelse return;
     if (!counts.version.rendering_watch) return;
     counts.version.rendering_watch = false;
