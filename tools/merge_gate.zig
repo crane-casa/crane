@@ -517,19 +517,9 @@ pub fn hasTestBlock(text: []const u8) bool {
     return false;
 }
 
-/// A path no build, test or gate reads: documentation. By the path alone:
-/// Markdown under src/ is docs only when no build step reads it, which takes
-/// the tree (`isSrcMarkdown`, `isDocsAt`), so here it is not.
-pub fn isDocsPath(p: []const u8) bool {
-    if (mem.startsWith(u8, p, "docs/")) return true;
-    if (mem.startsWith(u8, p, ".claude/rules/")) return true;
-    if (mem.endsWith(u8, p, ".md")) {
-        // specs/ feeds codegen; src/ may embed a file (`isSrcMarkdown`); tests/wpt* are test inputs.
-        for ([_][]const u8{ "specs/", "src/", "tests/wpt" }) |x| if (mem.startsWith(u8, p, x)) return false;
-        return true;
-    }
-    return false;
-}
+/// A path no build, test or gate reads: documentation, by the path alone. The
+/// rule is tools/docs_paths.zig's, which a release's steps have too.
+pub const isDocsPath = @import("docs_paths.zig").isDocsPath;
 
 /// Markdown under src/: docs (lane mgfix2) unless a build step reads it - a
 /// `.zig` file's `@embedFile` or a build file's path (`MdReads`). cdp2a
