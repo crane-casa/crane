@@ -11,6 +11,7 @@ const testing = std.testing;
 const io = std.testing.io;
 const give_up = @import("give_up");
 const browser_mod = @import("browser");
+const loop_settle = @import("loop_settle.zig");
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
 const Browser = browser_mod.Browser;
 
@@ -146,7 +147,6 @@ test "evt657 open request: the loop of a page with one open makes no turn until 
     defer browser.deinit();
     var buffer: [64]u8 = undefined;
     try browser.navigate(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/", .{site.listener.port()}), .window);
-    const loop = browser.event_loop orelse return error.NoEventLoop;
     var failed = false;
     var controlled = false;
     for (kinds) |kind| {
@@ -167,9 +167,7 @@ test "evt657 open request: the loop of a page with one open makes no turn until 
         }
         // What the page does once after its work, and the start of the answer.
         _ = try browser.runEventLoopBlocking(500);
-        const before = loop.turns;
-        _ = try browser.runEventLoopBlocking(span_ms);
-        const turns = loop.turns - before;
+        const turns = try loop_settle.turnsWithin(browser, span_ms);
         if (turns > most_turns) {
             std.debug.print("{s}: {d} turns in {d} ms\n", .{ kind.what, turns, span_ms });
             failed = true;

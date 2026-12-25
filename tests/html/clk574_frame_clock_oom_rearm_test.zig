@@ -356,9 +356,7 @@ test "clk574: while memory stays out the loop retries the frame clock once per r
     const interval_ms: u64 = @intCast(@divFloor(frames.interval_ns, std.time.ns_per_ms));
     // Every allocation of the agent's thread fails from now on.
     fixture.injector.arm(.from, 0);
-    const turns_before = event_loop.turns;
-    _ = try fixture.browser.runEventLoopBlocking(exhausted_span_ms);
-    const turns = event_loop.turns - turns_before;
+    const turns = try loop_settle.turnsWithin(fixture.browser, exhausted_span_ms);
     const still_waiting = frames.waitingCallbacks() != 0;
     const pending_work = event_loop.hasPendingWork();
     const induced = fixture.injector.disarm();
@@ -425,7 +423,6 @@ test "evt657 open request: while memory stays out, a request that is open turns 
     var fixture: Fixture = undefined;
     try fixture.init();
     defer fixture.deinit();
-    const event_loop = try fixture.loop();
     var held: HeldRequest = undefined;
     try held.start();
     defer held.stop();
@@ -441,13 +438,9 @@ test "evt657 open request: while memory stays out, a request that is open turns 
     _ = try fixture.browser.runEventLoopBlocking(300);
 
     fixture.injector.arm(.from, 0);
-    var turns_before = event_loop.turns;
-    _ = try fixture.browser.runEventLoopBlocking(exhausted_span_ms);
-    const while_open = event_loop.turns - turns_before;
+    const while_open = try loop_settle.turnsWithin(fixture.browser, exhausted_span_ms);
     try held.answer();
-    turns_before = event_loop.turns;
-    _ = try fixture.browser.runEventLoopBlocking(exhausted_span_ms);
-    const once_ended = event_loop.turns - turns_before;
+    const once_ended = try loop_settle.turnsWithin(fixture.browser, exhausted_span_ms);
     if (!fixture.injector.disarm()) return error.NothingFailed;
     // A frame's interval is 16 ms; with room for the loop's other wake-ups.
     const most = 2 * (exhausted_span_ms / 16) + 10;

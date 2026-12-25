@@ -26,6 +26,8 @@
 //! going idle, and the test waited the whole 120 seconds and passed. A test
 //! ends what it started, then settles.
 const browser_mod = @import("browser");
+const engine = @import("engine");
+const platform = @import("platform");
 
 /// The most one run until idle takes, and a settle makes two at most: a net
 /// for a loop that never goes idle (`error.LoopNeverIdle`), far past any work
@@ -54,4 +56,23 @@ pub fn settleWithin(browser: *browser_mod.Browser, limit_ms: u64) !void {
         if (browser.crashed() != null or !loop.hasPendingWork()) return;
     }
     return error.LoopNeverIdle;
+}
+
+/// How many turns `browser`'s event loop makes in `span_ms` of the machine's
+/// time, turned as `runEventLoopBlocking` turns it: what a test counts to see
+/// that a loop sleeps while nothing comes. Turns during which the engine's own
+/// threads work are not counted: these tell the loop nothing when they are
+/// done, so it looks for them once a millisecond, for as long as a loaded
+/// machine makes them take.
+pub fn turnsWithin(browser: *browser_mod.Browser, span_ms: u64) !u64 {
+    const loop = browser.event_loop orelse return error.NoEventLoop;
+    const end = platform.monotonicMillis() + @as(i64, @intCast(span_ms));
+    var turns: u64 = 0;
+    while (true) {
+        const left = end - platform.monotonicMillis();
+        if (left <= 0) return turns;
+        const engine_works = engine.hasPendingEngineWork(loop.agent);
+        _ = loop.runOnceBlocking(@intCast(left));
+        if (!engine_works) turns += 1;
+    }
 }

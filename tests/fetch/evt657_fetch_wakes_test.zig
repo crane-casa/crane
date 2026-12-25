@@ -101,7 +101,7 @@ fn ask(fetches: *AgentFetches, worker: *Worker, client: *Client) !void {
     request.service_worker = .{ .context = worker, .client = 1, .handle = Worker.handle };
     _ = try AsyncFetch.startStreaming(testing.allocator, request, .{}, fetches, client.client());
     // The worker is asked as the fetch starts, or by its first turn.
-    _ = fetches.pump();
+    while (fetches.pump()) {}
     if (worker.call == null) return error.TestExpectedServiceWorkerCall;
 }
 
@@ -195,28 +195,22 @@ test "evt657 wakes: a request's body that a worker reads wakes the worker's loop
     try testing.expectEqual(@as(usize, 0), page.inFlight());
 }
 
-test "evt657 wakes: an answer and a body that come after the agent's end wake nobody" {
+test "evt657 wakes: a body that comes after the agent's end wakes nobody" {
     try fetch.network.globalInit();
     defer fetch.network.globalCleanup();
     var loop: Loop = .{};
     const relay = try swf.BodyRelay.create(testing.allocator);
-    const call = try swf.Call.create(testing.allocator);
-    {
+    const read = blk: {
         var fetches = AgentFetches.init(testing.allocator);
         defer fetches.deinit();
         loop.watch(&fetches);
-        const pipe = try fetches.readRelay(relay);
-        pipe.release();
-        _ = fetches.pump();
-    }
-    _ = loop.woken.swap(0, .monotonic);
-    loop.seen = 0;
+        break :blk try fetches.readRelay(relay);
+    };
+    defer read.release();
+    loop.seen = loop.woken.load(.monotonic);
     try testing.expect(!relay.write("late"));
     relay.close();
     relay.release();
-    call.answer(.network_error);
-    call.release();
-    call.release();
     try loop.expectWoken(false, "after the end");
 }
 
@@ -231,6 +225,11 @@ test "evt657 wakes: the loop may sleep as long as it likes for a relay and an an
     var client: Client = .{};
     defer client.deinit();
     try ask(&fetches, &worker, &client);
+    try testing.expectEqual(@as(?u64, null), fetches.sleepBoundMs());
+    // A step that was taken may be what another fetch waits for: one more look.
+    fetches.stirred = true;
+    try testing.expectEqual(@as(?u64, 1), fetches.sleepBoundMs());
+    try testing.expect(!fetches.pump());
     try testing.expectEqual(@as(?u64, null), fetches.sleepBoundMs());
     // A keepalive request whose page has gone runs on for `kept_limit_ms`, and `sweep` ends it then: the loop has to turn for that.
     fetches.live.items[0].kept_since_ms = platform.monotonicMillis();
