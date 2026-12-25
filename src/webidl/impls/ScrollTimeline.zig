@@ -1,61 +1,50 @@
 //! Implementation for ScrollTimeline interface
+//!
+//! https://drafts.csswg.org/scroll-animations-1/#scrolltimeline-interface
+//!
+//! What drives it is not read yet, so the timeline is inactive: its currentTime is null (AnimationTimeline's), and an animation it is
+//! given to waits.
 
-const std = @import("std");
-const runtime = @import("runtime");
-const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
 const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
+const dom = @import("dom");
+const engine = @import("engine");
+const enums = @import("enums");
+const interfaces = @import("interfaces");
+const runtime = @import("runtime");
 const webidl = @import("webidl");
+const animations = dom.animations;
 const ScrollTimeline = interfaces.ScrollTimeline;
 
 pub const State = ScrollTimeline.State;
 
-pub const ImplError = error{
-    NotImplemented,
-};
+/// What its own attributes return.
+const Attributes = struct { source: ?*runtime.Instance, axis: enums.ScrollAxis };
+/// It keeps them as an event keeps its dictionary's members (dom.dictionary_event).
+pub const InternalState = dom.dictionary_event.DictionaryObject(ScrollTimeline, Attributes);
+pub const initOwn = InternalState.initOwn;
+pub const deinitOwn = InternalState.deinitOwn;
 
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
-}
-
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
+/// Scroll-driven Animations 2.2.2, `new ScrollTimeline(options)`.
 pub fn call_constructor(instance: *runtime.Instance, options: webidl.Opt(dictionaries.ScrollTimelineOptions)) !void {
-    _ = instance;
-    _ = options;
-    // TODO: Implement constructor logic with parameters
+    const given = options.getOrDefault(.{});
+    try InternalState.keep(instance, Attributes{
+        // 2. "If the source member of options is present, the source member of options", which may be null.
+        .source = if (given.source.was_passed) given.source.value else try defaultSource(instance),
+        // 3. "Set the axis property of timeline to the corresponding value from options."
+        .axis = given.axis orelse ._block_,
+    });
 }
 
-/// Getter for source
+/// Step 2, "Otherwise": "the scrollingElement of the Document associated with the Window that is the current global object".
+fn defaultSource(instance: *runtime.Instance) !?*runtime.Instance {
+    const document = animations.registry.documentOfRealm(engine.currentRealm() orelse instance.ctx) orelse return null;
+    return interfaces.Document.get_scrollingElement(document);
+}
+
 pub fn get_source(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .source);
 }
 
-/// Getter for axis
 pub fn get_axis(instance: *runtime.Instance) anyerror!enums.ScrollAxis {
-    _ = instance;
-    return error.NotImplemented;
+    return InternalState.get(instance, .axis);
 }

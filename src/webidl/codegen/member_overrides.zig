@@ -57,6 +57,12 @@ const console_table_any = "The Console Standard declares table(optional any tabu
     "console.table(rows, 5) would throw and console.table(rows, 'name') would read ['n','a','m','e'] in Crane alone, " ++
     "so specs/supplementary/console-webcompat.idl restates properties as optional any (ruling seq1-2)";
 
+/// HTMLElement's scrollParent, an operation since the CSS Working Group resolved so (lane parse2, GitHub #223): the draft and webref still
+/// have the attribute.
+const scroll_parent_operation = "The CSS Working Group made scrollParent an operation (w3c/csswg-drafts#12731, 2026-02-11), as WPT's tests call it " ++
+    "and Chrome's flag has it; webref's cssom-view.idl still has the attribute of the draft, so " ++
+    "specs/supplementary/scroll-parent.idl states the operation";
+
 pub const table = [_]Override{
     .{ .interface = "console", .member = "table", .file = "console-webcompat.idl", .reason = console_table_any },
     .{ .interface = "Document", .member = "execCommand", .file = "execcommand.idl", .reason = editing_exec_command },
@@ -170,6 +176,7 @@ pub const table = [_]Override{
     .{ .interface = "SVGFEConvolveMatrixElement", .member = "kernelMatrix", .file = svg_typed_file, .reason = svg_typed_same_object },
     // Lane svgtyped1, batch C.
     .{ .interface = "SVGClipPathElement", .member = "transform", .file = svg_typed_file, .reason = svg_typed_same_object },
+    .{ .interface = "HTMLElement", .member = "scrollParent", .file = "scroll-parent.idl", .reason = scroll_parent_operation },
 };
 
 /// The override for `interface`'s `member`, in `entries`.

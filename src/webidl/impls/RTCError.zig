@@ -1,86 +1,52 @@
 //! Implementation for RTCError interface
+//!
+//! https://w3c.github.io/webrtc-pc/#rtcerror-interface
 
-const std = @import("std");
-const runtime = @import("runtime");
-const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
 const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
+const dom = @import("dom");
+const enums = @import("enums");
+const runtime = @import("runtime");
 const webidl = @import("webidl");
-const RTCError = interfaces.RTCError;
+const RTCError = @import("interfaces").RTCError;
 
 pub const State = RTCError.State;
 
-pub const ImplError = error{
-    NotImplemented,
-};
+/// What it has beside a DOMException's: its dictionary's members (dom.dictionary_event).
+pub const InternalState = dom.dictionary_event.DictionaryObject(RTCError, dictionaries.RTCErrorInit);
+pub const initOwn = InternalState.initOwn;
+pub const deinitOwn = InternalState.deinitOwn;
 
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
-}
-
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
+/// WebRTC 11.1.1, the constructor steps.
 pub fn call_constructor(instance: *runtime.Instance, init_data: dictionaries.RTCErrorInit, message: webidl.Opt(runtime.DOMString)) !void {
-    _ = instance;
-    _ = init_data;
-    _ = message;
-    // TODO: Implement constructor logic with parameters
+    // 4. "Invoke the DOMException constructor of e with the message argument set to message and the name argument set to
+    // "OperationError". This name does not have a mapping to a legacy code so e.code will return 0."
+    try dom.dom_exceptions.initialize(instance, "OperationError", if (message.was_passed) message.value.asSlice() else "");
+    // 5. "Set all RTCError attributes of e to the value of the corresponding attribute in init if it is present, otherwise set it to
+    // null."
+    try InternalState.keep(instance, init_data);
 }
 
-/// Getter for errorDetail
 pub fn get_errorDetail(instance: *runtime.Instance) anyerror!enums.RTCErrorDetailType {
-    _ = instance;
-    return error.NotImplemented;
+    return InternalState.get(instance, .errorDetail);
 }
 
-/// Getter for sdpLineNumber
 pub fn get_sdpLineNumber(instance: *runtime.Instance) anyerror!?i32 {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .sdpLineNumber);
 }
 
-/// Getter for sctpCauseCode
 pub fn get_sctpCauseCode(instance: *runtime.Instance) anyerror!?i32 {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .sctpCauseCode);
 }
 
-/// Getter for receivedAlert
 pub fn get_receivedAlert(instance: *runtime.Instance) anyerror!?u32 {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .receivedAlert);
 }
 
-/// Getter for sentAlert
 pub fn get_sentAlert(instance: *runtime.Instance) anyerror!?u32 {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .sentAlert);
 }
 
-/// Getter for httpRequestStatusCode
+/// WebRTC's identity specification, 11.1.
 pub fn get_httpRequestStatusCode(instance: *runtime.Instance) anyerror!?i32 {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .httpRequestStatusCode);
 }
