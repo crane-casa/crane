@@ -726,8 +726,13 @@ const TransactionTask = struct {
         const self: *TransactionTask = @ptrCast(@alignCast(data.?));
         for (self.pending.items) |*work| {
             if (work.outcome != null) continue;
+            if (work.retired()) {
+                // Not to be touched, and nobody hears of it.
+                work.outcome = {};
+                continue;
+            }
             self.backend.beginRequestExecution() catch return;
-            const outcome = if (work.retired()) {} else work.execute();
+            const outcome = work.execute();
             self.backend.endRequestExecution();
             work.outcome = outcome;
             outcome catch return;
