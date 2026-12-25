@@ -161,6 +161,7 @@ pub const event_construction = @import("event_construction.zig");
 /// An event whose attributes are the members of its init dictionary.
 pub const dictionary_event = @import("dictionary_event.zig");
 pub const encoded_chunks = @import("encoded_chunks.zig");
+pub const scroll_timelines = @import("scroll_timelines.zig");
 pub const ice_candidates = @import("ice_candidates.zig");
 pub const navigables = @import("navigables.zig");
 pub const navigation_api = @import("navigation_api.zig");
