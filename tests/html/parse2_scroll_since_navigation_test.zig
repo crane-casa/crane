@@ -8,7 +8,7 @@ const user_input = @import("html").user_input;
 const helpers = @import("edges_node_holders_helpers.zig");
 
 const markup =
-    \\<!doctype html><style>body, p { margin: 0 } div { height: 2000px }</style><div id=first></div><p id=frag>x</p><div></div><button id=last>x</button><div></div>
+    \\<!doctype html><link rel=icon href=data:,><style>body, p { margin: 0 } div { height: 2000px }</style><div id=first></div><p id=frag>x</p><div></div><button id=last>x</button><div></div>
 ;
 
 /// `back(f)`: 100 px down the page, on to #frag, which is 2,000 px down, and back again; `f` is what the page does meanwhile.
