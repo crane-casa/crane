@@ -140,10 +140,20 @@ pub const TransitionValue = union(enum) {
     }
 };
 
+/// Whether two values of a custom property are the same: with what of them is tainted (CSS Values 5 8.7.2), as in Chrome. A
+/// transition to the same number, which attr() gives now, would go on to the one without taint, and a style() query would
+/// tell a url() which it is. (Firefox compares the text alone.)
 fn textEql(a: ?*Text, b: ?*Text) bool {
     const x = a orelse return b == null;
     const y = b orelse return false;
-    return std.mem.eql(u8, std.mem.trim(u8, x.bytes, " \t\n"), std.mem.trim(u8, y.bytes, " \t\n"));
+    if (x == y) return true;
+    const white = " \t\n";
+    const p = std.mem.trimStart(u8, x.bytes, white);
+    const q = std.mem.trimStart(u8, y.bytes, white);
+    if (!std.mem.eql(u8, std.mem.trimEnd(u8, p, white), std.mem.trimEnd(u8, q, white)) or x.taint.len != y.taint.len) return false;
+    const before = .{ x.bytes.len - p.len, y.bytes.len - q.len };
+    for (x.taint, y.taint) |r, s| if (r.kind != s.kind or r.start + before[1] != s.start + before[0] or r.end + before[1] != s.end + before[0]) return false;
+    return true;
 }
 
 /// `property`'s computed value in `style`. Borrowed.
@@ -914,7 +924,8 @@ fn make(
     defer from_text.deinit(allocator);
     var to_text: std.ArrayList(u8) = .empty;
     defer to_text.deinit(allocator);
-    if (!try serialize(allocator, property, from, &from_text) or !try serialize(allocator, property, to, &to_text)) return false;
+    try serialize(allocator, property, from, &from_text);
+    try serialize(allocator, property, to, &to_text);
     var name_buffer: std.ArrayList(u8) = .empty;
     defer name_buffer.deinit(allocator);
     const property_name = switch (property) {
@@ -997,19 +1008,12 @@ fn appendFrame(allocator: Allocator, list: *keyframes_mod.List, offset: f64, nam
     try list.frames.append(allocator, frame);
 }
 
-/// A transition value as CSS text; false when it has none (a custom
-/// property's guaranteed-invalid value).
-fn serialize(allocator: Allocator, property: PropertyRef, value: TransitionValue, out: *std.ArrayList(u8)) Allocator.Error!bool {
+/// A transition value as CSS text. A custom property's guaranteed-invalid value is what declares it, `initial`, as in
+/// Firefox: Chrome's keyframe has the empty text, which declares an empty value.
+fn serialize(allocator: Allocator, property: PropertyRef, value: TransitionValue, out: *std.ArrayList(u8)) Allocator.Error!void {
     switch (property) {
-        .longhand => |l| {
-            try css.properties.serializeValue(l, value.value, out, allocator);
-            return true;
-        },
-        .custom => {
-            const text = value.custom orelse return false;
-            try out.appendSlice(allocator, text.bytes);
-            return true;
-        },
+        .longhand => |l| try css.properties.serializeValue(l, value.value, out, allocator),
+        .custom => try out.appendSlice(allocator, if (value.custom) |text| text.bytes else "initial"),
     }
 }
 

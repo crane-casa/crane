@@ -74,6 +74,15 @@ pub const Text = struct {
         return self;
     }
 
+    /// A value's text that was made of values of which one was tainted, so that all of it is.
+    pub fn ofTainted(allocator: Allocator, bytes: []const u8) Allocator.Error!*Text {
+        const own = try allocator.dupe(u8, bytes);
+        errdefer allocator.free(own);
+        const taint = try allocator.dupe(substitution.TaintRange, &.{.{ .start = 0, .end = own.len, .kind = .own }});
+        errdefer allocator.free(taint);
+        return adopt(allocator, own, taint);
+    }
+
     /// Takes `bytes` and `taint`, both owned by `allocator`, on success only.
     pub fn adopt(allocator: Allocator, bytes: []u8, taint: []substitution.TaintRange) Allocator.Error!*Text {
         const self = try allocator.create(Text);
