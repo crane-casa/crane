@@ -14,6 +14,7 @@ const browser_mod = @import("browser");
 const engine = @import("engine");
 const give_up = @import("give_up");
 const instruction_count = @import("instruction_count");
+const runtime = @import("runtime");
 const loop_settle = @import("loop_settle.zig");
 const http = @import("module1_http_server.zig");
 
@@ -231,44 +232,140 @@ test "import() in a large script resolves against the script" {
     try testing.expectEqual(@as(usize, 2), std.mem.count(u8, said, "the one beside the script"));
 }
 
-test "a page or a Browser that goes while its script is being parsed leaves nothing" {
-    const script = try libraryThen(1_500_000, "ran('large');");
+extern fn crane_test_hold_script_streams(agent: *anyopaque, hold: ?*const runtime.task_sink.Hold) void;
+
+/// Keeps the parses of a Browser's agent back, each on its own thread, until the test lets them go or the page's loop goes to sleep.
+const Gate = struct {
+    is_open: std.atomic.Value(bool) = .init(false),
+    reached: std.atomic.Value(u32) = .init(0),
+    hold: runtime.task_sink.Hold = undefined,
+
+    fn close(self: *Gate, browser: *browser_mod.Browser) void {
+        self.hold = .{ .context = self, .call = wait };
+        crane_test_hold_script_streams(browser.getAgent().?, &self.hold);
+    }
+
+    fn open(self: *Gate) void {
+        self.is_open.store(true, .release);
+    }
+
+    fn wait(context: *anyopaque) void {
+        const self: *Gate = @ptrCast(@alignCast(context));
+        _ = self.reached.fetchAdd(1, .acq_rel);
+        const waiting: give_up.Deadline = .default();
+        while (!self.is_open.load(.acquire)) {
+            if (!waiting.on("the test to let a parse run")) return;
+            std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+        }
+    }
+
+    /// EventLoop.before_wait: opened by the first wait that is long, when a parse has been reached.
+    fn openForSleep(context: *anyopaque, wait_ns: u64) void {
+        const self: *Gate = @ptrCast(@alignCast(context));
+        if (wait_ns >= 200 * std.time.ns_per_ms and self.reached.load(.acquire) != 0) self.open();
+    }
+
+    /// The loop turns until `count` parses have been reached.
+    fn turnUntilReached(self: *Gate, browser: *browser_mod.Browser, count: u32) !void {
+        const waiting: give_up.Deadline = .default();
+        while (self.reached.load(.acquire) < count) {
+            if (!waiting.on("a script to be handed to a parse")) return error.TestUnexpectedResult;
+            _ = try browser.runEventLoopBlocking(5);
+        }
+    }
+};
+
+test "a parse that ends while the page's loop sleeps has its script run" {
+    const script = try libraryThen(60_000, "ran('large');");
     defer testing.allocator.free(script);
     const routes = [_]http.Route{
         .{ .path = "/large.js", .body = script },
+        .{ .path = "/frame.html", .body = "<!doctype html><script src='/large.js'></script>", .content_type = "text/html" },
+    };
+    const page = try Page.open(testing.allocator, &routes, listening);
+    defer page.close();
+    try loop_settle.settle(page.browser);
+    const loop = page.browser.event_loop.?;
+    for ([_][]const u8{
+        "const s = document.createElement('script'); s.src = '/large.js'; document.head.append(s);",
+        "for (const n of [1, 2]) { const s = document.createElement('script'); s.async = false; s.src = '/large.js'; document.head.append(s); }",
+    }, [_]usize{ 1, 2 }) |steps, count| {
+        var gate: Gate = .{};
+        gate.close(page.browser);
+        defer crane_test_hold_script_streams(page.browser.getAgent().?, null);
+        loop.before_wait = .{ .context = &gate, .run = Gate.openForSleep };
+        defer loop.before_wait = null;
+        const script_of_page = try std.fmt.allocPrint(testing.allocator, "seen.length = 0; {{ {s} }}", .{steps});
+        defer testing.allocator.free(script_of_page);
+        try page.browser.current_context.?.runScript(script_of_page);
+        // The loop has work until the script has run: it does not come back from this without it.
+        try loop_settle.settle(page.browser);
+        try testing.expect(gate.is_open.load(.acquire));
+        const said = try page.said();
+        defer testing.allocator.free(said);
+        try testing.expectEqual(count, std.mem.count(u8, said, "large /large.js complete"));
+    }
+}
+
+test "a page or a Browser that goes while its script is being parsed leaves nothing" {
+    const script = try libraryThen(200_000, "ran('large');");
+    defer testing.allocator.free(script);
+    const routes = [_]http.Route{
+        .{ .path = "/large.js", .body = script },
+        .{ .path = "/held.js", .held = true },
         .{ .path = "/other.html", .body = "<!doctype html><script>globalThis.seen = ['the other page'];</script>", .content_type = "text/html" },
     };
-    const Way = enum { navigates, closes, removes_the_frame, opens_the_document };
-    for (std.enums.values(Way)) |way| {
-        errdefer std.debug.print("{t}\n", .{way});
-        for (0..6) |turns| {
-            const in_frame = way == .removes_the_frame;
-            const page = try Page.open(testing.allocator, &routes, if (in_frame)
-                listening ++ "<iframe srcdoc=\"<script src='http://own.test/large.js'></script>\"></iframe>"
-            else
-                listening ++ "<script src='/large.js'></script><script>seen.push('after');</script>");
-            defer page.close();
-            const waiting: give_up.Deadline = .default();
-            while (waiting.on("the script's answer") and page.server.answered("/large.js") == 0) _ = try page.browser.runEventLoopBlocking(5);
-            for (0..turns) |_| _ = try page.browser.runEventLoopBlocking(0);
-            switch (way) {
-                .closes => continue,
-                .navigates => try page.browser.navigate("http://own.test/other.html", .window),
-                .removes_the_frame => try page.browser.current_context.?.runScript("document.querySelector('iframe').remove(); seen.push('gone');"),
-                .opens_the_document => try page.browser.current_context.?.runScript("const own = seen; document.open(); document.write('<p>written</p>'); document.close(); globalThis.seen = own; seen.push('written ' + document.querySelector('p').textContent);"),
-            }
-            try loop_settle.settle(page.browser);
-            const said = try page.said();
-            defer testing.allocator.free(said);
-            const wanted = switch (way) {
-                .navigates => "the other page",
-                .removes_the_frame => "gone",
-                .opens_the_document => "written written",
-                .closes => unreachable,
-            };
-            try testing.expect(std.mem.indexOf(u8, said, wanted) != null);
+    const Way = enum { closes, navigates, removes_the_frame, opens_the_document, moves_the_script };
+    const When = enum { it_is_being_parsed, its_parse_has_ended, it_waits_for_its_place };
+    for (std.enums.values(Way)) |way| for (std.enums.values(When)) |when| {
+        errdefer std.debug.print("{t}, {t}\n", .{ way, when });
+        const page = try Page.open(testing.allocator, &routes, listening);
+        defer page.close();
+        try loop_settle.settle(page.browser);
+        var gate: Gate = .{};
+        gate.close(page.browser);
+        defer gate.open();
+        // In order: the second runs after the first, which the server holds back or does not have.
+        const in_order = "for (const src of ['{s}', '/large.js']) {{ const s = document.createElement('script'); s.async = false; s.src = src; if (src === '/large.js') s.id = 'large'; document.head.append(s); }}";
+        const text = if (way == .removes_the_frame)
+            "const f = document.createElement('iframe'); f.srcdoc = '<script src=\"http://own.test/large.js\"></' + 'script>'; document.body.append(f);"
+        else if (when == .it_waits_for_its_place)
+            std.fmt.comptimePrint(in_order, .{"/held.js"})
+        else
+            std.fmt.comptimePrint(in_order, .{"/none.js"});
+        try page.browser.current_context.?.runScript(text);
+        try gate.turnUntilReached(page.browser, 1);
+        if (when != .it_is_being_parsed) {
+            gate.open();
+            // Told of, queued, delivered: a turn or two each.
+            for (0..if (when == .its_parse_has_ended) 1 else 6) |_| _ = try page.browser.runEventLoopBlocking(5);
         }
-    }
+        const context = page.browser.current_context.?;
+        switch (way) {
+            .closes => {},
+            .navigates => try page.browser.navigate("http://own.test/other.html", .window),
+            .removes_the_frame => try context.runScript("document.querySelector('iframe').remove(); seen.push('gone');"),
+            .opens_the_document => try context.runScript("const own = seen; document.open(); document.write('<p>written</p>'); document.close(); globalThis.seen = own; seen.push('written ' + document.querySelector('p').textContent);"),
+            .moves_the_script => try context.runScript("new Document().append(document.getElementById('large')); seen.push('moved');"),
+        }
+        // The parse that was held goes on once the page has gone, or as its agent ends.
+        gate.open();
+        if (way == .closes) continue;
+        page.server.release("/held.js");
+        try loop_settle.settle(page.browser);
+        const said = try page.said();
+        defer testing.allocator.free(said);
+        const wanted = switch (way) {
+            .navigates => "the other page",
+            .removes_the_frame => "gone",
+            .opens_the_document => "written written",
+            .moves_the_script => "moved",
+            .closes => unreachable,
+        };
+        try testing.expect(std.mem.indexOf(u8, said, wanted) != null);
+        // A script that left its document before it ran does not run.
+        if (way == .moves_the_script and when != .its_parse_has_ended) try testing.expect(std.mem.indexOf(u8, said, "large ") == null);
+    };
 }
 
 /// The bytes that live through an allocator. Atomic: a Browser's threads share it.
