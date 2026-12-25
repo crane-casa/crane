@@ -17,12 +17,9 @@ pub const InternalState = dom.dictionary_event.DictionaryObject(CSSParserBlock, 
 pub const initOwn = InternalState.initOwn;
 pub const deinitOwn = InternalState.deinitOwn;
 
-/// Its name is one of the three pairs of brackets that a block may be in (CSS Syntax 3 5.4.7).
+/// The draft's comment says "[]", "{}" or "()" for the name, and no step refuses another: the page has the name that it gave.
 pub fn call_constructor(instance: *runtime.Instance, name: runtime.DOMString, body: []const *runtime.Instance) !void {
-    for ([_][]const u8{ "[]", "{}", "()" }) |brackets| {
-        if (std.mem.eql(u8, name.asSlice(), brackets)) return InternalState.keep(instance, Attributes{ .name = name, .body = body });
-    }
-    return runtime.exception_text.failWith(error.TypeError, "{f} is not '[]', '{{}}' or '()'.", .{runtime.exception_text.quoted(name.asSlice())});
+    return InternalState.keep(instance, Attributes{ .name = name, .body = body });
 }
 
 pub fn get_name(instance: *runtime.Instance) anyerror!runtime.DOMString {
@@ -41,7 +38,11 @@ fn write(instance: *runtime.Instance, text: *records.Text) !void {
     const name = try InternalState.get(instance, .name);
     const body: engine.Owned = .{ .value = try InternalState.get(instance, .body) };
     defer body.release();
-    try text.add(name.asSlice()[0..1]);
+    // The bracket that the name begins with, what is in the block, and the bracket that closes it.
+    const brackets: []const u8 = for ([_][]const u8{ "[]", "{}", "()" }) |pair| {
+        if (std.mem.startsWith(u8, name.asSlice(), pair[0..1])) break pair;
+    } else "";
+    if (brackets.len != 0) try text.add(brackets[0..1]);
     try text.addTokens(body.value);
-    try text.add(name.asSlice()[1..]);
+    if (brackets.len != 0) try text.add(brackets[1..]);
 }

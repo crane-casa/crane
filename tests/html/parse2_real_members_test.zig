@@ -185,7 +185,9 @@ const css_parser = [_]Row{
     .{ "new CSSParserAtRule('media', [' print'], [new CSSParserQualifiedRule(['a', ' > ', 'b'], [new CSSParserDeclaration('color')])])", "@media print { a > b { color:; } }" },
     .{ "new CSSParserQualifiedRule([CSS.px(3), '/', new CSSParserBlock('[]', [new CSSParserBlock('{}', [])])])", "3px/[{}] { }" },
     .{ "new CSSParserFunction('f', [[new CSSParserBlock('()', []), new CSSParserFunction('g', [])], [new CSSParserFunction('h', [[]])]])", "f(()g(), h())" },
-    .{ "[() => new CSSParserBlock('<>', []), () => new CSSParserAtRule('a', [], ['b']), () => new CSSParserDeclaration('a', [new CSSParserBlock('()', [])]), () => new CSSParserFunction('a', [['b']])].map(refused).join()", "TypeError,TypeError,TypeError,TypeError" },
+    // (A name of no block, or of half a one, is the page's own.)
+    .{ "[new CSSParserBlock('[', []), new CSSParserBlock('x', [new CSSParserBlock('()', [])])].map((block) => block.name + ' ' + block).join()", "[ [],x ()" },
+    .{ "[() => new CSSParserAtRule('a', [], ['b']), () => new CSSParserDeclaration('a', [new CSSParserBlock('()', [])]), () => new CSSParserFunction('a', [['b']])].map(refused).join()", "TypeError,TypeError,TypeError" },
 };
 
 const bluetooth = [_]Row{
