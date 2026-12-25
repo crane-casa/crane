@@ -371,6 +371,9 @@ pub const Session = struct {
     /// ClearPendingMessages(did_crash)); the session's end drops them
     /// unanswered. Devtools thread; OWNED.
     crash_held: std.ArrayListUnmanaged(i64) = .empty,
+    /// The contexts in which it set a permission's override (domains/permissions.zig),
+    /// which end with it. Devtools thread; OWNED.
+    permission_contexts: std.ArrayListUnmanaged(ids.Token) = .empty,
     /// The server this session belongs to (for handlers).
     server: *anyopaque,
 

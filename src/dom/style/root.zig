@@ -78,22 +78,17 @@ pub fn sheetFlagsChanged(document: *@import("runtime").Instance, record: *sheet.
     if (hooks.engineOf(document)) |e| e.flagsChanged(document, record);
 }
 
-/// A style sheet a load fetched (src/html/style_sheet_loading.zig): `text`
-/// at `url`, for `owner` - a link element's own sheet when `path` is empty,
+/// A style sheet a load fetched (src/html/style_sheet_loading.zig),
+/// `arrived`, for `owner` - a link element's own sheet when `path` is empty,
 /// else the sheet of the @import rule `path` names (each index an @import
 /// rule's among its sheet's, outermost first). The loader has already
 /// decoded the response using CSS Syntax 3 section 3.2, before scanning
 /// its @imports; these Unicode characters must not be decoded again.
-pub fn deliverSheet(owner: *@import("runtime").Instance, path: []const u16, text: []const u8, url: []const u8, origin_clean: bool, encoding: ?*const css.rules.stylesheet_encoding.Encoding) void {
-    if (path.len == 0) {
-        hooks.linkSheetArrived(owner, text, url, origin_clean);
-        // CSS Cascade 5 section 2.2: even an import inserted after loading
-        // inherits the parent's resulting encoding, not the document's.
-        if (hooks.sheetOf(owner)) |record| record.encoding = encoding;
-        return;
-    }
-    const root = hooks.sheetOf(owner) orelse return;
-    deliverImport(owner, root, path, text, url, origin_clean, encoding);
+pub fn deliverSheet(owner: *@import("runtime").Instance, path: []const u16, arrived: *const hooks.Arrived) void {
+    // CSS Cascade 5 section 2.2: even an import inserted after loading
+    // inherits the parent's resulting encoding, not the document's.
+    if (path.len == 0) return hooks.linkSheetArrived(owner, arrived);
+    deliverImport(owner, hooks.sheetOf(owner) orelse return, path, arrived);
 }
 
 /// An @import's sheet arrived for the import reached from `root` by `path`
@@ -101,28 +96,16 @@ pub fn deliverSheet(owner: *@import("runtime").Instance, path: []const u16, text
 /// it becomes the rule's sheet. `owner` is the node the sheet tree loads
 /// for (its realm parses the sheet's url()s). A sheet an inserted @import's
 /// load holds (`root`, held by the loader) may no longer be `owner`'s.
-pub fn deliverImport(owner: *@import("runtime").Instance, root: *SheetRecord, path: []const u16, text: []const u8, url: []const u8, origin_clean: bool, encoding: ?*const css.rules.stylesheet_encoding.Encoding) void {
+pub fn deliverImport(owner: *@import("runtime").Instance, root: *SheetRecord, path: []const u16, arrived: *const hooks.Arrived) void {
     const allocator = owner.ctx.allocator;
     const parent = root.importAt(path[0 .. path.len - 1]) orelse return;
-    const child = SheetRecord.create(allocator, text, .{ .location = url, .base_url = url, .origin_clean = origin_clean, .mode = root.mode, .encoding = encoding }) catch return;
+    var options = arrived.options();
+    options.mode = root.mode;
+    const child = SheetRecord.create(allocator, arrived.text, options) catch return;
     var url_context = parent.urlContext(owner);
     parent.attachImport(parent.parseOptions(&url_context), path[path.len - 1], child) catch return;
     const document = (@import("interfaces").Node.get_ownerDocument(owner) catch null) orelse return;
     sheetFlagsChanged(document, parent);
-}
-
-/// Metadata of the response just delivered above, before the lazy rule
-/// parse. Keeping it on the actual child sheet avoids confusing an
-/// @import's policy with its parent's, and survives removal of the owner.
-pub fn setDeliveredSheetPolicy(owner: *@import("runtime").Instance, path: []const u16, policy: @import("fetch").internal.ReferrerPolicy) void {
-    const root = hooks.sheetOf(owner) orelse return;
-    setDeliveredImportPolicy(root, path, policy);
-}
-
-/// As setDeliveredSheetPolicy, for the import reached from `root`.
-pub fn setDeliveredImportPolicy(root: *SheetRecord, path: []const u16, policy: @import("fetch").internal.ReferrerPolicy) void {
-    const delivered = root.importAt(path) orelse return;
-    delivered.referrer_policy = policy;
 }
 
 // No refAllDecls here: the dom module's own tests are not V8-linked, and

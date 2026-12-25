@@ -17,8 +17,7 @@ pub const ImplError = error{InvalidStateError};
 
 /// CSSOM View 5.1: "A caret position ... always has an associated caret
 /// node and caret offset." Given at construction by whatever makes the
-/// position (caretPositionFromPoint, once a renderer answers its hit test:
-/// with none it returns null, so nothing makes one yet).
+/// position (Document's caretPositionFromPoint).
 pub const construction_args = .{ "caret_node", "caret_offset" };
 
 pub const InternalState = struct {
@@ -76,8 +75,19 @@ pub fn get_offset(instance: *runtime.Instance) anyerror!u32 {
     return internal.offset;
 }
 
-/// Operation: getClientRect
+/// Operation: getClientRect: where a caret stands in a text entry widget (step 1), else the bounding
+/// rectangle of a collapsed range at the position (step 2). Not live.
+/// Spec: https://drafts.csswg.org/cssom-view/#dom-caretposition-getclientrect
 pub fn call_getClientRect(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    _ = instance;
-    return null;
+    const internal = getInternal(instance) orelse return error.InvalidStateError;
+    const node = internal.node.get() orelse return error.InvalidStateError;
+    const passed = @import("webidl").Opt(f64).passed;
+    if (@import("html").user_input.isTextControl(node)) {
+        const caret = @import("html").field_caret.rectOf(node, internal.offset) orelse return null;
+        return try interfaces.DOMRect.call_constructor(instance.ctx, passed(caret.x), passed(caret.y), passed(caret.width), passed(caret.height));
+    }
+    const list = try @import("html").range_rects.of(node, internal.offset, node, internal.offset, instance.ctx.allocator);
+    defer instance.ctx.allocator.free(list);
+    const rect = @import("dom").client_rects.boundingRect(list);
+    return try interfaces.DOMRect.call_constructor(instance.ctx, passed(rect.x), passed(rect.y), passed(rect.width), passed(rect.height));
 }

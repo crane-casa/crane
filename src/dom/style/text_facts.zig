@@ -52,9 +52,9 @@ pub const TextFacts = packed struct(u32) {
     inner: Inner = .flow,
     internal: Internal = .table_row_group,
 
-    /// Visible, with an ordinary box that is no table, its contents not
-    /// hidden: it adds at most a block's line breaks or an atomic inline's
-    /// edges to the text.
+    /// An ordinary box that is no table, its contents not hidden: it adds at
+    /// most a block's line breaks or an atomic inline's edges to the text, or,
+    /// where it is not visible, ends a line of white space (GitHub #1147).
     ordinary: bool = true,
     /// Display 4's block-level box.
     block: bool = false,
@@ -124,7 +124,7 @@ pub const TextFacts = packed struct(u32) {
             .outer = same(Outer, display_.outer).?,
             .inner = same(Inner, display_.inner).?,
             .internal = same(Internal, display_.internal).?,
-            .ordinary = visible and normal and display_.inner != .table and !contents_hidden,
+            .ordinary = normal and display_.inner != .table and !contents_hidden,
             .block = display_.isBlockLevel(),
             .atomic = normal and display_.outer == .inline_ and display_.inner != .flow and display_.inner != .ruby,
             .flex_or_grid = normal and (display_.inner == .flex or display_.inner == .grid),
@@ -161,13 +161,14 @@ pub const TextFacts = packed struct(u32) {
     }
 };
 
-/// A word in one byte: that of a visible element with no text-transform and
-/// its contents not hidden, one of sixteen displays and one of three
-/// white-space-collapse values. Any other word is made from the style again
-/// at every walk (`uncommon`).
+/// A word in one byte: that of an element with no text-transform and its
+/// contents not hidden, one of sixteen displays and one of three
+/// white-space-collapse values; or one that is not visible, as everything in a
+/// closed menu may be, whose white space collapses, of fourteen displays. Any
+/// other word is made from the style again at every walk (`uncommon`).
 pub const Code = packed struct(u8) {
     display: u4 = 0,
-    whitespace: enum(u2) { collapse, preserve, preserve_breaks, none } = .none,
+    whitespace: enum(u2) { collapse, preserve, preserve_breaks, unseen } = .unseen,
     out_of_flow: bool = false,
     floating: bool = false,
 
@@ -186,7 +187,7 @@ pub const Code = packed struct(u8) {
         for (0..displays.len) |i| {
             const code: Code = .{
                 .display = @intCast(i),
-                .whitespace = switch (word.whitespace) {
+                .whitespace = if (!word.visible) .unseen else switch (word.whitespace) {
                     .collapse => .collapse,
                     .preserve => .preserve,
                     .preserve_breaks => .preserve_breaks,
@@ -219,6 +220,14 @@ pub const Code = packed struct(u8) {
         .{ .box = .internal, .internal = .table_caption },
     };
 
+    /// The displays of an element that is not visible: `displays` but for the
+    /// last two, two places on. `unknown` and `uncommon` have the first two.
+    const unseen_displays: [16]?Display = moved: {
+        var made: [16]?Display = @splat(null);
+        for (displays[0..14], made[2..]) |display_, *place| place.* = display_;
+        break :moved made;
+    };
+
     const words: [256]TextFacts = words: {
         @setEvalBranchQuota(20_000);
         var made: [256]TextFacts = @splat(.{});
@@ -228,7 +237,11 @@ pub const Code = packed struct(u8) {
                 .collapse => .collapse,
                 .preserve => .preserve,
                 .preserve_breaks => .preserve_breaks,
-                .none => continue,
+                .unseen => {
+                    const display_ = unseen_displays[code.display] orelse continue;
+                    word.* = .make(display_, false, false, .collapse, code.out_of_flow, code.floating, .{});
+                    continue;
+                },
             };
             word.* = .make(displays[code.display], true, false, whitespace, code.out_of_flow, code.floating, .{});
         }
@@ -271,7 +284,7 @@ test "a style's text facts are its values, every one of each" {
     inline for (.{ Keyword.visible, .hidden, .collapse }) |keyword| {
         try style.set(.visibility, .{ .keyword = keyword });
         try testing.expectEqual(keyword == .visible, TextFacts.of(style).visible);
-        try testing.expectEqual(keyword == .visible, TextFacts.of(style).ordinary);
+        try testing.expect(TextFacts.of(style).ordinary);
     }
     try style.set(.visibility, .{ .keyword = .visible });
     for (std.enums.values(TextTransform.Case)) |case| for ([_]bool{ false, true }) |full_width| for ([_]bool{ false, true }) |kana| {
@@ -315,16 +328,25 @@ test "a word's code gives the word back, and the ordinary displays each have one
         // Two displays may be one word (a run-in's), never one code two.
         try testing.expect(Code.of(word).facts() == word);
     }
-    try testing.expectEqual(@as(usize, 192), words);
+    try testing.expectEqual(@as(usize, 192 + 4 * 14), words);
     const style = try ComputedStyle.initial(testing.allocator);
     defer style.destroy();
     for ([_]Display{ .inline_flow, .block_flow, .{ .outer = .block, .list_item = true }, .none, .contents, .{ .outer = .inline_, .inner = .flow_root }, .{ .outer = .block, .inner = .flex } }) |display_| {
         try style.set(.display, .{ .display = display_ });
         try testing.expect(Code.of(TextFacts.of(style)) != Code.uncommon);
     }
-    // What a code does not hold makes a word uncommon.
+    // One that is not visible has one too, where its white space collapses.
     try style.set(.visibility, .{ .keyword = .hidden });
+    for ([_]Display{ .inline_flow, .block_flow, .{ .outer = .block, .list_item = true }, .contents, .{ .outer = .block, .inner = .flex }, .{ .outer = .block, .inner = .grid }, .{ .box = .internal, .internal = .table_row } }) |display_| {
+        try style.set(.display, .{ .display = display_ });
+        const code = Code.of(TextFacts.of(style));
+        try testing.expect(code != Code.uncommon and code != Code.unknown and !code.facts().visible);
+    }
+    // What a code does not hold makes a word uncommon.
+    try style.set(.display, .{ .display = .block_flow });
+    try style.set(.white_space_collapse, .{ .keyword = .preserve });
     try testing.expect(Code.of(TextFacts.of(style)) == Code.uncommon);
+    try style.set(.white_space_collapse, .{ .keyword = .collapse });
     try style.set(.visibility, .{ .keyword = .visible });
     try style.set(.text_transform, .{ .text_transform = .{ .case = .uppercase } });
     try testing.expect(Code.of(TextFacts.of(style)) == Code.uncommon);

@@ -54,6 +54,7 @@ pub const capabilities: engine.Capabilities = .{
     .inspector_protocol = .unsupported,
     // No engine, no heap.
     .memory_limit = .unsupported,
+    .system_time_zone = .unsupported,
 };
 
 /// No engine behind it.
@@ -138,6 +139,10 @@ pub fn nextEngineTaskDelay(_: *Agent) ?u64 {
 
 pub fn requestGarbageCollection(_: *Agent) void {}
 pub fn notifyMemoryPressure(_: *Agent, _: engine.MemoryPressure) void {}
+/// Gated: no caller compiles it here.
+pub fn setSystemTimeZone(_: *Agent, _: ?*engine.TabScope, _: ?[]const u8) engine.SystemTimeZoneError!void {
+    return error.InvalidTimeZone;
+}
 
 // 4.2 Realms
 /// No engine: no realm, so none that exposes a [SecureContext] construct

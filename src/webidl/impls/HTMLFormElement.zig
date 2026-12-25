@@ -953,6 +953,8 @@ fn validateControls(form: *runtime.Instance, how: enum { statically, interactive
             if (!(try interfaces.ElementInternals.get_willValidate(internals))) continue;
             if (try interfaces.ValidityState.get_valid(try interfaces.ElementInternals.get_validity(internals))) continue;
         } else {
+            // Most have nothing wrong, and it costs more to know what is around one.
+            if (@import("html").forms.isValid(@import("dom").form_controls.validityFlags(element))) continue;
             const candidate = if (form_associated.isInput(element))
                 try interfaces.HTMLInputElement.get_willValidate(element)
             else if (isElementNamed(element, "button"))
@@ -963,7 +965,7 @@ fn validateControls(form: *runtime.Instance, how: enum { statically, interactive
                 try interfaces.HTMLTextAreaElement.get_willValidate(element)
             else
                 false;
-            if (!candidate or @import("html").forms.isValid(@import("dom").form_controls.validityFlags(element))) continue;
+            if (!candidate) continue;
         }
         any_invalid = true;
         // No engine means no listener can run: keep only the result, making

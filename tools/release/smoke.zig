@@ -79,6 +79,128 @@ pub fn bannerOf(output: []const u8) []const u8 {
     return "";
 }
 
+/// What is wrong with the trace of a crash below a page's script.
+pub const TraceProblem = enum {
+    no_crash,
+    no_trace,
+    repeats,
+    not_from_crane,
+    not_through_the_engine,
+    not_to_main,
+
+    pub fn text(problem: TraceProblem) []const u8 {
+        return switch (problem) {
+            .no_crash => "the program did not crash as it was asked to",
+            .no_trace => "the crash has no trace",
+            .repeats => "the trace says one frame again and again: the walk stands still in a function that the program's unwind table describes wrongly",
+            .not_from_crane => "the trace does not begin in Crane's function that panicked",
+            .not_through_the_engine => "the trace goes into the engine and does not come out below it, where Crane ran the script (src/html/script_execution.zig)",
+            .not_to_main => "the trace comes out of the engine and never reaches main",
+        };
+    }
+};
+
+/// What is wrong with the trace in `output`, or null for a whole one: it says
+/// no frame over and over, and goes from the function that panicked
+/// (tools/crane.zig `crashInConsole`) to where Crane ran the script and down
+/// to `main`, in this order. All of the engine lies between the first two.
+/// Its own functions are not looked for: they have no debug information, and
+/// a stripped program on Linux gives them no name (GitHub #1103). Crane's
+/// have theirs from what the build leaves beside the program.
+pub fn traceProblem(output: []const u8) ?TraceProblem {
+    const crashed = std.mem.indexOf(u8, output, "Crane crashed unexpectedly!") orelse return .no_crash;
+    const heading = "Stack trace:\n";
+    const rest = output[(std.mem.indexOfPos(u8, output, crashed, heading) orelse return .no_trace) + heading.len ..];
+    const trace = rest[0 .. std.mem.indexOf(u8, rest, "Module offsets:\n") orelse rest.len];
+    // How the crash handler writes a frame that comes three times or more
+    // (tools/crash_handler.zig `writeStack`).
+    if (std.mem.indexOf(u8, trace, "(the frame above ") != null) return .repeats;
+    var at: usize = 0;
+    for ([_]struct { []const u8, TraceProblem }{
+        .{ " in crashInConsole (", .not_from_crane },
+        .{ "/src/html/script_execution.zig:", .not_through_the_engine },
+    }) |step| at = std.mem.indexOfPos(u8, trace, at, step[0]) orelse return step[1];
+    return if (reachesMain(trace[at..])) null else .not_to_main;
+}
+
+/// Whether a trace comes down to `main` in `below`, which is all of it from
+/// where Crane ran the script. A trace names the innermost function of each
+/// frame, and in a program with a counted profile (GitHub #790) that of
+/// `main`'s frame is not `main`: what it calls for `--smoke-crash=script`,
+/// down to `spinEventLoopUntil`, is inlined into it. So Zig's start.zig, which
+/// calls `main`, is the end as well, but only with that function right above
+/// it: then no frame of Crane's is missing between the two.
+fn reachesMain(below: []const u8) bool {
+    var above: []const u8 = "";
+    var lines = std.mem.splitScalar(u8, below, '\n');
+    while (lines.next()) |line| {
+        // A frame, and not the source that may stand under it.
+        if (std.mem.indexOf(u8, line, ": 0x") == null) continue;
+        if (std.mem.indexOf(u8, line, "/std/start.zig:") != null) return std.mem.indexOf(u8, above, " in spinEventLoopUntil (") != null;
+        if (std.mem.indexOf(u8, line, " in main (") != null) return true;
+        above = line;
+    }
+    return false;
+}
+
+/// A crash that the smoke asked for: the exit status (null: it had to be
+/// killed), and what is wrong with its trace.
+pub const ScriptCrash = struct { status: ?u8, problem: ?TraceProblem };
+
+/// How long a program may take to crash.
+pub const crash_timeout_s = 120;
+
+/// How `crashInScript` starts the program.
+pub const ScriptCrashOptions = struct {
+    environ: *const std.process.Environ.Map,
+    prefix: []const []const u8 = &.{},
+    binary: []const u8,
+    home: []const u8,
+    log_path: []const u8,
+    timeout_s: u32 = crash_timeout_s,
+};
+
+/// Start the program with `--smoke-crash=script`, which panics below a page's
+/// script (GitHub #1102), wait for its end and read its trace. `home` is made
+/// for it: the crash log goes there, and this host's own stays as it is. The
+/// crash is reported to nobody, whatever the builder's settings say.
+pub fn crashInScript(gpa: Allocator, io: Io, options: ScriptCrashOptions) !ScriptCrash {
+    try Io.Dir.cwd().createDirPath(io, options.home);
+    var environ = try options.environ.clone(gpa);
+    defer environ.deinit();
+    try environ.put("HOME", options.home);
+    for ([_][]const u8{ "XDG_STATE_HOME", "XDG_CONFIG_HOME" }) |name| _ = environ.swapRemove(name);
+    try environ.put("CRANE_CRASH_REPORTS", "0");
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(gpa);
+    try argv.appendSlice(gpa, options.prefix);
+    try argv.appendSlice(gpa, &.{ options.binary, "--smoke-crash=script" });
+
+    var log = try Io.Dir.cwd().createFile(io, options.log_path, .{ .truncate = true, .read = true });
+    defer log.close(io);
+    var child = try std.process.spawn(io, .{
+        .argv = argv.items,
+        .environ_map = &environ,
+        .stdin = .ignore,
+        .stdout = .{ .file = log },
+        .stderr = .{ .file = log },
+    });
+    const pid = child.id.?;
+    var status = exitedAlready(pid);
+    var waited_ms: u64 = 0;
+    while (status == null and waited_ms < @as(u64, options.timeout_s) * 1000) : (waited_ms += 100) {
+        try io.sleep(.fromMilliseconds(100), .awake);
+        status = exitedAlready(pid);
+    }
+    if (status == null) {
+        std.posix.kill(pid, .KILL) catch {};
+        _ = child.wait(io) catch {};
+    } else child.id = null;
+    const text = try readLog(gpa, io, options.log_path);
+    defer gpa.free(text);
+    return .{ .status = status, .problem = traceProblem(text) };
+}
+
 pub fn run(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u8, log_path: []const u8) !Result {
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
@@ -125,6 +247,54 @@ pub fn run(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u
     const text = try readLog(gpa, io, log_path);
     defer gpa.free(text);
     return .{ .ran = ran or sawRan(text), .exit_status = status, .snapshot = !startedWithoutSnapshot(text), .banner = try gpa.dupe(u8, bannerOf(text)) };
+}
+
+/// What `--smoke-crash=hot-check` must do in every program that ships
+/// (GitHub #790): a safety check fails in a function that pages run all the
+/// time, and ends the process.
+pub const Crash = struct {
+    /// The exit status, 128 + n for signal n; null when it had to be killed.
+    exit_status: ?u8,
+    /// Its output names the check that failed.
+    said: bool,
+
+    pub fn passed(crash: Crash) bool {
+        return crash.said and crash.exit_status != null and crash.exit_status.? != 0;
+    }
+};
+
+/// The check that fails there: a slice of the list's four bytes that is
+/// longer than they are.
+pub const failed_check = "panic: index out of bounds";
+
+/// Runs the deliberate crash. Its log is left as `log_path`. It is reported to
+/// nobody, whatever the settings of who builds the release say.
+pub fn runHotCheck(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u8, log_path: []const u8) !Crash {
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(gpa);
+    try argv.appendSlice(gpa, &.{ "/usr/bin/env", "CRANE_CRASH_REPORTS=0" });
+    try argv.appendSlice(gpa, prefix);
+    try argv.appendSlice(gpa, &.{ binary, "--smoke-crash=hot-check" });
+    var log = try Io.Dir.cwd().createFile(io, log_path, .{ .truncate = true, .read = true });
+    defer log.close(io);
+    var child = try std.process.spawn(io, .{ .argv = argv.items, .stdin = .ignore, .stdout = .{ .file = log }, .stderr = .{ .file = log } });
+    const pid = child.id.?;
+    var status: ?u8 = null;
+    var waited_ms: u64 = 0;
+    while (waited_ms < ready_timeout_s * 1000) : (waited_ms += 100) {
+        if (exitedAlready(pid)) |s| {
+            status = s;
+            break;
+        }
+        try io.sleep(.fromMilliseconds(100), .awake);
+    }
+    if (status == null) {
+        std.posix.kill(pid, .KILL) catch {};
+        _ = child.wait(io) catch {};
+    } else child.id = null;
+    const text = try readLog(gpa, io, log_path);
+    defer gpa.free(text);
+    return .{ .exit_status = status, .said = std.mem.indexOf(u8, text, failed_check) != null };
 }
 
 fn readLog(gpa: Allocator, io: Io, path: []const u8) ![]u8 {

@@ -70,10 +70,13 @@ pub const InternalState = struct {
     /// DOM § 3.3 "abort algorithms": run, in order, when the signal is aborted.
     abort_algorithms: abort_algorithms.List = .{},
 
-    /// "source signals" and "dependent signals" (DOM § 3.3): most often one of
-    /// either, which is here.
-    source_signals: infra.FirstInPlaceList(SignalRef) = .{},
-    dependent_signals: infra.FirstInPlaceList(SignalRef) = .{},
+    /// The signals that this one follows, where it is a dependent one, or that
+    /// follow it: "source signals" and "dependent signals" (DOM § 3.3). None has
+    /// both, for what one of `any()` follows are the sources of those that it is
+    /// made from ("create a dependent abort signal" step 4.2), which follow
+    /// nobody. Most often one or two, which are here: a request's time limit,
+    /// and the button that cancels it.
+    linked: infra.InPlaceList(SignalRef, 2) = .{},
     /// A hold of the signal's own wrapper, for others to trace: its source
     /// signals, while it is a dependent one that has something to do when it is
     /// aborted (`keepBySources`); the signals that follow it, while it waits for
@@ -110,6 +113,16 @@ pub const InternalState = struct {
     kept_by_timer: bool = false,
     timeout_at: u64 = 0,
 
+    /// "Source signals".
+    inline fn sources(self: *InternalState) []SignalRef {
+        return if (self.dependent) self.linked.items() else &.{};
+    }
+
+    /// "Dependent signals".
+    inline fn followers(self: *InternalState) []SignalRef {
+        return if (self.dependent) &.{} else self.linked.items();
+    }
+
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): the abort
     /// reason; the dependent signals that this one, aborted, would run abort
     /// steps of (`keepBySources`); and those it follows that wait for their
@@ -118,31 +131,34 @@ pub const InternalState = struct {
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         const internal = getInternal(instance) orelse return;
         internal.reason.trace(tracer);
-        if (internal.kept_dependents != 0) for (internal.dependent_signals.items()) |ref| {
+        if (internal.kept_dependents != 0) for (internal.followers()) |ref| {
             const dependent = getInternal(ref.get() orelse continue) orelse continue;
             if (dependent.kept) |hold| hold.trace(tracer);
         };
-        for (internal.source_signals.items()) |ref| {
+        for (internal.sources()) |ref| {
             const source = getInternal(ref.get() orelse continue) orelse continue;
             if (source.timeout != .none) if (source.kept) |hold| hold.trace(tracer);
         }
     }
 
-    /// runtime.VTable.ends_plainly: no algorithm, no list of another signal's,
-    /// and no time that is counted but by an entry of its window's map, which
-    /// holds nothing of it: what is left is that and its reason (`letGo`).
+    /// runtime.VTable.ends_plainly: no algorithm, and no time that is counted
+    /// but by an entry of its window's map, which holds nothing of it: what is
+    /// left is that, its reason, and the list of the signals it is linked with,
+    /// none of which is told (`letGo`).
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{});
-            runtime.endKnowsFields(InternalState, &.{ "reason", "abort_algorithms", "source_signals", "dependent_signals", "kept", "kept_dependents", "reason_in_wrapper", "aborted", "dependent", "timeout", "kept_by_timer", "timeout_at" });
+            runtime.endKnowsFields(InternalState, &.{ "reason", "abort_algorithms", "linked", "kept", "kept_dependents", "reason_in_wrapper", "aborted", "dependent", "timeout", "kept_by_timer", "timeout_at" });
         }
         const self: *const InternalState = &state._embedded;
-        return self.abort_algorithms.isUntouched() and self.source_signals.block_capacity == 0 and self.dependent_signals.block_capacity == 0 and
-            self.kept == null and (self.timeout == .none or (self.timeout == .window and !self.kept_by_timer));
+        return self.abort_algorithms.isUntouched() and self.kept == null and
+            (self.timeout == .none or (self.timeout == .window and !self.kept_by_timer));
     }
 
-    pub fn letGo(state: anytype) void {
+    pub fn letGo(state: anytype, _: ?*runtime.gc.DeferredTeardown, instance: *runtime.Instance) void {
         const self: *InternalState = &state._embedded;
+        // (A list in place is nothing to give back.)
+        if (self.linked.block_capacity != 0) self.linked.clearAndFree(runtime.allocatorOf(instance));
         if (self.timeout == .window) {
             // One that is not taken out had `dropped` told already.
             _ = window_documents.cancelTimeoutSteps(@intCast(self.timeout_at));
@@ -244,7 +260,7 @@ fn removeListedAlgorithm(instance: *runtime.Instance, ctx: *anyopaque) bool {
 /// no source of it is left (core/dom/abort_signal_registry.h).
 fn keepBySources(signal: *runtime.Instance, internal: *InternalState) void {
     if (!internal.dependent) return;
-    const wanted = !internal.aborted and internal.source_signals.len > 0 and
+    const wanted = !internal.aborted and internal.linked.len > 0 and
         (internal.abort_algorithms.count() > 0 or isHeard(signal));
     if (wanted == (internal.kept != null)) return;
     if (internal.kept) |hold| {
@@ -255,7 +271,7 @@ fn keepBySources(signal: *runtime.Instance, internal: *InternalState) void {
         // change tries again.
         internal.kept = engine.keepValueTraced(signal.ctx, .{ .instance = signal }) catch return;
     }
-    for (internal.source_signals.items()) |ref| {
+    for (internal.sources()) |ref| {
         const source = ref.get() orelse continue;
         const source_internal = getInternal(source) orelse continue;
         if (wanted) source_internal.kept_dependents += 1 else source_internal.kept_dependents -= 1;
@@ -321,12 +337,11 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     _ = allocator;
     _ = args;
     const internal = Registry.createFor(StateType, instance);
-    if (comptime !runtime.newIsZeroed(InternalState, &.{ "reason", "abort_algorithms", "source_signals", "dependent_signals" })) @compileError("a new AbortSignal's state is not zeros any more: write what differs");
+    if (comptime !runtime.newIsZeroed(InternalState, &.{ "reason", "abort_algorithms", "linked" })) @compileError("a new AbortSignal's state is not zeros any more: write what differs");
     if (comptime builtin.mode == .debug) invariant.assert(std.mem.allEqual(u8, std.mem.asBytes(internal), 0), @src());
     internal.reason = .undefined;
     internal.abort_algorithms = .{};
-    internal.source_signals = .{};
-    internal.dependent_signals = .{};
+    internal.linked = .{};
 }
 
 /// A new AbortSignal in `ctx`'s realm.
@@ -340,7 +355,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
     const allocator = runtime.allocatorOf(instance);
     // A signal freed before script saw it is on its realm's list, with a reason
     // (`keepReason`) or a source whose time is counted (`link`).
-    if (internal.reason == .traced or internal.source_signals.len != 0) engine.forgetUnwrappedTracedOwner(instance);
+    if (internal.reason == .traced or internal.sources().len != 0) engine.forgetUnwrappedTracedOwner(instance);
     internal.reason.release();
     internal.reason = .undefined;
     // A signal that dies unaborted never runs these; their owners gave them to
@@ -349,8 +364,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
         if (algorithm.drop) |drop| drop(algorithm.ctx);
     }
     internal.abort_algorithms.clearAndFree(allocator);
-    internal.source_signals.deinit(allocator);
-    internal.dependent_signals.deinit(allocator);
+    internal.linked.deinit(allocator);
     cancelTimeout(instance, internal);
     if (internal.kept) |hold| hold.release();
     internal.kept = null;
@@ -406,8 +420,8 @@ pub fn call_static_any(instance: *runtime.Instance, signals: []const *runtime.In
 /// The same, answered from the call's own words where a page's script passes an Array of a few signals (codegen direct_members.zig
 /// `statics`): the binding read them where the Array has them. The iterator's steps, a handle for each signal and a block for the list of
 /// them were 2,000 of the 6,900 instructions of `AbortSignal.any([signal])` (GitHub #927).
-pub fn direct_static_any(realm: runtime.Context, signals: []const *runtime.Instance) error{AskGeneric}!*runtime.Instance {
-    return createDependentAbortSignal(realm, signals) catch error.AskGeneric;
+pub fn direct_static_any(realm: runtime.Context, signals: []const @import("dom").WithState(State)) error{AskGeneric}!*runtime.Instance {
+    return createDependentOf(realm, signals) catch error.AskGeneric;
 }
 
 // The message of timeout()'s reason, as abort()'s is chosen (dom.abort_algorithms
@@ -634,7 +648,7 @@ fn signalAbort(instance: *runtime.Instance, reason: runtime.JSValue, kept: abort
 fn signalAbortWith(signal: *runtime.Instance, reason: runtime.JSValue, kept: abort_algorithms.Kept) void {
     const internal = getInternal(signal) orelse return;
     if (internal.aborted) return;
-    const listed = internal.dependent_signals.len != 0 or internal.abort_algorithms.count() != 0;
+    const listed = internal.followers().len != 0 or internal.abort_algorithms.count() != 0;
     // Nobody waits for it: no step below runs script, or does anything that
     // script can tell.
     if (!listed and !isHeard(signal)) return setReason(signal, internal, reason);
@@ -657,7 +671,7 @@ fn signalAbortWith(signal: *runtime.Instance, reason: runtime.JSValue, kept: abo
     // Step 4: For each dependentSignal of signal's dependent signals: if it
     // is not aborted, set its abort reason to signal's abort reason and
     // append it.
-    for (internal.dependent_signals.items()) |ref| {
+    for (internal.followers()) |ref| {
         const dependent = ref.get() orelse continue;
         const dependent_internal = getInternal(dependent) orelse continue;
         if (dependent_internal.aborted) continue;
@@ -718,26 +732,48 @@ fn fireAbort(signal: *runtime.Instance, kept: abort_algorithms.Kept) void {
 /// DOM § 3.3 "create a dependent abort signal" from `signals`, using
 /// AbortSignal, in `ctx`'s realm.
 pub fn createDependentAbortSignal(ctx: runtime.Context, signals: []const *runtime.Instance) !*runtime.Instance {
+    return createDependentOf(ctx, signals);
+}
+
+/// The same of a list of signals, or of one that has each signal's State beside
+/// it, as the binding has it.
+inline fn createDependentOf(ctx: runtime.Context, signals: anytype) !*runtime.Instance {
     // Step 1: Let resultSignal be a new object implementing signalInterface.
-    const result = try newSignal(ctx);
+    // (What keeps it asks what listens to it: `keepBySources`.)
+    const result = try AbortSignal.initWith(ctx.allocator, ctx, .{ .tells_of_its_listeners = {} });
     errdefer runtime.gc.releaseOwned(result);
-    try makeDependent(result, signals);
+    try makeDependentOf(result, getInternal(result).?, signals);
     // Step 5: Return resultSignal.
     return result;
 }
 
 /// "Create a dependent abort signal" from `signals`, steps 2 to 4, for
-/// `result`, the new object: an AbortSignal, or an heir's.
+/// `result`, the new object of an heir's.
 fn makeDependent(result: *runtime.Instance, signals: []const *runtime.Instance) !void {
     const result_internal = getInternal(result) orelse return error.InvalidState;
-    const allocator = runtime.allocatorOf(result);
+    try makeDependentOf(result, result_internal, signals);
+    if (result_internal.sources().len != 0) try event_listener_changes.watch(result);
+}
 
+inline fn makeDependentOf(result: *runtime.Instance, result_internal: *InternalState, signals: anytype) !void {
+    const Given = struct {
+        const with_state = std.meta.Elem(@TypeOf(signals)) != *runtime.Instance;
+
+        inline fn internal(signal: anytype) ?*InternalState {
+            if (comptime !with_state) return getInternal(signal);
+            return @constCast(Registry.ofState(signal.state) orelse return null);
+        }
+
+        inline fn instance(signal: anytype) *runtime.Instance {
+            return if (comptime with_state) @constCast(signal.instance) else signal;
+        }
+    };
     // Step 2: For each signal of signals: if signal is aborted, set
     // resultSignal's abort reason to signal's abort reason and return it.
     for (signals) |signal| {
-        const internal = getInternal(signal) orelse continue;
+        const internal = Given.internal(signal) orelse continue;
         if (!internal.aborted) continue;
-        const reason = try reasonOf(signal, internal);
+        const reason = try reasonOf(Given.instance(signal), internal);
         defer reason.release();
         result_internal.aborted = true;
         keepReason(result, result_internal, reason.value);
@@ -748,61 +784,57 @@ fn makeDependent(result: *runtime.Instance, signals: []const *runtime.Instance) 
     result_internal.dependent = true;
 
     // Step 4: For each signal of signals:
+    const ref_of_result = SignalRef.of(result);
     for (signals) |signal| {
-        const internal = getInternal(signal) orelse continue;
+        const internal = Given.internal(signal) orelse continue;
         if (!internal.dependent) {
             // Step 4.1: If signal's dependent is false, append signal to
             // resultSignal's source signals and resultSignal to signal's
             // dependent signals.
-            try link(allocator, result_internal, result, internal, signal);
+            try link(result_internal, ref_of_result, internal, Given.instance(signal));
         } else {
             // Step 4.2: Otherwise, for each sourceSignal of signal's source
             // signals, do the same with sourceSignal. (A source is never
             // aborted - it would have aborted signal - nor dependent.)
-            for (internal.source_signals.items()) |ref| {
+            for (internal.sources()) |ref| {
                 const source = ref.get() orelse continue;
                 const source_internal = getInternal(source) orelse continue;
-                try link(allocator, result_internal, result, source_internal, source);
+                try link(result_internal, ref_of_result, source_internal, source);
             }
         }
     }
-    // (What keeps it asks what listens to it: `keepBySources`.)
-    if (result_internal.source_signals.len > 0) try event_listener_changes.watch(result);
 }
 
-/// Append `source` to `result`'s source signals and `result` to `source`'s
-/// dependent signals - sets, so each at most once.
-fn link(allocator: std.mem.Allocator, result_internal: *InternalState, result: *runtime.Instance, source_internal: *InternalState, source: *runtime.Instance) !void {
-    for (result_internal.source_signals.items()) |ref| {
-        if (ref.get() == source) return;
-    }
-    try result_internal.source_signals.append(allocator, SignalRef.of(source));
-    try appendDependent(source, source_internal, SignalRef.of(result));
+/// Append `source` to the source signals of `result`, a new signal, and that to
+/// `source`'s dependent signals - sets, so each at most once.
+fn link(result_internal: *InternalState, result: SignalRef, source_internal: *InternalState, source: *runtime.Instance) !void {
+    // (Those that it has were appended by the same steps, so each of them stands.)
+    for (result_internal.linked.constItems()) |ref| if (ref.instance == source) return;
+    try result_internal.linked.append(runtime.allocatorOf(result.instance), SignalRef.of(source));
+    const followers = &source_internal.linked;
+    if (followers.len == followers.capacity()) try makeRoomForFollower(source, followers);
+    followers.appendAssumeCapacity(result);
     // One that waits for its time to be over is kept by those that follow it:
     // script may have let go of it, and they are to hear of that. A request's
     // signal, which script may never see, is traced from its realm meanwhile.
     if (source_internal.timeout == .none) return;
     if (source_internal.kept == null) source_internal.kept = engine.keepValueTraced(source.ctx, .{ .instance = source }) catch return error.OutOfMemory;
-    engine.noteUnwrappedTracedOwner(result) catch return error.OutOfMemory;
+    engine.noteUnwrappedTracedOwner(result.instance) catch return error.OutOfMemory;
 }
 
-/// Append `dependent` to a source's dependent signals, a weak set: a controller
-/// the page keeps is followed by a signal for each request of its life. Before
-/// the list grows it lets go of those that have gone, and grows only when more
-/// than half of it stays.
-fn appendDependent(source: *runtime.Instance, source_internal: *InternalState, dependent: SignalRef) !void {
-    const list = &source_internal.dependent_signals;
-    const capacity = @max(list.block_capacity, 1);
-    if (list.len == capacity) {
-        const items = list.items();
-        var live: u32 = 0;
-        for (items) |ref| {
-            if (ref.get() == null) continue;
-            items[live] = ref;
-            live += 1;
-        }
-        list.len = live;
-        if (live * 2 > capacity) try list.ensureUnusedCapacity(runtime.allocatorOf(source), live);
+/// Room for one more of the signals that follow `source`, a weak set: a
+/// controller the page keeps is followed by a signal for each request of its
+/// life. Before the list grows it lets go of those that have gone, and grows
+/// only when more than half of it stays.
+noinline fn makeRoomForFollower(source: *runtime.Instance, followers: *@FieldType(InternalState, "linked")) !void {
+    const items = followers.items();
+    const capacity = followers.capacity();
+    var live: u32 = 0;
+    for (items) |ref| {
+        if (ref.get() == null) continue;
+        items[live] = ref;
+        live += 1;
     }
-    list.appendAssumeCapacity(dependent);
+    followers.len = live;
+    if (live * 2 > capacity) try followers.ensureUnusedCapacity(runtime.allocatorOf(source), live);
 }

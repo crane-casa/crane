@@ -725,6 +725,8 @@ pub const WindowOperations = runtime.WindowOperations;
 pub const WorkerRealmOptions = runtime.WorkerRealmOptions;
 pub const WorkerRealm = runtime.WorkerRealm;
 pub const WorkletRealmOptions = runtime.WorkletRealmOptions;
+/// A tab, as an operation that is of one names it (`setSystemTimeZone`).
+pub const TabScope = runtime.TabScope;
 pub const WorkletRealm = runtime.WorkletRealm;
 pub const BuiltinFunction = runtime.BuiltinFunction;
 
@@ -1596,6 +1598,12 @@ pub const Capabilities = struct {
     /// API sets no heap limit and reports none; QuickJS's JS_SetMemoryLimit
     /// is not wired).
     memory_limit: Support,
+    /// The host says which time zone script takes for the system's, for each
+    /// tab and each worker (`setSystemTimeZone`). Unsupported: every realm has
+    /// the machine's, and a client that asks for another is refused
+    /// (JavaScriptCore's is one for the process, and private: WTF
+    /// setTimeZoneOverride; QuickJS asks the C library).
+    system_time_zone: Support,
 };
 
 /// The capabilities of the engine this build selected.
@@ -1788,6 +1796,34 @@ pub inline fn requestGarbageCollection(agent: *Agent) void {
 /// algorithm at the outermost binding exit, as `requestGarbageCollection`'s.
 pub inline fn notifyMemoryPressure(agent: *Agent, level: MemoryPressure) void {
     impl.notifyMemoryPressure(agent, level);
+}
+
+/// Why a time zone was not set (`setSystemTimeZone`), and nothing changed.
+pub const SystemTimeZoneError = error{
+    /// The engine's data has no zone of that name.
+    InvalidTimeZone,
+    OutOfMemory,
+};
+
+/// ECMA-262 SystemTimeZoneIdentifier(): what the realms of `tab` answer from
+/// their next call on - its Windows', its frames', their isolated worlds',
+/// ShadowRealms' and worklets', those that are made later too. It is Date's
+/// local time, what Intl.DateTimeFormat takes with no `timeZone`, and Temporal's.
+/// With no `tab`, what every realm of `agent` answers: a worker's, once it has its
+/// realm.
+///
+/// `identifier` is an IANA name or an offset as the engine's data writes them;
+/// null gives the machine's zone back. An object that was made with a zone, as a
+/// DateTimeFormat is, keeps it. A tab's zone ends with the tab. Several tabs of
+/// one agent each have their own, and other agents hear of none: script has the
+/// zone of the tab whose realm the host, or the event loop, last called into, so
+/// a function of another tab's realm that it calls by itself answers in the
+/// caller's.
+///
+/// On the agent's thread. An agent with no such tab pays nothing for it.
+pub inline fn setSystemTimeZone(agent: *Agent, tab: ?*TabScope, identifier: ?[]const u8) SystemTimeZoneError!void {
+    comptime gate(.system_time_zone, "setSystemTimeZone");
+    return impl.setSystemTimeZone(agent, tab, identifier);
 }
 
 /// HTML 8.1.4.5 "abort a running script": the script running in `agent`
@@ -4248,12 +4284,14 @@ pub const ObservableArrayElement = union(enum) {
 /// steps. An error a set step returns throws in the realm - a DOMException
 /// of its name (error.NotAllowedError is a NotAllowedError) - and stores
 /// nothing. `changed` runs after every change of the backing list, given
-/// its values now (BORROWED for the call): what a host that keeps its own
-/// view of the list reads.
+/// its values now (BORROWED for the call) - what a host that keeps its own
+/// view of the list reads - and how many of them, from the first on, the
+/// change left as they were: all but the last for a value that was appended,
+/// none for the attribute's setter.
 pub const ObservableArrayHooks = struct {
     set_indexed_value: ?*const fn (owner: *Instance, index: usize, value: *Instance) anyerror!void = null,
     delete_indexed_value: ?*const fn (owner: *Instance, index: usize, value: *Instance) void = null,
-    changed: ?*const fn (owner: *Instance, values: []const *Instance) void = null,
+    changed: ?*const fn (owner: *Instance, values: []const *Instance, first: usize) void = null,
     /// The array is gone: the collector found that nothing it traces has it.
     /// Told once, INSIDE the collection, of an owner that is there: the owner
     /// forgets the array's name and does no more - no engine operation, no

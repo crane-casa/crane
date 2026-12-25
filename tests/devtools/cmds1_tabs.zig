@@ -1,0 +1,191 @@
+//! What the tests of the commands that Playwright and Puppeteer send share
+//! (cmds1_*_test.zig; GitHub #718, #1001): sessions on tabs over
+//! page_events.zig's site and fixture, each asked for what its page says.
+
+const std = @import("std");
+const testing = std.testing;
+const give_up = @import("give_up");
+const cdp = @import("cdp_client.zig");
+const events = @import("page_events.zig");
+
+/// A session on one tab, or the connection's own (`browser`).
+pub const Tab = struct {
+    fx: *events.Fixture,
+    target: []const u8 = "",
+    session: []const u8 = "",
+
+    /// The fixture's own tab, on its session.
+    pub fn first(fx: *events.Fixture) Tab {
+        return .{ .fx = fx, .target = fx.target, .session = fx.session };
+    }
+
+    /// The connection's own session, which is on no tab.
+    pub fn browser(fx: *events.Fixture) Tab {
+        return .{ .fx = fx };
+    }
+
+    fn arena(self: Tab) std.mem.Allocator {
+        return self.fx.arena_state.allocator();
+    }
+
+    pub fn format(self: Tab, comptime text: []const u8, args: anytype) ![]const u8 {
+        return std.fmt.allocPrint(self.arena(), text, args);
+    }
+
+    /// Another session on the same tab.
+    pub fn another(self: Tab) !Tab {
+        const attached = try browser(self.fx).ok("Target.attachToTarget", .{ .targetId = self.target, .flatten = true });
+        return .{ .fx = self.fx, .target = self.target, .session = cdp.stringAt(attached, "sessionId").? };
+    }
+
+    /// A tab that the fixture's own Browser opens beside its first, at `path`:
+    /// the two have one agent.
+    pub fn beside(self: Tab, path: []const u8) !Tab {
+        const id = try self.fx.host.createTab(.{});
+        const loaded = try self.fx.host.navigate(testing.allocator, id, try self.format("{s}{s}", .{ self.fx.origin, path }), .{ .wait = .complete, .timeout_ms = give_up.hostCall(give_up.default_ms) });
+        testing.allocator.free(loaded);
+        return self.of(id);
+    }
+
+    /// A session on the tab of the fixture's Browser whose id is `id`.
+    fn of(self: Tab, id: u64) !Tab {
+        const wanted = try self.format("{X:0>16}", .{id});
+        const listed = try browser(self.fx).ok("Target.getTargets", .{});
+        for (cdp.at(listed, "targetInfos").?.array.items) |info| {
+            const target = cdp.stringAt(info, "targetId").?;
+            if (!std.mem.eql(u8, cdp.stringAt(info, "type").?, "page") or !std.mem.endsWith(u8, target, wanted)) continue;
+            return (Tab{ .fx = self.fx, .target = target }).another();
+        }
+        return error.NoSuchTab;
+    }
+
+    /// A tab that `Target.createTarget` opens at `path`, in `context` where one is
+    /// given.
+    pub fn opened(self: Tab, path: []const u8, context: ?[]const u8) !Tab {
+        const made = try browser(self.fx).ok("Target.createTarget", .{ .url = "about:blank", .browserContextId = context });
+        const tab = try (Tab{ .fx = self.fx, .target = cdp.stringAt(made, "targetId").? }).another();
+        try tab.go(path);
+        return tab;
+    }
+
+    /// The page that the page's own script has just opened, by its address.
+    pub fn popup(self: Tab, path: []const u8) !Tab {
+        const url = try self.format("{s}{s}", .{ self.fx.origin, path });
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(path)) {
+            const listed = try browser(self.fx).ok("Target.getTargets", .{});
+            for (cdp.at(listed, "targetInfos").?.array.items) |info| {
+                if (!std.mem.eql(u8, cdp.stringAt(info, "type").?, "page") or !std.mem.eql(u8, cdp.stringAt(info, "url").?, url)) continue;
+                const target = cdp.stringAt(info, "targetId").?;
+                if (std.mem.eql(u8, target, self.target)) continue;
+                return (Tab{ .fx = self.fx, .target = target }).another();
+            }
+        }
+        return error.NoPopup;
+    }
+
+    /// The whole answer of `method`, an error among them.
+    pub fn ask(self: Tab, method: []const u8, params: anytype) !std.json.Value {
+        // An empty literal is a tuple, whose JSON is an array.
+        const none = comptime @typeInfo(@TypeOf(params)).@"struct".field_names.len == 0;
+        const text = if (none) "{}" else try self.format("{f}", .{std.json.fmt(params, .{ .emit_null_optional_fields = false })});
+        return self.fx.rec.at(try self.fx.rec.awaitResponse(try self.fx.rec.send(method, text, self.session)));
+    }
+
+    /// `method`'s result; an error fails the test, printed.
+    pub fn ok(self: Tab, method: []const u8, params: anytype) !std.json.Value {
+        const answer = try self.ask(method, params);
+        return cdp.at(answer, "result") orelse {
+            std.debug.print("{s}: {f}\n", .{ method, std.json.fmt(answer, .{}) });
+            return error.CommandFailed;
+        };
+    }
+
+    /// `method` is refused with `code` and `words`.
+    pub fn refused(self: Tab, method: []const u8, params: anytype, code: i64, words: []const u8) !void {
+        const answer = try self.ask(method, params);
+        const said = cdp.stringAt(answer, "error.message") orelse {
+            std.debug.print("{s} was not refused: {f}\n", .{ method, std.json.fmt(answer, .{}) });
+            return error.NotRefused;
+        };
+        try testing.expectEqualStrings(words, said);
+        try testing.expectEqual(code, cdp.at(answer, "error.code").?.integer);
+    }
+
+    pub fn detach(self: Tab) !void {
+        _ = try browser(self.fx).ok("Target.detachFromTarget", .{ .sessionId = self.session });
+    }
+
+    /// Navigate to `to`, a path of the site or a URL, until it has loaded.
+    pub fn go(self: Tab, to: []const u8) !void {
+        _ = try self.ok("Page.enable", .{});
+        return self.goOn(to);
+    }
+
+    /// `go`, for a session whose Page domain is enabled: a tab that has crashed
+    /// answers nothing before it is navigated.
+    pub fn goOn(self: Tab, to: []const u8) !void {
+        const url = if (to[0] == '/') try self.format("{s}{s}", .{ self.fx.origin, to }) else to;
+        const from = self.fx.rec.log.items.len;
+        _ = try self.ok("Page.navigate", .{ .url = url });
+        _ = try self.fx.rec.awaitEvent("Page.loadEventFired", self.session, from, &.{});
+    }
+
+    /// What `expression` comes to in the page, as a string, a promise awaited. The
+    /// client has pressed: a page may open a window.
+    pub fn says(self: Tab, expression: []const u8) ![]const u8 {
+        return self.saysIn(null, expression);
+    }
+
+    /// `says`, in the execution context `context`.
+    pub fn saysIn(self: Tab, context: ?i64, expression: []const u8) ![]const u8 {
+        const answer = try self.ok("Runtime.evaluate", .{
+            .expression = try self.format("(async () => String(await ({s})))()", .{expression}),
+            .contextId = context,
+            .awaitPromise = true,
+            .returnByValue = true,
+            .userGesture = true,
+        });
+        if (cdp.at(answer, "exceptionDetails")) |details| {
+            std.debug.print("{s}: {f}\n", .{ expression, std.json.fmt(details, .{}) });
+            return error.ScriptThrew;
+        }
+        return cdp.stringAt(answer, "result.value") orelse error.NoValue;
+    }
+
+    /// Run `script` in the page, for what it leaves there.
+    pub fn run(self: Tab, script: []const u8) !void {
+        return self.runIn(null, script);
+    }
+
+    /// `run`, in the execution context `context`.
+    pub fn runIn(self: Tab, context: ?i64, script: []const u8) !void {
+        const answer = try self.ok("Runtime.evaluate", .{ .expression = script, .contextId = context, .silent = true });
+        if (cdp.at(answer, "exceptionDetails")) |details| {
+            std.debug.print("{s}: {f}\n", .{ script, std.json.fmt(details, .{}) });
+            return error.ScriptThrew;
+        }
+    }
+
+    /// Ask for what `expression` comes to, and go on: `end` waits for it.
+    pub fn begin(self: Tab, expression: []const u8) !i64 {
+        const text = try self.format("{f}", .{std.json.fmt(.{ .expression = expression, .awaitPromise = true, .returnByValue = true }, .{})});
+        return self.fx.rec.send("Runtime.evaluate", text, self.session);
+    }
+
+    pub fn end(self: Tab, id: i64) ![]const u8 {
+        const answer = self.fx.rec.at(try self.fx.rec.awaitResponse(id));
+        return cdp.stringAt(answer, "result.result.value") orelse {
+            std.debug.print("{f}\n", .{std.json.fmt(answer, .{})});
+            return error.NoValue;
+        };
+    }
+
+    /// The page says `expected` to `expression`.
+    pub fn expect(self: Tab, expected: []const u8, expression: []const u8) !void {
+        testing.expectEqualStrings(expected, try self.says(expression)) catch |err| {
+            std.debug.print("to {s}\n", .{expression});
+            return err;
+        };
+    }
+};

@@ -29,9 +29,11 @@
 #include <v8-metrics.h>  // GCPhaseRecorder (lane wr1 batch 8)
 #include <v8-fast-api-calls.h>  // fastCallOf (lane bind621)
 #include <v8-external-memory-accounter.h>  // external_memory.zig: one accounter per agent
-// ICU's C API, for its default locale at V8's start (setIcuDefaultLocale). ICU is in V8's archive -
-// code and data (scripts/build-v8-15.7.sh, "ICU") - and its headers and consumer defines beside it
-// (icu/include, icu/flags.txt: engine_build.zig wrapperFlags).
+// ICU's C API, for its default locale at V8's start (setIcuDefaultLocale), and its time zones
+// (SystemTimeZone). ICU is in V8's archive - code and data (scripts/build-v8-15.7.sh, "ICU") - and
+// its headers and consumer defines beside it (icu/include, icu/flags.txt: engine_build.zig
+// wrapperFlags).
+#include <unicode/timezone.h>
 #include <unicode/uloc.h>
 #include <cppgc/allocation.h>
 #include <cppgc/garbage-collected.h>
@@ -202,6 +204,9 @@ struct PlatformStart {
     /// threads that run until the process ends. Its one lock orders them.
     /// Held here, it stays reachable to leak checkers.
     CraneInSandboxAllocator* sandbox_allocator = nullptr;
+    /// ICU's default time zone is Crane's (installSystemTimeZone): from the
+    /// first zone that an agent is given on. Under `mutex`.
+    bool system_time_zone = false;
     /// How many times v8_SetFlagsFromString set flags outside the start
     /// (diagnostics: v8_Platform_FlagWrites). V8 has no public API to read
     /// its flags back; they freeze when it starts, so a write before the
@@ -4238,14 +4243,11 @@ struct CraneYoungHooks {
     /// A young collection under way has copied what lives: each young object is
     /// found where it is now, or dead. No call of V8's.
     void (*judge)(void* data);
-    /// A full collection begins: each gets its handle, and what holds nodes or
-    /// values for script its anchor. Or, with `anchors`, everything has both.
-    void (*settle_all)(void* data, bool anchors);
-    /// The object of `cell`, a record with no anchor, gets it.
+    /// Every young object gets its anchor and its handle.
+    void (*settle_all)(void* data);
+    /// The object of `cell`, a record with no anchor, gets both: the record's
+    /// words are its own from here.
     void (*settle)(void* data, CraneWrapperCell* cell);
-    /// The object of `cell`, a young one's record, gets its handle: the record's
-    /// words are its own again.
-    void (*ground)(void* data, CraneWrapperCell* cell);
     /// The record that `name` leads to, or null: any record, whoever has it now.
     CraneWrapperCell* (*named)(void* data, uint32_t name);
     /// Whether a young collection would ask about the object at `address`.
@@ -4996,21 +4998,32 @@ enum IteratorField : int { kIteratorTarget, kIteratorPlace, kIteratorFieldCount 
 /// observable array exotic object", step 2): fields of an instance of the
 /// isolate's template (IsolateData::observable_array_handler).
 enum ObservableArrayField : int {
-    /// [[BackingList]]: an Array of its values, which script never sees. It is
-    /// made as v8::Array::New makes one of the items it is given, so that an
-    /// item of an ObservableArray<I> can be read where it is
-    /// (v8_layout_reads.zig packedItems).
+    /// [[BackingList]] of more values than there is room for here
+    /// (kObservableArrayRoom): an Array of all of them, which script never
+    /// sees. It is made as v8::Array::New makes one of the items it is given,
+    /// so that an item of an ObservableArray<I> can be read where it is
+    /// (v8_layout_reads.zig returnPackedItem). Undefined for fewer.
     kObservableArrayList,
-    /// [[Type]], [[SetAlgorithm]] and [[DeleteAlgorithm]]: the adapter's state,
-    /// an aligned pointer (observable_array.zig ObservableArrayState).
-    kObservableArrayState,
+    /// [[Type]], [[SetAlgorithm]] and [[DeleteAlgorithm]]: the number that the
+    /// adapter's state of the array has among its agent's, a small integer
+    /// (observable_array.zig Registry).
+    kObservableArrayNumber,
     /// The Proxy whose handler this is: the adapter's one handle is the
     /// handler's, and here it finds the array as script has it. The two have
     /// each other, so the collector finds both dead, or neither - whoever has
     /// the one, a DevTools client the handler, has the array.
     kObservableArrayProxy,
-    kObservableArrayFieldCount,
+    /// [[BackingList]] of so many values that there is room for all of them:
+    /// the first is here, and the others follow. Undefined where there was one.
+    kObservableArrayFirstItem,
 };
+/// How many values a handler has room for: what a component adopts, one to three
+/// sheets, and what a page does. The object is 80 bytes with it, what it was with
+/// an Array of four beside it. A change of them writes a field, where one of an
+/// Array's makes another block of items, or goes through the engine's most
+/// general ways to write a property (GitHub #678).
+static constexpr int kObservableArrayRoom = 5;
+static constexpr int kObservableArrayFieldCount = kObservableArrayFirstItem + kObservableArrayRoom;
 static_assert(kPlatformAnchorLinkOffset == kNodeAnchorSlotOffset && sizeof(PlatformAnchor::link_) == sizeof(NodeAnchor::slot_),
               "an anchor's first own word says which kind it is (NodeWrapperRootsHandler::namesCell)");
 
@@ -5870,6 +5883,29 @@ struct IsolateData {
     /// BORROWED until the isolate is disposed.
     int64_t (*clock_wall_now)(void*) = nullptr;
     void* clock_context = nullptr;
+    /// [system_time_zone] What script of this isolate takes for the system's
+    /// time zone (SystemTimeZone, below). All of it is the isolate's thread's.
+    struct TimeZones {
+        /// The zone in force. Null: the machine's.
+        const icu::TimeZone* in_force = nullptr;
+        /// Says which zone the tab of a realm (its registry entry) has: false
+        /// for a realm of no tab. Null while no tab of this agent has one of
+        /// its own, and then V8 asks nothing before a call (askTimeZoneOfCall).
+        bool (*of_realm)(void* realm_entry, const icu::TimeZone** zone) = nullptr;
+        /// The zones the host named, each made once and kept until the isolate
+        /// ends: a tab's is a pointer that nobody has to take back.
+        std::vector<std::pair<std::string, std::unique_ptr<const icu::TimeZone>>> named;
+        /// For each microtask queue, the zone of its realm that ran script last,
+        /// for its next checkpoint; and whether two tabs with two zones share
+        /// one, so that each promise job is asked for (askTimeZoneOfJob).
+        std::vector<std::pair<const MicrotaskQueue*, const icu::TimeZone*>> of_queues;
+        bool jobs_ask = false;
+        /// V8's stamp of what its Dates know of the zone, always odd once there
+        /// is one (putTimeZoneInForce).
+        int stamp = 0;
+        /// How often `of_realm` was asked (v8_Debug_TimeZoneAsks).
+        uint64_t asks = 0;
+    } time_zones;
     /// Error.isError's answer for an API wrapper (V8's
     /// IsJSApiWrapperNativeErrorCallback): whether the platform object behind
     /// it has [[ErrorData]] - a DOMException, whatever its derived interface
@@ -6100,11 +6136,13 @@ struct IsolateData {
         uint32_t context = 0;
         void* entry = nullptr;
     } last_context;
-    /// The native context an Array's iteration was asked about in last, and its initial Array.prototype (iteratesByDefault): their
-    /// compressed addresses, emptied with the last call's.
+    /// The native context an Array's iteration was asked about in last, its initial Array.prototype (iteratesByDefault), and the map
+    /// of an Array that it makes of items, once that was asked for (v8_Isolate_PlainArrayMap): their compressed addresses, emptied with
+    /// the last call's.
     struct LastArrays {
         uint32_t context = 0;
         uint32_t prototype = 0;
+        uint32_t map = 0;
     } last_arrays;
     /// The members' fast calls (fastCallOf). V8 keeps the ADDRESS of the
     /// CFunction a template is made with, not its words (15.7.112.43
@@ -6505,7 +6543,7 @@ struct IsolateData {
     /// GitHub #659: what every ObservableArray's handler of this isolate is an
     /// instance of (v8_ObservableArray_New), made at its first array and
     /// released at v8_Isolate_Dispose. Its instances have the array's list and
-    /// its state in fields of their own (ObservableArrayField) and WebIDL's
+    /// its number in fields of their own (ObservableArrayField) and WebIDL's
     /// eight traps as own data properties: functions each realm makes once and
     /// every array of it shares (V8's template instantiation cache), where each
     /// array made eight of its own.
@@ -6756,7 +6794,7 @@ static bool iteratesByDefault(Isolate* isolate, Local<Value> value) {
     // each sequence (GitHub #678, #928).
     if (record->last_arrays.context != addressOf(context)) {
         const uint32_t prototype = addressOf(keptArrayPrototype(isolate, context));
-        record->last_arrays = {addressOf(context), prototype};
+        record->last_arrays = {addressOf(context), prototype, 0};
     }
     return addressOf(value.As<Object>()->GetPrototype()) == record->last_arrays.prototype;
 }
@@ -6765,6 +6803,26 @@ bool v8_Sequence_IteratesByDefault(Global<Value>* value) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     return iteratesByDefault(isolate, value->Get(isolate));
+}
+
+/// The map that an Array has which the current realm makes of the items it is given, by its compressed address, while an Array iterates by
+/// default; 0 when it does not. An Array of that map has the realm's initial Array.prototype for its prototype, no property of its own but
+/// its items, and each of them there: so it is one that `iteratesByDefault`, and its items are read where they are (v8_layout_reads.zig
+/// packedItems). Valid until the next thing that can collect.
+uint32_t v8_Isolate_PlainArrayMap(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    if (!record || !record->array_iteration_default) return 0;
+    HandleScope handle_scope(isolate);
+    Local<Context> context = isolate->GetCurrentContext();
+    if (context.IsEmpty()) return 0;
+    const auto addressOf = [](Local<Data> of) { return static_cast<uint32_t>(internal::ValueHelper::ValueAsAddress(*of)); };
+    if (record->last_arrays.context == addressOf(context) && record->last_arrays.map != 0) return record->last_arrays.map;
+    // (The Array may take a collection, which moves what was asked before.)
+    Local<Array> one = Array::New(isolate, static_cast<Local<Value>*>(nullptr), 0);
+    if (!iteratesByDefault(isolate, one)) return 0;
+    const internal::Address map = internal::Internals::ReadTaggedPointerField(internal::ValueHelper::ValueAsAddress(*one), internal::Internals::kHeapObjectMapOffset);
+    record->last_arrays.map = static_cast<uint32_t>(map);
+    return record->last_arrays.map;
 }
 
 /// Where V8 keeps the items of `array` one behind the other, each a value of its own (PACKED_ELEMENTS and HOLEY_ELEMENTS: no accessor is
@@ -6985,16 +7043,22 @@ bool v8_Isolate_SetArgumentKeys(Isolate* isolate, CraneArgumentKeys* keys) {
     return true;
 }
 
-static void settleYoungObjects(Isolate* isolate, bool anchors);
+static void settleYoungObjects(Isolate* isolate);
 [[noreturn]] static void youngObjectsNotAsked(const char* collection);
 
 /// GCPauses' two callbacks, for mark-compacts only (kGCTypeMarkSweepCompact):
 /// the prologue starts a pause, the matching epilogue records it.
 static void gcPausePrologue(Isolate* isolate, GCType, GCCallbackFlags, void* data) {
     GCPauses* pauses = static_cast<GCPauses*>(data);
-    settleYoungObjects(isolate, false);
+    settleYoungObjects(isolate);
     noteCollectionBegins(isolate, true);
     if (pauses->depth++ == 0) pauses->started = std::chrono::steady_clock::now();
+}
+
+/// V8 is about to mark for a full collection, which it does beside the page's script
+/// and ends in the pause of the callbacks above. Nothing marks yet.
+static void gcMarkingPrologue(Isolate* isolate, GCType, GCCallbackFlags, void*) {
+    settleYoungObjects(isolate);
 }
 
 /// A young-generation collection starts (GCPauses::minor_count).
@@ -7055,6 +7119,7 @@ static void gcPauseEpilogue(Isolate* isolate, GCType, GCCallbackFlags, void* dat
 static void installGCPauseRecorder(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     if (!record) return;
+    isolate->AddGCPrologueCallback(gcMarkingPrologue, nullptr, kGCTypeIncrementalMarking);
     isolate->AddGCPrologueCallback(gcPausePrologue, &record->gc_pauses, kGCTypeMarkSweepCompact);
     isolate->AddGCEpilogueCallback(gcPauseEpilogue, &record->gc_pauses, kGCTypeMarkSweepCompact);
     isolate->AddGCPrologueCallback(gcMinorPrologue, &record->gc_pauses,
@@ -8538,7 +8603,7 @@ static CraneWrapperCell* platformRecordOf(Isolate* isolate, Local<Object> object
     CraneWrapperCell* named = namedRecordOf(isolate, object);
     if (named) {
         const CraneYoungHooks& hooks = isolateData(isolate)->young_hooks;
-        hooks.ground(hooks.data, named);
+        hooks.settle(hooks.data, named);
     }
     return named;
 }
@@ -10012,10 +10077,9 @@ extern "C" void v8_PlatformWrapper_TakeReceiver(const FunctionCallbackInfo<Value
 // Most objects that a page makes, it drops before the next collection. For each of
 // them the anchor, its entry in V8's pointer table and the handle were made, and
 // taken back by the young collection that found the wrapper dead: about 1,000 of
-// the 2,560 instructions of `new EventTarget()` with its end. So a wrapper gets a
-// handle from the first collection that finds it alive, and an anchor from that one
-// if it holds something for script, or when somebody needs one (young_objects.zig,
-// which has the whole account). Until the handle is there its record has the
+// the 2,560 instructions of `new EventTarget()` with its end. So a wrapper gets them
+// from the first collection that finds it alive, or when somebody needs them
+// (young_objects.zig, which has the whole account). Until then its record has the
 // object's address, which every collection of V8's makes known in time:
 //
 // - a YOUNG one moves what lives and calls no one before what is dead is gone.
@@ -10028,9 +10092,18 @@ extern "C" void v8_PlatformWrapper_TakeReceiver(const FunctionCallbackInfo<Value
 //   (NodeWrapperRootsHandler::judgeYoungObjects) the caches read of each young
 //   object what V8 read of that one: a forwarding address, or none.
 // - a FULL one tells its prologue callbacks before it does anything, and by then
-//   none is young: each has its handle, and what holds nodes or values for script
-//   the anchor that traces them (settleYoungObjects). V8 calls no such callback for
-//   a collection that another's callbacks started; the adapter's own start none.
+//   none is young: each has its anchor and its handle (settleYoungObjects). V8 calls
+//   no such callback for a collection that another's callbacks started; the adapter's
+//   own start none.
+//   Most of it V8 has marked for by then, beside the page's script, and an object that
+//   gets its anchor in that time lives through the collection with all that it leads
+//   to, dead or not: V8 marks what a new link leads to, and a new traced reference
+//   (src/heap/heap-write-barrier.cc:MarkingSlowFromCppHeapWrappable,
+//   src/handles/traced-handles-inl.h:TracedHandles::Create). So they are settled when
+//   V8 is about to mark (src/heap/incremental-marking.cc:StartMarkingMajor, its first
+//   step), and only what was made since in the pause.
+//   No young collection comes between: V8 ends its marking in the place of one
+//   (src/heap/heap.cc:SelectGarbageCollector).
 //
 // Both ask to be told when the reading of V8 no longer holds: a young collection
 // that ends with the sentinel still there, and a full one that comes to its weak
@@ -10084,16 +10157,15 @@ extern "C" bool v8_YoungObjects_Arm(Isolate* isolate) {
     return record && (record->young_armed || armYoungObjects(isolate, record));
 }
 
-/// A full collection begins: no object is young from here, and what it asks through
-/// its anchor has one. With `anchors`, every object has.
-static void settleYoungObjects(Isolate* isolate, bool anchors) {
+/// No object is young from here: each has its anchor and its handle.
+static void settleYoungObjects(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     if (!record || !record->young_hooks.settle_all) return;
-    record->young_hooks.settle_all(record->young_hooks.data, anchors);
+    record->young_hooks.settle_all(record->young_hooks.data);
     record->young_sentinel.Reset();
     record->young_armed = false;
 }
-extern "C" void v8_YoungObjects_SettleAll(Isolate* isolate) { settleYoungObjects(isolate, true); }
+extern "C" void v8_YoungObjects_SettleAll(Isolate* isolate) { settleYoungObjects(isolate); }
 
 /// The young collection under way found the wrappers of `cells`, `n` records, dead,
 /// and they have left their objects: what v8_Isolate_QueueResetWrappers does for
@@ -10169,36 +10241,24 @@ static void holdByTracedReference(Isolate* isolate, Local<Object> object, CraneW
     cell->bits &= ~kWrapperCellWeakHandle;
 }
 
-/// The object of `cell`, a young one's record, has its handle from here, a weak one
-/// in the record's word, and the record's other words are its own. It keeps its name,
-/// and has no anchor. A handle's memory is malloc'd: nothing collects. On the
-/// isolate's thread, inside a collection's callbacks or outside them; it is entered
-/// for the call if it is not current.
-extern "C" void v8_WrapperCell_Ground(Isolate* isolate, CraneWrapperCell* cell) {
-    EnteredIsolate entered(isolate);
-    HandleScope scope(isolate);
-    holdByWeakHandle(isolate, weakHandleOf(cell)->Get(isolate), cell);
-}
-
-/// The object of `cell`, a record with no anchor, young or with its handle, gets
-/// what it would have had from the start (`holdPlatformWrapper`): the anchor, its
-/// place in V8's pointer table, and the handle that its interface's are held by,
-/// a `traced` one or a weak one. The C++ heap is told to wait: nothing collects. As
-/// v8_WrapperCell_Ground for the rest.
+/// The object of `cell`, a young one's record, gets what it would have had from the
+/// start (`holdPlatformWrapper`): the anchor, its place in V8's pointer table, and the
+/// handle that its interface's are held by, a `traced` one or a weak one; and the
+/// record's words are its own. A handle's memory is malloc'd, and the C++ heap is told
+/// to wait: nothing collects. On the isolate's thread, inside a collection's callbacks
+/// or outside them; it is entered for the call if it is not current.
 extern "C" void v8_WrapperCell_Settle(Isolate* isolate, CraneWrapperCell* cell, bool holds_nodes, bool traced) {
     EnteredIsolate entered(isolate);
     HandleScope scope(isolate);
-    const bool young = isYoungCell(cell);
     Local<Object> object = weakHandleOf(cell)->Get(isolate);
     cppgc::subtle::NoGarbageCollectionScope no_collection(isolate->GetCppHeap()->GetHeapHandle());
     PlatformAnchor* anchor = linkPlatformWrapper(isolate, isolateData(isolate), object, cell->instance, holds_nodes);
     anchor->attach(cell, true);
     if (traced) {
-        if (!young) weakHandleOf(cell)->Reset();
         holdByTracedReference(isolate, object, cell);
-        if (young) cell->same_object_owner = nullptr;
+        cell->same_object_owner = nullptr;
     } else {
-        if (young) holdByWeakHandle(isolate, object, cell);
+        holdByWeakHandle(isolate, object, cell);
         nameAnchor(cell, anchor);
     }
     cell->bits &= ~kWrapperCellNamed;
@@ -12845,6 +12905,209 @@ void* v8_Isolate_EnteredRealmEntry(Isolate* isolate) {
     HandleScope handle_scope(isolate);
     Local<Context> context = isolate->GetEnteredOrMicrotaskContext();
     return context.IsEmpty() ? nullptr : realmEntryOf(isolate, context);
+}
+
+// ============================================================================
+// [system_time_zone] The system's time zone, as a tab or a worker has it
+// (engine.setSystemTimeZone; system_time_zone.zig; GitHub #718)
+// ============================================================================
+//
+// V8 takes ECMA-262's SystemTimeZoneIdentifier() from ICU's default time zone,
+// which is one for the process: Date from a cache that each isolate has
+// (15.7.112.43 src/objects/intl-objects.cc:2796, ICUTimezoneCache), and
+// Intl.DateTimeFormat (js-date-time-format.cc:2795) and Temporal
+// (intl-objects.cc:3164, Intl::DefaultTimeZone) each time they are asked. All of
+// them call icu::TimeZone::createDefault(), on the isolate's thread with the
+// isolate entered, and that is a clone() of the default. So the default that
+// Crane gives ICU is an object whose clone() is the zone of the isolate that
+// asks, and V8 stays as it is.
+//
+// Blink sets ICU's default itself (core/timezone/timezone_controller.cc
+// SetIcuTimeZoneAndNotifyV8), and WebKit has one zone for the process too (WTF
+// setTimeZoneOverride), as each of their processes has the pages of one client.
+// Gecko's realms each have their own (js/src/vm/Realm.cpp getDateTimeInfo).
+// Crane has many Browsers in a process and many tabs in an isolate.
+//
+// An isolate has ONE zone in force, which Date's cache is of. A window agent's
+// tabs may have several: while one has its own, V8 says before each call into a
+// realm that it makes it (Isolate::AddBeforeCallEnteredCallback), and that
+// realm's tab's comes into force. What V8 does not announce is asked for where it
+// happens: script that goes on after a call into another tab's realm
+// (timeZoneAfterRealm), a queue's promise jobs (timeZoneOfCheckpoint), an
+// inspector's evaluation (InspectorTimeZone). Script that calls a function of
+// another tab's realm by itself runs on in its own tab's zone.
+
+/// ICU's default time zone, from the first zone that an agent was given on
+/// (installSystemTimeZone).
+class SystemTimeZone final : public icu::TimeZone {
+public:
+    /// `machine`: the default that ICU had, OWNED.
+    explicit SystemTimeZone(const icu::TimeZone* machine) : machine_(machine) {}
+
+    /// The zone of the isolate that is current on this thread, or the machine's.
+    /// ICU holds its default's mutex around this call (i18n/timezone.cpp
+    /// TimeZone::createDefault): nothing here takes a lock or asks for the
+    /// default. The record is the calling thread's own.
+    icu::TimeZone* clone() const override { return asked().clone(); }
+
+    // ICU itself only clones its default. The rest answers as the clone would.
+    int32_t getOffset(uint8_t era, int32_t year, int32_t month, int32_t day, uint8_t day_of_week, int32_t millis, UErrorCode& status) const override {
+        return asked().getOffset(era, year, month, day, day_of_week, millis, status);
+    }
+    int32_t getOffset(uint8_t era, int32_t year, int32_t month, int32_t day, uint8_t day_of_week, int32_t millis, int32_t month_length, UErrorCode& status) const override {
+        return asked().getOffset(era, year, month, day, day_of_week, millis, month_length, status);
+    }
+    void getOffset(UDate date, UBool local, int32_t& raw_offset, int32_t& dst_offset, UErrorCode& status) const override {
+        asked().getOffset(date, local, raw_offset, dst_offset, status);
+    }
+    void setRawOffset(int32_t) override {}
+    int32_t getRawOffset() const override { return asked().getRawOffset(); }
+    UBool useDaylightTime() const override { return asked().useDaylightTime(); }
+    UBool inDaylightTime(UDate date, UErrorCode& status) const override { return asked().inDaylightTime(date, status); }
+    UBool hasSameRules(const icu::TimeZone& other) const override { return asked().hasSameRules(other); }
+    int32_t getDSTSavings() const override { return asked().getDSTSavings(); }
+    UClassID getDynamicClassID() const override { return asked().getDynamicClassID(); }
+
+private:
+    const icu::TimeZone& asked() const {
+        const IsolateData* record = isolateData(Isolate::TryGetCurrent());
+        return record && record->time_zones.in_force ? *record->time_zones.in_force : *machine_;
+    }
+
+    const std::unique_ptr<const icu::TimeZone> machine_;
+};
+
+/// Give ICU that default, once. The zone it had stays the machine's: ICU reads
+/// the machine's zone once, when it is first asked for its default, and V8 is
+/// never told to look again, so a machine that changes its zone is followed by
+/// the next process, with an override or without.
+static void installSystemTimeZone() {
+    std::lock_guard<std::mutex> guard(g_platform.mutex);
+    if (g_platform.system_time_zone) return;
+    g_platform.system_time_zone = true;
+    const icu::TimeZone* machine = icu::TimeZone::createDefault();
+    icu::TimeZone::adoptDefault(new SystemTimeZone(machine ? machine : icu::TimeZone::getGMT()->clone()));
+}
+
+/// `zone` is in force from here: what the isolate knows by the old one goes.
+/// `context`, a realm's, is needed for the first zone that an isolate is given.
+///
+/// A Date keeps its local fields with a stamp, which V8 increases at each change that
+/// it is told of; they are right while the isolate has the same. The Date's is a Smi
+/// and the isolate's a bare number, and the builtins compare the two as they are
+/// stored (15.7.112.43 src/builtins/builtins-date-gen.cc:54, src/execution/
+/// isolate-data.h date_cache_stamp_; V8's main too, and Chrome 160 with it): a Date of
+/// the first change passes for one of the second, one of the third for one of the
+/// sixth. No odd number is twice another, so the stamp stays odd. It starts at 0 and
+/// counts once the isolate has had a Date.
+static void putTimeZoneInForce(Isolate* isolate, IsolateData* record, const icu::TimeZone* zone, Local<Context> context = {}) {
+    IsolateData::TimeZones& zones = record->time_zones;
+    if (zones.in_force == zone) return;
+    zones.in_force = zone;
+    if (zones.stamp == 0) (void)Date::New(context, 0);
+    do {
+        isolate->DateTimeConfigurationChangeNotification();
+        zones.stamp = zones.stamp < v8::internal::kSmiMaxValue ? zones.stamp + 1 : 1;
+    } while (zones.stamp % 2 == 0);
+}
+
+static void askTimeZoneOfJob(PromiseHookType type, Local<Promise> promise, Local<Value> parent);
+
+/// Script is about to run in `context`: its tab's zone comes into force. A realm
+/// of no tab leaves the zone as it is: a frame's that was taken out, whose script
+/// still runs, or a context that is no realm of a page's.
+static void askTimeZoneOf(Isolate* isolate, IsolateData* record, Local<Context> context) {
+    IsolateData::TimeZones& zones = record->time_zones;
+    zones.asks += 1;
+    if (context.IsEmpty()) return;
+    void* entry = realmEntryOf(isolate, context);
+    const icu::TimeZone* zone = nullptr;
+    if (!entry || !zones.of_realm(entry, &zone)) return;
+    const MicrotaskQueue* queue = context->GetMicrotaskQueue();
+    const auto known = std::find_if(zones.of_queues.begin(), zones.of_queues.end(), [queue](const auto& one) { return one.first == queue; });
+    if (known == zones.of_queues.end()) {
+        zones.of_queues.emplace_back(queue, zone);
+    } else if (known->second != zone) {
+        // A page and a window that it opened have one queue, and now two zones:
+        // V8 says which realm each of its promise jobs is of.
+        known->second = zone;
+        if (!zones.jobs_ask) isolate->SetPromiseHook(askTimeZoneOfJob);
+        zones.jobs_ask = true;
+    }
+    putTimeZoneInForce(isolate, record, zone, context);
+}
+
+/// V8 is about to make a call that the adapter asked for; its context is the
+/// current one (src/api/api-inl.h CallDepthScope).
+static void askTimeZoneOfCall(Isolate* isolate) {
+    askTimeZoneOf(isolate, isolateData(isolate), isolate->GetCurrentContext());
+}
+
+/// A promise job begins, in its realm's context (src/builtins/
+/// builtins-microtask-queue-gen.cc RunSingleMicrotask).
+static void askTimeZoneOfJob(PromiseHookType type, Local<Promise>, Local<Value>) {
+    if (type == PromiseHookType::kBefore) askTimeZoneOfCall(Isolate::GetCurrent());
+}
+
+/// A realm that the adapter entered is left. Script of another tab's that waits
+/// below goes on in its own zone: that of the realm which was entered for it, for
+/// the current one may be that of the function it called (`opener.focus()`).
+static inline void timeZoneAfterRealm(Isolate* isolate, IsolateData* record) {
+    if (V8_LIKELY(!record || !record->time_zones.of_realm)) return;
+    if (isolate->InContext()) askTimeZoneOf(isolate, record, isolate->GetEnteredOrMicrotaskContext());
+}
+
+/// `queue`'s microtasks are about to run: its promise jobs are of the realm of it
+/// that ran script last, unless each is asked for (askTimeZoneOfJob).
+static void timeZoneOfCheckpoint(Isolate* isolate, IsolateData* record, const MicrotaskQueue* queue) {
+    for (const auto& [known, zone] : record->time_zones.of_queues) {
+        if (known == queue) return putTimeZoneInForce(isolate, record, zone);
+    }
+}
+
+/// The zone that `identifier` names, the isolate's until it ends; null where ICU
+/// knows none. Blink asks the same of ICU (SetIcuTimeZoneAndNotifyV8), so the
+/// identifiers are Chrome's: those of ICU's data by their letters, and
+/// "GMT+05:30". Isolate's thread.
+const icu::TimeZone* v8_Isolate_TimeZoneNamed(Isolate* isolate, const char* identifier, size_t length) {
+    auto& named = isolateData(isolate)->time_zones.named;
+    const std::string_view wanted(identifier, length);
+    for (const auto& [known, zone] : named) if (known == wanted) return zone.get();
+    std::unique_ptr<const icu::TimeZone> zone(icu::TimeZone::createTimeZone(icu::UnicodeString::fromUTF8(icu::StringPiece(identifier, static_cast<int32_t>(length)))));
+    if (!zone || *zone == icu::TimeZone::getUnknown()) return nullptr;
+    installSystemTimeZone();
+    return named.emplace_back(std::string(wanted), std::move(zone)).second.get();
+}
+
+/// `zone` (null: the machine's) is every realm's of the isolate, which is entered:
+/// a worker's. `realm` is one of them.
+void v8_Isolate_SetSystemTimeZone(Isolate* isolate, Global<Context>* realm, const icu::TimeZone* zone) {
+    HandleScope handle_scope(isolate);
+    putTimeZoneInForce(isolate, isolateData(isolate), zone, realm->Get(isolate));
+}
+
+/// A tab of the isolate, which is entered, has another zone now. `of_realm` says
+/// which zone each realm's tab has; null: none has its own any more, the machine's
+/// is in force again, and V8 asks before no call.
+void v8_Isolate_SetTimeZoneOfRealm(Isolate* isolate, bool (*of_realm)(void* realm_entry, const icu::TimeZone** zone)) {
+    IsolateData* record = isolateData(isolate);
+    IsolateData::TimeZones& zones = record->time_zones;
+    if (of_realm && !zones.of_realm) isolate->AddBeforeCallEnteredCallback(askTimeZoneOfCall);
+    if (!of_realm && zones.of_realm) isolate->RemoveBeforeCallEnteredCallback(askTimeZoneOfCall);
+    zones.of_realm = of_realm;
+    // What a queue had is what its tab had.
+    zones.of_queues.clear();
+    if (zones.jobs_ask) isolate->SetPromiseHook(nullptr);
+    zones.jobs_ask = false;
+    if (!of_realm) return putTimeZoneInForce(isolate, record, nullptr);
+    // Script that waits below, as while the debugger pauses it, goes on with it.
+    HandleScope handle_scope(isolate);
+    timeZoneAfterRealm(isolate, record);
+}
+
+/// How often a realm of the isolate's was asked for its zone; for tests.
+uint64_t v8_Debug_TimeZoneAsks(Isolate* isolate) {
+    return isolateData(isolate)->time_zones.asks;
 }
 
 /// The entry of the realm `value` was made in, when `value` is a function whose code is a script's
@@ -21208,13 +21471,16 @@ static void settleMessageListener(Isolate* isolate, IsolateData* record, bool so
 
 /// Before a checkpoint of `queue` - null: the isolate's own - in which a
 /// promise job may end with an exception of its own: V8 gets the message
-/// listener due to it, if a microtask waits there at all.
+/// listener due to it, if a microtask waits there at all. And its jobs may ask
+/// for the time zone.
 static inline void beforeCheckpointOf(Isolate* isolate, MicrotaskQueue* queue) {
     IsolateData* record = isolateData(isolate);
-    if (V8_LIKELY(!record || record->message_listener <= IsolateData::MessageListener::kAdded)) return;
+    if (V8_LIKELY(!record || (record->message_listener <= IsolateData::MessageListener::kAdded && !record->time_zones.of_realm))) return;
     // The isolate's own queue is known from its first realm on, and a promise
     // job has a realm.
     if (!queue) queue = record->own_queue;
+    if (record->time_zones.of_realm) timeZoneOfCheckpoint(isolate, record, queue);
+    if (record->message_listener <= IsolateData::MessageListener::kAdded) return;
     settleMessageListener(isolate, record, queue && queueCount(queue, v8::internal::MicrotaskQueue::kSizeOffset) != 0);
 }
 
@@ -21333,6 +21599,7 @@ void v8_WindowAgentQueue_Delete(WindowAgentQueueHolder* holder) {
         if (IsolateData* record = isolateData(holder->isolate)) {
             auto& queues = record->window_agent_queues;
             queues.erase(std::remove(queues.begin(), queues.end(), queue), queues.end());
+            std::erase_if(record->time_zones.of_queues, [queue](const auto& one) { return one.first == queue; });
         }
     }
     delete holder;
@@ -24446,6 +24713,7 @@ void v8_RealmScope_ExitContext(RealmScope* scope) {
     if (scope->context.IsEmpty()) return;
     scope->context->Exit();
     scope->context.Clear();
+    if (V8_UNLIKELY(scope->record && scope->record->time_zones.of_realm)) timeZoneAfterRealm(Isolate::GetCurrent(), scope->record);
 }
 
 /// End the scope: its context exited, if it is not yet, and its handles gone.
@@ -24899,6 +25167,31 @@ Local<Array> ObservableArrayListOf(Local<Object> handler) {
     return handler->GetInternalField(kObservableArrayList).As<Value>().As<Array>();
 }
 
+/// The value at `index` of the `length` values of `handler`'s list.
+MaybeLocal<Value> ObservableArrayItemOf(Local<Context> context, Local<Object> handler, uint32_t index, uint32_t length) {
+    if (length > kObservableArrayRoom) return ObservableArrayListOf(handler)->Get(context, index);
+    return handler->GetInternalField(kObservableArrayFirstItem + static_cast<int>(index)).As<Value>();
+}
+
+/// The fields of `handler`'s values from `from` on, `had` of them in all, have none.
+void ObservableArrayForgetItems(Isolate* isolate, Local<Object> handler, uint32_t from, uint32_t had) {
+    for (uint32_t i = from; i < had; i++) handler->SetInternalField(kObservableArrayFirstItem + static_cast<int>(i), Undefined(isolate));
+}
+
+/// `items`, more than there is room for in `handler`'s fields, are its list, in an
+/// Array; it had `had`.
+void ObservableArrayKeepArray(Isolate* isolate, Local<Object> handler, uint32_t had, std::vector<Local<Value>>& items) {
+    Local<Context> context;
+    if (!handler->GetCreationContext(isolate).ToLocal(&context)) return;
+    Context::Scope context_scope(context);
+    handler->SetInternalField(kObservableArrayList, Array::New(isolate, items.data(), items.size()));
+    if (had <= kObservableArrayRoom) ObservableArrayForgetItems(isolate, handler, 0, had);
+}
+
+/// The value whose address, uncompressed, is the word that `slot` names: a handle
+/// for a call that cannot collect.
+Local<Value> ObservableArrayValueAt(const uintptr_t* const& slot) { return *reinterpret_cast<const Local<Value>*>(&slot); }
+
 int ObservableArrayKeyOf(Isolate* isolate, Local<Value> key, uint32_t* index) {
     // 1. If P is not a String, then return false.
     if (!key->IsString()) return kObservableArrayKeyOther;
@@ -25070,11 +25363,11 @@ extern "C" {
 /// WebIDL 3.10 "create an observable array exotic object" in `context`'s
 /// realm, its traps the eight native `traps` (in this order: defineProperty,
 /// deleteProperty, get, getOwnPropertyDescriptor, has, ownKeys,
-/// preventExtensions, set), its state `state`, in a field of the handler where
-/// each trap reads it. `*made_traps` is true when this call made the isolate's
-/// handler template (GitHub #659: a Debug count). The array's handler, OWNED by
-/// the caller (a new Global); null on failure.
-Global<Object>* v8_ObservableArray_New(Global<Context>* context, void* state, const ZigCallback* traps, bool* made_traps) {
+/// preventExtensions, set), the number `number` of its state in a field of the
+/// handler, where each trap reads it. `*made_traps` is true when this call made
+/// the isolate's handler template (GitHub #659: a Debug count). The array's
+/// handler, OWNED by the caller (a new Global); null on failure.
+Global<Object>* v8_ObservableArray_New(Global<Context>* context, int32_t number, const ZigCallback* traps, bool* made_traps) {
     *made_traps = false;
     if (!context || !traps) return nullptr;
     Isolate* isolate = Isolate::GetCurrent();
@@ -25095,21 +25388,22 @@ Global<Object>* v8_ObservableArray_New(Global<Context>* context, void* state, co
     // Function::New - a FunctionTemplateInfo, a SharedFunctionInfo and a
     // JSFunction apiece, their names internalized and added one by one.
     //
-    // A trap's signature is the handlers' template: V8 throws for a call on
-    // anything else, so a trap reads its handler's fields unasked. No page has
-    // a handler, but a DevTools client is shown a Proxy's as an object.
+    // A trap has no signature. V8 looks for one's template through each map that
+    // an object's had before it, and a handler's has ten, for its traps: a
+    // hundred instructions of every call. No page has a handler, but a DevTools
+    // client is shown a Proxy's as an object, so a trap asks who it was called
+    // on (observable_array.zig stateOfTrap).
     if (record->observable_array_handler.IsEmpty()) {
         static const struct { const char* name; int length; } kTraps[8] = {
             { "defineProperty", 3 }, { "deleteProperty", 2 }, { "get", 3 }, { "getOwnPropertyDescriptor", 2 },
             { "has", 2 }, { "ownKeys", 1 }, { "preventExtensions", 0 }, { "set", 4 },
         };
         Local<FunctionTemplate> made_by = FunctionTemplate::New(isolate);
-        Local<Signature> of_a_handler = Signature::New(isolate, made_by);
         Local<ObjectTemplate> handler_template = made_by->InstanceTemplate();
         handler_template->SetInternalFieldCount(kObservableArrayFieldCount);
         for (int i = 0; i < 8; i++) {
             Local<String> name = String::NewFromUtf8(isolate, kTraps[i].name, NewStringType::kInternalized).ToLocalChecked();
-            Local<FunctionTemplate> trap = FunctionTemplate::New(isolate, reinterpret_cast<FunctionCallback>(traps[i]), Local<Value>(), of_a_handler, kTraps[i].length, ConstructorBehavior::kThrow);
+            Local<FunctionTemplate> trap = FunctionTemplate::New(isolate, reinterpret_cast<FunctionCallback>(traps[i]), Local<Value>(), Local<Signature>(), kTraps[i].length, ConstructorBehavior::kThrow);
             trap->RemovePrototype();
             handler_template->Set(name, trap);
         }
@@ -25128,14 +25422,13 @@ Global<Object>* v8_ObservableArray_New(Global<Context>* context, void* state, co
     // ProxyGetProperty's GetInterestingMethod reads ("get" is an interesting
     // name: 15.7.112.43 src/objects/name-inl.h:256; Object::New's dictionary
     // path never set it, and `array.length` read the target's own 0 - lane
-    // oarray2). The list and the state are fields of it (ObservableArrayField),
-    // as Blink's backing list is: they were private properties, 1,000
-    // instructions to look one up through the API (GitHub #678). So is the
-    // Proxy, once there is one.
+    // oarray2). The list, empty yet, and the state's number are fields of it
+    // (ObservableArrayField): they were private properties, 1,000 instructions
+    // to look one up through the API (GitHub #678). So is the Proxy, once there
+    // is one.
     Local<Object> handler;
     if (!record->observable_array_handler.Get(isolate)->InstanceTemplate()->NewInstance(ctx).ToLocal(&handler)) return nullptr;
-    handler->SetInternalField(kObservableArrayList, Array::New(isolate, static_cast<Local<Value>*>(nullptr), 0));
-    handler->SetAlignedPointerInInternalField(kObservableArrayState, state, kCraneEmbedderDataTag);
+    handler->SetInternalField(kObservableArrayNumber, Integer::New(isolate, number));
     if (!handler->SetPrototype(ctx, Null(isolate)).FromMaybe(false)) return nullptr;
     // 22. Return ! ProxyCreate(innerArray, handler).
     Local<Proxy> proxy;
@@ -25152,19 +25445,12 @@ Global<Value>* v8_ObservableArray_Value(Global<Object>* handler) {
     return trackHandle(new Global<Value>(isolate, handler->Get(isolate)->GetInternalField(kObservableArrayProxy).As<Value>()));
 }
 
-/// The array whose handler is `handler` has no state from here on: its agent
-/// ends, and what a DevTools client still holds of it answers nothing.
-void v8_ObservableArray_Forget(Global<Object>* handler) {
-    if (!handler || handler->IsEmpty()) return;
-    Isolate* isolate = Isolate::GetCurrent();
+/// Where the String "length" is that every property of that name has, by its
+/// compressed address: one of the strings that V8 keeps where nothing moves, the
+/// same for each isolate.
+uint32_t v8_Isolate_LengthKey(Isolate* isolate) {
     HandleScope handle_scope(isolate);
-    handler->Get(isolate)->SetAlignedPointerInInternalField(kObservableArrayState, nullptr, kCraneEmbedderDataTag);
-}
-
-/// The state of the array whose trap this is: its handler's, the trap's this
-/// value, which its signature says it is. Null once it is forgotten. No handle.
-void* v8_ObservableArray_State(const FunctionCallbackInfo<Value>* info) {
-    return info->This()->GetAlignedPointerFromInternalField(info->GetIsolate(), kObservableArrayState, kCraneEmbedderDataTag);
+    return static_cast<uint32_t>(internal::ValueHelper::ValueAsAddress(*String::NewFromUtf8Literal(isolate, "length", NewStringType::kInternalized)));
 }
 
 /// What argument `arg` of a trap is as a key: 2 "length", 1 an array index
@@ -25286,15 +25572,15 @@ void v8_ObservableArray_ReturnLengthDescriptor(const FunctionCallbackInfo<Value>
 }
 
 /// The getOwnPropertyDescriptor trap's step 4.3-4.5 (WebIDL 3.10.4), for
-/// the index of a value in the handler's list: "Return
+/// the index of one of the `length` values in the handler's list: "Return
 /// FromPropertyDescriptor(PropertyDescriptor{ [[Configurable]]: true,
 /// [[Enumerable]]: true, [[Writable]]: true, [[Value]]: jsValue })".
-void v8_ObservableArray_ReturnElementDescriptor(const FunctionCallbackInfo<Value>* info, uint32_t index) {
+void v8_ObservableArray_ReturnElementDescriptor(const FunctionCallbackInfo<Value>* info, uint32_t index, uint32_t length) {
     Isolate* isolate = info->GetIsolate();
     HandleScope handle_scope(isolate);
     Local<Context> context = isolate->GetCurrentContext();
     Local<Value> value;
-    if (!ObservableArrayListOf(info->This())->Get(context, index).ToLocal(&value)) return;
+    if (!ObservableArrayItemOf(context, info->This(), index, length).ToLocal(&value)) return;
     Local<Object> descriptor;
     if (!ObservableArrayDataDescriptor(isolate, context, value, true, true, true).ToLocal(&descriptor)) return;
     info->GetReturnValue().Set(descriptor);
@@ -25359,84 +25645,127 @@ bool v8_ObservableArray_ToLength(const FunctionCallbackInfo<Value>* info, int ar
     return true;
 }
 
-/// The get trap's step 4 (WebIDL 3.10.3): the value at `index` of the handler's
-/// list, into the trap's return slot. observable_array.zig reads an item of an
-/// ObservableArray<I> where it is (v8_layout_reads.zig returnPackedItem).
-void v8_ObservableArray_ReturnItem(const FunctionCallbackInfo<Value>* info, uint32_t index) {
+/// The get trap's step 4 (WebIDL 3.10.3): the value at `index` of the `length`
+/// in the handler's list, into the trap's return slot. observable_array.zig reads
+/// one that is in a field, and an item of an ObservableArray<I>, where it is
+/// (v8_layout_reads.zig returnReceiverItem, returnPackedItem).
+void v8_ObservableArray_ReturnItem(const FunctionCallbackInfo<Value>* info, uint32_t index, uint32_t length) {
     Isolate* isolate = info->GetIsolate();
     HandleScope handle_scope(isolate);
     Local<Value> value;
-    if (!ObservableArrayListOf(info->This())->Get(isolate->GetCurrentContext(), index).ToLocal(&value)) return;
+    if (!ObservableArrayItemOf(isolate->GetCurrentContext(), info->This(), index, length).ToLocal(&value)) return;
     info->GetReturnValue().Set(value);
 }
 
-/// The value at `index` of the list of the array whose handler is `handler`, for
-/// the host: OWNED (a new Global); null when it could not be read.
-Global<Value>* v8_ObservableArray_Item(Global<Object>* handler, uint32_t index) {
+/// The value at `index` of the `length` in the list of the array whose handler is
+/// `handler`, for the host: OWNED (a new Global); null when it could not be read.
+Global<Value>* v8_ObservableArray_Item(Global<Object>* handler, uint32_t index, uint32_t length) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     Local<Object> keeper = handler->Get(isolate);
     Local<Context> context;
     Local<Value> value;
     if (!keeper->GetCreationContext(isolate).ToLocal(&context)) return nullptr;
-    if (!ObservableArrayListOf(keeper)->Get(context, index).ToLocal(&value)) return nullptr;
+    if (!ObservableArrayItemOf(context, keeper, index, length).ToLocal(&value)) return nullptr;
     return trackHandle(new Global<Value>(isolate, value));
 }
 
-// The list of the array whose handler is `handler`, changed. The values are
-// BORROWED: the list keeps them. It is written in the realm the array was made
-// in, whichever realm's script changes it: a list made in another would keep
-// that realm for as long as the array.
-
-void v8_ObservableArray_Shorten(Global<Object>* handler, uint32_t length);
+// The list of the array whose handler is `handler`, which has `had` values,
+// changed. The new ones are BORROWED: the list keeps them. It is in the handler's
+// fields while there is room for all of it, and else in an Array
+// (ObservableArrayField), which is made in the realm that the array was made in,
+// whichever realm's script changes it: one of another would keep that realm for as
+// long as the array.
 
 /// The list becomes the `count` `values`.
-void v8_ObservableArray_KeepValues(Global<Object>* handler, Global<Value>* const* values, uint32_t count) {
+void v8_ObservableArray_KeepValues(Global<Object>* handler, uint32_t had, Global<Value>* const* values, uint32_t count) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     Local<Object> keeper = handler->Get(isolate);
-    Local<Context> context;
-    if (!keeper->GetCreationContext(isolate).ToLocal(&context)) return;
-    Context::Scope context_scope(context);
-    std::vector<Local<Value>> items(count);
-    for (uint32_t i = 0; i < count; i++) items[i] = values[i]->Get(isolate);
-    keeper->SetInternalField(kObservableArrayList, Array::New(isolate, items.data(), count));
+    if (count > kObservableArrayRoom) {
+        std::vector<Local<Value>> items(count);
+        for (uint32_t i = 0; i < count; i++) items[i] = values[i]->Get(isolate);
+        return ObservableArrayKeepArray(isolate, keeper, had, items);
+    }
+    for (uint32_t i = 0; i < count; i++) keeper->SetInternalField(kObservableArrayFirstItem + static_cast<int>(i), values[i]->Get(isolate));
+    if (had > kObservableArrayRoom) keeper->SetInternalField(kObservableArrayList, Undefined(isolate));
+    else ObservableArrayForgetItems(isolate, keeper, count, had);
 }
 
-/// The list becomes `array`'s first `count` items: a copy of `array`, an Array
-/// just like the list (v8_layout_reads.zig packedItems) - of the same realm, each
-/// item its own, and no property beside them.
-void v8_ObservableArray_KeepCopy(Global<Object>* handler, Global<Value>* array, uint32_t count) {
+/// The list becomes the first `count` items of `array`, one whose items are where
+/// `packedItemsOf` says, each of them there (v8_layout_reads.zig packedItems).
+void v8_ObservableArray_KeepItems(Global<Object>* handler, uint32_t had, Global<Value>* array, uint32_t count) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
-    Local<Object> copy = array->Get(isolate).As<Object>()->Clone(isolate);
-    handler->Get(isolate)->SetInternalField(kObservableArrayList, copy);
-    if (count < copy.As<Array>()->Length()) v8_ObservableArray_Shorten(handler, count);
+    Local<Object> keeper = handler->Get(isolate);
+    Local<Value> from = array->Get(isolate);
+    uint32_t length = 0;
+    const uint32_t* items = packedItemsOf(from.As<Array>(), &length);
+    const uintptr_t cage = internal::ValueHelper::ValueAsAddress(*from) & ~uintptr_t{0xffffffff};
+    if (count > kObservableArrayRoom) {
+        std::vector<Local<Value>> kept(count);
+        for (uint32_t i = 0; i < count; i++) {
+            const uintptr_t word = cage + items[i];
+            const uintptr_t* slot = &word;
+            kept[i] = Local<Value>::New(isolate, ObservableArrayValueAt(slot));
+        }
+        return ObservableArrayKeepArray(isolate, keeper, had, kept);
+    }
+    // (To write a field makes nothing in V8's heap, so the items stay where they are.)
+    for (uint32_t i = 0; i < count; i++) {
+        const uintptr_t word = cage + items[i];
+        const uintptr_t* slot = &word;
+        keeper->SetInternalField(kObservableArrayFirstItem + static_cast<int>(i), ObservableArrayValueAt(slot));
+    }
+    if (had > kObservableArrayRoom) keeper->SetInternalField(kObservableArrayList, Undefined(isolate));
+    else ObservableArrayForgetItems(isolate, keeper, count, had);
 }
 
 /// The value at `index` becomes `value`; at the list's length it is appended.
 /// Defined, never [[Set]]: no setter a page put on Array.prototype runs. False
 /// when it could not be written.
-bool v8_ObservableArray_KeepItem(Global<Object>* handler, uint32_t index, Global<Value>* value) {
+bool v8_ObservableArray_KeepItem(Global<Object>* handler, uint32_t had, uint32_t index, Global<Value>* value) {
     Isolate* isolate = Isolate::GetCurrent();
-    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
     HandleScope handle_scope(isolate);
     Local<Object> keeper = handler->Get(isolate);
+    if (had < kObservableArrayRoom || (had == kObservableArrayRoom && index < had)) {
+        keeper->SetInternalField(kObservableArrayFirstItem + static_cast<int>(index), value->Get(isolate));
+        return true;
+    }
+    if (had == kObservableArrayRoom) {
+        std::vector<Local<Value>> items(had + 1);
+        for (uint32_t i = 0; i < had; i++) items[i] = keeper->GetInternalField(kObservableArrayFirstItem + static_cast<int>(i)).As<Value>();
+        items[had] = value->Get(isolate);
+        ObservableArrayKeepArray(isolate, keeper, had, items);
+        return keeper->GetInternalField(kObservableArrayList).As<Value>()->IsArray();
+    }
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
     Local<Context> context;
     if (!keeper->GetCreationContext(isolate).ToLocal(&context)) return false;
     return ObservableArrayListOf(keeper)->CreateDataProperty(context, index, value->Get(isolate)).FromMaybe(false);
 }
 
 /// The list's values from `length` on go.
-void v8_ObservableArray_Shorten(Global<Object>* handler, uint32_t length) {
+void v8_ObservableArray_Shorten(Global<Object>* handler, uint32_t had, uint32_t length) {
     Isolate* isolate = Isolate::GetCurrent();
-    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
     HandleScope handle_scope(isolate);
     Local<Object> keeper = handler->Get(isolate);
+    if (had <= kObservableArrayRoom) return ObservableArrayForgetItems(isolate, keeper, length, had);
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
     Local<Context> context;
     if (!keeper->GetCreationContext(isolate).ToLocal(&context)) return;
-    Local<String> length_key = String::NewFromUtf8Literal(isolate, "length", NewStringType::kInternalized);
-    ObservableArrayListOf(keeper)->Set(context, length_key, Integer::NewFromUnsigned(isolate, length)).FromMaybe(false);
+    Local<Array> list = ObservableArrayListOf(keeper);
+    if (length > kObservableArrayRoom) {
+        Local<String> length_key = String::NewFromUtf8Literal(isolate, "length", NewStringType::kInternalized);
+        list->Set(context, length_key, Integer::NewFromUnsigned(isolate, length)).FromMaybe(false);
+        return;
+    }
+    // There is room for the rest again.
+    for (uint32_t i = 0; i < length; i++) {
+        Local<Value> item;
+        if (list->Get(context, i).ToLocal(&item)) keeper->SetInternalField(kObservableArrayFirstItem + static_cast<int>(i), item);
+    }
+    keeper->SetInternalField(kObservableArrayList, Undefined(isolate));
 }
 
 /// A property descriptor the defineProperty trap converted (WebIDL 3.10.1
@@ -28553,16 +28882,19 @@ static Local<Value> operationNotCallable(Isolate* isolate) {
 /// already - and leave it at the end of the scope (v8_Callback_Call).
 class MaybeContextScope {
 public:
-    MaybeContextScope(Local<Context> context, bool skip) : context_(context), entered_(!skip) {
+    MaybeContextScope(Isolate* isolate, Local<Context> context, bool skip) : isolate_(isolate), context_(context), entered_(!skip) {
         if (entered_) context_->Enter();
     }
     ~MaybeContextScope() {
-        if (entered_) context_->Exit();
+        if (!entered_) return;
+        context_->Exit();
+        timeZoneAfterRealm(isolate_, isolateData(isolate_));
     }
     MaybeContextScope(const MaybeContextScope&) = delete;
     MaybeContextScope& operator=(const MaybeContextScope&) = delete;
 
 private:
+    Isolate* const isolate_;
     Local<Context> context_;
     bool entered_;
 };
@@ -28769,7 +29101,7 @@ void v8_Callback_Call(CraneCallbackCall* call) {
     // another realm's function runs is still entered).
     const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
     call->context_was_entered = already ? 1 : 0;
-    MaybeContextScope context_scope(context, already);
+    MaybeContextScope context_scope(isolate, context, already);
     // 8. Prepare to run a callback with the stored settings.
     if (call->incumbent && !call->incumbent->IsEmpty()) {
         Context::BackupIncumbentScope incumbent(call->incumbent->Get(isolate));
@@ -28846,7 +29178,7 @@ void v8_Callback_CallScriptFunction(CraneCallbackCall* call) {
     Local<Context> context = call->expected_context->Get(isolate);
     const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
     call->context_was_entered = already ? 1 : 0;
-    MaybeContextScope context_scope(context, already);
+    MaybeContextScope context_scope(isolate, context, already);
     // 8. Prepare to run a callback with the stored settings, where they can
     // be seen (protocol_callbacks.invokeDirectIn).
     if (call->incumbent && !call->incumbent->IsEmpty()) {
@@ -28994,7 +29326,7 @@ __attribute__((always_inline)) static inline int32_t callKnown(CraneKnownCall* c
     }
     const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
     call->context_was_entered = already ? 1 : 0;
-    MaybeContextScope context_scope(context, already);
+    MaybeContextScope context_scope(isolate, context, already);
     if (observer) {
         if (!knownSequence(observer).ToLocal(&argv[0])) return -1;
         if (observer->record) observer->record(observer->data);
@@ -29067,7 +29399,7 @@ __attribute__((always_inline)) static inline int32_t callKnownObject(CraneKnownO
     if (!operationName(isolate, known->op, known->op_len).ToLocal(&name)) return -1;
     const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
     call->context_was_entered = already ? 1 : 0;
-    MaybeContextScope context_scope(context, already);
+    MaybeContextScope context_scope(isolate, context, already);
     std::optional<Context::BackupIncumbentScope> incumbent;
     if (known->incumbent && !known->incumbent->IsEmpty()) incumbent.emplace(known->incumbent->Get(isolate));
     TryCatch try_catch(isolate);
@@ -29145,7 +29477,7 @@ __attribute__((always_inline)) static inline int32_t constructKnown(CraneKnownCo
     Local<Context> context = call->context->Get(isolate);
     const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
     call->context_was_entered = already ? 1 : 0;
-    MaybeContextScope context_scope(context, already);
+    MaybeContextScope context_scope(isolate, context, already);
     TryCatch try_catch(isolate);
     MaybeLocal<Object> made;
     const IsolateData* record = isolateData(isolate);
@@ -33431,6 +33763,14 @@ public:
         return it == contexts_.end() ? 0 : it->second.group;
     }
 
+    /// A context known in `group`; empty when none is.
+    Local<Context> ContextOf(int group) const {
+        for (const auto& entry : contexts_) {
+            if (entry.second.group == group && !entry.second.context.IsEmpty()) return entry.second.context.Get(isolate_);
+        }
+        return Local<Context>();
+    }
+
     // ---- V8InspectorClient ----
 
     /// The inspector's ids (each context's unique id, the isolate's) from a
@@ -33662,6 +34002,31 @@ private:
     v8_inspector::V8Inspector::Channel* const session_;
 };
 
+/// A command of an inspector session runs in its group's time zone, a tab's, for
+/// its length: V8 evaluates for it with no word to the embedder
+/// (src/debug/debug-interface.cc EvaluateGlobal, api-inl.h
+/// PrepareForDebugInterfaceExecutionScope). Script that waits below, which the
+/// debugger paused, then has its own again.
+class InspectorTimeZone {
+public:
+    InspectorTimeZone(const CraneInspector* inspector, int group) : isolate_(inspector->isolate()), record_(isolateData(isolate_)) {
+        if (V8_LIKELY(!record_ || !record_->time_zones.of_realm)) return;
+        HandleScope handle_scope(isolate_);
+        askTimeZoneOf(isolate_, record_, inspector->ContextOf(group));
+    }
+    ~InspectorTimeZone() {
+        if (V8_LIKELY(!record_ || !record_->time_zones.of_realm)) return;
+        HandleScope handle_scope(isolate_);
+        timeZoneAfterRealm(isolate_, record_);
+    }
+    InspectorTimeZone(const InspectorTimeZone&) = delete;
+    InspectorTimeZone& operator=(const InspectorTimeZone&) = delete;
+
+private:
+    Isolate* const isolate_;
+    IsolateData* const record_;
+};
+
 /// One host session of the agent's inspector (engine.inspectorConnect): a
 /// V8InspectorSession in the host's group, whose responses and events go to
 /// the host's channel - CDP's Runtime, Debugger, Profiler and HeapProfiler
@@ -33739,6 +34104,7 @@ public:
         Isolate* isolate = owner_->isolate();
         if (!InspectorCommandScope::startsCheckpoint(isolate)) return DispatchAsStep(utf8, length);
         std::vector<uint16_t> wide;
+        InspectorTimeZone time_zone(owner_, group_);
         InspectorCommandScope command(isolate);
         session_->dispatchProtocolMessage(CraneMessageView(utf8, length, wide));
     }
@@ -33749,6 +34115,7 @@ public:
         if (!session_ || closing_) return;
         CommandScope in_command(this);
         std::vector<uint16_t> wide;
+        InspectorTimeZone time_zone(owner_, group_);
         NativeStepScope native_step(owner_->isolate());
         session_->dispatchProtocolMessage(CraneMessageView(utf8, length, wide));
     }
@@ -34325,6 +34692,7 @@ public:
         // Not a script call: no kAuto microtask checkpoint inside it
         // (NativeStepScope), so an evaluation's outcome comes back at the
         // agent's next checkpoint - or here, for input that does not parse.
+        InspectorTimeZone time_zone(owner_, group);
         NativeStepScope native_step(isolate_);
         current_ = session;
         session->dispatchProtocolMessage(v8_inspector::StringView(json, length));

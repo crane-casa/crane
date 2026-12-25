@@ -177,6 +177,63 @@ test "cut-off debug information is an error, never a read past its end" {
     }
 }
 
+/// What a trace says of `address` in `program`, once std has loaded the module
+/// that it is in: with a symbol table, or without one, as a stripped program
+/// whose debug information stands in a file beside it. std takes no symbol
+/// table from that file.
+fn nameInTrace(program: *const Program, address: usize, symbol_table: bool) ![]const u8 {
+    // std keeps what it reads of a module until the process ends, so nothing
+    // here is freed one by one.
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const nothing: [0]u8 align(std.heap.page_size_min) = .{};
+    const symbols = [_]std.elf.Elf64_Sym{.{ .st_name = 1, .st_info = 0, .st_other = 0, .st_shndx = 1, .st_value = 0x1000, .st_size = 0x100 }};
+    var info: crash_handler.SelfInfo = .init;
+    try info.std_info.modules.append(a, .{
+        .load_offset = 0,
+        .name = "released",
+        .build_id = null,
+        .gnu_eh_frame = null,
+        .unwind = null,
+        .loaded_elf = .{ .file = .{
+            .is_64 = true,
+            .endian = .little,
+            .dwarf = program.dwarf(),
+            .eh_frame = null,
+            .debug_frame = null,
+            .strtab = if (symbol_table) "\x00caller\x00" else null,
+            .symtab = if (symbol_table) .{ .entry_size = @sizeOf(std.elf.Elf64_Sym), .bytes = std.mem.sliceAsBytes(&symbols) } else null,
+            .symbol_search_table = null,
+            .mapped_file = &nothing,
+            .mapped_debug_file = null,
+            .arena = .init,
+        }, .dwarf = .not_scanned },
+    });
+    try info.std_info.ranges.append(a, .{ .start = 0x1000, .len = 0x100, .module_index = 0 });
+
+    var found: std.ArrayList(std.debug.Symbol) = .empty;
+    try info.getSymbols(testing.io, a, a, address, false, &found);
+    try testing.expectEqual(1, found.items.len);
+    return testing.allocator.dupe(u8, found.items[0].name orelse return error.NoName);
+}
+
+test "a trace names a function inlined from another unit, in a program with a symbol table and in a stripped one with its debug file (GitHub #1213)" {
+    // The debug information of another object format is not read here.
+    if (builtin.object_format != .elf) return error.SkipZigTest;
+    var program: Program = try .build();
+    defer program.deinit();
+    for ([_]bool{ true, false }) |symbol_table| {
+        errdefer std.debug.print("with a symbol table: {}\n", .{symbol_table});
+        const inlined = try nameInTrace(&program, 0x1010, symbol_table);
+        defer testing.allocator.free(inlined);
+        try testing.expectEqualStrings("outOfUnit", inlined);
+        const around = try nameInTrace(&program, 0x1020, symbol_table);
+        defer testing.allocator.free(around);
+        try testing.expectEqualStrings("caller", around);
+    }
+}
+
 test "a program without link-time optimization reads the same both ways" {
     // The debug information of another object format is not DWARF in the file.
     if (builtin.object_format != .elf) return error.SkipZigTest;

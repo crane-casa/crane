@@ -385,6 +385,7 @@ fn broadcast(storage: *runtime.Instance, key: ?[]const u8, old_value: ?[]const u
 /// runs on its own thread, and never reaches the window thread's areas.
 pub fn installHooks() void {
     dom.storage_events.installFire(&fireRemote);
+    dom.storage_events.installClearSessions(&clearSessions);
     dom.unloading_cleanup.installDocumentOnly(&dom.storage_checkpoint.flushRealm);
 }
 
@@ -418,6 +419,26 @@ fn fireRemote(scope: *runtime.BrowserScope, change: *const dom.storage_events.Ch
         const remote_key = (dom.global_settings.storageKeyOf(remote) catch continue) orelse continue;
         if (!remote_key.equals(change.storage_key)) continue;
         queueStorageEvent(remote, .local, change.key, change.old_value, change.new_value, change.url);
+    }
+}
+
+/// Clear Site Data 4.2.5 step 2, for `scope`'s Browser and the areas of
+/// `storage_key` (dom.storage_events.ClearSessions): "execute clear()" on the
+/// tab's area, whose broadcast has every Window of the tab with the key among
+/// its remote storages (HTML 12.2.1 step 3) - nobody's script called it.
+fn clearSessions(scope: *runtime.BrowserScope, storage_key: storage_standard.StorageKey) void {
+    const navigables = dom.browser_state.existingNavigablesIn(scope) orelse return;
+    for (navigables.contexts()) |tab| {
+        if (tab.getTop() != tab) continue;
+        const shed = (tab.tabScope() orelse continue).get(.session_storage, storage_standard.StorageShed) orelse continue;
+        if (!shed.clearSessionArea(storage_key)) continue;
+        for (navigables.contexts()) |context| {
+            if (context.orphaned or context.is_closed or context.getTop() != tab) continue;
+            const window: *runtime.Instance = @ptrCast(@alignCast(context.getActiveWindow() orelse continue));
+            if (window.stateAs(interfaces.Window.State) == null) continue;
+            const key = (dom.global_settings.storageKeyOf(window) catch continue) orelse continue;
+            if (key.equals(storage_key)) queueStorageEvent(window, .session, null, null, null, "");
+        }
     }
 }
 

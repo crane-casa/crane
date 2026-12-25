@@ -479,7 +479,7 @@ inline fn tryAnswerNameless(comptime Interface: type, comptime checked: Receiver
 }
 
 /// Answer the call `info` is, of a static operation whose argument is a sequence of objects that implement `Item`, with `make`
-/// (AbortSignal.direct_static_any): the object it makes of a few of them, in the realm the call runs in. The argument is an Array that
+/// (AbortSignal.direct_static_any): the object it makes of a few of them, given each with its State, in the realm the call runs in. The argument is an Array that
 /// iterates by default and holds main-world wrappers: nothing runs in reading it, no handle is made, and it keeps each of them for the
 /// length of the call - it is the calling frame's, and `make` runs no script. False, with nothing made, for any other.
 pub inline fn answerOfList(comptime Item: type, comptime make: anytype, info: *const ffi.FunctionCallbackInfo) bool {
@@ -498,9 +498,12 @@ fn tryOfList(comptime Item: type, comptime make: anytype, info: *const ffi.Funct
     var items: [dom.call_lists.most]layout.Tagged = undefined;
     const count = ffi.v8_FunctionCallbackInfo_ArgumentItems(info, 0, &items, items.len);
     if (count < 0) return error.AskGeneric;
-    var objects: [dom.call_lists.most]*runtime.Instance = undefined;
+    var objects: [dom.call_lists.most]dom.WithState(Item.State) = undefined;
     for (items[0..@intCast(count)], objects[0..@intCast(count)]) |item, *object| switch (layout.wrappedValue(isolate, item)) {
-        .object => |link| object.* = @constCast((try mainWorldsObject(Item, link)).instance),
+        .object => |link| {
+            const linked = try mainWorldsObject(Item, link);
+            object.* = .{ .instance = linked.instance, .state = linked.state };
+        },
         .node, .none => return error.AskGeneric,
     };
     const made = try make(realm, objects[0..@intCast(count)]);
@@ -1976,7 +1979,7 @@ noinline fn answerFirst(comptime first: type, isolate: *ffi.Isolate, info: *cons
     };
     ffi.v8_FunctionCallbackInfo_KeepInFields(info, first.owner_field, wrapper, if (first.object_field) |field| field else -1);
     const record = wrapper_cache.mainRecordOf(object) orelse invariant.fail(@src(), "the object was given its wrapper above");
-    young_objects.ground(record);
+    young_objects.settle(record);
     record.same_object_owner = owner;
     first.name(owner, object);
     invariant.assert(layout.returnNodeWrapper(info, wrapper), @src());

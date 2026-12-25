@@ -131,7 +131,7 @@ test "Set-Cookie and document.cookie store a Secure cookie from loopback http, a
         try expectCookieString(&jar, url, true, "hs=1; ds=1");
         try expectCookieString(&jar, url, false, "hs=1; ds=1");
         // WebDriver's associated cookies, which read the URL themselves.
-        var associated = try cookiestore.webdriverAssociatedCookies(&jar, url, null);
+        var associated = try cookiestore.webdriverAssociatedCookies(&jar, url, null, null);
         defer {
             for (associated.items) |*c| c.deinit();
             associated.deinit(jar.allocator);
@@ -213,7 +213,7 @@ test "a change to a Secure cookie is observable at a loopback URL, not at anothe
     defer jar.deinit();
     try testing.expectEqual(cookiestore.StoreResult.stored, try storeFrom(&jar, "https://localhost/", "s=1; Secure; Path=/", .network));
     const cookie = only(&jar, "s");
-    try testing.expect(cookiestore.observableFor("http://localhost/page", cookie, .strict_or_less));
-    try testing.expect(cookiestore.observableFor("https://localhost/page", cookie, .strict_or_less));
-    try testing.expect(!cookiestore.observableFor("http://example.test/page", cookie, .strict_or_less));
+    try testing.expect(cookiestore.observableFor("http://localhost/page", cookie, .strict_or_less, null));
+    try testing.expect(cookiestore.observableFor("https://localhost/page", cookie, .strict_or_less, null));
+    try testing.expect(!cookiestore.observableFor("http://example.test/page", cookie, .strict_or_less, null));
 }

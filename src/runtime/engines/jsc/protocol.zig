@@ -102,6 +102,9 @@ pub const capabilities: engine.Capabilities = .{
     .inspector_protocol = .unsupported,
     // No heap limit in JavaScriptCore's public C API.
     .memory_limit = .unsupported,
+    // No time zone in it either: WTF's setTimeZoneOverride is private, and one
+    // for the process.
+    .system_time_zone = .unsupported,
 };
 
 /// No engine is linked yet: every operation answers without one.
@@ -196,6 +199,10 @@ pub fn requestGarbageCollection(_: *Agent) void {}
 // TODO(protocol): JSGarbageCollect(ctx) once the adapter keeps a context per
 // agent; nothing to hint until then.
 pub fn notifyMemoryPressure(_: *Agent, _: engine.MemoryPressure) void {}
+/// Gated: no caller compiles it here.
+pub fn setSystemTimeZone(_: *Agent, _: ?*engine.TabScope, _: ?[]const u8) engine.SystemTimeZoneError!void {
+    return error.InvalidTimeZone;
+}
 
 // 4.2 Realms
 /// TODO (once linked): honour `secure_context` - a realm made with false
