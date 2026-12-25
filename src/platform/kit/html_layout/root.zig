@@ -125,6 +125,11 @@ pub const DocumentLayout = struct {
     /// Those of what is in more size containers than what the round of a pass
     /// reads (incremental.zig `relayout`), until it ends.
     postponed: std.ArrayList(Report) = .empty,
+    /// The nodes with no box that a round of the pass found with another style than
+    /// the boxes around them are made with, in a document with size containers: the
+    /// source has answered then, and their own reports may be a later round's
+    /// (incremental.zig `unboxedMoved`). In `scratch`.
+    unboxed_moved: std.AutoHashMapUnmanaged(u64, void) = .empty,
     /// The reports' `alone` are known, for all the rounds of the pass.
     children_planned: bool = false,
     /// The pass makes the boxes of what is in a size container, from the source
@@ -656,6 +661,7 @@ pub const Layout = struct {
     fn forgetReports(doc: *DocumentLayout) void {
         doc.reports.clearRetainingCapacity();
         doc.postponed.clearRetainingCapacity();
+        doc.unboxed_moved = .empty;
         doc.reports_overflowed = false;
         doc.children_planned = false;
     }
