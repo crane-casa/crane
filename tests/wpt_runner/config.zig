@@ -766,6 +766,39 @@ fn hasWptTree(io: std.Io) bool {
     return true;
 }
 
+test "every folder of the web tests is named in tools/wpt_subset.py, in or out" {
+    // Upstream makes a folder for each new part of the platform. One that nobody names stands in no list and in no figure: 179 of them did
+    // until December 2026, import-maps/ and pointerevents/ among them.
+    const testing = std.testing;
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const io = testing.io;
+    if (!hasWptTree(io)) {
+        std.debug.print("folders of the web tests: no WPT tree at {s}: skipped\n", .{wpt_root});
+        return error.SkipZigTest;
+    }
+    const worklist = try std.Io.Dir.cwd().readFileAlloc(io, worklist_path, arena, .limited(16 << 20));
+    const script = try std.Io.Dir.cwd().readFileAlloc(io, "tools/wpt_subset.py", arena, .limited(16 << 20));
+    var dir = try std.Io.Dir.cwd().openDir(io, wpt_root, .{ .iterate = true });
+    defer dir.close(io);
+    var folders: usize = 0;
+    var wrong: usize = 0;
+    var entries = dir.iterate();
+    while (try entries.next(io)) |entry| {
+        // "." begins what is git's and the server's, "_" what a tool of WPT's makes in a checkout.
+        if (entry.kind != .directory or entry.name[0] == '.' or entry.name[0] == '_') continue;
+        folders += 1;
+        const in = std.mem.indexOf(u8, worklist, try std.fmt.allocPrint(arena, "\n{s}/", .{entry.name})) != null;
+        const out = std.mem.indexOf(u8, script, try std.fmt.allocPrint(arena, "\n    '{s}': ", .{entry.name})) != null;
+        if (in != out) continue;
+        std.debug.print("{s}/ {s}\n", .{ entry.name, if (in) "is in the worklist and in OUT_FOLDERS" else "is named nowhere: give it a row of INCLUDE or of OUT_FOLDERS, with the reason" });
+        wrong += 1;
+    }
+    try testing.expectEqual(@as(usize, 0), wrong);
+    try testing.expect(folders > 0);
+}
+
 test "every Crane test the worklist lists is a test by WPT's rules, and no helper" {
     const testing = std.testing;
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
