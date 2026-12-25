@@ -419,9 +419,14 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
 /// (5.2: "the sum of the grid container's track sizes (including gutters) in the
 /// appropriate axis, when the grid is sized under a max-content constraint").
 pub noinline fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!block.Intrinsic {
+    const box = ctx.tree.get(index);
+    // Items that go down its columns make as many of those as its rows make necessary, which
+    // may be as many as its height has room for.
+    const height = if (repeats(box, 1)) block.definiteHeight(ctx, index) else null;
+    const around: [2]?f64 = if (ctx.known.box == index) ctx.known.around else .{ null, if (isByRoom(box, 1)) block.definiteHeight(ctx, box.parent) else null };
     const scratch = try ctx.scratch.enter();
     defer scratch.leave();
-    const grid = try Grid.begin(ctx, index, scratch, .{ null, null }, .{ if (ctx.known.box == index) ctx.known.around else null, null }, .first);
+    const grid = try Grid.begin(ctx, index, scratch, .{ null, height }, around, .first);
     grid.constraint = .least;
     while (true) switch (try grid.next()) {
         .widths => grid.answer = try block.intrinsicOuter(ctx, grid.current.box),
@@ -430,13 +435,19 @@ pub noinline fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!blo
     };
 }
 
-/// Whether how wide the contents of grid container `box` are is of how wide the box is that it
-/// is in: as many columns as a limit in percent has room for (7.2.3.2). Who else asks for that
-/// width has none that this could be of.
-pub fn isByRoom(box: *const Box) bool {
+/// Whether `box` is a grid container that has as many tracks on side `s` as there is room for
+/// (`repeat(auto-fill)` and `repeat(auto-fit)`, 7.2.3.2).
+fn repeats(box: *const Box, s: usize) bool {
     const definition = (if (box.isGridContainer()) box.style.grid else null) orelse return false;
-    const columns = if (box.style.writing_mode == .horizontal_tb) &definition.columns else &definition.rows;
-    return columns.repeat_count != 0 and (box.style.min_width.has_percent or box.style.max_width.has_percent);
+    const tracks = if ((s == 0) == (box.style.writing_mode == .horizontal_tb)) &definition.columns else &definition.rows;
+    return tracks.repeat_count != 0;
+}
+
+/// ... and how many those are is of how large the box is on that side that it is in: a limit
+/// of its own is in percent.
+pub fn isByRoom(box: *const Box, s: usize) bool {
+    const style = box.style;
+    return (if (s == 0) style.min_width.has_percent or style.max_width.has_percent else style.min_height.has_percent or style.max_height.has_percent) and repeats(box, s);
 }
 
 /// Whether `index` is an item that is as high as its area where nothing else says how high
