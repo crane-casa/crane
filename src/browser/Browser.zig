@@ -375,6 +375,9 @@ pub const Browser = struct {
     /// The debugger asked its paused message loop to end
     /// (quitMessageLoopOnPause).
     debugger_quit: bool = false,
+    /// The tab whose script the debugger has paused, while its message loop
+    /// runs.
+    debugged_tab: ?TabId = null,
     /// Host evaluations awaiting a promise (`evaluateInTab` with
     /// await_promise): each is told its result when the promise settles, or
     /// that the Browser ended first.
@@ -2980,10 +2983,12 @@ pub const Browser = struct {
     /// (third_party/blink/renderer/core/inspector/main_thread_debugger.cc;
     /// BSD-3, reproduced, not copied).
     fn inspectorRunMessageLoopOnPause(client_host: ?*anyopaque, group: engine.InspectorGroup) void {
-        _ = group;
         const self: *Browser = @ptrCast(@alignCast(client_host orelse return));
         const pause = self.scope.of(runtime.BrowserPause) catch return;
         self.debugger_quit = false;
+        const outer = self.debugged_tab;
+        self.debugged_tab = tabOfInspectorGroup(group);
+        defer self.debugged_tab = outer;
         const Quit = struct {
             fn met(context: *anyopaque) bool {
                 const browser: *Browser = @ptrCast(@alignCast(context));

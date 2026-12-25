@@ -939,9 +939,10 @@ pub const DetachTask = struct {
 };
 
 /// Target.closeTarget is to close a tab, once the script that runs has ended: what
-/// that script may stand in ends, which is window.open(), waiting for the tab or in a
-/// script of it (Browser.waitForRelease). A session message, for that runs nothing
-/// else.
+/// that script may stand in ends. That is window.open(), waiting for the tab or in a
+/// script of it (Browser.waitForRelease), and the debugger's pause in the tab, which
+/// ends with the tab's sessions, as Chrome's does. A session message, for each of
+/// the two runs nothing else.
 pub const TabClosesTask = struct {
     side: *BrowserSide,
     tab: host_bridge.TabId,
@@ -956,6 +957,13 @@ pub const TabClosesTask = struct {
         const task: *TabClosesTask = @ptrCast(@alignCast(context.?));
         defer drop(context);
         _ = host_bridge.endOpenWaits(browser, task.tab);
+        if (!host_bridge.standsAtBreakpoint(browser, task.tab)) return;
+        var on_it: [16]*PageSession = undefined;
+        while (true) {
+            const count = task.side.sessionsOn(task.tab, &on_it);
+            if (count == 0) return;
+            for (on_it[0..count]) |session| session.endWithBrowser();
+        }
     }
 
     fn drop(context: ?*anyopaque) void {

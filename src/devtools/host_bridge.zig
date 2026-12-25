@@ -211,6 +211,12 @@ pub fn endOpenWaits(b: *Browser, tab: TabId) bool {
     return false;
 }
 
+/// Browser thread. Whether the debugger has paused a script of `tab`.
+pub fn standsAtBreakpoint(b: *const Browser, tab: TabId) bool {
+    if (comptime @hasField(Browser, "debugged_tab")) return b.debugged_tab == tab;
+    return false;
+}
+
 /// Browser thread. Make `tab` the active one (Target.activateTarget).
 pub fn activateTab(b: *Browser, tab: TabId) !void {
     if (comptime @hasDecl(Browser, "activateTab")) return b.activateTab(tab);
