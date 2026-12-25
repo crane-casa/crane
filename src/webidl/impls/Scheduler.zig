@@ -223,7 +223,9 @@ const Posted = struct {
         }
     }
 
-    /// The delay is over: "if signal is null or signal is not aborted, then run enqueueSteps" (an abort took this one away).
+    /// The delay is over: "if signal is null or signal is not aborted, then run enqueueSteps" (an abort took this one away). They run at
+    /// that moment, and not in a task of the timer task source: this one's place among the page's timers and messages is the one that
+    /// the end of its delay gives it, and nothing that comes later is in front of it (GitHub #1190).
     fn delayIsOver(data: *anyopaque) void {
         const self: *Posted = @ptrCast(@alignCast(data));
         self.timeout = .none;
@@ -253,7 +255,7 @@ const Posted = struct {
     }
 };
 
-const window_steps: window_documents.TimeoutSteps = .{ .completed = Posted.delayIsOver, .cleared = Posted.delayDropped, .dropped = Posted.delayDropped };
+const window_steps: window_documents.TimeoutSteps = .{ .completed = Posted.delayIsOver, .queues_its_own = true, .cleared = Posted.delayDropped, .dropped = Posted.delayDropped };
 
 /// "Effective priority" (2.4) of a task of `priority`, or of a continuation.
 fn effective(priority: enums.TaskPriority, is_continuation: bool) runtime.ScheduledPriority {

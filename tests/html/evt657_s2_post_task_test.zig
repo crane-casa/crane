@@ -124,16 +124,15 @@ const cases = [_]Case{
         \\// with a delay is queued behind one that has none, whenever that is over.)
         \\const c = new TaskController({ priority: 'background' });
         \\await Promise.all([scheduler.postTask(note('now'), { delay: 0 }), scheduler.postTask(note('soon'), { delay: 1 })]);
-        \\// Beside timers of the page's as long as it is, which are due in the order that they were made in, in one look or in three: one
-        \\// before it, and one after, in front of which it goes, for it is raised by then.
-        \\setTimeout(note('a timer before it'), 15);
+        \\// Beside a timer of the page's that is as long as it is, and was made after it: due in that order, in one look or in two, and it is
+        \\// raised by then. (What is due in one look is asked for on a clock that the page moves: evt657_s5_delay_is_over_test.zig.)
         \\const late = scheduler.postTask(note('late'), { delay: 15, signal: c.signal });
         \\const after = new Promise((done) => setTimeout(() => { order.push('a timer after it'); done(); }, 15));
         \\c.setPriority('user-blocking');
         \\await Promise.all([late, after]);
         \\return order.join(', ');
         ,
-        .answer = "now, soon, a timer before it, late, a timer after it",
+        .answer = "now, soon, late, a timer after it",
     },
     .{
         .what = "one object of each global, that a page may replace",
