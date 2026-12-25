@@ -1,0 +1,129 @@
+//! The figures of a font that CSS's units are made of (CSS Values 4 6.1.1): how high its small letters are (ex) and its capitals (cap), and how
+//! wide its "0" is (ch), in ems. GitHub #1207.
+//!
+//! The font is the first available one of the element's list (CSS Fonts 4 5.1): the first family that is there, one that the page has loaded
+//! (font_loading.zig) or one that the layout measures a text with (platform.textMetrics), so that a box of 80ch holds 80 letters of a font of
+//! one width. A length in one of the units asks, and font-size-adjust's from-font; no other value does, and a page without any pays nothing.
+//!
+//! What the browsers do: Blink asks the first font of the style's fallback list for its SimpleFontData when a length is converted
+//! (CSSToLengthConversionData::FontSizes), and has a bit on each style that did, by which a font that loads finds them
+//! (ComputedStyle::HasFontRelativeUnits, StyleEngine::InvalidateStyleAndLayoutForFontUpdates); Gecko goes over the styles of the document
+//! where any used a font's figures (nsPresContext::UserFontSetUpdated, UsesFontMetricDependentFontUnits), as is done here.
+
+const std = @import("std");
+const css = @import("css");
+const platform = @import("platform");
+const runtime = @import("runtime");
+const engine_mod = @import("engine.zig");
+const font_loading = @import("font_loading.zig");
+const hooks = @import("hooks.zig");
+const invalidation = @import("invalidation.zig");
+const instance_bridge = @import("../instance_bridge.zig");
+
+const Instance = runtime.Instance;
+const Metric = css.font_size_adjust.Metric;
+const View = css.font_request.View;
+
+/// Those of one font, each null where nobody can say it.
+const Figures = std.EnumArray(Metric, ?f64);
+
+/// What was asked for in a document, by the font (`keyOf`), until its fonts are others.
+pub const Known = struct {
+    fonts: std.AutoHashMapUnmanaged(u64, Figures) = .empty,
+    /// `reach`. (By a pointer: a set of fonts has tests of its own, which make no style and are linked without a JavaScript engine.)
+    reaches: *const fn (engine: *engine_mod.StyleEngine, document: *Instance) void,
+
+    pub fn deinit(self: *Known, allocator: std.mem.Allocator) void {
+        self.fonts.deinit(allocator);
+    }
+};
+
+/// The figure `metric` of the first available font of `font`, in `document`, whose style engine is `engine`.
+pub fn of(engine: *engine_mod.StyleEngine, document: *Instance, font: View, metric: Metric) ?f64 {
+    const known = engine.fontFigures() orelse return read(document, font).get(metric);
+    const key = keyOf(font);
+    if (known.fonts.get(key)) |figures| return figures.get(metric);
+    const figures = read(document, font);
+    // (A page has a few fonts. One that makes them without end keeps none of the old.)
+    if (known.fonts.count() >= 256) known.fonts.clearRetainingCapacity();
+    // Without room it is read again.
+    known.fonts.put(engine.allocator, key, figures) catch {};
+    return figures.get(metric);
+}
+
+/// Another font is there, or one has gone or describes itself otherwise: each style that has a length made of a font's figures is stale.
+pub fn moved(document: *Instance) void {
+    const engine = hooks.engineOf(document) orelse return;
+    // No style ever asked.
+    const known = engine.fontFiguresKept() orelse return;
+    known.fonts.clearRetainingCapacity();
+    known.reaches(engine, document);
+}
+
+/// The styles of `document` that have such a length are stale. (No change of the tree says so: a read that was proven before asks again, and an
+/// update is due.)
+pub fn reach(engine: *engine_mod.StyleEngine, document: *Instance) void {
+    if (invalidation.fontFiguresMoved(instance_bridge.getNodeBase(document) orelse return)) engine.stateChangeHandled(document);
+}
+
+fn keyOf(font: View) u64 {
+    var hasher: std.hash.Wyhash = .init(0);
+    for (font.families) |family| switch (family) {
+        .named => |named| {
+            hasher.update(named.name);
+            hasher.update("\x00");
+        },
+        .generic => |generic| hasher.update(&.{ 1, @backingInt(generic) }),
+    };
+    std.hash.autoHash(&hasher, @as(u32, @bitCast(font.weight)));
+    std.hash.autoHash(&hasher, @as(u32, @bitCast(font.stretch_pct)));
+    switch (font.style) {
+        .normal => hasher.update("n"),
+        .italic => hasher.update("i"),
+        .oblique => |angle| std.hash.autoHash(&hasher, @as(u32, @bitCast(angle))),
+    }
+    return hasher.final();
+}
+
+/// CSS Fonts 4 5.1, "first available font": "the first font that would be matched for the U+0020 (space) character".
+fn read(document: *Instance, font: View) Figures {
+    var request: font_loading.MatchRequest = .{ .weight = font.weight, .width = font.stretch_pct };
+    switch (font.style) {
+        .normal => {},
+        .italic => request.style = .italic,
+        .oblique => |angle| {
+            request.style = .oblique;
+            request.angle = angle;
+        },
+    }
+    const set = if (hooks.engineOf(document)) |engine| if (engine.resourceState()) |resources| resources.fontSet() else null else null;
+    for (font.families) |family| switch (family) {
+        .named => |named| {
+            // (Without memory for the search the page's own font is not there.)
+            if (set) |fonts| if (fonts.figuresOf(named.name, request) catch null) |loaded| return figuresOf(loaded.metrics, loaded.scale);
+            if (hooks.textMetrics(document, named.name, .none, font)) |metrics| return figuresOf(metrics, 1);
+        },
+        // What is behind a generic family in a list is never asked: there is a font for each.
+        .generic => |generic| return if (hooks.textMetrics(document, "", layoutGeneric(generic), font)) |metrics| figuresOf(metrics, 1) else .initFill(null),
+    };
+    return if (hooks.textMetrics(document, "", .none, font)) |metrics| figuresOf(metrics, 1) else .initFill(null);
+}
+
+/// CSS Values 4 6.1.1's own for a figure that a font has not: half an em, the ascent, the em. `scale`: how large the font is drawn (CSS Fonts 5
+/// 4.2, size-adjust).
+fn figuresOf(metrics: platform.FontMetrics, scale: f64) Figures {
+    const em = metrics.units_per_em;
+    var figures: Figures = .initFill(null);
+    figures.set(.ex_height, scale * (metrics.x_height.ratio(em) orelse 0.5));
+    figures.set(.cap_height, scale * (metrics.cap_height.ratio(em) orelse @as(f64, metrics.ascent) / @as(f64, @floatFromInt(em))));
+    figures.set(.ch_width, scale * (metrics.zero_advance.ratio(em) orelse 0.5));
+    figures.set(.ic_width, scale * (metrics.ideographic_advance.ratio(em) orelse 1));
+    figures.set(.ic_height, scale * (metrics.ideographic_vertical_advance.ratio(em) orelse 1));
+    return figures;
+}
+
+fn layoutGeneric(generic: css.font_request.Generic) platform.LayoutGenericFamily {
+    return switch (generic) {
+        inline else => |known| @field(platform.LayoutGenericFamily, @tagName(known)),
+    };
+}

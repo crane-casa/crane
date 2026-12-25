@@ -68,7 +68,7 @@ pub const Data = struct {
     fn algorithm(self: *const Data) Algorithm {
         return if (self.descriptors[@backingInt(Descriptor.system)]) |parsed| parsed.algorithm else .symbolic;
     }
-    fn definesStyle(self: *const Data) bool {
+    pub fn definesStyle(self: *const Data) bool {
         const symbols = self.descriptors[@backingInt(Descriptor.symbols)];
         const additive = self.descriptors[@backingInt(Descriptor.additive_symbols)];
         return switch (self.algorithm()) {
@@ -126,8 +126,17 @@ pub const Data = struct {
 };
 
 pub fn fromParsed(allocator: Allocator, rule: *const rules.Rule) Allocator.Error!?Data {
+    return readRule(allocator, rule, true);
+}
+
+/// `fromParsed` for a rule of the browser's own (counter_styles.css), which defines the names that no page's may as well.
+pub fn fromOwn(allocator: Allocator, rule: *const rules.Rule) Allocator.Error!?Data {
+    return readRule(allocator, rule, false);
+}
+
+fn readRule(allocator: Allocator, rule: *const rules.Rule, a_page_s: bool) Allocator.Error!?Data {
     if (!rule.has_block) return null;
-    var result: Data = .{ .allocator = allocator, .name = try parseName(allocator, rule.prelude, true) orelse return null };
+    var result: Data = .{ .allocator = allocator, .name = try parseName(allocator, rule.prelude, a_page_s) orelse return null };
     errdefer result.deinit();
     for (rule.declarations) |declaration| {
         if (declaration.important) continue;
@@ -140,7 +149,7 @@ pub fn fromParsed(allocator: Allocator, rule: *const rules.Rule) Allocator.Error
     return result;
 }
 
-const predefined = [_][]const u8{
+pub const predefined = [_][]const u8{
     "decimal", "decimal-leading-zero", "arabic-indic", "armenian", "upper-armenian", "lower-armenian", "bengali", "cambodian", "khmer", "cjk-decimal", "devanagari", "georgian", "gujarati", "gurmukhi", "hebrew", "kannada", "lao", "malayalam", "mongolian", "myanmar", "oriya", "persian", "lower-roman", "upper-roman", "tamil", "telugu", "thai", "tibetan", "lower-alpha", "lower-latin", "upper-alpha", "upper-latin", "lower-greek", "hiragana", "hiragana-iroha", "katakana", "katakana-iroha", "disc", "circle", "square", "disclosure-open", "disclosure-closed", "cjk-earthly-branch", "cjk-heavenly-stem", "japanese-informal", "japanese-formal", "korean-hangul-formal", "korean-hanja-informal", "korean-hanja-formal", "simp-chinese-informal", "simp-chinese-formal", "trad-chinese-informal", "trad-chinese-formal", "cjk-ideographic", "ethiopic-numeric",
 };
 

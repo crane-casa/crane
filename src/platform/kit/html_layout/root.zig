@@ -294,6 +294,9 @@ pub const Layout = struct {
     /// GitHub #637): what a test reads to see that a change reaching no box
     /// value (a colour) costs no style read in full.
     rechecks: Rechecks = .{},
+    /// How often the metrics of a font were asked for (`Operations.textMetrics`):
+    /// a test's control.
+    metrics_asked: u64 = 0,
     /// The document `ensure` found last, and its layout: the next read of
     /// the same document takes it with no lookup in `documents` (GitHub
     /// #585: a loop of reads asks for one document). Cleared with the
@@ -1211,6 +1214,11 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
 
         pub fn textRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, first: usize, last: usize, allocator: Allocator) platform.Error![]platform.Rect {
             return layoutOf(browser).textRects(document, node, first, last, allocator);
+        }
+
+        pub fn textMetrics(browser: *BrowserPlatform, family: platform.Str, generic: platform.LayoutGenericFamily, request: platform.FontRequest) ?platform.FontMetrics {
+            layoutOf(browser).metrics_asked += 1;
+            return text_metrics.metricsOf(family.slice(), generic, request.weight >= 600);
         }
 
         /// Of no document: nothing is laid out for it.

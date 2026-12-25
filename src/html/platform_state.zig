@@ -213,7 +213,16 @@ pub fn installHooks() void {
         .value = &environmentValue,
         .revision = &environmentRevision,
     });
-    dom.style.hooks.install(.{ .layout_changed = &layoutChanged, .layout_of = &@import("layout_reads.zig").forStyles });
+    dom.style.hooks.install(.{ .layout_changed = &layoutChanged, .layout_of = &@import("layout_reads.zig").forStyles, .text_metrics = &textMetrics });
+}
+
+/// Protocol 6.9 textMetrics, for the lengths that are made of a font's figures (dom.style.font_figures; GitHub #1207).
+fn textMetrics(document: *runtime.Instance, family: []const u8, generic: platform.LayoutGenericFamily, request: platform.FontRequest) ?platform.FontMetrics {
+    if (platform.capabilities.layout == .unsupported) {
+        return null;
+    } else {
+        return platform.textMetrics(of(document.ctx) orelse return null, .from(family), generic, request);
+    }
 }
 
 /// Protocol 6.9 invalidateLayout for a laid-out document's change
