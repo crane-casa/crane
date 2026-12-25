@@ -2282,8 +2282,11 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
     // A document whose style was never read has none cached: the move
     // costs nothing.
     if (!engine.hasActiveSheets()) return true;
-    // Quotation marks are a language's (`quotes: auto`), and are written in boxes.
-    if (reads.pseudo.lang and old != new) if (generated_text.languageMoved(engine)) layout_source.changedIn(document_base, element, .style);
+    // Quotation marks are a language's (`quotes: auto`), and are written in boxes; and so are the places where a line of its text may end.
+    if (reads.pseudo.lang and old != new) {
+        if (generated_text.languageMoved(engine)) layout_source.changedIn(document_base, element, .style);
+        if (engine.rare) |rare| if (rare.language_laid_out) layout_source.languageMoved(document_base, node);
+    }
     // A change made while a style of the document resolves (an animated
     // attribute) is not modelled: Blink skips invalidation in style recalc
     // (StyleEngine::ShouldSkipInvalidationFor).

@@ -27,7 +27,7 @@ globalThis.lineEndRows = [
   ['ab, (cd) 12.', 'word-break: break-all', 'a|b,|(c|d)|1|2.', 'Firefox lets a line begin with the comma'],
   ['日ab本', 'word-break: break-all', '日|a|b|本'],
   // line-break, by the language of the text where it says so.
-  ['<span lang=ja>ニュース々日…‥</span>', 'line-break: loose', 'ニ|ュ|ー|ス|々|日…|‥', 'Firefox lets a line begin with an ellipsis behind an ideograph too'],
+  ['<span lang=ja>ニュース々日…‥</span>', 'line-break: loose', 'ニ|ュ|ー|ス|々|日|…|‥', 'Chrome lets a line end between the two alone'],
   ['<span lang=ja>日〜日</span> <span lang=de>日〜日</span>', 'line-break: normal', '日|〜|日|日〜|日'],
   ['<span lang=zh>日・日！</span> <span lang=ko>日・日！</span>', 'line-break: loose', '日|・|日|！|日・|日！', 'Chrome has it for Korean as for Chinese and Japanese'],
   ['<span lang=ja>日・日！ニュース</span>', 'line-break: strict', '日・|日！|ニュー|ス'],

@@ -2067,6 +2067,11 @@ pub const LayoutStyle = extern struct {
     white_space_collapse: WhiteSpaceCollapse = .collapse,
     text_wrap_mode: TextWrapMode = .wrap,
     word_break: WordBreak = .normal,
+    line_break: LineBreak = .auto,
+    /// The text is in a language that is written in Chinese or Japanese (CSS
+    /// Text 3 Appendix F), in which `line-break: normal` and `loose` allow more:
+    /// said with these two, and with no other.
+    line_break_ideographic: bool = false,
     overflow_wrap: OverflowWrap = .normal,
     direction: Direction = .ltr,
     writing_mode: WritingMode = .horizontal_tb,
@@ -2198,6 +2203,7 @@ pub const LayoutStyle = extern struct {
     pub const WhiteSpaceCollapse = enum(u8) { collapse = 0, preserve = 1, preserve_breaks = 2, preserve_spaces = 3, break_spaces = 4, discard = 5 };
     pub const TextWrapMode = enum(u8) { wrap = 0, nowrap = 1 };
     pub const WordBreak = enum(u8) { normal = 0, break_all = 1, keep_all = 2, break_word = 3 };
+    pub const LineBreak = enum(u8) { auto = 0, loose = 1, normal = 2, strict = 3, anywhere = 4 };
     pub const OverflowWrap = enum(u8) { normal = 0, break_word = 1, anywhere = 2 };
     pub const Direction = enum(u8) { ltr = 0, rtl = 1 };
     pub const WritingMode = enum(u8) { horizontal_tb = 0, vertical_rl = 1, vertical_lr = 2, sideways_rl = 3, sideways_lr = 4 };

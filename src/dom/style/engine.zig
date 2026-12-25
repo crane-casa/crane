@@ -853,6 +853,9 @@ pub const StyleEngine = struct {
         /// The texts of counters, quotation marks and list items' numbers, from the
         /// first that a layout of the document asked for on (generated_text.zig).
         generated_text: ?*generated_text.GeneratedText = null,
+        /// A layout asked for the language of a text, whose `line-break` goes by it
+        /// (layout_source.zig `elementState`).
+        language_laid_out: bool = false,
         /// The figures of the fonts that lengths in ex, cap and ch were made of,
         /// from the first such length on (font_figures.zig).
         font_figures: ?font_figures.Known = null,
@@ -1931,6 +1934,7 @@ pub const StyleEngine = struct {
     pub fn defaultLanguageChanged(self: *StyleEngine, document: *runtime.Instance) void {
         if (self.active == null) return;
         self.moveGeneration(.language);
+        if (self.rare) |rare| if (rare.language_laid_out) if (instance_bridge.getNodeBase(document)) |base| @import("../layout_source.zig").languageMoved(base, base);
         self.askForUpdate(document);
     }
 

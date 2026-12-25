@@ -51,6 +51,7 @@ const held_style = @import("style/held_style.zig");
 const script_timing = @import("script_timing.zig");
 const scroll_events = @import("scroll_events.zig");
 const refcount = @import("refcount.zig");
+const selector_matching = @import("selector_matching.zig");
 const browser_state = @import("browser_state.zig");
 const document_internals = @import("document_internals.zig");
 const character_data = @import("character_data.zig");
@@ -497,7 +498,7 @@ const NumberedStyle = struct {
 
     const Adapted = struct {
         pub fn hash(_: Adapted, asked: Asked) u32 {
-            var out: u64 = @as(u5, @bitCast(asked.state));
+            var out: u64 = @as(u6, @bitCast(asked.state));
             inline for (layout_groups) |g| out = (std.math.rotl(u64, out, 23) ^ @intFromPtr(asked.style.slots[g.group])) *% 0x9e3779b97f4a7c15;
             return @truncate(out >> 32);
         }
@@ -1188,10 +1189,16 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         out.picker_open = now.picker_open;
         out.details = now.details;
         out.details_open = now.details_open;
+        out.line_break_ideographic = now.line_break_ideographic;
         out.size_container = source.holdsSize(held.style);
         // What was answered is the layout's now (`styleChanged`).
         if (state) |s| s.layout.answered(now.bits());
-    } else if (state) |s| s.layout.answeredPseudo(@tagName(resolved.pseudo));
+    } else {
+        if (breaksByLanguage(held.style)) if (bridge.getNodeBase(resolved.node)) |node| {
+            out.line_break_ideographic = isIdeographic(node);
+        };
+        if (state) |s| s.layout.answeredPseudo(@tagName(resolved.pseudo));
+    }
     return true;
 }
 
@@ -1293,7 +1300,7 @@ fn mayDiffer(state: *const element_style.ElementStyle, computed: *const Computed
 
 /// What an element's box takes from HTML's state rather than its style
 /// (`elementState`).
-const ElementState = packed struct(u5) {
+const ElementState = packed struct(u6) {
     line_if_empty: bool = false,
     base_select: bool = false,
     picker_open: bool = false,
@@ -1301,6 +1308,8 @@ const ElementState = packed struct(u5) {
     /// change. Another's is another style (`NumberedStyle`).
     details: bool = false,
     details_open: bool = false,
+    /// Not in `bits` either: a language that moves says so (`languageMoved`).
+    line_break_ideographic: bool = false,
 
     fn bits(self: ElementState) element_style.ElementStyle.LayoutRead.State {
         return .{ .line_if_empty = self.line_if_empty, .base_select = self.base_select, .picker_open = self.picker_open, .details_open = self.details_open };
@@ -1310,7 +1319,8 @@ const ElementState = packed struct(u5) {
 /// What an element's box takes from HTML's state rather than its style: an
 /// editing host's line (`lineIfEmpty`); a customizable select (appearance:
 /// base-select) lays out its children, its picker's while it matches :open;
-/// and what a details element shows beside its first summary while it is open.
+/// what a details element shows beside its first summary while it is open; and
+/// for the two values of line-break that go by it, the language of its text.
 fn elementState(source: *Source, element: *runtime.Instance, computed: *const ComputedStyle) ElementState {
     const node = bridge.getNodeBase(element) orelse return .{};
     const data = element_data.ofNode(node) orelse return .{};
@@ -1322,7 +1332,72 @@ fn elementState(source: *Source, element: *runtime.Instance, computed: *const Co
         out.details = true;
         out.details_open = details_contents.isOpen(node);
     }
+    out.line_break_ideographic = breaksByLanguage(computed) and isIdeographic(node);
     return out;
+}
+
+/// Whether where a line of the text of this style ends goes by its language (CSS Text 3 5.2).
+fn breaksByLanguage(computed: *const ComputedStyle) bool {
+    return switch ((Read{ .style = computed }).keyword(.line_break)) {
+        .normal, .loose => true,
+        else => false,
+    };
+}
+
+/// Whether the text of the element `node` is in a language that is written in Chinese or Japanese. The document hears of a language that moves from
+/// now on. (Without memory for that note it does not.)
+fn isIdeographic(node: *NodeBase) bool {
+    if (documentOf(node)) |document| if (style_hooks.engineOf(document)) |engine| if (engine.ensureRare()) |rare| {
+        rare.language_laid_out = true;
+    } else |_| {};
+    return writtenInIdeographs(selector_matching.languageOf(node));
+}
+
+fn documentOf(node: *NodeBase) ?*Instance {
+    return (node.getNodeDocument() orelse return null).registeredInstance();
+}
+
+/// The language of `root`, an element or the Document, and of what is in it and says none of its own is another one: each text whose
+/// `line-break` goes by its language is told to the layout. Asked only where one was laid out (`StyleEngine.Rare.language_laid_out`).
+pub fn languageMoved(document_base: *NodeBase, root: *NodeBase) void {
+    var walk = @import("tree_helpers.zig").ShadowIncludingWalk.init(root);
+    while (walk.next()) |node| {
+        if (node.node_type != NodeBase.ELEMENT_NODE) continue;
+        const state = element_style.existingOfNode(node) orelse continue;
+        const cached = state.cached orelse continue;
+        const asks = breaksByLanguage(cached.style) or for (state.pseudo.items) |*p| {
+            if (breaksByLanguage(p.cached.style)) break true;
+        } else false;
+        if (!asks) continue;
+        state.layout.own = true;
+        for (state.pseudo.items) |*p| state.layout.markPseudo(p.name);
+        changedIn(document_base, node.registeredInstance() orelse continue, .style);
+    }
+}
+
+/// CSS Text 3 Appendix F: whether a language is written in Chinese or Japanese, by the script that its tag names or else by the most common one of
+/// the language.
+fn writtenInIdeographs(tag: []const u8) bool {
+    var parts = std.mem.splitScalar(u8, tag, '-');
+    const language = parts.first();
+    // (A tag has one script subtag, of four letters, before its region: BCP 47 2.2.3. "x" begins what is private.)
+    if (language.len == 1) return false;
+    while (parts.next()) |part| {
+        if (part.len == 1) break;
+        if (part.len != 4 or !std.ascii.isAlphabetic(part[0])) continue;
+        return isOneOf(part, &.{ "hant", "hans", "hani", "hanb", "bopo", "jpan", "hira", "kana", "hrkt" });
+    }
+    return isOneOf(language, &.{ "zh", "ja", "yue", "wuu", "cmn", "hak", "nan", "gan", "hsn", "lzh" });
+}
+
+fn isOneOf(tag: []const u8, some: []const []const u8) bool {
+    for (some) |one| if (std.ascii.eqlIgnoreCase(tag, one)) return true;
+    return false;
+}
+
+test "a language is written in Chinese or Japanese by its script, or by its own" {
+    for ([_][]const u8{ "ja", "JA-jp", "zh", "zh-Hant-TW", "yue-HK", "ko-Hani", "en-Jpan" }) |tag| try std.testing.expect(writtenInIdeographs(tag));
+    for ([_][]const u8{ "", "en", "de-CH", "ko", "ja-Latn", "zh-Latn-CN-pinyin", "x-hani", "jam" }) |tag| try std.testing.expect(!writtenInIdeographs(tag));
 }
 
 /// Whether `element`'s box keeps a line when it has none: an empty editing
@@ -1615,7 +1690,7 @@ pub const layout_longhands = [_]Longhand{
     .container_type,           .overflow_clip_margin, .overlay,            .baseline_source,
     .table_layout,             .flex_direction,       .flex_wrap,          .column_gap,
     .list_style_type,          .list_style_image,     .counter_reset,      .counter_increment,
-    .counter_set,              .quotes,
+    .counter_set,              .quotes,               .line_break,
 };
 
 const Longhand = css.properties.Longhand;
@@ -1862,11 +1937,24 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         .break_word => .break_word,
         else => .normal,
     };
+    out.line_break = switch (computed.keyword(.line_break)) {
+        .loose => .loose,
+        .normal => .normal,
+        .strict => .strict,
+        .anywhere => .anywhere,
+        else => .auto,
+    };
     out.overflow_wrap = switch (computed.keyword(.overflow_wrap)) {
         .break_word => .break_word,
         .anywhere => .anywhere,
         else => .normal,
     };
+    // CSS Text 3 5.1: "the same effect as word-break: normal and overflow-wrap: anywhere, regardless of the actual value of the overflow-wrap
+    // property".
+    if (out.word_break == .break_word) {
+        out.word_break = .normal;
+        out.overflow_wrap = .anywhere;
+    }
     out.direction = if (computed.keyword(.direction) == .rtl) .rtl else .ltr;
     out.writing_mode = switch (computed.keyword(.writing_mode)) {
         .vertical_rl => .vertical_rl,

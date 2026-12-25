@@ -16,14 +16,26 @@ fn ends() !void {
     const answer = try page.evaluate("lineEnds()");
     defer testing.allocator.free(answer);
     try testing.expectEqualStrings("ok", answer);
-    // A page's text gets another language: its own, that of an element around it, or the one that the page says it is written in.
+    // A box as wide as its letters to a 64th of a px holds them: five of 12.0024 px in 60 px, and not in 59.95 px. And a word that has no room on
+    // a line of its own, under each value that lets it be taken apart (GitHub #1206).
+    const tight = try page.evaluate(
+        \\(() => { const p = document.createElement('p'); document.body.append(p); const word = 'a'.repeat(10), long = 'a'.repeat(12);
+        \\  const lines = (text, style) => { p.textContent = text; p.style.cssText = 'font: 20px/20px "Courier New"; margin: 0; width: 60px; ' + style; return p.getBoundingClientRect().height / 20; };
+        \\  return [lines(word, 'overflow-wrap: break-word'), lines(word, 'overflow-wrap: break-word; width: 59.95px'), lines(word, 'word-break: break-all'), lines(word, 'line-break: anywhere'),
+        \\    lines(long, 'overflow-wrap: break-word'), lines(long, 'overflow-wrap: anywhere'), lines(long, 'word-break: break-word'), lines('aa ' + long, 'line-break: anywhere'), lines('aa ' + long, 'word-break: break-all')].join(' '); })()
+    );
+    defer testing.allocator.free(tight);
+    try testing.expectEqualStrings("2 3 2 2 3 3 3 3 3", tight);
+    // A page's text gets another language: its own, that of an element around it, or the one that the page says it is written in. And so does
+    // what CSS writes there.
     const moved = try page.evaluate(
-        \\(() => { const p = document.createElement('p'); p.style.cssText = 'font: 20px/20px Arial; width: 0; margin: 0; line-break: normal'; p.innerHTML = '<b>日〜日</b>'; document.body.append(p);
-        \\  const lines = () => p.getBoundingClientRect().height / 20, is = [lines()]; p.lang = 'ja'; is.push(lines()); p.lang = 'fr'; is.push(lines()); document.documentElement.lang = 'zh'; is.push(lines()); p.removeAttribute('lang'); is.push(lines());
-        \\  document.documentElement.removeAttribute('lang'); is.push(lines()); const meta = document.createElement('meta'); meta.httpEquiv = 'content-language'; meta.content = 'ja'; document.head.append(meta); is.push(lines()); return is.join(' '); })()
+        \\(() => { const box = document.createElement('div'); box.style.cssText = 'font: 20px/20px Arial; width: 0; line-break: normal'; box.innerHTML = '<style>.k::before { content: "日〜日" }</style><p style="margin: 0"><b>日〜日</b></p><p style="margin: 0" class=k></p>'; document.body.append(box);
+        \\  const [p, k] = box.querySelectorAll('p'), is = [], lines = () => is.push([p, k].map((e) => e.getBoundingClientRect().height / 20).join('/')); lines();
+        \\  box.lang = 'ja'; lines(); box.lang = 'fr'; lines(); document.documentElement.lang = 'zh'; lines(); box.removeAttribute('lang'); lines(); document.documentElement.removeAttribute('lang'); lines();
+        \\  const meta = document.createElement('meta'); meta.httpEquiv = 'content-language'; meta.content = 'ja'; document.head.append(meta); lines(); return is.join(' '); })()
     );
     defer testing.allocator.free(moved);
-    try testing.expectEqualStrings("2 3 2 2 3 2 3", moved);
+    try testing.expectEqualStrings("2/2 3/3 2/2 2/2 3/3 2/2 3/3", moved);
 }
 
 test "a line ends between two characters where CSS and Unicode have it" {
