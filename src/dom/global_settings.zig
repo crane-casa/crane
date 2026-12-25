@@ -164,6 +164,19 @@ pub const Settings = struct {
     clear_timer: ?*const fn (global: *runtime.Instance, id: i32) void = null,
 };
 
+/// Whether the origin of `global`'s settings object is its top-level origin: the
+/// page's own documents and workers, not a frame of another origin. False where
+/// either is opaque or unknown: two of those are no one origin.
+pub fn hasTopLevelOrigin(global: *runtime.Instance) error{OutOfMemory}!bool {
+    const settings = of(global) orelse return false;
+    const allocator = global.ctx.allocator;
+    const top = (try topLevelOriginOf(global)) orelse return false;
+    defer allocator.free(top);
+    const own = settings.origin(global) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else false;
+    defer allocator.free(own);
+    return std.mem.eql(u8, top, own);
+}
+
 /// `global`'s settings object's storage key for non-storage purposes,
 /// serialized (`Settings.storage_key`): BORROWED from the global. Null where
 /// its kind keeps none - a global no Browser made, a kind with no hook.

@@ -8,7 +8,9 @@
 //! no host NotificationBackend from src/platform/ is wired into the browser.
 //! The notifications permission state is what a client that drives the browser
 //! has set (CDP Browser.grantPermissions, WebDriver's Set Permission), else its
-//! default ("prompt", read as "default"). Without a grant the constructor's
+//! default ("prompt", read as "default"). A page that asks for the permission
+//! (requestPermission) and has no client's word is denied, for there is nobody to
+//! ask, and the origin keeps that answer. Without a grant the constructor's
 //! in-parallel steps fire `error` (3.2 step 5.1); with one the notification show
 //! steps do not run, and the list of notifications never holds one - so close()
 //! aborts at its first step.
@@ -27,6 +29,8 @@ const webidl = @import("webidl");
 const engine = @import("engine");
 const permissions = @import("permissions");
 const Notification = interfaces.Notification;
+
+const log = std.log.scoped(.notification);
 
 pub const State = Notification.State;
 
@@ -111,26 +115,73 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 
 /// The getting the notifications permission state steps (2.10): the
 /// permission state for "notifications", with "prompt" read as "default".
-/// No host decides it yet (the module comment): it is what the Browser's
-/// permission store has for `realm`'s permission key, and "prompt" with none.
 fn notificationsPermissionState(realm: runtime.Context) enums.NotificationPermission {
-    return switch (overriddenPermission(realm) orelse .prompt) {
+    return read(currentPermission(realm).state);
+}
+
+fn read(state: permissions.PermissionState) enums.NotificationPermission {
+    return switch (state) {
         .granted => ._granted_,
         .denied => ._denied_,
         .prompt => ._default_,
     };
 }
 
-fn overriddenPermission(realm: runtime.Context) ?permissions.PermissionState {
+/// The permission state of "notifications" (Permissions 5.1) for `realm`'s
+/// settings object, and whether somebody has said so.
+/// No host decides it yet (the module comment): it is what the Browser's
+/// permission store has for the settings object's permission key, its top-level
+/// origin, and the default with none (`permissions.query.defaultStateOf`).
+const Permission = struct { state: permissions.PermissionState, said: bool = false };
+
+fn currentPermission(realm: runtime.Context) Permission {
+    const dom = @import("dom");
+    const global = relevantGlobal(realm) orelse return .{ .state = .denied };
+    const settings = dom.global_settings.of(global) orelse return .{ .state = .denied };
+    // 2. "If settings is a non-secure context, return "denied"", whatever is
+    //    in the store.
+    if (!settings.is_secure_context(global)) return .{ .state = .denied };
+    if (storedPermission(realm, global) catch return .{ .state = .denied }) |state| return .{ .state = state, .said = true };
+    return .{ .state = permissions.query.defaultStateOf(.notifications, true, dom.global_settings.hasTopLevelOrigin(global) catch false) };
+}
+
+fn storedPermission(realm: runtime.Context, global: *runtime.Instance) error{OutOfMemory}!?permissions.PermissionState {
     const scope = realm.browserScope() orelse return null;
     const store = scope.existing(permissions.BrowserStore) orelse return null;
-    const global = relevantGlobal(realm) orelse return null;
-    const settings = @import("dom").global_settings.of(global) orelse return null;
-    const top_level_origin = settings.top_level_origin orelse return null;
-    // The settings hooks allocate with the global's allocator.
-    const key = (top_level_origin(global) catch return null) orelse return null;
+    const key = (try @import("dom").global_settings.topLevelOriginOf(global)) orelse return null;
     defer global.ctx.allocator.free(key);
     return store.get(key, .simple(.notifications));
+}
+
+/// "Request permission to use" "notifications" (Permissions 5.2), for `realm`'s
+/// settings object.
+///
+/// Step 3, "ask the user for express permission", has nobody to ask in a browser
+/// without a window, and Chrome's headless answer is taken: "denied", and the
+/// origin's from then on (steps 5 to 7), so that a page is not asked again to ask
+/// again. Push is the same permission, here as in Browser.setPermission. A
+/// client that says outright that the permission is "prompt" has the page told
+/// what a user who lets the question stand tells it, "default" - which the steps
+/// have no word for, and Chrome's page hears.
+fn requestedPermission(realm: runtime.Context) permissions.PermissionState {
+    // 1-2. The current state, unless it is "prompt".
+    const now = currentPermission(realm);
+    if (now.said or now.state != .prompt) return now.state;
+    // 4-7. Denied, and a permission store entry that says so. Where there is
+    // no memory to keep it the page is denied all the same.
+    keepDenied(realm) catch {};
+    // 8. Return current state.
+    return .denied;
+}
+
+fn keepDenied(realm: runtime.Context) !void {
+    const global = relevantGlobal(realm) orelse return;
+    const scope = realm.browserScope() orelse return;
+    const key = (try @import("dom").global_settings.topLevelOriginOf(global)) orelse return;
+    defer global.ctx.allocator.free(key);
+    const store = try scope.of(permissions.BrowserStore);
+    // The statuses that pages have of it hear the change, each on its thread.
+    for ([_]permissions.PermissionDescriptor{ .simple(.notifications), .push(true), .push(false) }) |descriptor| (try store.answer(key, descriptor, .denied)).release();
 }
 
 /// `instance`'s relevant global object, from its realm record.
@@ -592,9 +643,105 @@ pub fn call_close(instance: *runtime.Instance) anyerror!void {
     _ = instance;
 }
 
-/// Operation: requestPermission
+/// Notification.requestPermission(deprecatedCallback) (3.3)
+/// https://notifications.spec.whatwg.org/#dom-notification-requestpermission
 pub fn call_static_requestPermission(instance: *runtime.Instance, deprecatedCallback: webidl.Opt(callbacks.NotificationPermissionCallback)) anyerror!runtime.JSValue {
-    _ = instance;
-    _ = deprecatedCallback;
-    return error.NotImplemented;
+    // 1. Let global be the current global object. (The window that the
+    //    Notification asked is of: its realm's.)
+    const realm = instance.ctx;
+    // BORROWED for the call: kept before anything can fail.
+    const callback: ?engine.CallbackFunction = if (deprecatedCallback.was_passed) deprecatedCallback.value.keep() else null;
+    errdefer if (callback) |kept| kept.release();
+    // 2. Let promise be a new promise in this's relevant Realm.
+    var capability = try engine.createPromise(realm);
+    errdefer engine.releasePromiseCapability(&capability);
+    engine.promiseAnswerComes(&capability);
+    const promise = try engine.retainValue(realm, capability.promiseValue().?);
+    errdefer promise.release();
+    const request = try realm.allocator.create(PermissionRequest);
+    request.* = .{ .allocator = realm.allocator, .realm = realm, .capability = capability, .callback = callback };
+    // 3. Run these steps in parallel: a step of the page's own event loop, which
+    //    its script does not see the state change before.
+    request.queue(&PermissionRequest.ask);
+    // 4. Return promise.
+    return promise.take();
 }
+
+/// What requestPermission() leaves to its in-parallel steps and their task. It
+/// holds no object of the page's but the callback and the promise, OWNED.
+const PermissionRequest = struct {
+    allocator: std.mem.Allocator,
+    realm: runtime.Context,
+    capability: engine.PromiseCapability,
+    callback: ?engine.CallbackFunction,
+    answer: enums.NotificationPermission = ._denied_,
+
+    /// On the DOM manipulation task source, given to a removed frame's window too
+    /// (runtime.global_tasks.queueAnswer; GitHub #156). No loop - a context built
+    /// for tests - runs `step` now.
+    fn queue(self: *PermissionRequest, step: *const fn (?*anyopaque) void) void {
+        runtime.global_tasks.queueAnswer(self.realm, .dom_manipulation, step, self, &drop) catch step(self);
+    }
+
+    fn ask(data: ?*anyopaque) void {
+        const self: *PermissionRequest = @ptrCast(@alignCast(data.?));
+        // 3.1. Let permissionState be the result of requesting permission to use
+        //      "notifications".
+        self.answer = read(requestedPermission(self.realm));
+        // 3.2. Queue a global task on the DOM manipulation task source given
+        //      global to run these steps:
+        self.queue(&tell);
+    }
+
+    fn tell(data: ?*anyopaque) void {
+        const self: *PermissionRequest = @ptrCast(@alignCast(data.?));
+        defer self.deinit();
+        // Nobody calls into a window whose frame has gone; its promise is answered.
+        engine.runTaskInRealm(self.realm, steps, self) catch {
+            _ = runtime.global_tasks.answerInRealm(self.realm, resolve, self);
+        };
+    }
+
+    fn steps(data: ?*anyopaque) void {
+        const self: *PermissionRequest = @ptrCast(@alignCast(data.?));
+        // 3.2.1. If deprecatedCallback is given, then invoke deprecatedCallback
+        //        with « permissionState » and "report".
+        if (self.callback) |*callback| self.call(callback);
+        // 3.2.2. Resolve promise with permissionState.
+        resolve(self);
+    }
+
+    fn call(self: *PermissionRequest, callback: *const engine.CallbackFunction) void {
+        const returned = callbacks.call.NotificationPermissionCallback.invoke(self.realm, callback, .undefined, .{ .permission = self.answer }, .{
+            .report = @import("html").report_exception.realmReporter(self.realm),
+        }, self.allocator) catch |err| {
+            log.debug("requestPermission: the callback was not invoked: {s}", .{@errorName(err)});
+            return;
+        };
+        switch (returned) {
+            .normal => |held| held.release(self.allocator),
+            .throw => |thrown| thrown.release(),
+        }
+    }
+
+    fn resolve(data: ?*anyopaque) void {
+        const self: *PermissionRequest = @ptrCast(@alignCast(data.?));
+        engine.resolvePromise(&self.capability, .fromStringRef(switch (self.answer) {
+            ._granted_ => "granted",
+            ._denied_ => "denied",
+            ._default_ => "default",
+        })) catch {};
+    }
+
+    /// Never run: its loop ended.
+    fn drop(data: ?*anyopaque) void {
+        const self: *PermissionRequest = @ptrCast(@alignCast(data.?));
+        self.deinit();
+    }
+
+    fn deinit(self: *PermissionRequest) void {
+        if (self.callback) |callback| callback.release();
+        engine.releasePromiseCapability(&self.capability);
+        self.allocator.destroy(self);
+    }
+};
