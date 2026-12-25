@@ -42,6 +42,9 @@ pub const UserPromptInfo = @import("html").simple_dialogs.Info;
 /// A tab: its top-level traversable's browsing context id (process-unique,
 /// kept for its life; the BiDi navigable id, the source of CDP's target id).
 pub const TabId = u64;
+/// Who opened a tab: the tab whose page did, and the navigable in it - the
+/// page's own, or a frame's.
+pub const OpenedBy = @import("html").window.browsing_context.OpenedBy;
 
 /// Who made a top-level traversable.
 pub const MadeBy = enum {
@@ -138,6 +141,8 @@ pub const Event = union(enum) {
         tab: TabId,
         /// The traversable whose page opened it, while that is not noopener.
         opener: ?TabId = null,
+        /// Who opened it, noopener or not; null for one the host made.
+        opened_by: ?OpenedBy = null,
         made_by: MadeBy,
         /// The URL its first navigation will go to ("about:blank" when it
         /// stays on its initial document). BORROWED for the call.

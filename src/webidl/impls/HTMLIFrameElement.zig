@@ -11117,7 +11117,8 @@ fn createAuxiliaryNavigable(
     // made, with its opener unless noopener, and where its first navigation
     // goes.
     observer.notify(browsing_context.navigables, .{ .navigable_id = browsing_context.id, .event = .{ .navigable_created = .{
-        .opener_id = if (noopener) null else opener_bc.id,
+        .opener_id = if (noopener) null else opener_bc.getTop().id,
+        .opened_by = browsing_context.opened_by,
         .created_by = .page,
         .url = first_url,
     } } });

@@ -1526,7 +1526,18 @@ pub const Browser = struct {
         /// The traversable whose page opened it, while it lives and the popup
         /// was not opened with noopener; null otherwise.
         opener: ?u64,
+        /// Who opened it, noopener or not; null for one the host made.
+        opened_by: ?host_events.OpenedBy,
     };
+
+    /// The open tab that `bc`, a tab, can reach as its opener: whose page
+    /// opened it, or a frame of whose page did.
+    fn openerTab(bc: *html_mod.BrowsingContext) ?u64 {
+        const opener = bc.opener orelse return null;
+        if (bc.disowned) return null;
+        const top = opener.getTop();
+        return if (isOpenTopLevel(top)) top.id else null;
+    }
 
     /// Every top-level traversable of this Browser that is not closed: the
     /// host page's first, then the popups in the order they were made.
@@ -1564,13 +1575,13 @@ pub const Browser = struct {
             errdefer allocator.free(url);
             const title = try documentTitle(allocator, document);
             errdefer allocator.free(title);
-            const opener: ?u64 = if (bc.opener) |o| (if (!bc.disowned and isOpenTopLevel(o)) o.id else null) else null;
             try list.append(allocator, .{
                 .id = bc.id,
                 .url = url,
                 .title = title,
                 .made_by = if (self.isHostTraversable(bc)) .host else .page,
-                .opener = opener,
+                .opener = openerTab(bc),
+                .opened_by = bc.opened_by,
             });
         }
         return list.toOwnedSlice(allocator);
@@ -2454,11 +2465,10 @@ pub const Browser = struct {
                 try children.append(allocator, try navigableInfoOf(allocator, child, if (depth_left) |left| left - 1 else null));
             }
         }
-        const opener: ?u64 = if (bc.parent == null) (if (bc.opener) |o| (if (!bc.disowned and isOpenTopLevel(o)) o.id else null) else null) else null;
         return .{
             .id = bc.id,
             .parent = if (bc.parent) |p| p.id else null,
-            .opener = opener,
+            .opener = if (bc.parent == null) openerTab(bc) else null,
             .url = url,
             .children = try children.toOwnedSlice(allocator),
         };
@@ -2786,6 +2796,7 @@ pub const Browser = struct {
                 self.listeners.emit(.{ .tab_created = .{
                     .tab = id,
                     .opener = created.opener_id,
+                    .opened_by = created.opened_by,
                     .made_by = switch (created.created_by) {
                         .host => .host,
                         .page => .page,

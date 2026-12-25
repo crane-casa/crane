@@ -21,21 +21,22 @@ const LeakChecked = fixture.LeakChecked;
 
 const Way = struct {
     name: []const u8,
-    /// Runs on the page; opens /other/page.html in a new tab.
+    /// Runs on the page; opens /other/page.html in a new tab, with `query`.
     source: []const u8,
+    query: []const u8,
     /// `window.opener` is there in the new tab.
     reachable: bool,
     from_frame: bool = false,
 };
 
 const ways = [_]Way{
-    .{ .name = "a link with target=_blank", .source = "const a = document.createElement('a'); a.href = '/other/page.html?link'; a.target = '_blank'; document.body.append(a); a.click(); 0", .reachable = false },
-    .{ .name = "a link with target=_blank and rel=opener", .source = "const b = document.createElement('a'); b.href = '/other/page.html?rel'; b.target = '_blank'; b.rel = 'opener'; document.body.append(b); b.click(); 0", .reachable = true },
-    .{ .name = "a form with target=_blank", .source = "const f = document.createElement('form'); f.action = '/other/page.html?form'; f.target = '_blank'; document.body.append(f); f.submit(); 0", .reachable = false },
-    .{ .name = "window.open()", .source = "window.open('/other/page.html?open'); 0", .reachable = true },
-    .{ .name = "window.open() with noopener", .source = "window.open('/other/page.html?noopener', '_blank', 'noopener'); 0", .reachable = false },
-    .{ .name = "a script in a frame", .source = "const i = document.createElement('iframe'); i.srcdoc = '<script>open(\"/other/page.html?frame\")</script>'; document.body.append(i); 0", .reachable = true, .from_frame = true },
-    .{ .name = "a link in a frame", .source = "const j = document.createElement('iframe'); j.srcdoc = '<a href=\"/other/page.html?framelink\" target=_blank>a</a><script>document.querySelector(\"a\").click()</script>'; document.body.append(j); 0", .reachable = false, .from_frame = true },
+    .{ .name = "a link with target=_blank", .source = "const a = document.createElement('a'); a.href = '/other/page.html?link'; a.target = '_blank'; document.body.append(a); a.click(); 0", .query = "?link", .reachable = false },
+    .{ .name = "a link with target=_blank and rel=opener", .source = "const b = document.createElement('a'); b.href = '/other/page.html?rel'; b.target = '_blank'; b.rel = 'opener'; document.body.append(b); b.click(); 0", .query = "?rel", .reachable = true },
+    .{ .name = "a form with target=_blank", .source = "const f = document.createElement('form'); f.action = '/other/page.html'; f.innerHTML = '<input name=form>'; f.target = '_blank'; document.body.append(f); f.submit(); 0", .query = "?form=", .reachable = false },
+    .{ .name = "window.open()", .source = "window.open('/other/page.html?open'); 0", .query = "?open", .reachable = true },
+    .{ .name = "window.open() with noopener", .source = "window.open('/other/page.html?noopener', '_blank', 'noopener'); 0", .query = "?noopener", .reachable = false },
+    .{ .name = "a script in a frame", .source = "const i = document.createElement('iframe'); i.srcdoc = '<script>open(\"/other/page.html?frame\")</script>'; document.body.append(i); 0", .query = "?frame", .reachable = true, .from_frame = true },
+    .{ .name = "a link in a frame", .source = "const j = document.createElement('iframe'); j.srcdoc = '<a href=\"/other/page.html?framelink\" target=_blank>a</a><script>document.querySelector(\"a\").click()</script>'; document.body.append(j); 0", .query = "?framelink", .reachable = false, .from_frame = true },
 };
 
 /// `info`, a TargetInfo, names the fixture's page as the one that opened it.
@@ -79,8 +80,12 @@ test "a client that connects once the tabs are there is told who opened them as 
     var source_buffer: [512]u8 = undefined;
     for (ways) |way| {
         try run(&fx, try std.fmt.bufPrint(&source_buffer, "{{ {s} }}", .{way.source}));
-        const page = try fx.awaitEvent("Target.targetCreated", "", "page");
-        page.deinit();
+        // At its address, by which it is known below.
+        while (true) {
+            const page = try fx.awaitEvent("Target.targetInfoChanged", "", "page");
+            defer page.deinit();
+            if (std.mem.endsWith(u8, cdp.stringAt(page.value, "params.targetInfo.url").?, way.query)) break;
+        }
     }
     fx.stopServer();
     fx.server = try devtools.Server.start(allocator, .{ .port = 0, .default_host = fx.host });
@@ -94,15 +99,12 @@ test "a client that connects once the tabs are there is told who opened them as 
         if (std.mem.eql(u8, cdp.stringAt(info, "url").?, try fx.url(&url_buffer, "/page.html"))) break cdp.stringAt(info, "targetId").?;
     } else return error.NoFirstPage;
     @memcpy(&fx.page_id_buffer, first);
-    var found: usize = 0;
-    for (cdp.at(listed.value, "result.targetInfos").?.array.items) |info| {
-        const id = cdp.stringAt(info, "targetId").?;
-        if (std.mem.eql(u8, id, first)) continue;
-        // In the order in which they were opened.
-        try expectOpener(&fx, info, ways[found]);
-        found += 1;
+    for (ways) |way| {
+        const info = for (cdp.at(listed.value, "result.targetInfos").?.array.items) |info| {
+            if (std.mem.endsWith(u8, cdp.stringAt(info, "url").?, way.query)) break info;
+        } else return error.NoTab;
+        try expectOpener(&fx, info, way);
     }
-    try testing.expectEqual(ways.len, found);
 }
 
 test "a page that is closed is named no more by the tab that it opened" {
