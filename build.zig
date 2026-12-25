@@ -7375,6 +7375,19 @@ pub fn build(b: *std.Build) void {
     b.step("case-tables", "Regenerate pinned Unicode full case mappings from local inputs").dependOn(&case_tables_run.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = case_tables_module }), "tools-case_tables", null).step);
 
+    // Where a line may end beside a character, for the kit's layout: the same way.
+    const line_break_tables_module = b.createModule(.{
+        .root_source_file = b.path("tools/unicode/generate_line_break_tables.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const line_break_tables_run = b.addRunArtifact(b.addExecutable(.{ .name = "line_break_tables", .root_module = line_break_tables_module }));
+    line_break_tables_run.setCwd(b.path("."));
+    line_break_tables_run.has_side_effects = true;
+    line_break_tables_run.addPassthruArgs();
+    b.step("line-break-tables", "Regenerate the pinned Unicode line breaking classes from local inputs").dependOn(&line_break_tables_run.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = line_break_tables_module }), "tools-line_break_tables", null).step);
+
     const unicode_identifier_module = b.createModule(.{
         .root_source_file = b.path("tools/unicode/generate_identifier_tables.zig"),
         .target = b.graph.host,
