@@ -5,7 +5,9 @@
 enum { CRANE_COMPLETE = 0, CRANE_TRUNCATED = 1, CRANE_CORRUPT = 2, CRANE_OOM = 3 };
 struct crane_jpeg;
 struct crane_jpeg *crane_jpeg_open(const unsigned char *, size_t, uint32_t *, uint32_t *, int *);
-int crane_jpeg_decode(struct crane_jpeg *, unsigned char *, int *);
+/* The picture's rows as RGBA8, and how many of them there are: memory that a
+ * row would fill is left as it was where the data ends before it. */
+int crane_jpeg_decode(struct crane_jpeg *, unsigned char *, uint32_t *);
 unsigned char crane_jpeg_orientation(struct crane_jpeg *);
 void crane_jpeg_close(struct crane_jpeg *);
 struct crane_svg;

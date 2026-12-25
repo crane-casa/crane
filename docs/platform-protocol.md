@@ -37,8 +37,8 @@ src/platform/kit/                    Crane's reusable implementations, one modul
     headless/   every capability's "unsupported" answer, and the headless defaults
     memory_clipboard/   a per-Browser in-memory clipboard (darwin, linux and testing; D2)
     image_decoding/   built-in image decoders: PNG, BMP and GIF in Zig, JPEG, WebP, AVIF and SVG
-                through image_codecs/ (pinned libjpeg-turbo, libwebp, dav1d, Expat + NanoSVG) -
-                every built-in platform runs it (D1)
+                through image_codecs/ (pinned libjpeg-turbo with vector code of Crane's own,
+                libwebp, dav1d, Expat + NanoSVG) - every built-in platform runs it (D1)
     sfnt/       web fonts in Zig: Crane's sanitizer (OTS's checks) and reader for sfnt,
                 collections, WOFF and WOFF2 - every built-in platform runs it (decision 20)
     inflate/    a zlib inflater (image_decoding/png.zig's image data, WOFF's tables)

@@ -89,6 +89,8 @@ pub const OutputBitmap = struct {
 pub const Implementation = struct {
     /// HTMLImageElement: its usability as an image source.
     image_usability: ?*const fn (image: *runtime.Instance) Usability = null,
+    /// HTMLImageElement: the natural width and height of its image, where that is usable.
+    image_size: ?*const fn (image: *runtime.Instance) ?[2]u32 = null,
     /// HTMLImageElement: run the image update for a relevant mutation.
     update_image_data: ?*const fn (image: *runtime.Instance) void = null,
     /// SVGImageElement: the width and the height of its picture, once that is there.
@@ -155,9 +157,11 @@ pub fn installOffscreenContextSteps(steps: canvas_2d.OffscreenSteps) void {
 
 pub fn installImageElement(
     usability: *const fn (*runtime.Instance) Usability,
+    size: *const fn (*runtime.Instance) ?[2]u32,
     update_image_data: *const fn (*runtime.Instance) void,
 ) void {
     implementation.installField("image_usability", usability);
+    implementation.installField("image_size", size);
     implementation.installField("update_image_data", update_image_data);
 }
 
@@ -247,7 +251,15 @@ pub fn offscreenCanvasUsability(canvas: *runtime.Instance) Usability {
     return steps(canvas);
 }
 
-/// An img element's usability; `bad` when no owner installed one.
+/// The natural size of an img element's image, null for one that is not usable
+/// (`imageUsability`), which decodes nothing: the size is in its header.
+pub fn imageSize(image: *runtime.Instance) ?[2]u32 {
+    const step = implementation.read().image_size orelse return null;
+    return step(image);
+}
+
+/// An img element's usability; `bad` when no owner installed one. A good one
+/// has its pixels, decoded here where nothing has yet.
 pub fn imageUsability(image: *runtime.Instance) Usability {
     const steps = implementation.read().image_usability orelse return .bad;
     return steps(image);
