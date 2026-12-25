@@ -23,10 +23,11 @@ const ffi = @import("ffi.zig");
 const isolate_templates = @import("isolate_templates.zig");
 
 /// What the objects of an agent hold more than after its last collection when it is time for the next. It is half of the least that V8 lets
-/// a page's memory grow by after a collection before it begins to mark for a full one (8 MB: 15.7.112.43 src/heap/heap-controller.h,
-/// kMinimumAllocationLimitGrowingStep), and a tree that a page copied or parsed is told to V8 at once: at 8 MB every second collection of
-/// a page that made and dropped trees was a full one still. A page that makes and drops single nodes takes as many instructions for each at 2,
-/// 4 and 8 MB, whatever the size of the young generation (counted at 8 and at 32 MB of it; GitHub #1382).
+/// a page's memory grow by after a collection before it begins to mark for a full one (8 MB: 15.7.112.43 and 16.0.141.32
+/// src/heap/heap-controller.h, kMinimumAllocationLimitGrowingStep; 16.0 takes the limit from a square root, and never closer than that), and
+/// a tree that a page copied or parsed is told to V8 at once: at 8 MB every second collection of a page that made and dropped trees was a
+/// full one still. A page that makes and drops single nodes takes as many instructions for each at 2, 4 and 8 MB, whatever the size of the
+/// young generation (counted at 8 and at 32 MB of it; GitHub #1382).
 pub const most_grown = 4 * 1024 * 1024;
 
 /// The event loop's turn, between two tasks of the agent whose isolate this is; it is entered.

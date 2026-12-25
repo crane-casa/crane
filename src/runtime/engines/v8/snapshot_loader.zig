@@ -260,8 +260,8 @@ const snapshot_only_flags = "--hash-seed=0 --predictable";
 ///
 /// `--minor-gc-task-trigger=0`: V8 posts the task that collects its young
 /// generation with the first object after each collection, and not when that is 80
-/// percent full (15.7.112.43 src/heap/minor-gc-job.cc GetNextStepSize; src/flags/
-/// flag-definitions.h, minor_gc_task_trigger). The adapter keeps that task and says
+/// percent full (15.7.112.43 and 16.0.141.32 src/heap/minor-gc-job.cc GetNextStepSize;
+/// src/flags/flag-definitions.h, minor_gc_task_trigger). The adapter keeps that task and says
 /// when it runs (v8_wrapper.cpp "YOUNG COLLECTIONS BETWEEN TASKS"; GitHub #1382):
 /// when the memory outside V8's heap asks for it, which may be long before - a page
 /// that copies trees has one wrapper for a hundred nodes -, and at V8's own 80 percent,
