@@ -389,6 +389,7 @@ test "a script that the speculative parser fetched is parsed before the parser c
     const Case = struct { what: []const u8, behind: []const u8, held: bool = false, begun: u32 = 1, says: []const u8 = "first,large,after" };
     const cases = [_]Case{
         .{ .what = "the parser waits for it when it comes", .behind = "<script src='/large.js'></script>" },
+        .{ .what = "it is another origin's", .behind = "<script src='http://other.test/large.js'></script>" },
         // Needed at once: the parse that has not ended is let go of, and the script is compiled where it runs.
         .{ .what = "and its parse has not ended", .behind = "<script src='/large.js'></script>", .held = true },
         .{ .what = "nobody waits for it", .behind = "<script src='/large.js' async></script>", .says = "first,after,large" },
