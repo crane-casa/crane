@@ -110,7 +110,8 @@ pub const TraceProblem = enum {
 pub fn traceProblem(output: []const u8) ?TraceProblem {
     const crashed = std.mem.indexOf(u8, output, "Crane crashed unexpectedly!") orelse return .no_crash;
     const heading = "Stack trace:\n";
-    const trace = output[(std.mem.indexOfPos(u8, output, crashed, heading) orelse return .no_trace) + heading.len ..];
+    const rest = output[(std.mem.indexOfPos(u8, output, crashed, heading) orelse return .no_trace) + heading.len ..];
+    const trace = rest[0 .. std.mem.indexOf(u8, rest, "Module offsets:\n") orelse rest.len];
     // How the crash handler writes a frame that comes three times or more
     // (tools/crash_handler.zig `writeStack`).
     if (std.mem.indexOf(u8, trace, "(the frame above ") != null) return .repeats;
@@ -118,9 +119,28 @@ pub fn traceProblem(output: []const u8) ?TraceProblem {
     for ([_]struct { []const u8, TraceProblem }{
         .{ " in crashInConsole (", .not_from_crane },
         .{ "/src/html/script_execution.zig:", .not_through_the_engine },
-        .{ " in main (", .not_to_main },
     }) |step| at = std.mem.indexOfPos(u8, trace, at, step[0]) orelse return step[1];
-    return null;
+    return if (reachesMain(trace[at..])) null else .not_to_main;
+}
+
+/// Whether a trace comes down to `main` in `below`, which is all of it from
+/// where Crane ran the script. A trace names the innermost function of each
+/// frame, and in a program with a counted profile (GitHub #790) that of
+/// `main`'s frame is not `main`: what it calls for `--smoke-crash=script`,
+/// down to `spinEventLoopUntil`, is inlined into it. So Zig's start.zig, which
+/// calls `main`, is the end as well, but only with that function right above
+/// it: then no frame of Crane's is missing between the two.
+fn reachesMain(below: []const u8) bool {
+    var above: []const u8 = "";
+    var lines = std.mem.splitScalar(u8, below, '\n');
+    while (lines.next()) |line| {
+        // A frame, and not the source that may stand under it.
+        if (std.mem.indexOf(u8, line, ": 0x") == null) continue;
+        if (std.mem.indexOf(u8, line, "/std/start.zig:") != null) return std.mem.indexOf(u8, above, " in spinEventLoopUntil (") != null;
+        if (std.mem.indexOf(u8, line, " in main (") != null) return true;
+        above = line;
+    }
+    return false;
 }
 
 /// A crash that the smoke asked for: the exit status (null: it had to be

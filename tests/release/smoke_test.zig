@@ -156,6 +156,28 @@ const macos_arm64 =
     \\???:?:?: 0x1953b0f8f in start (/usr/lib/dyld)
     \\
 ;
+/// Since the programs are optimized by a counted profile (GitHub #790), under
+/// Rosetta: `main` has no line of its own. All that it calls on the way here is
+/// inlined into it, and a trace names the innermost function of a frame alone,
+/// here the Browser's. What calls `main` is there, in Zig's start.zig.
+const macos_x86_64 =
+    \\Crane crashed unexpectedly!
+    \\Stack trace:
+    \\/w/tools/crane.zig:842:5: 0x105854c7b in crashInConsole (crane-nightly)
+    \\/w/src/webidl/impls/console.zig:139:23: 0x103b96d9f in call_log (crane-nightly)
+    \\???:?:?: 0x106ecc815 in __ZN2v88internal8Builtins17InvokeApiFunctionEPNS0_7IsolateEbNS0_12DirectHandleINS0_20FunctionTemplateInfoEEENS4_INS0_6ObjectEEENS_4base6VectorIKS8_EENS4_INS0_10HeapObjectEEE (/w/zig-out/bin/crane-nightly)
+    \\???:?:?: 0x106ef445b in __ZN2v88internal21Builtin_JsonStringifyEiPmPNS0_7IsolateE (/w/zig-out/bin/crane-nightly)
+    \\???:?:?: 0x10823f3b5 in _Builtins_CEntry_Return1_ArgvOnStack_BuiltinExit (/w/zig-out/bin/crane-nightly)
+    \\???:?:?: 0x108237faa in _Builtins_JSEntry (/w/zig-out/bin/crane-nightly)
+    \\???:?:?: 0x106fd666a in __ZN2v88internal12_GLOBAL__N_16InvokeEPNS0_7IsolateERKNS1_12InvokeParamsE.llvm.12174012465697429402 (/w/zig-out/bin/crane-nightly)
+    \\/w/src/runtime/engines/v8/v8_wrapper.cpp:1702:52: 0x1038c5b30 in v8_Script_Run_Safe (crane-nightly)
+    \\/w/src/html/script_execution.zig:1462:27: 0x1038c13f9 in runClassicScript (crane-nightly)
+    \\/w/src/browser/Context.zig:1836:39: 0x105812785 in spinEventLoopUntil (crane-nightly)
+    \\/w/src/browser/Browser.zig:1449:46: 0x102c63a1e in spinEventLoopUntil (crane-nightly)
+    \\/z/lib/zig/std/start.zig:827:30: 0x102c5a3d8 in callMain (crane-nightly)
+    \\???:?:?: 0x20b4b5224 in ??? (???)
+    \\
+;
 /// V8's archive for arm64 Macs in which its functions have no unwind entry
 /// (GitHub #51, build 2, never published): the walk takes them all for zlib's
 /// adler32, and stands still in the first.
@@ -196,12 +218,17 @@ test "a trace from below a page's script is whole when it goes through the engin
     for ([_]struct { []const u8, ?Problem }{
         .{ linux_arm64, null },
         .{ macos_arm64, null },
+        .{ macos_x86_64, null },
         .{ no_unwind_entries, .repeats },
         .{ no_names, .not_from_crane },
         // The walk stopped in the engine's own code, or in Crane's below it.
         .{ macos_arm64[0..std.mem.indexOf(u8, macos_arm64, "???:?:?: 0x1051eab1f").?], .not_through_the_engine },
         .{ linux_arm64[0..std.mem.indexOf(u8, linux_arm64, "???:?:?: 0x2dc13d3").?], .not_through_the_engine },
-        .{ comptime cutOut(linux_arm64, "/w/tools/crane.zig:956", "/z/lib"), .not_to_main },
+        // It stopped below the script, and never came to main or to what calls it.
+        .{ linux_arm64[0..std.mem.indexOf(u8, linux_arm64, "/w/tools/crane.zig:956").?], .not_to_main },
+        .{ macos_x86_64[0..std.mem.indexOf(u8, macos_x86_64, "/z/lib").?], .not_to_main },
+        // It came to what calls main, with frames of Crane's missing above that.
+        .{ comptime cutOut(macos_x86_64, "/w/src/browser/Context.zig", "/z/lib"), .not_to_main },
         // `main` above the engine is another trace's: the order counts.
         .{ "Crane crashed unexpectedly!\nStack trace:\nx in crashInConsole (crane)\nx in main (crane)\n/w/src/html/script_execution.zig:1:1: 0x1 in run (crane)\n", .not_to_main },
         // A panic of another kind, before any script ran.
