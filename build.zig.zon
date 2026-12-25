@@ -157,7 +157,7 @@
         // test/test262/data): it moves with V8. BSD-3-Clause.
         .test262 = .{
             .url = "https://codeload.github.com/tc39/test262/tar.gz/2a1ade303f72d3de80565c921d685222405c32ce",
-            .hash = "N-V-__8AALwLZQWWrZUcSZZyZ9Mr7ZAQp6QRso2sBUGmLiHy",
+            .hash = "N-V-__8AALwLZQVlICMi65245BraKuxJzUcR83PZAfJ-bXwb",
             .lazy = true,
         },
     },
