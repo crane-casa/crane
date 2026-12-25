@@ -2519,14 +2519,17 @@ pub const Builder = struct {
 };
 
 /// A text box's text: its Text node's data, or its pseudo-element's
-/// generated text or its button's label (the parent box's node). Borrowed until
-/// the next read.
+/// generated text or its button's label (the node of the box around it, or around
+/// the anonymous one that a flex container has its text in). Borrowed until the next
+/// read.
 pub fn textOf(tree: *const Tree, reader: source_mod.Reader, index: Index) []const u8 {
     if (tree.given_text) |text| return text;
-    const box = tree.get(index);
-    if (box.node.id != 0) return reader.text(box.node);
-    if (box.parent == none) return "";
-    return reader.text(tree.get(box.parent).node);
+    var at = index;
+    while (at != none) : (at = tree.get(at).parent) {
+        const node = tree.get(at).node;
+        if (node.id != 0) return reader.text(node);
+    }
+    return "";
 }
 
 /// An anonymous box's style: it inherits the inherited properties of its

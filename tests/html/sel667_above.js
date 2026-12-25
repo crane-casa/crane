@@ -33,7 +33,7 @@ globalThis.aboveRows = [
   ['<div id=f style="display: flex; width: 200px; height: 60px"><div id=a style="width: 50px; height: 40px"><div id=s style="position: relative; height: 20px"></div></div><div id=b style="width: 50px; height: 40px; margin-left: -20px"></div></div>', [[40, 10], [40, 30]], 's>b>a>f b>a>f'],
   ['<div id=f style="display: flex; width: 200px; height: 60px"><div id=a style="width: 50px; height: 40px"></div></div><div id=c style="width: 100px; height: 60px; margin-top: -50px"></div>', [[10, 20], [70, 20]], 'a>c>f c>f'],
   ['<div id=f style="display: flex; width: 200px; height: 60px"><div id=a style="width: 50px; height: 40px"></div></div><div id=c style="float: left; width: 100px; height: 60px; margin-top: -50px"></div>', [[10, 20], [70, 20]], 'a>c>f c>f'],
-  // `order` says who comes after whom, among the positioned ones too.
+  // `order` says who comes after whom, but for the absolutely positioned ones, which have 0 there whatever they say.
   ['<div id=f style="display: flex; width: 200px; height: 60px"><div id=a style="width: 50px; height: 40px; order: 1; margin-left: -20px"></div><div id=b style="width: 50px; height: 40px"></div></div>', [[10, 10], [40, 10]], 'b>f a>b>f'],
   ['<div id=f style="display: flex; width: 200px; height: 60px"><div id=a style="width: 50px; height: 40px; order: 2; margin-left: -20px"></div><div id=b style="width: 50px; height: 40px; order: -1"></div><div id=c style="width: 50px; height: 40px; margin-left: -20px"></div></div>', [[40, 10], [70, 10]], 'c>b>f a>c>f'],
   ['<div id=f style="display: flex; width: 200px; height: 60px; position: relative"><div id=a style="position: absolute; left: 0; width: 50px; height: 40px; order: 1"></div><div id=b style="position: absolute; left: 0; width: 50px; height: 40px"></div></div>', [[10, 10]], 'b>a>f'],
@@ -56,6 +56,8 @@ globalThis.aboveRows = [
   ['<div id=f style="display: grid; width: 200px; height: 60px"><div id=a style="position: relative; width: 50px; height: 40px"></div><div id=b style="width: 50px; height: 40px; margin-top: -30px; z-index: 0"></div></div>', [[10, 25]], 'b>a>f'],
   // The text of a container is an item, and so is what a pseudo-element makes.
   ['<style>#f::before { content: \'\'; width: 50px; height: 40px; order: 1; margin-left: -20px }</style><div id=f style="display: flex; width: 200px; height: 60px">aaaaaaaa<div id=b style="width: 50px; height: 40px; margin-left: -20px"></div></div>', [[10, 10], [60, 10], [90, 10]], 'f b>f f>b>f'],
+  ['<style>#t::before { content: "aaaaaaaa"; display: inline-flex }</style><span id=t></span>', [[30, 10], [200, 10]], 't -'],
+  ['<style>#t::before { content: "aaaaaaaa"; display: inline-grid }</style><span id=t></span>', [[30, 10], [200, 10]], 't -'],
   ['<div id=f style="display: inline-flex; width: 200px; height: 60px"><div id=a style="width: 50px; height: 40px; z-index: 1"></div><div id=b style="width: 50px; height: 40px; margin-left: -20px"></div></div>', [[40, 10]], 'a>b>f'],
   ['<button id=f style="display: flex; width: 200px; height: 60px; border: 0; padding: 0"><div id=a style="width: 50px; height: 40px; z-index: 1"></div><div id=b style="width: 50px; height: 40px; margin-left: -20px"></div></button>', [[40, 25]], 'a>b>f'],
   // The rows of a table and their groups are nowhere: their cells are.
