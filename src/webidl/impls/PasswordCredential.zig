@@ -10,9 +10,6 @@ const PasswordCredential = interfaces.PasswordCredential;
 
 pub const State = PasswordCredential.State;
 
-/// 3.2 `password`; copied.
-pub const construction_args = .{"password"};
-
 pub const InternalState = struct {
     pub const embedded_in_state = true;
 
@@ -21,9 +18,8 @@ pub const InternalState = struct {
 };
 const Own = runtime.OwnState(State, InternalState);
 
-pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime Made: type, args: anytype) !void {
-    const password: []const u8 = if (comptime @hasField(@TypeOf(args), "password")) try runtime.allocatorOf(instance).dupe(u8, args.password) else "";
-    Own.createFor(Made, instance).* = .{ .password = password };
+pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime Made: type, _: anytype) !void {
+    Own.createFor(Made, instance).* = .{};
 }
 
 pub fn deinitOwn(instance: *runtime.Instance) void {
@@ -32,12 +28,14 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
     Own.remove(instance);
 }
 
-/// PasswordCredential(form) and PasswordCredential(data).
-pub fn call_constructor(ctx: runtime.Context, args: PasswordCredential.ConstructorArgs) !*runtime.Instance {
-    return switch (args) {
-        .HTMLFormElement => |form| credentials.stored.passwordOfForm(ctx, form),
-        .PasswordCredentialData => |data| credentials.stored.passwordOfData(ctx, data),
-    };
+/// PasswordCredential(data) and PasswordCredential(form): 3.3.5 and 3.3.4.
+pub fn call_constructor(instance: *runtime.Instance, args: PasswordCredential.ConstructorArgs) !void {
+    var arena: std.heap.ArenaAllocator = .init(instance.ctx.allocator);
+    defer arena.deinit();
+    const data = try credentials.stored.passwordData(arena.allocator(), instance.ctx, args);
+    try credentials.user_data.begin(instance, .{ .id = data.base.id, .type = "password", .name = data.name orelse "", .icon_url = data.iconURL orelse "" });
+    const own = Own.get(instance) orelse return error.InvalidStateError;
+    own.password = try runtime.allocatorOf(instance).dupe(u8, data.password);
 }
 
 pub fn get_password(instance: *runtime.Instance) anyerror!runtime.USVString {

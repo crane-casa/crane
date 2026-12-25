@@ -65,7 +65,6 @@ const rp_id = @import("rp_id.zig");
 const client_data = @import("client_data.zig");
 const extensions = @import("extensions.zig");
 const options_json = @import("options_json.zig");
-const stored = @import("stored.zig");
 
 const Instance = runtime.Instance;
 const JSValue = runtime.JSValue;
@@ -1084,10 +1083,10 @@ pub fn create(container: *Instance, options: dictionaries.CredentialCreationOpti
         defer realm.allocator.free(origin);
         if (std.mem.eql(u8, origin, "null")) return rejected(realm, domFailure("SecurityError", opaque_origin_message));
         // 18. [[Create]] of PasswordCredential (3.3.2) and of FederatedCredential (4.2.2).
-        const made = if (options.password) |init| switch (init) {
-            .password_credential_data => |data| try stored.passwordOfData(realm, data),
-            .htmlform_element => |form| try stored.passwordOfForm(realm, form),
-        } else try stored.federatedOfData(realm, options.federated.?);
+        const made = if (options.password) |init| try interfaces.PasswordCredential.call_constructor(realm, switch (init) {
+            .password_credential_data => |data| .{ .PasswordCredentialData = data },
+            .htmlform_element => |form| .{ .HTMLFormElement = form },
+        }) else try interfaces.FederatedCredential.call_constructor(realm, options.federated.?);
         errdefer made.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(made));
         return (try engine.createResolvedPromise(realm, .{ .instance = made })).take();
     };
