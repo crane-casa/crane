@@ -5685,6 +5685,13 @@ pub fn languageOf(start: *NodeBase) []const u8 {
     return documentLanguage(start);
 }
 
+/// The language of the text around an element: that of its parent, or of its
+/// shadow root's host, and its own where it has neither (CSS Content 3 4.1,
+/// what `quotes: auto` goes by).
+pub fn languageAround(node: *NodeBase) []const u8 {
+    return languageOf(languageParent(node) orelse node);
+}
+
 /// The element that `node` has its language from where it gives none: its
 /// parent element, or its shadow root's host.
 inline fn languageParent(node: *const NodeBase) ?*NodeBase {

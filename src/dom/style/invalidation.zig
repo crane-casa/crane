@@ -123,6 +123,7 @@ const hooks = @import("hooks.zig");
 const sheet_mod = @import("sheet.zig");
 const painted = @import("painted.zig");
 const engine_mod = @import("engine.zig");
+const generated_text = @import("generated_text.zig");
 const layout_source = @import("../layout_source.zig");
 
 /// How often a change asked the invalidation about a name or a value as text: an element's or an attribute's name compared,
@@ -2261,6 +2262,8 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
     // A document whose style was never read has none cached: the move
     // costs nothing.
     if (!engine.hasActiveSheets()) return true;
+    // Quotation marks are a language's (`quotes: auto`), and are written in boxes.
+    if (reads.pseudo.lang and old != new) if (generated_text.languageMoved(engine)) layout_source.changedIn(document_base, element, .style);
     // A change made while a style of the document resolves (an animated
     // attribute) is not modelled: Blink skips invalidation in style recalc
     // (StyleEngine::ShouldSkipInvalidationFor).

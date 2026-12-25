@@ -2189,8 +2189,13 @@ pub const LayoutSource = extern struct {
     /// document's children: its root element (and the nodes beside it).
     children: *const fn (context: ?*anyopaque, node: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32,
     kind: *const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) LayoutNodeKind,
-    /// A Text node's data; a ::before or ::after box's generated text
-    /// (`content` strings); a ::marker's text; the label of an HTML <input>
+    /// A Text node's data; a ::before or ::after box's generated text (the
+    /// strings of its `content`, the values of its counters and its quotation
+    /// marks); a ::marker's string or number, and nothing for one that is a
+    /// symbol, whose box has the symbol's room as its margins and padding; the
+    /// texts of counters may change with anything that comes or goes before them,
+    /// and are reported then (`invalidateLayout`, .style, of their element, by
+    /// `beginPass` or `passEnds`: GitHub #1187); the label of an HTML <input>
     /// that is a button (HTML 15.5.12), whose `value` or `type` attribute is
     /// what changes it; the labels of an HTML <select>'s options and groups (HTML
     /// 15.5.16), in the order of its list, each after a byte that says what it is

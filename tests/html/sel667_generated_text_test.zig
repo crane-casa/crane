@@ -8,6 +8,7 @@
 //! that HTML's attributes give, the language of quotation marks, and what a change of one counter has laid out again.
 const std = @import("std");
 const testing = std.testing;
+const dom = @import("dom");
 const html = @import("html");
 const platform = @import("platform");
 const helpers = @import("edges_node_holders_helpers.zig");
@@ -191,6 +192,47 @@ fn changes() !void {
 
 test "a change of what is counted lays out the boxes again that show it, and no others" {
     try helpers.onFreshThread(changes);
+}
+
+/// `source`, for which the document's texts were counted again by going to no more than `most` elements.
+fn visitsOf(page: helpers.Page, source: []const u8, least: usize, most: usize) !void {
+    const document = page.browser.current_context.?.document_instance.?;
+    const before = dom.style.generated_text.visitsOf(document);
+    try check(page, source);
+    const count = dom.style.generated_text.visitsOf(document) - before;
+    if (count < least or count > most) std.debug.print("{s}\nwent to {d} elements\n", .{ source, count });
+    try testing.expect(count >= least and count <= most);
+}
+
+fn bigPage() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    // (A Debug build counts everything again for a page that is small, to compare.)
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(numbers);
+    // 6,000 elements that count nothing, a list of ten items, and one heading that shows a counter.
+    try check(page,
+        \\document.head.firstChild.append('body { counter-reset: h } h2 { counter-increment: h; font: inherit } h2::before { content: counter(h, ones) } .more { counter-increment: h }');
+        \\document.body.innerHTML = '<main>' + ('<section>' + '<p><i>x</i></p>'.repeat(30) + '</section>').repeat(98) + '</main><ol>' + '<li><b>x</b></li>'.repeat(10) + '</ol><h2 id=last><b>x</b></h2>'; globalThis.last = document.getElementById('last'); globalThis.main = document.querySelector('main');
+        \\if (valueOf(last) !== 1) return 'first ' + valueOf(last);
+    );
+    // What comes and does not count costs the way to it: its siblings and those of the elements that it is in.
+    try visitsOf(page, "const p = document.createElement('p'); p.innerHTML = '<i>x</i>'; main.children[40].append(p); if (valueOf(last) !== 1) return 'p';", 3, 40);
+    try visitsOf(page, "main.children[40].lastChild.remove(); if (valueOf(last) !== 1) return 'removed';", 2, 40);
+    try visitsOf(page, "main.children[7].style.paddingLeft = '3px'; if (valueOf(last) !== 1) return 'style';", 0, 0);
+    // What comes and counts is found, wherever it is, and what counts then is passed by no more.
+    try visitsOf(page, "const h = document.createElement('h2'); h.textContent = 'x'; main.children[50].children[3].append(h); if (valueOf(last) !== 2) return 'h2 ' + valueOf(last);", 4, 60);
+    try visitsOf(page, "main.children[3].children[4].firstChild.className = 'more'; if (valueOf(last) !== 3) return 'more ' + valueOf(last);", 4, 80);
+    try visitsOf(page, "main.children[50].remove(); if (valueOf(last) !== 2) return 'less ' + valueOf(last); main.children[3].children[4].firstChild.className = ''; if (valueOf(last) !== 1) return 'none ' + valueOf(last);", 4, 120);
+    // One that was hidden, changed out of sight or was out of the document meanwhile.
+    try check(page,
+        \\const s = main.children[20]; s.style.display = 'none'; if (valueOf(last) !== 1) return 'hidden'; s.children[2].firstChild.className = 'more'; if (valueOf(last) !== 1) return 'out of sight'; s.style.display = ''; if (valueOf(last) !== 2) return 'shown ' + valueOf(last);
+        \\s.remove(); if (valueOf(last) !== 1) return 'out'; const h = document.createElement('h2'); s.children[9].append(h); s.children[2].firstChild.className = ''; main.append(s); if (valueOf(last) !== 2) return 'and in ' + valueOf(last); h.remove(); if (valueOf(last) !== 1) return 'and without';
+    );
+}
+
+test "a count passes by what counts nothing" {
+    try helpers.onFreshThread(bigPage);
 }
 
 fn hiddenAndShadowed() !void {

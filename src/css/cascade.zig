@@ -571,6 +571,8 @@ fn highlightStyle(ctx: Context) Allocator.Error!*ComputedStyle {
 /// (css/css-pseudo/parsing/marker-supported-properties.html: Chrome,
 /// Firefox and Safari apply each of these and none of display, position,
 /// float or list-style-*; Blink's css_properties.json5 valid_for_marker).
+/// Of text-indent there is one declaration that applies, the user agent's
+/// (marker.css), which is important.
 const marker_longhands: LonghandSet = blk: {
     @setEvalBranchQuota(100_000);
     var set: LonghandSet = .initMany(&.{
@@ -579,7 +581,7 @@ const marker_longhands: LonghandSet = blk: {
         .quotes,                 .hyphens,                  .letter_spacing,      .line_break,
         .overflow_wrap,          .tab_size,                 .text_transform,      .word_break,
         .word_spacing,           .text_decoration_skip_ink, .text_emphasis_style, .text_emphasis_color,
-        .text_emphasis_position, .text_shadow,              .cursor,
+        .text_emphasis_position, .text_shadow,              .cursor,              .text_indent,
     });
     for (0..Longhand.count) |i| {
         const l: Longhand = @fromBackingInt(@intCast(i));
