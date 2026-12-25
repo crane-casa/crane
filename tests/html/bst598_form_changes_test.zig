@@ -330,15 +330,14 @@ test "a form hears of the controls that the parser gave it, which are not in it"
 }
 
 /// `step()` puts elements of forms into the page, takes them out, moves them or changes one. `holds()` compares every style with what it is once all are made
-/// anew. (Of 39 such pages, 12 rounds each, Firefox 162 says "ok" to all, and Chrome 160 to all but one: there a radio button keeps the style of
-/// `:indeterminate`.)
+/// anew. (Of 40 pages of radio buttons, Firefox 162 keeps no old style on any, and Chrome 160 on five.)
 const random_page =
     \\{ let seed = @SEED@; const next = (n) => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % n; }, one = (list) => list[next(list.length)];
-    \\// Half of the pages are of one kind of element that turns others of its kind off, so that a group has several; and half of these have no rule but for that state.
-    \\const about = ['radio', 'radio', 'option', 'details', '', '', '', ''][next(8)], few = about && next(2), roots = [], names = about ? ['g', 'h'] : ['g', 'h', 'k'], ids = ['x', 'y', 'z'], tags = { radio: ['input', 'input', 'input', 'form', 'div'], option: ['select', 'select', 'option', 'option', 'option', 'optgroup', 'form', 'div'], details: ['details', 'details', 'summary', 'div'] }[about] ?? ['form', 'fieldset', 'legend', 'input', 'input', 'input', 'button', 'select', 'optgroup', 'option', 'datalist', 'textarea', 'output', 'div', 'span', 'slot', 'field-like'];
-    \\const on = about === 'details' ? ':open' : ':checked', states = few ? [on, on, on, `:not(${on})`, ':first-child', ''] : [':valid', ':invalid', ':default', ':indeterminate', on, ':disabled', ':enabled', ':required', ':read-only', ':placeholder-shown', ':in-range', ':user-valid', ':user-invalid', ':first-child', ':last-child', ':empty', '', ''];
+    \\// A page of one kind of element, whose groups have several, and which has no rule but for the state that one of a group takes from another; or of all kinds.
+    \\const about = '@ABOUT@', kind = { radio: 'input', option: 'option', details: 'details' }[about], roots = [], names = about ? ['g', 'h'] : ['g', 'h', 'k'], ids = ['x', 'y', 'z'], tags = { radio: ['input', 'input', 'input', 'form', 'div'], option: ['select', 'select', 'option', 'option', 'option', 'optgroup', 'form', 'div'], details: ['details', 'details', 'summary', 'div'] }[about] ?? ['form', 'fieldset', 'legend', 'input', 'input', 'input', 'button', 'select', 'optgroup', 'option', 'datalist', 'textarea', 'output', 'div', 'span', 'slot', 'field-like'];
+    \\const on = about === 'details' ? ':open' : ':checked', states = about ? [on, on, on, `:not(${on})`, ':first-child', ''] : [':valid', ':invalid', ':default', ':indeterminate', on, ':disabled', ':enabled', ':required', ':read-only', ':placeholder-shown', ':in-range', ':user-valid', ':user-invalid', ':first-child', ':last-child', ':empty', '', ''];
     \\if (!customElements.get('field-like')) customElements.define('field-like', class extends HTMLElement { static formAssociated = true; constructor() { super(); this.i = this.attachInternals(); } no(v) { this.i.setValidity(v ? { customError: true } : {}, v ? 'no' : ''); } });
-    \\const compound = () => one(['', '', 'form', 'fieldset', 'input', 'button', 'select', 'option', 'div', '*', 'legend', 'slot', ':not(form)']) + one(states) || 'span', part = () => next(6) ? compound() : `:has(${one(['', '> ', '+ ', '~ '])}${compound()})`;
+    \\const compound = () => one(about ? ['', '', '*', kind, kind, kind, 'div', ':not(form)'] : ['', '', 'form', 'fieldset', 'input', 'button', 'select', 'option', 'div', '*', 'legend', 'slot', ':not(form)']) + one(states) || 'span', part = () => next(6) ? compound() : `:has(${one(['', '> ', '+ ', '~ '])}${compound()})`;
     \\const selector = () => { let s = part(); for (let k = next(3); k > 0; k--) s += one([' ', ' > ', ' + ', ' ~ ']) + part(); return s; }, value = () => next(9), rule = () => selector() + one([` { color: rgb(${value()}, 0, 0) }`, ` { margin-left: ${value()}px }`, ` { --v: ${value()} }`, ` { top: ${value()}px }`]);
     \\const text = () => Array.from({ length: 3 + next(5) }, rule).join('\n'); document.head.innerHTML = '<style></style>'; document.head.firstChild.textContent = text();
     \\const all = () => [...document.body.querySelectorAll('*'), ...roots.flatMap((r) => [...r.querySelectorAll('*')])].filter((e) => e.localName !== 'style');
@@ -352,10 +351,11 @@ const random_page =
     \\  case 17: if ('defaultChecked' in e) e.defaultChecked = !e.defaultChecked; if (t === 'option') e.defaultSelected = !e.defaultSelected; break; case 18: if (['checkbox', 'radio', 'reset'].includes(e.type)) e.click(); break;
     \\  case 19: if (t === 'input') { e.max = one(['', '5']); e.pattern = one(['', 'v']); } break;
     \\  case 20: if (['checkbox', 'radio'].includes(e.type)) { e.addEventListener('click', (v) => { read(); v.preventDefault(); }, { once: true }); e.click(); } break; case 21: if (t === 'details') e.open = !e.open; break; } return e; };
-    \\const make = (d) => { const e = document.createElement(one(tags)); if (about === 'radio' && e.localName === 'input') e.type = 'radio'; if (about && 'name' in e) e.name = one(names); for (let k = next(4); k > 0; k--) set(e); for (let k = d ? next(4) : 0; k > 0; k--) e.append(next(6) ? make(d - 1) : 't'); return e; };
-    \\document.body.innerHTML = ''; for (let k = 0; k < 6; k++) document.body.append(make(3)); for (let k = 0; k < 2; k++) { const host = document.createElement('div'); document.body.append(host); const r = host.attachShadow({ mode: 'open' }); r.append(make(2), document.createElement('slot')); r.lastChild.append(make(1)); if (k) host.append(make(1)); const s = document.createElement('style'); s.textContent = text(); r.append(s); roots.push(r); }
-    \\globalThis.step = () => { const e = one(all()), into = one([document.body, one(roots), one(all()), one(all())]); try { switch (next(about ? 14 : 9)) { case 0: case 1: into.insertBefore(make(next(3)), one([null, into.firstChild])); break; case 2: case 3: e.remove(); break; case 4: case 5: into.insertBefore(e, one([null, into.firstChild])); break;
-    \\  default: set(e); break; case 8: if (e.firstChild?.nodeType === 3) e.firstChild.data = one(['', 'v', 'w']); else e.append('t'); break; } } catch (x) { if (x.name !== 'HierarchyRequestError') throw x; } if (all().length < 12) document.body.append(make(3)); };
+    \\const make = (d) => { const e = document.createElement(one(tags)); if (about === 'radio' && e.localName === 'input') e.type = 'radio'; if (about && 'name' in e) e.name = one(names); if (about === 'option' && e.localName === 'select') for (let k = 2 + next(3); k > 0; k--) e.append(document.createElement('option')); for (let k = next(4); k > 0; k--) set(e); for (let k = d ? next(4) : 0; k > 0; k--) e.append(next(6) ? make(d - 1) : 't'); return e; };
+    \\document.body.innerHTML = ''; const form = about === 'option' || about && next(2) ? document.body.appendChild(document.createElement('form')) : document.body, home = () => form.isConnected ? form : document.body; for (let k = 0; k < 6; k++) home().append(make(3)); for (let k = 0; k < 2; k++) { const host = document.createElement('div'); document.body.append(host); const r = host.attachShadow({ mode: 'open' }); r.append(make(2), document.createElement('slot')); r.lastChild.append(make(1)); if (k) host.append(make(1)); const s = document.createElement('style'); s.textContent = text(); r.append(s); roots.push(r); }
+    \\const some = () => { const own = about && next(4) ? all().filter((e) => e.localName === kind) : []; return one(own.length ? own : all()); };
+    \\globalThis.step = () => { const e = some(), into = one([home(), one(roots), one(all()), one(all())]); try { switch (next(about ? 14 : 9)) { case 0: case 1: into.insertBefore(make(next(3)), one([null, into.firstChild])); break; case 2: case 3: e.remove(); break; case 4: case 5: into.insertBefore(e, one([null, into.firstChild])); break;
+    \\  default: set(e); break; case 8: if (e.firstChild?.nodeType === 3) e.firstChild.data = one(['', 'v', 'w']); else e.append('t'); break; } } catch (x) { if (x.name !== 'HierarchyRequestError') throw x; } if (all().length < 12) home().append(make(3)); };
     \\// A registered property reaches every style: each is made anew.
     \\let n = 0;
     \\globalThis.holds = () => { const kept = read(); const s = document.createElement('style'); s.textContent = `@property --n${n++} { syntax: '*'; inherits: false }`; document.head.append(s); const anew = read(); s.remove(); read(); const at = kept.findIndex((k, i) => k !== anew[i]); if (at < 0) return 'ok';
@@ -363,14 +363,25 @@ const random_page =
 ;
 
 fn asMadeAnew() !void {
+    try heldAgainstNew(&@as([12][]const u8, @splat("")));
+}
+
+fn groupsAsMadeAnew() !void {
+    try heldAgainstNew(&.{ "radio", "option", "radio", "details", "radio", "option", "radio", "option", "radio", "details", "radio", "option" });
+}
+
+/// One random page for each of `kinds`: `random_page`'s `about`.
+fn heldAgainstNew(kinds: []const []const u8) !void {
     var prng = std.Random.DefaultPrng.init(std.testing.random_seed ^ 0x1408);
-    for (0..12) |_| {
+    for (kinds) |about| {
         const seed = prng.random().int(u31) | 1;
-        errdefer std.debug.print("a random page of seed {d}\n", .{seed});
+        errdefer std.debug.print("a random page of seed {d}, of {s}\n", .{ seed, if (about.len == 0) "all kinds" else about });
         const page = try helpers.Page.open();
         defer page.close();
         var number: [16]u8 = undefined;
-        const script = try std.mem.replaceOwned(u8, a, random_page, "@SEED@", try std.fmt.bufPrint(&number, "{d}", .{seed}));
+        const seeded = try std.mem.replaceOwned(u8, a, random_page, "@SEED@", try std.fmt.bufPrint(&number, "{d}", .{seed}));
+        defer a.free(seeded);
+        const script = try std.mem.replaceOwned(u8, a, seeded, "@ABOUT@", about);
         defer a.free(script);
         try page.run(script);
         for (0..30) |round| {
@@ -385,4 +396,8 @@ fn asMadeAnew() !void {
 
 test "on random pages of forms and slots every style is the one that it is when it is made anew" {
     try helpers.onFreshThread(asMadeAnew);
+}
+
+test "on random pages of radio buttons, options and details elements each has the style of its own state, whichever way another one took it" {
+    try helpers.onFreshThread(groupsAsMadeAnew);
 }
