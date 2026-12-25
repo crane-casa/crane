@@ -674,6 +674,7 @@ pub const Layout = struct {
         defer if (src.endPass) |end| end(src.context, document);
         defer {
             forgetReports(doc);
+            doc.tree.unsaid.clearRetainingCapacity();
             _ = doc.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
             doc.contexts.trim(8 * 1024);
         }

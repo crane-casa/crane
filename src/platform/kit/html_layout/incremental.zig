@@ -1467,12 +1467,13 @@ const Pass = struct {
     /// (LayoutSource.styleChanged), and the node's own report may come after
     /// it: to its child's, `display: none` says that there is nothing to do;
     /// to its own, which was `display: contents`, that its children's boxes go.
-    /// Where there are size containers that may be a later round's.
+    /// Where there are size containers that may be a later round's. And one that the
+    /// source had no style of is another one once it has (`Tree.unsaid`).
     fn unboxedMoved(self: *Pass, node: LayoutNode) Error!bool {
         const asked = try self.unboxed.getOrPut(self.scratch, node.id);
         if (!asked.found_existing) {
             const changed = self.reader.styleChanged(node);
-            asked.value_ptr.* = changed or self.doc.unboxed_moved.contains(node.id);
+            asked.value_ptr.* = changed or self.doc.unboxed_moved.contains(node.id) or (self.tree.unsaid.count() != 0 and self.tree.unsaid.contains(node.id));
             if (changed and self.tree.containers != 0) try self.doc.unboxed_moved.put(self.scratch, node.id, {});
             try self.allKept();
         }
