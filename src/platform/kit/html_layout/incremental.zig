@@ -121,8 +121,10 @@ const Pass = struct {
     builder: box_tree.Builder,
     ctx: block.Context,
     document: LayoutNode,
-    /// The boxes to lay out again (each `needs_layout`).
+    /// The boxes to lay out again (each `needs_layout`), each once, and
+    /// which those are (`markLayout`).
     roots: std.ArrayList(Index) = .empty,
+    rooted: std.AutoHashMapUnmanaged(Index, void) = .empty,
     /// The elements and pseudo-element boxes whose style this pass read
     /// again, for a report or for the level they are in: once each.
     checked: std.AutoHashMapUnmanaged(u64, void) = .empty,
@@ -144,6 +146,9 @@ const Pass = struct {
     noted: usize = 0,
     /// The nodes whose box was made again for their attributes.
     attributes_read: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    /// The nodes with no box that this pass asked for their style, and whether
+    /// it was another one than the boxes are made with (`unboxedMoved`).
+    unboxed: std.AutoHashMapUnmanaged(u64, bool) = .empty,
     /// The nodes that have no box, nor has anything in them, as this pass found
     /// out: what hides something, and what it was told of in there.
     hidden: std.AutoHashMapUnmanaged(u64, void) = .empty,
@@ -223,17 +228,19 @@ const Pass = struct {
         const at = if (tree.get(index).isFrame()) index else tree.frameOf(index);
         if (at == none) return error.Whole;
         const box = tree.get(at);
-        if (builtin.mode == .debug) self.rechecks.marks += 1;
-        if (box.flags.needs_layout) {
-            // Already marked: a root of this pass, or a child its parent's
-            // root lays out.
-            for (self.roots.items) |r| {
-                if (builtin.mode == .debug) self.rechecks.marked_read += 1;
-                if (r == at) return;
-            }
+        if (builtin.mode == .debug) {
+            self.rechecks.marks += 1;
+            self.rechecks.marked_read += 1;
         }
+        // Marked is not enough: `climb` and the layout of a box's parent mark
+        // boxes that are no roots. A set tells which are, beside the list
+        // that is ordered when it is read: Gecko's DepthOrderedFrameList (Add,
+        // BuildSortedList). Blink and WebKit keep no list, but bits on the
+        // object and all its containers (LayoutObject::MarkContainerChainForLayout,
+        // RenderObject::markContainingBlocksForLayout), and lay out from the top.
         box.flags.needs_layout = true;
-        try self.roots.append(self.scratch, at);
+        const rooted = try self.rooted.getOrPut(self.scratch, at);
+        if (!rooted.found_existing) try self.roots.append(self.scratch, at);
     }
 
     /// The box whose generated level `index` is part of: the one whose
@@ -632,6 +639,7 @@ const Pass = struct {
             // Text 3 4.1.1; box_tree.wrapInlineRuns drops the run).
             if (level_block and !level_inline and collapsible(parent_box.style, data)) return;
         } else {
+            _ = try self.unboxedMoved(child);
             const style = (try self.builder.styleOf(child)) orelse return;
             // Its box takes it.
             try self.keepFor(child, style);
@@ -1178,6 +1186,24 @@ const Pass = struct {
                     return self.regenerateOnce(ancestor);
                 },
                 .element => {
+                    // The node itself, which the level was made with - or as
+                    // none of it: where no value that a layout reads of it is
+                    // another one, no box of the level is, as for a node with
+                    // a box (`check`). A theme gives the slots of every
+                    // component another colour (GitHub #1121). Blink makes
+                    // layout objects again only where
+                    // ComputedStyle::NeedsReattachLayoutTree says so
+                    // (Element::RecalcOwnStyle), WebKit for
+                    // Style::Change::Renderer (RenderTreeUpdater::
+                    // updateElementRenderer) and Gecko for a change hint that
+                    // reconstructs frames; none of them for a colour. What is
+                    // above it was asked first: below display: none nothing
+                    // is read.
+                    const moved = try self.unboxedMoved(link);
+                    if (last and reason == .style and !moved) {
+                        self.rechecks.skipped += 1;
+                        return;
+                    }
                     const style = (try self.builder.styleOf(link)) orelse return;
                     // A box it makes now takes it.
                     try self.keepFor(link, style);
@@ -1244,9 +1270,26 @@ const Pass = struct {
         if (try self.read.waiting.fetchPut(self.scratch, node.id, style)) |was| self.tree.styles.release(self.allocator, was.value);
     }
 
+    /// Whether a value that a layout reads of `node`, which has no box, is
+    /// another one than the boxes around it are made with: asked of the source
+    /// once in a pass, before the pass reads the style for whatever else. That
+    /// read is an answer, with which the source compares from then on
+    /// (LayoutSource.styleChanged), and the node's own report may come after
+    /// it: to its child's, `display: none` says that there is nothing to do;
+    /// to its own, which was `display: contents`, that its children's boxes go.
+    fn unboxedMoved(self: *Pass, node: LayoutNode) Error!bool {
+        const asked = try self.unboxed.getOrPut(self.scratch, node.id);
+        if (!asked.found_existing) {
+            asked.value_ptr.* = self.reader.styleChanged(node);
+            try self.allKept();
+        }
+        return asked.value_ptr.*;
+    }
+
     /// What `node`'s display makes: a box, none, or its children's; null where
     /// it has no style.
     fn displayOf(self: *Pass, node: LayoutNode) Error!?platform.LayoutDisplay.Box {
+        _ = try self.unboxedMoved(node);
         const style = (try self.builder.styleOf(node)) orelse return null;
         defer self.tree.styles.release(self.allocator, style);
         return style.display.box;
