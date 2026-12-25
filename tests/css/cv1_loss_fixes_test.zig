@@ -38,7 +38,8 @@ test "quirky letter spacing accepts a signed number token only in quirks mode" {
 
 test "a removed comment cannot turn a min or max size into a quirky signed number" {
     inline for (.{ "max-width", "max-height", "min-width", "min-height" }) |name| {
-        const initial = if (name[1] == 'a') "none" else "auto";
+        // An automatic minimum is told as 0px (Sizing 3 3.2, "resolved value").
+        const initial = if (name[1] == 'a') "none" else "0px";
         for ([_][]const u8{ "+/**/1", "+/**/1px", ". /**/1", "+ 1" }) |bad|
             try check(testing.allocator, name, bad, true, "", initial);
         try check(testing.allocator, name, "+1", true, "1px", "1px");
@@ -149,6 +150,6 @@ test "loss fix parsing and serialization releases allocations on every failure" 
 }
 
 fn allocationCase(allocator: std.mem.Allocator) !void {
-    try check(allocator, "min-width", "+/**/1", true, "", "auto");
+    try check(allocator, "min-width", "+/**/1", true, "", "0px");
     try check(allocator, "letter-spacing", "+1.5", true, "1.5px", "1.5px");
 }
