@@ -96,6 +96,14 @@ pub fn intoView(target: *Instance, along: Align, across: Align, nearest_only: bo
     _ = reveal(target, how);
 }
 
+/// scrollIntoViewIfNeeded() (specs/supplementary/scroll-into-view-if-needed.idl; Blink's
+/// Element::scrollIntoViewIfNeeded): `target` is brought to the nearest edge on each axis
+/// where a part of it is in view or, with `to_center`, to the middle where none is.
+pub fn intoViewIfNeeded(target: *Instance, to_center: bool) void {
+    const how: Align = if (to_center) .if_needed else .nearest;
+    _ = reveal(target, .{ .x = how, .y = how, .enough_across = std.math.inf(f64), .by = .script });
+}
+
 /// An area of a page, in its viewport's coordinates.
 pub const Area = struct {
     left: f64,
