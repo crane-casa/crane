@@ -754,8 +754,8 @@ fn insertTextData(operation: *DragOperation, target: *Instance) void {
     // insertText action as user input (execcommand.insertFromDrop).
     const document = nodeDocument(target) orelse return;
     const selection = (interfaces.Document.call_getSelection(document) catch return) orelse return;
-    interfaces.Selection.call_selectAllChildren(selection, target) catch return;
-    interfaces.Selection.call_collapseToEnd(selection) catch return;
+    dom.selection.selectChildren(selection, target) catch return;
+    dom.selection.collapseTo(selection, .end) catch return;
     // Input Events 2: insertFromDrop's dataTransfer in an editing host holds
     // what is dropped - a read-only DataTransfer, as the paste's
     // (execcommand/clipboard.zig pastedDataTransfer).

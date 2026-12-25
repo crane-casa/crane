@@ -10,10 +10,17 @@
 //! (`reportChange`): `change` fires when the matches state differs from the
 //! one the last report saw.
 //!
-//! Stated: Blink keeps a list with `change` listeners alive while its
-//! document lives (MediaQueryList::HasPendingActivity); here a list script
-//! no longer references can be collected with its listeners, and reports
-//! nothing after that. What moves the media environment asks for the
+//! A list with a `change` listener is kept while its global lives, whether or
+//! not script holds it (GitHub #1368): 4.2 reports to "each MediaQueryList
+//! object target that has doc as its document", and a collection is not to be
+//! seen by a page. So in Blink (MediaQueryList::HasPendingActivity), WebKit
+//! (virtualHasPendingActivity) and Gecko (EventListenerAdded). The list hears
+//! of its own listeners (dom.event_listener_changes) and has one counted keep
+//! (engine.keepPlatformObjectAlive) while one of them is for `change`, which
+//! ends with the last of these or with its global (`endKeepsInRealm`), and
+//! never in the list's own teardown - as a PermissionStatus.
+//!
+//! What moves the media environment asks for the
 //! rendering update that reports it: the host's change of a window or a media
 //! feature, and for a frame the change of the page around it that gives the
 //! frame another size (dom.update_the_rendering, `watchAround`; GitHub #974).
@@ -26,6 +33,7 @@ const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
 const dictionaries = @import("dictionaries");
 const webidl = @import("webidl");
+const engine = @import("engine");
 const dom = @import("dom");
 const MediaQueryList = interfaces.MediaQueryList;
 
@@ -53,6 +61,9 @@ pub const InternalState = struct {
     /// The matches state the last report saw (initially the state at
     /// creation).
     reported_matches: bool,
+    /// Its place among the kept ones of its Browser (`KeptLists`), while it has
+    /// the keep of its change listeners.
+    kept: KeptLists.List.Link = .{},
 
     fn liveDocument(self: *const InternalState) ?*runtime.Instance {
         if (runtime.SlabAllocator.generationOf(self.document) != self.document_generation) return null;
@@ -65,9 +76,69 @@ fn getInternal(instance: *runtime.Instance) ?*InternalState {
     return state.own._internal;
 }
 
+/// The lists of a Browser that are kept for their change listeners, for the
+/// end of their global (`endKeepsInRealm`). They are Windows' alone, so it is
+/// read and written on the window agent's thread.
+const KeptLists = struct {
+    list: List = .empty,
+
+    const List = dom.style.engine.MediaQueryLists;
+
+    pub fn init(_: std.mem.Allocator) KeptLists {
+        return .{};
+    }
+
+    /// With the Browser's scope: the objects are not touched.
+    pub fn deinit(_: *KeptLists) void {}
+};
+
 /// The hooks this type owns, installed once, at process start.
 pub fn installHooks() void {
     dom.style.hooks.install(.{ .report_media_query_list = &reportChange });
+    dom.event_listener_changes.installStep(&listenersChanged);
+    // The global's end, not a document's: a page in the back/forward cache is
+    // unloaded and hears of its changes when it is shown again, and a Window that
+    // the next document takes over is the same global (dom.unloading_cleanup).
+    dom.unloading_cleanup.installGlobalTeardown(&endKeepsInRealm);
+}
+
+/// dom.event_listener_changes: the listeners of `target` are others. Kept while
+/// one is for `change`, an `onchange` handler's and addListener()'s among them.
+fn listenersChanged(target: *runtime.Instance) void {
+    const internal = getInternal(target) orelse return;
+    const wanted = internal.liveDocument() != null and dom.event_listener_types.hasListenersOfType(target, "change");
+    if (wanted == (internal.kept.list != null)) return;
+    if (!wanted) return endKeep(target, internal);
+    // Script added the listener, so there is a wrapper; a keep of an object that
+    // has none may fail and say nothing, and nothing collects such a one (lesson
+    // architecture-a-keep-on-an-unwrapped-object-can-fail-silently.md).
+    if (!engine.hasWrapper(target)) return;
+    const scope = target.ctx.browser_scope orelse return;
+    const lists = scope.of(KeptLists) catch return;
+    // One that the engine could not record is not taken: the next change of the
+    // listeners tries again.
+    engine.keepPlatformObjectAliveChecked(target) catch return;
+    lists.list.add(&internal.kept, target);
+}
+
+fn endKeep(list: *runtime.Instance, internal: *InternalState) void {
+    KeptLists.List.leave(&internal.kept);
+    engine.releasePlatformObject(list);
+}
+
+/// A global teardown step (dom.unloading_cleanup): the lists of `realm` are kept
+/// no longer. None can hear of a change any more, and what their listeners hold
+/// would keep the realm.
+fn endKeepsInRealm(realm: runtime.Context) void {
+    const scope = realm.browser_scope orelse return;
+    const lists = scope.existing(KeptLists) orelse return;
+    var walk: KeptLists.List.Walk = undefined;
+    lists.list.beginWalk(&walk);
+    defer lists.list.endWalk(&walk);
+    while (walk.nextEntry()) |list| {
+        if (list.ctx != realm) continue;
+        endKeep(list, getInternal(list) orelse continue);
+    }
 }
 
 /// The construction chain's own step: matchMedia's steps 1-2 - "Let parsed
@@ -77,8 +148,11 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     _ = StateType;
     const document: *runtime.Instance = args.media_document;
     const query: []const u8 = args.media_query;
-    const engine = dom.style.engine.engineOf(document);
-    const parsed = if (engine) |of| try of.parsedMediaText(allocator, query) else try dom.style.media_texts.Parsed.make(allocator, query);
+    // First: what may fail comes before what is to be undone. (EventTarget's
+    // state is made, so it asks for no memory.)
+    try dom.event_listener_changes.watch(instance);
+    const styles = dom.style.engine.engineOf(document);
+    const parsed = if (styles) |of| try of.parsedMediaText(allocator, query) else try dom.style.media_texts.Parsed.make(allocator, query);
     errdefer parsed.release();
     const internal = try runtime.arenaOf(instance).create(InternalState);
     internal.* = .{
@@ -89,7 +163,7 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     };
     internal.reported_matches = evaluate(internal);
     instance.getState(State).own._internal = internal;
-    if (engine) |of| of.addMediaQueryList(instance, &internal.link) catch |err| {
+    if (styles) |of| of.addMediaQueryList(instance, &internal.link) catch |err| {
         // The list still answers `matches`; it reports no change.
         log.warn("MediaQueryList not registered for change events: {}", .{err});
     };
@@ -103,8 +177,11 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
     const state = instance.getState(State);
     const internal = state.own._internal orelse return;
     if (internal.liveDocument()) |document| {
-        if (dom.style.engine.engineOf(document)) |engine| engine.removeMediaQueryList(&internal.link);
+        if (dom.style.engine.engineOf(document)) |styles| styles.removeMediaQueryList(&internal.link);
     }
+    // Releases nothing: this runs once the wrapper that the keep was counted on
+    // is gone (lesson architecture-a-teardown-never-releases-its-own-keep.md).
+    KeptLists.List.leave(&internal.kept);
     internal.parsed.release();
     runtime.arenaOf(instance).destroy(InternalState, internal);
     state.own._internal = null;
@@ -138,8 +215,14 @@ fn reportChange(instance: *runtime.Instance) void {
         return;
     };
     const generation = runtime.SlabAllocator.generationOf(event);
+    defer event.releaseIfUnwrapped(generation);
+    // Kept for its own dispatch too: a listener for once goes before it is called,
+    // and the keep of the listeners with it. A list that the engine cannot keep is
+    // not dispatched at: a collection in there would free it.
+    const hold = engine.hasWrapper(instance);
+    if (hold) engine.keepPlatformObjectAliveChecked(instance) catch return;
+    defer if (hold) engine.releasePlatformObject(instance);
     _ = dom.fire_event.dispatchTrusted(instance, event) catch {};
-    event.releaseIfUnwrapped(generation);
 }
 
 /// `list.matches` and `list.media`, the binding's direct members (codegen direct_members.zig): evaluating the list reads the

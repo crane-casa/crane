@@ -6,6 +6,7 @@
 const std = @import("std");
 const testing = std.testing;
 const browser_mod = @import("browser");
+const platform = @import("platform");
 pub const webdriver = @import("webdriver");
 
 pub const RemoteEnd = webdriver.RemoteEnd;
@@ -89,7 +90,16 @@ pub const Harness = struct {
 
     /// `start`, the page's URL `url` (https for a secure context).
     pub fn startAt(markup: []const u8, url: []const u8) !Harness {
-        const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "", .enable_test_utils = true });
+        return open(markup, url, .{});
+    }
+
+    /// `start`, in a Browser whose clock moves only for who waits: a pause is as long as it says, and nothing else takes time.
+    pub fn startOnVirtualClock(markup: []const u8) !Harness {
+        return open(markup, "http://wd.test/", .{ .virtual_clock = true });
+    }
+
+    fn open(markup: []const u8, url: []const u8, on: platform.PlatformBrowserOptions) !Harness {
+        const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "", .enable_test_utils = true, .platform = on });
         errdefer browser.deinit();
         try browser.navigate("about:blank", .window);
         const page = browser.current_context orelse return error.NoPage;

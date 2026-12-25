@@ -8,7 +8,9 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const header_list = @import("header_list.zig");
+const Refusal = @import("refusal.zig").Refusal;
 const HeaderList = header_list.HeaderList;
+const validation = @import("validation.zig");
 const body_mod = @import("body.zig");
 const origins = @import("origins.zig");
 const cookiestore = @import("cookiestore");
@@ -555,6 +557,15 @@ pub const InternalRequest = struct {
     /// Header list
     header_list: HeaderList,
 
+    /// The request-body headers that this had until a redirect took them with
+    /// the body (`loseBodyHeaders`), for a client that gives a redirect's
+    /// request the headers of the one before it (algorithms/told_headers.zig).
+    lost_body_headers: []header_list.Header = &.{},
+
+    /// The rule that refused this, once one has (refusal.zig): for the one who
+    /// watches it. A clone is a request that nothing has refused.
+    refusal: ?Refusal = null,
+
     /// Request body (null, byte sequence, or Body)
     body: ?RequestBody = null,
 
@@ -657,6 +668,12 @@ pub const InternalRequest = struct {
     /// classic script's (its charset attribute's, or its document's). A
     /// static table entry; UTF-8 unless set.
     no_cors_javascript_fallback_encoding: *const encoding.Encoding = encoding.UTF_8,
+
+    /// CSS Syntax 3 "environment encoding" of the style sheet that this is
+    /// for: what it is read in where neither its response nor itself names an
+    /// encoding. A static table entry; null where nobody said it. For who
+    /// observes the request, and tells the body as its page has it.
+    environment_encoding: ?*const encoding.Encoding = null,
 
     /// Destination type
     destination: Destination = .empty,
@@ -788,6 +805,11 @@ pub const InternalRequest = struct {
     /// (http_fetch.safelistCheckMayApply).
     is_devtools_load: bool = false,
 
+    /// The request of an EventSource (HTML 9.2.2): what CDP's Network domain
+    /// calls it, and so what clients leave out when they wait for a page to
+    /// have nothing left to load - it stays open.
+    is_event_source: bool = false,
+
     /// Fetch "fetch" step 12 appended this request's `Accept` (its value is
     /// the user agent's default for the destination), and step 13 its
     /// `Accept-Language`. Chrome sends a default it adds in another place
@@ -842,6 +864,10 @@ pub const InternalRequest = struct {
 
     /// Use CORS preflight flag
     use_cors_preflight: bool = false,
+    /// How often the preflights' cache had been cleared when this request's
+    /// preflight was sent (PreflightCache.clearings): what its answer permits
+    /// is remembered only if nothing was cleared since (GitHub #1214).
+    preflight_clearings: u32 = 0,
 
     /// Credentials mode
     credentials_mode: CredentialsMode = .same_origin,
@@ -926,6 +952,10 @@ pub const InternalRequest = struct {
     /// by itself once it is handed over (html.downloads). Who watches the
     /// fetch hears that the navigation ended there (FetchJob.observeHandover).
     makes_download: ?*const fn (response: *const InternalResponse) bool = null,
+    /// The `request_id` of the request whose CORS preflight this one is: what
+    /// a Browser's fetch observer is told of a preflight, a request of its own
+    /// (http_fetch.preflightRequest). Null for any other request.
+    preflight_of: ?u64 = null,
     /// The redirect-taint the hops this request's URL list no longer holds
     /// gave it: set when it is not "same-origin". Fetch computes a request's
     /// redirect-taint from its URL list; a copy that keeps only the
@@ -1055,6 +1085,39 @@ pub const InternalRequest = struct {
         try snapshot.setUserAgentMetadata(self.allocator, metadata);
     }
 
+    /// HTTP-redirect fetch step 12.2: "for each headerName of
+    /// request-body-header name, delete headerName from request's header list".
+    pub fn loseBodyHeaders(self: *Self) Allocator.Error!void {
+        const list = &self.header_list;
+        var count: usize = 0;
+        for (list.entries.items) |header| count += @intFromBool(validation.isRequestBodyHeaderName(header.name));
+        if (count == 0) return;
+        const lost = try self.allocator.alloc(header_list.Header, count);
+        var i: usize = 0;
+        for (lost) |*header| {
+            while (!validation.isRequestBodyHeaderName(list.entries.items[i].name)) i += 1;
+            header.* = list.takeAt(i);
+        }
+        self.freeLostBodyHeaders();
+        self.lost_body_headers = lost;
+    }
+
+    fn freeLostBodyHeaders(self: *Self) void {
+        for (self.lost_body_headers) |*header| header.deinit(self.allocator);
+        self.allocator.free(self.lost_body_headers);
+    }
+
+    /// This is refused by `rule`, for `value`. Only an observer is told: with
+    /// no memory for the value, without it.
+    pub fn refuse(self: *Self, rule: Refusal.Rule, value: []const u8) void {
+        self.freeRefusal();
+        self.refusal = .{ .rule = rule, .value = self.allocator.dupe(u8, value) catch "" };
+    }
+
+    fn freeRefusal(self: *Self) void {
+        if (self.refusal) |refusal| self.allocator.free(refusal.value);
+    }
+
     /// Deinitialize the request.
     pub fn deinit(self: *Self) void {
         if (self.override_snapshot) |snapshot| snapshot.destroy(self.allocator);
@@ -1063,6 +1126,8 @@ pub const InternalRequest = struct {
         if (self.blob_storage_key) |key| self.allocator.free(key);
         self.allocator.free(self.method);
         self.header_list.deinit();
+        self.freeLostBodyHeaders();
+        self.freeRefusal();
 
         // A URL referrer is owned - see the field's doc comment.
         if (self.referrer == .url) self.allocator.free(self.referrer.url);
@@ -1323,6 +1388,7 @@ pub const InternalRequest = struct {
             .initiator = self.initiator,
             .no_cors_media_request_state = self.no_cors_media_request_state,
             .no_cors_javascript_fallback_encoding = self.no_cors_javascript_fallback_encoding,
+            .environment_encoding = self.environment_encoding,
             .destination = self.destination,
             .priority = self.priority,
             .internal_priority = self.internal_priority,
@@ -1345,6 +1411,7 @@ pub const InternalRequest = struct {
             .link_preload = self.link_preload,
             .is_favicon = self.is_favicon,
             .is_devtools_load = self.is_devtools_load,
+            .is_event_source = self.is_event_source,
             .speculative_preload = self.speculative_preload,
             .integrity_violation_reporter = self.integrity_violation_reporter,
             .coep_violation_reporter = self.coep_violation_reporter,

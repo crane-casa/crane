@@ -58,6 +58,21 @@ blockquote, figure, listing, p, plaintext, pre, xmp {
 
 blockquote, figure { margin-inline: 40px; }
 
+/* 15.6 Frames and framesets: "render frameset elements as a box with the
+ * height and width of the viewport", with the frames in it "positioned and
+ * sized to fit the rectangle", whatever the page's sheets say of them. Firefox
+ * has the like for the set in its own sheet; Chrome and Safari make the boxes
+ * without a look at these properties. (GitHub #1358.) */
+frameset, frameset > frame {
+ display: block !important;
+ position: static !important;
+ float: none !important;
+}
+frameset {
+ border: none !important;
+ padding: 0 !important;
+}
+
 address { font-style: italic; }
 listing, plaintext, pre, xmp {
  font-family: monospace; white-space: pre;
@@ -157,7 +172,10 @@ small { font-size: smaller; }
 
 sub { vertical-align: sub; }
 sup { vertical-align: super; }
-sub, sup { line-height: normal; font-size: smaller; }
+/* HTML has `line-height: normal` here. Chrome, Firefox and Safari do not: a
+ * superscript has the line height of the text that it is in
+ * (docs/deviations.md; GitHub #1235). */
+sub, sup { font-size: smaller; }
 
 ruby { display: ruby; }
 rt { display: ruby-text; }

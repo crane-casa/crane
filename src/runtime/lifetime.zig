@@ -93,6 +93,8 @@ pub const Hooks = struct {
     /// go, last first, at the agent's safe point; the answer is how many did
     /// (`releaseDead`; dom.refcount_teardown).
     release_dead: ?*const fn (dead: []const DeadWrapper, step: *const ReleaseStep) LetGo = null,
+    /// About how many bytes of what is counted go with the references of the wrappers of `dead` (`weigh`): a look at some of them.
+    weigh: ?*const fn (dead: []const DeadWrapper) usize = null,
 };
 
 /// A wrapper the engine's collector found dead, whose counted reference the
@@ -169,6 +171,7 @@ fn merged(current: Hooks, owned: Hooks) ?Hooks {
     if (owned.keeps_values) |f| next.keeps_values = f;
     if (owned.dying_with) |f| next.dying_with = f;
     if (owned.release_dead) |f| next.release_dead = f;
+    if (owned.weigh) |f| next.weigh = f;
     return if (std.meta.eql(next, current)) null else next;
 }
 
@@ -241,6 +244,13 @@ pub fn wrapperReleased(target: *anyopaque) void {
 pub fn releaseDead(dead: []const DeadWrapper, step: *const ReleaseStep) LetGo {
     const release_dead = hooks.read().release_dead orelse return .{};
     return release_dead(dead, step);
+}
+
+/// About how many bytes of what the host's objects hold go when the wrappers of `dead` have let go of their references, which wait
+/// for a later safe point (gc.ExternalMemory.waits). On the agent's thread, outside any collection. 0 with no owner installed.
+pub fn weigh(dead: []const DeadWrapper) usize {
+    const of = hooks.read().weigh orelse return 0;
+    return of(dead);
 }
 
 /// The engine's inline wrapper slot of `target` - a counted object, as

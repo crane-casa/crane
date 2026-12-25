@@ -211,6 +211,9 @@ pub const NetworkRequest = struct {
     /// HTTP-network-or-cache fetch appends. `http_fetch.freeNetworkRequest`
     /// frees each, and the list.
     owned_values: []const []const u8 = &.{},
+    /// Its `Cookie` header is a client's that held it, not the cookie jar's
+    /// (FetchJob.overrideNetworkRequest).
+    cookie_given: bool = false,
 
     pub const Header = struct {
         name: []const u8,

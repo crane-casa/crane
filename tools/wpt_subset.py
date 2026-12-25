@@ -35,8 +35,8 @@ Scope decisions this encodes (updated 2026-10-22):
   * A file blocks when its harness is not OK or its nonempty subtest set has
     no passes (tools/wpt_progress.py gate_status).
   * Style parsing, cascade, computed values and CSSOM are in scope, and what
-    script asks of the layout. The tests of layout and paint themselves
-    (reftests, check-layout) and hardware APIs are out.
+    script asks of the layout, the check-layout tests of its directories
+    among it. The tests of paint (reftests) and hardware APIs are out.
   * Custom elements fully supported.
   * iframe per spec, minus rendering.
   * All networking through libcurl, cookie store included.
@@ -232,6 +232,33 @@ INCLUDE = [
     ('css/cssom-view/parsing/', 'CSSOM View property syntax and computed values, not geometry APIs'),
     ('css/cssom-view/Element-currentCSSZoom.html', 'the zooms of an element and of those around it, multiplied: no geometry (#223)'),
     ('css/filter-effects/parsing/', 'filter value syntax and computed values, not pixel filters'),
+    # Whole directories, now that the layout has the boxes that their files ask for (GitHub #53, #512, #513, #1326;
+    # December 2026), by the user's line of 2026-11-01: a ratified specification that at least one browser ships.
+    # What no browser passes any of is out by name at the end of EXCLUDE, and so is a file that asks a pixel. The
+    # parsing/ entries above count theirs first.
+    ('css/css-align/', 'alignment in blocks, flex containers and grids, and of absolutely positioned boxes: where the boxes are'),
+    ('css/css-backgrounds/', 'borders, radii and backgrounds: their animations and what script reads of them, no pixels'),
+    ('css/css-break/', 'boxes that are broken into columns: their rectangles and what is at a point'),
+    ('css/css-contain/', 'containment and content-visibility: sizes, focus, events and what is skipped'),
+    ('css/css-content/', 'the content of pseudo-elements'),
+    ('css/css-display/', 'display and what it makes of a box, its focus and its text'),
+    ('css/css-flexbox/', 'flex layout: where the items are'),
+    ('css/css-inline/', 'lines: baselines, initial letters and the trim of a text box'),
+    ('css/css-lists/', 'counters and markers'),
+    ('css/css-masking/', 'masks and clip paths: their animations, and what is under a pointer'),
+    ('css/css-overflow/', 'how far a box is scrolled, what it clips, line-clamp, scroll markers and buttons'),
+    ('css/css-position/', 'positioned and sticky boxes: where they are'),
+    ('css/css-shapes/', 'shapes: their animations and where a line ends beside one'),
+    ('css/css-sizing/', 'sizes: ratios, the keywords of a size, contain-intrinsic-size'),
+    ('css/css-tables/', 'tables: where their cells are'),
+    ('css/css-text/', 'where a line of text ends, white space and hyphens'),
+    ('css/css-transforms/', 'transforms: matrices, rectangles and what is under a pointer'),
+    ('css/css-ui/', 'outlines, cursors, carets, resize and appearance'),
+    ('css/css-values/', 'units, functions and references'),
+    ('css/css-writing-modes/', 'writing modes: what a size and an offset are of'),
+    ('css/cssom-view/', 'CSSOM View: rectangles, scroll positions, what is at a point'),
+    ('css/filter-effects/', 'filters: their animations and computed values, no pixels'),
+    ('css/mediaqueries/', 'media queries, matchMedia() and the changes that a list hears of'),
     ('css/motion/parsing/', 'motion path syntax and computed values, not motion geometry'),
     ('css/css-color/computed-color.html', 'computed color serialization'),
     ('css/css-easing/timing-functions-syntax-computed.html', 'computed easing function syntax'),
@@ -617,6 +644,8 @@ INCLUDE = [
 
     # --- Editing and syntax quirks, without caret/box geometry. ------------
     ('editing/',              'editing commands, DOM mutations and input events'),
+    # GitHub #1342: what the user puts in, as React hears it. The rest of uievents/ presses keys and a mouse at places of a page.
+    ('uievents/textInput/',   'the textInput event, before the text that the user puts in'),
     ('quirks/classname-query-after-sibling-adoption.html', 'quirks-mode class-name matching after adoption'),
     ('quirks/hashless-hex-color/', 'quirks-mode CSS color parsing'),
     ('quirks/unitless-length/', 'quirks-mode CSS length parsing'),
@@ -645,6 +674,17 @@ INCLUDE = [
     ('html/semantics/the-button-element/', 'button'),
     ('html/semantics/links/',              'a, href'),
     ('html/semantics/embedded-content/the-iframe-element/', 'iframe, full spec minus rendering'),
+    # Lane cmds1 (GitHub #707; the integrator's ruling, 2026-12-25): a hyperlink's downloads and a frame's, which Crane has since then.
+    # The six of a sandboxed frame are tentative by name alone: the flag is HTML's ("sandboxed downloads", 7.1.5; 7.4.5 step 5.5.2), and
+    # each passes whole in one browser at least (wpt.fyi stable, the aligned runs of 2026-12-18: Chrome 159, Firefox 162, Safari 27.3).
+    ('html/semantics/embedded-content/the-area-element/area-download-click.html', "an area's download"),
+    ('html/semantics/embedded-content/the-iframe-element/iframe_sandbox_anchor_download_allow_downloads.tentative.html', "a sandboxed frame's downloads"),
+    ('html/semantics/embedded-content/the-iframe-element/iframe_sandbox_anchor_download_block_downloads.tentative.html', "a sandboxed frame's downloads"),
+    ('html/semantics/embedded-content/the-iframe-element/iframe_sandbox_navigation_download_allow_downloads.sub.tentative.html', "a sandboxed frame's downloads"),
+    ('html/semantics/embedded-content/the-iframe-element/iframe_sandbox_navigation_download_block_downloads.sub.tentative.html', "a sandboxed frame's downloads"),
+    ('html/semantics/embedded-content/the-iframe-element/iframe_sandbox_window_open_download_allow_downloads.tentative.html', "a sandboxed frame's downloads"),
+    ('html/semantics/embedded-content/the-iframe-element/iframe_sandbox_window_open_download_block_downloads.tentative.html', "a sandboxed frame's downloads"),
+    ('html/semantics/text-level-semantics/the-a-element/a-download-click', "a hyperlink's download"),
     # Media elements and text tracks (the integrator, 2026-11-23, lane vtt1's survey: 312 testharness
     # sources, 7 tentative out by the blanket rule; reftests and crashtests are not testharness). A file that
     # only waits on a video or non-WAV audio decoder is needs-decoder in tools/wpt_gate_exemptions.txt.
@@ -1116,7 +1156,6 @@ EXCLUDE = [
     ('css/cssom/caretRangeFromPoint', 'asserts caret ranges from hit-tested viewport coordinates'),
     ('css/cssom/getComputedStyle-insets-relpos-inline.html', 'asserts inset pixels resolved against inline containing-block width'),
     ('css/cssom/getComputedStyle-insets-grid.html', 'asserts auto inset pixels resolved against grid-area edges'),
-    ('fetch/metadata/generated/element-video-poster.', 'every case waits for rendered video clientWidth to equal the poster width'),
     ('fetch/metadata/generated/element-img-environment-change.', 'every case waits for srcset selection after changing the laid-out iframe viewport width'),
     ('css/css-grid/parsing/grid-template-columns-computed-implicit-track.html', 'all resolved track lists assert a leading implicit track sized from grid item width'),
     ('css/css-grid/parsing/grid-template-rows-computed-implicit-track.html', 'all resolved track lists assert a leading implicit track sized from grid item height'),
@@ -1190,7 +1229,6 @@ EXCLUDE = [
     ('pointerlock/pointerlock_unadjustedMovement_update.html', 'no browser passes it (0/2 three times): a request that changes unadjustedMovement while the lock is held'),
     ('pointerlock/pointerlock_wheel_event_outside_target.html', 'no browser passes both subtests (Chrome 1/2, Firefox 0/2, Safari 0/2): a wheel over another element than the locked one'),
 
-    ('editing/other/double-click-range-selection-in-', 'double-click selection requires text-position hit-testing'),
     ('dom/nodes/moveBefore/selection-preserve.html', 'pointer drag sets a visual text selection using clientWidth/clientHeight coordinates'),
     ('dom/ranges/tentative/OpaqueRange-geometry-', 'asserts text range getClientRects/getBoundingClientRect geometry'),
     ('dom/ranges/tentative/OpaqueRange-highlightsFromPoint.html', 'asserts range hit-testing using getBoundingClientRect coordinates'),
@@ -1742,7 +1780,6 @@ EXCLUDE = [
     ('css/css-rhythm/computedstyle/block-level-replaced-elements-affected-by-block-step-size.html', 'no browser passes it: 0 of 14'),
     ('css/css-ruby/parsing/ruby-merge-valid.html', 'no browser passes it: 0 of 3'),
     ('css/css-scroll-snap/parsing/scroll-snap-stop-before.html', 'no browser passes it: 0 of 1'),
-    ('dom/events/scrolling/scrollend-event-for-user-scroll.html', 'a scroll container that takes the focus (GitHub #1278)'),
     ('dom/events/scrolling/scrollend-event-fired-for-mandatory-snap-point-after-load.html', 'scroll snap (CSS Scroll Snap): nothing snaps'),
     ('dom/events/scrolling/scrollend-event-fires-on-visual-viewport.html', 'a pinch that zooms the page: only Chrome passes any of it, 2 of 3'),
     ('dom/events/scrolling/scrollend-event-fires-to-iframe-window.html', 'a press on a scroll bar, and Crane has none'),
@@ -1754,7 +1791,7 @@ EXCLUDE = [
     ('html/browsers/browsing-the-web/scroll-to-fragid/html-fragment-in-svg-foreign-object-scrolls-ancestors.html', 'the layout of HTML in a foreignObject (GitHub #1117)'),
     ('html/browsers/browsing-the-web/scroll-to-fragid/scroll-position-vertical-lr.html', 'the lines of a vertical writing mode, which the layout has not'),
     ('html/browsers/browsing-the-web/scroll-to-fragid/scroll-position-vertical-rl.html', 'the lines of a vertical writing mode, which the layout has not'),
-    ('html/semantics/embedded-content/the-video-element/video-loading-lazy-load-when-visible.html', 'the natural size of a video (GitHub #1291), and a decoder for WebM'),
+    ('html/semantics/embedded-content/the-video-element/video-loading-lazy-load-when-visible.html', 'a decoder for WebM'),
     ('html/semantics/forms/the-select-element/customizable-select-listbox/select-listbox-home-end-pagedown-pageup.optional.html', 'the parts of a customizable select, which only Chrome has whole'),
     ('html/semantics/forms/the-select-element/customizable-select/select-accessibility-minimum-target-size.html', 'the parts of a customizable select, which only Chrome has whole'),
     ('html/semantics/forms/the-select-element/customizable-select/selectedcontent-list-box-pick.html', 'a press on a row of a list box, and the layout has no rows of one; only Safari passes it'),
@@ -1795,6 +1832,48 @@ EXCLUDE = [
     ('shadow-dom/focus-navigation/reading-flow/grid-rows.html', 'reading-flow over a grid (GitHub #512), which only Chrome has'),
     ('shadow-dom/focus-navigation/reading-flow/simplified-layout.html', 'reading-flow, which only Chrome has'),
     ('shadow-dom/wheel-event-related-target.html', 'no browser passes it: 0 of 1'),
+    # The directories of css/ that joined in December 2026 (INCLUDE), of which no browser passes these: wpt.fyi's stable
+    # runs of 2026-12-18 at 378208ebc4, Chrome 159, Firefox 162 and Safari 27.3.
+    ('css/css-break/grid/grid-lanes/row-breaks-018.html', 'no browser passes it: 0 of 2'),
+    ('css/css-display/display-contents-focusable-001.html', 'no browser passes it: 0 of 1 (Crane does: an element that delegates its rendering may have the focus, HTML 6.6.2)'),
+    ('css/css-display/focus/display-contents-focus.html', 'no browser passes it: 0 of 5 (Crane does: an element that delegates its rendering may have the focus, HTML 6.6.2)'),
+    ('css/css-overflow/scroll-markers/root-scroll-marker-activation-and-scroll-tracking.html', 'no browser passes it: 0 of 1'),
+    ('css/css-overflow/scroll-markers/scroll-marker-next-focus.html', 'no browser passes it: 0 of 1'),
+    ('css/css-position/sticky/position-sticky-input-box-gets-focused-after-scroll.html', 'no browser passes it: 0 of 1'),
+    ('css/css-position/sticky/position-sticky-scrollIntoView.html', 'no browser passes it: 0 of 1'),
+    ('css/css-position/sticky/sticky-after-input.html', 'no browser passes it: 0 of 1'),
+    ('css/css-text/i18n/ja/css-text-line-break-ja-pr-normal.html', 'no browser passes it: 0 of 8'),
+    ('css/css-text/i18n/ja/css-text-line-break-ja-pr-strict.html', 'no browser passes it: 0 of 8'),
+    ('css/css-text/i18n/zh/css-text-line-break-zh-pr-normal.html', 'no browser passes it: 0 of 8'),
+    ('css/css-text/i18n/zh/css-text-line-break-zh-pr-strict.html', 'no browser passes it: 0 of 8'),
+    ('css/css-text/text-align/text-align-last-empty-inline.html', 'no browser passes it: 0 of 1'),
+    ('css/css-text/text-fit/text-autospace.html', 'no browser passes it: 0 of 2'),
+    ('css/css-values/viewport-units-scrollbars-root-properties-001.html', 'no browser passes it: 0 of 1'),
+    ('css/cssom-view/cssom-geometryutils-connected-callback.html', 'no browser passes it: 0 of 2: GeometryUtils'),
+    ('css/cssom-view/cssom-geometryutils-convertPointFromNode.html', 'no browser passes it: 0 of 20: GeometryUtils'),
+    ('css/cssom-view/cssom-geometryutils-convertQuadFromNode.html', 'no browser passes it: 0 of 18: GeometryUtils'),
+    ('css/cssom-view/cssom-geometryutils-convertRectFromNode.html', 'no browser passes it: 0 of 18: GeometryUtils'),
+    ('css/cssom-view/cssom-geometryutils-cross-origin-path.https.html', 'no browser passes it: 0 of 1: GeometryUtils'),
+    ('css/cssom-view/cssom-geometryutils-fragmentation.html', 'no browser passes it: 0 of 4: GeometryUtils'),
+    ('css/cssom-view/cssom-geometryutils-getBoxQuads-options.html', 'no browser passes it: 0 of 17: GeometryUtils'),
+    ('css/cssom-view/cssom-geometryutils-lifecycle.html', 'no browser passes it: 0 of 4: GeometryUtils'),
+    ('css/cssom-view/cssom-geometryutils-same-origin-iframe.html', 'no browser passes it: 0 of 2: GeometryUtils'),
+    ('css/cssom-view/cssom-geometryutils-shadow-dom.html', 'no browser passes it: 0 of 2: GeometryUtils'),
+    ('css/cssom-view/cssom-geometryutils-text.html', 'no browser passes it: 0 of 2: GeometryUtils'),
+    ('css/cssom-view/cssom-getBoxQuads-001.html', 'no browser passes it: 0 of 6: GeometryUtils'),
+    ('css/cssom-view/cssom-getBoxQuads-002.html', 'no browser passes it: 0 of 1: GeometryUtils'),
+    ('css/cssom-view/scrollParent-quirks-mode.html', 'no browser passes it: 0 of 1: scrollParent()'),
+    ('css/cssom-view/scrollParent-shadow-tree.html', 'no browser passes it: 0 of 4: scrollParent()'),
+    ('css/cssom-view/scrollParent.html', 'no browser passes it: 0 of 12: scrollParent()'),
+    ('css/mediaqueries/at-custom-media-cssom.html', 'no browser passes it: 0 of 10: the CSSOM of @custom-media'),
+    ('css/css-text/wrap-inside/wrap-inside-computed.html', 'wrap-inside (CSS Text 4), which no browser ships'),
+    ('css/css-ui/accent-color-keyword-resolution.html', 'asks the pixels of a canvas'),
+    # A choice of Crane's: its scroll bars take no room, as those of a phone and of macOS.
+    ('css/css-overflow/scrollbar-gutter-propagation-001.html', 'a scroll bar that takes room, and Crane\'s take none'),
+    ('css/css-overflow/scrollbar-gutter-propagation-002.html', 'a scroll bar that takes room, and Crane\'s take none'),
+    ('css/css-overflow/scrollbar-gutter-propagation-003.html', 'a scroll bar that takes room, and Crane\'s take none'),
+    ('css/css-overflow/scrollbar-gutter-propagation-007.html', 'a scroll bar that takes room, and Crane\'s take none'),
+    ('css/css-values/viewport-units-scrollbars-compute.html', 'a scroll bar that takes room, and Crane\'s take none'),
 ]
 
 

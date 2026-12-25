@@ -20,17 +20,16 @@ const layout_source = @import("../layout_source.zig");
 const Longhand = css.properties.Longhand;
 
 const longhands = [_]Longhand{
-    .color,                  .background_color,           .background_image,           .background_position_x,     .background_position_y,
-    .background_size,        .background_repeat,          .background_attachment,      .background_origin,         .background_clip,
-    .background_blend_mode,  .border_top_color,           .border_right_color,         .border_bottom_color,       .border_left_color,
-    .border_top_left_radius, .border_top_right_radius,    .border_bottom_right_radius, .border_bottom_left_radius, .outline_color,
-    .outline_offset,         .outline_style,              .outline_width,              .box_shadow,                .text_shadow,
-    .text_decoration_line,   .text_decoration_style,      .text_decoration_color,      .text_decoration_thickness, .text_decoration_skip_ink,
-    .text_underline_offset,  .text_underline_position,    .cursor,                     .caret_color,               .accent_color,
-    .scrollbar_color,        .fill,                       .stroke,                     .stroke_opacity,            .fill_opacity,
-    .transform,              .transform_origin,           .translate,                  .rotate,                    .scale,
-    .filter,                 .backdrop_filter,            .will_change,                .user_select,               .transition_property,
-    .transition_duration,    .transition_timing_function, .transition_delay,           .transition_behavior,
+    .color,                  .background_color,        .background_image,           .background_position_x,      .background_position_y,
+    .background_size,        .background_repeat,       .background_attachment,      .background_origin,          .background_clip,
+    .background_blend_mode,  .border_top_color,        .border_right_color,         .border_bottom_color,        .border_left_color,
+    .border_top_left_radius, .border_top_right_radius, .border_bottom_right_radius, .border_bottom_left_radius,  .outline_color,
+    .outline_offset,         .outline_style,           .outline_width,              .box_shadow,                 .text_shadow,
+    .text_decoration_line,   .text_decoration_style,   .text_decoration_color,      .text_decoration_thickness,  .text_decoration_skip_ink,
+    .text_underline_offset,  .text_underline_position, .cursor,                     .caret_color,                .accent_color,
+    .scrollbar_color,        .fill,                    .stroke,                     .stroke_opacity,             .fill_opacity,
+    .user_select,            .transition_property,     .transition_duration,        .transition_timing_function, .transition_delay,
+    .transition_behavior,
 };
 
 const Set = std.EnumSet(Longhand);
@@ -39,7 +38,7 @@ const set: Set = blk: {
     @setEvalBranchQuota(100_000);
     var out: Set = .empty;
     for (longhands) |l| {
-        for (layout_source.layout_longhands) |read| if (read == l) @compileError("a layout reads " ++ @tagName(l) ++ ": it does not paint alone");
+        for (layout_source.layout_longhands ++ layout_source.effect_longhands ++ layout_source.transform_longhands) |read| if (read == l) @compileError("a layout reads " ++ @tagName(l) ++ ": it does not paint alone");
         out.insert(l);
     }
     break :blk out;
@@ -65,7 +64,11 @@ test "a rule that sets colours, a shadow and an outline paints alone; one length
         .{ "", true },
         .{ "color: red; background: linear-gradient(red, blue) no-repeat; border-color: red; box-shadow: 0 0 1px red", true },
         .{ "outline: auto 1px -webkit-focus-ring-color; text-decoration: underline; cursor: pointer; transition: color 1s", true },
-        .{ "color: var(--c); transform: translateY(-2px); not-a-property: 1", true },
+        .{ "color: var(--c); not-a-property: 1", true },
+        // Where a box is seen, and what it holds (GitHub #513).
+        .{ "color: red; transform: translateY(-2px)", false },
+        .{ "filter: brightness(1.1)", false },
+        .{ "will-change: transform", false },
         .{ "color: red; width: 1px", false },
         .{ "width: 1px; color: red", false },
         .{ "color: red; display: block", false },
