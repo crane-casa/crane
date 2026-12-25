@@ -45,7 +45,9 @@ const bridge = @import("instance_bridge.zig");
 const shadows = @import("shadow_hosts.zig");
 const slots = @import("slot_helpers.zig");
 const style = @import("style/engine.zig");
+const content_visibility = @import("style/content_visibility.zig");
 const generated_text = @import("style/generated_text.zig");
+const details_contents = @import("details_contents.zig");
 const layout_source = @import("layout_source.zig");
 const focused_area = @import("focused_area.zig");
 const tree_maps = @import("tree_ordered_map.zig");
@@ -3270,7 +3272,7 @@ fn hiddenInCanvas(element: *Instance) !bool {
 }
 
 /// A block flow whose children are inline-level (LayoutBlockFlow
-/// ChildrenInline() with a first child).
+/// ChildrenInline() with a first child). What it skips has no box.
 fn parentsInlineChildren(element: *Instance) !bool {
     const computed_hold = (try style.computedStyle(element, null)) orelse return false;
     defer computed_hold.release();
@@ -3284,11 +3286,12 @@ fn parentsInlineChildren(element: *Instance) !bool {
         else => false,
     };
     if (!block_flow) return false;
-    if (!rendersChildren(element)) return false;
+    if (!rendersChildren(element) or content_visibility.contentsSkipped(element, computed)) return false;
     var any = false;
     const base = bridge.getNodeBase(element).?;
     var at = base.firstChild();
     while (at) |current| : (at = current.next_sibling) {
+        if (details_contents.skips(base, current)) continue;
         const n = a11y.instance(current) orelse continue;
         if (current.node_type == NodeBase.ELEMENT_NODE) {
             if (!(hasBox(n) catch false) and !isDisplayContentsElement(n)) continue;
