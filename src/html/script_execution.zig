@@ -461,44 +461,41 @@ fn prepareScriptElementFor(
         // step 23 and this external-classic branch.
         const encoding = classicScriptEncoding(script_element, node_document);
 
-        // Content already cached for the element is used as-is. The fetch is
-        // here, at its step, so a script that prepare returns from earlier (a
-        // type that is no JavaScript MIME type, nomodule) is never fetched.
-        const cached = state.cached_source_text;
-        if (cached == null) {
-            // Step 35's parser-blocking case: a parser-inserted classic
-            // script with neither async nor defer.
-            const parser_blocking = parser_document != null and !hasAsyncAttribute(script_element) and !hasDeferAttribute(script_element);
-            // onComplete - "mark as ready" - runs from the networking
-            // task that hands over the response (`ClassicScriptFetch`),
-            // so script, timers and the element's moves run meanwhile:
-            // for a parser-blocking script the parser waits at the
-            // script end tag while the event loop spins, and resumes
-            // from that task (parser_script_execution's
-            // resumeAfterBlockingScript). A temporary parser (a
-            // fragment's) cannot survive a suspension, so its blocking
-            // scripts are still fetched here, synchronously.
-            if (!parser_blocking or wait == .waits) {
-                if (node_document) |doc| {
-                    if (startClassicScriptFetch(script_element, doc, script_url, credentials_mode, encoding)) {
-                        return handleScriptSchedulingOf(allocator, script_element, parser_document, script_type, .fetching);
-                    }
+        // The fetch is here, at its step, so a script that prepare returns from
+        // earlier (a type that is no JavaScript MIME type, nomodule) is never
+        // fetched. What the element has as its own text has no part in it: the
+        // file runs (Chrome 160 and Firefox 162 too; GitHub #1383).
+        //
+        // Step 35's parser-blocking case: a parser-inserted classic
+        // script with neither async nor defer.
+        const parser_blocking = parser_document != null and !hasAsyncAttribute(script_element) and !hasDeferAttribute(script_element);
+        // onComplete - "mark as ready" - runs from the networking
+        // task that hands over the response (`ClassicScriptFetch`),
+        // so script, timers and the element's moves run meanwhile:
+        // for a parser-blocking script the parser waits at the
+        // script end tag while the event loop spins, and resumes
+        // from that task (parser_script_execution's
+        // resumeAfterBlockingScript). A temporary parser (a
+        // fragment's) cannot survive a suspension, so its blocking
+        // scripts are still fetched here, synchronously.
+        if (!parser_blocking or wait == .waits) {
+            if (node_document) |doc| {
+                if (startClassicScriptFetch(script_element, doc, script_url, credentials_mode, encoding)) {
+                    return handleScriptSchedulingOf(allocator, script_element, parser_document, script_type, .fetching);
                 }
             }
-            var fetched = fetchClassicScriptSource(allocator, script_element, node_document, script_url, encoding);
-            defer fetched.deinit();
-            // Fetch-classic step 5.6 uses the response URL after redirects.
-            // Keep it through the element's existing owned URL, which is also
-            // what a deferred result borrows. Unredirected scripts reuse it.
-            const result_url = if (fetched.final_url) |final_url|
-                (if (std.mem.eql(u8, final_url, script_url)) script_url else state.setScriptUrl(final_url) catch
-                    return ScriptExecutionError.OutOfMemory)
-            else
-                script_url;
-            try setClassicScriptResult(script_element, true, fetched.body, result_url, fetched.muted, credentials_mode);
-        } else {
-            try setClassicScriptResult(script_element, true, null, script_url, false, credentials_mode);
         }
+        var fetched = fetchClassicScriptSource(allocator, script_element, node_document, script_url, encoding);
+        defer fetched.deinit();
+        // Fetch-classic step 5.6 uses the response URL after redirects.
+        // Keep it through the element's existing owned URL, which is also
+        // what a deferred result borrows. Unredirected scripts reuse it.
+        const result_url = if (fetched.final_url) |final_url|
+            (if (std.mem.eql(u8, final_url, script_url)) script_url else state.setScriptUrl(final_url) catch
+                return ScriptExecutionError.OutOfMemory)
+        else
+            script_url;
+        try setClassicScriptResult(script_element, true, fetched.body, result_url, fetched.muted, credentials_mode);
 
         // Step 35: scheduling - which also decides when the result, already
         // in hand, is delivered ("mark as ready").
