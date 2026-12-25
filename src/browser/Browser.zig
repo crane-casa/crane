@@ -139,6 +139,11 @@ pub const BrowserConfig = struct {
     /// default): in memory, nothing written to disk. The console's
     /// --user-data-dir / --profile set it. BORROWED for `init`.
     profile_dir: ?[]const u8 = null,
+    /// Whether the Browser opens a page as it starts, as a browser does. One
+    /// that a client's program starts may be asked for none (Chrome's
+    /// --no-startup-window): it has no tab until one is made (`createTab`), and
+    /// goes on without, as any Browser does once its last tab has closed.
+    first_page: bool = true,
     /// Initial URL to navigate to (optional)
     initial_url: ?[]const u8 = null,
     /// Enable debug logging
@@ -457,6 +462,7 @@ pub const Browser = struct {
         // heap (GH #313; lesson debugging-end-cleanup-at-the-ownership-
         // transfer).
         errdefer browser.deinit();
+        if (!config.first_page) return browser;
         // Always create initial about:blank context - a real browser always has a window/document
         // Then navigate to initial URL if specified
         const initial_url = config.initial_url orelse "about:blank";
