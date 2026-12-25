@@ -4381,6 +4381,7 @@ fn checkProvenRead(element: *runtime.Instance, style: *const ComputedStyle) Erro
         const same = if (comptime std.mem.eql(u8, name, "key")) was.key.eql(now.key) else @field(was, name) == @field(now, name);
         if (!same) invariant.fail(@src(), "a style read answered before preparing missed a move of the stamp's " ++ name);
     }
+    if (full == null) invariant.fail(@src(), "a style read answered before preparing gave the style of an element that is in no flat tree");
     if (full != style) invariant.fail(@src(), "a style read answered before preparing gave another style than the full read");
 }
 
