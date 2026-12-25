@@ -480,25 +480,24 @@ noinline fn rootOverflow(tree: *Tree) struct { f64, f64 } {
 }
 
 /// Whether `index`'s box is scrolled to the left from its right edge, or up from its
-/// bottom edge. A flex container is where its main axis or its cross axis begins
-/// there: its scroll origin is "the main-start cross-start corner" (CSS Overflow 3
-/// 2.3; Firefox. Chrome looks at the main axis alone, so that what `wrap-reverse`
-/// has above the first line cannot be scrolled to; docs/deviations.md).
+/// bottom edge.
 ///
-/// Any other box is to the left where its own
-/// direction is right-to-left, or - for the root element, whose scrolling is
-/// the viewport's (CSS Overflow 3 2.3: the root viewport "uses the principal
-/// writing mode for determining its scroll origin") - its body's is: the
-/// direction "on root element are taken from the computed writing-mode and
-/// direction of the first such child element instead of from the root element's
-/// own values", but for containment (CSS Writing Modes 4 8). Chrome and Firefox
-/// do so; Safari reads the root's own. An inline box scrolls nowhere, and the
-/// tree is not told of one's direction (`Tree.keepLefts`).
+/// A flex container is, where its main axis or its cross axis begins there: its
+/// scroll origin is "the main-start cross-start corner" (CSS Overflow 3 2.3; Chrome
+/// and Firefox). The root element's axes say nothing of the viewport.
+///
+/// Any other box is scrolled to the left where its own direction is right-to-left,
+/// or - for the root element, whose scrolling is the viewport's (CSS Overflow 3
+/// 2.3: the root viewport "uses the principal writing mode for determining its
+/// scroll origin") - its body's is: the direction "on root element are taken from
+/// the computed writing-mode and direction of the first such child element instead
+/// of from the root element's own values", but for containment (CSS Writing Modes 4
+/// 8). Chrome and Firefox do so; Safari reads the root's own. An inline box scrolls
+/// nowhere, and the tree is not told of one's direction (`Tree.keepNear`).
 ///
 /// A direction is along the lines, so it says left and right of horizontal ones
-/// alone. (A vertical box is scrolled to the right, as before: `vertical-rl`
-/// goes to the left, but vertical writing modes are not laid out yet, but for a flex
-/// container's items.)
+/// alone. (A vertical box that is no flex container is scrolled to the right:
+/// `vertical-rl` goes to the left, but vertical writing modes are not laid out yet.)
 pub fn scrollsTo(side: Near, tree: *const Tree, index: Index) bool {
     const box = tree.get(index);
     if (index == tree.root) {
