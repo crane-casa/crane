@@ -157,18 +157,24 @@ pub const Page = struct {
         errdefer engine.destroyAgent(agent);
         const realm = try windowRealm(agent, browser, options);
         errdefer engine.destroyWindowRealm(realm, .global_detached);
-        const realm_record = realm.getRealm() orelse return error.NoWindow;
-        const window: *runtime.Instance = @ptrCast(@alignCast(realm_record.global_object orelse return error.NoWindow));
-        const document = try interfaces.Document.init(testing.allocator, realm);
-        try dom.document_internals.setDocumentType(document, .html);
-        dom.window_globals.setDocument(window, document);
-        dom.document_browsing_context.setWindow(document, window);
+        const window, const document = try giveDocument(realm);
         const navigables = dom.browser_state.navigablesOf(realm) orelse return error.NoNavigables;
         const context = try dom.browser_state.BrowsingContext.initTopLevel(testing.allocator, navigables);
         errdefer context.releaseByOwner();
         context.setActiveDocument(document, window);
         try expect(realm, "document.appendChild(document.createElement('html')); document.documentElement.appendChild(document.createElement('body')); String(!!document.body)", "true");
         return .{ .own_runtime = own_runtime, .browser = browser, .agent = agent, .realm = realm, .context = context, .from_snapshot = options.from_snapshot };
+    }
+
+    /// `realm`'s Window has an HTML document of its own from here.
+    fn giveDocument(realm: runtime.Context) !struct { *runtime.Instance, *runtime.Instance } {
+        const realm_record = realm.getRealm() orelse return error.NoWindow;
+        const window: *runtime.Instance = @ptrCast(@alignCast(realm_record.global_object orelse return error.NoWindow));
+        const document = try interfaces.Document.init(testing.allocator, realm);
+        try dom.document_internals.setDocumentType(document, .html);
+        dom.window_globals.setDocument(window, document);
+        dom.document_browsing_context.setWindow(document, window);
+        return .{ window, document };
     }
 
     fn windowRealm(agent: *engine.Agent, browser: *runtime.BrowserScope, options: RealmOptions) !runtime.Context {
@@ -212,6 +218,15 @@ pub const Page = struct {
         if (self.frame) |frame| return frame;
         const frame = try windowRealm(self.agent, self.browser, .{ .from_snapshot = self.from_snapshot });
         self.frame = frame;
+        return frame;
+    }
+
+    /// `frameRealm`, made here, with a document of its own, which no browsing
+    /// context shows.
+    pub fn frameWithDocument(self: *Page) !runtime.Context {
+        testing.expect(self.frame == null) catch return error.FrameWithoutDocument;
+        const frame = try self.frameRealm();
+        _ = try giveDocument(frame);
         return frame;
     }
 

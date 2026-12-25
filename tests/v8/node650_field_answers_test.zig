@@ -231,7 +231,7 @@ fn eachMember(from_snapshot: bool) !void {
         var place: Place = .{ .realm = page.realm };
         try eachMemberIn(&page, &place, world_is, first_is);
         errdefer std.debug.print("in a realm made later\n", .{});
-        var later: Place = .{ .realm = try page.frameRealm() };
+        var later: Place = .{ .realm = try page.frameWithDocument() };
         try eachMemberIn(&page, &later, world_is, first_is);
         // The first realm's are as they were.
         try look(&place);
@@ -243,7 +243,7 @@ test "node650: what a page reads from the field of a wrapper is what native code
 }
 
 /// `numbers`, and the sheets of a document and of a shadow root, by what script put there.
-fn eachNumberIn(page: *Page, place: *Place, world_is: WorldIs) !void {
+fn eachNumberIn(page: *const Page, place: *Place, world_is: WorldIs) !void {
     if (world_is == .made_first) try place.makeWorld();
     try ok(place.realm,
         \\globalThis.host = document.createElement('div'); globalThis.shadow = host.attachShadow({ mode: 'open' });
@@ -296,6 +296,9 @@ fn eachNumber(from_snapshot: bool) !void {
         defer page.end();
         var place: Place = .{ .realm = page.realm };
         try eachNumberIn(&page, &place, world_is);
+        errdefer std.debug.print("in a realm made later\n", .{});
+        var later: Place = .{ .realm = try page.frameWithDocument() };
+        try eachNumberIn(&page, &later, world_is);
     }
 }
 
