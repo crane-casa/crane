@@ -569,6 +569,7 @@ fn setEditorSelection(instance: *runtime.Instance, selection: dom.form_controls.
 /// order in which Chrome 160 and Firefox 162 fire them (no text orders the two).
 fn setSelectionRange(instance: *runtime.Instance, start: ?u32, end: ?u32, direction: ?[]const u8) !void {
     const internal = try ownState(instance);
+    @import("html").field_caret.selectedByScript(instance);
     if (internal.selection.setRange(start, end, direction, apiValueLength(instance))) {
         form_associated.queueSelectEvent(instance, &pendingSelectTasks);
         dom.selection.scheduleTextControlSelectionchange(instance, &selectionchangeScheduled) catch {};

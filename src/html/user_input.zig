@@ -53,7 +53,14 @@ const drag_and_drop = @import("drag_and_drop.zig");
 const pointer_lock = @import("pointer_lock.zig");
 const pointer_point = @import("pointer_point.zig");
 const user_scroll = @import("user_scroll.zig");
+const caret_view = @import("caret_view.zig");
+const field_caret = @import("field_caret.zig");
+const field_press = @import("field_press.zig");
+const page_lines = @import("page_lines.zig");
+const page_press = @import("page_press.zig");
+const still_pointer = @import("still_pointer.zig");
 const range_control = @import("forms/range_control.zig");
+const select_picker = @import("forms/select_picker.zig");
 const date_parts = @import("forms/date_parts.zig");
 const undo = @import("execcommand/undo.zig");
 const touch_pan = @import("touch_pan.zig");
@@ -691,6 +698,11 @@ pub const Pointer = struct {
     /// the pointer's events are its own until the release, as Blink's slider
     /// thumb takes them (LocalFrame's SetPointerCapture).
     slider: ?range_control.Hold = null,
+    /// What the primary button went down on, while it is down: the text of a field or of the page. The
+    /// selection follows the pointer, whose events go where they go.
+    selecting: ?union(enum) { field: field_press.Hold, page: page_press.Hold } = null,
+    /// ... and the picker of the select that it went down on, which that press opened.
+    opening: ?select_picker.OpeningPress = null,
     /// Where the embedder last put the pointer, and where the primary
     /// button went down (`Position`).
     position: ?Position = null,
@@ -708,6 +720,17 @@ pub const Pointer = struct {
     /// event (Pointer Lock 2: "movementX/Y must be zero for all mouse events
     /// except mousemove and pointermove").
     movement: [2]f64 = .{ 0, 0 },
+    /// It is where its embedder put it until it is `pointerGone`, which the
+    /// embedder says: a page that moves under it hears of what comes there
+    /// (still_pointer.zig).
+    stays: bool = false,
+    /// The list of such pointers that it is in, BORROWED.
+    standing: ?*still_pointer.Standing = null,
+    /// Which layouts and scroll positions `hit` was found in.
+    found_in: u64 = 0,
+    /// Pointer Events 4, 3.1.3 "needsOverEvent": the element that it was over
+    /// has left the page, and `hit` is what was around that.
+    needs_over: bool = false,
     /// HTML 6.11.5: the node a primary press that was not canceled went down
     /// on - what a move past the drag threshold may begin to drag - and the
     /// drag-and-drop operation in progress, OWNED (html/drag_and_drop.zig).
@@ -734,7 +757,7 @@ pub const Pointer = struct {
 
     /// The element that has the pointer lock in the tab this mouse is in
     /// (pointer_lock.zig), which every one of its events goes to.
-    fn locked(self: *const Pointer) ?*Instance {
+    pub fn locked(self: *const Pointer) ?*Instance {
         if (self.pointer_type != .mouse) return null;
         const over = if (self.hit_document) |document| document.get() else null;
         const near = over orelse (if (self.position) |position| position.origin.get() else null) orelse return null;
@@ -850,6 +873,27 @@ pub const Pointer = struct {
     pub fn placeOver(self: *Pointer, target: *Instance) void {
         var buffer: [frame_depth]*Instance = undefined;
         self.setOver(elementsAround(target, &buffer));
+    }
+
+    /// Whether `document` is a page that it is over: the innermost one, or one around that.
+    pub fn isOverPage(self: *const Pointer, document: *Instance) bool {
+        if (self.hit_document) |weak| if (weak.get() == document) return true;
+        for (self.around[0..self.around_count]) |weak| if (nodeDocument(weak.get() orelse continue) == document) return true;
+        return false;
+    }
+
+    /// `from` leaves its page, and `to` was around it.
+    pub fn loses(self: *Pointer, from: *Instance, to: *Instance) void {
+        const frame = for (self.around[0..self.around_count], 0..) |weak, i| {
+            if (weak.get() == from) break i;
+        } else null;
+        if (frame) |i| {
+            // It is in that frame, which goes with every page there.
+            self.around_count = @intCast(i);
+            self.hit_document = Weak.of(nodeDocument(to) orelse return);
+        } else if ((self.hit orelse return).get() != from) return;
+        self.hit = Weak.of(to);
+        self.needs_over = true;
     }
 
     fn setOver(self: *Pointer, elements: []const *Instance) void {
@@ -1092,6 +1136,8 @@ fn moveOver(pointer: *Pointer, target: *Instance, modifiers: Modifiers) void {
     var new_buffer: [frame_depth]*Instance = undefined;
     const old = pointer.elementsOver(&old_buffer);
     const new = elementsAround(target, &new_buffer);
+    // As the boxes are now: what its own `:hover` makes of them comes after it was looked at.
+    still_pointer.placed(pointer, target);
     // How many pages, from the outermost, it was in and stays in.
     var same: usize = 0;
     while (same < old.len and same < new.len and nodeDocument(old[same]) == nodeDocument(new[same])) same += 1;
@@ -1103,20 +1149,26 @@ fn moveOver(pointer: *Pointer, target: *Instance, modifiers: Modifiers) void {
     // already, and enters the one that it is over now from nowhere.
     const resumes = pointer.stream_ended;
     pointer.stream_ended = false;
-    for (new, 0..) |element, i| if (i >= same or old[i] != element or resumes) {
+    // What it was over there has left the page, and `old` has what was around it:
+    // that heard of no over, and hears of no out.
+    const lost = pointer.needs_over;
+    pointer.needs_over = false;
+    for (new, 0..) |element, i| if (i >= same or old[i] != element or resumes or lost) {
         if (nodeDocument(element)) |document| dom.pointer_states.set(document, .hovered, element);
     };
     pointer.setOver(new);
-    if (resumes) firePointerBoundaries(pointer, null, target, modifiers);
+    if (resumes) firePointerBoundaries(pointer, null, target, modifiers, false);
     var i = old.len;
     while (i > same) {
         i -= 1;
-        fireBoundaries(pointer, old[i], null, modifiers, resumes and i + 1 == old.len);
+        const is_innermost = i + 1 == old.len;
+        fireBoundaries(pointer, old[i], null, modifiers, resumes and is_innermost, lost and is_innermost);
     }
     // Of the pages that it stays in, the innermost alone can have it over
     // another element: in the others it is over the same frame.
-    if (same != 0 and old[same - 1] != new[same - 1]) fireBoundaries(pointer, old[same - 1], new[same - 1], modifiers, resumes);
-    for (new[same..], same + 1..) |element, count| fireBoundaries(pointer, null, element, modifiers, resumes and count == new.len);
+    const lost_here = lost and same == old.len;
+    if (same != 0 and (old[same - 1] != new[same - 1] or lost_here)) fireBoundaries(pointer, old[same - 1], new[same - 1], modifiers, resumes, lost_here);
+    for (new[same..], same + 1..) |element, count| fireBoundaries(pointer, null, element, modifiers, resumes and count == new.len, false);
 }
 
 /// How deep frames go here, as in `focus.topLevelDocumentOf`.
@@ -1138,10 +1190,11 @@ fn elementsAround(target: *Instance, buffer: *[frame_depth]*Instance) []*Instanc
 
 /// The boundary events of one page whose element under the pointer was `old`
 /// and is `new` (null: the pointer comes into the page, or goes out of it): the
-/// pointer's, unless it was told of those (`mouse_only`), then the mouse's.
-fn fireBoundaries(pointer: *Pointer, old: ?*Instance, new: ?*Instance, modifiers: Modifiers, mouse_only: bool) void {
-    if (!mouse_only) firePointerBoundaries(pointer, old, new, modifiers);
-    if (!pointer.compatibility_suppressed) fireMouseBoundaries(pointer, old, new, modifiers);
+/// pointer's, unless it was told of those (`mouse_only`), then the mouse's. With
+/// `lost` the pointer was over something in `old` that has left the page.
+fn fireBoundaries(pointer: *Pointer, old: ?*Instance, new: ?*Instance, modifiers: Modifiers, mouse_only: bool, lost: bool) void {
+    if (!mouse_only) firePointerBoundaries(pointer, old, new, modifiers, lost);
+    if (!pointer.compatibility_suppressed) fireMouseBoundaries(pointer, old, new, modifiers, lost);
 }
 
 /// Out and leave at the old element, innermost first, over and enter at the new,
@@ -1171,11 +1224,11 @@ const Boundaries = struct {
     }
 };
 
-fn firePointerBoundaries(pointer: *Pointer, old: ?*Instance, new: ?*Instance, modifiers: Modifiers) void {
+fn firePointerBoundaries(pointer: *Pointer, old: ?*Instance, new: ?*Instance, modifiers: Modifiers, lost: bool) void {
     var way: Boundaries = .{ .old_len = 0, .new_len = 0 };
     way.between(old, new);
     if (old) |element| {
-        _ = firePointerEvent(element, "pointerout", pointer, modifiers, -1, 0, new);
+        if (!lost) _ = firePointerEvent(element, "pointerout", pointer, modifiers, -1, 0, new);
         for (way.left()) |each| _ = firePointerEvent(each, "pointerleave", pointer, modifiers, -1, 0, new);
     }
     if (new) |element| {
@@ -1185,11 +1238,11 @@ fn firePointerBoundaries(pointer: *Pointer, old: ?*Instance, new: ?*Instance, mo
     }
 }
 
-fn fireMouseBoundaries(pointer: *const Pointer, old: ?*Instance, new: ?*Instance, modifiers: Modifiers) void {
+fn fireMouseBoundaries(pointer: *const Pointer, old: ?*Instance, new: ?*Instance, modifiers: Modifiers, lost: bool) void {
     var way: Boundaries = .{ .old_len = 0, .new_len = 0 };
     way.between(old, new);
     if (old) |element| {
-        _ = fireMouseEvent(element, "mouseout", modifiers, 0, pointer, 0, new);
+        if (!lost) _ = fireMouseEvent(element, "mouseout", modifiers, 0, pointer, 0, new);
         for (way.left()) |each| _ = fireMouseEvent(each, "mouseleave", modifiers, 0, pointer, 0, new);
     }
     if (new) |element| {
@@ -1221,6 +1274,13 @@ pub fn pointerFound(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) voi
     pointerMoveSteps(pointer, hit, modifiers, .found);
 }
 
+/// `hit` is under `pointer`, which did not move: the page did
+/// (still_pointer.zig).
+pub fn pointerIsOver(pointer: *Pointer, hit: *Instance) void {
+    if (pointer.currentTarget() == hit and !pointer.needs_over) return still_pointer.placed(pointer, hit);
+    pointerMoveSteps(pointer, hit, .{}, .found);
+}
+
 fn pointerMoveSteps(pointer: *Pointer, hit: *Instance, modifiers: Modifiers, comptime how: enum { moved, found }) void {
     // A pointer cannot be moved onto an element of a document that is not
     // fully active: nothing of it is shown, so no hit test finds it
@@ -1246,6 +1306,10 @@ fn pointerMoveSteps(pointer: *Pointer, hit: *Instance, modifiers: Modifiers, com
     if (pointer.compatibility_suppressed) return;
     const goes_on = fireMouseEvent(current, "mousemove", modifiers, 0, pointer, 0, null);
     if (pointer.slider) |held| return if (goes_on) held.move(pointer.point);
+    // Whatever the page does with the move (Chrome 160).
+    if (pointer.selecting) |*held| return switch (held.*) {
+        inline else => |*own| own.move(pointer.point),
+    };
     // The move that begins a drag is heard, and then the drag begins, whether the
     // page cancels the mousemove or not (Chrome 160; Firefox 162 begins it before).
     // Playwright counts on it: it looks for a dragstart from the mousemove on.
@@ -1490,21 +1554,43 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
     if (button == 0) if (range_control.pressed(focus_target, device.point)) |held| {
         if (pointer) |p| p.slider = held else held.end();
     };
+    const selections = field_caret.selectionsByScript(focus_target);
     if (clickFocusableAncestor(focus_target)) |area| {
         focus.focusingSteps(area, null, .click);
     } else if (nodeDocument(focus_target)) |document| {
         focus.focusingSteps(document, null, .click);
     }
     // Then the press's selection (Blink EventHandler::HandleMousePressEvent:
-    // HandleMouseFocus, then the SelectionController): a primary press on
-    // an editable element outside a text control puts the caret at the hit
-    // position (selection_focus.caretAtHit: only where it is no geometry);
-    // one in a text control that has the focus takes the selection into it,
-    // where a script has put it elsewhere since.
-    if (button == 0) if (mouseTargetNow(pointer, target)) |hit| {
+    // HandleMouseFocus, then the SelectionController): the caret goes to the
+    // letter that is there, in a text control that has the focus, into which
+    // the selection comes from where a script has put it since
+    // (field_press.zig), and in the text of the page (page_press.zig). With no
+    // renderer nothing says which letter that is, but in an element without any
+    // (selection_focus.caretAtHit).
+    // (A lock leaves no place that the press would be at.)
+    if ((button == 0 or button == 2) and device.locked() == null) if (mouseTargetNow(pointer, target)) |hit| {
         if (textControlAncestor(hit)) |control| {
-            if (nodeDocument(control)) |document| if (focus.designatedAreaOf(document) == control) dom.selection.enterControl(control);
-        } else @import("selection_focus.zig").caretAtHit(hit);
+            if (nodeDocument(control)) |document| if (focus.designatedAreaOf(document) == control) {
+                dom.selection.enterControl(control);
+                if (button == 2) {
+                    field_press.pressedForMenu(control, device.point);
+                } else if (field_press.pressed(control, device.point, device.press_click_count, modifiers.shift, field_caret.isChosenSince(control, selections))) |held| {
+                    if (pointer) |p| {
+                        p.selecting = .{ .field = held };
+                    } else {
+                        // A tap is over when it comes here.
+                        held.released();
+                        held.ended();
+                    }
+                }
+            };
+        } else if (@import("platform").capabilities.layout == .unsupported or device.point == null) {
+            if (button == 0) @import("selection_focus.zig").caretAtHit(hit);
+        } else if (button == 2) {
+            page_press.pressedForMenu(hit, device.point);
+        } else if (page_press.pressed(hit, device.point, .{ .count = device.press_click_count, .extends = modifiers.shift, .is_tap = pointer == null })) |held| {
+            if (pointer) |p| p.selecting = .{ .page = held } else held.released();
+        }
     };
     // Keep ordinary focus before the picker focusing steps: the shipping
     // browsers split (select-events.optional.html, df642c4142: Chrome155
@@ -1512,29 +1598,43 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
     // row61 Q19; the helper must not swallow this click-focus default.
     if (mouseTargetNow(pointer, target)) |current| {
         const platform = @import("platform").identity.navigator_platform.slice();
-        const picked = @import("forms/select_picker.zig").mouseDown(current, button, .{
+        const pressed = select_picker.mouseDown(current, button, .{
             .touch = device.pointer_type == .touch,
             .toggle = isCommandModifier(platform, modifiers),
             .range = modifiers.shift,
             .anchor = liveTarget(device.listbox_anchor),
         });
-        if (picked) |option| device.listbox_anchor = Weak.of(option);
+        if (pressed.anchor) |option| device.listbox_anchor = Weak.of(option);
+        // (A tap is over when it comes here.)
+        if (pressed.opened) if (pointer) |p| {
+            p.opening = .{ .at = p.point };
+        };
     }
 }
+
+/// How far a key takes the caret of an editing host.
+const CaretStep = union(enum) {
+    /// By a granularity of Selection.modify().
+    by: []const u8,
+    /// By a page of so many pixels (GitHub #1137).
+    page: f64,
+};
 
 /// An arrow key's selection change in an editing host (see
 /// defaultKeyDownAction): Selection.modify("move" | "extend", "left" |
 /// "right", granularity) - Blink's MoveLeft / MoveRight commands run the
 /// same SelectionModifier, which collapses a range to its edge for a
-/// character move (ModifyMovingLeft / Right).
-fn moveSelectionByKey(target: *Instance, right: bool, extend: bool, granularity: []const u8) void {
-    const document = nodeDocument(target) orelse return;
-    const selection = (interfaces.Document.call_getSelection(document) catch return) orelse return;
-    if ((interfaces.Selection.get_rangeCount(selection) catch 0) == 0) return;
-    const starts_selection = extend and (interfaces.Selection.get_isCollapsed(selection) catch false);
+/// character move (ModifyMovingLeft / Right). The line of the caret is in view
+/// then, where it moved (caret_view.zig). Whether it did.
+fn moveSelectionByKey(target: *Instance, right: bool, extend: bool, step: CaretStep) bool {
+    const document = nodeDocument(target) orelse return false;
+    const selection = (interfaces.Document.call_getSelection(document) catch return false) orelse return false;
+    if ((interfaces.Selection.get_rangeCount(selection) catch 0) == 0) return false;
+    const was_collapsed = interfaces.Selection.get_isCollapsed(selection) catch false;
     const caret_node = interfaces.Selection.get_focusNode(selection) catch null;
     const caret_offset = interfaces.Selection.get_focusOffset(selection) catch 0;
-    modifySelection(selection, extend, right, granularity);
+    const page = modifySelection(selection, extend, right, step);
+    const is_collapsed = interfaces.Selection.get_isCollapsed(selection) catch true;
     // Extending a caret into a range starts a selection: the Selection API's
     // selectstart, at the caret's container, and a cancelled one leaves the
     // caret where it was. Only when the extension moved something: Blink's
@@ -1542,23 +1642,44 @@ fn moveSelectionByKey(target: *Instance, right: bool, extend: bool, granularity:
     // it did not move, then DispatchSelectStart at the extent's container
     // (selection/onselectstart-on-key-in-contenteditable.html: no
     // selectstart at the host's start or end).
-    if (starts_selection and !(interfaces.Selection.get_isCollapsed(selection) catch true)) {
-        const node = caret_node orelse return;
-        interfaces.Selection.call_collapse(selection, node, .passed(caret_offset)) catch return;
-        if (!@import("execcommand/root.zig").fireSelectStart(node)) return;
-        if ((interfaces.Selection.get_rangeCount(selection) catch 0) == 0) return;
-        modifySelection(selection, extend, right, granularity);
+    if (extend and was_collapsed and !is_collapsed) {
+        const node = caret_node orelse return false;
+        interfaces.Selection.call_collapse(selection, node, .passed(caret_offset)) catch return false;
+        if (!@import("execcommand/root.zig").fireSelectStart(node)) return true;
+        if ((interfaces.Selection.get_rangeCount(selection) catch 0) == 0) return true;
+        _ = modifySelection(selection, extend, right, step);
+    } else if (is_collapsed == was_collapsed and (interfaces.Selection.get_focusNode(selection) catch null) == caret_node and (interfaces.Selection.get_focusOffset(selection) catch 0) == caret_offset) {
+        return false;
     }
+    if (!extend and page != 0) caret_view.goAlong(document, page);
+    caret_view.moved(document);
+    return true;
 }
 
-fn modifySelection(selection: *Instance, extend: bool, right: bool, granularity: []const u8) void {
+/// How far down a page took the caret.
+fn modifySelection(selection: *Instance, extend: bool, right: bool, step: CaretStep) f64 {
     const Opt = webidl.Opt(runtime.DOMString);
-    interfaces.Selection.call_modify(
-        selection,
-        Opt.passed(runtime.DOMString.initInterned(if (extend) "extend" else "move")),
-        Opt.passed(runtime.DOMString.initInterned(if (right) "right" else "left")),
-        Opt.passed(runtime.DOMString.initInterned(granularity)),
-    ) catch {};
+    switch (step) {
+        .by => |granularity| interfaces.Selection.call_modify(
+            selection,
+            Opt.passed(runtime.DOMString.initInterned(if (extend) "extend" else "move")),
+            Opt.passed(runtime.DOMString.initInterned(if (right) "right" else "left")),
+            Opt.passed(runtime.DOMString.initInterned(granularity)),
+        ) catch {},
+        .page => |by| {
+            var from = dom.selection.caretOf(selection) orelse return 0;
+            // From the end of what is selected that the key goes to, as in a text area.
+            if (!extend and !(interfaces.Selection.get_isCollapsed(selection) catch true)) {
+                const range = interfaces.Selection.call_getRangeAt(selection, 0) catch return 0;
+                const ends = dom.range_boundaries.of(range) orelse return 0;
+                from = .{ .position = if (right) .{ .node = ends.end_container, .offset = ends.end_offset } else .{ .node = ends.start_container, .offset = ends.start_offset } };
+            }
+            const to = page_lines.moved(from, .{ .page = if (right) by else -by }) orelse return 0;
+            dom.selection.takeCaret(selection, to, extend);
+            return to.page;
+        },
+    }
+    return 0;
 }
 
 /// The text control `node` is, or is inside (its own editor owns its
@@ -1621,6 +1742,13 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     if (pointer.buttons & bit == 0) return;
     // Whatever becomes of the release, the slider is not held after it.
     defer if (button == 0) letGoOfSlider(pointer);
+    const selecting = if (button == 0) pointer.selecting else null;
+    const opening = if (button == 0) pointer.opening else null;
+    if (button == 0) {
+        pointer.selecting = null;
+        pointer.opening = null;
+    }
+    defer if (selecting) |held| if (held == .field) held.field.ended();
     if (pointer.eventsGoTo()) |over| noteDiscreteInput(over);
     if (pointer.drag != null) {
         // HTML 6.11.5: the release ends the drag - the drop, or its
@@ -1667,7 +1795,11 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     }
     const up_target = if (captured) target else pointer.eventsGoTo() orelse return;
     if (!suppressed and isReachable(up_target) and fireMouseEvent(up_target, "mouseup", modifiers, @intCast(button), pointer, detail, null)) {
-        if (mouseTargetNow(if (captured) null else pointer, up_target)) |current| @import("forms/select_picker.zig").mouseUp(current, button);
+        const opened = if (opening) |press| press.holds(pointer.point) else false;
+        if (!opened) if (mouseTargetNow(if (captured) null else pointer, up_target)) |current| select_picker.mouseUp(current, button);
+        if (selecting) |held| switch (held) {
+            inline else => |*own| own.released(),
+        };
     }
     // The user is done with the slider that he held: its change comes before the
     // click.
@@ -1921,10 +2053,13 @@ fn implicitlyReleaseCapture(pointer: *Pointer, target: *Instance, modifiers: Mod
 /// session): it is no active pointer of the traversable it was acting on
 /// any more, and holds no capture there. No event fires.
 pub fn pointerGone(pointer: *Pointer) void {
+    still_pointer.gone(pointer);
     // A drag in progress ends with its device, without events.
     drag_and_drop.abandon(pointer);
     pointer.drag_press = null;
     pointer.slider = null;
+    pointer.selecting = null;
+    pointer.opening = null;
     const near = liveTarget(pointer.touch_start) orelse liveTarget(pointer.touch_hit) orelse liveTarget(pointer.hit) orelse return;
     const pointers = activePointersOf(near) orelse return;
     if (pointer.pointer_type == .mouse) {
@@ -2356,7 +2491,7 @@ fn tap(point: *Pointer, modifiers: Modifiers) void {
     if (pressed) mousedownDefaults(null, target, 0, modifiers, point);
     if (!isReachable(target)) return;
     if (fireMouseEvent(target, "mouseup", modifiers, 0, point, 1, null)) {
-        if (isReachable(target)) @import("forms/select_picker.zig").mouseUp(target, 0);
+        if (isReachable(target)) select_picker.mouseUp(target, 0);
     }
     if (!isReachable(target) or isInDisabledFormControl(target)) return;
     _ = firePointerEventOnly(target, "click", point, modifiers, 0, 1, null);
@@ -2592,7 +2727,7 @@ fn keyDownSteps(keyboard: *Keyboard, document: *Instance, key: Key, modifiers: M
     // The key may have moved the focus: the default action is the focused
     // element's now.
     const focused = keyTarget(document) orelse return;
-    if (@import("forms/select_picker.zig").keyDown(focused, key.key, modifiers.ctrl or modifiers.alt or modifiers.meta)) return;
+    if (select_picker.keyDown(focused, key.key, modifiers.ctrl or modifiers.alt or modifiers.meta)) return;
     if (runEditorCommands(keyboard, focused, key.commands)) return;
     const produces_character = key.text != null and !modifiers.ctrl and !modifiers.meta;
     if (produces_character or isKey(key, "Enter")) {
@@ -2602,7 +2737,7 @@ fn keyDownSteps(keyboard: *Keyboard, document: *Instance, key: Key, modifiers: M
         // Typeahead is a printable-keypress default. Script can cancel it;
         // Ctrl/Alt/Meta shortcuts never enter the select's prefix session.
         if (produces_character and !modifiers.alt) {
-            if (@import("forms/select_picker.zig").typeAhead(focused, key.text.?)) return;
+            if (select_picker.typeAhead(focused, key.text.?)) return;
         }
     }
     defaultKeyDownAction(keyboard, focused, key, modifiers);
@@ -2633,11 +2768,11 @@ fn runEditorCommand(keyboard: *Keyboard, target: *Instance, command: EditorComma
             }
             if (!execcommand.isEditableTarget(target)) return false;
             switch (command.does) {
-                .move_character => moveSelectionByKey(target, command.forward, command.extend, "character"),
-                .move_word => moveSelectionByKey(target, command.forward, command.extend, "word"),
-                .move_line => moveSelectionByKey(target, command.forward, command.extend, "line"),
-                .move_to_line_edge => moveSelectionByKey(target, command.forward, command.extend, "lineboundary"),
-                .move_to_text_edge => moveSelectionByKey(target, command.forward, command.extend, "documentboundary"),
+                .move_character => _ = moveSelectionByKey(target, command.forward, command.extend, .{ .by = "character" }),
+                .move_word => _ = moveSelectionByKey(target, command.forward, command.extend, .{ .by = "word" }),
+                .move_line => _ = moveSelectionByKey(target, command.forward, command.extend, .{ .by = "line" }),
+                .move_to_line_edge => _ = moveSelectionByKey(target, command.forward, command.extend, .{ .by = "lineboundary" }),
+                .move_to_text_edge => _ = moveSelectionByKey(target, command.forward, command.extend, .{ .by = "documentboundary" }),
                 .delete_character => execcommand.deleteByKey(target, if (command.forward) .forward_delete else .delete),
                 .delete_word => execcommand.deleteWordByKey(target, command.forward),
                 .select_all, .undo, .redo, .copy, .cut, .paste => invariant.fail(@src(), "these returned above"),
@@ -2990,18 +3125,23 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         }
     }
     // Home and End in an editing host: the caret moves (Shift: the
-    // selection extends) to the start or end of its line - Blink's key
-    // bindings MoveToBeginningOfLine / MoveToEndOfLine and their
-    // AndModifySelection forms, Selection.modify(..., "lineboundary").
-    // That answers a line that ends at a forced break, a block edge or the
-    // host's edge before any soft wrap could; where a soft wrap could come
-    // first, the line's end is a read on the renderer and the caret stays
-    // (execcommand/visible_position.zig logicalLineBoundary, TODO(renderer)).
-    if ((isKey(key, "Home") or isKey(key, "End")) and !modifiers.ctrl and !modifiers.alt and !modifiers.meta) {
-        const execcommand = @import("execcommand/root.zig");
-        if (execcommand.isEditableTarget(target)) {
-            moveSelectionByKey(target, isKey(key, "End"), modifiers.shift, "lineboundary");
+    // selection extends) to the start or end of its line, and with ArrowUp
+    // and ArrowDown to the line over it or under it (GitHub #1151) - Blink's
+    // key bindings MoveToBeginningOfLine / MoveToEndOfLine, MoveUp / MoveDown
+    // and their AndModifySelection forms, Selection.modify(...,
+    // "lineboundary") and "line" (page_lines.zig).
+    if (!modifiers.ctrl and !modifiers.alt and !modifiers.meta) {
+        const is_end = isKey(key, "Home") or isKey(key, "End");
+        if ((is_end or isKey(key, "ArrowUp") or isKey(key, "ArrowDown")) and @import("execcommand/root.zig").isEditableTarget(target)) {
+            _ = moveSelectionByKey(target, isKey(key, "End") or isKey(key, "ArrowDown"), modifiers.shift, .{ .by = if (is_end) "lineboundary" else "line" });
             return;
+        }
+        // A page of its lines on. Where its caret goes no further the page
+        // around it scrolls, as from a text area (GitHub #1137).
+        const page_down = isKey(key, "PageDown");
+        if ((page_down or isKey(key, "PageUp")) and @import("execcommand/root.zig").isEditableTarget(target)) {
+            if (moveSelectionByKey(target, page_down, modifiers.shift, .{ .page = caret_view.pageOf(target) })) return;
+            return scrollPageByKey(target, key, modifiers);
         }
     }
     // Ctrl+Home and Ctrl+End in an editing host, Meta+ArrowUp and
@@ -3013,7 +3153,7 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
     // "documentboundary").
     if (documentBoundaryShortcut(target, key, modifiers)) |to_end| {
         if (@import("execcommand/root.zig").isEditableTarget(target)) {
-            moveSelectionByKey(target, to_end, modifiers.shift, "documentboundary");
+            _ = moveSelectionByKey(target, to_end, modifiers.shift, .{ .by = "documentboundary" });
             return;
         }
     }
@@ -3039,7 +3179,7 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
                 if (!isWordModifier(platform.asSlice(), modifiers)) return;
                 granularity = "word";
             }
-            moveSelectionByKey(target, right, modifiers.shift, granularity);
+            _ = moveSelectionByKey(target, right, modifiers.shift, .{ .by = granularity });
             return;
         }
     }
@@ -3242,14 +3382,18 @@ fn moveTextControlByCharacter(target: *Instance, forward: bool, extend: bool) vo
         (if (forward) selection.end else selection.start)
     else
         graphemeBoundary(value.asSlice(), caret, forward);
-    moveCaretTo(target, selection, next, extend);
+    moveCaretTo(target, selection, .{ .offset = next }, extend);
 }
 
 /// The user takes the end of `selection`, `target`'s, that moves to `next`: with
-/// `extend` its anchor stays, without it is a caret there.
-fn moveCaretTo(target: *Instance, selection: dom.form_controls.EditorSelection, next: u32, extend: bool) void {
-    const anchor = if (!extend) next else if (selection.backward) selection.end else selection.start;
-    selectInField(target, .{ .start = @min(anchor, next), .end = @max(anchor, next), .backward = next < anchor });
+/// `extend` its anchor stays, without it is a caret there. The field shows it, unless
+/// it was there already (Chrome 160).
+fn moveCaretTo(target: *Instance, selection: dom.form_controls.EditorSelection, next: field_caret.To, extend: bool) void {
+    const anchor = if (!extend) next.offset else if (selection.backward) selection.end else selection.start;
+    const to: dom.form_controls.EditorSelection = .{ .start = @min(anchor, next.offset), .end = @max(anchor, next.offset), .backward = next.offset < anchor };
+    dom.form_controls.setEditorSelection(target, to);
+    if (to.start != selection.start or to.end != selection.end) next.taken(target);
+    fireSelected(target, to);
 }
 
 /// The user selects `next` in the field `target`, or puts the caret there. `select`
@@ -3259,9 +3403,18 @@ fn moveCaretTo(target: *Instance, selection: dom.form_controls.EditorSelection, 
 /// selects.txt; Blink TextControlElement::SelectionChanged), WebKit's
 /// HTMLTextFormControlElement::selectionChanged and Gecko's TextInputListener::
 /// OnSelectionChange.
-fn selectInField(target: *Instance, next: dom.form_controls.EditorSelection) void {
+pub fn selectInField(target: *Instance, next: dom.form_controls.EditorSelection) void {
     dom.form_controls.setEditorSelection(target, next);
-    if (next.start == next.end) return;
+    fireSelected(target, next);
+}
+
+/// ... and a press has selected what is selected in `target` now (field_press.zig).
+pub fn fireFieldSelected(target: *Instance) void {
+    if (isReachable(target)) fireSelected(target, dom.form_controls.editorSelection(target) orelse return);
+}
+
+fn fireSelected(target: *Instance, selected: dom.form_controls.EditorSelection) void {
+    if (selected.start == selected.end) return;
     const event = interfaces.Event.call_constructor(target.ctx, runtime.DOMString.initInterned("select"), webidl.Opt(dictionaries.EventInit).passed(.{ .bubbles = true })) catch |err| {
         log.debug("select not fired: {}", .{err});
         return;
@@ -3357,13 +3510,19 @@ test "the keys that take the caret by lines, on each platform" {
 }
 
 /// `motion` in the field `target`: from the end of the selection that moves, as in
-/// Chrome, whichever side it is on.
+/// Chrome, whichever side it is on. The lines are those that the field shows; where
+/// nobody lays it out, those of its text.
 fn moveTextControlByLines(keyboard: *Keyboard, target: *Instance, motion: CaretMotion, extend: bool) void {
     const selection = dom.form_controls.editorSelection(target) orelse return;
+    const caret = if (selection.backward) selection.start else selection.end;
+    const shown: ?field_caret.Motion = switch (motion) {
+        .text_start, .text_end => null,
+        inline else => |by| @field(field_caret.Motion, @tagName(by)),
+    };
+    if (shown) |by| if (field_caret.along(target, caret, by)) |to| return moveCaretTo(target, selection, to, extend);
     var value = getValue(target) orelse return;
     defer value.deinit(target.ctx.allocator);
     const text = value.asSlice();
-    const caret = if (selection.backward) selection.start else selection.end;
     const line: FieldLine = .around(text, caret);
     const next = switch (motion) {
         .line_start => line.start,
@@ -3380,7 +3539,7 @@ fn moveTextControlByLines(keyboard: *Keyboard, target: *Instance, motion: CaretM
             break :next next;
         },
     };
-    moveCaretTo(target, selection, next, extend);
+    moveCaretTo(target, selection, .{ .offset = next }, extend);
 }
 
 /// PageDown (`down`) and PageUp in the text area `target`: its caret goes on by as many lines as a page
@@ -3390,43 +3549,35 @@ fn moveTextControlByLines(keyboard: *Keyboard, target: *Instance, motion: CaretM
 /// False when it is there already.
 fn moveTextControlByPage(keyboard: *Keyboard, target: *Instance, down: bool, extend: bool) bool {
     const selection = dom.form_controls.editorSelection(target) orelse return false;
+    const from_end = if (extend) !selection.backward else down;
+    const caret = if (from_end) selection.end else selection.start;
+    if (field_caret.along(target, caret, if (down) .page_down else .page_up)) |there| {
+        if (there.offset == caret and (extend or selection.start == selection.end)) return false;
+        var to = there;
+        // (As in Chrome and Firefox, where what is selected grows: by the least.)
+        if (extend) to.page = 0;
+        moveCaretTo(target, selection, to, extend);
+        return true;
+    }
     var value = getValue(target) orelse return false;
     defer value.deinit(target.ctx.allocator);
     const text = value.asSlice();
-    const from_end = if (extend) !selection.backward else down;
-    const caret = if (from_end) selection.end else selection.start;
     var line: FieldLine = .around(text, caret);
     const kept: ?u32 = if (keyboard.column) |column| (if (column.field.get() == target and column.caret == caret) column.at else null) else null;
     const column = kept orelse line.columnOf(caret);
-    for (0..linesOfPage(target)) |_| line = (if (down) line.after(text) else line.before(text)) orelse break;
+    // By as many as it has rows, less one that stays.
+    const rows = @max(interfaces.HTMLTextAreaElement.get_rows(target) catch 2, 2);
+    for (1..rows) |_| line = (if (down) line.after(text) else line.before(text)) orelse break;
     const is_last = (if (down) line.after(text) else line.before(text)) == null;
     const next = if (!is_last) line.atColumn(column) else if (down) line.end else line.start;
     if (next == caret and (extend or selection.start == selection.end)) return false;
     keyboard.column = .{ .field = Weak.of(target), .caret = next, .at = column };
-    moveCaretTo(target, selection, next, extend);
+    moveCaretTo(target, selection, .{ .offset = next }, extend);
     return true;
 }
 
-/// How many lines of the text area `area` a page goes on by: as many as there are in what a page
-/// scrolls by, so that one of before stays (Blink's VerticalScrollDistance).
-fn linesOfPage(area: *Instance) usize {
-    const rows: f64 = @floatFromInt(@max(interfaces.HTMLTextAreaElement.get_rows(area) catch 2, 1));
-    const metrics = @import("layout_reads.zig").layoutBox(area) orelse return @intFromFloat(@max(rows - 1, 1));
-    const held = (dom.style.engine.computedStyle(area, null) catch null) orelse return 1;
-    defer held.release();
-    const size = held.style.get(.font_size).length.value;
-    const line = switch (held.style.get(.line_height)) {
-        .length => |length| length.value,
-        .number => |number| number * size,
-        // Of the font: a text area that is as high as its rows says it. TODO(renderer): the layout
-        // knows it of any other.
-        else => if (held.style.keyword(.height) == .auto) (if (@import("layout_reads.zig").contentBox(area)) |box| box.content.height / rows else size * 1.2) else size * 1.2,
-    };
-    return @intFromFloat(std.math.clamp(@divFloor(user_scroll.pageStep(metrics.client.height), @max(line, 1)), 1, 10_000));
-}
-
-/// A line of a field's text, without its line break. TODO(renderer): a line that the
-/// text area wraps is several, whose ends only the layout knows.
+/// A line of a field's text, without its line break: what there is to go by where no
+/// layout says which lines the field shows (field_caret.zig `along`).
 const FieldLine = struct {
     text: []const u8,
     /// Where it starts and ends in the field's text, in UTF-16 code units, and where it
@@ -3655,7 +3806,7 @@ fn moveTextControlByWord(target: *Instance, forward: bool, extend: bool) void {
     var value = getValue(target) orelse return;
     defer value.deinit(target.ctx.allocator);
     const caret = if (selection.backward) selection.start else selection.end;
-    moveCaretTo(target, selection, @import("word_navigation.zig").move(value.asSlice(), caret, forward), extend);
+    moveCaretTo(target, selection, .{ .offset = @import("word_navigation.zig").move(value.asSlice(), caret, forward) }, extend);
 }
 
 /// setRangeText's optional selectMode argument type, as the interface's own
@@ -3768,6 +3919,7 @@ fn editField(target: *Instance, kind: TextControl, current: []const u8, range: [
             .none => invariant.fail(@src(), "a text control with no kind returned above"),
         }
     }
+    field_caret.moved(target);
     const was = before orelse return true;
     const is = dom.form_controls.editorSelection(target) orelse return true;
     var value = getValue(target) orelse return true;

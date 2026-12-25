@@ -99,7 +99,8 @@ event loop, since a multi handle is driven by one thread and every worker has it
 put these on the Browser before workers had threads). curl's global init is crane.Process's.
 BrowserConfig takes `user_agent`, `proxy` (explicit: system, direct, manual; a PAC file and
 auto-detection are NotSupported) and `accept_insecure_certs`, read by navigator and WorkerNavigator,
-fetch's `User-Agent`, the WebSocket handshake and report bodies.
+fetch's `User-Agent`, the WebSocket handshake and report bodies, and `local_network` with
+`address_space_overrides` (what of the local network a public page may ask, GitHub #1168).
 B2's rest (2026-10-12, lane inst6): the V8 adapter's per-isolate state is each isolate's own, kept
 where V8 keeps an embedder's per-isolate data (Blink's V8PerIsolateData): the template registry is
 a second map of the isolate's template storage (data slot 1) - no process-wide table, lock or
@@ -166,7 +167,8 @@ freed scope. It holds the tab's id (the TabId the host and the platform use), it
 (HTML 6.2) and system focus (HTML 6.6.2), and SLOTS for what a lower layer cannot name, ended in order
 when the tab closes: the session history's traversal queue, the session history (the record keeps
 borrowed aliases), the frame clock with its documents' animation frame bookkeeping (one frame timer per
-tab on the Browser's loop, its display's refresh interval), and the session storage shed (Storage 4.3).
+tab on the Browser's loop, its display's refresh interval), the session storage shed (Storage 4.3), and
+the time zone that a client gave it (engine.setSystemTimeZone).
 A tab's end touches only its own state: its Context's end no longer empties the loop's frames or the
 agent's pending mutation observers (`mutation_observer_algorithms.resetPage`). Each window's timer ids
 are its own, from 1 (HTML 8.6 step 2, all three browsers). System focus: every tab has it (headless

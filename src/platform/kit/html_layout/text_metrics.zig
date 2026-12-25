@@ -119,6 +119,21 @@ pub const Font = struct {
     }
 };
 
+/// The first letter of `text`, which has one, in bytes: a code point with the
+/// marks that stand on it, between which there is no place for a caret or a line
+/// break. (The grapheme clusters of Unicode Standard Annex 29 are more than that:
+/// an emoji of several people is one.)
+pub fn letterLength(text: []const u8) usize {
+    var at: usize = 0;
+    while (at < text.len) {
+        const len = std.unicode.utf8ByteSequenceLength(text[at]) catch 1;
+        const cp: u21 = if (at + len <= text.len) (std.unicode.utf8Decode(text[at .. at + len]) catch 0xFFFD) else 0xFFFD;
+        if (at > 0 and !isZeroWidth(cp)) break;
+        at += if (at + len <= text.len) len else 1;
+    }
+    return at;
+}
+
 /// CSS Text 3 2.1's text-transform, for ASCII letters (APPROXIMATION: the
 /// full Unicode mappings change few widths): `data` itself for none, else a
 /// copy in `allocator`.

@@ -585,6 +585,9 @@ pub const DocumentCounts = struct {
     boxes_asked: bool = false,
     /// ... as this layout of it had them (platform.currentLayout), 0 where no layout could be named.
     boxes_layout: u32 = 0,
+    /// The user has moved a caret in this document, or in one in it, since anybody asked where something is: the first who asks
+    /// is told after its line is in view (html.caret_view).
+    caret_unseen: bool = false,
     /// The kinds of element, by the places of their names (dom.element_name ElementName.place), of whose attributes the layout read one:
     /// a box may be another one for an attribute of such an element, and for no other's (`attributeChanged`; dom.layout_source).
     boxed_kinds: u64 = 0,
@@ -839,10 +842,12 @@ noinline fn layoutChanged(mutated: Mutated, reason: LayoutChange) void {
 
 /// Start reporting `document`'s mutations to the platform's layout
 /// (`DocumentCounts.version.layout_watch`): html.layout_reads', before the
-/// read that lays it out. Stays set for the document's life.
-pub fn watchLayout(document: *runtime.Instance) void {
-    const counts = documentCounts(document) orelse return;
+/// read that lays it out, which goes on with what is counted. Stays set for the
+/// document's life.
+pub fn watchLayout(document: *runtime.Instance) ?*DocumentCounts {
+    const counts = documentCounts(document) orelse return null;
     if (!counts.version.layout_watch) counts.version.layout_watch = true;
+    return counts;
 }
 
 /// Whether `document`'s mutations are reported to the platform's layout.

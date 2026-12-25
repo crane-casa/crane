@@ -1221,9 +1221,12 @@ fn updateTheRendering(frames: *Frames) void {
     // The update's cost for the load's pacing, on the loop's clock (a
     // virtual clock gives an update no cost: `recordUpdate`).
     const update_start = task_start;
+    var timed: ?*dom_mod.long_tasks.Current = null;
+    defer dom_mod.long_tasks.over(timed);
     for (documents.items) |document| {
         if (!document.current()) continue;
         dom_mod.frame_timing.recordTaskStartTime(document.document, task_start);
+        timed = dom_mod.long_tasks.taskBegins(document.document, task_start);
         // Its frame is in its update-the-rendering phase until step 21: a
         // promise resolved there opens no script entry point (Chrome's
         // single-shipper behaviour - dom.script_timing
@@ -1235,6 +1238,10 @@ fn updateTheRendering(frames: *Frames) void {
             if (document.current()) dom_mod.frame_timing.endRenderingUpdate(document.document);
         }
     }
+
+    // Where a caret went that its user moved is in view before anybody hears of
+    // a scroll in this update, which answers what the scroll asks for.
+    for (documents.items) |document| if (document.current()) html_mod.caret_view.settleHeard(document.document);
 
     // Step 1: frameTimestamp.
     var frame: update_the_rendering.Frame = .{ .timestamp_ns = frames.last_render_opportunity_ns };
@@ -1382,6 +1389,13 @@ fn updateTheRendering(frames: *Frames) void {
         if (dispatchState(frames, &token) == null) break;
         if (!document.current()) continue;
         update_the_rendering.styleAndLayout(document.document, frame);
+    }
+    // Pointer Events 4, 3.1.4: a pointer that stands still has something else
+    // under it, for the pages scrolled or were laid out anew.
+    for (documents.items) |document| {
+        if (dispatchState(frames, &token) == null) break;
+        if (!document.current()) continue;
+        if (html_mod.focus.topLevelDocumentOf(document.document) == document.document) html_mod.still_pointer.lookUnder(document.document);
     }
     // 17. The focus fixup. Retain focusedAreaOf's existing no-blur deviation;
     // never fix up in a selector.

@@ -12,12 +12,14 @@
 //!   mean, and in a trimmed one entirely (the research's replay: win456's
 //!   cookie and storage rows, 1.037 in their group, 1.014 pooled). `xhr`'s
 //!   one row is read with `fetch`: a group needs two rows or more;
-//! - the host's fingerprint against the last round's: a host that changed
-//!   is a bridge - today and the last round's console are timed in this one
-//!   window, so the series goes on by ratios taken within it, and the page
-//!   marks the round as a bridged band.
+//! - the host's fingerprint against the last round's (`sameHost`): a host
+//!   that changed is a bridge - today and the last round's console are timed
+//!   in this one window, so the series goes on by ratios taken within it, and
+//!   the page says on which day the machine changed.
 //! Against the anchor it prints the trimmed means for the long view and
-//! judges nothing. Engine-free and file-free: records in, text out.
+//! judges nothing; nor does it judge how the browsers' own figures moved
+//! where nothing they rest on had (standing.zig `drift`), which the week's
+//! round over every page shows. Engine-free and file-free: records in, text out.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -27,6 +29,7 @@ const cost = @import("cost.zig");
 const fences = @import("fences.zig");
 const tripwire = @import("tripwire.zig");
 const stats = @import("stats.zig");
+const standing = @import("standing.zig");
 
 /// A waiting subsystem: the workload groups read together.
 pub const Group = struct { name: []const u8, prefixes: []const []const u8 };
@@ -67,9 +70,22 @@ fn inGroup(g: Group, workload: []const u8) bool {
     return false;
 }
 
+/// Whether two fingerprints are of one host as it was: every part the same, and
+/// the memory, the last of them, as standing.zig `sameMemory` has it.
+fn sameHost(now: []const u8, before: []const u8) bool {
+    if (std.mem.eql(u8, now, before)) return true;
+    const key = " mem_kb=";
+    const a = std.mem.lastIndexOf(u8, now, key) orelse return false;
+    const b = std.mem.lastIndexOf(u8, before, key) orelse return false;
+    if (!std.mem.eql(u8, now[0..a], before[0..b])) return false;
+    const now_kb = std.fmt.parseInt(u64, now[a + key.len ..], 10) catch return false;
+    const before_kb = std.fmt.parseInt(u64, before[b + key.len ..], 10) catch return false;
+    return standing.sameMemory(now_kb, before_kb);
+}
+
 /// The checks of today's pass against the last round's (`pass`: `crane`
 /// against `crane_control`), written to `w`.
-pub fn check(arena: Allocator, w: *Io.Writer, pass: *const cost.Pass, store: *const fences.Store, fingerprint: ?[]const u8, previous_fingerprint: ?[]const u8, anchor: ?*const cost.Pass) !Result {
+pub fn check(arena: Allocator, w: *Io.Writer, pass: *const cost.Pass, store: *const fences.Store, fingerprint: ?[]const u8, previous_fingerprint: ?[]const u8, anchor: ?*const cost.Pass, drifts: []const standing.Drift) !Result {
     var alerts: std.ArrayList([]const u8) = .empty;
     const trip: cost.TripwireOptions = .{ .regime = .quiet, .store = store, .suite_bar = trimmed_bar, .all_rows = true };
     const rows = try cost.tripwireStats(arena, pass, .{ .tripwire = trip });
@@ -119,9 +135,9 @@ pub fn check(arena: Allocator, w: *Io.Writer, pass: *const cost.Pass, store: *co
     if (fingerprint) |fp| {
         const now = std.mem.trim(u8, fp, " \t\r\n");
         if (previous_fingerprint) |prev| {
-            changed = !std.mem.eql(u8, now, std.mem.trim(u8, prev, " \t\r\n"));
+            changed = !sameHost(now, std.mem.trim(u8, prev, " \t\r\n"));
             if (changed) {
-                try w.print("  host: CHANGED since the last round - a bridge: today and the last round's console are timed in this one window, so the series goes on by ratios taken within it (the page marks the band)\n    was: {s}\n    now: {s}\n", .{ std.mem.trim(u8, prev, " \t\r\n"), now });
+                try w.print("  host: CHANGED since the last round - a bridge: today and the last round's console are timed in this one window, so the series goes on by ratios taken within it (the page says on which day the machine changed)\n    was: {s}\n    now: {s}\n", .{ std.mem.trim(u8, prev, " \t\r\n"), now });
             } else try w.print("  host: as the last round ({s})\n", .{now});
         } else try w.print("  host: {s} (no fingerprint of the last round to compare)\n", .{now});
     }
@@ -139,6 +155,14 @@ pub fn check(arena: Allocator, w: *Io.Writer, pass: *const cost.Pass, store: *co
         try w.writeAll(", trimmed wall ");
         if (try tripwire.trimmedGeomean(arena, aw.items, tripwire.suite_trim)) |g| try w.print("{d:.4}", .{g}) else try w.writeAll("not measured");
         try w.writeByte('\n');
+    }
+    // 6. The browsers beside themselves.
+    for (drifts) |d| {
+        try w.print("  {s} beside its own figures since round {d}, where nothing they rest on has moved (judged by nothing):", .{ d.browser.label(), d.since });
+        for ([_]struct { []const u8, ?f64 }{ .{ "instructions", d.instructions }, .{ "cycles", d.cycles }, .{ "wall", d.time } }) |part| {
+            if (part[1]) |x| try w.print(" {s} {d:.4},", .{ part[0], x });
+        }
+        try w.print(" over {d} tests\n", .{d.tests});
     }
     if (alerts.items.len == 0) {
         try w.writeAll("DAILY CHECK: within\n");
@@ -200,7 +224,7 @@ test "#692 daily: a quiet round reads within; a 4% wait on one three-row subsyst
     const store: fences.Store = .{};
     const calm = try cost.passOfEngines(a, try round(a, rows.items), .crane, .crane_control);
     var out: Io.Writer.Allocating = .init(a);
-    const r0 = try check(a, &out.writer, &calm, &store, "linux-1 6.8.0 AMD", "linux-1 6.8.0 AMD", null);
+    const r0 = try check(a, &out.writer, &calm, &store, "linux-1 6.8.0 AMD", "linux-1 6.8.0 AMD", null, &.{});
     try testing.expect(!r0.alert());
     try testing.expect(std.mem.indexOf(u8, out.written(), "DAILY CHECK: within\n") != null);
     try testing.expect(std.mem.indexOf(u8, out.written(), "fetch + xhr 1.0000 (2)") != null);
@@ -213,12 +237,34 @@ test "#692 daily: a quiet round reads within; a 4% wait on one three-row subsyst
     };
     const wait = try cost.passOfEngines(a, try round(a, rows.items), .crane, .crane_control);
     var out2: Io.Writer.Allocating = .init(a);
-    const r1 = try check(a, &out2.writer, &wait, &store, null, null, null);
+    const r1 = try check(a, &out2.writer, &wait, &store, null, null, null, &.{});
     try testing.expect(r1.alert());
     try testing.expectEqual(@as(usize, 0), r1.tripped_rows);
     try testing.expect(r1.trimmed_wall.? <= trimmed_bar);
     try testing.expect(std.mem.indexOf(u8, out2.written(), "storage 1.0400 (3) - OVER") != null);
     try testing.expect(std.mem.indexOf(u8, out2.written(), "DAILY CHECK: ALERT - storage waits 1.0400 in wall time\n") != null);
+}
+
+test "a restart leaves the host as it was: its memory moves by a few MB; a new kernel, another governor or less memory is a change, and the page says on which day (GitHub #1188)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const store: fences.Store = .{};
+    const pass = try cost.passOfEngines(a, try round(a, &.{ .{ .workload = "dom.a" }, .{ .workload = "dom.b" } }), .crane, .crane_control);
+    const was = "host=h kernel=7.0.0-48-generic cpu=AMD RYZEN AI MAX+ 395 w/ Radeon 8060S microcode=0xb700037 smt=1 governor=powersave boost=1 nmi_watchdog=0 perf_event_paranoid=1 cpus=32 mem_kb=128643036\n";
+    for ([_]struct { []const u8, []const u8, bool }{
+        // The rounds on either side of a restart, 25L and 26L.
+        .{ "mem_kb=128643036", "mem_kb=128648860", false },
+        .{ "mem_kb=128643036", "mem_kb=125000000", true },
+        .{ "7.0.0-48-generic", "7.0.0-51-generic", true },
+        .{ "governor=powersave", "governor=performance", true },
+    }) |c| {
+        const now = try std.mem.replaceOwned(u8, a, was, c[0], c[1]);
+        var out: Io.Writer.Allocating = .init(a);
+        const r = try check(a, &out.writer, &pass, &store, now, was, null, &.{});
+        try testing.expectEqual(c[2], r.host_changed);
+        try testing.expect(std.mem.indexOf(u8, out.written(), if (c[2]) "taken within it (the page says on which day the machine changed)\n" else "host: as the last round (host=h kernel=") != null);
+    }
 }
 
 test "#692 daily: a 2% shift over the whole suite alerts on the trimmed means; a row over the quiet bar trips; a changed host is a bridge; the anchor is read for the long view only" {
@@ -234,7 +280,10 @@ test "#692 daily: a 2% shift over the whole suite alerts on the trimmed means; a
     const pass = try cost.passOfEngines(a, records, .crane, .crane_control);
     const anchor = try cost.passOfEngines(a, records, .crane, .crane_base);
     var out: Io.Writer.Allocating = .init(a);
-    const r = try check(a, &out.writer, &pass, &store, "linux-1 6.8.1 AMD", "linux-1 6.8.0 AMD", &anchor);
+    const r = try check(a, &out.writer, &pass, &store, "linux-1 6.8.1 AMD", "linux-1 6.8.0 AMD", &anchor, &.{
+        .{ .browser = .chrome, .since = 27, .tests = 364, .instructions = 1.0021, .cycles = 1.0043, .time = 1.012 },
+    });
+    try testing.expect(std.mem.indexOf(u8, out.written(), "Chrome beside its own figures since round 27, where nothing they rest on has moved (judged by nothing): instructions 1.0021, cycles 1.0043, wall 1.0120, over 364 tests\n") != null);
     const text = out.written();
     try testing.expect(r.alert());
     try testing.expectEqual(@as(usize, 1), r.tripped_rows);

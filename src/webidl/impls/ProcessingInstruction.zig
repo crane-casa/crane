@@ -53,6 +53,9 @@ pub const InternalState = struct {
     sheet_document_generation: u64 = 0,
     load: style_sheet_loading.Name = .none,
     in_prolog: bool = false,
+    /// The parser of its page made it: its style sheet blocks scripts, as that
+    /// of a link which the parser made (HTML 4.2.7).
+    by_parser: bool = false,
 
     pub fn init(allocator: std.mem.Allocator) InternalState {
         return .{
@@ -151,6 +154,7 @@ pub fn installHooks() void {
     dom.character_data.installProcessingInstruction(.{ .data_changed = &dataChanged });
     dom.style.hooks.install(.{ .pi_sheet_of = &sheetOf, .pi_sheet_arrived = &sheetArrived });
     dom.style_sheet_owners.installSheetRecord(&sheetOf);
+    dom.style_sheet_owners.installInstructionParserSteps(&createdByParser);
     dom.node_steps.registerChildrenChanged(.{ .run = &documentChildrenChanged, .filter = .{ .node_type = dom.NodeBase.DOCUMENT_NODE }, .phase = .after_kind });
 }
 
@@ -281,17 +285,19 @@ fn updateStyleSheet(instance: *runtime.Instance) void {
     // (expected "%C3%A5", got the document encoding's bytes; wpt.fyi
     // 2358bd4835). CSSOM's text is csswg-drafts 5fb3697769 (2013-06-07),
     // unchanged since: the browsers never followed it.
-    // XML's stack-local parser cannot suspend yet. The load is asynchronous
-    // and delays load, but enters no parser-blocking set until the XML
-    // parser gains its document-load continuation (streamnav).
-    internal.load = style_sheet_loading.startLink(instance, .{ .href = href }, false);
+    internal.load = style_sheet_loading.startLink(instance, .{ .href = href }, internal.by_parser);
+}
+
+/// dom.style_sheet_owners: the XML parser of its page made `instance`.
+fn createdByParser(instance: *runtime.Instance) void {
+    if (getInternal(instance)) |internal| internal.by_parser = true;
 }
 
 fn sheetOf(instance: *runtime.Instance) ?*dom.style.SheetRecord {
     return (getInternal(instance) orelse return null).sheet;
 }
 
-fn sheetArrived(instance: *runtime.Instance, text: []const u8, url: []const u8, origin_clean: bool) void {
+fn sheetArrived(instance: *runtime.Instance, arrived: *const dom.style.hooks.Arrived) void {
     const internal = getInternal(instance) orelse return;
     if (!internal.in_prolog or !std.mem.eql(u8, internal.target, "xml-stylesheet")) return;
     var attributes = Attributes.init(internal.allocator);
@@ -299,16 +305,13 @@ fn sheetArrived(instance: *runtime.Instance, text: []const u8, url: []const u8, 
     attributes.parse(dom.character_data.dataOf(instance) orelse "") catch return;
     const document = (interfaces.Node.get_ownerDocument(instance) catch null) orelse return;
     removeSheet(internal);
-    const record = dom.style.SheetRecord.create(instance.ctx.allocator, text, .{
-        .owner_node = instance,
-        .title = attributes.get("title") orelse "",
-        .alternate = std.mem.eql(u8, attributes.get("alternate") orelse "", "yes"),
-        .media = attributes.get("media") orelse "",
-        .location = url,
-        .base_url = url,
-        .origin_clean = origin_clean,
-        .mode = .{ .quirks = dom.document_internals.getMode(document) == .quirks },
-    }) catch return;
+    var options = arrived.options();
+    options.owner_node = instance;
+    options.title = attributes.get("title") orelse "";
+    options.alternate = std.mem.eql(u8, attributes.get("alternate") orelse "", "yes");
+    options.media = attributes.get("media") orelse "";
+    options.mode = .{ .quirks = dom.document_internals.getMode(document) == .quirks };
+    const record = dom.style.SheetRecord.create(instance.ctx.allocator, arrived.text, options) catch return;
     internal.sheet = record;
     internal.sheet_document = document;
     internal.sheet_document_generation = runtime.SlabAllocator.generationOf(document);

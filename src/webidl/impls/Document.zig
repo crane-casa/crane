@@ -53,6 +53,7 @@ const html_core = @import("html_core");
 const range_boundaries = @import("dom").range_boundaries;
 const names = @import("dom").names;
 const attr_nodes = @import("dom").attr_nodes;
+const attribute_names = @import("dom").attribute_names;
 const traversal = @import("dom").traversal;
 const live_collections = @import("dom").live_collections;
 const OriginRecord = @import("dom").origin_record.OriginRecord;
@@ -3639,19 +3640,38 @@ pub fn call_createAttribute(instance: *runtime.Instance, localName: runtime.DOMS
 /// leaves as it is, which is step 2's answer in a document of either kind. Any other is the generic callback's.
 pub fn direct_createAttribute(document: *const NodeBase, localName: *@import("dom").CallText) error{AskGeneric}!*NodeBase {
     if (!localName.isPlainAttributeName()) return error.AskGeneric;
-    return newAttribute(document, null, null, localName.bytes()) catch error.AskGeneric;
+    const scope = runtime.BrowserScope.ofInstance(document.instance());
+    const name = attribute_names.ofCall(scope, localName, .whole) orelse
+        (nameOfCall(document, scope, localName, .whole, null, null, localName.bytes()) catch return error.AskGeneric);
+    return attributeNamed(document, name);
 }
 
 /// `createAttributeNS`, of null or one of the namespaces that a name is written in, and a valid name.
 pub fn direct_createAttributeNS(document: *const NodeBase, namespace: @import("dom").element_name.Namespace, qualifiedName: *@import("dom").CallText) error{AskGeneric}!*NodeBase {
-    const extracted = names.validateAndExtract(namespace.uri(), qualifiedName.bytes(), .attribute) catch return error.AskGeneric;
-    return newAttribute(document, extracted.namespace, extracted.prefix, extracted.local_name) catch error.AskGeneric;
+    const scope = runtime.BrowserScope.ofInstance(document.instance());
+    const name = attribute_names.ofCall(scope, qualifiedName, .in(namespace)) orelse found: {
+        const extracted = names.validateAndExtract(namespace.uri(), qualifiedName.bytes(), .attribute) catch return error.AskGeneric;
+        break :found nameOfCall(document, scope, qualifiedName, .in(namespace), extracted.namespace, extracted.prefix, extracted.local_name) catch return error.AskGeneric;
+    };
+    return attributeNamed(document, name);
+}
+
+/// The name that `text`, of a call on `document`, is, a counted reference: found by its characters, and the next call with it knows.
+noinline fn nameOfCall(document: *const NodeBase, scope: *runtime.BrowserScope, text: *@import("dom").CallText, read_as: attribute_names.ReadAs, namespace: ?[]const u8, prefix: ?[]const u8, local_name: []const u8) !attribute_names.NameId {
+    const id = try attribute_names.intern(scope, namespace, prefix, local_name);
+    attribute_names.keepAtCall(document.instance().ctx, scope, text, read_as, id);
+    return id;
+}
+
+/// DOM: "a new attribute" of this name, whose reference it takes, and whose node document is `document`.
+inline fn attributeNamed(document: *const NodeBase, name: attribute_names.NameId) error{AskGeneric}!*NodeBase {
+    return attr_nodes.make(@constCast(document), document.instance().ctx, name) catch error.AskGeneric;
 }
 
 /// DOM: "a new attribute" with this namespace, this namespace prefix and this local name, whose node document is `document`.
 fn newAttribute(document: *const NodeBase, namespace: ?[]const u8, prefix: ?[]const u8, local_name: []const u8) !*NodeBase {
     const instance = document.instance();
-    const name = try @import("dom").attribute_names.intern(runtime.BrowserScope.ofInstance(instance), namespace, prefix, local_name);
+    const name = try attribute_names.intern(runtime.BrowserScope.ofInstance(instance), namespace, prefix, local_name);
     return attr_nodes.make(@constCast(document), instance.ctx, name);
 }
 
@@ -4334,12 +4354,27 @@ pub fn call_queryCommandValue(instance: *runtime.Instance, commandId: runtime.DO
 /// Returns the caret position at the specified coordinates, or null.
 /// Without a layout engine, this always returns null.
 pub fn call_caretPositionFromPoint(instance: *runtime.Instance, x: f64, y: f64, options: webidl.Opt(dictionaries.CaretPositionFromPointOptions)) anyerror!?*runtime.Instance {
-    _ = instance;
-    _ = x;
-    _ = y;
-    _ = options;
-    // Without a layout engine, we cannot determine caret positions
-    return null;
+    const page_text = @import("html").page_text;
+    // Steps 1 to 4, and 5.1 and 5.2.
+    const found = page_text.caretAt(instance, x, y) orelse return null;
+    // Step 5.3: "While startNode is a node, startNode's root is a shadow root, and startNode's root is not a
+    // shadow-including inclusive ancestor of any of options["shadowRoots"]", the place is that of its host.
+    const known = if (options.was_passed) options.value.shadowRoots orelse &.{} else &.{};
+    const seen = page_text.seenFrom(found, known);
+    // Step 5.4.
+    return try interfaces.CaretPosition.initWith(instance.ctx.allocator, instance.ctx, .{ .caret_node = seen.node, .caret_offset = seen.offset });
+}
+
+/// Operation: caretRangeFromPoint (specs/supplementary/caret-range-from-point.idl): a collapsed Range where
+/// caretPositionFromPoint() finds the caret, and in a text entry widget before its first child.
+pub fn call_caretRangeFromPoint(instance: *runtime.Instance, x: webidl.Opt(i32), y: webidl.Opt(i32)) anyerror!?*runtime.Instance {
+    const page_text = @import("html").page_text;
+    const found = page_text.caretAt(instance, @floatFromInt(if (x.was_passed) x.value else 0), @floatFromInt(if (y.was_passed) y.value else 0)) orelse return null;
+    const seen = page_text.seenFrom(found, &.{});
+    const range = try call_createRange(instance);
+    const offset = if (@import("html").user_input.isTextControl(seen.node)) 0 else seen.offset;
+    try interfaces.Range.call_setStart(range, seen.node, offset);
+    return range;
 }
 
 /// CSS View Transitions 1 §6.1.1 (Level 2's argument:
@@ -4610,9 +4645,9 @@ fn lifecycleParsingStopped(document: *runtime.Instance) void {
     };
 }
 
-/// HTML XML parsing uses the same end steps (§14.2, §13.2.7). Until the
-/// navigation XML parser exists, its received empty document still needs
-/// readiness, queued lifecycle events, and ready-for-post-load state.
+/// HTML XML parsing uses the same end steps (§14.2, §13.2.7). A document that
+/// never had a parser still needs readiness, queued lifecycle events, and
+/// ready-for-post-load state.
 fn lifecycleFinishWithoutParser(document: *runtime.Instance) void {
     const internal = getInternal(document) orelse return;
     if (internal.active_parser != null or internal.ready_state != ._loading_) return;
@@ -5004,6 +5039,8 @@ fn fireDOMContentLoaded(document: *runtime.Instance) void {
     // A navigation that replaced the document before its parser stopped
     // leaves nothing to fire.
     if (!isShownByItsWindow(document)) return;
+    // A task of its own in the standard (Long Tasks; so are the two below).
+    @import("dom").long_tasks.another(document);
     engine.runInRealm(document.ctx, domContentLoadedSteps, document) catch |err| {
         log.debug("DOMContentLoaded not fired: {}", .{err});
     };
@@ -6451,6 +6488,7 @@ fn completeLoading(document: *runtime.Instance) void {
         return;
     };
     traceLoadDelay(document, "load (step 9)");
+    @import("dom").long_tasks.another(document);
     // Step 9.1: "Update the current document readiness to "complete"."
     updateReadiness(document, ._complete_);
     // Steps 9.2-9.3: no browsing context, nothing more.
@@ -6508,7 +6546,11 @@ fn completeLoading(document: *runtime.Instance) void {
     const container = @import("dom").navigable_container.of(window);
     const was_showing = internal.page_showing;
     internal.page_showing = true;
-    if (container) |element| runContainerLoadEventSteps(element);
+    if (container) |element| {
+        @import("dom").long_tasks.another(document);
+        runContainerLoadEventSteps(element);
+        @import("dom").long_tasks.another(document);
+    }
     // Step 9.11: pageshow, persisted false - unless the document was showing
     // already, or the container's listeners left it not fully active (they
     // removed the frame: its document is destroyed, and had its pagehide).

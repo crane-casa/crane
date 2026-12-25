@@ -136,8 +136,8 @@ typedef enum {
                                                  and every later call on it fails;
                                                  detail: crane_crash_reason */
     CRANE_EVENT_NETWORK_ALMOST_IDLE = 19,     /* the document's network has had no more
-                                                 than two fetches in flight for 500 ms;
-                                                 once per document */
+                                                 than two fetches in flight for 500 ms,
+                                                 its icon's aside; once per document */
     CRANE_EVENT_NETWORK_IDLE = 20             /* none in flight for 500 ms (Puppeteer's
                                                  networkidle0); once per document */
 } crane_event_kind;
@@ -274,6 +274,18 @@ typedef struct {
                                    program and tells its pages so:
                                    navigator.webdriver is true (Chrome's
                                    --enable-automation); false, the default */
+    bool allow_local_network;   /* every page may ask the network around this
+                                   machine, and the machine itself, without
+                                   a permission (Local Network Access): for
+                                   an embedder whose pages are its own and
+                                   talk to a device beside it; false, the
+                                   default, as the browsers */
+    const char *address_space_overrides; /* addresses that are not what that
+                                   specification's table says, as Chrome's
+                                   --ip-address-space-overrides has them:
+                                   "203.0.113.0/24=local,127.0.0.1:80=public";
+                                   NULL, the default, none. A list that is
+                                   none is CRANE_ERR_INVALID_ARGUMENT */
 } crane_browser_options_t;
 
 typedef enum {

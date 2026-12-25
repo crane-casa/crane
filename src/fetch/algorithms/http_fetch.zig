@@ -1019,6 +1019,18 @@ pub fn httpNetworkOrCacheFetchStart(
         .response => |stored| {
             // 26.2.2.3: no request is sent.
             for (added.items) |header| allocator.free(header.value);
+            // Local Network Access 3.1.1's step for a stored response: "Let
+            // localNetworkAccessCheckResult be the result of running Local
+            // Network Access check for request and response's IP address", or
+            // a page would learn what was fetched from somebody's router.
+            const reach = reachOf(request) catch |err| {
+                stored.deinit();
+                return err;
+            };
+            if (!reach.has(stored.address_space orelse .public)) {
+                stored.deinit();
+                return .{ .response = try internal_response.networkErrorWith(allocator, .blocked_by_local_network_access_checks) };
+            }
             // Stated: no connection was made, so the final connection timing
             // info is one at the fetch's post-redirect start with no TLS
             // time, as Chrome, Firefox and Safari report a cache hit (Fetch
@@ -1919,6 +1931,28 @@ pub fn networkConditionsOf(allocator: Allocator, request: *const InternalRequest
     return internal_request.resolveNetworkConditions(allocator, ov.network_rules, request.currentUrl());
 }
 
+/// What the connection of `request` may be to: Local Network Access 3.1.1's
+/// check, but for the address, which the network has once it is connected.
+pub fn reachOf(request: *const InternalRequest) error{OutOfMemory}!network.address_space.Reach {
+    // Steps 3 and 5: its client's.
+    var reach = request.client_reach;
+    // Step 4: "If request's target IP address space is not null". It says
+    // where the request must go and not that it may: step 4.3 returns null
+    // for one that goes there, before the permission of step 5 is asked for,
+    // where 2.5 says "If it does belong, then the permission can be checked".
+    // Chromium's LocalNetworkAccessChecker::CheckAddressSpace goes on to it.
+    reach.named = switch (request.target_address_space orelse .public) {
+        .public => .none,
+        .local => .local,
+        .loopback => .loopback,
+    };
+    if (reach == network.address_space.Reach.all) return reach;
+    // Step 2: a server of request's own origin, which its certificate vouches
+    // for, wherever it is.
+    if (request.origin == .origin and fetch_metadata.isPotentiallyTrustworthyUrl(request.currentUrl()) and try request.currentUrlIsSameOrigin()) return .all;
+    return reach;
+}
+
 /// The proxy `request` goes through: its Browser's for its URL (null: the
 /// system's).
 fn proxyOf(request: *const InternalRequest) ?network.ProxyConfig {
@@ -2060,6 +2094,9 @@ pub fn httpNetworkFetchFinish(
     response.status = network_response.status;
     // The version it came over (observers: DevTools' Response.protocol).
     response.http_version = network_response.http_version;
+    // "Set response's IP address to connection's IP address" (Local Network
+    // Access 3.1.1).
+    response.address_space = network_response.address_space;
     if (network_response.status_message.len > 0) response.setStatusMessage(network_response.status_message) catch {
         return HttpFetchError.OutOfMemory;
     };
@@ -2276,6 +2313,7 @@ fn buildNetworkRequest(allocator: Allocator, request: *InternalRequest, added: [
         .http_version = .http_2,
         // Its internal priority (Fetch "fetch" step 15), on the wire.
         .priority = if (request.internal_priority) |p| .{ .urgency = p.urgency, .incremental = p.incremental } else null,
+        .reach = try reachOf(request),
         // A navigation's: its news is handled between tasks (GH #220).
         .navigation = request.mode == .navigate,
         // Firefox's urgent start, past its destination's six connections:
@@ -2580,6 +2618,8 @@ fn buildPreflightRequest(allocator: Allocator, request: *InternalRequest) !Netwo
         // PreflightController::CreatePreflightRequest copies the priority
         // alone (services/network/cors/preflight_controller.cc).
         .priority = if (request.internal_priority) |p| .{ .urgency = p.urgency, .incremental = true } else null,
+        // And goes nowhere that the request may not.
+        .reach = try reachOf(request),
         // The request's connection class: its preflight is its first round
         // trip, and an urgent request's waits no more than it would.
         .urgent_start = urgentStart(request),

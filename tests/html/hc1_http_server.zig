@@ -30,7 +30,7 @@ pub const Route = struct {
     trickle: bool = false,
 };
 
-pub const max_routes = 8;
+pub const max_routes = 9;
 
 pub const Server = struct {
     allocator: std.mem.Allocator,

@@ -109,25 +109,12 @@ fn userActionMatches(element: *Instance, states: []const dom.pointer_states.Stat
         // with no top-layer state needs no membership search at each node.
         const top_layer = dom.top_layer.ofDocument(document, false) catch null;
         var current: ?*Instance = designated;
-        while (current) |node| : (current = flatTreeParent(node)) {
+        while (current) |node| : (current = dom.style.designations.abovePointed(top_layer, node)) {
             if (node == element) return true;
             if (node.stateAs(interfaces.HTMLLabelElement.State) != null and forms.labeledControl(node) == element) return true;
-            // Selectors 4 section 9: include the innermost popover or
-            // modal dialog, then stop. A non-modal dialog is not a boundary.
-            if (top_layer) |layer| if (layer.find(node) != null or layer.findModal(node) != null) break;
         }
     }
     return false;
-}
-
-/// CSS Scoping: a node's parent in the flat tree - its assigned slot, else
-/// its parent element, a shadow root's host for a shadow tree's top level.
-fn flatTreeParent(node: *Instance) ?*Instance {
-    if (dom.shadow_dom_algorithms.assignedSlotOf(node)) |slot| return slot;
-    const parent = forms.parentOf(node) orelse return null;
-    if (parent.stateAs(interfaces.ShadowRoot.State) != null) return interfaces.ShadowRoot.get_host(parent) catch null;
-    if (!forms.isElement(parent)) return null;
-    return parent;
 }
 
 fn has(element: *Instance, comptime name: []const u8) bool {

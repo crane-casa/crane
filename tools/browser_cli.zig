@@ -32,7 +32,26 @@ pub const max_filesystem_roots = 16;
 /// takes.
 pub const max_url_patterns = 64;
 
+/// How a run ends the Browser that it made.
+pub const Ending = enum {
+    /// It is taken apart, every page of it, and all of its memory given back: for a caller that goes on after the run, and for one that
+    /// looks for leaks, which is what that shows.
+    apart,
+    /// The process ends right behind the run (platform.endProcess, the program's `main`): what outlives it is written, and the rest is
+    /// left as it stands (Browser.leave; GitHub #1106).
+    with_the_process,
+
+    pub fn ofProfile(self: Ending, profile: *browser_mod.Profile) void {
+        switch (self) {
+            .apart => profile.release(),
+            .with_the_process => profile.leave(),
+        }
+    }
+};
+
 pub const Options = struct {
+    /// How the run ends its Browser: no argument says so, but the program that the run is all of.
+    ending: Ending = .apart,
     /// The first tab's URL.
     url: []const u8 = "about:blank",
     /// A positional URL was given.
@@ -94,6 +113,16 @@ pub const Options = struct {
     /// `navigator.webdriver` (BrowserConfig.enable_automation). Puppeteer and
     /// Playwright pass it to the browser that they launch.
     enable_automation: bool = false,
+    /// Chrome's `--disable-features=LocalNetworkAccessChecks` (GitHub #1168):
+    /// a page of the public web may ask the network around this machine, and
+    /// the machine itself, without a permission (BrowserConfig.local_network).
+    /// No other feature of Chrome's list is one of Crane's.
+    local_network_allowed: bool = false,
+    /// Chrome's `--ip-address-space-overrides=<ip:port=space,...>`
+    /// (network_switches.cc kIpAddressSpaceOverrides): addresses that are not
+    /// what the table of Local Network Access says
+    /// (BrowserConfig.address_space_overrides).
+    address_space_overrides: []const u8 = "",
     /// A leak-checking allocator (std's DebugAllocator; per-allocation stack
     /// traces with CRANE_LEAK_TRACES=1) instead of libc malloc; what leaked
     /// is reported at exit.
@@ -199,6 +228,14 @@ pub const Options = struct {
     /// one panic call - what `crane_release panic-sites` takes apart, shown
     /// end to end through a crash report.
     smoke_crash_merged: bool = false,
+    /// `--smoke-crash=script` (GitHub #1102): a panic below a page's script,
+    /// so that the trace goes from Crane's code through the engine, its C++
+    /// and what it compiled, and Crane's code again down to `main`.
+    smoke_crash_script: bool = false,
+    /// `--smoke-crash=hot-check` (GitHub #790): a safety check fails in a
+    /// function that pages run all the time - what the release tool asks of
+    /// each program whose optimizer was told how often its blocks run.
+    smoke_crash_hot: bool = false,
     /// `--send-crash-report`: this process is the crash reporter (GitHub
     /// #129) - it sends the pending crash-log entries and exits. Started by
     /// the crash handler, or by a start that finds entries still pending;
@@ -380,6 +417,9 @@ pub const OptionsError = error{
     InvalidViewport,
     /// `--renderer-process-limit` not a whole number from 1.
     InvalidRendererLimit,
+    /// `--ip-address-space-overrides` has an entry that is none; `bad` is its
+    /// value.
+    InvalidAddressSpaceOverrides,
     RefusedOption,
     /// `--maxNavigationSaved` outside 1..25; `bad` is its value.
     InvalidMaxNavigationSaved,
@@ -510,6 +550,7 @@ pub fn writeOptionsError(w: *std.Io.Writer, program: []const u8, err: OptionsErr
             error.InvalidPort => "not a port number (expected 0-65535 or off/none)",
             error.InvalidViewport => "expected <width>x<height> with positive integers",
             error.InvalidRendererLimit => "not a number of renderers (expected a whole number from 1)",
+            error.InvalidAddressSpaceOverrides => "expected <ip>:<port>=<space> or <ip>/<bits>=<space>, comma-separated, of the spaces loopback, local and public",
             error.InvalidTimeout => "not a number of milliseconds",
             error.InvalidHtmlDump => "not a dump format (expected html, markdown or links, comma-separated)",
             error.InvalidMaxBytes => "not a number of bytes (expected a whole number from 1)",
@@ -985,6 +1026,18 @@ pub fn parse(args: []const []const u8, bad: *[]const u8) OptionsError!Options {
             options.proxy_bypass_list = value;
             continue;
         }
+        if (try takeFlagValue(args, &index, "--ip-address-space-overrides")) |value| {
+            bad.* = value;
+            if (!BrowserConfig.AddressSpaceOverride.valid(value)) return error.InvalidAddressSpaceOverrides;
+            options.address_space_overrides = value;
+            continue;
+        }
+        if (valueOf(arg, "--disable-features")) |features| {
+            if (namesFeature(features, "LocalNetworkAccessChecks")) {
+                options.local_network_allowed = true;
+                continue;
+            }
+        }
         // A dump's wait (#465: "give up and dump what is there").
         if (valueOf(arg, "--timeout")) |value| {
             options.timeout_ms = std.fmt.parseUnsigned(u64, value, 10) catch return error.InvalidTimeout;
@@ -1003,6 +1056,14 @@ pub fn parse(args: []const []const u8, bad: *[]const u8) OptionsError!Options {
         }
         if (std.mem.eql(u8, arg, "--smoke-crash=merged-checks")) {
             options.smoke_crash_merged = true;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--smoke-crash=script")) {
+            options.smoke_crash_script = true;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--smoke-crash=hot-check")) {
+            options.smoke_crash_hot = true;
             continue;
         }
         if (std.mem.eql(u8, arg, crash_report.reporter_switch)) {
@@ -1576,6 +1637,16 @@ fn trimCrashLog(allocator: std.mem.Allocator, path: []const u8) void {
 /// fetch.network.NetworkContext.ProxyRules, as BrowserConfig names it.
 pub const ProxyRules = @typeInfo(@FieldType(BrowserConfig.Proxy, "rules")).pointer.child;
 
+/// Whether the list of Chrome's --disable-features, whose entries may have
+/// parameters after "<" or ":", names `feature`.
+fn namesFeature(list: []const u8, feature: []const u8) bool {
+    var each = std.mem.tokenizeAny(u8, list, ", ");
+    while (each.next()) |entry| {
+        if (std.mem.eql(u8, entry[0 .. std.mem.indexOfAny(u8, entry, "<:") orelse entry.len], feature)) return true;
+    }
+    return false;
+}
+
 /// Chrome's `--proxy-server` and `--proxy-bypass-list`, parsed as Chrome
 /// parses them (fetch/network/proxy_rules.zig); null without
 /// --proxy-server. OWNED: `deinit`.
@@ -1609,6 +1680,8 @@ pub fn browserConfigWith(options: Options, rules: ?*ProxyRules, profile: ?*brows
         .profile = profile,
         .enable_test_utils = options.enable_test_utils,
         .enable_automation = options.enable_automation,
+        .local_network = if (options.local_network_allowed) .allow else .permission,
+        .address_space_overrides = options.address_space_overrides,
     };
     if (comptime @hasField(BrowserConfig, "profile_dir")) config.profile_dir = if (options.isolated) null else options.user_data_dir;
     if (options.disable_back_forward_cache) config.back_forward_cache_size = 0;
@@ -1912,14 +1985,17 @@ pub fn runDump(allocator: std.mem.Allocator, program: []const u8, options: Optio
     var proxy_rules = try chromeProxyRules(allocator, options);
     defer if (proxy_rules) |*rules| rules.deinit();
     const default_profile = try defaultProfile(allocator, options);
-    defer if (default_profile) |p| p.release();
+    defer if (default_profile) |p| options.ending.ofProfile(p);
     const config = browserConfigWith(options, if (proxy_rules) |*rules| rules else null, default_profile);
     const browser = Browser.init(allocator, config) catch |err| {
         try err_out.print("{s}: the browser could not start: {t}\n", .{ program, err });
         try err_out.flush();
         return 1;
     };
-    defer browser.deinit();
+    defer switch (options.ending) {
+        .apart => browser.deinit(),
+        .with_the_process => browser.leave(),
+    };
     countTabs(browser);
     const first_tab = browser.hostTraversableId() orelse {
         try err_out.print("{s}: the first window could not open\n", .{program});
@@ -2311,7 +2387,7 @@ pub fn serveMcpStdio(allocator: std.mem.Allocator, program: []const u8, options:
     defer if (proxy_rules) |*rules| rules.deinit();
     // Let go after the server and the Browser below have stopped.
     const default_profile = try defaultProfile(allocator, options);
-    defer if (default_profile) |p| p.release();
+    defer if (default_profile) |p| options.ending.ofProfile(p);
     const config = browserConfigWith(options, if (proxy_rules) |*rules| rules else null, default_profile);
     const host = browser_mod.BrowserHost.start(allocator, config) catch |err| {
         try err_out.print("{s}: the browser could not start: {t}\n", .{ program, err });
@@ -2359,6 +2435,13 @@ pub fn serveMcpStdio(allocator: std.mem.Allocator, program: []const u8, options:
         return 1;
     };
     defer server.stop();
+    // The end, whichever way: as the daemon's (crane.stopServing).
+    defer if (options.ending == .with_the_process) {
+        host.endsWithProcess();
+        server.endsWithProcess();
+        host.endPages();
+        server.endPages();
+    };
     devtools.mcp.server.serveStdio(allocator, server, stdio, options.mcpOptions()) catch |err| {
         try err_out.print("{s}: --mcp: {t}\n", .{ program, err });
         try err_out.flush();

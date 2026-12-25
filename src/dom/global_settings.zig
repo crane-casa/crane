@@ -458,6 +458,9 @@ pub fn requestClient(global: *runtime.Instance) error{OutOfMemory}!Client {
     if (settings.policy_container) |container_of| client.request.policy_container = container_of(global);
     // Mixed Content 4.3 is captured by value, like the policy snapshot.
     if (settings.prohibits_mixed_security_contexts) |prohibits| client.request.prohibits_mixed_security_contexts = try prohibits(global);
+    // Local Network Access 3.1.1: what it may reach of the network around
+    // this machine, by value too.
+    client.request.reach = try @import("local_network.zig").reachOf(global);
     // CSP 2.4.2: the global its requests' violations are reported to.
     client.request.csp_violation_reporter = @import("csp_violations.zig").reporterFor(global);
     // Fetch "report timing": the global its requests' resource timing is

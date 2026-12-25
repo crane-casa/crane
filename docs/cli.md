@@ -31,6 +31,8 @@ Ctrl-C (SIGINT) or SIGTERM stops it cleanly.
 
 `--enable-automation` tells every page that a program runs the browser: `navigator.webdriver` is true, where it is false by default. Puppeteer and Playwright pass it to a browser that they launch. A DevTools or MCP client does not turn it on by itself, and a WebDriver session turns it on while it lasts.
 
+A page of the public web asks the network around this machine, and the machine itself, for nothing without a permission ([Local Network Access](https://wicg.github.io/local-network-access/)): a router, a printer and a developer's database answer whoever is inside. Crane asks nobody, so what is not granted is refused, and the page sees a network error. A client grants the permission `local-network` or `loopback-network`, or `--disable-features=LocalNetworkAccessChecks` lets every page through, as the same switch does in Chrome. A page of the local network or of this machine is not held back, and neither is an address that a client opens. `--ip-address-space-overrides=203.0.113.0/24=local,127.0.0.1:8446=public` says what an address is where the specification's table does not: an intranet on public addresses, a test's server that plays the public web.
+
 `--enable-test-utils` exposes the [TestUtils Standard](https://testutils.spec.whatwg.org/)'s `TestUtils` namespace (`TestUtils.gc()`, a full garbage collection a page can ask for) in every window and worker of every Browser crane makes. It is off by default: the Standard keeps it out of a shipping configuration, since a page that can force a collection at will reaches collection-timing bugs from the web. Turn it on to run tests that use it, such as web-platform-tests; Crane's own WPT runs pass it, as Firefox's WPT runs set `dom.testing.testutils.enabled` and Chromium's pass `--js-flags=--expose-gc`. The WebDriver server `crane-webdriver` (`zig build crane-webdriver`) takes the same `--enable-test-utils` for the Browser of every session it makes - what a wptrunner product passes as its `webdriver_args`.
 
 A release and a nightly listen on the same default ports, so to run both at once give one of them others: `--remote-debugging-port=0 --mcp-port=0` takes any free ports and prints them.
@@ -75,13 +77,15 @@ crane --html-dump=markdown --json URL1 URL2 URL3          # several pages, one J
 
 With `--html-dump=<formats>` (`html`, `markdown` and/or `links`, comma-separated; `--dump-dom` is `--html-dump=html`) Crane opens no listener: it loads the page, waits for its load event, prints the document in each format, in the order given, and exits. With two formats each starts with a line `<!-- crane html-dump: <format> -->`. Several URLs each load in a tab of their own, all at once, and print in the order given, each dump under a line `<!-- crane html-dump: <format> <url> -->`; a page that fails to load is named on stderr and the others still print.
 
+A run ends when its output is written. What the page stored is in the profile by then (`--user-data-dir`), and what it wants sent whatever becomes of it has left: `navigator.sendBeacon()`, a `fetch()` with `keepalive`, a `fetchLater()`. The run waits for such a request, not for its answer, and for one second at most. Everything else is given back with the process; `--check-leaks` takes the page apart first and says what is left. A browser that serves ends the same way, by SIGTERM, SIGINT or `Browser.close`.
+
 The exit status is 1 when any page failed to load.
 
 ### When and how
 
 | Switch | |
 |---|---|
-| `--wait-until=load\|domcontentloaded\|networkidle` | what each page waits for before it is dumped: its load event (default, as Chrome's `--dump-dom`), its DOMContentLoaded, or its network idleness - none of its document's fetches in flight for 500 ms, so content it fetches after its load is in the dump (Puppeteer's `networkidle0`) |
+| `--wait-until=load\|domcontentloaded\|networkidle` | what each page waits for before it is dumped: its load event (default, as Chrome's `--dump-dom`), its DOMContentLoaded, or its network idleness - none of its document's fetches in flight for 500 ms, the page's icon aside, so content it fetches after its load is in the dump (Puppeteer's `networkidle0`) |
 | `--wait-selector=<css>` | and until an element matches, for content scripts add after load |
 | `--timeout=<ms>` | give up waiting after this long (default 30000) and dump what is there; stderr names the page |
 | `--json` | one JSON object per URL, a line each: `url` (after redirects), `requested_url`, `status`, `error` (null, or a name: the network error's text such as `net::ERR_CONNECTION_REFUSED`, `net::ERR_ABORTED`, `net::ERR_INVALID_URL`), `timed_out`, the page's crawl signals (`canonical`, `robots`, `x_robots_tag`, `lang`), then `html`, `markdown` and `links` (an array of the link records) as asked, `markdown_source` (with `markdown`) and `truncated` |

@@ -165,6 +165,19 @@ pub const BrowserConfig = struct {
     proxy: Proxy = .system,
     /// WebDriver's acceptInsecureCerts: TLS certificates are not verified.
     accept_insecure_certs: bool = false,
+    /// Whether a page of the public web may ask the network around this
+    /// machine, and the machine itself, only with a permission (Local Network
+    /// Access, GitHub #1168; dom.local_network): `permission`, the default,
+    /// as the browsers do, or `allow`, every page. Nobody is asked: a client
+    /// of the Browser grants the permission, or it is refused.
+    local_network: NetworkContext.LocalNetworkPolicy = .permission,
+    /// What the host knows of the addresses of its network better than the
+    /// table of Local Network Access 2.1, in the form of Chrome's
+    /// --ip-address-space-overrides: "203.0.113.0/24=local" for an intranet on
+    /// public addresses, "127.0.0.1:8446=public" for a test's server. A list
+    /// that is none makes `init` fail with error.InvalidAddressSpaceOverrides.
+    /// Copied.
+    address_space_overrides: []const u8 = "",
     /// Which tabs have system focus (HTML 6.6.2; the user's ruling
     /// 2026-11-19, "Host decides, headless default"): every one, as headless
     /// Chrome's (the default), or only the tab the host activates - a host
@@ -250,7 +263,10 @@ pub const BrowserConfig = struct {
     /// is ChromeDriver's to Chrome, and here any launcher's.
     enable_automation: bool = false,
 
-    pub const HttpCacheConfig = @import("fetch").network.NetworkContext.HttpCacheConfig;
+    const NetworkContext = @import("fetch").network.NetworkContext;
+    pub const HttpCacheConfig = NetworkContext.HttpCacheConfig;
+    /// One of `address_space_overrides`.
+    pub const AddressSpaceOverride = @import("fetch").network.address_space.Override;
 
     /// `focus`: every tab has system focus, or only the active one.
     pub const FocusModel = enum { every_tab, active_tab };
@@ -476,6 +492,7 @@ pub const Browser = struct {
             .pac, .autodetect => return error.NotSupported,
             else => {},
         }
+        if (!BrowserConfig.AddressSpaceOverride.valid(config.address_space_overrides)) return error.InvalidAddressSpaceOverrides;
         // A Profile's profile directory is the Profile's - its lock, stores,
         // writer and timers (lane conc1 B5c-1): a Browser of it names that
         // directory or none.
@@ -685,6 +702,8 @@ pub const Browser = struct {
                 .pac, .autodetect => invariant.fail(@src(), "init refused pac and autodetect proxies"),
             },
             .accept_insecure_certs = config.accept_insecure_certs,
+            .local_network = config.local_network,
+            .address_space_overrides = config.address_space_overrides,
             .http_cache = config.http_cache,
         };
     }
@@ -860,6 +879,57 @@ pub const Browser = struct {
         }
 
         return browser;
+    }
+
+    /// How long `leave` waits at most for what its pages want sent: time for
+    /// the address, the connection and the handshake of a far server. Chrome
+    /// gives such requests no time when it closes, or up to five seconds
+    /// where an administrator says so (its policy
+    /// FetchKeepaliveDurationSecondsOnShutdown): it closes when somebody
+    /// closes it, long after the page was read, and a run of crane's ends as
+    /// soon as the page is printed.
+    const send_limit_ms = 1000;
+
+    /// The Browser's end where its process ends right behind it: a program's
+    /// that printed its page, or was told to go (tools/crane.zig, GitHub
+    /// #1106). `deinit` takes every page apart first, object by object, which
+    /// is a tenth to a third of the instructions of a whole `--dump-dom` run,
+    /// and the system takes all of the memory back at once.
+    ///
+    /// Here only what is there after the process is seen to: what the pages
+    /// want sent whatever becomes of them has left (AgentFetches.sendKept) -
+    /// a beacon, a fetch with keepalive, a fetchLater(), which a page's end
+    /// sends - or `send_limit_ms` have gone by; the workers end, which may be
+    /// writing; what the stores have pending is written, with the Profile's
+    /// where this Browser is its last holder; whoever waits on another thread
+    /// for what it asked of the Browser is told that it is gone. As at `deinit`
+    /// no page hears of its end. Everything else stands as it is, and the
+    /// Browser runs nothing any more.
+    ///
+    /// The browsers end so: Chrome's renderer processes are terminated with
+    /// no destructor run (RenderProcessHostImpl::FastShutdownIfPossible), as
+    /// WebKit's web process leaves by itself when its UI process has gone
+    /// (AuxiliaryProcess, callExit), and Firefox leaves by _exit once its
+    /// profile is written (AppShutdown::DoImmediateExit).
+    pub fn leave(self: *Browser) void {
+        @import("dom").deferred_fetches.terminateAll(self.scope);
+        self.agent_host.fetches.sendKept(send_limit_ms);
+        if (self.scope.existing(@import("html").WorkerRegistry)) |registry| {
+            registry.terminateAll();
+            registry.joinAll();
+        }
+        self.failPendingEvaluations();
+        // As at `deinit`: this Browser's own writes, then its stores'.
+        @import("dom").storage_checkpoint.finish(self.scope);
+        @import("profile_stores.zig").flush(self.scope);
+        // What other threads asked is dropped, for which they may wait, and
+        // they ask nothing more: their tasks for the loop, and the messages of
+        // the pages' sessions, which wait beside it (BrowserHost.
+        // postSessionMessage; DevTools' thread ends its sessions by one).
+        if (self.event_loop) |event_loop| event_loop.leave();
+        if (self.scope.existing(runtime.BrowserPause)) |messages| messages.close();
+        if (self.config.profile) |profile| profile.leave();
+        self.config.profile = null;
     }
 
     /// Deinitialize the browser and release all resources
@@ -2511,7 +2581,8 @@ pub const Browser = struct {
 
     /// Every host evaluation still awaiting a promise hears that the Browser
     /// ended; its reaction, which the engine drops with the agent, then only
-    /// frees it.
+    /// frees it. The list is there after it, and empty: `leave` asks for it,
+    /// and in a build that looks for leaks `deinit` does so again behind it.
     fn failPendingEvaluations(self: *Browser) void {
         while (self.pending_evaluations.pop()) |pending| {
             pending.browser = null;
@@ -2519,7 +2590,7 @@ pub const Browser = struct {
             pending.answered = true;
             callback.done(callback.context, error.BrowserEnded);
         }
-        self.pending_evaluations.deinit(self.allocator);
+        self.pending_evaluations.clearAndFree(self.allocator);
     }
 
     /// One host evaluation awaiting its promise.

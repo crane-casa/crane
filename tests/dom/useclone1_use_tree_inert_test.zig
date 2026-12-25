@@ -1,12 +1,7 @@
 //! Lane useclone1: what an element instance of a use-element shadow tree does
-//! not do (SVG 2 5.5.1, 5.5.3).
+//! not do (SVG 2 5.5.3). That an instanced script never runs (5.5.1) is
+//! tests/html/useclone1_inert_script_test.zig's.
 //!
-//! - "Within a use-element shadow tree, script elements are inert (do not
-//!   execute)": an instanced script is never prepared - Gecko returns from
-//!   ScriptElement::MaybeProcessScript for an element in a use shadow tree
-//!   before "already started" is set (firefox 8f4b9076fe39,
-//!   dom/script/ScriptElement.cpp). Ruling useclone1-1's filter leaves out
-//!   every element outside SVG, so the script here is SVG's.
 //! - An instanced style element makes no style sheet (ruling useclone1-4):
 //!   the shadow tree's sheets are the referenced element's document's
 //!   ("the same document stylesheets will apply in both the original
@@ -141,50 +136,4 @@ test "an instanced style element makes no style sheet, and the instances keep th
     try expectComputed(rect, "fill", "rgb(0, 128, 0)");
     // No :host rule from a sheet of the instance's own reaches the use.
     try expectComputed(use, "stroke-width", "1px");
-}
-
-test "an instanced script is never prepared: it stays not started" {
-    var page: Page = undefined;
-    try page.init();
-    defer page.deinit();
-    const svg = try page.svg(page.root, "svg", &.{}, null);
-    const defs = try page.svg(svg, "defs", &.{}, null);
-    const referenced = try page.svg(defs, "g", &.{.{ "id", "ref2" }}, null);
-    // Not JavaScript when it became connected: prepared, not started. An
-    // external script (href) - an inline one's text would ask the Trusted
-    // Types check for a global this engine-less page does not have, and
-    // return before "already started" either way.
-    const original = try page.svg(referenced, "script", &.{ .{ "type", "text/x-not-js" }, .{ "href", "inert.js" } }, null);
-    try interfaces.Element.call_setAttribute(original, str("type"), .{ .domstring = str("text/javascript") });
-    const original_flags = dom.script_elements.svgFlags(original) orelse return error.NotAnSvgScript;
-    try testing.expect(!original_flags.already_started);
-    const use = try page.svg(svg, "use", &.{.{ "href", "#ref2" }}, null);
-
-    // The clone copies "already started" (unset) and becomes connected in
-    // the use-element shadow tree: no preparation sets it.
-    const instance_root = try page.instantiate(use, referenced);
-    const script = try first(instance_root, "script");
-    const flags = dom.script_elements.svgFlags(script) orelse return error.NotAnSvgScript;
-    try testing.expect(!flags.already_started);
-    // A change of its children, which prepares a connected script, does
-    // not either.
-    _ = try interfaces.Node.call_appendChild(script, try interfaces.Document.call_createTextNode(page.document, str("void 1")));
-    try testing.expect(!flags.already_started);
-}
-
-test "the same script outside a use-element shadow tree is prepared (control)" {
-    var page: Page = undefined;
-    try page.init();
-    defer page.deinit();
-    const svg = try page.svg(page.root, "svg", &.{}, null);
-    const host = try page.svg(svg, "g", &.{}, null);
-    // A user-agent shadow root whose host is not a use element: no instance.
-    const shadow = try dom.custom_elements.attachUserAgentShadow(host);
-    page.shadows[page.shadow_count] = shadow;
-    page.shadow_count += 1;
-    const script = try interfaces.Document.call_createElementNS(page.document, str(svg_ns), str("script"), .notPassed());
-    try interfaces.Element.call_setAttribute(script, str("href"), .{ .domstring = str("inert.js") });
-    _ = try interfaces.Node.call_appendChild(shadow, script);
-    const flags = dom.script_elements.svgFlags(script) orelse return error.NotAnSvgScript;
-    try testing.expect(flags.already_started);
 }

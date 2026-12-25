@@ -715,8 +715,7 @@ fn createNavigationDocument(
 /// scripting support is enabled unless the navigable's sandbox blocks
 /// scripts. Errors are "reported inline by mutating the Document": the tree
 /// up to the first error stays and Chrome's and Safari's message block goes
-/// in (xml_document_parser.insertErrorMessageBlock says why that shape). Its
-/// "the end" runs once the commit returns (finishParserlessNavigation).
+/// in (xml_document_parser.insertErrorMessageBlock says why that shape).
 fn parseXmlForIframe(
     runtime_ctx_ptr: ?*anyopaque,
     browsing_ctx_ptr: *html_core.BrowsingContext,
@@ -743,15 +742,12 @@ fn parseXmlForIframe(
         xml_parser.insertErrorMessageBlock(document, failure) catch {};
         return document;
     };
-    defer allocator.free(decoded.text);
     document_internals.setEncoding(document, sniffing.canonicalName(decoded.encoding)) catch {};
-    const failure = xml_parser.parseInto(document, decoded.text, .{
-        .scripting = dom_module.document_scripts.scriptingEnabled(document),
-    }) catch |err| {
+    // The document has its parser until its end, which may wait for scripts
+    // and style sheets: "the end" is the parser's then.
+    scripted_parser.parseXMLWithScripting(document, decoded.text, dom_module.document_scripts.scriptingEnabled(document)) catch |err| {
         log.warn("[parseXmlForIframe] parsing stopped: {}", .{err});
-        return document;
     };
-    if (failure) |found| xml_parser.insertErrorMessageBlock(document, found) catch {};
     return document;
 }
 
@@ -1231,6 +1227,9 @@ const Navigation = struct {
     /// Mixed Content 4.3 for the source snapshot's fetch client. Captured
     /// by value; a later document must not change this navigation's policy.
     prohibits_mixed_security_contexts: bool = false,
+    /// What the source snapshot params' fetch client may reach of the local
+    /// network (dom.local_network), by value.
+    client_reach: fetch_mod.network.address_space.Reach = .all,
     /// Whether the request is cross-site for cookies whatever its URL
     /// (InternalRequest.client_has_cross_site_ancestor), by value: for a
     /// child navigable, HTML's "has cross-site ancestor" of an environment of
@@ -2065,6 +2064,12 @@ pub const SourceSnapshot = struct {
     /// Mixed Content 4.3's "prohibits mixed security contexts" of the fetch
     /// client; null when its settings have no answer.
     prohibits_mixed_security_contexts: ?bool = null,
+    /// What the fetch client may reach of the local network
+    /// (dom.local_network), for a frame's navigation. A top-level page goes
+    /// where it is sent: "Chromium only applies LNA restrictions to iframe
+    /// navigations currently" (Local Network Access 3), and WPT
+    /// navigate.tentative.https.window.js expects no more.
+    reach: fetch_mod.network.address_space.Reach = .all,
     /// What the navigation's request carries for its cookies' same-site
     /// mode: `crossSiteForCookies` of the target and sourceDocument's origin.
     has_cross_site_ancestor: bool = false,
@@ -2109,6 +2114,23 @@ const SnapshotOptions = struct {
     about_base_url: bool = false,
 };
 
+/// The document whose settings say whether a navigation of `target` by
+/// `source` is mixed content.
+///
+/// Deviation, stated (golden rule 2; docs/deviations.md): Mixed Content 4.4
+/// asks the settings of the request's client, which are `source`'s (HTML
+/// "snapshot source snapshot params" step 2). For a frame Crane asks the
+/// document around it, and with it those around that one (4.3 step 2.2.1): the
+/// new page is shown in them, and `source` may be the very page that goes. An
+/// http page's frame could not leave an https page for an http one, which
+/// every browser lets it (WPT clear-site-data/resource.html), and an http
+/// page could send the frame of an https page to an http address. Blink:
+/// MixedContentNavigationThrottle, the parent and the outermost main frame.
+fn mixedContentJudge(source: *runtime.Instance, target: *const html_core.BrowsingContext) *runtime.Instance {
+    const container: *runtime.Instance = @ptrCast(@alignCast(target.container orelse return source));
+    return (interfaces.Node.get_ownerDocument(container) catch null) orelse source;
+}
+
 /// Take `source`'s snapshot for navigating `target` to `url` (serialized).
 /// What could not be read is left out and the snapshot is not `complete`:
 /// the navigation then does not start, at the step that records the source
@@ -2142,10 +2164,11 @@ fn fillSourceSnapshot(snapshot: *SourceSnapshot, source: *runtime.Instance, targ
         if ((options.has_transient_activation orelse false or options.by_activation) and snapshot.acted_at == null) snapshot.acted_at = dom_module.user_activation_state.currentTime(source_window);
     }
     if (options.has_transient_activation) |activated| snapshot.has_transient_activation = activated;
-    if (windowOfRealm(source.ctx)) |global| {
+    if (windowOfRealm(mixedContentJudge(source, target).ctx)) |global| {
         if (dom_module.global_settings.of(global)) |settings| {
             if (settings.prohibits_mixed_security_contexts) |prohibits| snapshot.prohibits_mixed_security_contexts = try prohibits(global);
         }
+        if (target.parent != null) snapshot.reach = try dom_module.local_network.reachOf(global);
     }
     if (!options.about_base_url and (options.srcdoc or navigate_steps.matchesAboutBlank(url) or navigate_steps.matchesAboutSrcdoc(url))) {
         snapshot.base_url = documentBaseUrl(source, allocator);
@@ -2554,6 +2577,7 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
         // Step 2's fetch client: Mixed Content 4.3, snapshotted while the
         // source document's settings still described this navigation.
         if (snapshot.prohibits_mixed_security_contexts) |prohibits| record.prohibits_mixed_security_contexts = prohibits;
+        record.client_reach = snapshot.reach;
         // ... and its "has cross-site ancestor", the same way.
         record.client_has_cross_site_ancestor = snapshot.has_cross_site_ancestor;
     }
@@ -3594,6 +3618,7 @@ fn startFetch(record: *Navigation) void {
         // destroy terminates it.
         if (record.csp_reporter) |*reporter| request.csp_violation_reporter = reporter.reporter();
         request.prohibits_mixed_security_contexts = record.prohibits_mixed_security_contexts;
+        request.client_reach = record.client_reach;
         request.client_has_cross_site_ancestor = record.client_has_cross_site_ancestor;
         // UIR 4.1 step 2.1: GET and POST form navigations both qualify.
         request.form_submission = record.csp_navigation_type == .form_submission;
@@ -5131,7 +5156,11 @@ fn navigationParamsPolicyContainer(integration: *IFrameIntegration, record: *Nav
     const PolicyContainer = fetch_mod.internal.PolicyContainer;
     // The inline PDF viewer document's policy container is "a new policy
     // container" (HTML 7.5.7 step 4): the PDF response's headers make none.
-    if (integration.responseIsPdfViewer(response)) return PolicyContainer.init(allocator);
+    if (integration.responseIsPdfViewer(response)) {
+        var viewer = PolicyContainer.init(allocator);
+        viewer.address_space = response.address_space orelse .public;
+        return viewer;
+    }
     const response_url = if (response.final_url.len > 0) response.final_url else record.url;
     // 1. "If historyPolicyContainer is not null": assert that responseURL
     // requires storing the policy container in history, and return a clone
@@ -5208,6 +5237,9 @@ fn navigationParamsPolicyContainer(integration: *IFrameIntegration, record: *Nav
             .coep = cross_origin.coep,
             .coep_report_only = cross_origin.coep_report_only,
             .environment_secure = secure,
+            // Step 3 gave a data: document of a page that page's, and a host's
+            // own markup comes from no server, whatever address it is given.
+            .address_space = if (is_local or record.markup != null) null else response.address_space orelse .public,
         });
         errdefer fetched.deinit();
         // "Create navigation params by fetching" step 21.12.1: a top-level
@@ -6858,9 +6890,9 @@ fn traversalInFlight(list: *const Navigables, integration: *IFrameIntegration, w
     return wait.token == w.token and wait.traversable_id == w.traversable_id;
 }
 
-/// HTML §14.2: XML EOF uses the same "the end" as HTML. The XML parser is
-/// not implemented yet, but its received document still needs completion.
-/// Loading HTML may instead own a suspended parser; leave its EOF to it.
+/// HTML §14.2: XML EOF uses the same "the end" as HTML. An XML document that
+/// never had a parser - its bytes are of no encoding, or there was no memory -
+/// needs its completion too. One that has its parser is left to it.
 fn finishParserlessNavigation(integration: *IFrameIntegration) void {
     const content_type = integration.getLoadedContentType() orelse return;
     if (html_module.navigation.document_type.classify(content_type) != .xml) return;

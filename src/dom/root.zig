@@ -109,6 +109,7 @@ pub const scroll_promises = @import("scroll_promises.zig");
 /// HTML 8.1.7.3 steps 20–21: Long Animation Frames rendering time and Paint Timing.
 pub const frame_timing = @import("frame_timing.zig");
 pub const script_timing = @import("script_timing.zig");
+pub const long_tasks = @import("long_tasks.zig");
 /// Web Animations: the timing model, its objects' models, and update animations and send events (lane rendering2).
 pub const animations = @import("animations/root.zig");
 /// SVG animation elements' timing model (SVG Animations 2, SMIL Animation; lane dnd1).
@@ -118,6 +119,7 @@ pub const script_elements = @import("script_elements.zig");
 pub const activation = @import("activation.zig");
 /// An element's own step for an event before its listeners (Blink's HandleLocalEvents).
 pub const local_event_steps = @import("local_event_steps.zig");
+pub const local_network = @import("local_network.zig");
 pub const form_controls = @import("form_controls.zig");
 pub const saved_form_state = @import("saved_form_state.zig");
 pub const selected_content = @import("selected_content.zig");
@@ -367,6 +369,7 @@ pub const heading_offsets = @import("heading_offsets.zig");
 /// elements: the document's, retargeted against each scope (lane perf2 batch 8).
 pub const designated_elements = @import("designated_elements.zig");
 pub const document_internals = @import("document_internals.zig");
+pub const KeptUrl = @import("kept_url.zig").KeptUrl;
 pub const document_last_modified = @import("document_last_modified.zig");
 /// The CSSOM's model: what CSSStyleSheet, CSSRuleList and the CSSRule
 /// objects wrap.

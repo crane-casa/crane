@@ -580,6 +580,13 @@ pub inline fn deinitializePlatform() void {
     return impl.deinitializePlatform();
 }
 
+/// End the process at once with `code`, wherever its threads are and whatever stands in its memory: the system takes all of it back. No
+/// destructor and no exit handler runs, and no buffer of the process's own is written: the caller wrote what it had to. A program's own
+/// `main` ends so (tools/crane.zig, GitHub #1106); never a library, whose host's process it is. Any thread.
+pub inline fn endProcess(code: u8) noreturn {
+    impl.endProcess(code);
+}
+
 /// A host's names for its profile root (`defaultDataDirectory`): `display`,
 /// the folder macOS's Application Support takes ("Crane", "Crane Nightly"),
 /// and `id`, the XDG data directory's ("crane", "crane-nightly"). A
@@ -1356,6 +1363,13 @@ pub const WebSocketNetworkOptions = extern struct {
     /// parsed once for the Browser. BORROWED until releaseWebSocket. Null:
     /// the CA bundle above, or the system's, as curl's CA file.
     trust_store: ?*anyopaque = null,
+    /// Whether the handshake may go out on a connection to `address`, at
+    /// `port`: asked once there is one, before a byte of it (Local Network
+    /// Access 3.3). Not asked of a connection to a proxy, whose address is no
+    /// server's. Null: every one may. The context is BORROWED until
+    /// releaseWebSocket; the answer comes on the caller's thread.
+    may_reach: ?*const fn (context: ?*anyopaque, address: Bytes, port: u16) callconv(.c) bool = null,
+    may_reach_context: ?*anyopaque = null,
     proxy_has_credentials: bool = false,
     has_no_proxy: bool = false,
     has_proxy: bool = false,
@@ -1785,6 +1799,66 @@ pub const Clip = extern struct {
     scroll_container: bool,
 };
 
+/// Which place in a text is asked for (`textPlace`; GitHub #1067).
+pub const TextAt = extern struct {
+    kind: Kind,
+    /// But for `.point`: in bytes of what `LayoutSource.text` answers for the node, at the
+    /// edge of a character; past the end it is the end. Of a node that has no text, an
+    /// image or a line break: 0 before it, 1 behind it.
+    offset: usize = 0,
+    /// `offset` is where a line ends that the text wraps, and not where the next one
+    /// begins.
+    upstream: bool = false,
+    /// `.point`: in viewport coordinates. `.below` and `.above` ask for the place that is
+    /// nearest to its `x`.
+    point: Point = .{},
+    /// `.below`, `.above`, `.line_start`, `.line_end`: in what this node holds; `.none`: in
+    /// the document.
+    within: LayoutNode = .none,
+
+    pub const Kind = enum(u8) {
+        /// Where `offset` is.
+        offset = 0,
+        /// The edge of a character that is nearest to `point`, on the line that it is
+        /// level with; the start of the text above its first line, the end below its last.
+        /// Of an element: in whatever is in its box.
+        point = 1,
+        /// On the line that is under the one that `offset` is on (GitHub #1151): in the same
+        /// block, in the next one, and in a table or beside other boxes in its own column.
+        /// Null where there is none.
+        below = 2,
+        /// On the line that is over it.
+        above = 3,
+        /// Where the line begins that `offset` is on.
+        line_start = 4,
+        /// Where it ends: where it wraps, behind the space there.
+        line_end = 5,
+        _,
+    };
+};
+
+/// A place between two characters of a text, where a caret stands (`textPlace`;
+/// GitHub #1067), and the line that it is on.
+pub const TextPlace = extern struct {
+    /// Whose text it is in: of the control that was asked, of a Text node, or none, and then
+    /// what it is beside: an image, a control, a line break.
+    node: LayoutNode = .none,
+    /// In bytes, as `TextAt.offset`. Beside `node`: 0 before it, 1 behind it.
+    offset: usize,
+    /// It is at the end of its line, and the next one starts at the same offset.
+    upstream: bool = false,
+    /// The line is one that the text wraps: the next one starts at `last`.
+    wraps: bool = false,
+    /// Where a caret stands, as high as the letters there and of no width; in viewport
+    /// coordinates, as every rectangle here.
+    caret: Rect,
+    /// The line: as far across as its text goes, as high as the line.
+    line: Rect,
+    /// Which bytes are on it. A line break that ends it is none of them.
+    first: usize = 0,
+    last: usize,
+};
+
 /// A box's CSSOM View metrics (offset*, client*, scroll*).
 pub const BoxMetrics = extern struct {
     offset: Rect,
@@ -2192,10 +2266,13 @@ pub const LayoutSource = extern struct {
     /// A Text node's data; a ::before or ::after box's generated text
     /// (`content` strings); a ::marker's text; the label of an HTML <input>
     /// that is a button (HTML 15.5.12), whose `value` or `type` attribute is
-    /// what changes it; the labels of an HTML <select>'s options and groups (HTML
-    /// 15.5.16), in the order of its list, each after a byte that says what it is
-    /// (`LayoutLabel`) and with a line feed after it - what is in the select
-    /// changes them, which is reported of the node it happens to. Empty otherwise.
+    /// what changes it; the text that a text area or a field of one line shows -
+    /// its value, a password's as dots, or a text area's placeholder while it is
+    /// empty (no report says that it is another: `textPlace`); the labels of an
+    /// HTML <select>'s options and groups (HTML 15.5.16), in the order of its
+    /// list, each after a byte that says what it is (`LayoutLabel`) and with a
+    /// line feed after it - what is in the select changes them, which is reported
+    /// of the node it happens to. Empty otherwise.
     text: *const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) Str,
     /// An element's local name, and its namespace in `namespace`.
     name: *const fn (context: ?*anyopaque, node: LayoutNode, namespace: *LayoutNamespace) callconv(.c) Str,
@@ -2544,6 +2621,18 @@ pub inline fn clientRects(browser: *BrowserPlatform, document: LayoutNode, node:
     return impl.clientRects(browser, document, node, allocator);
 }
 
+/// Where the letters from `first` to `last` of a Text node are (GitHub #1145): a
+/// rectangle for each line that some of them are on, as high as the letters there,
+/// in viewport coordinates (CSS px), OWNED; one of no width where the two are one
+/// place. In bytes, as `TextAt.offset`. Empty with no box. A Range's rectangles
+/// (CSSOM View 9): "the part that is selected, not the whole line box". Blink's
+/// LayoutText::AbsoluteQuadsForRange, Gecko's nsRange::CollectClientRectsAndText,
+/// WebKit's RenderText::absoluteQuadsForRange.
+pub inline fn textRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, first: usize, last: usize, allocator: std.mem.Allocator) Error![]Rect {
+    comptime gate(.layout, "textRects");
+    return impl.textRects(browser, document, node, first, last, allocator);
+}
+
 /// The nearest box around `node`'s, in its containing block chain, that does
 /// not show all of what is in it (GitHub #640): what an IntersectionObserver
 /// clips a target to (Intersection Observer 3.2.7 step 3), and the scrolling
@@ -2555,6 +2644,19 @@ pub inline fn clientRects(browser: *BrowserPlatform, document: LayoutNode, node:
 pub inline fn clipAround(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, within: LayoutNode) ?Clip {
     comptime gate(.layout, "clipAround");
     return impl.clipAround(browser, document, node, within);
+}
+
+/// Where in the text that `node` shows the place `at` is, and which line it is on
+/// (GitHub #1067): the caret of a text area and of a field, a press in one, a key that
+/// goes a line on. Of a Text node the same, for the rectangles of a Range. Of an element
+/// with a `.point`: in the text that is nearest to it of all that is in the element's box,
+/// for a press on the page and caretPositionFromPoint() (GitHub #1143, #514). And from any
+/// place on to the next line of the page, or to the ends of its own, for the arrows and for
+/// Selection.modify() (GitHub #1151). Null: no layout box, or nothing in it that a caret
+/// could be in or beside.
+pub inline fn textPlace(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, at: TextAt) ?TextPlace {
+    comptime gate(.layout, "textPlace");
+    return impl.textPlace(browser, document, node, at);
 }
 
 /// scrollTop/Left; the viewport's when `node` is the document.

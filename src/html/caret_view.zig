@@ -1,0 +1,214 @@
+//! The caret is in view after each step of its user: a letter, a deletion, a paste, a key that moves it (GitHub #1137). The boxes
+//! around it that scroll and the window show its line, moved by the least that does; what a script does to a caret, and an undo,
+//! scroll nothing. HTML leaves that to the user agent. It is what Chrome 160 and Firefox 162 do
+//! (wpt-results/lanes/str652/1137-evidence/views.txt and views2.txt), but for a page key: here what is shown goes on by as much as
+//! the caret does (`goAlong`; docs/deviations.md).
+//!
+//! The browsers lay the page out at each step. Most pages that a user types into never ask where anything is, so here a step
+//! leaves word (`moved`), and the first one who asks is told after the scroll (`settle`, in layout_reads.zig): a script or a client that
+//! reads a box or a scroll position, a pointer, an observer. A listener for scrolls asks for nothing: an update of the
+//! rendering is asked for in its place, and scrolls first (`settleHeard`).
+//!
+//! What a field shows of its own text is field_caret.zig's.
+
+const std = @import("std");
+const runtime = @import("runtime");
+const interfaces = @import("interfaces");
+const dom = @import("dom");
+const platform = @import("platform");
+const field_caret = @import("field_caret.zig");
+const focus = @import("focus.zig");
+const form_associated = @import("form_associated.zig");
+const layout_reads = @import("layout_reads.zig");
+const page_lines = @import("page_lines.zig");
+const scrolling = @import("scrolling.zig");
+const user_scroll = @import("user_scroll.zig");
+
+const Instance = runtime.Instance;
+const Link = dom.same_object.Link;
+
+const has_layout = platform.capabilities.layout != .unsupported;
+
+/// The carets of a Browser that nobody has asked about since their user moved them, in the order of the last steps.
+const Unseen = struct {
+    allocator: std.mem.Allocator,
+    carets: std.ArrayList(Caret) = .empty,
+    /// One of them is being shown, which asks where things are.
+    settles: bool = false,
+
+    pub fn init(allocator: std.mem.Allocator) Unseen {
+        return .{ .allocator = allocator };
+    }
+
+    pub fn deinit(self: *Unseen) void {
+        self.carets.deinit(self.allocator);
+    }
+
+    fn note(self: *Unseen, caret: Caret) void {
+        var kept: usize = 0;
+        for (self.carets.items) |one| if (one.of.isLive() and one.of.instance != caret.of.instance) {
+            self.carets.items[kept] = one;
+            kept += 1;
+        };
+        self.carets.shrinkRetainingCapacity(kept);
+        // Out of memory: nothing scrolls.
+        self.carets.append(self.allocator, caret) catch {};
+    }
+
+    /// The first one in `document`, or in a page in it.
+    fn take(self: *Unseen, document: *Instance) ?Caret {
+        return for (self.carets.items, 0..) |caret, i| {
+            if (caret.isIn(document)) break self.carets.orderedRemove(i);
+        } else null;
+    }
+};
+
+const Caret = struct {
+    /// The text field, or the document whose selection it is.
+    of: Link,
+    /// The latter's: where the step has left it.
+    at: Link,
+    offset: u32 = 0,
+    upstream: bool = false,
+
+    fn isField(self: Caret) bool {
+        return self.of.instance == self.at.instance;
+    }
+
+    fn isIn(self: Caret, document: *Instance) bool {
+        if (!self.of.isLive()) return false;
+        var at = if (self.isField()) documentOf(self.of.instance) else self.of.instance;
+        while (at) |one| : (at = documentOf(focus.containerOf(one) orelse return false)) if (one == document) return true;
+        return false;
+    }
+};
+
+fn documentOf(node: *Instance) ?*Instance {
+    return interfaces.Node.get_ownerDocument(node) catch null;
+}
+
+fn existing(document: *Instance) ?*Unseen {
+    return runtime.BrowserScope.ofInstance(document).existing(Unseen);
+}
+
+/// A step of the user's has moved the caret of `in`, a text field, or a document whose selection it is.
+pub fn moved(in: *Instance) void {
+    if (!has_layout) return;
+    const is_field = form_associated.isTextArea(in) or form_associated.isInput(in);
+    const document = if (is_field) documentOf(in) orelse return else in;
+    // One that is seen as a whole, with every page laid out as it is now, shows its caret by itself.
+    if (is_field and !isUnseen(document) and layout_reads.boxesAround(document) != 0 and scrolling.isSeen(in)) return;
+    const caret: Caret = if (is_field) .{ .of = .to(in), .at = .to(in) } else caret: {
+        const selection = (interfaces.Document.call_getSelection(document) catch return) orelse return;
+        const now = dom.selection.caretOf(selection) orelse return;
+        break :caret .{ .of = .to(document), .at = .to(now.position.node), .offset = now.position.offset, .upstream = now.upstream };
+    };
+    const unseen = runtime.BrowserScope.ofInstance(document).of(Unseen) catch return;
+    unseen.note(caret);
+    // Whoever asks in this page, or in one around it, is told after it is shown.
+    var at: ?*Instance = document;
+    while (at) |page| : (at = documentOf(focus.containerOf(page) orelse break)) {
+        (dom.refcount.documentCounts(page) orelse break).caret_unseen = true;
+    }
+    if (isHeard(caret.at.instance)) dom.update_the_rendering.requestFrame(document);
+}
+
+/// Somebody asks where something in `document` is, or how far it is scrolled, and `DocumentCounts.caret_unseen` says that a
+/// caret is to be shown first.
+pub noinline fn settle(document: *Instance) void {
+    const unseen = existing(document) orelse return;
+    if (unseen.settles) return;
+    unseen.settles = true;
+    defer unseen.settles = false;
+    if (dom.refcount.documentCounts(document)) |counts| counts.caret_unseen = false;
+    while (unseen.take(document)) |caret| show(caret);
+}
+
+fn isUnseen(document: *Instance) bool {
+    const counts = dom.refcount.documentCounts(document) orelse return false;
+    return counts.caret_unseen;
+}
+
+/// HTML's "update the rendering", before anybody is told of what has scrolled: `settle` where somebody hears of it.
+pub fn settleHeard(document: *Instance) void {
+    if (!has_layout or !isUnseen(document)) return;
+    const unseen = existing(document) orelse return;
+    for (unseen.carets.items) |caret| {
+        if (caret.isIn(document) and isHeard(if (caret.at.isLive()) caret.at.instance else caret.of.instance)) return settle(document);
+    }
+}
+
+/// Whether anybody hears with an update of the rendering, and not before, that something around `node` has scrolled.
+fn isHeard(node: *Instance) bool {
+    var at: ?*Instance = node;
+    while (at) |one| {
+        const base = dom.instance_bridge.getNodeBase(one) orelse return false;
+        if (base.hasEventListenerBlock() and hearsScrolls(one)) return true;
+        if (base.node_type == dom.NodeBase.DOCUMENT_NODE) {
+            if (dom.update_the_rendering.boxesAreWaitedFor(one)) return true;
+            if (interfaces.Document.get_defaultView(one) catch null) |window| if (hearsScrolls(window)) return true;
+            at = focus.containerOf(one);
+        } else {
+            at = if (base.parent_node) |parent| parent.instance() else if (one.stateAs(interfaces.ShadowRoot.State) == null) null else interfaces.ShadowRoot.get_host(one) catch null;
+        }
+    }
+    return false;
+}
+
+fn hearsScrolls(target: *Instance) bool {
+    const types = dom.event_listener_types;
+    return types.hears(target, types.known("scroll")) or types.hears(target, types.known("scrollend"));
+}
+
+fn show(caret: Caret) void {
+    if (!caret.of.isLive()) return;
+    const by_the_least: scrolling.Reveal = .{ .x = .nearest, .y = .nearest, .across_origins = true };
+    const of = caret.of.instance;
+    if (caret.isField()) {
+        // (Its text is not laid out for one that is seen as a whole.)
+        if (!scrolling.isSeen(of)) scrolling.revealArea(of, field_caret.lineOf(of) orelse return, by_the_least);
+        return;
+    }
+    // The page may have written the text anew since: where its selection is now.
+    const is_there = caret.at.isLive() and if (dom.instance_bridge.getNodeBase(caret.at.instance)) |base| base.is_connected and base.documentInstance() == of else false;
+    const at: page_lines.Caret = if (is_there)
+        .{ .position = .{ .node = caret.at.instance, .offset = caret.offset }, .upstream = caret.upstream }
+    else
+        dom.selection.caretOf((interfaces.Document.call_getSelection(of) catch return) orelse return) orelse return;
+    const line = page_lines.lineOf(at) orelse return;
+    scrolling.revealArea(line.node, .{ .left = line.caret.x, .top = line.line.y, .right = line.caret.x, .bottom = line.line.y + line.line.height }, by_the_least);
+}
+
+/// How far a page key takes the caret of the editing host `host`: as far as it scrolls the box that shows the least of it.
+pub fn pageOf(host: *Instance) f64 {
+    if (!has_layout) return 0;
+    const document = documentOf(host) orelse return 0;
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return 0;
+    var height: f64 = @floatFromInt(interfaces.Window.get_innerHeight(window) catch 0);
+    // (A host in a line has no client box.)
+    if (layout_reads.boxSize(host)) |box| if (box.client.height > 0) {
+        height = @min(height, box.client.height);
+    };
+    var at = host;
+    while (layout_reads.clipAround(at, null)) |clip| : (at = clip.element) height = @min(height, clip.bottom - clip.top);
+    return user_scroll.pageStep(height);
+}
+
+/// A page key has taken the caret of the selection of `document` `distance` pixels down: the nearest box around it that has more
+/// than it shows scrolls by as much, or else the window, and the caret stays where its user looks. So the next page of the text
+/// is seen with the first press. (Chrome 160 has the line of the caret at the top of the box, and leaves out a line that was not
+/// seen yet; Firefox 162 scrolls a text area by the least, and an editing host by a page with its caret left behind.)
+pub fn goAlong(document: *Instance, distance: f64) void {
+    if (!has_layout) return;
+    const caret = dom.selection.caretOf((interfaces.Document.call_getSelection(document) catch return) orelse return) orelse return;
+    var at = (page_lines.lineOf(caret) orelse return).node;
+    while (layout_reads.clipAround(at, null)) |clip| : (at = clip.element) {
+        const box = layout_reads.layoutBox(clip.element) orelse continue;
+        if (box.scroll_top_max == 0) continue;
+        _ = scrolling.scrollElement(clip.element, null, layout_reads.scrollPosition(clip.element).y + distance);
+        return;
+    }
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
+    const before = layout_reads.viewportScrollPosition(document) orelse return;
+    dom.window_globals.performScroll(window, before.x, before.y + distance, .user);
+}
