@@ -33,7 +33,7 @@ pub fn installHooks() void {
     // xlink:href in its absence - a change of either changes it.
     @import("dom").attribute_change_steps.installForAttribute(svg_namespace, "href", .{ .change = &hrefChanged, .namespaced = true });
     // Its activation behaviour: following its hyperlink (dom.activation).
-    @import("dom").activation.install(.{ .only_of = &interfaces.SVGAElement.vtable, .has = &hasActivationBehavior, .run = &runActivationBehavior, .is_hyperlink = true });
+    @import("dom").activation.install(.{ .only_of = &interfaces.SVGAElement.vtable, .has = &hasActivationBehavior, .run = &runActivationBehavior });
 }
 
 fn ownsOriginExtraction(instance: *runtime.Instance) bool {

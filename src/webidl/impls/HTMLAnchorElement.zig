@@ -52,7 +52,7 @@ pub const InternalState = struct {
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
     // Its activation behaviour: following its hyperlink (dom.activation).
-    @import("dom").activation.install(.{ .only_of = &interfaces.HTMLAnchorElement.vtable, .has = &hasActivationBehavior, .run = &runActivationBehavior, .is_hyperlink = true });
+    @import("dom").activation.install(.{ .only_of = &interfaces.HTMLAnchorElement.vtable, .has = &hasActivationBehavior, .run = &runActivationBehavior });
 }
 
 /// HTMLAnchorElement's own construction steps: the generated chain runs HTMLElement's first.

@@ -378,9 +378,16 @@ fn firePointerEventOnly(target: *Instance, comptime event_type: []const u8, poin
 fn followLinkOf(target: *Instance, event: *Instance) void {
     var current: ?*Instance = target;
     while (current) |element| : (current = form_associated.flatParentOf(element)) {
+        if (!isHyperlink(element)) continue;
+        // A link that the user edits has none.
         const behavior = dom.activation.of(element) orelse continue;
-        if (behavior.is_hyperlink) return behavior.run(element, event, target);
+        return behavior.run(element, event, target);
     }
+}
+
+/// Whether `element` is a link, as `:any-link` has it.
+fn isHyperlink(element: *Instance) bool {
+    return dom.element_data.isHyperlink(dom.element_data.of(element) orelse return false);
 }
 
 /// HTML "fire a synthetic pointer event named click" at `target`, with the
@@ -3243,7 +3250,7 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         return;
     }
     // A link: Enter follows it.
-    if (form_associated.isElementNamed(target, "a") and form_associated.hasAttribute(target, "href") and isKey(key, "Enter")) {
+    if (isKey(key, "Enter") and isHyperlink(target)) {
         fireSyntheticClick(target, modifiers);
         return;
     }

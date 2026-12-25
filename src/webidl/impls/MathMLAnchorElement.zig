@@ -38,7 +38,7 @@ const element_data = dom.element_data;
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
     // Its activation behaviour: the HTML a element's (dom.activation).
-    dom.activation.install(.{ .only_of = &interfaces.MathMLAnchorElement.vtable, .has = &hasActivationBehavior, .run = &runActivationBehavior, .is_hyperlink = true });
+    dom.activation.install(.{ .only_of = &interfaces.MathMLAnchorElement.vtable, .has = &hasActivationBehavior, .run = &runActivationBehavior });
 }
 
 /// dom.activation: every MathML a element has activation behaviour, as
