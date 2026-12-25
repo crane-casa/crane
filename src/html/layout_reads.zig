@@ -378,6 +378,19 @@ fn currentLayout(document: *runtime.Instance) u32 {
     }
 }
 
+/// Whether a read of a box of `document` would lay nothing out.
+pub fn isCurrent(document: *runtime.Instance) bool {
+    return currentLayout(document) != 0;
+}
+
+/// Lays `document` out where that is to do, and has what is scrolled in it moved
+/// back that there is less of (dom.scroll_events.settle).
+pub fn settleScrolls(document: *runtime.Instance) void {
+    if (platform.capabilities.layout == .unsupported) return;
+    const browser = shownDocument(document, .size) orelse return;
+    platform.forceLayout(browser, dom.layout_source.nodeId(document));
+}
+
 /// Which layouts say now what is at a point of the page around every frame, where that is in `document`, and how far
 /// their pages are scrolled: a number that is another one when one of them is. 0 where one of the layouts is due.
 pub fn boxesAround(document: *runtime.Instance) u64 {

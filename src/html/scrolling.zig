@@ -67,6 +67,8 @@ pub const Reveal = struct {
     /// How much of it in view across is all, where it is brought there only if
     /// needed (Blink's kMinIntersectForReveal).
     enough_across: f64 = enough_of_one,
+    /// Who wants to see it.
+    by: dom.window_globals.Scroller = .nobody,
 };
 
 /// "Scroll a target into view" for `target`, an element, with `along` its block
@@ -77,15 +79,15 @@ pub const Reveal = struct {
 /// ResolveToPhysicalAlignment has the element's style), and so does Crane:
 /// `inline: "start"` shows where the element's lines begin, on a page of the
 /// other direction too (docs/deviations.md).
-pub fn intoView(target: *Instance, along: Align, across: Align, nearest_only: bool) void {
-    var how: Reveal = .{ .x = across, .y = along, .nearest_only = nearest_only };
+pub fn intoView(target: *Instance, along: Align, across: Align, nearest_only: bool, by: dom.window_globals.Scroller) void {
+    var how: Reveal = .{ .x = across, .y = along, .nearest_only = nearest_only, .by = by };
     if (dom.style.computedStyle(target, null) catch null) |held| {
         defer held.release();
         const rtl = held.style.keyword(.direction) == .rtl;
         switch (held.style.keyword(.writing_mode)) {
-            .vertical_rl, .sideways_rl => how = .{ .x = along.mirrored(), .y = if (rtl) across.mirrored() else across, .nearest_only = nearest_only },
-            .vertical_lr => how = .{ .x = along, .y = if (rtl) across.mirrored() else across, .nearest_only = nearest_only },
-            .sideways_lr => how = .{ .x = along, .y = if (rtl) across else across.mirrored(), .nearest_only = nearest_only },
+            .vertical_rl, .sideways_rl => how = .{ .x = along.mirrored(), .y = if (rtl) across.mirrored() else across, .nearest_only = nearest_only, .by = by },
+            .vertical_lr => how = .{ .x = along, .y = if (rtl) across.mirrored() else across, .nearest_only = nearest_only, .by = by },
+            .sideways_lr => how = .{ .x = along, .y = if (rtl) across else across.mirrored(), .nearest_only = nearest_only, .by = by },
             else => if (rtl) {
                 how.x = across.mirrored();
             },
@@ -186,7 +188,7 @@ fn goThrough(node: *Instance, area_: Area, how: Reveal, comptime does: enum { mo
         if (does == .ask) {
             if (!area.isIn(port)) return false;
         } else if ((x != before.x or y != before.y) and !inFixedBox(at)) {
-            dom.window_globals.performScroll(window, x, y);
+            dom.window_globals.performScroll(window, x, y, how.by);
             const after = layout_reads.viewportScrollPosition(document) orelse return true;
             area.moveBy(before.x - after.x, before.y - after.y);
         }

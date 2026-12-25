@@ -1,5 +1,6 @@
 //! HTML 7.4.6.4 "Scrolling to a fragment": the indicated part of a document
-//! and the target element it sets.
+//! and the target element it sets; and where a page begins, at its fragment or,
+//! made again, where it was (7.4.6.5 "Persisted history entry state").
 //!
 //! Spec: https://html.spec.whatwg.org/multipage/browsing-the-web.html#scroll-to-the-fragment-identifier
 //!
@@ -23,6 +24,12 @@ pub const IndicatedPart = union(enum) {
 /// "Scroll to the fragment" given `document`: set its target element from its
 /// indicated part.
 pub fn scrollToTheFragment(document: *runtime.Instance) void {
+    indicate(document, .scroll);
+}
+
+/// "Scroll to the fragment", or its steps that scroll nothing: what `:target` is,
+/// and that nothing closed hides it.
+fn indicate(document: *runtime.Instance, does: enum { scroll, stay }) void {
     switch (indicatedPart(document)) {
         // Step 1: "If document's indicated part is null, then set document's
         // target element to null."
@@ -31,7 +38,7 @@ pub fn scrollToTheFragment(document: *runtime.Instance) void {
         // to null. Scroll to the beginning of the document for document."
         .top_of_the_document => {
             target_element.set(document, null);
-            scrollToTheBeginningOfTheDocument(document);
+            if (does == .scroll) scrollToTheBeginningOfTheDocument(document);
         },
         // Step 3: "Let target be document's indicated part. Set document's
         // target element to target."
@@ -39,11 +46,12 @@ pub fn scrollToTheFragment(document: *runtime.Instance) void {
             target_element.set(document, target);
             // Step 3.4: "Run the ancestor revealing algorithm on target."
             @import("ancestor_revealing.zig").reveal(target);
+            if (does == .stay) return;
             const live = same_object.Link.to(target);
             // Step 3.5: "Scroll target into view, with behavior set to "auto",
             // block set to "start", and inline set to "nearest"."
             const html = @import("html");
-            html.scrolling.intoView(target, .start, .nearest, false);
+            html.scrolling.intoView(target, .start, .nearest, false, .nobody);
             keepInView(document, live);
             // Step 3.6: "Run the focusing steps for target, with the Document's
             // viewport as the fallback target."
@@ -55,18 +63,66 @@ pub fn scrollToTheFragment(document: *runtime.Instance) void {
     }
 }
 
+/// HTML 7.4.6.2 "update document for history step application" steps 6.5.2 and
+/// 7.1 for `document`, whose parser has stopped: "restore persisted state" and
+/// "try to scroll to the fragment". One that a traversal or a reload made again
+/// goes where it was, as far as it is long enough already, and its fragment
+/// scrolls nothing: "the user is no longer interested" in it (Blink
+/// FrameLoader::ProcessFragment, will_restore_scroll_from_history).
+pub fn begin(document: *runtime.Instance) void {
+    const page = if (runtime.BrowserScope.ofInstance(document).existing(Loading)) |loading| loading.take(document) else null;
+    const again = page orelse return scrollToTheFragment(document);
+    indicate(document, .stay);
+    goBack(document, again, .again);
+}
+
+/// `document` was made again, and begins at `beginning`. Before its parser runs.
+pub fn beginAt(document: *runtime.Instance, beginning: Beginning) void {
+    const loading = runtime.BrowserScope.ofInstance(document).of(Loading) catch return;
+    _ = loading.take(document);
+    loading.pages.append(loading.allocator, .{ .document = .to(document), .aim = .{ .beginning = beginning }, .x = 0, .y = 0 }) catch {};
+}
+
+pub const Beginning = @import("html_core").navigation.joint_history.JointHistory.Beginning;
+
+/// "Restore scroll position data" for `page`, where nobody has scrolled it since
+/// it was made or was put at (`page.x`, `page.y`): "the user agent may continue to
+/// attempt to do so periodically" - `again`, when it has loaded.
+fn goBack(document: *runtime.Instance, page: Loading.Page, then: enum { again, no_more }) void {
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
+    const window_globals = @import("window_globals.zig");
+    const now = window_globals.scrollPosition(window);
+    if (now[0] != page.x or now[1] != page.y) return;
+    const position = switch (page.aim.beginning) {
+        .position => |position| position,
+        .of_its_own => return,
+    };
+    window_globals.performScroll(window, position[0], position[1], .nobody);
+    const there = window_globals.scrollPosition(window);
+    if (then == .no_more or (there[0] == position[0] and there[1] == position[1])) return;
+    const loading = runtime.BrowserScope.ofInstance(document).of(Loading) catch return;
+    loading.pages.append(loading.allocator, .{ .document = .to(document), .aim = page.aim, .x = there[0], .y = there[1] }) catch {};
+}
+
 /// The pages that a fragment scrolled while they still load, one Browser's: a
 /// style sheet or an image that comes later moves the target, and the page goes
 /// with it once it has loaded, where nothing else scrolled it meanwhile. Blink
 /// keeps the target in view so until the load event (core/page/scrolling/
 /// element_fragment_anchor.cc, ElementFragmentAnchor::Invoke and DidScroll),
 /// WebKit scrolls to it again in FrameLoader::checkCompleted; HTML leaves the
-/// moment to the user agent ("try to scroll to the fragment" step 1).
+/// moment to the user agent ("try to scroll to the fragment" step 1). And the
+/// pages that were made again and are not where they were yet (`beginAt`).
 const Loading = struct {
     allocator: std.mem.Allocator,
     pages: std.ArrayList(Page) = .empty,
 
-    const Page = struct { document: same_object.Link, target: same_object.Link, x: f64, y: f64 };
+    const Page = struct {
+        document: same_object.Link,
+        aim: union(enum) { target: same_object.Link, beginning: Beginning },
+        /// Where it was scrolled to so far.
+        x: f64,
+        y: f64,
+    };
 
     pub fn init(allocator: std.mem.Allocator) Loading {
         return .{ .allocator = allocator };
@@ -96,18 +152,22 @@ fn keepInView(document: *runtime.Instance, target: same_object.Link) void {
     const at = @import("html").layout_reads.viewportScrollPosition(document) orelse return;
     const loading = runtime.BrowserScope.ofInstance(document).of(Loading) catch return;
     _ = loading.take(document);
-    loading.pages.append(loading.allocator, .{ .document = .to(document), .target = target, .x = at.x, .y = at.y }) catch {};
+    loading.pages.append(loading.allocator, .{ .document = .to(document), .aim = .{ .target = target }, .x = at.x, .y = at.y }) catch {};
 }
 
-/// `document` has loaded: its fragment's target is scrolled into view again,
-/// where it was scrolled to by nothing else (`Loading`).
+/// `document` has loaded: its fragment's target is scrolled into view again, or it
+/// goes where it was, unless it was scrolled by something else (`Loading`).
 pub fn loaded(document: *runtime.Instance) void {
     const loading = runtime.BrowserScope.ofInstance(document).existing(Loading) orelse return;
     const page = loading.take(document) orelse return;
+    const target = switch (page.aim) {
+        .target => |target| target,
+        .beginning => return goBack(document, page, .no_more),
+    };
     const html = @import("html");
     const now = html.layout_reads.viewportScrollPosition(document) orelse return;
-    if (!page.target.isLive() or now.x != page.x or now.y != page.y) return;
-    html.scrolling.intoView(page.target.instance, .start, .nearest, false);
+    if (!target.isLive() or now.x != page.x or now.y != page.y) return;
+    html.scrolling.intoView(target.instance, .start, .nearest, false, .nobody);
 }
 
 /// CSSOM View "scroll to the beginning of the document" for `document`:
@@ -119,7 +179,7 @@ pub fn loaded(document: *runtime.Instance) void {
 /// browsing context (no Window) has no viewport.
 pub fn scrollToTheBeginningOfTheDocument(document: *runtime.Instance) void {
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
-    @import("window_globals.zig").performScroll(window, 0, 0);
+    @import("window_globals.zig").performScroll(window, 0, 0, .nobody);
 }
 
 /// "For an HTML document document, its indicated part is the result of

@@ -12,13 +12,9 @@
 //! - CSSOM View §13.2 step 1.2 & steps 2.2–2.3: `scrollsnapchange` and
 //!   `scrollsnapchanging` (`SnapEvent`) depend on scroll-snap container box
 //!   geometry and eventual snap targets (CSS Scroll Snap 2).
-//! - Element scrollable overflow boxes (`Element.scrollTop` / `scrollLeft` /
-//!   `scrollBy`): without a layout engine elements have no scrollable overflow
-//!   area, so only viewport scrolling (`Window.scroll` / `scrollTo` /
-//!   `scrollBy` and `fragment_scroll.scrollToTheBeginningOfTheDocument`)
-//!   changes a scroll offset today. `queueElementScroll` is provided for a
-//!   renderer host to feed element and VisualViewport scroll events into the
-//!   same step-9 queue.
+//!
+//! A renderer that lays out moves positions too (`settle`), and says so through
+//! `queueViewportScroll` and `queueTargetScroll` (dom.layout_source).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -29,6 +25,8 @@ const webidl = @import("webidl");
 const same_object = @import("same_object.zig");
 const fire_event = @import("fire_event.zig");
 const node_holds = @import("node_holds.zig");
+const event_listener_types = @import("event_listener_types.zig");
+const event_path = @import("event_path.zig");
 const update_the_rendering = @import("update_the_rendering.zig");
 
 const Instance = runtime.Instance;
@@ -63,9 +61,39 @@ const PendingEvent = struct {
     event_type: EventType,
 };
 
-const CompletedBox = struct {
+const Box = struct {
     document: same_object.Link,
     target: Target,
+
+    fn isLive(self: Box) bool {
+        return self.document.isLive() and switch (self.target) {
+            .document => true,
+            .other => |link| link.isLive(),
+        };
+    }
+
+    fn isOf(self: Box, document: *Instance) bool {
+        return self.isLive() and self.document.instance == document;
+    }
+
+    /// Whether somebody may hear of its scrolls.
+    fn mayHear(self: Box) bool {
+        const target = switch (self.target) {
+            .document => self.document.instance,
+            .other => |link| link.instance,
+        };
+        const known = event_listener_types.known;
+        return event_path.mayHear(target, known("scroll")) or event_path.mayHear(target, known("scrollend"));
+    }
+
+    fn isAtItsOrigin(self: Box) bool {
+        const reads = @import("html").layout_reads;
+        const at = switch (self.target) {
+            .document => reads.viewportScrollPosition(self.document.instance) orelse return true,
+            .other => |link| reads.scrollPosition(link.instance),
+        };
+        return at.x == 0 and at.y == 0;
+    }
 };
 
 /// Per-Browser supplement holding pending scroll events across its documents.
@@ -77,7 +105,9 @@ pub const Pending = struct {
     events: std.ArrayListUnmanaged(PendingEvent) = .empty,
     /// CSSOM View §13.2 step 1: scrolling boxes whose scroll completed since
     /// the last scroll steps ran (emit `scrollend` at step 1).
-    completed: std.ArrayListUnmanaged(CompletedBox) = .empty,
+    completed: std.ArrayListUnmanaged(Box) = .empty,
+    /// What was scrolled, and was not found at its origin again since (`settle`).
+    scrolled: std.ArrayListUnmanaged(Box) = .empty,
     /// How many scrolls there have been (`count`).
     scrolls: u64 = 0,
 
@@ -88,6 +118,7 @@ pub const Pending = struct {
     pub fn deinit(self: *Pending) void {
         self.events.deinit(self.allocator);
         self.completed.deinit(self.allocator);
+        self.scrolled.deinit(self.allocator);
     }
 
     fn hasEvent(self: *const Pending, doc: same_object.Link, target: Target, event_type: EventType) bool {
@@ -117,7 +148,57 @@ pub const Pending = struct {
         }
         self.completed.append(self.allocator, .{ .document = doc, .target = target }) catch {};
     }
+
+    fn appendScrolled(self: *Pending, box: Box) void {
+        var i = self.scrolled.items.len;
+        while (i > 0) {
+            i -= 1;
+            const other = self.scrolled.items[i];
+            if (!other.isLive()) {
+                _ = self.scrolled.swapRemove(i);
+            } else if (other.document.instance == box.document.instance and other.target.eql(box.target)) return;
+        }
+        self.scrolled.append(self.allocator, box) catch {};
+    }
 };
+
+// ============================================================================
+// What is scrolled when there is less of it
+// ============================================================================
+//
+// A layout moves a scrolling box back that is scrolled past the end of its contents, and the box hears of that as of any scroll (protocol
+// 6.9 LayoutSource.scrolled). The browsers lay out in every update of the rendering. Crane does when somebody asks for a box, and so what is
+// scrolled in a document waits there with the others who hear of a change at a rendering opportunity and nowhere else
+// (update_the_rendering.zig): the document is laid out in the next one if its layout is not current any more and somebody listens.
+
+/// Whether something of `document` is scrolled.
+pub fn isScrolled(document: *Instance) bool {
+    const state = runtime.BrowserScope.ofInstance(document).existing(Pending) orelse return false;
+    for (state.scrolled.items) |box| if (box.isOf(document)) return true;
+    return false;
+}
+
+/// Whether a layout of `document` made now may move something back that somebody listens to. Lays nothing out.
+pub fn mayMoveBack(document: *Instance) bool {
+    const state = runtime.BrowserScope.ofInstance(document).existing(Pending) orelse return false;
+    if (state.scrolled.items.len == 0 or @import("html").layout_reads.isCurrent(document)) return false;
+    for (state.scrolled.items) |box| if (box.isOf(document) and box.mayHear()) return true;
+    return false;
+}
+
+/// Of HTML 8.1.7.3 step 16.2.1, "recalculate styles and update layout for doc", what `mayMoveBack` says there is: its events are those of the
+/// next update, as the browsers' are.
+pub fn settle(document: *Instance) void {
+    if (!mayMoveBack(document)) return;
+    @import("html").layout_reads.settleScrolls(document);
+    const state = runtime.BrowserScope.ofInstance(document).existing(Pending) orelse return;
+    var i = state.scrolled.items.len;
+    while (i > 0) {
+        i -= 1;
+        const box = state.scrolled.items[i];
+        if (!box.isLive() or (box.isOf(document) and box.isAtItsOrigin())) _ = state.scrolled.swapRemove(i);
+    }
+}
 
 /// CSSOM View §13.2: "Whenever a viewport gets scrolled" (steps 1–4) plus
 /// instant-scroll completion (`scrollend` per "perform a scroll" step 7.1).
@@ -132,6 +213,7 @@ pub fn queueViewportScroll(document: *Instance) void {
     // Instant viewport scroll completes immediately: record for step 1's
     // scrollend append.
     state.appendCompletedUnique(doc_link, .document);
+    state.appendScrolled(.{ .document = doc_link, .target = .document });
     update_the_rendering.requestFrame(document);
 }
 
@@ -146,6 +228,7 @@ pub fn queueTargetScroll(document: *Instance, target: *Instance, completed: bool
     state.scrolls +%= 1;
     state.appendEventUnique(doc_link, target_ref, .scroll);
     if (completed) state.appendCompletedUnique(doc_link, target_ref);
+    state.appendScrolled(.{ .document = doc_link, .target = target_ref });
     update_the_rendering.requestFrame(document);
 }
 

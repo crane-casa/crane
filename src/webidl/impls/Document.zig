@@ -1504,13 +1504,23 @@ fn cookieTarget(document: *runtime.Instance) !?CookieTarget {
         allocator.free(url);
         return null;
     };
-    const same_site = try siteForCookiesIsSameSite(window);
-    return .{ .jar = jar, .url = url, .parts = parts, .same_site = same_site, .partition = try @import("dom").global_settings.cookiePartitionOf(window), .allocator = allocator };
+    // Both are in the window's key for non-storage purposes. A window with none
+    // is answered cross-site: the answer that shares less.
+    const global_settings = @import("dom").global_settings;
+    const key = try global_settings.storageKeyForNonStoragePurposesOf(window);
+    return .{
+        .jar = jar,
+        .url = url,
+        .parts = parts,
+        .same_site = if (key) |its| siteForCookiesIsSameSite(its) else false,
+        .partition = if (key) |its| global_settings.cookiePartitionOfKey(its) else null,
+        .allocator = allocator,
+    };
 }
 
 /// RFC 6265bis 5.2.1, as its "non-HTTP" API steps use it (5.7 step 18.1,
-/// 5.8.2): whether the "site for cookies" of `window`'s document is same-site
-/// with the top-level origin. Steps 3-5 walk the active documents of the
+/// 5.8.2): whether the "site for cookies" of a document, whose window's key is
+/// `key`, is same-site with the top-level origin. Steps 3-5 walk the active documents of the
 /// document's inclusive ancestor navigables and answer an opaque origin -
 /// cross-site - at the first whose origin is not same-site with the
 /// top-level origin. "Same site" is an equivalence, so that is exactly HTML's
@@ -1524,10 +1534,8 @@ fn cookieTarget(document: *runtime.Instance) !?CookieTarget {
 /// is opaque is a SecurityError before the jar (`cookieTarget`). Chrome
 /// computes the frame's SiteForCookies the same way
 /// (content/browser/renderer_host/render_frame_host_impl.cc
-/// ComputeSiteForCookies). A window with no key is answered cross-site: the
-/// answer that shares less.
-fn siteForCookiesIsSameSite(window: *runtime.Instance) error{OutOfMemory}!bool {
-    const key = (try @import("dom").global_settings.storageKeyForNonStoragePurposesOf(window)) orelse return false;
+/// ComputeSiteForCookies).
+fn siteForCookiesIsSameSite(key: @import("storage").StorageKey) bool {
     return !key.has_cross_site_ancestor;
 }
 
@@ -4964,7 +4972,7 @@ fn lifecycleFinishLoading(document: *runtime.Instance) void {
     // before DOMContentLoaded, as WebKit (FrameLoader::finishedParsing ->
     // scrollToFragment) and Blink (FragmentAnchor, from
     // Document::FinishedParsing) do - :target then holds in load listeners.
-    @import("dom").fragment_scroll.scrollToTheFragment(document);
+    @import("dom").fragment_scroll.begin(document);
     // Step 6, synchronously: DOMContentLoaded fires now, in the task in which
     // the parser stopped, and not in a task of its own.
     //

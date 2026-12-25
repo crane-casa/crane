@@ -17,8 +17,8 @@
 //!
 //! A viewport pointerMove, and one from where the pointer is, go to the element
 //! that the renderer's hit test finds at the point (html.pointer_point; GitHub
-//! #525); an element origin targets the element, or an image map's area
-//! (user_input.hitTest), whatever lies over it. With no renderer a viewport
+//! #525); an element origin targets what the element has at the point, or the
+//! element itself (user_input.hitTest), whatever lies over it. With no renderer a viewport
 //! pointerMove targets the document root at every coordinate (the user's ruling
 //! of 2026-10-27), and a move from the pointer needs zero offsets (anything
 //! else is "unsupported operation").
@@ -593,7 +593,7 @@ fn moveTarget(ctx: DispatchContext, action: *const Action) Target {
                 .failure => |f| return .{ .failure = f },
             };
             // The element at the origin's in-view centre plus the offset:
-            // the origin itself, or an image map's area.
+            // what the origin has there, or the origin itself.
             return .{ .target = .{ .hit = user_input.hitTest(element, action.x, action.y), .at = .{ .origin = Weak.of(element), .x = action.x, .y = action.y } } };
         },
         .element => |weak| {
