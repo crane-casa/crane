@@ -63,6 +63,33 @@ test "the smoke reads a start without the snapshot from the program's own warnin
     try testing.expect(!smoke.startedWithoutSnapshot(with));
 }
 
+test "a program that ships must die of a failed check in a hot function, and say so (GitHub #790)" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = testing.io;
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+    for ([_]struct { script: []const u8, passes: bool }{
+        .{ .script = "[ \"$1 $CRANE_CRASH_REPORTS\" = \"--smoke-crash=hot-check 0\" ] || exit 0; echo 'Cause:      panic: index out of bounds: index 9, len 4'; kill -ABRT $$", .passes = true },
+        // The check is gone, and what it guarded runs on.
+        .{ .script = "exit 0", .passes = false },
+        // It died of what came after the check.
+        .{ .script = "echo 'Cause:      signal 11'; kill -SEGV $$", .passes = false },
+        // It said it, and went on.
+        .{ .script = "echo 'Cause:      panic: index out of bounds: index 9, len 4'", .passes = false },
+    }, 0..) |case, i| {
+        const name = try std.fmt.allocPrint(testing.allocator, "crane-{d}", .{i});
+        defer testing.allocator.free(name);
+        try tmp.dir.writeFile(io, .{ .sub_path = name, .data = case.script });
+        const program = try std.fs.path.join(testing.allocator, &.{ dir, name });
+        defer testing.allocator.free(program);
+        const log = try std.fs.path.join(testing.allocator, &.{ dir, "log" });
+        defer testing.allocator.free(log);
+        const crash = try smoke.runHotCheck(testing.allocator, io, &.{"/bin/sh"}, program, log);
+        try testing.expectEqual(case.passes, crash.passed());
+    }
+}
+
 test "a nightly's banner is its own name's version line: crane-nightly <date> (<sha>)" {
     const output =
         \\crane-nightly 2026-12-03 (abc123def)

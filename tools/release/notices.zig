@@ -161,10 +161,11 @@ pub const linked = [_]Dependency{
     .{ .name = "The WHATWG standards", .licenses = &.{l.whatwg} },
 };
 
-/// build.zig.zon packages no release compiles in. None today: every package
-/// it names is linked. A package fetched only for its build scripts, or for
-/// tests, goes here with its reason.
-pub const not_linked = [_]NotLinked{};
+/// build.zig.zon packages no release compiles in: a package fetched only for
+/// its build scripts, for tests, or for what it tells the build, with its reason.
+pub const not_linked = [_]NotLinked{
+    .{ .zon = "counted_profile", .why = "Crane's own: how often each block of it ran, which the optimizer reads (docs/releasing.md, \"The counted profile\")" },
+};
 
 /// The package names under build.zig.zon's `.dependencies`, in order: each
 /// `.<name> = .{` one level inside it. Caller frees the list (the names

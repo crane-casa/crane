@@ -66,6 +66,16 @@
             .hash = "N-V-__8AACkfeA4Xius8UCnAnXfFZCrMmxzpwfxvtqGJRrpI",
             .lazy = true,
         },
+        // The counted profile - how often each block of Crane's code ran while
+        // the training pages ran, for the optimizer of a release, one text
+        // file for each target (docs/releasing.md, "The counted profile").
+        // Recorded once a day on the commit of the nightly; an asset is never
+        // replaced, a new one has the next number. GitHub #790.
+        .counted_profile = .{
+            .url = "https://github.com/crane-casa/crane/releases/download/counted-profile-1/counted-profile-1.tar.gz",
+            .hash = "N-V-__8AAMtv3gBVrJkKxbBQqcrxIJcwVk-LojhR1DM-Icof",
+            .lazy = true,
+        },
         .expat = .{
             .url = "https://codeload.github.com/libexpat/libexpat/tar.gz/a76b1174c1ea52abb639a4c69d52b630a8a106a2",
             .hash = "N-V-__8AAHS_IAg9aWt4o7t4EMnGUP7EhLnbi0wWDkz9vHYe",
