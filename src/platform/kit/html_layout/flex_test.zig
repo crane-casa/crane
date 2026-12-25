@@ -2809,3 +2809,57 @@ test "an item of a column is as wide as its height makes it, itself or what is i
         },
     });
 }
+
+test "how narrow a container may be: a percentage in it counts for nothing, fit-content for the least, and a column goes on beside itself where its height ends (CSS Flexbox 1 9.9, CSS Sizing 3 5.2)" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "percentage width of a container of items",
+            .page =
+            \\<div t=o style="display:flex;width:20px;align-items:flex-start"><div t=c style=""><div t=a style="width:10%;display:flex;flex-direction:column"><div t=x style="width:150px">X</div></div></div></div>
+            ,
+            .browser = "o=0,0,20,10 | c=0,0,150,10 | a=0,0,15,10 | x=0,0,150,10",
+        },
+        .{
+            .what = "percentage width of a block",
+            .page =
+            \\<div t=o style="display:flex;width:20px;align-items:flex-start"><div t=c style=""><div t=a style="width:10%"><div t=x style="width:150px">X</div></div></div></div>
+            ,
+            .browser = "o=0,0,20,10 | c=0,0,150,10 | a=0,0,15,10 | x=0,0,150,10",
+        },
+        .{
+            .what = "percentage width of a block, float beside",
+            .page =
+            \\<div t=o style="float:left;width:20px"><div t=c style="float:left"><div t=f style="float:left;height:80px">AAA BB C</div><div t=a style="width:10%;display:flex;flex-direction:column"><div t=x style="width:150px">X</div></div></div></div>
+            ,
+            .browser = "o=0,0,20,80 | c=0,0,150,80 | f=0,0,80,80 | a=80,0,15,10 | x=80,0,150,10",
+        },
+        .{
+            .what = "row that is pressed, min-width fit-content",
+            .page =
+            \\<div style="display:flex;flex-direction:column;width:10px"><div t=a style="display:flex;width:fit-content"><div t=x style="width:10px;min-width:fit-content">AAA BB C</div><div t=y>B</div></div></div>
+            ,
+            .browser = "a=0,0,40,20 | x=0,0,40,20 | y=40,0,10,20",
+        },
+        .{
+            .what = "row that is pressed, basis fit-content",
+            .page =
+            \\<div style="display:flex;flex-direction:column;width:10px"><div t=a style="display:flex;width:fit-content"><div t=x style="flex:none;flex-basis:fit-content">AAA BB C</div><div t=y>B</div></div></div>
+            ,
+            .browser = "a=0,0,40,20 | x=0,0,40,20 | y=40,0,10,20",
+        },
+        .{
+            .what = "row that is pressed, max-width fit-content",
+            .page =
+            \\<div style="display:flex;flex-direction:column;width:10px"><div t=a style="display:flex;width:fit-content"><div t=x style="flex:none;width:100px;max-width:fit-content">AAA BB C</div><div t=y>B</div></div></div>
+            ,
+            .browser = "a=0,0,90,10 | x=0,0,80,10 | y=80,0,10,10",
+        },
+        .{
+            .what = "wrapping column with a least height in percent",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;width:fit-content;height:100px"><div t=a style="display:flex;flex-direction:column;flex-wrap:wrap;height:25px;min-height:100%;flex:none"><div t=x style="height:30px;width:50px"></div><div t=y style="height:30px;width:50px"></div></div></div>
+            ,
+            .browser = "c=0,0,50,100 | a=0,0,50,100 | x=0,0,50,30 | y=0,30,50,30",
+        },
+    });
+}

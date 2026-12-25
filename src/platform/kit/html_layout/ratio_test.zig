@@ -474,3 +474,85 @@ test "what the contents of a box with an aspect ratio take is what the ratio mak
         },
     });
 }
+
+test "an item with an aspect ratio in a column that is as wide as its contents (CSS Sizing 4 4.2, CSS Flexbox 1 9.9.2)" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "column, ratio, height, stretch",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;width:200px"><div t=a style="aspect-ratio:1/2;height:120px">A</div></div>
+            ,
+            .browser = "c=0,0,200,120 | a=0,0,200,120",
+        },
+        .{
+            .what = "column, ratio, height, stretch, min-width fit-content",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;width:200px"><div t=a style="aspect-ratio:1/2;height:120px;min-width:fit-content">A</div></div>
+            ,
+            .browser = "c=0,0,200,120 | a=0,0,200,120",
+        },
+        .{
+            .what = "column, ratio, height, stretch, min-width max-content",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;width:200px"><div t=a style="aspect-ratio:1/2;height:120px;min-width:max-content">A</div></div>
+            ,
+            .browser = "c=0,0,200,120 | a=0,0,200,120",
+        },
+        .{
+            .what = "column, ratio, height, stretch, min-width 10px",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;width:200px"><div t=a style="aspect-ratio:1/2;height:120px;min-width:10px">A</div></div>
+            ,
+            .browser = "c=0,0,200,120 | a=0,0,200,120",
+        },
+        .{
+            .what = "column, no ratio, height, stretch, min-width fit-content",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;width:200px"><div t=a style="height:120px;min-width:fit-content">A</div></div>
+            ,
+            .browser = "c=0,0,200,120 | a=0,0,200,120",
+        },
+        .{
+            .what = "column in a float, ratio, height, min-width fit-content",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;float:left"><div t=a style="aspect-ratio:1/2;height:120px;min-width:fit-content">A</div><div t=b style="width:70px">B</div></div>
+            ,
+            .browser = "c=0,0,70,130 | a=0,0,70,120 | b=0,120,70,10",
+        },
+        .{
+            .what = "column in a float, ratio, height",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;float:left"><div t=a style="aspect-ratio:1/2;height:120px">A</div><div t=b style="width:70px">B</div></div>
+            ,
+            .browser = "c=0,0,70,130 | a=0,0,70,120 | b=0,120,70,10",
+        },
+        .{
+            .what = "column in a float, ratio, a flex container",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;float:left"><div t=a style="aspect-ratio:1/2;height:120px;min-width:fit-content;display:flex">A</div><div t=b style="width:70px">B</div></div>
+            ,
+            .browser = "c=0,0,70,130 | a=0,0,70,120 | b=0,120,70,10",
+        },
+        .{
+            .what = "column in a float, ratio, contents wider",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;float:left"><div t=a style="aspect-ratio:1/2;height:120px;min-width:fit-content;box-sizing:border-box"><div style="width:70px">X</div></div></div>
+            ,
+            .browser = "c=0,0,60,120 | a=0,0,60,120",
+        },
+        .{
+            .what = "column in a float, ratio, contents wider, min 0",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;float:left"><div t=a style="aspect-ratio:1/2;height:120px;min-width:0px"><div style="width:70px">X</div></div></div>
+            ,
+            .browser = "c=0,0,60,120 | a=0,0,60,120",
+        },
+        .{
+            .what = "max-width fit-content, ratio, min-height",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column"><div t=a style="width:100px;max-width:fit-content;min-height:30px;padding:5px;aspect-ratio:2/1">AA BB</div></div>
+            ,
+            .browser = "c=0,0,400,40 | a=0,0,70,40",
+        },
+    });
+}
