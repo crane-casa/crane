@@ -313,7 +313,7 @@ test "a script that a parser waits for is compiled at once, and any other large 
         defer testing.allocator.free(inner);
         const routes = [_]http.Route{
             .{ .path = "/large.js", .body = script },
-            .{ .path = "/large2.js", .body = script },
+            .{ .path = "/large2.js", .body = script, .held = true },
             .{ .path = "/small.js", .body = "ran('small');" },
             .{ .path = "/held.js", .body = "ran('held');", .held = true },
             .{ .path = "/frame.html", .body = inner, .content_type = "text/html" },
@@ -327,6 +327,18 @@ test "a script that a parser waits for is compiled at once, and any other large 
         defer gate.open();
         try page.browser.current_context.?.runScript("const f = document.createElement('iframe'); f.src = '/frame.html'; document.body.append(f);");
         if (case.handed_over != 0) try gate.turnUntilReached(page.browser, case.handed_over);
+        if (std.mem.indexOf(u8, case.page, "large2") != null) {
+            // The bytes of the second one come once its element has: those that come before are the speculative parser's to hand over (below).
+            const turning: give_up.Deadline = .default();
+            while (true) {
+                const come = try page.browser.current_context.?.evaluateScriptToString("frames[0].document.scripts.length", testing.allocator);
+                defer testing.allocator.free(come);
+                if (std.mem.eql(u8, come, "3")) break;
+                if (!turning.on("the parser to come to the second script")) return error.TestUnexpectedResult;
+                _ = try page.browser.runEventLoopBlocking(5);
+            }
+            page.server.release("/large2.js");
+        }
         // No parse of another thread's goes on until here: those that a parser waits for have run without one.
         if (case.handed_over == 0) try loop_settle.settle(page.browser);
         gate.open();
