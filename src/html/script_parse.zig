@@ -11,6 +11,9 @@
 //! AttemptOffThreadScriptCompile and ProcessOffThreadRequest). WebKit parses on the page's thread. Crane does as Gecko does: the whole text goes over at once,
 //! since most responses are there within a few milliseconds of their first byte, and the element is marked as ready when the parse has stopped.
 //!
+//! A script that a parser waits for is not handed over: it is needed at once, and the parse and two turns of the loop would stand between
+//! (script_execution.zig `isAwaitedByParser`).
+//!
 //! What it costs: V8 keeps a copy of the text for as long as it parses, and the text is needed after that, where V8 has found an error or where the script is
 //! made: twice the text while a parse runs, once until the script has run, nothing then (`script_element.State.takeSource`).
 const std = @import("std");

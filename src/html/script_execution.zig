@@ -3659,11 +3659,26 @@ fn fetchDone(context: *anyopaque, outcome: fetch.algorithms.FetchError!fetch.alg
     // Step 5.6, "create a classic script", begins here for a large one: another
     // thread parses it, and the page's thread, whose task is queued once that
     // is over, finishes it when it runs (script_parse.zig).
-    if (self.body) |body| {
+    if (self.body) |body| if (!isAwaitedByParser(self.element, self.document)) {
         self.parse = ScriptParse.begin(self.element.ctx, body, .{ .context = self, .steps = bodyParsed });
         if (self.parse != null) return;
-    }
+    };
     queueFetchedTask(self);
+}
+
+/// Whether a parser stands still until `element`'s script has run: the pending
+/// parsing-blocking script of the parser that it came from, or the first of the
+/// scripts that the end of `document`'s parse waits for (HTML "the end" step 5).
+/// Such a script is compiled where it runs, at once: another thread's parse of
+/// it would only be waited for. Blink and Gecko hand it over too
+/// (ScriptLoader::ShouldCompileOffThread), for the sake of what else the page
+/// does meanwhile; Blink's has begun with the script's first byte by then.
+fn isAwaitedByParser(element: *runtime.Instance, document: *runtime.Instance) bool {
+    const state = script_element_state.of(element) orelse return false;
+    if (pendingParsingBlockingScript(state.parser_document orelse document) == element) return true;
+    const lists = document_scripts.of(document) orelse return false;
+    const deferred = lists.scripts_to_execute_when_parsing_finished.items;
+    return deferred.len != 0 and deferred[0] == element and (interfaces.Document.get_readyState(document) catch return false) == ._interactive_;
 }
 
 /// The parse of the body has stopped (engine.ScriptStreamEnded): the task that
