@@ -33,3 +33,11 @@ fn steps() !void {
 test "a picture on its way is not its text, one that is replaced stays until the next is there, and a change of either lays it out again" {
     try helpers.onFreshThread(steps);
 }
+
+fn signs() !void {
+    try answers("signs()");
+}
+
+test "a picture that did not come, with no text, has the ratio of its width and height" {
+    try helpers.onFreshThread(signs);
+}

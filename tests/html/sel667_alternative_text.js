@@ -57,6 +57,42 @@ globalThis.alternativeText = async () => {
   }
   frame.remove(); return wrong.join('\n') || 'ok';
 };
+// How large the sign is that stands for a picture that did not come and has no `alt`, where its `width` and `height` or its style give it a ratio: that one counts, not the sign's own,
+// so that a page does not move by a picture that is missing. Chrome 160 and Firefox 162 agree in every row; `box`: what the picture stands in, a block of 420 px or a flex container of it.
+globalThis.signRows = () => {
+  const boxes = { block: '', row: 'display: flex', start: 'display: flex; align-items: flex-start', column: 'display: flex; flex-direction: column', 'column start': 'display: flex; flex-direction: column; align-items: flex-start' };
+  const rows = [];
+  for (const [box, style] of Object.entries(boxes)) for (const [w, h] of [[160, 90], [90, 160]]) {
+    const attributes = `width=${w} height=${h}`, r = w / h, row = (own, ...want) => rows.push([`${box}, ${attributes}, ${own}`, style, attributes, own, want]);
+    row('', w, h);
+    row('width: 100px; height: auto', 100, 100 / r);
+    row('display: block; width: 100%; height: auto', 420, 420 / r);
+    row('display: block; max-width: 50%; height: auto', w, h);
+    row('display: block; max-width: 10%; height: auto', 42, 42 / r);
+    row('display: inline-block; width: 100px; height: auto', 100, 100 / r);
+    row('position: absolute; width: 100px; height: auto', 100, 100 / r);
+    row('float: left; width: 100px; height: auto', 100, 100 / r);
+    row('display: block; width: 100px; height: auto; max-height: 20px', 100, 20);
+    row('display: block; width: 100px; height: auto; min-height: 80px', 100, Math.max(80, 100 / r));
+    row('display: block; width: 100px; height: auto; padding: 5px', 110, 100 / r + 10);
+    row('display: block; width: 100px; height: auto; aspect-ratio: 3 / 1', 100, 100 / 3);
+    row('display: block; width: 100px; height: auto; aspect-ratio: auto 3 / 1', 100, 100 / 3);
+    if (box !== 'column') row('width: auto; height: 45px', 45 * r, 45);
+  }
+  rows.push(['the ratio of the style alone', '', '', 'display: block; width: 100px; aspect-ratio: auto 2 / 1', [100, 50]]);
+  return rows;
+};
+globalThis.signs = async () => {
+  const wrong = [], all = signRows(), place = document.createElement('div');
+  place.innerHTML = all.map(([, style, attributes, own]) => `<div style="width: 420px; ${style}"><img src="data:image/png,x" ${attributes} style="${own}"></div>`).join('');
+  const pictures = [...place.querySelectorAll('img')], there = Promise.all(pictures.map((picture) => new Promise((r) => { picture.onerror = r; })));
+  document.body.append(place); await there;
+  all.forEach(([name, , , , want], i) => {
+    const r = pictures[i].getBoundingClientRect(), got = [r.width, r.height];
+    if (got.some((v, k) => Math.abs(v - want[k]) > 0.05)) wrong.push(`${name}: ${got.map((v) => Math.round(v * 100) / 100)}, not ${want.map((v) => Math.round(v * 100) / 100)}`);
+  });
+  place.remove(); return wrong.length ? `${wrong.length} of ${all.length}:\n${wrong.join('\n')}` : 'ok';
+};
 // What a picture is as large as while its source or its text changes: at once, and when the picture has come or not. Chrome 160 says the same but in two places: a text that
 // comes to a picture without a source, and one that goes, count when the picture is inserted again. Firefox 162 and the standard have them at once.
 globalThis.alternativeSteps = async () => {
