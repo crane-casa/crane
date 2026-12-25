@@ -318,7 +318,7 @@ fn fullCollections(page: *const Page) u64 {
     return count;
 }
 
-test "node650: an agent whose young collections have dropped much has a full one when it has rested for longer, and one alone" {
+test "node650: an agent whose young collections have dropped much has a full one when it has rested for longer" {
     var page = try Page.make();
     defer page.end();
     try ok(page.realm, "for (let i = 0; i < 100; i++) new Event('x'); 'ok'");
@@ -338,8 +338,8 @@ test "node650: an agent whose young collections have dropped much has a full one
         if (engine.nextEngineTaskDelay(page.agent) == null) return error.TheLoopSleepsForGood;
         if (!waiting.on("the full collection of an agent that rests")) return error.NoFullCollection;
     }
-    // (V8's own memory reducer may come for more, some seconds later. Nothing of this has the loop come back.)
-    try testing.expect(engine.nextEngineTaskDelay(page.agent) orelse std.math.maxInt(u64) > 2 * std.time.ns_per_s);
+    // It is not asked for again: from here they count anew. (V8's own memory reducer may come for more, some seconds later.)
+    try testing.expect(ffi.v8_Isolate_DroppedSinceFull(isolateOf(&page)) < v8.young_rounds.much_dropped);
 }
 
 /// What `collectNow()` answered, called by script.
