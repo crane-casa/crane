@@ -79,6 +79,7 @@ pub fn errorInfoOf(info: *const engine.ErrorInfo, realm: ?runtime.Context) runti
         .error_value = if (info.error_value == .undefined) null else info.error_value,
         .muted = info.muted,
         .realm = realm,
+        .thrown_at = info.thrown_at,
     };
 }
 
@@ -179,7 +180,7 @@ fn reportToInspector(realm: runtime.Context, info: *const runtime.ErrorInfo, omi
         // Blink passes "Uncaught" as the message (exceptionDetails.text) and
         // the error event's console message as the detailed one
         // (MainThreadDebugger::ExceptionThrown, main_thread_debugger.cc).
-        _ = engine.inspectorExceptionThrown(realm, value, &.{ .message = "Uncaught", .detailed_message = text, .url = info.filename, .line = info.lineno, .column = info.colno });
+        _ = engine.inspectorExceptionThrown(realm, value, &.{ .message = "Uncaught", .detailed_message = text, .url = info.filename, .line = info.lineno, .column = info.colno, .thrown_at = info.thrown_at });
     }
 }
 

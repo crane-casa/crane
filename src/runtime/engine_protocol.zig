@@ -230,7 +230,15 @@ pub const ErrorInfo = struct {
     /// script threw sets it for all that a muted script's own run throws
     /// (ClassicScriptOptions.muted_errors): the safe answer.
     muted: bool = false,
+    /// The engine's own record of the throw, which the host's report hands to
+    /// `inspectorExceptionThrown`. Null where the information is of a value
+    /// and not of a throw (`extractErrorInformation`), and from an engine
+    /// that keeps none.
+    thrown_at: ?*const ThrowSite = null,
 };
+
+/// Where an exception was thrown, as the engine keeps it (`ErrorInfo.thrown_at`).
+pub const ThrowSite = runtime.ThrowSite;
 
 /// A script's position: where `runningScriptLocation` finds the running
 /// script.
@@ -2417,6 +2425,11 @@ pub const InspectorExceptionDetails = struct {
     /// rejected returned, as Blink's PromiseRejectHandler captures its
     /// SourceLocation. An Error exception's own stack still wins. BORROWED.
     stack: ?*const InspectorStack = null,
+    /// The engine's own record of the throw (`ErrorInfo.thrown_at`): the
+    /// script that threw, without which a client is not shown the value -
+    /// it may be one of another origin - and the stack of a value that has
+    /// none itself. BORROWED.
+    thrown_at: ?*const ThrowSite = null,
 };
 
 /// A JavaScript stack as the agent's inspector captured it

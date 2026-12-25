@@ -2677,6 +2677,12 @@ pub const V8ErrorInfo = extern struct {
     /// The script that threw was compiled with muted errors (HTML "report an
     /// exception" steps 3-4); false when V8 names no script.
     muted: bool,
+    /// The script that threw (v8::ScriptOrigin::ScriptId; 0: none is known), and
+    /// the stack there, a Global<StackTrace> of this struct's: V8 takes one of
+    /// any thrown value while a client has Runtime enabled. For the inspector
+    /// (v8_Inspector_ExceptionThrown).
+    script_id: c_int,
+    thrown_at: ?*anyopaque,
 
     /// Get the message as a Zig slice
     pub fn getMessage(self: *const V8ErrorInfo) ?[]const u8 {
@@ -6180,8 +6186,9 @@ pub extern fn v8_Inspector_CanDispatch(method: [*]const u8, length: usize) bool;
 /// Runtime.exceptionThrown for `exception` (BORROWED; null: undefined) in
 /// `context`. Its stack: an object exception's own, else `stack`'s (a copy;
 /// BORROWED) - whose top frame then gives the URL, line, column and script
-/// when `url` is empty - else the current one.
-pub extern fn v8_Inspector_ExceptionThrown(inspector: *Inspector, context: *Context, exception: ?*Value, message: [*]const u8, message_length: usize, detailed_message: [*]const u8, detailed_message_length: usize, url: [*]const u8, url_length: usize, line: c_uint, column: c_uint, stack: ?*const InspectorStack) c_uint;
+/// when `url` is empty - else the one of the throw (`thrown`, BORROWED: its
+/// script too), else the current one.
+pub extern fn v8_Inspector_ExceptionThrown(inspector: *Inspector, context: *Context, exception: ?*Value, message: [*]const u8, message_length: usize, detailed_message: [*]const u8, detailed_message_length: usize, url: [*]const u8, url_length: usize, line: c_uint, column: c_uint, stack: ?*const InspectorStack, thrown: ?*const V8ErrorInfo) c_uint;
 /// A captured JavaScript stack (v8_inspector::V8StackTrace).
 pub const InspectorStack = opaque {};
 /// The current stack as the inspector captures one; OWNED (null outside
