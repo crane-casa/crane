@@ -45,6 +45,9 @@ pub const WheelEvent = struct {
             .{ "deltaZ", "get_deltaZ", null },
             .{ "deltaMode", "get_deltaMode", null },
             .{ "momentum", "get_momentum", null },
+            .{ "wheelDeltaX", "get_wheelDeltaX", null },
+            .{ "wheelDeltaY", "get_wheelDeltaY", null },
+            .{ "wheelDelta", "get_wheelDelta", null },
         });
 
         /// Method binding hints for V8Interface (JS name, Zig function name, arity) - ONLY own instance methods,
@@ -80,6 +83,9 @@ pub const WheelEvent = struct {
             .{ "deltaZ", "get_deltaZ", null },
             .{ "deltaMode", "get_deltaMode", null },
             .{ "momentum", "get_momentum", null },
+            .{ "wheelDeltaX", "get_wheelDeltaX", null },
+            .{ "wheelDeltaY", "get_wheelDeltaY", null },
+            .{ "wheelDelta", "get_wheelDelta", null },
         });
 
         /// Properties to define lazily (rarely accessed) - ONLY own properties
@@ -136,6 +142,9 @@ pub const WheelEvent = struct {
         .get_deltaY = if (implemented.get_deltaY) &get_deltaY else null,
         .get_deltaZ = if (implemented.get_deltaZ) &get_deltaZ else null,
         .get_momentum = if (implemented.get_momentum) &get_momentum else null,
+        .get_wheelDelta = if (implemented.get_wheelDelta) &get_wheelDelta else null,
+        .get_wheelDeltaX = if (implemented.get_wheelDeltaX) &get_wheelDeltaX else null,
+        .get_wheelDeltaY = if (implemented.get_wheelDeltaY) &get_wheelDeltaY else null,
 
         .deinit = &deinit,
     };
@@ -287,6 +296,21 @@ pub const WheelEvent = struct {
         return try WheelEventImpl.get_momentum(instance);
     }
 
+    pub fn get_wheelDeltaX(instance: *runtime.Instance) anyerror!i32 {
+        if (comptime !implemented.get_wheelDeltaX) @compileError("WheelEventImpl declares no get_wheelDeltaX: WheelEvent.wheelDeltaX is not implemented");
+        return try WheelEventImpl.get_wheelDeltaX(instance);
+    }
+
+    pub fn get_wheelDeltaY(instance: *runtime.Instance) anyerror!i32 {
+        if (comptime !implemented.get_wheelDeltaY) @compileError("WheelEventImpl declares no get_wheelDeltaY: WheelEvent.wheelDeltaY is not implemented");
+        return try WheelEventImpl.get_wheelDeltaY(instance);
+    }
+
+    pub fn get_wheelDelta(instance: *runtime.Instance) anyerror!i32 {
+        if (comptime !implemented.get_wheelDelta) @compileError("WheelEventImpl declares no get_wheelDelta: WheelEvent.wheelDelta is not implemented");
+        return try WheelEventImpl.get_wheelDelta(instance);
+    }
+
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
@@ -297,6 +321,9 @@ pub const WheelEvent = struct {
         .get_deltaZ = true,
         .get_deltaMode = true,
         .get_momentum = false, // WheelEventImpl.get_momentum is a NotImplemented stub
+        .get_wheelDeltaX = @hasDecl(WheelEventImpl, "get_wheelDeltaX"),
+        .get_wheelDeltaY = @hasDecl(WheelEventImpl, "get_wheelDeltaY"),
+        .get_wheelDelta = @hasDecl(WheelEventImpl, "get_wheelDelta"),
         .call_constructor = @hasDecl(WheelEventImpl, "call_constructor"),
     };
 };

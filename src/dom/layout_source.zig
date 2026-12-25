@@ -1470,6 +1470,12 @@ fn naturalSize(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Natur
     noteAttributesRead(resolved);
     const data = element_data.of(resolved.node) orelse return .{};
     if (std.mem.eql(u8, data.localName(), "object")) return .{ .nested_content = embedded_rendering.representsNestedContent(resolved.node) };
+    // HTML 15.5.12: an image button whose image is there "is expected to be
+    // treated as a replaced element", with that image's natural dimensions.
+    if (std.mem.eql(u8, data.localName(), "input")) {
+        const picture = image_sources.buttonPictureSize(resolved.node) orelse return .{};
+        return .{ .has_width = true, .has_height = true, .width = @floatFromInt(picture[0]), .height = @floatFromInt(picture[1]) };
+    }
     if (!std.mem.eql(u8, data.localName(), "img")) return .{};
     return switch (image_sources.imageUsability(resolved.node)) {
         .good => |source| .{ .has_width = true, .has_height = true, .width = @floatFromInt(source.width), .height = @floatFromInt(source.height) },
@@ -1811,6 +1817,33 @@ fn displayOf(display: css.style_values.Display) platform.LayoutDisplay {
     };
 }
 
+/// What `style` says of how its text is measured (platform.measureText): the
+/// part of `fill` that a text of no box is asked with, a drawing's.
+pub fn textStyle(style_values: *const ComputedStyle) LayoutStyle {
+    var out: LayoutStyle = .{};
+    fillFont(.{ .style = style_values }, &out);
+    return out;
+}
+
+fn fillFont(computed: Read, out: *LayoutStyle) void {
+    out.font_size = px(computed.get(.font_size));
+    fontFamilies(computed.get(.font_family), out);
+    const weight = computed.get(.font_weight);
+    out.font_weight = if (weight == .number) @floatCast(weight.number) else 400;
+    out.font_italic = switch (computed.keyword(.font_style)) {
+        .italic, .oblique => true,
+        else => computed.get(.font_style) == .font_oblique,
+    };
+    out.letter_spacing = px(computed.get(.letter_spacing));
+    out.word_spacing = px(computed.get(.word_spacing));
+    out.text_transform = switch (computed.textTransform().case) {
+        .uppercase => .uppercase,
+        .lowercase => .lowercase,
+        .capitalize => .capitalize,
+        else => .none,
+    };
+}
+
 /// `computed`'s values as a layout reads them (platform.LayoutStyle): CSS's
 /// computed values typed, nothing resolved against a box.
 ///
@@ -1888,22 +1921,13 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     out.z_index = if (z == .integer) z.integer else 0;
     const opacity = computed.get(.opacity);
     out.opacity = if (opacity == .number) @floatCast(opacity.number) else 1;
-    out.font_size = px(computed.get(.font_size));
+    fillFont(computed, out);
     const line_height = computed.get(.line_height);
     out.line_height = switch (line_height) {
         .number => |n| .{ .kind = .number, .value = bounded(n) },
         .length => |l| .{ .kind = .length, .value = bounded(l.value) },
         else => .{},
     };
-    fontFamilies(computed.get(.font_family), out);
-    const weight = computed.get(.font_weight);
-    out.font_weight = if (weight == .number) @floatCast(weight.number) else 400;
-    out.font_italic = switch (computed.keyword(.font_style)) {
-        .italic, .oblique => true,
-        else => computed.get(.font_style) == .font_oblique,
-    };
-    out.letter_spacing = px(computed.get(.letter_spacing));
-    out.word_spacing = px(computed.get(.word_spacing));
     const indent = computed.get(.text_indent);
     out.text_indent = try calculations.size(if (indent == .indent) indent.indent.offset else indent);
     out.text_align = switch (computed.keyword(.text_align)) {
@@ -1914,13 +1938,6 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         .justify => .justify,
         .match_parent => .match_parent,
         else => .start,
-    };
-    const transform = computed.textTransform();
-    out.text_transform = switch (transform.case) {
-        .uppercase => .uppercase,
-        .lowercase => .lowercase,
-        .capitalize => .capitalize,
-        else => .none,
     };
     out.white_space_collapse = switch (computed.keyword(.white_space_collapse)) {
         .preserve => .preserve,

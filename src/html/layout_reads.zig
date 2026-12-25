@@ -109,7 +109,7 @@ pub fn drawingOf(element: *runtime.Instance, allocator: std.mem.Allocator) std.m
     if (data.name.namespace != .svg) return null;
     const svg = dom.svg_geometry.outermostOf(node) orelse return null;
     const place = (try placeOf(svg.registeredInstance() orelse return null, allocator)) orelse return null;
-    return .{ .drawing = (try dom.svg_geometry.Drawing.begin(allocator, svg, place, prefersLanguage)) orelse return null, .node = node };
+    return .{ .drawing = (try dom.svg_geometry.Drawing.begin(allocator, svg, place, &drawing_host)) orelse return null, .node = node };
 }
 
 /// `drawingOf`, and also of an SVG element that no renderer places, in no
@@ -118,7 +118,29 @@ pub fn shapeOf(element: *runtime.Instance, allocator: std.mem.Allocator) std.mem
     if (try drawingOf(element, allocator)) |inside| return inside;
     const node = dom.instance_bridge.getNodeBase(element) orelse return null;
     const svg = dom.svg_geometry.outermostOf(node) orelse node;
-    return .{ .drawing = (try dom.svg_geometry.Drawing.beginAlone(allocator, svg, prefersLanguage)) orelse return null, .node = node };
+    return .{ .drawing = (try dom.svg_geometry.Drawing.beginAlone(allocator, svg, &drawing_host)) orelse return null, .node = node };
+}
+
+/// The letters of an element of a drawing's text, for as long as the read of the drawing goes on.
+pub const InText = struct {
+    inside: Inside,
+    letters: dom.svg_text.Letters,
+
+    pub fn deinit(self: InText) void {
+        self.inside.deinit();
+    }
+};
+
+/// The letters of `element`, a text content element of SVG (SVG 2 11.13.1), in a drawing that the renderer places. Null for one that is not
+/// rendered.
+pub fn lettersOf(element: *runtime.Instance, allocator: std.mem.Allocator) std.mem.Allocator.Error!?InText {
+    const inside = (try drawingOf(element, allocator)) orelse return null;
+    errdefer inside.deinit();
+    const letters = (try inside.drawing.lettersOf(inside.node)) orelse {
+        inside.deinit();
+        return null;
+    };
+    return .{ .inside = inside, .letters = letters };
 }
 
 /// The content box of `svg` on the page, or null where it has no box.
@@ -133,6 +155,17 @@ fn placeOf(svg: *runtime.Instance, allocator: std.mem.Allocator) std.mem.Allocat
     defer allocator.free(rects);
     if (rects.len == 0) return null;
     return .{ .x = rects[0].x + box.border[3] + box.padding[3], .y = rects[0].y + box.border[0] + box.padding[0], .width = box.content.width, .height = box.content.height };
+}
+
+const drawing_host: dom.svg_geometry.Host = .{ .prefersLanguage = &prefersLanguage, .measureText = &measureText };
+
+/// How far the letters of a style go (protocol 6.9 measureText), in the Browser of `svg`. Null with no renderer.
+fn measureText(svg: *runtime.Instance, style: *const platform.LayoutStyle, text: []const u8, advances: []f64) ?platform.TextMeasure {
+    if (platform.capabilities.layout == .unsupported) {
+        return null;
+    } else {
+        return platform.measureText(platform_state.of(svg.ctx) orelse return null, style, text, advances);
+    }
 }
 
 /// SVG 2 5.6.5, "to evaluate the systemLanguage attribute", steps 4 to 6 for
@@ -378,6 +411,19 @@ fn currentLayout(document: *runtime.Instance) u32 {
     }
 }
 
+/// Whether a read of a box of `document` would lay nothing out.
+pub fn isCurrent(document: *runtime.Instance) bool {
+    return currentLayout(document) != 0;
+}
+
+/// Lays `document` out where that is to do, and has what is scrolled in it moved
+/// back that there is less of (dom.scroll_events.settle).
+pub fn settleScrolls(document: *runtime.Instance) void {
+    if (platform.capabilities.layout == .unsupported) return;
+    const browser = shownDocument(document, .size) orelse return;
+    platform.forceLayout(browser, dom.layout_source.nodeId(document));
+}
+
 /// Which layouts say now what is at a point of the page around every frame, where that is in `document`, and how far
 /// their pages are scrolled: a number that is another one when one of them is. 0 where one of the layouts is due.
 pub fn boxesAround(document: *runtime.Instance) u64 {
@@ -490,8 +536,23 @@ pub fn textPlace(node: *runtime.Instance, at: platform.TextAt) ?platform.TextPla
         return null;
     } else {
         const browser, const document = laidOut(node, .place) orelse return null;
+        if (at.kind == .point and isDrawn(node)) if (placeInDrawing(node, at.point)) |place| return place;
         return platform.textPlace(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(node), at);
     }
+}
+
+/// The place between two letters of `element`, a text of a drawing or a part of one, that is nearest to `point`.
+fn placeInDrawing(element: *runtime.Instance, point: platform.Point) ?platform.TextPlace {
+    const inside = (drawingOf(element, element.ctx.allocator) catch return null) orelse return null;
+    defer inside.deinit();
+    const place = (inside.drawing.placeNear(inside.node, point.x, point.y) catch return null) orelse return null;
+    return .{
+        .node = dom.layout_source.nodeId(place.node.registeredInstance() orelse return null),
+        .offset = place.offset,
+        .caret = .{ .x = place.caret.x, .y = place.caret.y, .width = place.caret.width, .height = place.caret.height },
+        .line = .{ .x = place.line.x, .y = place.line.y, .width = place.line.width, .height = place.line.height },
+        .last = place.last,
+    };
 }
 
 /// Where the letters from `first` to `last` of the Text node `text` are, in bytes of its data (protocol 6.9
@@ -501,8 +562,22 @@ pub fn textRects(text: *runtime.Instance, first: usize, last: usize, allocator: 
         return allocator.alloc(platform.Rect, 0);
     } else {
         const browser, const document = laidOut(text, .place) orelse return allocator.alloc(platform.Rect, 0);
+        if (dom.instance_bridge.getNodeBase(text)) |node| if (node.parent_node) |around| if (around.registeredInstance()) |holder| {
+            if (isDrawn(holder)) return rectsInDrawing(holder, node, first, last, allocator);
+        };
         return platform.textRects(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(text), first, last, allocator);
     }
+}
+
+/// `textRects` of the Text node `text` in `holder`, an element of a drawing: the renderer has no box for it.
+fn rectsInDrawing(holder: *runtime.Instance, text: *dom.NodeBase, first: usize, last: usize, allocator: std.mem.Allocator) ![]platform.Rect {
+    const inside = (try drawingOf(holder, allocator)) orelse return allocator.alloc(platform.Rect, 0);
+    defer inside.deinit();
+    const rects = try inside.drawing.rectsIn(allocator, text, first, last);
+    defer allocator.free(rects);
+    const out = try allocator.alloc(platform.Rect, rects.len);
+    for (out, rects) |*rect, its| rect.* = .{ .x = its.x, .y = its.y, .width = its.width, .height = its.height };
+    return out;
 }
 
 /// An element whose box shows only a part of what is in it (platform.Clip).
@@ -539,12 +614,33 @@ pub fn clipAround(element: *runtime.Instance, within: ?*runtime.Instance) ?Clip 
 /// Empty with no renderer, for a document no Window shows, and for a point
 /// outside the viewport.
 pub fn hitTest(document: *runtime.Instance, x: f64, y: f64, allocator: std.mem.Allocator) ![]*runtime.Instance {
-    return hitTestOf(document, x, y, .pointer, allocator);
+    return hitTestOf(document, x, y, .pointer, .of_the_box, allocator);
 }
+
+/// Which element a text at the point is hit for, beside the one whose box it is in: it may be in one that has none
+/// (`display: contents`), and a click on the text of such a link is one on the link.
+pub const TextTarget = enum {
+    /// No other: who asks reads the box.
+    of_the_box,
+    /// Its parent as the page is shown, a slot among them: where a pointer's events go, past what the shadow tree around a slot
+    /// listens to (Blink's MouseEventManager::SetElementUnderMouse, FlatTreeTraversal::Parent).
+    shown_in,
+    /// The element that it is a child of, or the host of the shadow root: elementFromPoint() (Blink's TreeScope::HitTestPointInternal,
+    /// ParentOrShadowHostElement).
+    child_of,
+
+    fn of(self: TextTarget, text: *runtime.Instance) ?*runtime.Instance {
+        return switch (self) {
+            .of_the_box => null,
+            .shown_in => dom.style.engine.flatTreeParentElement(text),
+            .child_of => dom.retarget.parentElementOrHost(text),
+        };
+    }
+};
 
 /// `hitTest` of `targets`: those with `pointer-events: none` too, and the inert
 /// ones, for a debugger that asks for them.
-pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.HitTargets, allocator: std.mem.Allocator) ![]*runtime.Instance {
+pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.HitTargets, text_target: TextTarget, allocator: std.mem.Allocator) ![]*runtime.Instance {
     if (platform.capabilities.layout == .unsupported) {
         return allocator.alloc(*runtime.Instance, 0);
     } else {
@@ -560,7 +656,10 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
         // page inert and moves no box.
         var inert: focus.InertWalk = .{};
         for (nodes, 1..) |id, count| {
-            const node = dom.layout_source.nodeOf(document, id) orelse continue;
+            const found = dom.layout_source.nodeOf(document, id) orelse continue;
+            const is_text = if (dom.instance_bridge.getNodeBase(found)) |base| base.node_type == dom.NodeBase.TEXT_NODE else false;
+            const node = if (is_text) text_target.of(found) orelse continue else found;
+            if (std.mem.indexOfScalar(*runtime.Instance, out.items, node) != null) continue;
             if (isDrawn(node)) continue;
             if (targets == .pointer and count != nodes.len and inert.isInert(node)) continue;
             const is_hit = try drawnAt(node, x, y, targets, allocator, &out);

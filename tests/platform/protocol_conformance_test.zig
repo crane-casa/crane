@@ -123,8 +123,9 @@ test "conformance: the bound platform matches every operation" {
     // (6.9: where a caret stands in a text, and its line; GitHub #1067); 279 since
     // textRects (6.9: where some letters of a text are; GitHub #1145); 280 since
     // textMetrics (6.9: the metrics of the font that a text is measured with;
-    // GitHub #1207).
-    try testing.expectEqual(@as(usize, 280), count);
+    // GitHub #1207); 281 since measureText (6.9: how far the letters of a style
+    // go; GitHub #1167).
+    try testing.expectEqual(@as(usize, 281), count);
 }
 
 test "address space (6.11): this platform reserves, commits, decommits and releases" {

@@ -11,6 +11,7 @@ const URLRecord = @import("url_record").URLRecord;
 const trust = @import("referrer_policy").determine_referrer.isPotentiallyTrustworthyOrigin;
 const urlParts = @import("algorithms/csp_check.zig").urlParts;
 const Request = @import("internal/request.zig").InternalRequest;
+const address_space = @import("network/address_space.zig");
 const Allocator = std.mem.Allocator;
 const log = std.log.scoped(.mixed_content);
 
@@ -83,11 +84,39 @@ pub fn originRestrictsMixedContent(serialized: []const u8) bool {
     return std.mem.startsWith(u8, serialized, "https://");
 }
 
+/// Local Network Access 3.1.1, the step that "fetch" gets: a request to
+/// `http://192.168.1.1/` or `http://printer.local/`, whose host says that it
+/// is of the local network, has that as its target IP address space. Such a
+/// server has no certificate to offer, so mixed content's rules let the
+/// request go (3.2), and nobody has to believe the name: the connection must
+/// be to an address of that space (network/address_space.zig `Reach.named`).
+///
+/// Asked of a request that those rules hold back alone, which the
+/// specification does of each: a page of http://localhost may as well fetch
+/// from a `.local` name that has a public address.
+pub fn nameLocalTarget(request: *Request) error{OutOfMemory}!void {
+    if (!request.prohibits_mixed_security_contexts or request.target_address_space != null or request.destination == .document) return;
+    const url = request.currentUrl();
+    if (!std.mem.startsWith(u8, url, "http://") and !std.mem.startsWith(u8, url, "ws://")) return;
+    const parts = @import("cookiestore").RequestUrl.of(url) orelse return;
+    const overrides = if (request.network) |network| network.address_overrides else &.{};
+    if (address_space.ofHost(parts.host, portOf(url), overrides) == .local) request.target_address_space = .local;
+}
+
+/// The port of a serialized "http" or "ws" URL.
+fn portOf(url: []const u8) u16 {
+    const rest = url[std.mem.indexOf(u8, url, "://").? + 3 ..];
+    const authority = rest[0 .. std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len];
+    const colon = std.mem.lastIndexOfScalar(u8, authority, ':') orelse return 80;
+    return std.fmt.parseUnsigned(u16, authority[colon + 1 ..], 10) catch 80;
+}
+
 /// Mixed Content 4.1, called after UIR and before request blocking.
 /// Updates only the current URL; the request keeps its client snapshot.
 pub fn upgradeRequest(request: *Request) error{OutOfMemory}!void {
-    // 1.3-1.5. All of these conditions leave the request unchanged.
-    if (!request.prohibits_mixed_security_contexts) return;
+    // 1.3-1.5. All of these conditions leave the request unchanged. Local
+    // Network Access 3.2 adds one: a target on the local network.
+    if (!request.prohibits_mixed_security_contexts or request.target_address_space != null) return;
     switch (request.destination) {
         .image => if (request.initiator == .imageset) return,
         .audio, .video => {},
@@ -132,6 +161,10 @@ pub fn shouldBlockRequest(request: *const Request) error{OutOfMemory}!bool {
 pub fn shouldBlockRequestAt(request: *const Request, url: []const u8) error{OutOfMemory}!bool {
     // 1.1, 1.4. No mixed-content override (1.3) is configured by this UA.
     if (!request.prohibits_mixed_security_contexts or request.destination == .document) return false;
+    // Local Network Access 3.2: "request's target IP address space is local"
+    // is allowed; Chrome has "loopback" beside it, as a name of its own that a
+    // program on this machine is behind has no certificate either.
+    if (request.target_address_space != null) return false;
     // 1.2. A priori authenticated URLs are allowed.
     if (try isAPrioriAuthenticated(request.allocator, url)) return false;
     // 2. Blocked.
@@ -143,6 +176,8 @@ pub fn shouldBlockRequestAt(request: *const Request, url: []const u8) error{OutO
 pub fn shouldBlockResponse(request: *const Request, response_url: []const u8) error{OutOfMemory}!bool {
     // 1.1, 1.4. Top-level navigation remains allowed. No override (1.3).
     if (!request.prohibits_mixed_security_contexts or request.destination == .document) return false;
+    // It came from where the request said (Local Network Access 3.2).
+    if (request.target_address_space != null) return false;
     // 1.2. Authenticate the response, independently of the request's URL.
     if (try isAPrioriAuthenticated(request.allocator, response_url)) return false;
     // 2. Blocked.

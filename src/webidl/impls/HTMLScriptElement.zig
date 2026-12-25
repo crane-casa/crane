@@ -16,12 +16,8 @@ const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const HTMLScriptElement = interfaces.HTMLScriptElement;
 
-// DOM mutation seam, for the post-connection steps below.
 const dom_module = @import("dom");
 const instance_bridge = dom_module.instance_bridge;
-const NodeBase = dom_module.NodeBase;
-
-const log = std.log.scoped(.html_script_element);
 
 pub const State = HTMLScriptElement.State;
 
@@ -31,177 +27,33 @@ pub const ImplError = error{
     OutOfMemory,
 };
 
-// The script element's processing-model state - its type and result, and
-// the flags "prepare the script element" reads and sets - is defined in
-// html/script_element.zig, where html's processing model can see it too.
-// This impl keeps one per element (in its registry block, from when it is
-// needed to the element's end) and installs the hook that reaches it.
-const script_element_state = @import("html").script_element;
+// The script element's processing-model state - its type and result, and the
+// flags "prepare the script element" reads and sets - and the DOM's steps for
+// script elements are those of an SVG script too: html.script_element_owner's,
+// which keeps one state per element, from when it is needed to the element's
+// end.
+const Scripts = @import("html").script_element_owner.Owner(HTMLScriptElement, .html_script_element, .ofQuiet(Stepped, attributeChangeSteps, changesQuietly));
 
-/// The processing model's states of a Browser's script elements: those that a document may wait for (`scriptsDelayLoadEvent`).
-const Registry = runtime.InstanceRegistry(.html_script_element, script_element_state.State);
-
-/// Internal state for HTMLScriptElement: the script element's state, and this
-/// kind's DOM steps. Kept by value in the element's own State (runtime.OwnState).
-///
-/// Made when something is first written there (`getInternal`): a parser marks the element, it comes to a document, its script text
-/// is set, its async goes. A script that a page makes and gives its source has none yet.
-/// Spec: https://html.spec.whatwg.org/multipage/scripting.html#script-processing-model
-pub const InternalState = struct {
-    pub const embedded_in_state = true;
-    pub const plain_teardown: dom_module.plain_teardown.Level = .{ .ended_by = &endState };
-
-    /// "Force async" while the element has no `script`. A page says `script.async = true` of nearly every script it makes, and
-    /// of most it says nothing else before the element comes to a document.
-    force_async: bool = true,
-    /// The processing model's, 900 bytes of the Browser's arena, which `Registry` has. OWNED.
-    script: ?*script_element_state.State = null,
-
-    /// Its post-connection, children changed, removing and cloning steps, this
-    /// kind's own (dom.node_steps; lane ins653, [ruling ins653-8]): the script
-    /// element state is html's, so the steps are declared on this wrapper,
-    /// which only this kind has. A script element that becomes connected must
-    /// run "prepare the script element", and one whose children change may
-    /// too; a clone of one must not run again (its cloning steps copy
-    /// "already started", HTML 4.12.1.1).
-    pub const node_steps: dom_module.node_steps.Steps = .{
-        .post_connection = &scriptPostConnectionStepsCallback,
-        .children_changed = &scriptChildrenChangedCallback,
-        .children_changed_in_clone = .once,
-        .removing = &scriptRemovingStepsCallback,
-        .cloning = &cloningSteps,
-        .attribute_changed = .ofQuiet(Stepped, attributeChangeSteps, changesQuietly),
-    };
-};
-
-const Own = runtime.OwnState(State, InternalState);
-
-fn ownOf(instance: *runtime.Instance) ?*InternalState {
-    if (Own.get(instance)) |made| return made;
-    const own = Own.create(instance) catch return null;
-    own.* = .{};
-    return own;
-}
-
-/// The script element state of `instance`, made now where it has none - also what
-/// `script_element.of` answers, for html's script processing model. Null for
-/// what is no HTML script element, and without memory.
-fn getInternal(instance: *runtime.Instance) ?*script_element_state.State {
-    const own = ownOf(instance) orelse return null;
-    if (own.script) |made| return made;
-    const script = Registry.createIn(instance, runtime.arenaOf(instance)) catch return null;
-    script.* = .init(instance.ctx.allocator);
-    script.force_async = own.force_async;
-    own.script = script;
-    return script;
-}
-
-/// The same for a reader: null too while it has none, which is what a new one says beside its force async (`forcesAsync`).
-fn madeState(instance: *const runtime.Instance) ?*script_element_state.State {
-    return (Own.get(instance) orelse return null).script;
-}
-
-/// The element's force async, which is true at first.
-fn forcesAsync(instance: *const runtime.Instance) bool {
-    const own = Own.get(instance) orelse return true;
-    return if (own.script) |script| script.force_async else own.force_async;
-}
-
-/// "Set the element's force async to false".
-fn clearForceAsync(instance: *runtime.Instance) void {
-    const own = ownOf(instance) orelse return;
-    if (own.script) |script| script.force_async = false else own.force_async = false;
-}
-
-fn isHtmlScript(instance: *const runtime.Instance) bool {
-    return instance.stateAs(State) != null;
-}
+pub const InternalState = Scripts.InternalState;
 
 /// The hooks this type owns (src/dom), installed once, at process start,
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
-    // Its states left at its Browser's end (Browser.deinit).
-    @import("dom").teardown_sweeps.install(.script_elements, &sweepRemaining);
-    // html's script processing model reaches its state.
-    script_element_state.install(.{ .state = &getInternal });
+    Scripts.install(.html);
     @import("html").script_execution.installFetchHooks();
     // And a connected one whose src is set prepares itself again.
     dom_module.attribute_change_steps.install("script", InternalState.node_steps.attribute_changed.?);
-    // The parsers set its parser document, force async and already started.
-    dom_module.script_elements.install(.{
-        .mark_parser_inserted = &markParserInsertedStep,
-        .mark_already_started = &markAlreadyStartedStep,
-        .clear_force_async = &clearForceAsyncStep,
-        .set_intended_document = &setIntendedDocumentStep,
-        .clear_parser_document = &clearParserDocumentStep,
-        .script_text = &scriptTextStep,
-        .delays_load_event = &scriptsDelayLoadEvent,
-    });
-}
-
-/// HTML script processing model: a true delaying flag delays the
-/// preparation-time document, even after the element is moved or removed.
-fn scriptsDelayLoadEvent(document: *runtime.Instance) bool {
-    const generation = runtime.SlabAllocator.generationOf(document);
-    // The document's Browser's script elements.
-    var entries = Registry.iterator(runtime.BrowserScope.ofInstance(document)) orelse return false;
-    while (entries.next()) |entry| {
-        const internal = entry.internal;
-        if (internal.delaying_the_load_event and internal.preparation_time_document == document and
-            internal.preparation_time_document_generation == generation) return true;
-    }
-    return false;
-}
-
-/// dom.script_elements: the element's script text (Trusted Types 4.1.2.1).
-fn scriptTextStep(element: *runtime.Instance) ?*dom_module.script_elements.ScriptText {
-    const internal = getInternal(element) orelse return null;
-    return &internal.script_text;
 }
 
 /// HTMLScriptElement's own teardown: the generated chain runs HTMLElement's after it.
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    if (endState(instance)) return;
-    // Erase borrowed membership before this element's identity can end.
-    dom_module.document_rendering.unblock(instance);
-    script_element_state.forgetQueueMembership(instance);
-    const own = Own.get(instance).?;
-    own.script.?.deinit();
-    own.script = null;
-    // The registry owns the block, so this returns it to the arena.
-    Registry.remove(instance);
-    Own.remove(instance);
-}
-
-/// The end of a state that no document knows of (dom.plain_teardown.Level.ended_by). False, and nothing done, for one with the processing
-/// model's: a document's lists of scripts or its render-blocking set may name the element.
-fn endState(instance: *runtime.Instance) bool {
-    const own = Own.get(instance) orelse return true;
-    if (own.script != null) return false;
-    Own.remove(instance);
-    return true;
+    Scripts.deinitOwn(instance);
 }
 
 /// Constructor implementation
 /// This is called when the interface is constructed from JavaScript
 pub fn call_constructor(instance: *runtime.Instance) !void {
     _ = instance;
-}
-
-// =============================================================================
-// Script element state, as this impl's own steps read it
-// =============================================================================
-
-/// Whether the script is parser-inserted: its parser document is not null.
-fn isParserInserted(instance: *runtime.Instance) bool {
-    const internal = madeState(instance) orelse return false;
-    return internal.parser_document != null;
-}
-
-/// The script's already started flag.
-fn hasAlreadyStarted(instance: *runtime.Instance) bool {
-    const internal = madeState(instance) orelse return false;
-    return internal.already_started;
 }
 
 // =============================================================================
@@ -264,7 +116,7 @@ pub fn get_async(instance: *runtime.Instance) anyerror!bool {
     // asynchronously or not. If the element's "force async" flag is set, then,
     // on getting, the async IDL attribute must return true, and on setting,
     // the "force async" flag must first be unset...
-    if (forcesAsync(instance)) return true;
+    if (Scripts.forcesAsync(instance)) return true;
     return hasBooleanAttribute(instance, "async");
 }
 
@@ -351,7 +203,7 @@ pub fn set_src(instance: *runtime.Instance, value: typedefs.TrustedScriptURLOrUS
 /// Spec: https://html.spec.whatwg.org/multipage/scripting.html#dom-script-async
 pub fn set_async(instance: *runtime.Instance, value: bool) anyerror!void {
     // Per spec: On setting, the "force async" flag must first be unset...
-    clearForceAsync(instance);
+    Scripts.clearForceAsync(instance);
     try setBooleanAttribute(instance, "async", value);
 }
 
@@ -403,13 +255,13 @@ pub fn set_text(instance: *runtime.Instance, value: typedefs.TrustedScriptOrDOMS
 
     // Still cached, because `get_text` reads the cache and `runClassicScript`
     // takes its source from it rather than re-walking the children.
-    if (getInternal(instance)) |internal| try internal.cacheSourceText(compliant);
+    if (Scripts.stateOf(instance)) |state| try state.cacheSourceText(compliant);
 }
 
 /// Trusted Types 4.1.2.1: set the script text slot to a copy of `text`.
 fn setScriptText(instance: *runtime.Instance, text: []const u8) !void {
-    const internal = getInternal(instance) orelse return;
-    try internal.script_text.set(instance.ctx.allocator, text);
+    const state = Scripts.stateOf(instance) orelse return;
+    try state.script_text.set(instance.ctx.allocator, text);
 }
 
 /// Getter for innerText - Trusted Types 4.1.2.2: "Return the result of
@@ -503,174 +355,8 @@ pub fn call_static_supports(instance: *runtime.Instance, @"type": runtime.DOMStr
 // =============================================================================
 
 // =============================================================================
-// Post-connection steps
+// Attribute change steps
 // =============================================================================
-
-/// HTML 3.1.6: becoming browsing-context disconnected unblocks rendering.
-/// The DOM invokes this for every shadow-including descendant, after clearing
-/// connectedness and before adoption changes the node document.
-fn scriptRemovingStepsCallback(node: *NodeBase, _: ?*NodeBase) bool {
-    // The remove algorithm invokes these steps after detaching the subtree.
-    // A cached flag must not suppress cleanup for a shadow-tree descendant.
-    // State-preserving moves invoke moving steps instead of this callback.
-    if (node.node_type != 1) return false;
-    const instance_ptr = instance_bridge.getInstance(node) orelse return false;
-    const instance: *runtime.Instance = @ptrCast(@alignCast(instance_ptr));
-    if (!isHtmlScript(instance)) return false;
-    if (madeState(instance) != null) dom_module.document_rendering.unblock(instance);
-    return true;
-}
-
-/// The script element's HTML element post-connection steps.
-///
-/// Spec: https://html.spec.whatwg.org/multipage/scripting.html#script-processing-model
-/// Step 1 returns for a parser-inserted script. Step 2 prepares the element.
-/// This phase follows the parent's children changed steps and the whole
-/// insertion batch, as WebKit ScriptElement::postConnectionSteps does:
-/// https://github.com/WebKit/WebKit/blob/main/Source/WebCore/dom/ScriptElement.cpp
-///
-/// The parser is excluded exactly as the spec excludes it: both tree-building
-/// paths set the parser document on the element *before* appending it
-/// (`dom_tree_adapter.createElementNode` and `HTMLParser.createDomNodeFromTreeNode`),
-/// so `isParserInserted` is already true by the time this runs for them. That
-/// matters: the parser appends the script element while it is still empty,
-/// then prepares it at the end tag after adding its text children.
-fn scriptPostConnectionStepsCallback(node: *NodeBase) bool {
-    // ELEMENT_NODE only.
-    if (node.node_type != 1) return false;
-
-    // HTML element post-connection steps run only while the element is still
-    // connected. An earlier script in the atomically inserted batch may have
-    // removed this one before its turn.
-    if (!node.is_connected) return false;
-
-    const instance_ptr = instance_bridge.getInstance(node) orelse return false;
-    const instance: *runtime.Instance = @ptrCast(@alignCast(instance_ptr));
-    // Only an HTML script element: an SVG script's steps are
-    // SVGScriptElement's.
-    if (!isHtmlScript(instance)) return false;
-
-    // Prepare step 1 short-circuits on already started, and the parser owns its
-    // own elements. Checking both here keeps a re-insertion from paying for a
-    // full prepare that would return immediately anyway.
-    if (hasAlreadyStarted(instance)) return false;
-    if (isParserInserted(instance)) return false;
-
-    const allocator = instance.ctx.allocator;
-    _ = prepareScriptElement(allocator, instance) catch |err| {
-        // A script that fails to prepare is not a document that fails to load.
-        log.debug("post-connection steps: prepare failed: {}", .{err});
-    };
-    return true;
-}
-
-/// The script element's children changed steps.
-///
-/// Spec: https://html.spec.whatwg.org/multipage/scripting.html#script-processing-model
-/// "script children changed steps given changedNode are:
-///  1. If the script element is not connected, then return.
-///  2. Run the script HTML element post-connection steps, given changedNode."
-/// and those steps are "1. If insertedNode is parser-inserted, then return.
-/// 2. Prepare the script element given insertedNode."
-///
-/// This is how a script that was connected while EMPTY - so preparing it
-/// returned at step 6 without setting already started - runs once text is put
-/// in it: `s.append("code")`, `s.textContent = "code"`, or a Text child's data
-/// changing (DOM "replace data" runs the parent's children changed steps).
-fn scriptChildrenChangedCallback(parent: *NodeBase, change: dom_module.mutation.ChildrenChange) bool {
-    // Golden rule 2: all three browsers skip pure child removal. DOM
-    // issues 808/1261 and HTML 10188/4354 track this difference from the
-    // current text; insertion and CharacterData replacement still prepare.
-    // A child moved in or out by DOM "move" prepares nothing either: the
-    // move runs no children changed steps in the standard, and the two
-    // shipping browsers that notify on a move skip the script for it -
-    // Blink's HTMLScriptElement::ChildrenChanged does not call the loader
-    // while Document::StatePreservingAtomicMoveInProgress, Gecko's
-    // ScriptElement::ContentInserted returns when aInfo.mOldParent is set
-    // (dom/nodes/moveBefore/script-move-before.html).
-    if (change == .removed or change == .moved) return false;
-    if (parent.node_type != 1) return false;
-    // Step 1.
-    if (!parent.is_connected) return false;
-
-    const instance_ptr = instance_bridge.getInstance(parent) orelse return false;
-    const instance: *runtime.Instance = @ptrCast(@alignCast(instance_ptr));
-    // Only an HTML script element: an SVG script's steps are
-    // SVGScriptElement's.
-    if (!isHtmlScript(instance)) return false;
-
-    // Prepare step 1 returns for an already-started script; checking it here
-    // keeps every text edit of a script that has run from paying for a call.
-    if (hasAlreadyStarted(instance)) return false;
-    // Post-connection step 1.
-    if (isParserInserted(instance)) return false;
-
-    _ = prepareScriptElement(instance.ctx.allocator, instance) catch |err| {
-        log.debug("children changed steps: prepare failed: {}", .{err});
-    };
-    return true;
-}
-
-/// HTML § 4.12.1.1: "The cloning steps for script elements given node, copy,
-/// and subtree are to set copy's already started to node's already started."
-///
-/// Spec: https://html.spec.whatwg.org/multipage/scripting.html#script-processing-model
-///
-/// Without them a clone of a script that has run is a script that has not, and
-/// inserting it runs the source again: `document.cloneNode(true)` from a page's
-/// own script re-ran that script, which cloned the document again, forever.
-fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool) anyerror!bool {
-    _ = subtree;
-    // A script's alone (its kind's own step; the Debug audit calls it for every other
-    // node and requires false).
-    if (!isHtmlScript(node)) return false;
-    // A copy has not started: nothing to say to it of one that has not.
-    if (hasAlreadyStarted(node)) (getInternal(copy) orelse return error.OutOfMemory).already_started = true;
-    return true;
-}
-
-/// dom.script_elements: "Set the element's parser document to the Document"
-/// and - the parser's script target document being null or its Document -
-/// "set the element's intended document to" it, "and set the element's
-/// force async to false" ("in head", a script start tag, steps 2-4).
-fn markParserInsertedStep(element: *runtime.Instance, parser_document: *runtime.Instance) void {
-    const internal = getInternal(element) orelse return;
-    internal.parser_document = parser_document;
-    internal.intended_document = parser_document;
-    internal.intended_document_generation = runtime.SlabAllocator.generationOf(parser_document);
-    internal.force_async = false;
-}
-
-/// dom.script_elements: the element's parser document - and intended
-/// document - set to null when it is `document`, a Document going before
-/// the element (a streaming parser's private one).
-fn clearParserDocumentStep(element: *runtime.Instance, document: *runtime.Instance) void {
-    const internal = madeState(element) orelse return;
-    if (internal.parser_document == document) internal.parser_document = null;
-    if (internal.intended_document == document) internal.intended_document = null;
-}
-
-/// dom.script_elements: "set the element's intended document to the
-/// parser's script target document" (step 3, a streaming parser that runs
-/// scripts).
-fn setIntendedDocumentStep(element: *runtime.Instance, document: *runtime.Instance) void {
-    const internal = getInternal(element) orelse return;
-    internal.intended_document = document;
-    internal.intended_document_generation = runtime.SlabAllocator.generationOf(document);
-}
-
-/// dom.script_elements: "set the element's force async to false", with no
-/// parser document (the fragment parser's Fragment scripting mode).
-fn clearForceAsyncStep(element: *runtime.Instance) void {
-    if (isHtmlScript(element)) clearForceAsync(element);
-}
-
-/// dom.script_elements: "set the script element's already started to true"
-/// (the HTML fragment parsing algorithm's scripts).
-fn markAlreadyStartedStep(element: *runtime.Instance) void {
-    const internal = getInternal(element) orelse return;
-    internal.already_started = true;
-}
 
 /// The attributes `attributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
 const Stepped = enum { blocking, async, src };
@@ -681,7 +367,7 @@ fn changesQuietly(instance: *runtime.Instance, name: Stepped) bool {
     return switch (name) {
         .async => true,
         .src => !(instance_bridge.getNodeBase(instance) orelse return false).is_connected,
-        .blocking => madeState(instance) == null,
+        .blocking => Scripts.madeState(instance) == null,
     };
 }
 
@@ -708,7 +394,7 @@ fn changesQuietly(instance: *runtime.Instance, name: Stepped) bool {
 fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, old_value: ?[]const u8, value: ?[]const u8) void {
     // Installed for the local name "script", which an SVG script shares; the
     // steps are the HTML script element's.
-    if (!isHtmlScript(element)) return;
+    if (!Scripts.is(element)) return;
 
     // Step 1, "If namespace is not null, then return": the names of `Stepped` are in none.
 
@@ -722,72 +408,12 @@ fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, old_value: ?[
     }
 
     if (name == .async and old_value == null and value != null) {
-        clearForceAsync(element);
+        Scripts.clearForceAsync(element);
     }
 
     // Step 2, for a src that is set.
     if (name != .src or value == null) return;
     if (!(interfaces.Node.get_isConnected(element) catch false)) return;
-    // The post-connection steps: step 1 returns for a parser-inserted script,
-    // and prepare step 1 for one that has started.
-    if (isParserInserted(element)) return;
-    if (hasAlreadyStarted(element)) return;
-    _ = prepareScriptElement(element.ctx.allocator, element) catch |err| {
-        log.debug("attribute change steps: prepare failed: {}", .{err});
-    };
-}
-
-/// Prepare the script element
-/// Spec: https://html.spec.whatwg.org/multipage/scripting.html#prepare-the-script-element
-///
-/// This is the main entry point for script preparation. It determines the script type,
-/// validates preconditions, and either immediately executes (for inline classic scripts)
-/// or queues the script for later execution.
-///
-/// Returns true if the script was prepared successfully and may need execution,
-/// false if preparation was aborted.
-pub fn prepareScriptElement(
-    allocator: std.mem.Allocator,
-    script_element: *runtime.Instance,
-) ScriptExecutionError!bool {
-    // Import the script_execution module from html module
-    const html = @import("html");
-    return html.script_execution.prepareScriptElement(allocator, script_element);
-}
-
-/// Execute the script element
-/// Spec: https://html.spec.whatwg.org/multipage/scripting.html#execute-the-script-element
-///
-/// Executes the prepared script using V8.
-pub fn executeScriptElement(
-    allocator: std.mem.Allocator,
-    script_element: *runtime.Instance,
-) ScriptExecutionError!void {
-    // Import the script_execution module from html module
-    const html = @import("html");
-    return html.script_execution.executeScriptElement(allocator, script_element);
-}
-
-/// Script execution error type
-pub const ScriptExecutionError = error{
-    InvalidScriptElement,
-    ScriptingDisabled,
-    DocumentMismatch,
-    ParseError,
-    NetworkError,
-    SecurityError,
-    AlreadyStarted,
-    NotConnected,
-    OutOfMemory,
-};
-
-/// dom.teardown_sweeps: at its Browser's end, every HTMLScriptElement state still in
-/// `scope`'s table - an orphan's no teardown reached - frees what it owns.
-fn sweepRemaining(scope: *runtime.BrowserScope) void {
-    if (Registry.iterator(scope)) |first| {
-        // No element names a state that is gone.
-        var entries = first;
-        while (entries.next()) |entry| Own.remove(@ptrCast(@alignCast(entry.instance)));
-    }
-    Registry.deinitAllAndClear(scope);
+    // The post-connection steps.
+    Scripts.prepareUnlessParsers(element);
 }

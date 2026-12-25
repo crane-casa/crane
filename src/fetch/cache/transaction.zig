@@ -510,6 +510,7 @@ pub const Transaction = struct {
             .partition = self.partition,
             .url = self.url,
             .credentialed = self.credentialed,
+            .address_space = response.address_space,
             .status = response.status,
             .status_message = response.status_message,
             .headers = response.header_list.iterator(),
@@ -910,6 +911,7 @@ fn responseOf(allocator: Allocator, stored: *const StoredResponse, request: *con
     errdefer response.deinit();
     try response.addUrl(request.currentUrl());
     response.status = stored.status;
+    response.address_space = stored.address_space;
     if (stored.status_message.len > 0) try response.setStatusMessage(stored.status_message);
     for (stored.headers) |h| try response.header_list.append(h.name, h.value);
     // The body's source is its own bytes, never the stored response's: the

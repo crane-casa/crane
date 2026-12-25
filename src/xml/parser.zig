@@ -33,6 +33,14 @@
 //! returned from `parse`. Slices passed to them are valid only during the
 //! call.
 //!
+//! A sink may ask for a pause while it is called (`Parser.pause`): the parser
+//! then stops before the next thing in the document, and `proceed` reads on
+//! from there, now or in another task. What it stands in is in its own lists,
+//! not on the native stack, so a pause costs nothing and holds nothing - as
+//! expat's XML_StopParser, which Gecko's nsExpatDriver uses for the same end;
+//! Blink and WebKit let libxml2 read on, and queue what it reports
+//! (XMLDocumentParser::pending_callbacks_).
+//!
 //!   xmlDeclaration(XmlDeclaration)
 //!   doctype(name, public_id, system_id)  ("" for an absent identifier)
 //!   startElement(Name, []const Attribute)
@@ -90,6 +98,15 @@ pub const Failure = struct {
     position: Position,
     /// Valid until the next parse or `deinit`.
     message: []const u8,
+};
+
+/// What `Parser.proceed` came to.
+pub const Outcome = union(enum) {
+    /// The document is well-formed, and read to its end.
+    ended,
+    /// The sink asked for a pause: there is more to read.
+    paused,
+    failed: Failure,
 };
 
 /// HTML §14.2: the public identifiers whose DTD declares the HTML named
@@ -245,6 +262,13 @@ pub const Parser = struct {
     seen_doctype: bool = false,
     line_offset: usize = 0,
     line_count: u32 = 1,
+    /// What `proceed` reads next.
+    phase: Phase = .start,
+    /// The sink asked for a pause.
+    pausing: bool = false,
+
+    /// The parts of a document, in their order ([1] document).
+    const Phase = enum { start, prolog, content, epilog };
 
     pub fn init(allocator: Allocator, options: Options) Parser {
         return .{ .allocator = allocator, .options = options, .arena = std.heap.ArenaAllocator.init(allocator) };
@@ -287,12 +311,25 @@ pub const Parser = struct {
         self.seen_doctype = false;
         self.line_offset = 0;
         self.line_count = 1;
+        self.phase = .start;
+        self.pausing = false;
     }
 
     /// Parse the document `input` (UTF-8), reporting it to `sink`. Returns
     /// null for a well-formed document, or its first error. An error the
     /// sink returns, or running out of memory, is returned as an error.
     pub fn parse(self: *Parser, input: []const u8, sink: anytype) anyerror!?Failure {
+        try self.begin(input);
+        while (true) switch (try self.proceed(sink)) {
+            .ended => return null,
+            .paused => {},
+            .failed => |failure| return failure,
+        };
+    }
+
+    /// Start on the document `input` (UTF-8), which is BORROWED until the
+    /// last `proceed`.
+    pub fn begin(self: *Parser, input: []const u8) Allocator.Error!void {
         self.reset();
         // XML §2.11: every CR LF pair and every CR not followed by LF is
         // passed on as one LF.
@@ -310,11 +347,23 @@ pub const Parser = struct {
         }
         self.expansion_limit = self.options.max_entity_expansion orelse (10 * 1024 * 1024 + 5 * text.len);
         try self.frames.append(self.allocator, .{ .cursor = .{ .text = text } });
-        self.document(sink) catch |err| switch (err) {
-            error.WellFormedness => return .{ .position = self.position(self.failure_offset), .message = self.message.items },
+    }
+
+    /// Read on, reporting to `sink`, until the document ends, or its first
+    /// error, or the sink asks for a pause. Errors as `parse`'s.
+    pub fn proceed(self: *Parser, sink: anytype) anyerror!Outcome {
+        self.pausing = false;
+        const ended = self.document(sink) catch |err| switch (err) {
+            error.WellFormedness => return .{ .failed = .{ .position = self.position(self.failure_offset), .message = self.message.items } },
             else => return err,
         };
-        return null;
+        return if (ended) .ended else .paused;
+    }
+
+    /// For the sink, while the parser calls it: stop before the next thing in
+    /// the document.
+    pub fn pause(self: *Parser) void {
+        self.pausing = true;
     }
 
     // ------------------------------------------------------------------
@@ -343,6 +392,20 @@ pub const Parser = struct {
         return .{ .line = line, .column = column };
     }
 
+    /// Where the document's cursor stands: for the sink at a start tag, just
+    /// past it. The line is found from the last one, the column from the
+    /// line's start.
+    pub fn place(self: *Parser) Position {
+        const cur = self.doc();
+        const line_number = self.lineAt();
+        const line_start = if (std.mem.lastIndexOfScalar(u8, cur.text[0..cur.pos], '\n')) |newline| newline + 1 else 0;
+        var column: u32 = 1;
+        for (cur.text[line_start..cur.pos]) |b| {
+            if (b & 0xC0 != 0x80) column += 1;
+        }
+        return .{ .line = line_number, .column = column };
+    }
+
     /// The line of the document cursor, counted on from the last call (the
     /// cursor only moves forward), so naming each element's line is linear.
     fn lineAt(self: *Parser) u32 {
@@ -367,45 +430,66 @@ pub const Parser = struct {
     // ------------------------------------------------------------------
     // [1] document ::= prolog element Misc*
 
-    fn document(self: *Parser, sink: anytype) anyerror!void {
-        const cur = self.doc();
-        // A byte order mark is not part of the document.
-        if (cur.startsWith("\xEF\xBB\xBF")) cur.pos = 3;
-        // [23] XMLDecl, only at the very start.
-        if (cur.startsWith("<?xml") and cur.text.len > cur.pos + 5 and isSpaceByte(cur.text[cur.pos + 5])) {
-            try self.xmlDeclaration(sink);
-        }
-        // [22] prolog ::= XMLDecl? Misc* (doctypedecl Misc*)?
-        while (true) {
-            _ = cur.skipSpace();
-            if (cur.eof()) return self.fail("Document is empty", .{});
-            if (cur.startsWith("<!--")) {
-                try self.comment(sink);
-            } else if (cur.startsWith("<?")) {
-                try self.processingInstruction(sink);
-            } else if (cur.startsWith("<!DOCTYPE")) {
-                if (self.seen_doctype) return self.fail("Extra content at the end of the document", .{});
-                try self.doctype(sink);
-            } else if (cur.peek() == '<') {
-                break;
-            } else {
-                return self.fail("Start tag expected, '<' not found", .{});
-            }
-        }
-        try self.content(sink);
-        // Misc* after the root element. (Entity frames may have moved the
-        // frame list: take the document's cursor afresh.)
-        const after = self.doc();
-        while (true) {
-            _ = after.skipSpace();
-            if (after.eof()) return;
-            if (after.startsWith("<!--")) {
-                try self.comment(sink);
-            } else if (after.startsWith("<?")) {
-                try self.processingInstruction(sink);
-            } else {
-                return self.fail("Extra content at the end of the document", .{});
-            }
+    /// Whether the end of the document is reached: not when the sink asked for a pause.
+    fn document(self: *Parser, sink: anytype) anyerror!bool {
+        reading: switch (self.phase) {
+            .start => {
+                const cur = self.doc();
+                // A byte order mark is not part of the document.
+                if (cur.startsWith("\xEF\xBB\xBF")) cur.pos = 3;
+                self.phase = .prolog;
+                // [23] XMLDecl, only at the very start.
+                if (cur.startsWith("<?xml") and cur.text.len > cur.pos + 5 and isSpaceByte(cur.text[cur.pos + 5])) {
+                    try self.xmlDeclaration(sink);
+                }
+                continue :reading .prolog;
+            },
+            // [22] prolog ::= XMLDecl? Misc* (doctypedecl Misc*)?
+            .prolog => {
+                const cur = self.doc();
+                while (true) {
+                    if (self.pausing) return false;
+                    _ = cur.skipSpace();
+                    if (cur.eof()) return self.fail("Document is empty", .{});
+                    if (cur.startsWith("<!--")) {
+                        try self.comment(sink);
+                    } else if (cur.startsWith("<?")) {
+                        try self.processingInstruction(sink);
+                    } else if (cur.startsWith("<!DOCTYPE")) {
+                        if (self.seen_doctype) return self.fail("Extra content at the end of the document", .{});
+                        try self.doctype(sink);
+                    } else if (cur.peek() == '<') {
+                        break;
+                    } else {
+                        return self.fail("Start tag expected, '<' not found", .{});
+                    }
+                }
+                self.phase = .content;
+                try self.startTag(sink);
+                continue :reading .content;
+            },
+            .content => {
+                if (!try self.content(sink)) return false;
+                self.phase = .epilog;
+                continue :reading .epilog;
+            },
+            // Misc* after the root element. (Entity frames may have moved the
+            // frame list: take the document's cursor afresh.)
+            .epilog => {
+                const after = self.doc();
+                while (true) {
+                    if (self.pausing) return false;
+                    _ = after.skipSpace();
+                    if (after.eof()) return true;
+                    if (after.startsWith("<!--")) {
+                        try self.comment(sink);
+                    } else if (after.startsWith("<?")) {
+                        try self.processingInstruction(sink);
+                    } else {
+                        return self.fail("Extra content at the end of the document", .{});
+                    }
+                }
+            },
         }
     }
 
@@ -893,9 +977,11 @@ pub const Parser = struct {
     // ------------------------------------------------------------------
     // [39] element, [43] content
 
-    fn content(self: *Parser, sink: anytype) anyerror!void {
-        try self.startTag(sink);
+    /// What is in the root element, whose start tag is read. Whether its end
+    /// is reached.
+    fn content(self: *Parser, sink: anytype) anyerror!bool {
         while (self.elements.items.len > 0) {
+            if (self.pausing) return false;
             const frame = &self.frames.items[self.frames.items.len - 1];
             const cur = &frame.cursor;
             if (cur.eof()) {
@@ -918,6 +1004,7 @@ pub const Parser = struct {
             }
         }
         try self.flushText(sink);
+        return true;
     }
 
     fn markup(self: *Parser, sink: anytype) anyerror!void {

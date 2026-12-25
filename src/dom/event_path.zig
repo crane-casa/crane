@@ -284,7 +284,21 @@ pub fn mayBeHeard(target: *runtime.Instance, event_type: []const u8) bool {
 
 /// `mayBeHeard` for a type that is looked up already.
 pub fn mayHear(target: *runtime.Instance, event_type: *const event_listener_types.Key) bool {
-    const hears = event_listener_types.hears;
+    return mayMeet(target, event_type, .hears);
+}
+
+/// Whether a listener on the way of such an event may cancel it: one whose passive is false (DOM 2.8 "Observing event listeners"). No and
+/// yes are as `mayBeHeard`'s.
+pub fn mayBeCanceled(target: *runtime.Instance, event_type: *const event_listener_types.Key) bool {
+    return mayMeet(target, event_type, .blocks);
+}
+
+/// Whether one of the targets that an event of `event_type` at `target` comes by answers yes to `question` (event_listener_types).
+inline fn mayMeet(target: *runtime.Instance, event_type: *const event_listener_types.Key, comptime question: enum { hears, blocks }) bool {
+    const hears = switch (question) {
+        .hears => event_listener_types.hears,
+        .blocks => event_listener_types.blocks,
+    };
     // A target that is no node has no parent, but for IndexedDB's chain.
     var node = instance_bridge.getNodeBase(@ptrCast(target)) orelse return hears(target, event_type) or indexeddb.getTheParent(target) != null;
     while (true) {
