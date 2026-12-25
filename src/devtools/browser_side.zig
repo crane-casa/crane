@@ -42,6 +42,7 @@ const fetch_observer = @import("fetch_observer.zig");
 const contexts = @import("contexts.zig");
 const log_domain = @import("domains/log.zig");
 const page_domain = @import("domains/page.zig");
+const downloads_domain = @import("domains/downloads.zig");
 const fetch_interception = @import("fetch_interception.zig");
 const held_commands = @import("held_commands.zig");
 const protocol = @import("protocol/root.zig");
@@ -76,6 +77,8 @@ pub const TargetEvent = union(enum) {
     dialog_opening: struct { tab: host_bridge.TabId, answer: host_bridge.DialogAnswer },
     /// The tab's dialog closed (whoever answered it).
     dialog_closed: struct { tab: host_bridge.TabId },
+    /// A download of a page began, went on or ended. OWNED by the event.
+    download: *downloads_domain.Change,
     /// The Browser crashed (host_events `crashed`; GH #418): every tab of it
     /// is gone. The devtools thread marks its page targets crashed and tells
     /// their sessions and discoverers (Inspector.targetCrashed,
@@ -478,7 +481,10 @@ pub const BrowserSide = struct {
             // Lane cdph's dialog events (named, so this compiles before they
             // exist): the devtools thread keeps the open dialog's answer.
             inline else => |payload, tag| {
-                if (comptime std.mem.eql(u8, @tagName(tag), "dialog_opening")) {
+                if (comptime std.mem.eql(u8, @tagName(tag), "download")) {
+                    const change = downloads_domain.Change.copy(self.allocator, payload) catch return;
+                    self.sink.post(self.sink.context, self, .{ .download = change });
+                } else if (comptime std.mem.eql(u8, @tagName(tag), "dialog_opening")) {
                     self.sink.post(self.sink.context, self, .{ .dialog_opening = .{ .tab = payload.tab, .answer = payload.answer } });
                 } else if (comptime std.mem.eql(u8, @tagName(tag), "dialog_closed")) {
                     self.sink.post(self.sink.context, self, .{ .dialog_closed = .{ .tab = payload.tab } });
