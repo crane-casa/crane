@@ -978,8 +978,11 @@ pub fn hitTest(element: *Instance, x: f64, y: f64) *Instance {
 /// What of `element` is at that point: the button of a row, the rectangle of a
 /// drawing, a part of its shadow tree, or what a frame in it shows. Null where
 /// nothing of it is: what else is there does not take the pointer from the
-/// element that a client named, since where boxes are is an approximation.
+/// element that a client named, since where boxes are is an approximation. Nor
+/// does what is in a select: its button is inert (HTML 4.10.7), and its picker opens
+/// beside it, which Crane does not lay out there.
 fn insideAt(element: *Instance, x: f64, y: f64) ?*Instance {
+    if (form_associated.isSelect(element)) return null;
     const document = nodeDocument(element) orelse return null;
     const centre = pointer_point.centreOf(element) orelse return null;
     const at = centre.plus(.{ .x = x, .y = y }).minus(pointer_point.viewportOrigin(document));
