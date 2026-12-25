@@ -342,7 +342,12 @@ pub fn runEngineTasks(agent: *Agent) bool {
 }
 pub fn nextEngineTaskDelay(agent: *Agent) ?u64 {
     var delay: u64 = undefined;
-    return if (ffi.v8_Isolate_NextForegroundTaskDelay(isolateOf(agent), &delay)) delay else null;
+    const posted: ?u64 = if (ffi.v8_Isolate_NextForegroundTaskDelay(isolateOf(agent), &delay)) delay else null;
+    // What the agent's last tasks dropped is collected when it has rested (young_rounds.zig). (Not of a killed agent, whose tasks run no
+    // more.)
+    const rest = @import("young_rounds.zig").untilRest(isolateOf(agent)) orelse return posted;
+    if (protocol_agents.memoryLimitExceeded(isolateOf(agent))) return posted;
+    return @min(rest, posted orelse rest);
 }
 
 /// A realm's agent is its isolate (context_manager records it so).

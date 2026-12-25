@@ -202,6 +202,37 @@ test "node650: objects that are no nodes count as nodes do" {
     try testing.expectEqual(before + 1, collections(&page));
 }
 
+test "node650: an agent rests from the first time that its loop has nothing to do on, until its objects are others, and is looked at once" {
+    const rounds = v8.young_rounds;
+    const least = rounds.least_at_rest;
+    var pace: rounds.Pace = .{};
+    var now: u64 = 7;
+    // For a little nobody comes back.
+    try testing.expectEqual(@as(?u64, null), pace.untilRest(least - 1, now));
+    try testing.expect(!pace.hasRested(least - 1, now + rounds.rest_ns));
+    try testing.expectEqual(@as(?u64, rounds.rest_ns), pace.untilRest(least, now));
+    // The loop turns on the way, and asks again.
+    try testing.expectEqual(@as(?u64, rounds.rest_ns - 3), pace.untilRest(least, now + 3));
+    try testing.expect(!pace.hasRested(least, now + rounds.rest_ns - 1));
+    // A task made more: from there.
+    now += 50;
+    try testing.expectEqual(@as(?u64, rounds.rest_ns), pace.untilRest(least + 100, now));
+    try testing.expect(!pace.hasRested(least, now + rounds.rest_ns));
+    try testing.expectEqual(@as(?u64, 0), pace.untilRest(least + 100, now + rounds.rest_ns + 5));
+    try testing.expect(pace.hasRested(least + 100, now + rounds.rest_ns + 5));
+    pace.looked();
+    // It lives, and is not asked about again, however long that takes.
+    try testing.expectEqual(@as(?u64, null), pace.untilRest(least + 100, now + 9 * rounds.rest_ns));
+    try testing.expect(!pace.hasRested(least + 100, now + 9 * rounds.rest_ns));
+    try testing.expectEqual(@as(?u64, rounds.rest_ns), pace.untilRest(least + 200, now + 9 * rounds.rest_ns));
+    // Where young collections find little dead, none comes at rest.
+    pace.ask(.{ .collection = 1, .nodes = 100, .grown = 80, .others_died = 0 });
+    try testing.expect(!pace.mayAsk(1, 100));
+    try testing.expectEqual(@as(?u64, null), pace.untilRest(most_of_all, now));
+}
+
+const most_of_all = v8.young_rounds.most_grown - 1;
+
 /// The event loop turns, and waits for as long as the engine says, until the engine has had a young collection. False: it says that it has
 /// nothing to come back for, and the loop sleeps.
 fn collectsAtRest(page: *Page) !bool {

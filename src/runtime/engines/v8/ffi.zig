@@ -3985,6 +3985,8 @@ pub extern fn v8_Isolate_NextForegroundTaskDelay(isolate: *Isolate, nanoseconds:
 /// `most` bytes since the last collection (young_rounds.zig). `grown`: how much of that its nodes are. Whether V8 had a task of one
 /// waiting, which ran: what became of the agent's other objects is written to `others` then.
 pub extern fn v8_Isolate_RunYoungCollection(isolate: *Isolate, grown: usize, most: usize, others: ?*YoungCollection) bool;
+/// What the agent's objects that are no nodes hold which were made since the last collection. Any thread's that has the isolate to itself.
+pub extern fn v8_Isolate_YoungInstanceBytes(isolate: *Isolate) usize;
 /// What v8_Isolate_RunYoungCollection says of the objects that are no nodes: how much of what they held was made since the last collection,
 /// how much of it all the one that ran found dead, and which collection that was (v8_Isolate_CollectionSerial), 0 when V8 had none run.
 pub const YoungCollection = extern struct { grown: usize, died: usize, collection: u32 };

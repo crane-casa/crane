@@ -2972,7 +2972,8 @@ const char* v8_V8_GetVersion() {
 // So the task is posted at the start of each round (snapshot_loader.zig, RUNTIME_V8_FLAGS),
 // it waits here in the place of the platform's queue, and the agent runs it between two
 // of its tasks:
-// - when what its objects hold has grown by enough (young_rounds.zig);
+// - when what its objects hold has grown by enough, or by a little and the event loop has
+//   had nothing to do for a while (young_rounds.zig);
 // - when the event loop is about to wait and the young generation is as full as V8's
 //   own 80 percent (youngGenerationIsFull), as Chrome's queue has it.
 // Whatever collects sooner cancels it: it does nothing then, and the next one comes in
@@ -11996,6 +11997,13 @@ bool v8_Isolate_RunYoungCollection(Isolate* isolate, size_t grown, size_t most, 
     task->Run();
     if (others) *others = {young, live - std::min(live, record->instance_bytes_live), record->collection_serial == before ? 0 : record->collection_serial};
     return true;
+}
+
+/// What the agent's objects that are no nodes hold which were made since the last collection
+/// (`grown` of v8_Isolate_RunYoungCollection has them with the nodes).
+extern "C" size_t v8_Isolate_YoungInstanceBytes(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->instance_bytes_young : 0;
 }
 
 /// Whether V8's task of a young collection waits for the agent (tests).

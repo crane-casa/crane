@@ -15,10 +15,24 @@
 //! What a young collection costs is what lives through it, and each object that lives is moved twice at most, whenever they come. One that
 //! finds little dead was for nothing, and the next waits then (`Pace`).
 //!
+//! AT REST. What a page's last tasks dropped is less than `most_grown`, and when no task comes any more it would stay for as long as the
+//! page is open. Before its young collections came in time every page had full ones, and V8's memory reducer comes behind those for the
+//! rest; nothing of V8's does behind a young one (16.0.141.32 src/heap/memory-reducer.cc, NotifyMarkCompact). So the event loop, which asks
+//! how long it may wait when it has nothing to do, is told to come back when the agent has rested for `rest_ns`, and one runs then for
+//! whatever there is, if that is not too little to look at (`least_at_rest`). A page that had dropped its nodes in tasks of 200,000 held
+//! 20 MB at rest without this, and 15 when every collection was a full one.
+//!
+//! JavaScriptCore has a timer for its young collections, the sooner the more was made (Source/JavaScriptCore/heap/GCActivityCallback.cpp
+//! didAllocate, EdenGCActivityCallback.cpp), and Gecko collects a nursery that a page has not filled for a while (js/src/gc/Nursery.cpp,
+//! Nursery::isUnderused). To use the time when a page rests is U. Degenbaev, J. Eisinger, M. Ernst, R. McIlroy and H. Payer, "Idle Time Garbage
+//! Collection Scheduling" (PLDI 2016).
+//!
 //! JavaScriptCore counts the memory behind its cells with that of the cells themselves toward its next young collection
 //! (Source/JavaScriptCore/heap/Heap.cpp, reportExtraMemoryAllocated). In Chrome nodes are on a heap that has no young collections: they
 //! wait for a full one, for which V8 counts their bytes.
 
+const std = @import("std");
+const platform = @import("platform");
 const ffi = @import("ffi.zig");
 const isolate_templates = @import("isolate_templates.zig");
 
@@ -29,6 +43,14 @@ const isolate_templates = @import("isolate_templates.zig");
 /// full one still. A page that makes and drops single nodes takes as many instructions for each at 2, 4 and 8 MB, whatever the size of the
 /// young generation (counted at 8 and at 32 MB of it; GitHub #1382).
 pub const most_grown = 4 * 1024 * 1024;
+
+/// How long the event loop has had nothing to do when an agent has rested. Longer than a page that draws waits for its next frame, and
+/// shorter than the event loop waits before it gives memory back (src/browser/memory_release.zig, idle_delay_ns), which has what this freed
+/// to give back then.
+pub const rest_ns: u64 = 100 * std.time.ns_per_ms;
+
+/// What an agent's objects hold more than after the last collection when it is worth one at rest: two thousand nodes.
+pub const least_at_rest = most_grown / 16;
 
 /// What the young collections that an agent asked for were worth, and when it may ask for the next (IsolateTemplates.young_pace).
 ///
@@ -61,6 +83,16 @@ pub const Pace = struct {
     /// The one that was asked for: which collection it was, what the agent's nodes held when it began, how much its objects had grown since
     /// the one before, and how much of those that are no nodes it found dead.
     last: Asked = .{ .collection = 0, .nodes = 0, .grown = 0, .others_died = 0 },
+    /// The event loop has had nothing to do since the agent's objects had grown by `rest.grown`.
+    rest: Rest = .{},
+
+    const Rest = struct {
+        grown: usize = 0,
+        /// When the agent will have rested, by the monotonic clock; 0 when it does not rest, and `over` when it was looked at.
+        due: u64 = 0,
+
+        const over = std.math.maxInt(u64);
+    };
 
     pub const Asked = struct {
         collection: u32,
@@ -99,6 +131,27 @@ pub const Pace = struct {
         if (self.state == .waits and @as(i32, @bitCast(collection -% self.until)) >= 0) self.state = .open;
         return self.state == .open;
     }
+
+    /// The event loop has nothing to do at `now`, and the agent's objects have grown by `grown`: how long from here it may wait until that
+    /// is looked at. Null: for as long as it likes. Not where the last young collections found little dead.
+    pub fn untilRest(self: *Pace, grown: usize, now: u64) ?u64 {
+        if (grown < least_at_rest or self.state != .open) {
+            self.rest = .{};
+            return null;
+        }
+        if (self.rest.due == 0 or self.rest.grown != grown) self.rest = .{ .grown = grown, .due = now + rest_ns };
+        return if (self.rest.due == Rest.over) null else self.rest.due -| now;
+    }
+
+    /// Whether the agent, whose objects have grown by `grown`, has rested at `now`.
+    pub fn hasRested(self: *const Pace, grown: usize, now: u64) bool {
+        return self.rest.due != 0 and self.rest.due != Rest.over and self.rest.grown == grown and now >= self.rest.due;
+    }
+
+    /// It was looked at. Whatever came of that, the loop is not woken for the same again.
+    pub fn looked(self: *Pace) void {
+        self.rest.due = Rest.over;
+    }
 };
 
 /// The event loop's turn, between two tasks of the agent whose isolate this is; it is entered.
@@ -106,12 +159,42 @@ pub inline fn betweenTasks(isolate: *ffi.Isolate) void {
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return;
     const memory = storage.external_memory;
     const nodes = if (memory) |m| m.grown() else 0;
-    if (storage.young_pace.state != .open and !storage.young_pace.mayAsk(ffi.v8_Isolate_CollectionSerial(isolate), if (memory) |m| m.after_collection else 0)) return;
+    const pace = &storage.young_pace;
+    if (pace.state != .open and !pace.mayAsk(ffi.v8_Isolate_CollectionSerial(isolate), if (memory) |m| m.after_collection else 0)) return;
+    const at_rest = pace.rest.due != 0 and hasRested(isolate, pace, nodes);
     const held = if (memory) |m| m.live else 0;
     var others: ffi.YoungCollection = undefined;
-    if (!ffi.v8_Isolate_RunYoungCollection(isolate, nodes, storage.young_pace.due(), &others)) return;
+    if (!ffi.v8_Isolate_RunYoungCollection(isolate, nodes, if (at_rest) least_at_rest else pace.due(), &others)) return;
     // Of a page whose nodes have no wrappers no collection finds any dead, and none says that it was here: the next is due when there are
     // as many more. So it is when V8 was marking for a full one, and this did nothing.
     if (memory) |m| m.countsFromHere();
-    if (others.collection != 0) storage.young_pace.ask(.{ .collection = others.collection, .nodes = held, .grown = nodes + others.grown, .others_died = others.died });
+    // (What a page has at rest, one that has just loaded, say, tells nothing of what it drops while it works.)
+    if (others.collection != 0 and !at_rest) pace.ask(.{ .collection = others.collection, .nodes = held, .grown = nodes + others.grown, .others_died = others.died });
+}
+
+/// `betweenTasks` where the loop has waited, with something to look at: whether it waited for long enough.
+noinline fn hasRested(isolate: *ffi.Isolate, pace: *Pace, nodes: usize) bool {
+    const now = platform.monotonicNow().ns;
+    const grown = nodes + ffi.v8_Isolate_YoungInstanceBytes(isolate);
+    if (!pace.hasRested(grown, now)) {
+        // It works again, and the turns from here ask no more.
+        if (pace.rest.grown != grown) pace.rest = .{};
+        return false;
+    }
+    // A loop that turns inside a task has script beneath it, and no collection may come: the loop asks again meanwhile.
+    if (ffi.v8_Isolate_HasJavaScriptOnStack(isolate)) {
+        pace.rest.due = now + rest_ns;
+        return false;
+    }
+    pace.looked();
+    return true;
+}
+
+/// The event loop has nothing to do, and asks how long it may wait: until the agent whose isolate this is has rested, when its objects hold
+/// more than the last collection left. Null: for nothing of that.
+pub fn untilRest(isolate: *ffi.Isolate) ?u64 {
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
+    const grown = (if (storage.external_memory) |memory| memory.grown() else 0) + ffi.v8_Isolate_YoungInstanceBytes(isolate);
+    // (No clock is read for a page that makes nothing.)
+    return storage.young_pace.untilRest(grown, if (grown < least_at_rest) 0 else platform.monotonicNow().ns);
 }
