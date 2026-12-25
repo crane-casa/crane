@@ -10,7 +10,7 @@ const events = @import("page_events.zig");
 
 const page =
     \\<!doctype html><title>thrown</title><p id=p></p><script>
-    \\globalThis.seen = []; addEventListener('error', e => { seen.push(typeof e.error + ' ' + String(e.error) + ' ' + e.lineno + ':' + e.colno); if (seen.length === 13) console.log('all'); });
+    \\globalThis.seen = []; addEventListener('error', e => { seen.push(e.message.replace('Uncaught ', '') + ' ' + typeof e.error + ' ' + e.lineno + ':' + e.colno); if (seen.length === 13) console.log('all'); });
     \\</script>
     \\<script>throw 'run';</script>
     \\<script>
@@ -75,7 +75,7 @@ test "a thrown value that is no Error reaches a client with its value and the st
     var from = start;
     while (f.rec.eventIndex("Runtime.exceptionThrown", f.session, from, &.{})) |i| : (from = i + 1) try lines.print(arena, "{s}{s}", .{ if (lines.items.len == 0) "" else "\n", try said(arena, f.rec.at(i)) });
     try testing.expectEqualStrings(told, lines.items);
-    try testing.expectEqualStrings("string run 4:9, string text 7:21, number 1 7:21, undefined undefined 7:21, object null 7:21, object [object Object] 7:21, boolean true 7:21, bigint 10 7:21, symbol Symbol(s) 7:21, function () => 1 7:21, string listener 8:50, string job 9:70, string observer 9:134", heard);
+    try testing.expectEqualStrings("run string 4:9, text string 7:21, 1 number 7:21, undefined undefined 7:21, null object 7:21, [object Object] object 7:21, true boolean 7:21, 10 bigint 7:21, Symbol(s) symbol 7:21, () => 1 function 7:21, listener string 8:50, job string 9:70, observer string 9:134", heard);
 }
 
 test "a client that asks later is told of a thrown value too, with no stack: V8 takes one while a client listens" {

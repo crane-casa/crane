@@ -1390,6 +1390,22 @@ struct V8ErrorInfo {
     Global<StackTrace>* thrown_at;
 };
 
+/// What a thrown value says, malloc'd: its ToString - or `otherwise`, where
+/// that throws - and for a Symbol, which has none, "Symbol(description)", as
+/// every browser's message has it. The caller holds a TryCatch.
+static char* textOfThrown(Isolate* isolate, Local<Value> value, const char* otherwise) {
+    if (!value.IsEmpty() && value->IsSymbol()) {
+        Local<Value> description = value.As<Symbol>()->Description(isolate);
+        String::Utf8Value text(isolate, description);
+        std::string said = "Symbol(";
+        if (description->IsString() && *text) said.append(*text, text.length());
+        said += ")";
+        return strdup(said.c_str());
+    }
+    String::Utf8Value text(isolate, value);
+    return strdup(*text ? *text : otherwise);
+}
+
 /// Keep what the inspector asks of a throw while `message` is at hand: the
 /// value alone, unless it is an Error, does not say it again.
 static void keepThrowSite(Isolate* isolate, V8ErrorInfo* info, Local<Message> message) {
@@ -1432,8 +1448,7 @@ static V8ErrorInfo* extractException(Isolate* isolate, TryCatch* try_catch) {
     
     // Extract exception message
     Local<Value> exception = try_catch->Exception();
-    String::Utf8Value exception_str(isolate, exception);
-    info->message = strdup(*exception_str ? *exception_str : "Unknown error");
+    info->message = textOfThrown(isolate, exception, "Unknown error");
     info->exception = nullptr;
     if (!exception.IsEmpty()) {
         info->exception = trackHandle(new Global<Value>(isolate, exception));
@@ -1537,8 +1552,7 @@ V8ErrorInfo* v8_Exception_GetErrorInfo(Global<Context>* context, Global<Value>* 
     info->column_number = -1;
     info->exception = trackHandle(new Global<Value>(isolate, value));
 
-    String::Utf8Value text(isolate, value);
-    info->message = strdup(*text ? *text : "Uncaught exception");
+    info->message = textOfThrown(isolate, value, "Uncaught exception");
 
     Local<Message> message = Exception::CreateMessage(isolate, value);
     if (!message.IsEmpty()) {
@@ -28607,8 +28621,7 @@ static V8ErrorInfo* errorInfoOf(Isolate* isolate, Local<Context> ctx, Local<Mess
     }
     {
         TryCatch to_string(isolate);
-        String::Utf8Value text(isolate, exception);
-        info->message = strdup(*text ? *text : "Uncaught exception");
+        info->message = textOfThrown(isolate, exception, "Uncaught exception");
     }
     return info;
 }
