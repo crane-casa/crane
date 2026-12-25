@@ -175,7 +175,7 @@ pub const InternalState = struct {
     /// (`prepareHandshakeRequest`, constructor step 12): whether the request
     /// may go to the network. The pump's first turn fails the connection or
     /// starts it accordingly.
-    handshake_allowed: bool = false,
+    handshake: Handshake = .refused,
 
     /// Set once the close event has fired. Guards against firing it twice and
     /// tells the pump to stop re-arming.
@@ -572,7 +572,8 @@ fn pump(token: *PollToken, instance: *runtime.Instance) bool {
         // the constructor (main fetch steps 4-7: CSP, the upgrades, Mixed
         // Content); connect to its final URL. A policy or allocation failure
         // fails the connection; the close task fires `error` and `close`.
-        if (!internal.handshake_allowed) {
+        if (internal.handshake != .allowed) {
+            if (internal.handshake == .bad_port) connection.tell(.{ .failed = "Error in connection establishment: net::ERR_UNSAFE_PORT" });
             connection.fail();
         } else {
             const origin = clientOrigin(instance);
@@ -739,7 +740,15 @@ fn handshakeRequestUrl(allocator: std.mem.Allocator, url: []const u8) error{OutO
 /// WebSockets 2.2 steps 1-2: the handshake's policy request has an HTTP(S)
 /// URL, destination "", and this's relevant settings object as its client.
 /// Step 11 fetches it; the transport must use that request's final URL.
-fn prepareHandshakeRequest(instance: *runtime.Instance, connection: *WebSocketConnection, url: []const u8) !bool {
+const Handshake = enum {
+    allowed,
+    /// To a port that no request may go to.
+    bad_port,
+    /// A policy of the page's refuses it, or it could not be made.
+    refused,
+};
+
+fn prepareHandshakeRequest(instance: *runtime.Instance, connection: *WebSocketConnection, url: []const u8) !Handshake {
     const allocator = instance.ctx.allocator;
     const request_url = try handshakeRequestUrl(allocator, url);
     defer allocator.free(request_url);
@@ -771,11 +780,11 @@ fn prepareHandshakeRequest(instance: *runtime.Instance, connection: *WebSocketCo
     // connected, refused by most ports and answered by any a service listens
     // on (lane flaky5: wss://web-platform.test:22 reached the pool hosts'
     // sshd and failed at its TLS handshake).
-    if (fetch.algorithms.main_fetch.shouldBlockDueToBadPort(request)) return false;
+    if (fetch.algorithms.main_fetch.shouldBlockDueToBadPort(request)) return .bad_port;
     // CSP (connect-src) and Mixed Content see the same final URL. The
     // request carries the client's violation reporter.
-    if (fetch.algorithms.csp_check.shouldRequestBeBlockedWithOptions(request, .{ .report_url = url })) return false;
-    if (try fetch.mixed_content.shouldBlockRequest(request)) return false;
+    if (fetch.algorithms.csp_check.shouldRequestBeBlockedWithOptions(request, .{ .report_url = url })) return .refused;
+    if (try fetch.mixed_content.shouldBlockRequest(request)) return .refused;
 
     // "Obtain a WebSocket connection" uses the request's current URL. Map
     // HTTP(S) back for libcurl; the WebSocket object's constructor URL stays
@@ -786,7 +795,7 @@ fn prepareHandshakeRequest(instance: *runtime.Instance, connection: *WebSocketCo
     const connection_url = try std.mem.concat(allocator, u8, &.{ scheme, current_url[colon..] });
     defer allocator.free(connection_url);
     try connection.setHandshakeUrl(connection_url);
-    return true;
+    return .allowed;
 }
 
 /// This's relevant settings object's "has cross-site ancestor" (HTML
@@ -1101,7 +1110,13 @@ pub fn call_constructor(instance: *runtime.Instance, url: runtime.USVString, pro
     // window navigated away - never reported its violation:
     // trusted-types/trusted-types-navigation.html's report-only cases force a
     // connect-src violation just before their page navigates and wait for it.
-    internal.handshake_allowed = prepareHandshakeRequest(instance, connection, internal.url_string) catch false;
+    internal.handshake = prepareHandshakeRequest(instance, connection, internal.url_string) catch .refused;
+    // Of one that a policy refuses a DevTools client hears nothing (Blink's WebSocketCommon::Connect has not come to its channel then).
+    if (internal.handshake != .refused) if (relevantGlobal(instance)) |global| {
+        const dom = @import("dom");
+        connection.observe(.{ .global = global, .agent = if (dom.agent_fetches.of(ctx)) |fetches| &fetches.observer else null, .network = dom.browser_state.networkOf(ctx) });
+        connection.tell(.{ .created = internal.url_string });
+    };
 
     // The connection itself is deferred to the pump's first turn. Connecting
     // inline would block the constructor on a network handshake and, worse,

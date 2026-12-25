@@ -197,6 +197,7 @@ pub fn observerFor(relay: *WorkerRelay) observer.Observer {
         .loading_failed = loadingFailed,
         .bypass_cache = bypassCache,
         .refuses_request = refusesRequest,
+        .web_socket = webSocket,
     };
 }
 
@@ -565,6 +566,20 @@ const OwnerEvent = struct {
         owner.release();
     }
 };
+
+/// Of a WebSocket that the worker made (websocket_events.zig).
+fn webSocket(context: *anyopaque, id: u64, _: *anyopaque, event: observer.WebSocketEvent) u64 {
+    const relay = relayOf(context);
+    var named = id;
+    if (id == 0) {
+        named = relay.net.next_request;
+        relay.net.next_request += 1;
+    }
+    var buffer: [16]*WorkerSession = undefined;
+    var id_buffer: [48]u8 = undefined;
+    @import("websocket_events.zig").tell(relay.allocator, sessionsOn(relay, &buffer), requestIdText(relay, named, &id_buffer), event);
+    return named;
+}
 
 fn redirectReceived(context: *anyopaque, request: *const InternalRequest, response: *const InternalResponse) void {
     const relay = relayOf(context);

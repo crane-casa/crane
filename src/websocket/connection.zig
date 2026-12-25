@@ -32,6 +32,10 @@ const close_codes = @import("close_codes.zig");
 const transport = @import("transport.zig");
 const utf8 = @import("utf8.zig");
 
+const NetworkContext = @import("fetch").network.NetworkContext;
+const Observer = @import("fetch").network.observer.Observer;
+const WebSocketEvent = @import("fetch").network.observer.WebSocketEvent;
+
 const CloseCodes = close_codes.CloseCodes;
 const FrameKind = transport.FrameKind;
 
@@ -293,7 +297,14 @@ pub const WebSocketConnection = struct {
 
     /// The network context of the client's Browser, from `startConnect`: its
     /// CONNECTING gate. BORROWED: the Browser outlives its connections.
-    network: ?*@import("fetch").network.NetworkContext = null,
+    network: ?*NetworkContext = null,
+
+    /// Who made the socket (`observe`), and what the observer of its fetches
+    /// names the socket by (0: it was told of nothing yet).
+    client: ?Client = null,
+    observed: u64 = 0,
+    /// The observer has the request of the handshake.
+    told_request: bool = false,
 
     /// Whether this connection holds its host's place in its network
     /// context's CONNECTING gate.
@@ -329,6 +340,51 @@ pub const WebSocketConnection = struct {
         return self;
     }
 
+    /// The Window or worker that a socket is told of as.
+    pub const Client = struct {
+        /// Its global object (a *runtime.Instance).
+        global: *anyopaque,
+        /// Its agent's own observer of its fetches, where it has one (a
+        /// worker's: AgentFetches.observer), else its Browser's network has one
+        /// for the thread. BORROWED: they outlive the realm.
+        agent: ?*const ?Observer,
+        network: ?*NetworkContext,
+    };
+
+    /// Whatever happens to the socket from here on is told to the observer of the
+    /// fetches of `client`, while there is one (CDP's Network.webSocket* events;
+    /// Blink's probes in WebSocketChannelImpl).
+    pub fn observe(self: *Self, client: Client) void {
+        self.client = client;
+    }
+
+    /// The observer that hears of WebSockets: looked for at each event, as a
+    /// DevTools client comes and goes.
+    fn listener(self: *const Self) ?*const Observer {
+        const client = &(self.client orelse return null);
+        const observer = (if (client.agent) |own| if (own.*) |*o| o else null else null) orelse (client.network orelse return null).observerHere() orelse return null;
+        return if (observer.web_socket != null) observer else null;
+    }
+
+    pub fn tell(self: *Self, event: WebSocketEvent) void {
+        const observer = self.listener() orelse return;
+        // The end of one that it never heard of is nothing to it.
+        if (event == .closed and self.observed == 0) return;
+        self.observed = observer.web_socket.?(observer.context, self.observed, self.client.?.global, event);
+    }
+
+    /// The handshake's request, once it went out, and `answered` its answer.
+    fn tellHandshake(self: *Self, answered: ?u16) void {
+        if (self.listener() == null) return;
+        const text = (self.backend orelse return).handshakeText();
+        if (!self.told_request) {
+            if (text.request.len == 0) return;
+            self.told_request = true;
+            self.tell(.{ .handshake_sent = text.request.slice() });
+        }
+        if (answered) |status| self.tell(.{ .handshake_answered = .{ .request = text.request.slice(), .status = status, .response = text.response.slice() } });
+    }
+
     /// WebSockets 2.2 step 11 fetches the handshake request; Fetch's UIR
     /// step may change its URL before "obtain a WebSocket connection".
     /// Copy that final URL before any backend or handshake owns the target.
@@ -358,6 +414,7 @@ pub const WebSocketConnection = struct {
                 }
             }
         }
+        if (!self.closed) self.tell(.closed);
         self.releaseGate();
         self.releaseTransport();
         self.outgoing.deinit(self.allocator);
@@ -426,6 +483,7 @@ pub const WebSocketConnection = struct {
             .network = options.network,
             .client_has_cross_site_ancestor = options.client_has_cross_site_ancestor,
             .client_top_level_site = options.client_top_level_site,
+            .keeps_text = self.listener() != null,
         });
         self.backend = backend;
         self.network = options.network;
@@ -451,9 +509,10 @@ pub const WebSocketConnection = struct {
 
         self.handshake_started = true;
         backend.startConnect() catch |err| {
-            self.fail();
+            self.failHandshake();
             return err;
         };
+        self.tellHandshake(null);
     }
 
     fn releaseGate(self: *Self) void {
@@ -478,9 +537,10 @@ pub const WebSocketConnection = struct {
         const established = backend.pollConnect() catch |err| {
             // WebSockets § 2.2 step 11: any failure of the handshake fails the
             // WebSocket connection.
-            self.fail();
+            self.failHandshake();
             return err;
         };
+        self.tellHandshake(if (established) backend.status else null);
         if (!established) return false;
 
         // Established: the next connection to this host may start.
@@ -510,6 +570,7 @@ pub const WebSocketConnection = struct {
             return;
         }
         try self.outgoing.push(self.allocator, kind, data);
+        self.tell(.{ .sent = .{ .binary = kind == .binary, .bytes = data } });
         self.flush();
     }
 
@@ -593,7 +654,7 @@ pub const WebSocketConnection = struct {
                 // websockets/interfaces/WebSocket/events/018.html sends
                 // opcode 3 and waits for exactly that.
                 else => {
-                    self.failWith(CloseCodes.PROTOCOL_ERROR);
+                    self.failWith(CloseCodes.PROTOCOL_ERROR, "Invalid frame header");
                     return null;
                 },
             };
@@ -606,7 +667,7 @@ pub const WebSocketConnection = struct {
                     // Only the first Close frame counts (§ 7.1.5).
                     if (self.close_received) continue;
                     if (self.incoming_close.items.len + chunk.data.len > max_close_payload) {
-                        self.failWith(CloseCodes.PROTOCOL_ERROR);
+                        self.failWith(CloseCodes.PROTOCOL_ERROR, "Received a control frame having too long payload");
                         return null;
                     }
                     try self.incoming_close.appendSlice(self.allocator, chunk.data);
@@ -624,9 +685,10 @@ pub const WebSocketConnection = struct {
                     // RFC 6455 § 8.1: text that is not UTF-8 fails the
                     // connection, with 1007 for the peer.
                     if (chunk.kind == .text and !utf8.isValidUtf8(self.incoming.items)) {
-                        self.failWith(CloseCodes.INVALID_FRAME_PAYLOAD_DATA);
+                        self.failWith(CloseCodes.INVALID_FRAME_PAYLOAD_DATA, "Could not decode a text frame as UTF-8.");
                         return null;
                     }
+                    self.tell(.{ .received = .{ .binary = chunk.kind == .binary, .bytes = self.incoming.items } });
                     return .{ .data = self.incoming.items, .is_text = chunk.kind == .text };
                 },
             }
@@ -643,6 +705,7 @@ pub const WebSocketConnection = struct {
         if (self.state == .CONNECTING) {
             // "Fail the WebSocket connection and set this's ready state to
             // CLOSING."
+            self.tell(.{ .failed = "WebSocket is closed before the connection is established." });
             self.fail();
             self.state = .CLOSING;
             return;
@@ -667,7 +730,7 @@ pub const WebSocketConnection = struct {
     /// The peer's Close frame has arrived (RFC 6455 § 5.5.1).
     pub fn handleCloseFrame(self: *Self, payload: []const u8) void {
         const parsed = parseClosePayload(payload) catch {
-            self.failWith(CloseCodes.PROTOCOL_ERROR);
+            self.failWith(CloseCodes.PROTOCOL_ERROR, "Received a broken close frame.");
             return;
         };
         self.close_received = true;
@@ -719,9 +782,20 @@ pub const WebSocketConnection = struct {
         self.markClosed();
     }
 
+    /// The opening handshake failed (WebSockets 2.2 step 11).
+    fn failHandshake(self: *Self) void {
+        if (self.listener() != null) if (self.backend) |backend| {
+            self.tellHandshake(null);
+            var buffer: [128]u8 = undefined;
+            self.tell(.{ .failed = backend.failure.print(&buffer) });
+        };
+        self.fail();
+    }
+
     /// "_Fail the WebSocket Connection_" (RFC 6455 § 7.1.7), telling the peer
-    /// why when there is a connection to tell.
-    fn failWith(self: *Self, code: u16) void {
+    /// why when there is a connection to tell. `why`: Chromium's words for it.
+    fn failWith(self: *Self, code: u16, why: []const u8) void {
+        self.tell(.{ .failed = why });
         if (self.backend) |backend| {
             if (backend.connected and !self.close_queued) {
                 var buffer: [max_close_payload]u8 = undefined;
@@ -750,6 +824,7 @@ pub const WebSocketConnection = struct {
         // Failed while CONNECTING: the next connection to this host may start.
         self.releaseGate();
         self.releaseTransport();
+        self.tell(.closed);
     }
 
     /// Close the TCP connection and drop what was waiting to go out on it.

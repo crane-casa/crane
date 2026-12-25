@@ -150,6 +150,8 @@ pub const State = struct {
     /// handlers whether to proxy it (devtools_instrumentation.cc
     /// WillCreateURLLoaderFactoryParams). Gone with its navigable.
     clocks: std.AutoHashMapUnmanaged(u64, u64) = .empty,
+    /// The tab of each WebSocket that is open, by its id, which is a request's.
+    web_sockets: std.AutoArrayHashMapUnmanaged(u64, u64) = .empty,
     /// Each map's tombstones, bounded: their keys - navigations, requests,
     /// frames - come and go for as long as the remote end is on the Browser
     /// (infra.tombstones.TombstoneGuard; tools/lint_tombstones.zig).
@@ -159,6 +161,7 @@ pub const State = struct {
 
     pub fn deinit(self: *State, allocator: Allocator) void {
         self.clocks.deinit(allocator);
+        self.web_sockets.deinit(allocator);
         self.navigations.deinit(allocator);
         var it = self.requests.valueIterator();
         while (it.next()) |r| r.deinit(allocator);
@@ -203,6 +206,7 @@ pub fn observerFor(side: *BrowserSide) observer.Observer {
         .interception_dropped = fetch_interception.interceptionDropped,
         .bypass_cache = bypassCache,
         .refuses_request = refusesRequest,
+        .web_socket = webSocket,
     };
 }
 
@@ -726,4 +730,24 @@ test "addressSpaceOf: loopback, private ranges, public" {
     try std.testing.expectEqual(N.IPAddressSpace.Local, addressSpaceOf("172.20.0.1"));
     try std.testing.expectEqual(N.IPAddressSpace.Public, addressSpaceOf("172.32.0.1"));
     try std.testing.expectEqual(N.IPAddressSpace.Unknown, addressSpaceOf(null));
+}
+
+/// Of a WebSocket that the Window `global` made (websocket_events.zig). Whose it is, is asked once, while the Window stands: its
+/// end may come after that has gone.
+fn webSocket(context: *anyopaque, id: u64, global: *anyopaque, event: observer.WebSocketEvent) u64 {
+    const side = sideOf(context) orelse return id;
+    const state = &side.fetch_state;
+    var named = id;
+    if (id == 0) {
+        const bc = dom.browser_state.browsingContextOf(@ptrCast(@alignCast(global))) orelse return 0;
+        named = state.next_request | counter_bit;
+        state.web_sockets.put(side.allocator, named, bc.getTop().id) catch return 0;
+        state.next_request += 1;
+    }
+    const tab = state.web_sockets.get(named) orelse return named;
+    if (event == .closed) _ = state.web_sockets.swapRemove(named);
+    var buffer: [16]*PageSession = undefined;
+    var id_buffer: [48]u8 = undefined;
+    @import("websocket_events.zig").tell(side.allocator, sessionsWith(side, tab, "Network", &buffer), requestIdTextFor(side.token, named, &id_buffer), event);
+    return named;
 }
