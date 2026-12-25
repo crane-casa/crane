@@ -78,11 +78,15 @@ fn getInternal(instance: *runtime.Instance) ?*InternalState {
 
 /// The lists of a Browser that are kept for their change listeners, for the
 /// end of their global (`endKeepsInRealm`). They are Windows' alone, so it is
-/// read and written on the window agent's thread.
+/// read and written on the window agent's thread, which a Debug build checks.
 const KeptLists = struct {
     list: List = .empty,
 
     const List = dom.style.engine.MediaQueryLists;
+
+    fn checkThread(scope: *runtime.BrowserScope) void {
+        dom.browser_state.checkWindowAgentThread(scope, "kept media query lists");
+    }
 
     pub fn init(_: std.mem.Allocator) KeptLists {
         return .{};
@@ -114,6 +118,7 @@ fn listenersChanged(target: *runtime.Instance) void {
     // architecture-a-keep-on-an-unwrapped-object-can-fail-silently.md).
     if (!engine.hasWrapper(target)) return;
     const scope = target.ctx.browser_scope orelse return;
+    KeptLists.checkThread(scope);
     const lists = scope.of(KeptLists) catch return;
     // One that the engine could not record is not taken: the next change of the
     // listeners tries again.
@@ -131,6 +136,7 @@ fn endKeep(list: *runtime.Instance, internal: *InternalState) void {
 /// would keep the realm.
 fn endKeepsInRealm(realm: runtime.Context) void {
     const scope = realm.browser_scope orelse return;
+    KeptLists.checkThread(scope);
     const lists = scope.existing(KeptLists) orelse return;
     var walk: KeptLists.List.Walk = undefined;
     lists.list.beginWalk(&walk);
