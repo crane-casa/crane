@@ -1262,4 +1262,5 @@ test {
     _ = @import("page_text_test.zig");
     _ = @import("inv1_pass_hooks_test.zig");
     _ = @import("lazy635_oom_pass_test.zig");
+    _ = @import("flex_test.zig");
 }
