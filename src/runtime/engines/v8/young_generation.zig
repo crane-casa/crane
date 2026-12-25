@@ -4,8 +4,9 @@
 //! collects it often. A larger one means fewer young collections - faster
 //! for allocation-heavy script - and more memory held between them: by V8,
 //! and by every native object a dead wrapper keeps until the collection that
-//! finds it. Which is right depends on where a build ships (a desktop, a
-//! phone, a server running many Browsers), so the build says:
+//! finds it. (Of those no more than 4 MB between two tasks, whatever the
+//! size: young_rounds.zig.) Which is right depends on where a build ships (a
+//! desktop, a phone, a server running many Browsers), so the build says:
 //!
 //!     zig build ... -Dv8-young-generation-mb=<n>
 //!

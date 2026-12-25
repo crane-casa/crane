@@ -1121,6 +1121,19 @@ the streams rows 1.04 | 1.22 to 1.26. (The V8-own build also sends no
 navigation collection: the load rows read 0.71 to 0.83 of main at the default
 and 1.16 to 1.39 with V8's own.)
 
+The table is from before December 2026, when a young collection came by V8's
+memory alone. What stands behind the wrappers waits no longer than its own
+bytes say, at any size of the young generation: between two of an agent's tasks
+a young collection runs once its nodes and other objects hold 4 MB more than
+the last collection left (src/runtime/engines/v8/young_rounds.zig; GitHub
+#1382). V8 has no call that asks for one, and posts a task that runs one, which
+the embedder's platform may run when it likes (v8_wrapper.cpp "YOUNG
+COLLECTIONS BETWEEN TASKS"). A page that has kept 400,000 objects and then makes
+and drops texts in tasks of 20,000 took 1,530 instructions and 555 cycles for
+each before (arm64) and takes 1,253 and 304; with 32 MB semispaces 1,514 and
+503 before, and 1,193 and 281. The larger young generation alone did nothing
+for it: every collection was a full one at either size.
+
 How it is applied: the adapter sets the isolate's ResourceConstraints
 (`set_max_young_generation_size_in_bytes`, include/v8-isolate.h) on its
 CreateParams before the isolate initializes, at both isolate-creation sites

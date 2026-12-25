@@ -146,6 +146,7 @@ pub const cleanupTemplateStorage = isolate_templates.cleanupTemplateStorage;
 
 /// [external_memory]: the host's native memory reported to the isolate.
 pub const external_memory = @import("external_memory.zig");
+pub const young_rounds = @import("young_rounds.zig");
 /// Crane's in-sandbox allocator: the memory behind ArrayBuffers and V8's own
 /// in-sandbox blocks, in place of V8's default (lane ab1).
 pub const sandbox_allocator = @import("sandbox_allocator.zig");

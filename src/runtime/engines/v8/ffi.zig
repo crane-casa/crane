@@ -3978,6 +3978,14 @@ pub extern fn v8_Isolate_HostCheckpointAllowed(isolate: *Isolate) bool;
 pub extern fn v8_Isolate_AttachForegroundTaskSink(isolate: *Isolate, sink: *anyopaque, wake: *const fn (?*anyopaque) callconv(.c) void, release: *const fn (?*anyopaque) callconv(.c) void) bool;
 pub extern fn v8_Isolate_CloseForegroundTasks(isolate: *Isolate) void;
 pub extern fn v8_Isolate_NextForegroundTaskDelay(isolate: *Isolate, nanoseconds: *u64) bool;
+/// Between two tasks of the agent, its isolate entered: V8's young collection now, when what the agent's objects hold has grown to
+/// `most` bytes since the last collection (young_rounds.zig). `grown`: how much of that its nodes are. Whether V8 had a task of one
+/// waiting, which ran.
+pub extern fn v8_Isolate_RunYoungCollection(isolate: *Isolate, grown: usize, most: usize) bool;
+/// Whether V8's task of a young collection waits for the agent (tests).
+pub extern fn v8_Debug_KeepsYoungCollection(isolate: *Isolate) bool;
+/// How often V8 was asked how full its young generation is, counted in the builds that test alone.
+pub extern fn v8_Debug_YoungGenerationAsked(isolate: *Isolate) u64;
 /// Test-only shared_ptr<TaskRunner>, safe to post after the isolate is gone.
 pub const TestTaskRunner = opaque {};
 pub extern fn v8_test_ForegroundTaskRunner(isolate: *Isolate) ?*TestTaskRunner;

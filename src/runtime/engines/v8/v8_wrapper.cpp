@@ -2952,6 +2952,48 @@ const char* v8_V8_GetVersion() {
     return V8::GetVersion();
 }
 
+// ---- YOUNG COLLECTIONS BETWEEN TASKS (node650, GitHub #1382) ----
+//
+// V8 collects its young generation when an allocation finds it full, and before that
+// when the embedder runs a task: at --minor-gc-task-trigger percent of it V8 posts one
+// that does nothing else, and only once from one collection to the next
+// (15.7.112.43 and 16.0.141.32 src/heap/minor-gc-job.cc, MinorGCJob). When a posted
+// task runs is the embedder's to say (v8-platform.h, TaskRunner). Chrome gives this one
+// a queue that has its turn when no other task waits.
+//
+// V8 knows its own memory alone. A node's wrapper is 16 bytes of the young generation,
+// with more than a hundred of Crane's behind it, so the 8 MB that a page's young
+// generation may grow to are half a million nodes. A full collection always came first,
+// for all of them, and called for the next (GitHub #1382). What brings a young one in
+// time is what the objects hold outside V8's heap, which JavaScriptCore counts with its
+// own (Source/JavaScriptCore/heap/Heap.cpp, reportExtraMemoryAllocated) and V8 has no
+// call for (crbug.com/587027184).
+//
+// So the task is posted at the start of each round (snapshot_loader.zig, RUNTIME_V8_FLAGS),
+// it waits here in the place of the platform's queue, and the agent runs it between two
+// of its tasks:
+// - when what its objects hold has grown by enough (young_rounds.zig);
+// - when the event loop is about to wait and the young generation is as full as V8's
+//   own 80 percent (youngGenerationIsFull), as Chrome's queue has it.
+// Whatever collects sooner cancels it: it does nothing then, and the next one comes in
+// its place.
+//
+// Never with script on the stack. V8 posts it as non-nestable: "tasks which shouldn't be
+// interleaved with JS execution" (v8-platform.h). In the two versions above it asks for
+// no more than an allocation that fails, which may happen anywhere; from V8's main of
+// December 4, 2026 (fe1b92424da3) it tells the C++ heap that the stack holds nothing.
+
+/// Whether the task posted at `location` is V8's of a young collection. It says nothing
+/// else about itself. With a V8 that says something else, it goes where every task goes,
+/// and collects sooner than it should: tests/v8/node650_young_rounds_test.zig would tell.
+static bool isYoungCollection(const SourceLocation& location) {
+    static constexpr std::string_view file = "heap/minor-gc-job.cc";
+    const char* name = location.FileName();
+    return name && std::string_view(name).ends_with(file);
+}
+
+class ForegroundTaskRunner;
+
 // Foreground tasks retain their wake target, never their isolate. The platform
 // still owns execution; this layer records deadlines and posts a loop wake.
 // V8 TaskRunner's public contract permits posting from any thread, but obtaining
@@ -2965,6 +3007,30 @@ struct ForegroundTasks {
     void (*wake)(void*) = nullptr;
     void (*release)(void*) = nullptr;
     std::multiset<Clock::time_point> deadlines;
+    /// V8's task of a young collection, which it has posted since the last collection
+    /// ("YOUNG COLLECTIONS BETWEEN TASKS"), or null. OWNED.
+    std::unique_ptr<Task> young_collection;
+    /// The runner that it was posted to, BORROWED: the isolate's record has it, and closes
+    /// this first.
+    ForegroundTaskRunner* young_runner = nullptr;
+
+    /// `task` is that one, from here in place of the last, which V8 has cancelled. Not
+    /// destroyed under the lock: a task of V8's tells its isolate that it goes.
+    void keepYoungCollection(std::unique_ptr<Task> task, ForegroundTaskRunner* runner) {
+        std::lock_guard<std::mutex> guard(mutex);
+        if (closed) return;
+        std::swap(young_collection, task);
+        young_runner = runner;
+    }
+    std::unique_ptr<Task> takeYoungCollection() {
+        std::lock_guard<std::mutex> guard(mutex);
+        return std::move(young_collection);
+    }
+    /// The runner of the one that waits here, or null when none does.
+    ForegroundTaskRunner* runnerOfYoungCollection() {
+        std::lock_guard<std::mutex> guard(mutex);
+        return young_collection ? young_runner : nullptr;
+    }
 
     bool attach(void* target, void (*notify)(void*), void (*drop)(void*)) {
         std::lock_guard<std::mutex> guard(mutex);
@@ -2978,12 +3044,14 @@ struct ForegroundTasks {
     ~ForegroundTasks() { close(); }
     void close() {
         void* owned;
+        std::unique_ptr<Task> kept;
         {
             std::lock_guard<std::mutex> guard(mutex);
             if (closed) return;
             closed = true;
             owned = sink;
             sink = nullptr;
+            kept = std::move(young_collection);
         }
         if (owned) release(owned);
     }
@@ -3034,11 +3102,18 @@ class ForegroundTaskRunner final : public TaskRunner {
     bool IdleTasksEnabled() override { return runner_->IdleTasksEnabled(); }
     bool NonNestableTasksEnabled() const override { return runner_->NonNestableTasksEnabled(); }
     bool NonNestableDelayedTasksEnabled() const override { return runner_->NonNestableDelayedTasksEnabled(); }
+
+    /// V8's young collection goes on the platform's queue, where V8 posted it.
+    void queueYoungCollection() {
+        if (std::unique_ptr<Task> task = state_->takeYoungCollection()) post(std::move(task), 0, false, true, SourceLocation());
+    }
+
  protected:
     void PostTaskImpl(std::unique_ptr<Task> task, const SourceLocation& location) override {
         post(std::move(task), 0, false, false, location);
     }
     void PostNonNestableTaskImpl(std::unique_ptr<Task> task, const SourceLocation& location) override {
+        if (isYoungCollection(location)) return state_->keepYoungCollection(std::move(task), this);
         post(std::move(task), 0, false, true, location);
     }
     void PostDelayedTaskImpl(std::unique_ptr<Task> task, double delay, const SourceLocation& location) override {
@@ -5914,6 +5989,10 @@ struct IsolateData {
     // Installed before Isolate::Initialize: V8 caches runners while setting up
     // its heap. Their shared state receives the host's sink after creation.
     std::shared_ptr<ForegroundTasks> foreground_tasks = std::make_shared<ForegroundTasks>();
+    /// Where V8 made its young objects when it was last asked how full their space is, in
+    /// steps, and how often it was (youngGenerationIsFull; COUNT_FOR_TESTS).
+    uintptr_t young_asked_at = 0;
+    uint64_t young_asked = 0;
     std::array<std::shared_ptr<TaskRunner>, 3> foreground_runners;
 
     /// A snapshot isolate's StartupData (v8_Isolate_NewFromSnapshot), which
@@ -11573,9 +11652,68 @@ void v8_Isolate_CloseForegroundTasks(Isolate* isolate) {
     if (IsolateData* record = isolateData(isolate)) record->foreground_tasks->close();
 }
 
+bool v8_Isolate_HasJavaScriptOnStack(Isolate* isolate);
+
+/// Whether the young generation is so full that V8 itself would have its next collection
+/// between two tasks: --minor-gc-task-trigger's own number. V8 gives its allocation areas
+/// back to say how full it is, which costs a turn of the event loop 5,000 instructions, so
+/// it is asked once for every 64 KB that script has made. (Its young area says where that
+/// is, src/heap/linear-allocation-area.h: start, top and limit, and nothing after it was
+/// given back.) The new space is the second that V8 lists, after the read-only one.
+static bool youngGenerationIsFull(Isolate* isolate, IsolateData* record) {
+    constexpr size_t percent = 80;
+    constexpr uintptr_t step = 64 * 1024;
+    const uintptr_t top = reinterpret_cast<const uintptr_t*>(reinterpret_cast<const char*>(isolate) + internal::Internals::kNewAllocationInfoOffset)[1];
+    if (top == 0 || top / step == record->young_asked_at) return false;
+    record->young_asked_at = top / step;
+    COUNT_FOR_TESTS(record->young_asked, 1);
+    for (size_t i = 1; i < isolate->NumberOfHeapSpaces(); i++) {
+        HeapSpaceStatistics statistics;
+        if (!isolate->GetHeapSpaceStatistics(&statistics, i) || strcmp(statistics.space_name(), "new_space") != 0) continue;
+        const size_t used = statistics.space_used_size();
+        return used * 100 >= (used + statistics.space_available_size()) * percent;
+    }
+    return false;
+}
+
+/// How long the event loop may wait for the engine's next task. It asks when it has nothing
+/// else to do, which is when a young collection that is due by V8's own rule has its turn
+/// ("YOUNG COLLECTIONS BETWEEN TASKS").
 bool v8_Isolate_NextForegroundTaskDelay(Isolate* isolate, uint64_t* nanoseconds) {
     IsolateData* record = isolateData(isolate);
-    return record && record->foreground_tasks->nextDelay(nanoseconds);
+    if (!record) return false;
+    ForegroundTaskRunner* runner = record->foreground_tasks->runnerOfYoungCollection();
+    if (runner && youngGenerationIsFull(isolate, record)) runner->queueYoungCollection();
+    return record->foreground_tasks->nextDelay(nanoseconds);
+}
+
+/// Between two tasks of the agent: a young collection now, when what its objects hold has
+/// grown to `most` since the last collection. `grown` is what its nodes hold more; the
+/// others are counted here. False when it is not time, V8 has posted no task since the last
+/// collection, or script is on the stack: a loop that turns inside a task.
+bool v8_Isolate_RunYoungCollection(Isolate* isolate, size_t grown, size_t most) {
+    IsolateData* record = isolateData(isolate);
+    if (!record || grown + record->instance_bytes_young < most) return false;
+    if (v8_Isolate_HasJavaScriptOnStack(isolate)) return false;
+    std::unique_ptr<Task> task = record->foreground_tasks->takeYoungCollection();
+    if (!task) return false;
+    // (The collecting isolate is the current one: collectingRecord.)
+    CollectingScope collecting(isolate);
+    task->Run();
+    return true;
+}
+
+/// Whether V8's task of a young collection waits for the agent (tests).
+extern "C" bool v8_Debug_KeepsYoungCollection(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record && record->foreground_tasks->runnerOfYoungCollection() != nullptr;
+}
+
+/// How often V8 was asked how full its young generation is (youngGenerationIsFull;
+/// COUNT_FOR_TESTS).
+extern "C" uint64_t v8_Debug_YoungGenerationAsked(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->young_asked : 0;
 }
 
 /// Test-only owning runner reference. Require the runner V8 requested during

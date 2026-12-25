@@ -42,6 +42,7 @@ const helpers = @import("helpers.zig");
 const isolate_templates = @import("isolate_templates.zig");
 const isolate_allocator = @import("isolate_allocator.zig");
 const event_loop = @import("event_loop.zig");
+const young_rounds = @import("young_rounds.zig");
 const wrapper_cache = @import("wrapper_cache.zig");
 const realm_v8 = @import("realm_v8.zig");
 
@@ -114,6 +115,8 @@ pub fn runEngineTasks(agent: *runtime.Agent) bool {
     if (@import("protocol_agents.zig").fastRecordOf(entered.isolate)) |record| {
         if (record.script_streams.count != 0) told = record.script_streams.turn();
     }
+    // What it finds dead goes with the finalizers below, in this turn.
+    young_rounds.betweenTasks(entered.isolate);
     return event_loop.pumpPlatformTasks(entered.isolate) or told;
 }
 
