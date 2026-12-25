@@ -1454,3 +1454,107 @@ test "a picture's pieces have no more bytes than the file" {
         } else return error.TestUnexpectedResult;
     }
 }
+
+test "what a file says of its items takes no more than so many times its bytes" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    // One item's tiles, by references of two bytes that name the same one again
+    // and again, and of four that name another each time: a grid's worth of them,
+    // and more than anybody could show.
+    for ([_]struct { bool, usize, usize }{ .{ false, 262_140, 64 }, .{ true, 131_070, 64 }, .{ true, 327_675, 16 } }) |case| {
+        const long, const count, const times = case;
+        const size: usize = if (long) 4 else 2;
+        var iref: std.ArrayList(u8) = .empty;
+        try iref.appendSlice(gpa, &.{ @intFromBool(long), 0, 0, 0 });
+        var number: [4]u8 = undefined;
+        for (0..count / 65_535) |box| {
+            var references: std.ArrayList(u8) = .empty;
+            std.mem.writeInt(u32, &number, @intCast(box + 1), .big);
+            try references.appendSlice(gpa, number[4 - size ..]);
+            try references.appendSlice(gpa, "\xff\xff");
+            for (0..65_535) |i| {
+                std.mem.writeInt(u32, &number, @intCast(if (long) 100 + box * 65_535 + i else 100), .big);
+                try references.appendSlice(gpa, number[4 - size ..]);
+            }
+            try iref.appendSlice(gpa, try testBox(gpa, "dimg", references.items));
+        }
+        const file = try testFile(gpa, &.{try testBox(gpa, "iref", iref.items)});
+        var limited: std.heap.FixedBufferAllocator = .init(try gpa.alloc(u8, times * file.len));
+        try testing.expectError(error.Corrupt, read(limited.allocator(), file));
+    }
+}
+
+/// A grid of `side` by `side` tiles of 64 by 64, each of them the whole file or its
+/// first 64 bytes. `more` bytes stand at the end of each of the two `av1C`, one for
+/// the first tile and one for all others.
+fn testGrid(gpa: Allocator, side: u16, whole: bool, more: usize) Allocator.Error![]const u8 {
+    const tiles = side * side;
+    var len: u32 = 64;
+    while (true) {
+        var iloc: std.ArrayList(u8) = .empty;
+        var iinf: std.ArrayList(u8) = .empty;
+        var ipma: std.ArrayList(u8) = .empty;
+        var iref: std.ArrayList(u8) = .empty;
+        var count: [2]u8 = undefined;
+        std.mem.writeInt(u16, &count, tiles + 1, .big);
+        try iloc.appendSlice(gpa, "\x01\x00\x00\x00" ++ "\x44\x00" ++ .{ count[0], count[1] });
+        try iinf.appendSlice(gpa, "\x00\x00\x00\x00" ++ .{ count[0], count[1] });
+        try ipma.appendSlice(gpa, "\x00\x00\x00\x00" ++ "\x00\x00" ++ .{ count[0], count[1] });
+        std.mem.writeInt(u16, &count, tiles, .big);
+        try iref.appendSlice(gpa, "\x00\x01" ++ .{ count[0], count[1] });
+        for (1..@as(u32, tiles) + 2) |i| {
+            var id: [2]u8 = undefined;
+            std.mem.writeInt(u16, &id, @intCast(i), .big);
+            var length: [4]u8 = undefined;
+            std.mem.writeInt(u32, &length, if (i == 1) 8 else len, .big);
+            try iloc.appendSlice(gpa, &id);
+            try iloc.appendSlice(gpa, if (i == 1) "\x00\x01" else "\x00\x00");
+            try iloc.appendSlice(gpa, "\x00\x00" ++ "\x00\x01" ++ "\x00\x00\x00\x00");
+            try iloc.appendSlice(gpa, &length);
+            try iinf.appendSlice(gpa, try testBox(gpa, "infe", "\x02\x00\x00\x00" ++ .{ id[0], id[1] } ++ "\x00\x00" ++ (if (i == 1) "grid" else "av01") ++ "\x00"));
+            try ipma.appendSlice(gpa, &id);
+            try ipma.appendSlice(gpa, if (i == 1) "\x01\x01" else if (i == 2) "\x02\x02\x83" else "\x02\x02\x84");
+            if (i > 1) try iref.appendSlice(gpa, &id);
+        }
+        var size: [4]u8 = undefined;
+        std.mem.writeInt(u16, size[0..2], side * 64, .big);
+        std.mem.writeInt(u16, size[2..4], side * 64, .big);
+        const config = try gpa.alloc(u8, 4 + more);
+        @memset(config, 0);
+        config[0..4].* = "\x81\x00\x0c\x00".*;
+        const file = try testFile(gpa, &.{
+            try testBox(gpa, "pitm", "\x00\x00\x00\x00" ++ "\x00\x01"),
+            try testBox(gpa, "iloc", iloc.items),
+            try testBox(gpa, "iinf", iinf.items),
+            try testBox(gpa, "iref", try std.mem.concat(gpa, u8, &.{ "\x00\x00\x00\x00", try testBox(gpa, "dimg", iref.items) })),
+            try testBox(gpa, "iprp", try std.mem.concat(gpa, u8, &.{
+                try testBox(gpa, "ipco", try std.mem.concat(gpa, u8, &.{
+                    try testBox(gpa, "ispe", "\x00\x00\x00\x00" ++ "\x00\x00" ++ .{ size[0], size[1] } ++ "\x00\x00" ++ .{ size[2], size[3] }),
+                    try testBox(gpa, "ispe", "\x00\x00\x00\x00" ++ "\x00\x00\x00\x40" ++ "\x00\x00\x00\x40"),
+                    try testBox(gpa, "av1C", config),
+                    try testBox(gpa, "av1C", config),
+                })),
+                try testBox(gpa, "ipma", ipma.items),
+            })),
+            try testBox(gpa, "idat", "\x00\x00" ++ .{ @as(u8, @intCast(side - 1)), @as(u8, @intCast(side - 1)) } ++ size),
+        });
+        // The first round says how long the file is.
+        if (!whole or len == file.len) return file;
+        len = @intCast(file.len);
+    }
+}
+
+test "the tiles of a grid have no more to read together than one picture may have" {
+    // 1,024 tiles, and 4,096 of them, where each is all of the file, and where each
+    // is compared with an `av1C` of 70,000 bytes.
+    for ([_]struct { bool, usize }{ .{ true, 0 }, .{ false, 70_000 } }) |case| {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const gpa = arena.allocator();
+        const picture = try read(gpa, try testGrid(gpa, 32, case[0], case[1]));
+        try testing.expectEqual(@as(usize, 1024), picture.color.tiles.len);
+        try testing.expectEqual(@as(u32, 2048), picture.width);
+        try testing.expectError(error.Corrupt, read(gpa, try testGrid(gpa, 64, case[0], case[1])));
+    }
+}

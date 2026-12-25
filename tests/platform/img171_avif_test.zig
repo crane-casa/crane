@@ -9,6 +9,7 @@
 const std = @import("std");
 const platform = @import("platform");
 const checks = @import("img171_picture_checks.zig");
+const instruction_count = @import("instruction_count");
 
 const testing = std.testing;
 const limits = checks.limits;
@@ -196,6 +197,34 @@ test "an AVIF larger than the limits is refused before any memory is asked for" 
     try testing.expectError(error.TooLarge, avif.metadata(small, .{ .max_dimension = 37, .max_pixels = 37 * 23 - 1 }));
     const image = try avif.decode(testing.allocator, small, .{ .max_dimension = 37, .max_pixels = 37 * 23 });
     testing.allocator.free(image.pixels.slice());
+}
+
+/// What the header walk of `count` brands and as many `meta` boxes costs, where
+/// the last brand but one asks for a box that the file has not.
+fn brandsAndBoxes(count: usize) !u64 {
+    const allocator = testing.allocator;
+    var bytes: std.ArrayList(u8) = .empty;
+    defer bytes.deinit(allocator);
+    var len: [4]u8 = undefined;
+    std.mem.writeInt(u32, &len, @intCast(16 + 4 * (count + 2)), .big);
+    try bytes.appendSlice(allocator, &len);
+    try bytes.appendSlice(allocator, "ftypnone\x00\x00\x00\x00");
+    for (0..count) |_| try bytes.appendSlice(allocator, "none");
+    try bytes.appendSlice(allocator, "avisavif");
+    for (0..count) |_| try bytes.appendSlice(allocator, "\x00\x00\x00\x08meta");
+    var counter: instruction_count.Counter = try .start();
+    defer counter.deinit();
+    try testing.expectError(error.Corrupt, avif.metadata(bytes.items, limits));
+    return counter.read();
+}
+
+test "the header of an AVIF costs what its bytes do, not its brands times its boxes" {
+    if (platform.capabilities.image_decoding == .unsupported) return;
+    _ = try brandsAndBoxes(100);
+    const few = try brandsAndBoxes(1000);
+    const many = try brandsAndBoxes(8000);
+    // Eight times as many bytes; each brand for each box would be 64 times as much.
+    try testing.expect(many < 20 * few);
 }
 
 test "each allocation of an AVIF's decode that fails is an OutOfMemory, with nothing left behind" {
