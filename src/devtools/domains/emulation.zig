@@ -21,6 +21,7 @@ const frames = @import("../frames.zig");
 const E = protocol.Emulation;
 
 const host_overrides = @import("html").window.host_overrides;
+const emulated_time_zone = @import("html").emulated_time_zone;
 const user_agent = @import("fetch").internal.user_agent;
 
 /// Per-session state of the domain.
@@ -109,6 +110,9 @@ pub fn sessionEnded(session: *PageSession) void {
         }
     }
     const bc = tabOf(session) orelse return;
+    // Its time zone too (InspectorEmulationAgent::disable resets its
+    // TimeZoneOverride).
+    if (comptime emulated_time_zone.supported) if (browser.agent) |agent| emulated_time_zone.clear(browser.scope, agent, bc, owner(session));
     // Its focus emulation ends with it, as Chrome's EmulationHandler::Disable
     // turns SetFocusEmulationEnabled off.
     if (session.states.Emulation.focus_emulated) {
@@ -460,6 +464,28 @@ pub fn setLocaleOverride(session: *PageSession, params: E.setLocaleOverride.Para
     return session.fail("Another locale override is already in effect");
 }
 
+/// The time zone of the tab: Playwright's `timezoneId`, Puppeteer's
+/// `emulateTimezone()` (GitHub #718). Blink's InspectorEmulationAgent::
+/// setTimezoneOverride, its answers and its order - what is in force is asked for
+/// before the name - but for two things ([ruling cmds1-1], docs/deviations.md). The
+/// zone is the tab's and not the renderer process's: another tab that shares the
+/// renderer, a popup among them, has none of it. And a name that ICU does not know is
+/// refused whenever it comes; Chrome 160 answers success to one that comes after a
+/// known one and keeps the old zone (TimeZoneOverride::change returns nothing), so
+/// that `Invalid timezone ID` never reaches the client's test.
+pub fn setTimezoneOverride(session: *PageSession, params: E.setTimezoneOverride.Params) !E.setTimezoneOverride.Result {
+    if (comptime !emulated_time_zone.supported) return session.fail("This engine has no time zone of a page's own");
+    const browser = session.browser orelse return session.fail("Target is not a page");
+    const agent = browser.agent orelse return session.fail("Target is not a page");
+    const bc = tabOf(session) orelse return session.fail("Target is not a page");
+    emulated_time_zone.set(browser.scope, agent, bc, owner(session), params.timezoneId) catch |err| return switch (err) {
+        error.AlreadyInEffect => session.fail("Timezone override is already in effect"),
+        error.InvalidTimeZone => session.failWithCode(.invalid_params, "Invalid timezone id"),
+        error.OutOfMemory => |e| e,
+    };
+    return .{};
+}
+
 /// Blink's InspectorEmulationAgent::setCPUThrottlingRate
 /// (third_party/blink/renderer/core/inspector/inspector_emulation_agent.cc)
 /// and ThreadCPUThrottler::SetThrottlingRate
@@ -528,8 +554,8 @@ fn geolocationOf(params: E.setGeolocationOverride.Params) host_overrides.Geoloca
 /// reload restores: the device metrics (set before the crash or while
 /// crashed: EmulationHandler answers those itself), the focus emulation and
 /// CPU throttling, and the tab's overrides this session set - media and the
-/// forced colors theme, touch points, the user agent, geolocation - read off
-/// the crashed tab, set on the new one. Chrome 157 keeps every one of them
+/// forced colors theme, touch points, the user agent, geolocation, the time
+/// zone - read off the crashed tab, set on the new one. Chrome 157 keeps every one of them
 /// (wpt-results/lanes/crash420/evidence/probe/result2-chrome-state.txt).
 pub const Carry = struct {
     device: ?E.setDeviceMetricsOverride.Params = null,
@@ -547,6 +573,7 @@ pub const Carry = struct {
     /// OWNED (the session's allocator).
     user_agent_metadata: ?*host_overrides.UserAgentMetadata = null,
     geolocation: ?host_overrides.GeolocationOverride = null,
+    time_zone: ?host_overrides.TimeZoneName = null,
 };
 
 pub fn carryOut(session: *PageSession, carry: *Carry) void {
@@ -563,6 +590,7 @@ pub fn carryOut(session: *PageSession, carry: *Carry) void {
     if (overrides.emulated_forced_colors_theme_owner == o) carry.forced_colors_theme = overrides.emulated_forced_colors_theme;
     if (overrides.touch_owner == o) carry.max_touch_points = overrides.max_touch_points;
     if (overrides.geolocation_owner == o) carry.geolocation = overrides.geolocation;
+    if (overrides.time_zone_owner == o) carry.time_zone = overrides.time_zone;
     if (overrides.user_agent_owner == o) {
         carry.has_user_agent = true;
         carry.user_agent = if (overrides.user_agent) |v| session.allocator.dupe(u8, v) catch null else null;
@@ -590,6 +618,7 @@ pub fn carryIn(session: *PageSession, carry: *Carry) void {
         if (carry.user_agent_metadata) |m| overrides.adoptUserAgentMetadata(bc.allocator, m.clone(bc.allocator) catch null);
     }
     if (carry.geolocation) |g| @import("html").geolocation.setEmulatedPositionData(bc, o, g);
+    if (carry.time_zone) |*name| _ = setTimezoneOverride(session, .{ .timezoneId = name.slice() }) catch {};
     if (carry.focus_emulated) {
         session.states.Emulation.focus_emulated = true;
         @import("html").focus.setFocusEmulation(bc, true);

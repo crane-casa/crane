@@ -69,6 +69,7 @@ pub const capabilities: engine.Capabilities = .{
     .inspector_protocol = .unsupported,
     // JS_SetMemoryLimit is not wired.
     .memory_limit = .unsupported,
+    .system_time_zone = .unsupported,
 };
 
 /// No engine is linked yet: every operation answers without one.
@@ -160,6 +161,10 @@ pub fn nextEngineTaskDelay(_: *Agent) ?u64 {
 pub fn requestGarbageCollection(_: *Agent) void {}
 // TODO(protocol): JS_RunGC(rt) once the adapter has a runtime per agent.
 pub fn notifyMemoryPressure(_: *Agent, _: engine.MemoryPressure) void {}
+/// Gated: no caller compiles it here.
+pub fn setSystemTimeZone(_: *Agent, _: ?*engine.TabScope, _: ?[]const u8) engine.SystemTimeZoneError!void {
+    return error.InvalidTimeZone;
+}
 
 // 4.2 Realms
 /// TODO (once linked): honour `secure_context` - a realm made with false
