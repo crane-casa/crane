@@ -420,6 +420,13 @@ fn editableElement(element: *runtime.Instance) bool {
     return std.mem.eql(u8, mode.asSlice(), "on");
 }
 
+/// Whether a user may select what `element` shows (CSS UI 4 6.1, and 6.3 for what is inert): page_press.zig.
+pub fn isSelectable(element: *runtime.Instance) bool {
+    const node = dom.instance_bridge.getNodeBase(element) orelse return false;
+    const style = (Style.read(element, true) catch return false) orelse return false;
+    return style.selectable and usedUserSelect(element, style.user_select, inheritedUserSelect(node) catch return false) != .none;
+}
+
 fn usedUserSelect(element: *runtime.Instance, specified: UserSelect, parent: UserSelect) UserSelect {
     // Used-value exceptions 1-2; contain/all constrain interactive selection
     // but do not expand an explicit script-created Range (row 118 Q11).
@@ -435,7 +442,7 @@ fn inheritedUserSelect(node: *NodeBase) !UserSelect {
     while (ancestor) |parent| : (ancestor = parentElement(parent)) {
         const element = instanceOf(parent) orelse return .text;
         if (editableElement(element)) return .text; // contain is not inherited
-        const style = (try Style.read(element, false)) orelse return .text;
+        const style = (try Style.read(element, true)) orelse return .text;
         switch (style.user_select) {
             .auto => {},
             .none, .all => |used| return used,
