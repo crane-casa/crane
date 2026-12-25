@@ -1,0 +1,294 @@
+insertBefore | - | ok | - | main(from(b) to(before a ref last) other) + x + y
+insertBefore | removes the reference | NotFoundError | ran | main(from(b) to(before last) other) + a + ref + x + y
+insertBefore | moves the reference | NotFoundError | ran | main(from(b) to(before last) other(ref)) + a + x + y
+insertBefore | removes the parent | ok | ran | main(from(b) other) + to(before a ref last) + x + y
+insertBefore | moves the parent into the frame | HierarchyRequestError | ran | main(from(b) other) + a(to(before ref last)) + x + y
+insertBefore | moves the parent | ok | ran | main(from(b) other(to(before a ref last))) + x + y
+insertBefore | places the frame elsewhere | HierarchyRequestError | ran | main(from(b) to(before ref last) other(a)) + x + y
+insertBefore | places it before the reference | HierarchyRequestError | ran | main(from(b) to(before a ref last) other) + x + y
+insertBefore | puts one before the reference | ok | ran | main(from(b) to(before y a ref last) other) + x
+insertBefore | removes the other frame | ok | ran | main(from to(before a ref last) other) + b + x + y
+insertBefore | moves the other frame | ok | ran | main(from to(before a ref last) other(b)) + x + y
+insertBefore | empties the parent | NotFoundError | ran | main(from(b) to other) + a + ref + x + y
+insertBefore | removes where it was | ok | ran | main(to(before a ref last) other) + x + y
+insertBefore | puts one where it was | ok | ran | main(from(y b) to(before a ref last) other) + x
+appendChild | - | ok | - | main(from(b) to(before ref last a) other) + x + y
+appendChild | removes the reference | ok | ran | main(from(b) to(before last a) other) + ref + x + y
+appendChild | moves the reference | ok | ran | main(from(b) to(before last a) other(ref)) + x + y
+appendChild | removes the parent | ok | ran | main(from(b) other) + to(before ref last a) + x + y
+appendChild | moves the parent into the frame | HierarchyRequestError | ran | main(from(b) other) + a(to(before ref last)) + x + y
+appendChild | moves the parent | ok | ran | main(from(b) other(to(before ref last a))) + x + y
+appendChild | places the frame elsewhere | HierarchyRequestError | ran | main(from(b) to(before ref last) other(a)) + x + y
+appendChild | places it before the reference | HierarchyRequestError | ran | main(from(b) to(before a ref last) other) + x + y
+appendChild | puts one before the reference | ok | ran | main(from(b) to(before y ref last a) other) + x
+appendChild | removes the other frame | ok | ran | main(from to(before ref last a) other) + b + x + y
+appendChild | moves the other frame | ok | ran | main(from to(before ref last a) other(b)) + x + y
+appendChild | empties the parent | ok | ran | main(from(b) to(a) other) + ref + x + y
+appendChild | removes where it was | ok | ran | main(to(before ref last a) other) + x + y
+appendChild | puts one where it was | ok | ran | main(from(y b) to(before ref last a) other) + x
+replaceChild | - | ok | - | main(from(b) to(before a last) other) + ref + x + y
+replaceChild | removes the reference | NotFoundError | ran | main(from(b) to(before last) other) + a + ref + x + y
+replaceChild | moves the reference | NotFoundError | ran | main(from(b) to(before last) other(ref)) + a + x + y
+replaceChild | removes the parent | ok | ran | main(from(b) other) + ref + to(before a last) + x + y
+replaceChild | moves the parent into the frame | HierarchyRequestError | ran | main(from(b) other) + a(to(before ref last)) + x + y
+replaceChild | moves the parent | ok | ran | main(from(b) other(to(before a last))) + ref + x + y
+replaceChild | places the frame elsewhere | HierarchyRequestError | ran | main(from(b) to(before ref last) other(a)) + x + y
+replaceChild | places it before the reference | HierarchyRequestError | ran | main(from(b) to(before a ref last) other) + x + y
+replaceChild | puts one before the reference | ok | ran | main(from(b) to(before y a last) other) + ref + x
+replaceChild | removes the other frame | ok | ran | main(from to(before a last) other) + b + ref + x + y
+replaceChild | moves the other frame | ok | ran | main(from to(before a last) other(b)) + ref + x + y
+replaceChild | empties the parent | NotFoundError | ran | main(from(b) to other) + a + ref + x + y
+replaceChild | removes where it was | ok | ran | main(to(before a last) other) + ref + x + y
+replaceChild | puts one where it was | ok | ran | main(from(y b) to(before a last) other) + ref + x
+append | - | ok | - | main(from(b) to(before ref last a) other) + x + y
+append | removes the reference | ok | ran | main(from(b) to(before last a) other) + ref + x + y
+append | moves the reference | ok | ran | main(from(b) to(before last a) other(ref)) + x + y
+append | removes the parent | ok | ran | main(from(b) other) + to(before ref last a) + x + y
+append | moves the parent into the frame | HierarchyRequestError | ran | main(from(b) other) + a(to(before ref last)) + x + y
+append | moves the parent | ok | ran | main(from(b) other(to(before ref last a))) + x + y
+append | places the frame elsewhere | HierarchyRequestError | ran | main(from(b) to(before ref last) other(a)) + x + y
+append | places it before the reference | HierarchyRequestError | ran | main(from(b) to(before a ref last) other) + x + y
+append | puts one before the reference | ok | ran | main(from(b) to(before y ref last a) other) + x
+append | removes the other frame | ok | ran | main(from to(before ref last a) other) + b + x + y
+append | moves the other frame | ok | ran | main(from to(before ref last a) other(b)) + x + y
+append | empties the parent | ok | ran | main(from(b) to(a) other) + ref + x + y
+append | removes where it was | ok | ran | main(to(before ref last a) other) + x + y
+append | puts one where it was | ok | ran | main(from(y b) to(before ref last a) other) + x
+append several | - | ok | - | main(from to(before ref last a b "text") other) + x + y
+append several | removes the reference | ok | ran | main(from to(before last a b "text") other) + ref + x + y
+append several | moves the reference | ok | ran | main(from to(before last a b "text") other(ref)) + x + y
+append several | removes the parent | ok | ran | main(from other) + to(before ref last a b "text") + x + y
+append several | moves the parent into the frame | HierarchyRequestError | ran | main(from other) + x + y
+append several | moves the parent | ok | ran | main(from other(to(before ref last a b "text"))) + x + y
+append several | places the frame elsewhere | HierarchyRequestError | ran | main(from(b) to(before ref last) other(a)) + x + y
+append several | places it before the reference | HierarchyRequestError | ran | main(from(b) to(before a ref last) other) + x + y
+append several | puts one before the reference | ok | ran | main(from to(before y ref last a b "text") other) + x
+append several | removes the other frame | ok | ran | main(from to(before ref last a b "text") other) + x + y
+append several | moves the other frame | ok | ran | main(from to(before ref last a b "text") other) + x + y
+append several | empties the parent | ok | ran | main(from to(a b "text") other) + ref + x + y
+append several | removes where it was | ok | ran | main(to(before ref last a b "text") other) + x + y
+append several | puts one where it was | ok | ran | main(from(y) to(before ref last a b "text") other) + x
+prepend | - | ok | - | main(from(b) to(a before ref last) other) + x + y
+prepend | removes the reference | ok | ran | main(from(b) to(a before last) other) + ref + x + y
+prepend | moves the reference | ok | ran | main(from(b) to(a before last) other(ref)) + x + y
+prepend | removes the parent | ok | ran | main(from(b) other) + to(a before ref last) + x + y
+prepend | moves the parent into the frame | HierarchyRequestError | ran | main(from(b) other) + a(to(before ref last)) + x + y
+prepend | moves the parent | ok | ran | main(from(b) other(to(a before ref last))) + x + y
+prepend | places the frame elsewhere | HierarchyRequestError | ran | main(from(b) to(before ref last) other(a)) + x + y
+prepend | places it before the reference | HierarchyRequestError | ran | main(from(b) to(before a ref last) other) + x + y
+prepend | puts one before the reference | ok | ran | main(from(b) to(a before y ref last) other) + x
+prepend | removes the other frame | ok | ran | main(from to(a before ref last) other) + b + x + y
+prepend | moves the other frame | ok | ran | main(from to(a before ref last) other(b)) + x + y
+prepend | empties the parent | NotFoundError | ran | main(from(b) to other) + a + ref + x + y
+prepend | removes where it was | ok | ran | main(to(a before ref last) other) + x + y
+prepend | puts one where it was | ok | ran | main(from(y b) to(a before ref last) other) + x
+before | - | ok | - | main(from(b) to(before a ref last) other) + x + y
+before | removes the reference | NotFoundError | ran | main(from(b) to(before last) other) + a + ref + x + y
+before | moves the reference | NotFoundError | ran | main(from(b) to(before last) other(ref)) + a + x + y
+before | removes the parent | ok | ran | main(from(b) other) + to(before a ref last) + x + y
+before | moves the parent into the frame | HierarchyRequestError | ran | main(from(b) other) + a(to(before ref last)) + x + y
+before | moves the parent | ok | ran | main(from(b) other(to(before a ref last))) + x + y
+before | places the frame elsewhere | HierarchyRequestError | ran | main(from(b) to(before ref last) other(a)) + x + y
+before | places it before the reference | HierarchyRequestError | ran | main(from(b) to(before a ref last) other) + x + y
+before | puts one before the reference | ok | ran | main(from(b) to(before y a ref last) other) + x
+before | removes the other frame | ok | ran | main(from to(before a ref last) other) + b + x + y
+before | moves the other frame | ok | ran | main(from to(before a ref last) other(b)) + x + y
+before | empties the parent | NotFoundError | ran | main(from(b) to other) + a + ref + x + y
+before | removes where it was | ok | ran | main(to(before a ref last) other) + x + y
+before | puts one where it was | ok | ran | main(from(y b) to(before a ref last) other) + x
+after | - | ok | - | main(from(b) to(before ref a last) other) + x + y
+after | removes the reference | ok | ran | main(from(b) to(before a last) other) + ref + x + y
+after | moves the reference | ok | ran | main(from(b) to(before a last) other(ref)) + x + y
+after | removes the parent | ok | ran | main(from(b) other) + to(before ref a last) + x + y
+after | moves the parent into the frame | HierarchyRequestError | ran | main(from(b) other) + a(to(before ref last)) + x + y
+after | moves the parent | ok | ran | main(from(b) other(to(before ref a last))) + x + y
+after | places the frame elsewhere | HierarchyRequestError | ran | main(from(b) to(before ref last) other(a)) + x + y
+after | places it before the reference | HierarchyRequestError | ran | main(from(b) to(before a ref last) other) + x + y
+after | puts one before the reference | ok | ran | main(from(b) to(before y ref a last) other) + x
+after | removes the other frame | ok | ran | main(from to(before ref a last) other) + b + x + y
+after | moves the other frame | ok | ran | main(from to(before ref a last) other(b)) + x + y
+after | empties the parent | NotFoundError | ran | main(from(b) to other) + a + ref + x + y
+after | removes where it was | ok | ran | main(to(before ref a last) other) + x + y
+after | puts one where it was | ok | ran | main(from(y b) to(before ref a last) other) + x
+replaceWith | - | ok | - | main(from(b) to(before a last) other) + ref + x + y
+replaceWith | removes the reference | NotFoundError | ran | main(from(b) to(before last) other) + a + ref + x + y
+replaceWith | moves the reference | NotFoundError | ran | main(from(b) to(before last) other(ref)) + a + x + y
+replaceWith | removes the parent | ok | ran | main(from(b) other) + ref + to(before a last) + x + y
+replaceWith | moves the parent into the frame | HierarchyRequestError | ran | main(from(b) other) + a(to(before ref last)) + x + y
+replaceWith | moves the parent | ok | ran | main(from(b) other(to(before a last))) + ref + x + y
+replaceWith | places the frame elsewhere | HierarchyRequestError | ran | main(from(b) to(before ref last) other(a)) + x + y
+replaceWith | places it before the reference | HierarchyRequestError | ran | main(from(b) to(before a ref last) other) + x + y
+replaceWith | puts one before the reference | ok | ran | main(from(b) to(before y a last) other) + ref + x
+replaceWith | removes the other frame | ok | ran | main(from to(before a last) other) + b + ref + x + y
+replaceWith | moves the other frame | ok | ran | main(from to(before a last) other(b)) + ref + x + y
+replaceWith | empties the parent | NotFoundError | ran | main(from(b) to other) + a + ref + x + y
+replaceWith | removes where it was | ok | ran | main(to(before a last) other) + ref + x + y
+replaceWith | puts one where it was | ok | ran | main(from(y b) to(before a last) other) + ref + x
+replaceWith, the frame | - | ok | - | main(from(x b) to(before ref last) other) + a + y
+replaceWith, the frame | removes the reference | ok | ran | main(from(x b) to(before last) other) + a + ref + y
+replaceWith, the frame | moves the reference | ok | ran | main(from(x b) to(before last) other(ref)) + a + y
+replaceWith, the frame | removes the parent | ok | ran | main(from(x b) other) + a + to(before ref last) + y
+replaceWith, the frame | moves the parent into the frame | ok | ran | main(from(x b) other) + a(to(before ref last)) + y
+replaceWith, the frame | moves the parent | ok | ran | main(from(x b) other(to(before ref last))) + a + y
+replaceWith, the frame | places the frame elsewhere | ok | ran | main(from(x b) to(before ref last) other(a)) + y
+replaceWith, the frame | places it before the reference | ok | ran | main(from(x b) to(before a ref last) other) + y
+replaceWith, the frame | puts one before the reference | ok | ran | main(from(x b) to(before y ref last) other) + a
+replaceWith, the frame | removes the other frame | ok | ran | main(from(x) to(before ref last) other) + a + b + y
+replaceWith, the frame | moves the other frame | ok | ran | main(from(x) to(before ref last) other(b)) + a + y
+replaceWith, the frame | empties the parent | ok | ran | main(from(x b) to other) + a + ref + y
+replaceWith, the frame | removes where it was | ok | ran | main(to(before ref last) other) + a + y
+replaceWith, the frame | puts one where it was | ok | ran | main(from(y x b) to(before ref last) other) + a
+replaceChild, the frame | - | ok | - | main(from(x b) to(before ref last) other) + a + y
+replaceChild, the frame | removes the reference | ok | ran | main(from(x b) to(before last) other) + a + ref + y
+replaceChild, the frame | moves the reference | ok | ran | main(from(x b) to(before last) other(ref)) + a + y
+replaceChild, the frame | removes the parent | ok | ran | main(from(x b) other) + a + to(before ref last) + y
+replaceChild, the frame | moves the parent into the frame | ok | ran | main(from(x b) other) + a(to(before ref last)) + y
+replaceChild, the frame | moves the parent | ok | ran | main(from(x b) other(to(before ref last))) + a + y
+replaceChild, the frame | places the frame elsewhere | ok | ran | main(from(x b) to(before ref last) other(a)) + y
+replaceChild, the frame | places it before the reference | ok | ran | main(from(x b) to(before a ref last) other) + y
+replaceChild, the frame | puts one before the reference | ok | ran | main(from(x b) to(before y ref last) other) + a
+replaceChild, the frame | removes the other frame | ok | ran | main(from(x) to(before ref last) other) + a + b + y
+replaceChild, the frame | moves the other frame | ok | ran | main(from(x) to(before ref last) other(b)) + a + y
+replaceChild, the frame | empties the parent | ok | ran | main(from(x b) to other) + a + ref + y
+replaceChild, the frame | removes where it was | ok | ran | main(to(before ref last) other) + a + y
+replaceChild, the frame | puts one where it was | ok | ran | main(from(y x b) to(before ref last) other) + a
+replaceChildren | - | ok | - | main(from to(a b) other) + ref + x + y
+replaceChildren | removes the reference | ok | ran | main(from to(a b) other) + ref + x + y
+replaceChildren | moves the reference | ok | ran | main(from to(a b) other(ref)) + x + y
+replaceChildren | removes the parent | ok | ran | main(from other) + ref + to(a b) + x + y
+replaceChildren | moves the parent into the frame | HierarchyRequestError | ran | main(from other) + x + y
+replaceChildren | moves the parent | ok | ran | main(from other(to(a b))) + ref + x + y
+replaceChildren | places the frame elsewhere | HierarchyRequestError | ran | main(from(b) to(before ref last) other(a)) + x + y
+replaceChildren | places it before the reference | HierarchyRequestError | ran | main(from(b) to(before a ref last) other) + x + y
+replaceChildren | puts one before the reference | ok | ran | main(from to(a b) other) + ref + x + y
+replaceChildren | removes the other frame | ok | ran | main(from to(a b) other) + ref + x + y
+replaceChildren | moves the other frame | ok | ran | main(from to(a b) other) + ref + x + y
+replaceChildren | empties the parent | ok | ran | main(from to(a b) other) + ref + x + y
+replaceChildren | removes where it was | ok | ran | main(to(a b) other) + ref + x + y
+replaceChildren | puts one where it was | ok | ran | main(from(y) to(a b) other) + ref + x
+replaceChildren, the frames | - | ok | - | main(from(x) to(before ref last) other) + a + b + y
+replaceChildren, the frames | removes the reference | ok | ran | main(from(x) to(before last) other) + a + b + ref + y
+replaceChildren, the frames | moves the reference | ok | ran | main(from(x) to(before last) other(ref)) + a + b + y
+replaceChildren, the frames | removes the parent | ok | ran | main(from(x) other) + a + b + to(before ref last) + y
+replaceChildren, the frames | moves the parent into the frame | ok | ran | main(from(x) other) + a(to(before ref last)) + b + y
+replaceChildren, the frames | moves the parent | ok | ran | main(from(x) other(to(before ref last))) + a + b + y
+replaceChildren, the frames | places the frame elsewhere | ok | ran | main(from(x) to(before ref last) other(a)) + b + y
+replaceChildren, the frames | places it before the reference | ok | ran | main(from(x) to(before a ref last) other) + b + y
+replaceChildren, the frames | puts one before the reference | ok | ran | main(from(x) to(before y ref last) other) + a + b
+replaceChildren, the frames | removes the other frame | ok | ran | main(from(x) to(before ref last) other) + a + b + y
+replaceChildren, the frames | moves the other frame | ok | ran | main(from(x) to(before ref last) other(b)) + a + y
+replaceChildren, the frames | empties the parent | ok | ran | main(from(x) to other) + a + b + ref + y
+replaceChildren, the frames | removes where it was | ok | ran | main(to(before ref last) other) + a + b + y
+replaceChildren, the frames | puts one where it was | ok | ran | main(from(y x) to(before ref last) other) + a + b
+insertAdjacentElement | - | ok | - | main(from(b) to(before a ref last) other) + x + y
+insertAdjacentElement | removes the reference | NotFoundError | ran | main(from(b) to(before last) other) + a + ref + x + y
+insertAdjacentElement | moves the reference | NotFoundError | ran | main(from(b) to(before last) other(ref)) + a + x + y
+insertAdjacentElement | removes the parent | ok | ran | main(from(b) other) + to(before a ref last) + x + y
+insertAdjacentElement | moves the parent into the frame | HierarchyRequestError | ran | main(from(b) other) + a(to(before ref last)) + x + y
+insertAdjacentElement | moves the parent | ok | ran | main(from(b) other(to(before a ref last))) + x + y
+insertAdjacentElement | places the frame elsewhere | HierarchyRequestError | ran | main(from(b) to(before ref last) other(a)) + x + y
+insertAdjacentElement | places it before the reference | HierarchyRequestError | ran | main(from(b) to(before a ref last) other) + x + y
+insertAdjacentElement | puts one before the reference | ok | ran | main(from(b) to(before y a ref last) other) + x
+insertAdjacentElement | removes the other frame | ok | ran | main(from to(before a ref last) other) + b + x + y
+insertAdjacentElement | moves the other frame | ok | ran | main(from to(before a ref last) other(b)) + x + y
+insertAdjacentElement | empties the parent | NotFoundError | ran | main(from(b) to other) + a + ref + x + y
+insertAdjacentElement | removes where it was | ok | ran | main(to(before a ref last) other) + x + y
+insertAdjacentElement | puts one where it was | ok | ran | main(from(y b) to(before a ref last) other) + x
+moveBefore | - | ok | - | main(from(b) to(before a ref last) other) + x + y
+moveBefore | removes the reference | ok | - | main(from(b) to(before a ref last) other) + x + y
+moveBefore | moves the reference | ok | - | main(from(b) to(before a ref last) other) + x + y
+moveBefore | removes the parent | ok | - | main(from(b) to(before a ref last) other) + x + y
+moveBefore | moves the parent into the frame | ok | - | main(from(b) to(before a ref last) other) + x + y
+moveBefore | moves the parent | ok | - | main(from(b) to(before a ref last) other) + x + y
+moveBefore | places the frame elsewhere | ok | - | main(from(b) to(before a ref last) other) + x + y
+moveBefore | places it before the reference | ok | - | main(from(b) to(before a ref last) other) + x + y
+moveBefore | puts one before the reference | ok | - | main(from(b) to(before a ref last) other) + x + y
+moveBefore | removes the other frame | ok | - | main(from(b) to(before a ref last) other) + x + y
+moveBefore | moves the other frame | ok | - | main(from(b) to(before a ref last) other) + x + y
+moveBefore | empties the parent | ok | - | main(from(b) to(before a ref last) other) + x + y
+moveBefore | removes where it was | ok | - | main(from(b) to(before a ref last) other) + x + y
+moveBefore | puts one where it was | ok | - | main(from(b) to(before a ref last) other) + x + y
+adoptNode | - | ok | - | main(from(b) to(before ref last) other) + a + x + y
+adoptNode | removes the reference | ok | ran | main(from(b) to(before last) other) + a + ref + x + y
+adoptNode | moves the reference | ok | ran | main(from(b) to(before last) other(ref)) + a + x + y
+adoptNode | removes the parent | ok | ran | main(from(b) other) + a + to(before ref last) + x + y
+adoptNode | moves the parent into the frame | ok | ran | main(from(b) other) + a(to(before ref last)) + x + y
+adoptNode | moves the parent | ok | ran | main(from(b) other(to(before ref last))) + a + x + y
+adoptNode | places the frame elsewhere | ok | ran | main(from(b) to(before ref last) other(a)) + x + y
+adoptNode | places it before the reference | ok | ran | main(from(b) to(before a ref last) other) + x + y
+adoptNode | puts one before the reference | ok | ran | main(from(b) to(before y ref last) other) + a + x
+adoptNode | removes the other frame | ok | ran | main(from to(before ref last) other) + a + b + x + y
+adoptNode | moves the other frame | ok | ran | main(from to(before ref last) other(b)) + a + x + y
+adoptNode | empties the parent | ok | ran | main(from(b) to other) + a + ref + x + y
+adoptNode | removes where it was | ok | ran | main(to(before ref last) other) + a + x + y
+adoptNode | puts one where it was | ok | ran | main(from(y b) to(before ref last) other) + a + x
+range | - | ok | - | main(from(b) to(before a ref last) other) + x + y
+range | removes the reference | NotFoundError | ran | main(from(b) to(before last) other) + a + ref + x + y
+range | moves the reference | NotFoundError | ran | main(from(b) to(before last) other(ref)) + a + x + y
+range | removes the parent | ok | ran | main(from(b) other) + to(before a ref last) + x + y
+range | moves the parent into the frame | HierarchyRequestError | ran | main(from(b) other) + a(to(before ref last)) + x + y
+range | moves the parent | ok | ran | main(from(b) other(to(before a ref last))) + x + y
+range | places the frame elsewhere | HierarchyRequestError | ran | main(from(b) to(before ref last) other(a)) + x + y
+range | places it before the reference | HierarchyRequestError | ran | main(from(b) to(before a ref last) other) + x + y
+range | puts one before the reference | ok | ran | main(from(b) to(before y a ref last) other) + x
+range | removes the other frame | ok | ran | main(from to(before a ref last) other) + b + x + y
+range | moves the other frame | ok | ran | main(from to(before a ref last) other(b)) + x + y
+range | empties the parent | NotFoundError | ran | main(from(b) to other) + a + ref + x + y
+range | removes where it was | ok | ran | main(to(before a ref last) other) + x + y
+range | puts one where it was | ok | ran | main(from(y b) to(before a ref last) other) + x
+surround | - | ok | - | main(from(x(a) b) to(before ref last) other) + y
+surround | removes the reference | ok | ran | main(from(x(a) b) to(before last) other) + ref + y
+surround | moves the reference | ok | ran | main(from(x(a) b) to(before last) other(ref)) + y
+surround | removes the parent | ok | ran | main(from(x(a) b) other) + to(before ref last) + y
+surround | moves the parent into the frame | ok | ran | main(from(x(a(to(before ref last))) b) other) + y
+surround | moves the parent | ok | ran | main(from(x(a) b) other(to(before ref last))) + y
+surround | places the frame elsewhere | HierarchyRequestError | ran | main(from(b) to(before ref last) other(a)) + x + y
+surround | places it before the reference | HierarchyRequestError | ran | main(from(b) to(before a ref last) other) + x + y
+surround | puts one before the reference | ok | ran | main(from(x(a) b) to(before y ref last) other)
+surround | removes the other frame | ok | ran | main(from(x(a)) to(before ref last) other) + b + y
+surround | moves the other frame | ok | ran | main(from(x(a)) to(before ref last) other(b)) + y
+surround | empties the parent | ok | ran | main(from(x(a) b) to other) + ref + y
+surround | removes where it was | ok | ran | main(x(a) to(before ref last) other) + y
+surround | puts one where it was | ok | ran | main(from(x(a) y b) to(before ref last) other)
+innerHTML | - | ok | - | main(from(i("new")) to(before ref last) other) + a + b + x + y
+innerHTML | removes the reference | ok | ran | main(from(i("new")) to(before last) other) + a + b + ref + x + y
+innerHTML | moves the reference | ok | ran | main(from(i("new")) to(before last) other(ref)) + a + b + x + y
+innerHTML | removes the parent | ok | ran | main(from(i("new")) other) + a + b + to(before ref last) + x + y
+innerHTML | moves the parent into the frame | ok | ran | main(from(i("new")) other) + a(to(before ref last)) + b + x + y
+innerHTML | moves the parent | ok | ran | main(from(i("new")) other(to(before ref last))) + a + b + x + y
+innerHTML | places the frame elsewhere | ok | ran | main(from(i("new")) to(before ref last) other(a)) + b + x + y
+innerHTML | places it before the reference | ok | ran | main(from(i("new")) to(before a ref last) other) + b + x + y
+innerHTML | puts one before the reference | ok | ran | main(from(i("new")) to(before y ref last) other) + a + b + x
+innerHTML | removes the other frame | ok | ran | main(from(i("new")) to(before ref last) other) + a + b + x + y
+innerHTML | moves the other frame | ok | ran | main(from(i("new")) to(before ref last) other(b)) + a + x + y
+innerHTML | empties the parent | ok | ran | main(from(i("new")) to other) + a + b + ref + x + y
+innerHTML | removes where it was | ok | ran | main(to(before ref last) other) + a + b + x + y
+innerHTML | puts one where it was | ok | ran | main(from(y i("new")) to(before ref last) other) + a + b + x
+removeChild | - | ok | - | main(from(b) to(before ref last) other) + a + x + y
+removeChild | removes the reference | ok | ran | main(from(b) to(before last) other) + a + ref + x + y
+removeChild | moves the reference | ok | ran | main(from(b) to(before last) other(ref)) + a + x + y
+removeChild | removes the parent | ok | ran | main(from(b) other) + a + to(before ref last) + x + y
+removeChild | moves the parent into the frame | ok | ran | main(from(b) other) + a(to(before ref last)) + x + y
+removeChild | moves the parent | ok | ran | main(from(b) other(to(before ref last))) + a + x + y
+removeChild | places the frame elsewhere | ok | ran | main(from(b) to(before ref last) other(a)) + x + y
+removeChild | places it before the reference | ok | ran | main(from(b) to(before a ref last) other) + x + y
+removeChild | puts one before the reference | ok | ran | main(from(b) to(before y ref last) other) + a + x
+removeChild | removes the other frame | ok | ran | main(from to(before ref last) other) + a + b + x + y
+removeChild | moves the other frame | ok | ran | main(from to(before ref last) other(b)) + a + x + y
+removeChild | empties the parent | ok | ran | main(from(b) to other) + a + ref + x + y
+removeChild | removes where it was | ok | ran | main(to(before ref last) other) + a + x + y
+removeChild | puts one where it was | ok | ran | main(from(y b) to(before ref last) other) + a + x
+remove a tree | - | ok | - | main(to(before ref last) other) + x + y
+remove a tree | removes the reference | ok | ran | main(to(before last) other) + ref + x + y
+remove a tree | moves the reference | ok | ran | main(to(before last) other(ref)) + x + y
+remove a tree | removes the parent | ok | ran | main(other) + to(before ref last) + x + y
+remove a tree | moves the parent into the frame | ok | ran | main(other) + x + y
+remove a tree | moves the parent | ok | ran | main(other(to(before ref last))) + x + y
+remove a tree | places the frame elsewhere | ok | ran | main(to(before ref last) other(a)) + x + y
+remove a tree | places it before the reference | ok | ran | main(to(before a ref last) other) + x + y
+remove a tree | puts one before the reference | ok | ran | main(to(before y ref last) other) + x
+remove a tree | removes the other frame | ok | ran | main(to(before ref last) other) + b + x + y
+remove a tree | moves the other frame | ok | ran | main(to(before ref last) other(b)) + x + y
+remove a tree | empties the parent | ok | ran | main(to other) + ref + x + y
+remove a tree | removes where it was | ok | ran | main(to(before ref last) other) + x + y
+remove a tree | puts one where it was | ok | ran | main(to(before ref last) other) + x
