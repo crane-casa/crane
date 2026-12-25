@@ -64,6 +64,11 @@
 //! above 96 gives semispaces larger than V8's own (192: 64 MB) - nothing
 //! Chrome ships, and nothing Crane has tested or measured.
 //!
+//! It is the most, not a promise of it: every isolate of a process shares one
+//! 4 GiB pointer-compression cage, and where many are made, a later one's
+//! young generation may come to half of a larger value, or to a quarter, never
+//! to less than 24 MB (cage_budget.zig youngMaxAt; GitHub #1243).
+//!
 //! "At rest": V8 lets the young generation take pages above its ceiling
 //! while a full collection is marking, so as not to end that collection
 //! early, and gives them back when it ends (heap.cc:5552-5580); the ceiling

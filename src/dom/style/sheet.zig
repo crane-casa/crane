@@ -1087,6 +1087,8 @@ pub const Contents = struct {
     property_rules: std.ArrayList(PropertyRuleData) = .empty,
     /// CSS Animations 1 §3: the @keyframes rules, in order of appearance.
     keyframes_rules: std.ArrayList(KeyframesRuleData) = .empty,
+    /// Its @counter-style rules (CSS Counter Styles 3 2), found by name as those are.
+    counter_style_rules: std.ArrayList(KeyframesRuleData) = .empty,
     /// CSS Mixins 1 §2.1: the @function rules, in order of appearance, and
     /// their bodies' declaration runs.
     function_rules: std.ArrayList(FunctionRuleData) = .empty,
@@ -1391,6 +1393,7 @@ pub const Contents = struct {
         self.font_rules.deinit(a);
         self.property_rules.deinit(a);
         self.keyframes_rules.deinit(a);
+        self.counter_style_rules.deinit(a);
         self.function_rules.deinit(a);
         self.function_bodies.deinit(a);
         self.rules.deinit(a);
@@ -1947,7 +1950,13 @@ const Compiler = struct {
             .property => try self.contents.property_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition }),
             // Fonts 4 §6.9: feature maps contribute no element selector.
             // Fonts4 §9.2: palette descriptors contribute no selector.
-            .page, .margin, .font_feature_values, .counter_style, .font_palette_values => self.contents.other_global_rules = true,
+            .page, .margin, .font_feature_values, .font_palette_values => self.contents.other_global_rules = true,
+            // Counter Styles 3 2: for the texts of counters and of markers
+            // (generated_text.zig).
+            .counter_style => {
+                self.contents.other_global_rules = true;
+                try self.contents.counter_style_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition, .layer = layer });
+            },
             // View Transitions 2 §8.3: read for cross-document transitions,
             // which no navigation here starts; it styles nothing.
             .view_transition => self.contents.other_global_rules = true,

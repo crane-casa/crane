@@ -733,6 +733,7 @@ pub const FetchJob = struct {
     /// (network/observer.zig, on the Browser's thread only). Asked again at
     /// every hook call; never kept.
     pub fn observer(self: *const FetchJob) ?*const network.observer.Observer {
+        if (self.request.is_devtools_load) return null;
         if (self.agent_observer) |slot| if (slot.*) |*o| return o;
         return network.observer.of(self.request);
     }
@@ -745,6 +746,9 @@ pub const FetchJob = struct {
                 .no_store => self.request.cache_mode = .no_store,
                 .reload => self.request.cache_mode = .reload,
             }
+        };
+        if (self.depth == 0) if (o.bypass_service_worker) |bypasses| {
+            if (bypasses(o.context, self.request)) self.request.service_workers_mode = .none;
         };
         const will_send = o.will_send_request orelse return;
         const id = will_send(o.context, self.request);
@@ -764,6 +768,13 @@ pub const FetchJob = struct {
         }
         if (o.response_received) |received| received(o.context, self.request, response);
         self.observed_handover = true;
+        // The download that a navigation turns into is no request of the page's
+        // any more: canceled, as in Chrome, however much of it is there.
+        if (self.request.makes_download) |makes| if (makes(response)) {
+            self.observed_end = true;
+            if (o.loading_failed) |failed| failed(o.context, self.request, "net::ERR_ABORTED", true);
+            return;
+        };
         if (!bodyArriving(response)) {
             // A body whole at its handover (scheme fetch's, the HTTP cache's,
             // the blocking driver's, a fulfilled one): its bytes, unless the
@@ -842,7 +853,7 @@ pub const FetchJob = struct {
     /// network's, a service worker's): its observer hears the bytes
     /// (data_received).
     pub fn observeData(self: *FetchJob, bytes: []const u8) void {
-        if (self.network_request_is_preflight or bytes.len == 0) return;
+        if (self.network_request_is_preflight or bytes.len == 0 or self.observed_end) return;
         const o = self.observer() orelse return;
         const received = o.data_received orelse return;
         self.observed_data = true;

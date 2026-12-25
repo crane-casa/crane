@@ -1154,6 +1154,12 @@ pub const List = struct {
         return false;
     }
 
+    /// Whether a listener of `key`'s type that is not passive is in the list.
+    pub fn holdsBlocking(self: List, key: Key) bool {
+        for (self.view()) |*listener| if (!listener.bits.passive and listener.isOfType(key)) return true;
+        return false;
+    }
+
     /// DOM 2.9 "invoke" step 8: "Let listeners be a clone of event's
     /// currentTarget attribute value's event listener list", without
     /// copying it. The clone is every listener in the list now: ids increase

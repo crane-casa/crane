@@ -152,8 +152,8 @@ pub fn parserScriptEndCheckpoint(context: ?*anyopaque) bool {
 /// true, and abort the processing of any nested invocations of the tokenizer;
 /// otherwise run the pending parsing-blocking script" - see
 /// `runPendingParsingBlockingScripts`.
-/// And, for an SVG script (the "in foreign content" end tag): "process the SVG
-/// script element".
+/// An SVG script (the "in foreign content" end tag) is processed so too, as in
+/// all three browsers (TreeBuilder.processSvgScriptEndTag).
 pub fn parserScriptCallback(script_tree_node: *TreeNode, context: ?*anyopaque) void {
     const ctx: *ParserScriptContext = @ptrCast(@alignCast(context orelse return));
     if (!ctx.scripting_enabled) return;
@@ -172,22 +172,6 @@ pub fn parserScriptCallback(script_tree_node: *TreeNode, context: ?*anyopaque) v
     // block such a script: trusted-types/SVGScriptElement-internal-slot.html
     // 1/1 and HTMLScriptElement-internal-slot.html's first subtest.
     setScriptTextFromParser(ctx.allocator, script_tree_node, script_element);
-
-    if (isSvgScript(script_tree_node)) {
-        // "An end tag whose tag name is "script", if the current node is an
-        // SVG script element": processed only if script's node document is
-        // the parser's script target document if that is non-null
-        // (streaming HTML with runScripts), otherwise the parser's Document,
-        // and script is connected - a streamed SVG script whose target moved
-        // to another document does not run.
-        if (ctx.adapter.script_target_document) |target| {
-            const script_document = (interfaces.Node.get_ownerDocument(script_element) catch return) orelse return;
-            if (script_document != target) return;
-            if (!(interfaces.Node.get_isConnected(script_element) catch return)) return;
-        }
-        script_execution.processSvgScriptElement(ctx.allocator, script_element);
-        return;
-    }
 
     _ = script_execution.prepareParsersScriptElement(ctx.allocator, script_element, if (ctx.can_suspend) .waits else .blocks) catch {};
 
@@ -240,11 +224,6 @@ fn runPendingParsingBlockingScripts(ctx: *ParserScriptContext) void {
         // its frame. Never consult the old document again after cancellation.
         if (!parserContextIsCurrent(ctx)) return;
         if (!executed) break;
-        // An external SVG script the executed script's document.write() met
-        // runs before the parser reads on, as an HTML one would
-        // (TreeBuilder.pending_svg_script).
-        ctx.tree_builder.runPendingSvgScript();
-        if (!parserContextIsCurrent(ctx)) return;
         ctx.tree_builder.parser_pause_flag = false;
     }
     ctx.tree_builder.waiting_for_parser_blocking_script = script_execution.pendingParsingBlockingScript(ctx.document) != null;
@@ -281,17 +260,11 @@ pub fn resumeAfterBlockingScript(ctx: *ParserScriptContext) void {
 /// could not make.
 ///
 /// Spec: https://html.spec.whatwg.org/multipage/parsing.html#create-an-element-for-the-token
-/// Record where an HTML script element the parser just created starts in
+/// Record where a script element the parser just created starts in
 /// `document`: the parser's position after its start tag (Blink's
 /// HTMLTreeBuilder script start position). Read when the parser prepares
 /// it, for its errors' lines and its CSP violation's location.
 pub fn recordStartPosition(element: *runtime.Instance, document: *runtime.Instance) void {
-    // An SVG script keeps its own (dom.script_elements.ScriptFlags).
-    if (dom.script_elements.svgFlags(element)) |flags| {
-        const at = @import("script_element.zig").parserPosition(document) orelse return;
-        flags.start = .{ .line = at.line, .column = at.column };
-        return;
-    }
     const state = @import("script_element.zig").of(element) orelse return;
     state.start = @import("script_element.zig").parserPosition(document);
 }
@@ -437,8 +410,6 @@ pub fn appendParsedAttribute(element: *runtime.Instance, attr: html_core.parser.
     if (is_nonce) dom.nonce_hiding.hide(element);
 }
 
-/// The SVG script end-tag step's "process the SVG script element", or the
-/// HTML script callback: which one `tree_node` is.
 /// The script element's script text, as its parser inserted it: the data of
 /// `script_tree_node`'s Text children in the parser's own tree - not the DOM
 /// element's, which a script may have changed since. Out of memory leaves the
@@ -452,10 +423,6 @@ fn setScriptTextFromParser(allocator: std.mem.Allocator, script_tree_node: *cons
         text.appendSlice(allocator, c.text_content.toSlice()) catch return;
     }
     dom.script_elements.setScriptText(script_element, text.items) catch {};
-}
-
-pub fn isSvgScript(tree_node: *const TreeNode) bool {
-    return tree_node.namespace == .svg and tree_node.hasTagName("script");
 }
 
 // =============================================================================

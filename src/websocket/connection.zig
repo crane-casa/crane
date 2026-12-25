@@ -299,6 +299,10 @@ pub const WebSocketConnection = struct {
     /// context's CONNECTING gate.
     gate_held: bool = false,
 
+    /// What the handshake's request may be sent to (http_fetch.reachOf): its
+    /// maker's to say, before the connection starts.
+    reach: @import("fetch").network.address_space.Reach = .all,
+
     const Self = @This();
 
     /// Initialize a new WebSocket connection.
@@ -426,6 +430,7 @@ pub const WebSocketConnection = struct {
             .network = options.network,
             .client_has_cross_site_ancestor = options.client_has_cross_site_ancestor,
             .client_top_level_site = options.client_top_level_site,
+            .reach = self.reach,
         });
         self.backend = backend;
         self.network = options.network;

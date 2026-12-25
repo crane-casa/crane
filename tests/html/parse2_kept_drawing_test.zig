@@ -124,3 +124,35 @@ fn others() !void {
 test "one drawing is kept at a time, and no longer than it stands (GitHub #1096)" {
     try helpers.onFreshThread(others);
 }
+
+/// The characters of a text are in no style and in no attribute (GitHub #1167): what stands on them does not outlive them, whoever writes them.
+fn writtenTexts() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\document.body.innerHTML = '<svg id=s width=400 height=200><g id=g><text id=t x=10 y=50 font-family=Ahem font-size=10>ab<tspan id=u>c</tspan></text></g><path id=line d="M10 100H300" /><text id=o font-family=Ahem font-size=10><textPath href="#line">xyz</textPath></text></svg><p id=p>beside</p>';
+        \\const $ = id => document.getElementById(id), box = b => [b.x, b.y, b.width, b.height].join(' '), said = [];
+        \\const ask = () => [box($('t').getBBox()), box($('u').getBoundingClientRect()), box($('g').getBBox()), $('t').getNumberOfChars(), document.elementFromPoint(45, 50).id, $('o').getStartPositionOfChar(1).y].join('; ');
+        \\const check = (what, change, want) => { for (let i = 0; i < 3; i++) ask(); change(); for (let i = 0; i < 3; i++) if (ask() !== want) said.push(`${what}, read ${i + 1}: ${ask()}\n   not ${want}`); };
+        \\document.body.style.margin = 0; $('s').style.display = 'block';
+        \\check('as written', () => {}, '10 42 30 10; 30 42 10 10; 10 42 30 10; 3; s; 100');
+        \\check('the data of its text', () => { $('t').firstChild.data = 'abab'; }, '10 42 50 10; 50 42 10 10; 10 42 50 10; 5; t; 100');
+        \\check('a text behind', () => $('u').after('de'), '10 42 70 10; 50 42 10 10; 10 42 70 10; 7; t; 100');
+        \\check('a text that leaves', () => $('t').firstChild.remove(), '10 42 30 10; 10 42 10 10; 10 42 30 10; 3; s; 100');
+        \\check('a text of the page', () => { $('p').textContent = 'other'; }, '10 42 30 10; 10 42 10 10; 10 42 30 10; 3; s; 100');
+        \\check('its content', () => { $('u').textContent = 'a longer one'; }, '10 42 140 10; 10 42 120 10; 10 42 140 10; 14; u; 100');
+        \\check('where it is', () => $('t').setAttribute('dx', 5), '15 42 140 10; 15 42 120 10; 15 42 140 10; 14; u; 100');
+        \\check('the path of another one', () => $('line').setAttribute('d', 'M10 120H300'), '15 42 140 10; 15 42 120 10; 15 42 140 10; 14; u; 120');
+        \\check('its font', () => $('u').setAttribute('font-size', 5), '15 42 80 10; 15 46 60 5; 15 42 80 10; 14; u; 120');
+        \\// Each write is read twice, so that the drawing is kept each time: what is kept of an old one goes.
+        \\for (let i = 0; i < 300; i++) { $('u').textContent = 'n'.repeat(1 + i % 7); ask(); if ($('u').getComputedTextLength() !== 5 * (1 + i % 7)) said.push('turn ' + i); }
+        \\globalThis.answer = said.length ? said.slice(0, 9).join('\n') : 'right';
+    );
+    const answer = try page.evaluate("answer");
+    defer testing.allocator.free(answer);
+    try testing.expectEqualStrings("right", answer);
+}
+
+test "a text of a kept drawing that is written anew is measured anew (GitHub #1167)" {
+    try helpers.onFreshThread(writtenTexts);
+}

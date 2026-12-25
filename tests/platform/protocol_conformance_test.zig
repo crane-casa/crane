@@ -121,8 +121,12 @@ test "conformance: the bound platform matches every operation" {
     // that shows only a part of what is in it; GitHub #640); 277 since
     // endProcess (6.1: a program ends at once; GitHub #1106); 278 since textPlace
     // (6.9: where a caret stands in a text, and its line; GitHub #1067); 279 since
-    // textRects (6.9: where some letters of a text are; GitHub #1145).
-    try testing.expectEqual(@as(usize, 279), count);
+    // textRects (6.9: where some letters of a text are; GitHub #1145); 284 since a
+    // file is written a piece at a time (6.5: createFile, appendToFile, closeFile,
+    // renameFile, makePrivateDirectory; GitHub #707); 285 since measureText (6.9:
+    // how far the letters of a style go; GitHub #1167); 286 since textMetrics (6.9:
+    // the metrics of the font that a text is measured with; GitHub #1207).
+    try testing.expectEqual(@as(usize, 286), count);
 }
 
 test "address space (6.11): this platform reserves, commits, decommits and releases" {
@@ -191,13 +195,12 @@ test "pdf_viewer is native on the default platforms, unless -Dplatform-without n
     try testing.expectEqual(platform.Support.native, without.media_decoding);
 }
 
-test "downloads is unsupported on the default platforms: every download is canceled by the user agent" {
+test "downloads is native on the default platforms: a page's download can be saved" {
     // HTML "handle as a download" step 5.1's save steps are
-    // implementation-defined: whether a download is kept is the embedder's
-    // call (the integrator, 2026-11-18). No default platform keeps one, so
-    // step 5.2's "the download is canceled by the user agent" ends each
-    // (html.downloads).
-    try testing.expectEqual(platform.Support.unsupported, platform.capabilities.downloads);
+    // implementation-defined. Each default platform writes files a piece at a
+    // time (6.5); whether a download is kept, and where, is said by a client
+    // or the host (html.downloads.Store; GitHub #707).
+    try testing.expectEqual(platform.Support.native, platform.capabilities.downloads);
 }
 
 test "the platform's declarations: name, identity, browser options" {
@@ -821,6 +824,21 @@ const TwoNodeSource = struct {
         .parent = parent,
     };
 };
+
+test "every built-in platform says what the font is like that it measures a text with, and nothing of a family that it has not" {
+    if (platform.capabilities.layout == .unsupported) return error.SkipZigTest;
+    const browser = try platform.createBrowserPlatform(testing.allocator, &.{}, no_events);
+    defer platform.destroyBrowserPlatform(browser);
+    // The same on each of them, for the text is measured the same (GitHub #1207).
+    const arial = platform.adapter.textMetrics(browser, .from("aRial"), .none, .{}) orelse return error.NoMetrics;
+    try testing.expectEqual(@as(?f32, 1139.0 / 2048.0), arial.zero_advance.ratio(arial.units_per_em));
+    try testing.expectEqual(@as(?f32, 1082.0 / 2048.0), arial.x_height.ratio(arial.units_per_em));
+    try testing.expectEqual(@as(?f32, 1409.0 / 2048.0), arial.cap_height.ratio(arial.units_per_em));
+    const serif = platform.adapter.textMetrics(browser, .{}, .none, .{ .weight = 700 }) orelse return error.NoMetrics;
+    try testing.expectEqual(@as(?f32, 0.5), serif.zero_advance.ratio(serif.units_per_em));
+    try testing.expect(platform.adapter.textMetrics(browser, .{}, .monospace, .{}) != null);
+    try testing.expectEqual(null, platform.adapter.textMetrics(browser, .from("No Such Family"), .serif, .{}));
+}
 
 test "every built-in platform lays out through the source it is handed: the HTML headless renderer's layout" {
     if (platform.capabilities.layout == .unsupported) return error.SkipZigTest;

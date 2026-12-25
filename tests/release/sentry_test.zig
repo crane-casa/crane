@@ -35,7 +35,10 @@ test "the upload waits for processing and names no token; the check reads JSON" 
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const up = try sentry.uploadArgv(a, "/t/sentry-cli", .{ .org = "crane-30", .project = "native" }, &.{ "/s/a.debug", "/s/b.dSYM" });
+    const up = try sentry.uploadArgv(a, "/t/sentry-cli", .{ .org = "crane-30", .project = "native" }, &.{
+        .{ .target = "linux-arm64", .path = "/s/a.debug", .bytes = 1 },
+        .{ .target = "macos-arm64", .path = "/s/b.dSYM", .bytes = 1 },
+    });
     try testing.expectEqualStrings("/t/sentry-cli debug-files upload --org crane-30 --project native --wait /s/a.debug /s/b.dSYM", try std.mem.join(a, " ", up));
     for (up) |w| {
         try testing.expect(std.mem.indexOf(u8, w, "sntrys_") == null);
@@ -44,4 +47,29 @@ test "the upload waits for processing and names no token; the check reads JSON" 
     const check = try sentry.checkArgv(a, "/t/sentry-cli", "/s/a.debug");
     try testing.expectEqualStrings("/t/sentry-cli debug-files check --json /s/a.debug", try std.mem.join(a, " ", check));
     try testing.expectEqualStrings("SENTRY_AUTH_TOKEN", sentry.token_variable);
+}
+
+test "a dry run sends nothing to Sentry: its log says which files a nightly would have sent, and where to" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const project: sentry.Project = .{ .org = "crane-30", .project = "native" };
+    const files = [_]sentry.DebugFile{
+        .{ .target = "linux-x86_64", .path = "/s/x/bin/crane-nightly.debug", .bytes = 412 << 20 },
+        .{ .target = "macos-arm64", .path = "/s/m/bin/crane-nightly.dSYM/Contents/Resources/DWARF/crane-nightly", .bytes = 98 << 20 },
+    };
+    // A nightly, a release and `symbols-upload`: the upload, every file on
+    // its command line.
+    const sent = try sentry.delivery(a, "/t/sentry-cli", project, &files, false);
+    try testing.expectEqualDeep(try sentry.uploadArgv(a, "/t/sentry-cli", project, &files), sent.upload);
+
+    // Nothing published has a dry run's programs, and every file counts
+    // against the project's quota: there is no command to run.
+    const said = try sentry.delivery(a, "/t/sentry-cli", project, &files, true);
+    try testing.expectEqualStrings("only_say", @tagName(said));
+    try testing.expectEqualStrings(
+        \\a dry run sends no debug file to Sentry; a nightly would have sent 2 to crane-30/native:
+        \\linux-x86_64: /s/x/bin/crane-nightly.debug, 412 MB
+        \\macos-arm64: /s/m/bin/crane-nightly.dSYM/Contents/Resources/DWARF/crane-nightly, 98 MB
+    , try std.mem.join(a, "\n", said.only_say));
 }

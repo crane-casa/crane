@@ -12,6 +12,11 @@
 //! and attached - so insertion steps and mutation observers see each one.
 //! A template's children go to its template contents.
 //!
+//! A page's parser waits (`PageInput`; GitHub #1201): at the end tag of a script that is on its way, or above which a style sheet is, it
+//! stops, and reads on from there once the event loop has brought them (HTML §14.2, "Spin the event loop until the parser's Document has no
+//! style sheet that is blocking scripts"). html.scripted_parser's DocumentParser drives it, as it does the HTML parser: one owner, one way to
+//! wait, to be stopped and to be left.
+//!
 //! What happens on a well-formedness error is the caller's: DOMParser and a
 //! navigation keep the tree built up to the error and insert the error
 //! message block (`insertErrorMessageBlock`); XHR's document response
@@ -27,6 +32,10 @@ const engine = @import("engine");
 const creation = @import("custom_elements/creation.zig");
 const parser_ce = @import("custom_elements/parser.zig");
 const script_execution = @import("script_execution.zig");
+const script_element = @import("script_element.zig");
+const scripted_parser = @import("scripted_parser.zig");
+const invariant = @import("invariant");
+const log = std.log.scoped(.xml_document_parser);
 
 const html_namespace = "http://www.w3.org/1999/xhtml";
 const svg_namespace = "http://www.w3.org/2000/svg";
@@ -78,8 +87,7 @@ pub fn parseInto(document: *runtime.Instance, source: []const u8, options: Optio
         .options = options,
         .attribute_run = if (options.fragment_context_document) |context_document| .begin(context_document, .fragment) else .begin(document, .document),
     };
-    defer builder.stack.deinit(allocator);
-    defer builder.attribute_run.end();
+    defer builder.deinit();
     var parser = xml.Parser.init(allocator, .{ .xhtml_entities = htmlNamedReference });
     defer parser.deinit();
     const failure = try parser.parse(source, &builder);
@@ -93,10 +101,15 @@ const Open = struct {
     /// An HTML or SVG script element, prepared at its end tag when the
     /// parser has XML scripting support.
     script: bool = false,
-    /// Where its children go: the element, or a template's contents.
+    /// A page's: what is due when its children are there.
+    by_parser: ByParser = .{},
+    /// Where its children go: the element, or a template's contents, which
+    /// the template holds.
     target: *runtime.Instance,
-    /// The node document its children are made in: the target's.
-    document: *runtime.Instance,
+    /// A page's: script can take the element out of the tree while the
+    /// parser stands in it (WebKit's XMLDocumentParser m_currentNode is a
+    /// RefPtr<ContainerNode>, and so is each of m_currentNodeStack).
+    held: dom.node_holds.CountedRef = .{},
 };
 
 /// The sink the XML parser reports to (src/xml/parser.zig's interface).
@@ -107,12 +120,41 @@ const Builder = struct {
     stack: std.ArrayList(Open) = .empty,
     /// This parse's share in its document's attribute-block cache
     /// (dom.attribute_block_cache.Run); ended by the parse's entry point as
-    /// it returns.
+    /// it returns, a page's at its end.
     attribute_run: dom.element_attributes.ParserRun,
+    /// The page that this parse is of; null for a parse in one call.
+    page: ?*PageInput = null,
 
-    fn parent(self: *const Builder) Open {
+    fn deinit(self: *Builder) void {
+        self.dropStack();
+        self.stack.deinit(self.allocator);
+        self.attribute_run.end();
+    }
+
+    fn dropStack(self: *Builder) void {
+        while (self.stack.pop()) |open| {
+            var held = open.held;
+            held.release(open.element);
+        }
+    }
+
+    /// Whether the parse is of a page that was left or stopped, by a script
+    /// that ran since: nothing more of it is read.
+    fn stopped(self: *Builder) bool {
+        const page = self.page orelse return false;
+        if (page.owner.isCurrent()) return false;
+        page.parser.pause();
+        return true;
+    }
+
+    fn parent(self: *const Builder) struct { element: *runtime.Instance, target: *runtime.Instance, document: *runtime.Instance } {
         if (self.stack.items.len == 0) return .{ .element = self.document, .target = self.document, .document = self.document };
-        return self.stack.items[self.stack.items.len - 1];
+        const open = self.stack.items[self.stack.items.len - 1];
+        // The node document that the target has now: a script may have
+        // adopted it.
+        const base = dom.instance_bridge.getNodeBase(open.target).?;
+        const document = if (base.documentIsLive()) base.documentInstance() else null;
+        return .{ .element = open.element, .target = open.target, .document = document orelse self.document };
     }
 
     /// Append `node`, which nothing else holds yet, to the current parent;
@@ -125,6 +167,7 @@ const Builder = struct {
     }
 
     pub fn doctype(self: *Builder, name: []const u8, public_id: []const u8, system_id: []const u8) !void {
+        if (self.stopped()) return;
         const node = try interfaces.DocumentType.init(self.allocator, self.document.ctx);
         dom.node_creation.setDoctypeIds(node, name, public_id, system_id);
         dom.node_document.set(node, self.document) catch |err| {
@@ -136,14 +179,20 @@ const Builder = struct {
     }
 
     pub fn startElement(self: *Builder, name: xml.Name, attributes: []const xml.Attribute) !void {
+        if (self.stopped()) return;
         const at = self.parent();
         // "Create an element for a token", in XML's terms: the token's is
-        // attribute (no namespace) is its is value.
+        // attribute (no namespace) is its is value, and one with a
+        // customelementregistry attribute has no registry (as in the HTML
+        // parser: parser_ce.hasRegistryAttribute; GitHub #1202).
         var is_value: ?[]const u8 = null;
+        var registry: dom.custom_elements.RegistrySelection = .default;
         for (attributes) |attr| {
-            if (attr.name.namespace == null and std.mem.eql(u8, attr.name.local, "is")) is_value = attr.value;
+            if (attr.name.namespace != null) continue;
+            if (std.mem.eql(u8, attr.name.local, "is")) is_value = attr.value;
+            if (std.mem.eql(u8, attr.name.local, "customelementregistry")) registry = .{ .explicit = null };
         }
-        const scope = try parser_ce.Scope.begin(at.document, name.local, name.namespace, is_value, false);
+        const scope = try parser_ce.Scope.beginWithRegistry(at.document, name.local, name.namespace, is_value, false, registry);
         defer scope.end();
         const element = try creation.create(.{
             .document = at.document,
@@ -152,6 +201,7 @@ const Builder = struct {
             .prefix = name.prefix,
             .is_value = is_value,
             .synchronous = scope.synchronous,
+            .registry = registry,
         });
         const script = isScript(name);
         if (script) {
@@ -164,6 +214,10 @@ const Builder = struct {
             // cloned to.
             if (!self.options.scripting) dom.script_elements.markAlreadyStarted(element);
         }
+        // A page's elements are its parser's: what an element type does then,
+        // it does as for the HTML parser (createParserElement's steps).
+        const by_parser: ByParser = if (self.page != null) .of(name) else .{};
+        if (self.page) |page| by_parser.created(element, name.local, page);
         // "Append each attribute" at once, the list from this parse's
         // shared blocks (dom.element_attributes.setParsed; lane nd2 batch 4).
         if (attributes.len != 0) {
@@ -185,72 +239,250 @@ const Builder = struct {
                 return err;
             };
         }
+        if (self.page) |page| by_parser.attributed(element, page);
         try self.insert(element);
         const target = try dom.template_contents.insertionTarget(element);
-        const children_document = if (target != element)
-            (try interfaces.Node.get_ownerDocument(target)) orelse at.document
-        else
-            at.document;
-        try self.stack.append(self.allocator, .{ .element = element, .script = script and self.options.scripting, .target = target, .document = children_document });
+        const open = try self.stack.addOne(self.allocator);
+        open.* = .{ .element = element, .script = script and self.options.scripting, .by_parser = by_parser, .target = target };
+        if (self.page != null) open.held.take(element, dom.instance_bridge.getNodeBase(element));
     }
 
-    pub fn endElement(self: *Builder, _: xml.Name) !void {
-        const open = self.stack.pop().?;
+    pub fn endElement(self: *Builder, name: xml.Name) !void {
+        if (self.stopped()) return;
+        var open = self.stack.pop().?;
+        defer open.held.release(open.element);
+        if (self.page != null) self.finished(open.element, open.by_parser, name.local);
         if (open.script) try self.runScript(open.element);
+    }
+
+    /// The parser has all of `element`'s children (dom.finish_parsing_children).
+    fn finished(self: *Builder, element: *runtime.Instance, by_parser: ByParser, local: []const u8) void {
+        // HTML 13.2.4.3: "When the current node is removed from the stack of
+        // open elements, process internal resource links".
+        if (dom.document_rendering.hasExpectLinks(self.document)) {
+            if (interfaces.Node.get_ownerDocument(element) catch null) |document| dom.document_rendering.processInternalResourceLinks(document, element);
+        }
+        by_parser.popped(element, local);
     }
 
     /// HTML §14.2, a script element's end tag with XML scripting support:
     /// "the user agent must perform a microtask checkpoint, and then prepare
     /// the script element. If this causes there to be a pending
     /// parsing-blocking script", block the parser until it is ready, then
-    /// execute it. This parser is on the native stack: an external script is
-    /// fetched as it is prepared, and is ready here or never.
+    /// execute it. A page's parser then stops here, and reads on when its
+    /// owner tells it to (`PageInput`).
     fn runScript(self: *Builder, element: *runtime.Instance) !void {
         const document = self.document;
+        const nesting = if (self.page) |page| page.owner.scriptNestingLevel() else null;
+        if (nesting) |level| level.* += 1;
+        defer if (nesting) |level| {
+            level.* -= 1;
+        };
         // Trusted Types 4.1.2.6: the script text is its child text content.
         try dom.script_elements.setScriptTextToChildTextContent(self.allocator, element);
-        if (isSvgElement(element)) {
-            script_execution.processSvgScriptElement(self.allocator, element);
-            return;
-        }
         const realm = document.ctx;
         if (realm.agent) |agent| {
             if (realm.hasEngine() and !engine.hasRunningScript(agent)) engine.performMicrotaskCheckpoint(agent) catch {};
         }
-        _ = script_execution.prepareParsersScriptElement(self.allocator, element, .blocks) catch |err| switch (err) {
+        if (self.stopped()) return;
+        _ = script_execution.prepareParsersScriptElement(self.allocator, element, if (self.page != null) .waits else .blocks) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {},
         };
+        if (self.stopped()) return;
         while (script_execution.pendingParsingBlockingScript(document) != null) {
-            if (!script_execution.executePendingParserBlockingScript(self.allocator, document)) break;
+            if (!script_execution.executePendingParserBlockingScript(self.allocator, document)) {
+                if (self.page) |page| page.parser.pause();
+                break;
+            }
+            if (self.stopped()) return;
         }
     }
 
     pub fn text(self: *Builder, data: []const u8) !void {
+        if (self.stopped()) return;
         const node = try interfaces.Document.call_createTextNode(self.parent().document, runtime.DOMString.initInterned(data));
         try self.insert(node);
     }
 
     pub fn cdata(self: *Builder, data: []const u8) !void {
+        if (self.stopped()) return;
         const node = try interfaces.Document.call_createCDATASection(self.parent().document, runtime.DOMString.initInterned(data));
         try self.insert(node);
     }
 
     pub fn comment(self: *Builder, data: []const u8) !void {
+        if (self.stopped()) return;
         const node = try interfaces.Document.call_createComment(self.parent().document, runtime.DOMString.initInterned(data));
         try self.insert(node);
     }
 
     pub fn processingInstruction(self: *Builder, target: []const u8, data: []const u8) !void {
+        if (self.stopped()) return;
         const node = try interfaces.Document.call_createProcessingInstruction(self.parent().document, runtime.DOMString.initInterned(target), runtime.DOMString.initInterned(data));
+        // An xml-stylesheet instruction of the page blocks scripts, as a link
+        // that the parser made.
+        if (self.page != null) dom.style_sheet_owners.instructionCreatedByParser(node);
         try self.insert(node);
     }
 };
 
-fn isSvgElement(element: *runtime.Instance) bool {
-    var ns = (interfaces.Element.get_namespaceURI(element) catch return false) orelse return false;
-    defer ns.deinit(element.ctx.allocator);
-    return std.mem.eql(u8, ns.asSlice(), svg_namespace);
+/// What an element type does when the parser of its page makes it, and when
+/// that parser has its children: the steps that the HTML parser's adapter
+/// takes (parser_script_execution), for the same types. The name says which, and is
+/// asked once.
+const ByParser = struct {
+    script: bool = false,
+    /// A style element of HTML or SVG.
+    style: bool = false,
+    /// One of those, or an HTML link.
+    sheet: bool = false,
+    /// dom.finish_parsing_children has steps for the HTML element.
+    steps: bool = false,
+
+    fn of(name: xml.Name) ByParser {
+        const ns = name.namespace orelse return .{};
+        const html = std.mem.eql(u8, ns, html_namespace);
+        if (!html and !std.mem.eql(u8, ns, svg_namespace)) return .{};
+        const style = std.mem.eql(u8, name.local, "style");
+        return .{
+            .script = std.mem.eql(u8, name.local, "script"),
+            .style = style,
+            .sheet = style or (html and std.mem.eql(u8, name.local, "link")),
+            .steps = html and dom.finish_parsing_children.hasSteps(name.local),
+        };
+    }
+
+    /// Before its attributes.
+    fn created(self: ByParser, element: *runtime.Instance, local: []const u8, page: *PageInput) void {
+        if (self.script) {
+            // Where its text starts, for its errors and a CSP violation.
+            const place = page.parser.place();
+            if (script_element.of(element)) |state| state.start = .{ .line = place.line, .column = place.column };
+        }
+        if (self.steps) dom.finish_parsing_children.createdByParser(element, local);
+    }
+
+    /// After them, before it is inserted.
+    fn attributed(self: ByParser, element: *runtime.Instance, page: *PageInput) void {
+        if (!self.sheet) return;
+        const start: ?dom.style_sheet_owners.Position = if (self.style) start: {
+            const place = page.parser.place();
+            break :start .{ .line = place.line, .column = place.column };
+        } else null;
+        dom.style_sheet_owners.createdByParser(element, start);
+    }
+
+    fn popped(self: ByParser, element: *runtime.Instance, local: []const u8) void {
+        if (self.style) dom.style_sheet_owners.poppedByParser(element);
+        if (self.steps) dom.finish_parsing_children.finishedParsingChildren(element, local);
+    }
+};
+
+/// The parse of a page over time. Its owner, the document's parser, has it in
+/// place of the characters that the tokenizer reads, and tells it when to go
+/// on (`proceed`): at first, and each time what it waited for has come. The
+/// XML parser stands between two things of the document then, and the open
+/// elements are held, and named to the collector as the HTML parser's are
+/// (`trace`).
+pub const PageInput = struct {
+    owner: *scripted_parser.DocumentParser,
+    /// The document's characters. OWNED.
+    source: []u8,
+    parser: xml.Parser,
+    builder: Builder,
+    /// `proceed` is under way.
+    reading: bool = false,
+
+    /// Takes `source`, which is of `owner`'s allocator, whether it succeeds
+    /// or not.
+    pub fn create(owner: *scripted_parser.DocumentParser, source: []u8, options: Options) !*PageInput {
+        const allocator = owner.allocator;
+        errdefer allocator.free(source);
+        const self = try allocator.create(PageInput);
+        errdefer allocator.destroy(self);
+        self.* = .{
+            .owner = owner,
+            .source = source,
+            .parser = .init(allocator, .{ .xhtml_entities = htmlNamedReference }),
+            .builder = .{
+                .allocator = allocator,
+                .document = owner.document,
+                .options = options,
+                .attribute_run = .begin(owner.document, .document),
+                .page = self,
+            },
+        };
+        errdefer self.parser.deinit();
+        errdefer self.builder.deinit();
+        try self.parser.begin(source);
+        return self;
+    }
+
+    pub fn destroy(self: *PageInput) void {
+        const allocator = self.owner.allocator;
+        invariant.assert(!self.reading, @src());
+        self.builder.deinit();
+        self.parser.deinit();
+        allocator.free(self.source);
+        allocator.destroy(self);
+    }
+
+    /// Read on until a script that the parser has to wait for, or the end of
+    /// the document: whether it is reached. One that is not well-formed ends
+    /// where it stops being so, with the message block. The caller protects
+    /// the owner: scripts run.
+    pub fn proceed(self: *PageInput) !bool {
+        // A script of this call asked for more: this call goes on.
+        if (self.reading) return false;
+        self.reading = true;
+        defer self.reading = false;
+        const failure = switch (try self.parser.proceed(&self.builder)) {
+            .paused => {
+                // Stopped in the middle: `abort` left the elements to this call.
+                if (!self.owner.isCurrent()) self.builder.dropStack();
+                return false;
+            },
+            .ended => null,
+            .failed => |failure| Failure.from(failure),
+        };
+        self.finishOpenElements();
+        if (failure) |found| if (self.owner.isCurrent()) insertErrorMessageBlock(self.builder.document, found) catch |err| log.debug("no error message block: {}", .{err});
+        return true;
+    }
+
+    /// "Abort a parser" step 4: "Pop all the nodes off the stack of open
+    /// elements."
+    pub fn abort(self: *PageInput) void {
+        if (!self.reading) self.finishOpenElements();
+    }
+
+    fn finishOpenElements(self: *PageInput) void {
+        while (self.builder.stack.pop()) |last| {
+            var open = last;
+            defer open.held.release(open.element);
+            const name: xml.Name = nameOf(open.element);
+            self.builder.finished(open.element, .of(name), name.local);
+        }
+    }
+
+    /// The open elements, for the document's trace (DocumentParser.traceHeldNodes).
+    pub fn trace(self: *const PageInput, tracer: *engine.Tracer) void {
+        var previous: ?*dom.NodeBase = null;
+        for (self.builder.stack.items) |open| {
+            const base = open.held.base orelse continue;
+            defer previous = base;
+            // In the tree of the one before, which is named.
+            if (previous != null and base.parent_node == previous) continue;
+            dom.wrapper_tracing.traceHeld(base, tracer);
+        }
+    }
+};
+
+/// The name of an element that is there: BORROWED from it.
+fn nameOf(element: *runtime.Instance) xml.Name {
+    const view = dom.element_data.of(element).?;
+    return .{ .qualified = view.name.local_name, .prefix = null, .local = view.name.local_name, .namespace = view.name.namespace_uri };
 }
 
 /// An HTML script element or an SVG one.

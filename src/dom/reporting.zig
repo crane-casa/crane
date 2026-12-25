@@ -928,6 +928,12 @@ const DeliveryTask = struct {
             const request = try modernRequest(self.allocator, endpoint.url, origin, bytes);
             request.cookie_jar = global_settings.cookieJarOf(global);
             request.network = @import("browser_state.zig").networkOf(global.ctx);
+            // The request has no client (§3.5.2), but its endpoint is the
+            // page's to say: a report goes no further than the page may.
+            request.client_reach = @import("local_network.zig").reachOf(global) catch |err| {
+                request.deinit();
+                return err;
+            };
             // start takes the request on every path, and snapshots the
             // endpoint before any asynchronous completion can mutate it.
             Upload.start(global, request, endpoint.name, endpoint.url) catch {
