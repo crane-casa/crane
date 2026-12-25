@@ -47,12 +47,12 @@ const changes = [_]struct { what: []const u8, script: []const u8, most: usize }{
     .{ .what = "it loads", .script = "mine.load();", .most = 20 },
     .{ .what = "it goes", .script = "document.fonts.delete(mine);", .most = 20 },
     .{ .what = "one in a sheet", .script = "put('@font-face { font-family: Nobody; src: url(data:font/ttf;base64,AAAB) }')", .most = 20 },
-    // The texts may need it: each with what it is in and what that is in, three styles a text, and no element for its images.
-    .{ .what = "one that every text names, in other letters", .script = "document.fonts.add(new FontFace('OTHER', 'url(data:font/ttf;base64,AAAC)', { unicodeRange: 'U+500-5FF' }));", .most = 11_000 },
+    // The texts may need it: each with what it is in, whose own ancestors are asked once, and no element for its images.
+    .{ .what = "one that every text names, in other letters", .script = "document.fonts.add(new FontFace('OTHER', 'url(data:font/ttf;base64,AAAC)', { unicodeRange: 'U+500-5FF' }));", .most = 9_500 },
     .{ .what = "an element names a family of its own", .script = "document.querySelector('.pic').style.fontFamily = 'Late, serif';", .most = 20 },
-    .{ .what = "whose face comes", .script = "put('@font-face { font-family: Late; src: url(data:font/ttf;base64,' + ahem + ') }')", .most = 11_000 },
+    .{ .what = "whose face comes", .script = "put('@font-face { font-family: Late; src: url(data:font/ttf;base64,' + ahem + ') }')", .most = 9_500 },
     // The texts are looked at when it comes, and for another one when it could not be had.
-    .{ .what = "a face that is none, for the same family", .script = "put('@font-face { font-family: Late; src: url(data:font/ttf;base64,AAAD) }')", .most = 22_000 },
+    .{ .what = "a face that is none, for the same family", .script = "put('@font-face { font-family: Late; src: url(data:font/ttf;base64,AAAD) }')", .most = 19_000 },
 };
 
 /// `ahem`: a font that is one, for a data: address.
@@ -95,6 +95,25 @@ fn countReads() !void {
 
 test "a sheet and a face have the elements looked at that they are for, and no style made anew" {
     try helpers.onFreshThread(countReads);
+}
+
+/// 3,000 elements get a colour, more than a list is kept of, so that each is looked at for its images; the page has one.
+fn imagesOfAll() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run("{ " ++ setup ++ " }");
+    try page.run("page(5, 4); document.head.innerHTML = '<style>.pic { background-image: url(data:image/gif;base64,R0lGODlhAQABAAAAACw=) }</style>';");
+    for (0..3) |_| try page.settle();
+    const before = try readsOf(page);
+    try page.run("globalThis.many = [...document.body.querySelectorAll('*')]; for (const e of many) e.style.color = 'red';");
+    for (0..3) |_| try page.settle();
+    const reads = try readsOf(page) - before;
+    if (reads > 3_100) std.debug.print("{d} styles read for the images of 3,006 elements, of which one has one\n", .{reads});
+    try std.testing.expect(reads >= 3_006 and reads <= 3_100);
+}
+
+test "a look at every element for its images reads each style once" {
+    try helpers.onFreshThread(imagesOfAll);
 }
 
 fn lookAtAll(page: helpers.Page) void {
