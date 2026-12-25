@@ -43,24 +43,24 @@
 //! what may be issued back into the order of its addresses (`putInOrder`). PartitionAlloc sorts a span's free slots so, by a
 //! bit for each (Chromium's partition_page.cc, SlotSpanMetadata::SortFreelist).
 //!
-//! HOW MANY WAIT, AND UNTIL WHEN. As many as the maker made in the busiest of its last three periods (`busiest`), beside the
-//! newest, which nobody may take yet. A period is what lies between two safe points that free a collection's dead. What waits
-//! stays through such a safe point (`open`), and what that one's dead leave fills it up to that number. So a page that goes
-//! on asks the heap for next to none, whenever its collections come: one right behind another, a full one in the middle of
-//! what the page is making, or one whose dead are freed in slices with script between them (`openMore`), each of which has
-//! room for what the maker took since the one before. What a collection found that has to wait for a callback's end joins so
-//! too, late as it comes. And what waits is never more than the page made between two collections: a maker that stops has it
-//! for three more periods.
+//! HOW MANY WAIT, AND UNTIL WHEN. As many as the maker made in the busier of its last two periods (`busiest`), beside the newest,
+//! which nobody may take yet. A period ends at a safe point that frees many, an eighth of what waits (`openFor`; GitHub #758), if
+//! the page made something since the last one did: an eighth as many objects, of whatever kind, as the maker makes in a period
+//! (`hasPassed`). A collection right behind another, and one that finds a few, come in the middle of what the page is making: what
+//! waits stays, and the dead take the places of those that the maker took since (`makeRoom`). So do the dead of one collection that
+//! are freed in slices with script between them, those of two that end together, and those that have to wait for a callback's end. A
+//! page that goes on asks the heap for next to none, whenever its collections come.
 //!
-//! (That a maker did not take what waits by the next safe point is no sign that it wants less. A page that drops 200,000
-//! texts in each of its tasks has a third of its dead only when the task is over. Given back there, they and as many new ones
-//! went through the heap: 1,500 to 2,200 instructions a text, for 1,180 where nothing came between; GitHub #1360.)
+//! (That a maker did not take what waits by the next safe point is no sign that it wants less. A page that drops 200,000 texts in
+//! each of its tasks has a third of its dead only when the task is over, and a full collection may come right behind a young one.
+//! Given back there, they and as many new ones went through the heap: 1,500 to 2,200 instructions a text, for 1,180 where nothing
+//! came between; GitHub #1360.)
 //!
-//! A safe point that frees fewer than an eighth of what waits is in the middle of a period, not at its end: those few join
-//! the others (`openFor`; GitHub #758). Of those that wait, what goes back to the heap is what waited longest. All of it goes at
-//! the first idle turn, with a release of memory, when the maker lets go (`letGo`), after which only what it makes from there
-//! leaves any, and when several collections came one after another and nobody took any or left any between them
-//! (`Busy.collectionOver`): the page does something else now.
+//! A maker that made none in a whole period has stopped, and what waits for it goes at once: of makers that take turns no more
+//! waits than the newest collection left, whatever kinds they make. Of those that wait, what goes back to the heap is what waited
+//! longest. All of it goes at the first idle turn, with a release of memory, when the maker lets go (`letGo`), after which only what
+//! it makes from there leaves any, and when several collections came one after another and nobody took any or left any between
+//! them (`Busy.collectionOver`): the page does something else now.
 //!
 //! OBJECTS THAT ARE NO NODES leave theirs so too (`DeadObjectStorage`; dead_objects.zig): an Instance slot and a block of the
 //! engine's word and the State (SlabAllocator), kept side by side here, and each in the order of its own addresses when they
@@ -276,8 +276,8 @@ fn StorageOf(comptime Kind: type) type {
         made: u32 = 0,
         /// And in the two before it, the last first.
         made_before: [2]u32 = @splat(0),
-        /// A collection's dead opened it since `Busy.giveBackOld` was here.
-        opened: bool = false,
+        /// When that period began, by the slab's clock, which every object that is made moves on (SlabAllocator.generationNow).
+        began: u64,
         /// What waits reads zero (heap.Engine.freesToZero), which its heap was asked when it began to wait.
         reads_zero: bool = false,
         /// How many safe points since one put them in order, and whether the one under way may.
@@ -364,17 +364,14 @@ fn StorageOf(comptime Kind: type) type {
                 }
             }
 
-            /// The first of a collection's dead is about to end, for one that opens each of these when the first of its own comes: a
-            /// period is over for one whose own did not come in the last collection.
-            pub fn giveBackOld(self: *Busy) void {
+            /// The first of a collection's dead is about to end, for one that makes room in each of these when the first of its own comes
+            /// (`openNew`): a period is over for all of them, if it was one.
+            pub fn newPeriod(self: *Busy) void {
                 var at = self.first;
                 while (at) |one| {
                     at = one.next_busy;
-                    if (one.opened) {
-                        one.opened = false;
-                        continue;
-                    }
-                    one.nextPeriod(0);
+                    if (!one.hasPassed()) continue;
+                    one.endPeriod();
                     if (one.waiting() == 0 and one.busiest() == 0) one.letGo();
                 }
             }
@@ -425,7 +422,7 @@ fn StorageOf(comptime Kind: type) type {
             // The slab's generations start at the heap's random seed and are never shown to script.
             const of_type: u64 = if (Kind.Of == *const VTable) @intFromPtr(vtable) else 0;
             const seed = (slab.generationNow() ^ of_type) *% 0x9E3779B97F4A7C15;
-            return .{ .allocator = allocator, .slab = slab, .vtable = vtable, .draw = seed | 1 };
+            return .{ .allocator = allocator, .slab = slab, .vtable = vtable, .draw = seed | 1, .began = slab.generationNow() };
         }
 
         /// How many are never issued: the newest ones.
@@ -507,15 +504,21 @@ fn StorageOf(comptime Kind: type) type {
             return @intCast((self.draw >> 32) * @as(u64, count) >> 32);
         }
 
-        /// `count` objects that a collection found dead are about to be freed, some of this type and this maker: a period is over.
+        /// `count` objects that a collection found dead are about to be freed, some of this type and this maker, and a period is over.
         /// What waits stays, and these fill it up to as many as the maker wants (`keep`), until `close`.
         pub fn open(self: *Self, count: usize) void {
-            self.opened = true;
-            self.nextPeriod(count);
+            self.endPeriod();
+            self.makeRoom(count, 1);
         }
 
-        /// How many the maker made in the busiest of its last three periods, the one under way among them: as many as it may want in the
-        /// next.
+        /// Whether the period under way is one by now: the page made an eighth as many objects in it, of whatever kind, as the maker may
+        /// want of its own, which is about as many as wait here.
+        fn hasPassed(self: *const Self) bool {
+            return (self.slab.generationNow() -| self.began) *| few >= self.busiest();
+        }
+
+        /// How many the maker made in the busiest of the period under way and the two before it: as many as it may want in the next. At a
+        /// period's end, where none is made yet in the one that begins, it is the busier of the last two.
         fn busiest(self: *const Self) u32 {
             return @max(self.made, self.made_before[0], self.made_before[1]);
         }
@@ -526,28 +529,40 @@ fn StorageOf(comptime Kind: type) type {
             return if (made == 0) 0 else made + self.leastAge() + run_length - 1;
         }
 
-        fn nextPeriod(self: *Self, count: usize) void {
-            const made = self.busiest();
-            const most = self.mostFor(made);
+        /// What waits stays as far as the maker may want it, and none of it when it made nothing in a whole period.
+        fn endPeriod(self: *Self) void {
+            const stopped = self.made == 0;
             // One at a time: a literal of the two would be written over what it reads.
-            self.made_before[1] = self.made_before[0];
+            self.made_before[1] = if (stopped) 0 else self.made_before[0];
             self.made_before[0] = self.made;
             self.made = 0;
+            self.began = self.slab.generationNow();
+            self.room = 0;
+            self.room_after = 0;
             if (self.since_ordered == 0) self.dropNewest();
             self.since_ordered +|= 1;
             self.may_order = self.since_ordered >= order_every;
-            self.room = 0;
-            self.room_after = 0;
-            const waits = self.waiting();
-            const stay = @min(waits, most);
-            const room: u32 = @intCast(@min(most - stay, made, count));
+            const made = self.busiest();
             // A maker of so few has no storage: more than it makes would have to wait beside it.
-            if (@min(made, stay + room) <= self.leastAge()) return self.giveBack();
-            if (room == 0 and stay == waits) return;
+            if (made <= self.leastAge()) return self.giveBack();
+            const most = self.mostFor(made);
+            // Without memory for a shorter list all of it waits on.
+            if (self.waiting() > most) _ = self.gather(most, 0);
+        }
+
+        /// Room for `count` dead ones, as far as the maker may want them beside those that wait. None for fewer than `least`: the list may
+        /// have to be written anew for them.
+        fn makeRoom(self: *Self, count: usize, least: usize) void {
+            const waits: u32 = @intCast(self.waiting());
+            const made = self.busiest();
+            const room: u32 = @intCast(@min(self.mostFor(made) -| waits, made, count));
+            // (All of so few would be too young: `endPeriod`.)
+            if (room < least or @min(made, waits + room) <= self.leastAge()) return;
             // Nobody would find again what it kept.
             if (@import("builtin").mode == .debug) invariant.assert(self.is_busy or self.busy == null, @src());
-            // Without memory for more, what waits waits on.
-            if (self.gather(stay, room)) self.giveRoom(room);
+            if (!self.gather(waits, room)) return;
+            self.room = room;
+            self.reads_zero = self.slab.standingHeap().freesToZero();
         }
 
         /// The last safe point put what it left in order, but for the newest, which were too young for another place: they lie as far
@@ -558,24 +573,23 @@ fn StorageOf(comptime Kind: type) type {
             self.dead.items.len = self.newest;
         }
 
-        /// The slice under way may leave `room` here.
-        fn giveRoom(self: *Self, room: u32) void {
-            self.room = room;
-            self.reads_zero = self.slab.standingHeap().freesToZero();
+        /// The first of this one's dead of a collection that `Busy.newPeriod` was told of are about to be freed, `count` at most.
+        pub fn openNew(self: *Self, count: usize) void {
+            self.room = 0;
+            self.room_after = 0;
+            self.makeRoom(count, 1);
         }
 
         /// Another slice of the safe point `open` began is about to free objects its collection found dead: they join the
         /// others, as far as that one's room goes, and then as many as the maker took since, or wants beside those that wait.
         pub fn openMore(self: *Self) void {
-            self.opened = true;
+            self.moreRoom(std.math.maxInt(u32));
+        }
+
+        /// `openMore`, for `count` at most. Not for a few, when it needs more room than was left.
+        fn moreRoom(self: *Self, count: usize) void {
             self.room = self.room_after;
-            if (self.room != 0) return;
-            const waits: u32 = @intCast(self.waiting());
-            const made = self.busiest();
-            const missing = @min(self.mostFor(made) -| waits, made);
-            // The list is written anew for them: not for a few. (Nor for a maker of few: `nextPeriod`.)
-            if (missing <= self.leastAge() or missing < waits / few) return;
-            if (self.gather(waits, missing)) self.giveRoom(missing);
+            if (self.room == 0) self.makeRoom(count, @max(self.leastAge() + 1, self.waiting() / few));
         }
 
         /// The `stay` youngest of what waits lie one after another in a list with room for `room` more, and those that waited longer go
@@ -624,9 +638,7 @@ fn StorageOf(comptime Kind: type) type {
         /// `open` of a document's nodes: `dead` died that script held, and with what hung from them no more than `most`. The
         /// maker is the page, which may be in the middle of its next ones (the file's comment, "HOW MANY WAIT").
         pub fn openFor(self: *Self, dead: usize, most: usize) void {
-            if (dead *| few >= self.waiting()) return self.open(most);
-            self.opened = true;
-            self.room = self.room_after;
+            if (dead *| few >= self.waiting() and self.hasPassed()) self.open(most) else self.moreRoom(most);
         }
 
         /// A few are fewer than one in so many.
@@ -777,7 +789,6 @@ fn StorageOf(comptime Kind: type) type {
             self.room = 0;
             self.made = 0;
             self.made_before = @splat(0);
-            self.opened = false;
             if (self.is_busy) self.busy.?.leave(self);
             self.runs.clearAndFree(self.allocator);
         }

@@ -7,8 +7,8 @@
 //! - the storage goes to an element of the same interface of the same document and to nothing else;
 //! - an element made in it is one as any other, whatever was done to the dead one;
 //! - it is free memory: neither the DOM's figure nor the count of live objects has it;
-//! - it goes: when the page made none in three periods, each of which a collection that finds many ends (one that finds a few does not:
-//!   ins653_reused_copies_test.zig), when the event loop is idle, at a critical memory-pressure event, and with the document.
+//! - it goes: at the next safe point that frees many others if the page made none (a few leave it, ins653_reused_copies_test.zig, and
+//!   so does a collection right behind another), when the event loop is idle, at a critical memory-pressure event, and with the document.
 const h = @import("refcount_holders_helpers.zig");
 const std = h.std;
 const testing = h.testing;
@@ -164,15 +164,13 @@ fn goes() !void {
     defer gate.settle();
     loop.memory_gate = gate;
 
-    // Collections that find as many of others, which no storage waits for: it waits through the first, which may be in the middle of what
-    // the page makes, and is gone when the page made none in three periods.
+    // The next safe point that frees as many of others, which no storage waits for. Not one of a collection right behind the first.
     try page.run(round("document", "div"));
     try page.run("TestUtils.gc();");
     try testing.expect(prepared_elements.resting(scope) >= round_size - 100);
-    const others = "document.body.innerHTML = '<b></b>'.repeat(5000); for (const e of document.body.children) e.nodeType; document.body.textContent = ''; TestUtils.gc();";
-    try page.run(others);
+    try page.run("TestUtils.gc(); TestUtils.gc();");
     try testing.expect(prepared_elements.resting(scope) >= round_size - 100);
-    for (0..3) |_| try page.run(others);
+    try page.run("document.body.innerHTML = '<b></b>'.repeat(5000); for (const e of document.body.children) e.nodeType; document.body.textContent = ''; TestUtils.gc();");
     try testing.expectEqual(@as(usize, 0), prepared_elements.resting(scope));
 
     // An idle event loop.
@@ -196,7 +194,7 @@ fn goes() !void {
     try testing.expectEqual(@as(usize, 0), prepared_elements.resting(scope));
 }
 
-test "node650: storage nobody took goes after three periods, on an idle turn and at a critical memory-pressure event" {
+test "node650: storage nobody took goes at the next safe point, on an idle turn and at a critical memory-pressure event" {
     try h.onFreshThread(goes);
 }
 

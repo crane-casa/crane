@@ -8,8 +8,9 @@
 //! - it is not issued while it is young: the newest are never, however often one is asked for; past that they go one after
 //!   another, backwards from where a draw says;
 //! - the objects of a run get their generations in one step, each its own;
-//! - never more stay than were made in the busiest of the maker's last three periods, beside the newest, and none when all would be too
-//!   young: what waits stays through a collection in the middle of a period, and goes when its maker made none in three (GitHub #1360);
+//! - never more stay than were made in the busier of the maker's last two periods, beside the newest, and none when all would be too
+//!   young: what waits stays through a collection in the middle of a period, and goes when its maker made none in a whole one (GitHub
+//!   #1360);
 //! - once it is let go of, what its maker made before that leaves nothing in it;
 //! - however their objects died, what waits is issued side by side in memory: put back into the order of its addresses, one
 //!   safe point in eight at most;
@@ -107,7 +108,18 @@ const Case = struct {
         return self.dead.waiting();
     }
 
-    /// The safe point where all of `dead` are freed. How many stayed.
+    /// `count` objects that the page made of other kinds, and let go of.
+    fn makeOthers(self: *Case, count: usize) !void {
+        for (0..count) |_| SlabAllocator.freeWithState(try self.scope.slab.allocWithState(&vtable, State), @sizeOf(State), @alignOf(State));
+    }
+
+    /// The first dead object of a collection that found `count` of this one's comes, as DeadObjects.Agent.storageFor is told of it.
+    fn collection(self: *Case, count: usize) void {
+        self.dead.busy.?.newPeriod();
+        self.dead.openNew(count);
+    }
+
+    /// The safe point where all of `dead` are freed, and a period's end. How many stayed.
     fn free(self: *Case, dead: []const *runtime.Instance) usize {
         self.dead.open(dead.len);
         for (dead) |inst| {
@@ -448,7 +460,7 @@ fn mostFor(case: *const Case, made: usize) usize {
     return made + case.dead.leastAge() + DeadStorage.run_length - 1;
 }
 
-test "node650: no more stay than were made, none that would all be too young, and what nobody took goes after three periods" {
+test "node650: no more stay than were made, none that would all be too young, and what nobody took goes at the next safe point" {
     var case: Case = undefined;
     try case.start(heap.Config.production);
     defer case.end();
@@ -461,11 +473,9 @@ test "node650: no more stay than were made, none that would all be too young, an
     var made: [2000]*runtime.Instance = undefined;
     _ = try case.make(&made);
     try testing.expectEqual(@as(usize, 2000), case.free(&others));
-    // Nothing made since: they stay for what the maker may want, and beside them the newest alone, for two more periods; and then they go.
-    try testing.expectEqual(mostFor(&case, 2000), case.free(&made));
+    // Nothing made since: they go, and so do the next dead.
+    try testing.expectEqual(@as(usize, 0), case.free(&made));
     try testing.expectEqual(before, case.live());
-    try testing.expectEqual(mostFor(&case, 2000), case.free(&.{}));
-    try testing.expectEqual(@as(usize, 0), case.free(&.{}));
 
     // Fewer than the least age: the heap's at once.
     var few: [512]*runtime.Instance = undefined;
@@ -491,6 +501,8 @@ test "node650: the dead of two collections that are freed at one safe point stay
     defer case.end();
     const before = case.live();
     const young = case.dead.leastAge();
+    var busy: DeadStorage.Busy = .{};
+    case.dead.busy = &busy;
     var made: [plenty]*runtime.Instance = undefined;
     var waits: usize = 0;
     // How many of them the older collection found.
@@ -498,11 +510,11 @@ test "node650: the dead of two collections that are freed at one safe point stay
         try testing.expectEqual((waits -| young) / DeadStorage.run_length * DeadStorage.run_length, try case.make(&made));
         // A script that was in no call's return between the two: nobody could take one of the older one's before the younger one's came.
         const left = case.dead.waiting();
-        case.dead.open(older);
+        case.collection(older);
         const stayed = case.leave(made[0..older]);
         // (So few that all would be too young, with the newest of the round before, are the heap's.)
         try testing.expectEqual(if (left + older > young) older else 0, stayed);
-        case.dead.open(plenty - older);
+        case.collection(plenty - older);
         try testing.expectEqual(plenty - older, case.leave(made[older..]));
         case.dead.close();
         waits = left + stayed + plenty - older;
@@ -515,15 +527,18 @@ test "node650: the dead of two collections that are freed at one safe point stay
     _ = try case.make(&made);
     const left = case.dead.waiting();
     for ([_][]const *runtime.Instance{ made[0..2000], made[2000..], &others }, [_]usize{ 2000, 2000, 0 }) |dead, stay| {
-        case.dead.open(dead.len);
+        case.collection(dead.len);
         // (Of the newest there may be a run less one more than `left`.)
         const stayed = case.leave(dead);
         try testing.expect(stayed >= stay and stayed <= stay + DeadStorage.run_length);
     }
     case.dead.close();
     try testing.expect(case.dead.waiting() >= plenty + left and case.dead.waiting() <= mostFor(&case, plenty));
-    // The maker made none since three collections: they go.
-    try testing.expectEqual(@as(usize, 0), case.free(&.{}));
+    // The page makes others, and none of these: they go.
+    try case.makeOthers(plenty);
+    case.collection(0);
+    case.dead.close();
+    try testing.expectEqual(@as(usize, 0), case.dead.waiting());
     try testing.expectEqual(before, case.live());
     try testing.expectEqual(null, case.engine.takeViolation());
 }
@@ -556,13 +571,10 @@ test "node650: a safe point has to do with the storage whose maker made an objec
     busy.close();
     try testing.expectEqual(made.len, case.dead.waiting());
     try testing.expectEqual(@as(?*DeadStorage, &case.dead), busy.first);
-    // Nobody took one: they go at the third, and the memory of their list, and it has nothing more to do with it.
+    // Nobody took one: they go at the next, and the memory of their list, and it has nothing more to do with it.
     try testing.expect(case.dead.dead.capacity >= made.len);
-    for (0..3) |_| {
-        try testing.expect(case.dead.waiting() >= made.len);
-        busy.open(10);
-        busy.close();
-    }
+    busy.open(10);
+    busy.close();
     try testing.expectEqual(@as(usize, 0), case.dead.waiting());
     try testing.expectEqual(@as(usize, 0), case.dead.dead.capacity);
     try testing.expectEqual(null, busy.first);
@@ -653,10 +665,10 @@ test "ins653: a safe point that frees a few nodes is in the middle of a period, 
         try testing.expectEqual(@as(usize, plenty - 2000), case.dead.waiting());
         // Many, and the maker took less than was there: what it left stays, and they join it.
         try testing.expectEqual(@as(usize, plenty - 2000 + some.len), case.freeNodes(&some));
-        // A few more join those: no period of the maker's has passed. Three collections that find many, and it makes none: all goes.
-        try testing.expectEqual(@as(usize, plenty - 1000), case.freeNodes(&.{}));
-        for ([_]usize{ plenty - 1000, mostFor(&case, 2000), 0 }) |stay| {
-            case.dead.openFor(plenty, 0);
+        // So it does where none are made from one collection to the next, whatever that one finds. The page makes others: all goes.
+        for ([_]usize{ plenty - 1000, plenty - 1000, 0 }, 0..) |stay, collection| {
+            if (collection == 2) try case.makeOthers(1000);
+            case.dead.openFor(if (collection == 0) 0 else plenty, 0);
             case.dead.close();
             try testing.expectEqual(stay, case.dead.waiting());
         }
@@ -698,15 +710,15 @@ test "ins653: when the maker took nearly all, the newest are the first of its ne
             // The first has none before it.
             try testing.expect(if (round == 0) again <= plenty - young else again > plenty - DeadStorage.run_length);
         }
-        // Periods in which nothing was made: all goes with the fourth collection.
+        // Two collections with nothing made between them: the second one's join the first one's. A period in which the page made others
+        // alone: all goes.
         _ = case.freeNodes(made[0 .. plenty / 2]);
         try testing.expect(case.dead.waiting() >= plenty / 2);
         try testing.expect(case.freeNodes(made[plenty / 2 ..]) >= plenty);
-        for ([_]bool{ true, false }) |stay| {
-            case.dead.openFor(2 * plenty, 0);
-            case.dead.close();
-            try testing.expectEqual(stay, case.dead.waiting() != 0);
-        }
+        try case.makeOthers(plenty);
+        case.dead.openFor(2 * plenty, 0);
+        case.dead.close();
+        try testing.expectEqual(@as(usize, 0), case.dead.waiting());
         try testing.expectEqual(before, case.live());
         try testing.expectEqual(null, case.engine.takeViolation());
     }
@@ -719,7 +731,7 @@ test "node650: a maker of objects that takes nearly all asks the heap for none f
         defer case.end();
         const before = case.live();
         const young = case.dead.leastAge();
-        // Beside another storage of the agent's, whose dead come first at each safe point (`Busy.giveBackOld`).
+        // Beside other storages of the agent's (`Busy.newPeriod`).
         var busy: DeadStorage.Busy = .{};
         case.dead.busy = &busy;
         var died: std.AutoHashMapUnmanaged(usize, usize) = .empty;
@@ -732,9 +744,12 @@ test "node650: a maker of objects that takes nearly all asks the heap for none f
                 try died.put(testing.allocator, @intFromPtr(inst), deaths);
                 deaths += 1;
             }
-            busy.giveBackOld();
             // What the period made, and the newest of the one before.
-            try testing.expectEqual(if (round == 0) @as(usize, plenty) else plenty + case.dead.waiting(), case.free(&made));
+            const newest = if (round == 0) 0 else case.dead.waiting();
+            case.collection(made.len);
+            try testing.expectEqual(made.len, case.leave(&made));
+            case.dead.close();
+            try testing.expectEqual(newest + plenty, case.dead.waiting());
             try testing.expect(case.dead.waiting() <= plenty + young + DeadStorage.run_length);
             var again: usize = 0;
             for (&made) |*inst| {
@@ -746,14 +761,16 @@ test "node650: a maker of objects that takes nearly all asks the heap for none f
             }
             try testing.expect(if (round == 0) again <= plenty - young else again > plenty - DeadStorage.run_length);
         }
-        // Its dead do not come any more: those that wait stay while one of its last three periods made some.
+        // Its dead do not come any more: those that wait stay at the end of the period in which it made some, and through collections
+        // with nothing made between them, and go with the end of the next.
         const waits = case.dead.waiting();
         try testing.expect(waits >= young);
-        for (0..4) |_| {
-            busy.giveBackOld();
+        for (0..3) |_| {
+            busy.newPeriod();
             try testing.expectEqual(waits, case.dead.waiting());
         }
-        busy.giveBackOld();
+        try case.makeOthers(plenty);
+        busy.newPeriod();
         try testing.expectEqual(@as(usize, 0), case.dead.waiting());
         try testing.expectEqual(null, busy.first);
         // The next period made less than a least age: nothing waits.
@@ -774,15 +791,15 @@ test "node650: what waits stays through a collection in the middle of its maker'
         defer case.end();
         const before = case.live();
         const young = case.dead.leastAge();
+        var others: [plenty]*runtime.Instance = undefined;
+        for (&others) |*inst| inst.* = try case.scope.slab.allocWithState(&vtable, State);
         var made: [plenty]*runtime.Instance = undefined;
         _ = try case.make(&made);
         try testing.expectEqual(@as(usize, plenty), case.freeNodes(&made));
-        // The maker is at its next ones when a collection comes that finds as many dead of others: right behind the first, a full one, or
-        // one that the page's other work brought.
+        // The maker is at its next ones when a collection comes that finds as many dead of others: right behind the first, or a full one in
+        // the middle of them.
         var next: [plenty]*runtime.Instance = undefined;
         try testing.expectEqual(taken, try case.make(next[0..taken]));
-        var others: [plenty]*runtime.Instance = undefined;
-        for (&others) |*inst| inst.* = try case.scope.slab.allocWithState(&vtable, State);
         const waits = case.freeNodes(&others);
         // As many as it may want, those that it had among them.
         try testing.expect(waits >= plenty and waits <= mostFor(&case, plenty));
@@ -791,9 +808,9 @@ test "node650: what waits stays through a collection in the middle of its maker'
         try testing.expect(again >= @min(plenty - taken, plenty - young - DeadStorage.run_length));
         // And a page that goes on so asks the heap for none.
         for (0..4) |_| {
+            for (&others) |*inst| inst.* = try case.scope.slab.allocWithState(&vtable, State);
             _ = case.freeNodes(&next);
             const first = try case.make(next[0..taken]);
-            for (&others) |*inst| inst.* = try case.scope.slab.allocWithState(&vtable, State);
             _ = case.freeNodes(&others);
             const rest = try case.make(next[taken..]);
             errdefer std.debug.print("{d} and {d} of {d} were written where others died\n", .{ first, rest, plenty });
@@ -845,18 +862,18 @@ test "node650: where the maker makes less from period to period, what waited lon
     var made: [plenty]*runtime.Instance = undefined;
     _ = try case.make(&made);
     _ = case.freeNodes(&made);
-    // A thousand a period from here: after the third no more than those and the newest wait.
+    // A thousand a period from here: after the second no more than those and the newest wait.
     var some = made[0..1000].*;
     var newest: [900]*runtime.Instance = undefined;
     try testing.expect(newest.len <= case.dead.leastAge());
-    for (0..3) |_| {
+    for (0..2) |_| {
         newest = some[some.len - newest.len ..].*;
         try testing.expectEqual(some.len, try case.make(&some));
         _ = case.freeNodes(&some);
     }
     // (What the maker takes is counted by the run.)
     try testing.expect(case.dead.waiting() >= some.len and case.dead.waiting() <= mostFor(&case, some.len + DeadStorage.run_length));
-    // The newest of the second, which nobody could take in the third, are the youngest that waited when so many went.
+    // The newest of the first, which nobody could take in the second, are the youngest that waited when so many went.
     for (newest) |inst| try testing.expect(SlabAllocator.isResting(inst));
     try testing.expectEqual(before, case.live());
     try testing.expectEqual(null, case.engine.takeViolation());

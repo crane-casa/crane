@@ -346,9 +346,8 @@ fn isFreeMemory() !void {
     try testing.expect(scope.dom_memory.held() <= held + 8 * 600);
     try testing.expect(dom.instance_bridge.entryCount(scope) <= nodes + 8);
     try testing.expect(scope.slab.stats().currently_allocated <= live + 64);
-    // Nobody takes it: it goes when three periods have passed so, each of which a safe point ends that frees as many of others, which keep
-    // no storage.
-    for (0..4) |_| try page.run("place.innerHTML = '<u></u>'.repeat(6000); for (const e of place.children) e.nodeType; place.textContent = ''; TestUtils.gc();");
+    // Nobody takes it: it goes at the next safe point that frees as many of others, which keep no storage.
+    try page.run("place.innerHTML = '<u></u>'.repeat(6000); for (const e of place.children) e.nodeType; place.textContent = ''; TestUtils.gc();");
     try testing.expectEqual(@as(usize, 0), prepared_elements.resting(scope));
 }
 

@@ -8,8 +8,9 @@
 //! - the storage goes to an object of the same interface of the same realm and to nothing else;
 //! - an event made in it is one as any other, whatever was done to the dead one;
 //! - it is free memory, and no object in any count;
-//! - it goes: at the safe point after the next collection if nobody took it, whatever that collection found, when the event
-//!   loop is idle, at a critical memory-pressure event, and with the realm.
+//! - it goes: at the next safe point if the page made many other objects since and none of it, whatever died there (GitHub #1360); at
+//!   the one after a collection that found no object of these kinds; when the event loop is idle, at a critical memory-pressure
+//!   event, and with the realm.
 const h = @import("refcount_holders_helpers.zig");
 const std = h.std;
 const testing = h.testing;
@@ -27,6 +28,10 @@ fn round(comptime made: []const u8) []const u8 {
 }
 
 const event = "new Event('x')";
+
+/// The page goes on, and makes no event. How many wait then, at most: the observers' own.
+const other_objects = "(function () { for (let i = 0; i < 1000; i++) new MutationObserver(() => {}); })(); TestUtils.gc();";
+const other_objects_most = 1000 + 100;
 
 /// Several of them, for objects of the engine's own, and then a safe point: the loop calls nothing of the browser's.
 const young_collections = "globalThis.last = []; (function () { for (let i = 0; i < 3000000; i++) last = [last.length, i]; })(); document.createElement('i');";
@@ -279,14 +284,16 @@ fn goes() !void {
     defer gate.settle();
     loop.memory_gate = gate;
 
-    // Safe points that end dead events, few of them: what waits stays for three periods of the page's, and the third of these is the end
-    // of the first in which there was none with as many.
+    // Safe points that end a few dead events are in the middle of what the page makes, and what waits stays. The next one after the page
+    // made many other objects, and no event.
     try twice(page, event);
     try testing.expect(objects.resting() >= round_size - 100);
-    for ([_]bool{ true, true, false }) |stays| {
+    for (0..2) |_| {
         try page.run("for (let i = 0; i < 10; i++) new Event('x'); TestUtils.gc();");
-        if (stays) try testing.expect(objects.resting() >= round_size - 100) else try testing.expectEqual(@as(usize, 0), objects.resting());
+        try testing.expect(objects.resting() >= round_size - 100);
     }
+    try page.run(other_objects);
+    try testing.expect(objects.resting() <= other_objects_most);
 
     // The safe point after the next collection, a full one or a young one, that finds no dead object of these kinds, though the
     // last one's may have ended a slice at a time, after the safe point that followed it.
@@ -336,7 +343,7 @@ fn goes() !void {
     try testing.expectEqual(@as(usize, 0), objects.resting());
 }
 
-test "node650: an event's storage nobody took goes after three periods, on an idle turn and at a critical memory-pressure event" {
+test "node650: an event's storage nobody took goes at the next safe point, on an idle turn and at a critical memory-pressure event" {
     try h.onFreshThread(goes);
 }
 
@@ -346,15 +353,15 @@ fn goesWhateverDied() !void {
     const objects = try objectsOf(page);
     try twice(page, event);
     try testing.expect(objects.resting() >= round_size - 100);
-    // The page makes no event more. An observer dies in each collection from here: what the events left goes when the page made none in
-    // three periods, each of which such a safe point ends.
-    for ([_]bool{ true, true, true, false }) |stays| {
-        try page.run("new MutationObserver(() => {}); TestUtils.gc();");
-        if (stays) try testing.expect(objects.resting() >= round_size - 100) else try testing.expectEqual(@as(usize, 0), objects.resting());
-    }
+    // One observer more is too little to say that the page makes no event any more. Many are: what the events left goes at the safe point
+    // that ends these, though no event died.
+    try page.run("new MutationObserver(() => {}); TestUtils.gc();");
+    try testing.expect(objects.resting() >= round_size - 100);
+    try page.run(other_objects);
+    try testing.expect(objects.resting() <= other_objects_most);
 }
 
-test "node650: an event's storage nobody took goes, though objects of other interfaces alone end at the safe points" {
+test "node650: an event's storage nobody took goes at the next safe point that ends an object of any of the interfaces" {
     try h.onFreshThread(goesWhateverDied);
 }
 
