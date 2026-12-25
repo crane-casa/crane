@@ -29,11 +29,11 @@ globalThis.aboveRows = [
   // The rows of a table and their groups are nowhere: their cells are.
   ['<table id=t style="border-spacing: 0"><tr id=r><td id=a style="padding: 0; width: 50px; height: 50px"></td></tr></table><div id=c style="width: 30px; height: 30px; margin-top: -20px"></div>', [[10, 40], [40, 40]], 'c>a>t a>t'],
 ];
-globalThis.above = () => {
+globalThis.above = (rows = aboveRows) => {
   const off = [], box = document.createElement('div'); box.style.cssText = 'position: relative; margin: 20px; width: 300px; height: 200px; font: 16px/20px "Liberation Sans", Arial, sans-serif'; document.body.prepend(box);
-  for (const [content, points, expected] of aboveRows) {
+  for (const [content, points, expected] of rows) {
     box.innerHTML = content; const o = box.getBoundingClientRect();
-    const found = points.map(([x, y]) => { const all = document.elementsFromPoint(o.left + x, o.top + y); return all.slice(0, all.indexOf(box)).map((e) => e.id || e.localName).join('>'); }).join(' ');
+    const found = points.map(([x, y]) => { const all = document.elementsFromPoint(o.left + x, o.top + y); return all.slice(0, all.indexOf(box)).map((e) => e.id || e.localName).join('>') || '-'; }).join(' ');
     if (found !== expected) off.push(`${content}: ${found} for ${expected}`);
   }
   box.remove(); return off.length ? off.join('\n') : 'ok';
