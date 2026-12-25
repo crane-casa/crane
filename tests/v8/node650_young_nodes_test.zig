@@ -237,7 +237,8 @@ test "node650: a wrapper that a native algorithm makes while V8 collects is as g
         // A thousand wrappers in one call, of nodes that had none, and little else is made: V8 collects in the middle of one.
         "for (let r = 0; r < 150; r++) { host.innerHTML = many; const all = host.shadowRoot.firstChild.assignedNodes(); if (all.length !== 1000 || new Set(all).size !== 1000 || all[0] !== host.firstChild || all[999] !== host.lastChild) throw new Error('slot'); }",
         "for (let r = 0; r < 200; r++) { const all = [...root.childNodes]; if (all.length !== 3000 || all[2999].title !== 't2999') throw new Error('list'); }",
-        "for (let r = 0; r < 40; r++) { const all = root.querySelectorAll('i'); new Array(16000).fill(r); if (all[2999] !== root.lastChild || all[0] !== root.firstChild) throw new Error('query'); }",
+        // (10 MB of arrays: more than V8's young generation, whatever that has grown to.)
+        "for (let r = 0; r < 160; r++) { const all = root.querySelectorAll('i'); new Array(16000).fill(r); if (all[2999] !== root.lastChild || all[0] !== root.firstChild) throw new Error('query'); }",
         // A callback of the page's between two of them, which collects.
         "for (let r = 0; r < 40; r++) { let n = 0; root.childNodes.forEach((c, i) => { if (c.title !== 't' + i) throw new Error('each'); n += [i, [i], { i }].length; }); if (n !== 9000) throw new Error('n'); }",
         "for (let r = 0; r < 8; r++) { const w = document.createTreeWalker(root, 1, (c) => { new Array(64).fill(c); return 1; }); let n = 0; while (w.nextNode()) if (w.currentNode.title !== 't' + n++) throw new Error('walk'); if (n !== 3000) throw new Error('n'); }",
