@@ -3135,8 +3135,9 @@ pub fn killAgent(agent: *Agent) void {
 }
 
 /// engine.resumeScripts: Isolate::CancelTerminateExecution. V8 also ends the
-/// termination by itself once it has unwound past the outermost script (a
-/// TryCatch at call depth zero clears it); a termination requested while no
+/// termination by itself once it has unwound past the outermost script (the
+/// outermost TryCatch at call depth zero clears it, one inside another hands
+/// it on: api.cc, TryCatch::~TryCatch); a termination requested while no
 /// script ran stays pending until this.
 pub fn resumeScripts(agent: *Agent) void {
     // [memory_limit] Never for a killed agent: its termination is for good.
@@ -3294,8 +3295,8 @@ pub fn endInterruptedAbortAfterDispatch(isolate: *ffi.Isolate, outer: bool) void
 /// call outside the host's scripts, callbacks and dispatches, whose clean
 /// ups end theirs (`abortInterruptedScript`). A
 /// termination that reached the script is unwinding still - the caller's
-/// TryCatch reads it (HasTerminated) and V8 ends it as that TryCatch goes
-/// at call depth zero, as for any abort - so it is left alone: cancelling it
+/// TryCatch reads it (HasTerminated) and V8 ends it as the outermost TryCatch
+/// goes at call depth zero, as for any abort - so it is left alone: cancelling it
 /// here would reset that TryCatch before the caller had read it. One that
 /// never reached the script (it returned before its next stack check) is
 /// only V8's pending request, which CancelTerminateExecution withdraws

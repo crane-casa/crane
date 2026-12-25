@@ -15520,7 +15520,7 @@ static constexpr int kFewMembers = 8;
 /// dictionary of the object's instead (16.0.141.32 src/objects/map.h "Map
 /// layout" and Bits3: bit_field3 is the word after the instance type and
 /// the two bit fields). `readsMapFacts` asks V8 itself before either is believed.
-static_assert(CRANE_READ_OF_V8(16, 0), "re-read src/objects/map.h Bits3 before upgrading");
+static_assert(CRANE_READ_OF_V8(16, 0), "re-read src/objects/map.h Bits3, descriptor-array.h, property-details.h and dictionary.h before upgrading");
 struct MapFacts {
     uint32_t bits;
 
@@ -15541,24 +15541,47 @@ V8_INLINE static internal::Address mapOf(internal::Address object) {
 
 /// Where an object keeps a property of its own, as its map says it: of each
 /// property the map's descriptors have the name, a small integer that says of
-/// what kind it is and where, and what this is no question of. (15.7.112.43
+/// what kind it is and where, and what this is no question of. (16.0.141.32
 /// src/objects/map.h Map: instance_descriptors_ is the third field after
 /// bit_field3; src/objects/descriptor-array.h DescriptorArray: two counts, the
-/// flags and a cache come before the first; src/objects/property-details.h
-/// PropertyDetails, "Bit fields for fast objects": KindField, bit 0, is clear for
-/// data, LocationField, bit 5, for a field of the object; OffsetInWordsField,
-/// bits 19 to 29, counts from the start of the object, or of its property array
-/// where InObjectField, bit 30, is clear.) A map that says so says it for good:
-/// what V8 changes in one in place is what it knows of the values. What it reads
-/// this way it has to have proved first (`readsMapFacts`).
+/// flags, a cache and the table that names are looked up in come before the
+/// first.) A map that says so says it for good: what V8 changes in one in place
+/// is what it knows of the values. What it reads this way it has to have proved
+/// first (`readsMapFacts`).
 static_assert(internal::kApiTaggedSize == 4, "a field is a word of four bytes: V8 with compressed pointers");
 static constexpr int kMapDescriptorsOffset = internal::Internals::kMapInstanceTypeOffset + 8 + 2 * internal::kApiTaggedSize;
-static constexpr int kFirstDescriptorOffset = 2 * internal::kApiTaggedSize + 8;
+static constexpr int kFirstDescriptorOffset = 3 * internal::kApiTaggedSize + 8;
 static constexpr int kDescriptorSize = 3 * internal::kApiTaggedSize;
 /// JSReceiver's properties_or_hash_: the field after the map.
 static constexpr int kPropertyArrayOffset = internal::kApiTaggedSize;
 /// Map's prototype_: the field after bit_field3.
 static constexpr int kMapPrototypeOffset = internal::Internals::kMapInstanceTypeOffset + 8;
+
+/// What a map says of one property, in that small integer (16.0.141.32
+/// src/objects/property-details.h PropertyDetails, "Bit fields for fast objects":
+/// KindField, bit 0, is clear for data; AttributesField, bits 2 to 4, has DONT_ENUM
+/// as the second of the three; LocationField, bit 5, is clear for a field of the
+/// object; OffsetInWordsField, bits 9 to 19, counts from the start of the object,
+/// or of its property array where InObjectField, bit 20, is clear. Up to 15.7 ten
+/// bits stood before the last two, for the order that names were sorted in: the
+/// table has taken their place.)
+struct PropertyFacts {
+    uint32_t bits;
+
+    /// Those of the descriptor at `offset` of `descriptors`: the word after the name.
+    static PropertyFacts at(internal::Address descriptors, int offset) {
+        return {internal::Internals::ReadRawField<uint32_t>(descriptors, offset + internal::kApiTaggedSize) >> 1};
+    }
+    /// A data property that is a field of its object.
+    bool isField() const { return (bits & (1u << 0 | 1u << 5)) == 0; }
+    /// Whether a `for` over the object meets it.
+    bool isEnumerable() const { return (bits & (1u << 3)) == 0; }
+    /// Where the field is, of a property that is one.
+    FieldPlace place() const {
+        const uint16_t word = static_cast<uint16_t>((bits >> 9) & 0x7FF);
+        return {static_cast<uint16_t>(bits & (1u << 20) ? word | FieldPlace::kInObject : word)};
+    }
+};
 
 /// The prototype of the objects of `map`.
 V8_INLINE static internal::Address prototypeOf(internal::Address map) {
@@ -15599,10 +15622,8 @@ static FieldPlace placeOf(internal::Address map, uint32_t name) {
     const int own = static_cast<int>(MapFacts::of(map).ownNames());
     for (int at = kFirstDescriptorOffset; at < kFirstDescriptorOffset + own * kDescriptorSize; at += kDescriptorSize) {
         if (internal::Internals::ReadRawField<uint32_t>(descriptors, at) != name) continue;
-        const uint32_t details = internal::Internals::ReadRawField<uint32_t>(descriptors, at + internal::kApiTaggedSize) >> 1;
-        if ((details & (1u << 0 | 1u << 5)) != 0) return {};
-        const uint16_t word = static_cast<uint16_t>((details >> 19) & 0x7FF);
-        return {static_cast<uint16_t>(details & (1u << 30) ? word | FieldPlace::kInObject : word)};
+        const PropertyFacts facts = PropertyFacts::at(descriptors, at);
+        return facts.isField() ? facts.place() : FieldPlace{};
     }
     return {};
 }
@@ -15650,23 +15671,18 @@ V8_INLINE static internal::Address elementAt(internal::Address array, uint32_t i
 
 /// What a map says of property `i` of its objects, in the order in which they
 /// were added: its name, and what is no question of where it lies (placeOf).
-/// (src/objects/property-details.h AttributesField: bits 2 to 4, and DONT_ENUM is
-/// the second of the three.)
 struct OwnProperty {
     internal::Address name;
-    uint32_t details;
+    PropertyFacts facts;
 
     static OwnProperty at(internal::Address map, uint32_t i) {
         const internal::Address descriptors = internal::Internals::ReadTaggedPointerField(map, kMapDescriptorsOffset);
         const int from = kFirstDescriptorOffset + static_cast<int>(i) * kDescriptorSize;
-        return {internal::Internals::ReadTaggedPointerField(descriptors, from), internal::Internals::ReadRawField<uint32_t>(descriptors, from + internal::kApiTaggedSize) >> 1};
+        return {internal::Internals::ReadTaggedPointerField(descriptors, from), PropertyFacts::at(descriptors, from)};
     }
     /// A data property that a `for` over the object meets, and that is a field of it.
-    bool isPlain() const { return (details & (1u << 0 | 1u << 3 | 1u << 5)) == 0; }
-    FieldPlace place() const {
-        const uint16_t word = static_cast<uint16_t>((details >> 19) & 0x7FF);
-        return {static_cast<uint16_t>(details & (1u << 30) ? word | FieldPlace::kInObject : word)};
-    }
+    bool isPlain() const { return facts.isField() && facts.isEnumerable(); }
+    FieldPlace place() const { return facts.place(); }
 };
 
 /// Whether MapFacts, placeOf, fieldOf, elementsOf, elementsKindOf, elementAt and
