@@ -136,7 +136,8 @@ fn byDepthAndLength() !void {
     const deep = try looked("80", "4", "");
     const long = try looked("5", "2000", "");
     const named = try looked("5", "4", "Helvetica Neue, Segoe UI, Roboto, Oxygen Sans, Ubuntu Condensed, Cantarell Extra, Fira Sans, Droid Sans, ");
-    const failed = deep > flat + flat / 4 or long > flat + flat / 2 or named > flat + flat / 4;
+    // (With each name held against those of the texts before, eight families more were a fifth to a quarter more.)
+    const failed = deep > flat + flat / 4 or long > flat + flat / 2 or named > flat + flat / 10;
     if (failed) std.debug.print("a look at 3,000 texts: {d} instructions, {d} where they are 80 deep, {d} where every fourth has 2,000 letters, {d} where they name eight families more\n", .{ flat, deep, long, named });
     try std.testing.expect(!failed);
 }
