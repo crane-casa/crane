@@ -140,12 +140,9 @@ const Resolver = struct {
                 try self.closes(box.style);
                 _ = self.open.pop();
             },
-            // 2.4.3: "replaced elements with display: inline are treated as neutral characters, unless their unicode-bidi property is either embed or
-            // bidi-override, in which case they are treated as strong characters in the direction specified for the element".
-            .atomic => {
-                const strong = box.replaced != .no and (box.style.unicode_bidi == .embed or box.style.unicode_bidi == .bidi_override);
-                try self.append(if (!strong) .on else if (box.style.direction == .rtl) .r else .l);
-            },
+            // 2.4.3 has a replaced one whose `unicode-bidi` is `embed` or `bidi-override` as a letter "in the direction specified for the element": it is
+            // a neutral character as all others are, in Chrome and Firefox too, whatever it says of what is in it (docs/deviations.md).
+            .atomic => try self.append(.on),
             // (Where a positioned one would be is asked of its place: as Blink, a picture's. A float has none on the line.)
             .out_of_flow => if (!box.out_of_flow.isFloat()) try self.append(.on),
             .word_break => try self.append(.bn),

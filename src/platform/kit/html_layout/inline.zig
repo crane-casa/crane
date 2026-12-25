@@ -994,6 +994,55 @@ const Breaker = struct {
         return width;
     }
 
+    /// How wide the edges are that a word or an atomic inline at `at` has behind it, of the boxes that end there and of the empty ones between
+    /// them (`endOfBoxes`): the line needs room for them too, or the word goes to the next one with them. Behind a space they may be out of the
+    /// line, as the space is, but where nothing comes after it: what ends a paragraph is no space (CSS Text 3 4.1.2). So have it Chrome and Firefox.
+    fn edgesAfter(pieces: []const Piece, at: usize) f64 {
+        const rest = pieces[at + 1 ..];
+        // Nearly every word is followed by a space and another one.
+        if (rest.len > 1 and rest[0].kind == .space and rest[1].kind == .word) return 0;
+        var x: f64 = 0;
+        // Those before a space, and all of them, but for the start of a box that something else is in.
+        var before: f64 = 0;
+        var all: f64 = 0;
+        var begun: usize = 0;
+        var spaced = false;
+        for (rest) |*p| {
+            switch (p.kind) {
+                .word, .atomic => return @max(0, before),
+                .forced_break, .block => break,
+                .space => {
+                    if (!p.collapsible) return @max(0, before);
+                    spaced = true;
+                },
+                .open => {
+                    begun += 1;
+                    x += p.width;
+                },
+                .close => {
+                    begun -|= 1;
+                    x += p.width;
+                },
+                .word_break, .out_of_flow => {},
+            }
+            if (begun != 0) continue;
+            all = x;
+            if (!spaced) before = x;
+        }
+        return @max(0, all);
+    }
+
+    /// Whether nothing of the word that piece `at` stands in comes after it.
+    fn isLastOfWord(pieces: []const Piece, at: usize) bool {
+        for (pieces[at + 1 ..]) |*p| switch (p.kind) {
+            .word, .atomic => return false,
+            .space => return p.break_after,
+            .forced_break, .block, .word_break => return true,
+            .open, .close, .out_of_flow => {},
+        };
+        return true;
+    }
+
     fn isWaitingFloat(self: *const Breaker, p: *const Piece) bool {
         if (p.kind != .out_of_flow or p.placed) return false;
         const box = self.ctx.tree.get(p.box);
@@ -1092,10 +1141,14 @@ const Breaker = struct {
                             p.x = x;
                             if (!self.isWaitingFloat(p)) continue;
                             const width = try self.floatWidth(p.box);
-                            const fits = !has_content or (!floats_wait and x - spaces + width <= band_right + 0.001);
+                            var fits = !has_content or (!floats_wait and x - spaces + width <= band_right + 0.001);
                             // In a word that goes to the next line, the float
-                            // goes with it.
-                            if (in_word) if (last_break) |at| {
+                            // goes with it. One behind its last letter goes below
+                            // the line where there is no room for it and the edges
+                            // that the word has there.
+                            if (in_word and isLastOfWord(pieces, i)) {
+                                fits = fits and x + width + edgesAfter(pieces, i) <= band_right + grain;
+                            } else if (in_word) if (last_break) |at| {
                                 const beside = if (fits) width else 0;
                                 if (x + beside + restOfWord(pieces, i) > band_right + grain) {
                                     end = at + 1;
@@ -1119,14 +1172,15 @@ const Breaker = struct {
                             // but for a float met on the line: "Any content in
                             // the current line before a floated box is reflowed
                             // in the same line on the other side of the float."
+                            const edges = edgesAfter(pieces, i);
                             if (!has_content and !stays and self.wraps and band_right - band_left < self.width - 0.001) {
-                                const word = x + p.width + if (p.break_after) 0 else restOfWord(pieces, i);
+                                const word = x + p.width + if (p.break_after) edges else restOfWord(pieces, i);
                                 if (word > band_right + grain) if (self.below(y)) |lower| {
                                     y = lower;
                                     continue :line;
                                 };
                             }
-                            if (has_content and x + p.width > band_right + grain) if (last_break orelse last_split orelse last_hyphen) |at| {
+                            if (has_content and x + p.width + edges > band_right + grain) if (last_break orelse last_split orelse last_hyphen) |at| {
                                 end = at + 1;
                                 break;
                             };
@@ -1137,7 +1191,7 @@ const Breaker = struct {
                             in_word = true;
                             if (p.splits) last_split = i;
                             if (p.break_after) {
-                                (if (p.hyphen == 0 or x + p.hyphen <= band_right + grain) &last_break else &last_hyphen).* = i;
+                                (if (p.hyphen == 0 or x + p.hyphen + edges <= band_right + grain) &last_break else &last_hyphen).* = i;
                                 in_word = false;
                             }
                         },

@@ -1080,7 +1080,7 @@ const Midway = struct {
         }
         try tree.setContentShift(ctx.allocator, index, shift);
         if (no_baseline) box.baseline = std.math.nan(f64);
-        try tree.setContentEnd(ctx.allocator, index, if (box.replaced == .no and content_end > content_height) .{ .all = content_end, .lines = level.lines_end orelse content_end } else null);
+        try tree.setContentEnd(ctx.allocator, index, if (box.replaced == .no and content_end > content_height) .{ .all = content_end, .lines = level.lines_end orelse content_end, .cut = style.line_clamp != 0 and level.cutOff(index) != null } else null);
         box.height = content_height + frame_v;
         if (box.height > 0 or frame_v > 0) result.collapses_through = false;
         box.flags.placed_floats = level.shares and available.floats.?.count > level.floats_before;

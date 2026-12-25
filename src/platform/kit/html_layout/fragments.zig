@@ -659,10 +659,11 @@ pub fn extent(tree: *Tree, index: Index) Reach {
         }
         child = c.next_sibling;
     }
-    if ((scrolls or holds_lines) and takesOverflow(box)) if (tree.contentEnd(index)) |below| {
+    if ((scrolls or holds_lines or box.style.line_clamp != 0) and takesOverflow(box)) if (tree.contentEnd(index)) |below| {
         // Of a box that is no scroll container, the margins under the last
         // child are no content; its lines are.
         if (holds_lines) max_bottom = @max(max_bottom, child_y + below.lines);
+        if (below.cut) max_bottom = @max(max_bottom, child_y + below.all);
         end_bottom = @max(end_bottom, child_y + below.all);
     };
     if (scrolls) {
