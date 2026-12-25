@@ -719,8 +719,9 @@ class Ring {
         size_ -= n;
         if (size_ == 0 && room_ * sizeof(T) > 4096) clear();
     }
-    /// The values from the front on that lie one after another in the block, at most `most` of them.
-    const T* front_run(size_t most, size_t* n) const {
+    /// The values from the front on that lie one after another in the block, at most `most` of them: the caller may put them into
+    /// another order.
+    T* front_run(size_t most, size_t* n) {
         *n = std::min(most, std::min(size_, room_ - head_));
         return items_.get() + head_;
     }
@@ -819,8 +820,11 @@ class FinalizerList {
     }
 
     /// The words of the oldest, as many of at most `most` as lie one after
-    /// another; and those `n` go.
-    const uintptr_t* front_run(size_t most, size_t* n) const { return items_.front_run(most, n); }
+    /// another; and those `n` go. Those of one collection have no order that
+    /// anybody may count on: the caller may give them one.
+    uintptr_t* front_run(size_t most, size_t* n) {
+        return items_.front_run(std::min(most, oldestCount()), n);
+    }
     void drop_front(size_t n) {
         items_.drop_front(n);
         while (n != 0) {
@@ -6463,7 +6467,7 @@ struct IsolateData {
     /// by `collection`, of which `waiting` are left there, and the answer how
     /// many of them, from the first on, it ended. It calls nothing that could
     /// run script, collect or come back to the list.
-    size_t (*platform_wrappers_end)(void* data, const uintptr_t* words, size_t n, uint32_t collection,
+    size_t (*platform_wrappers_end)(void* data, uintptr_t* words, size_t n, uint32_t collection,
                                     size_t waiting, uint32_t innermost) = nullptr;
     /// The binding changed a wrapper an anchored record holds by a traced
     /// reference - a private property, its prototype, a captured stack - so
@@ -7546,15 +7550,15 @@ static constexpr size_t kPlainRun = 64;
 
 /// The objects at the front of `list` that have nothing to end, at most `most`
 /// of them, are freed: how many. Nothing runs between them, so the list is what
-/// it was but for them - and one that has something to end is the next record's
-/// own finalizer's. Inside a callback, only those made since the innermost one
+/// it was but for them, and for the order of those that were looked at - and one
+/// that has something to end is the next record's own finalizer's. Inside a callback, only those made since the innermost one
 /// began, at `innermost` on the agent's callback clock; 0 where whatever is
 /// next may go (depth zero, a cleared record).
 static size_t endPlainRun(IsolateData* record, FinalizerList& list, size_t most, uint32_t innermost) {
     if (!record->platform_wrappers_end || list.empty()) return 0;
     size_t n = 0;
     const size_t waiting = list.oldestCount();
-    const uintptr_t* words = list.front_run(std::min({most, kPlainRun, waiting}), &n);
+    uintptr_t* words = list.front_run(std::min(most, kPlainRun), &n);
     const size_t ended =
         record->platform_wrappers_end(record->platform_wrappers, words, n, list.oldestEpoch(), waiting, innermost);
     if (ended == 0) return 0;
@@ -10454,7 +10458,7 @@ extern "C" bool v8_Isolate_SetPlatformWrapperHooks(Isolate* isolate, void* data,
                                                    size_t (*dropped)(void*, CraneWrapperCell*),
                                                    void (*changed)(void*, CraneWrapperCell*),
                                                    ZigWeakCallbackFn finalize,
-                                                   size_t (*end_plainly)(void*, const uintptr_t*, size_t, uint32_t,
+                                                   size_t (*end_plainly)(void*, uintptr_t*, size_t, uint32_t,
                                                                          size_t, uint32_t),
                                                    uint64_t (*drained)(void*),
                                                    size_t (*died)(void*, const uintptr_t*, size_t),
