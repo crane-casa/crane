@@ -1489,6 +1489,7 @@ fn runClassicScriptSource(element: *runtime.Instance, document: *runtime.Instanc
     // Create-a-classic-script's settings object: the node document's
     // relevant settings object, whose realm is the document's own.
     const realm = document.ctx;
+    if (!canRunScript(realm)) return;
     // Create-classic step 1 sanitizes a muted script's import base, while
     // its resource name remains the response URL for error reporting.
     // HTML PR 5753 (2020-07-24), WPT 23560: Chrome 155 ships it; Firefox 158
@@ -1516,6 +1517,13 @@ fn runClassicScriptSource(element: *runtime.Instance, document: *runtime.Instanc
         error.ExceptionReported => {},
         else => log.debug("classic script not run: {}", .{err}),
     };
+}
+
+/// "Run a classic script" and "run a module script" step 2, "check if we can run
+/// script": a client may have switched the tab's scripts off since the element was
+/// prepared, which asked for the rest (`scriptingEnabled`; html.emulated_scripting).
+fn canRunScript(realm: runtime.Context) bool {
+    return !runtime.TabScope.scriptingDisabled(realm);
 }
 
 /// "Run a classic script" step 3, the engine's evaluation_starting: Long
@@ -2537,6 +2545,8 @@ fn runModuleScript(script_element: *runtime.Instance, document: *runtime.Instanc
     };
     const env = moduleEnvironment(script_element, document) orelse return;
     const realm = env.realm();
+    // Step 2.
+    if (!canRunScript(realm)) return;
 
     // Step 3: Long Animation Frames "record module script execution start
     // time" given script - its entry point; ended by step 9's checkpoint, or

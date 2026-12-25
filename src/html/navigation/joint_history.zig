@@ -1325,13 +1325,19 @@ pub const JointHistory = struct {
         const listed = self.entryAt(from, self.viewStep()) orelse return error.NoSuchEntry;
         const doc_state = self.next_document_state;
         self.next_document_state += 1;
-        var stand_in = try self.newEntry(navigable, listed.step, url, doc_state, document, origin, null);
-        errdefer stand_in.deinit(self.allocator);
-        stand_in.pending = true;
-        stand_in.stands_in = true;
-        stand_in.pending_replaces = listed.id;
-        _ = try self.add(stand_in);
-        self.entries.handOver(from, navigable);
+        const added = entry: {
+            var stand_in = try self.newEntry(navigable, listed.step, url, doc_state, document, origin, null);
+            errdefer stand_in.deinit(self.allocator);
+            stand_in.pending = true;
+            stand_in.stands_in = true;
+            stand_in.pending_replaces = listed.id;
+            break :entry try self.add(stand_in);
+        };
+        errdefer {
+            self.entries.remove(added);
+            self.forgetNavigable(navigable);
+        }
+        try self.entries.handOver(from, navigable);
         _ = self.left.swapRemove(from);
     }
 

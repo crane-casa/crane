@@ -47,6 +47,7 @@ pub const FetchDispatch = struct {
         };
         const l = self.listener orelse return o;
         if (l.redirect_received != null) o.redirect_received = redirectReceived;
+        if (l.bypass_service_worker != null) o.bypass_service_worker = bypassServiceWorker;
         if (l.refuses_request != null) o.refuses_request = refusesRequest;
         if (l.served_from_cache != null) o.served_from_cache = servedFromCache;
         if (l.request_sent != null) o.request_sent = requestSent;
@@ -113,6 +114,12 @@ pub const FetchDispatch = struct {
         return call(l.context, request);
     }
 
+    fn bypassServiceWorker(context: *anyopaque, request: *const InternalRequest) bool {
+        const l = of(context).listener orelse return false;
+        const call = l.bypass_service_worker orelse return false;
+        return call(l.context, request);
+    }
+
     fn refusesRequest(context: *anyopaque, request: *const InternalRequest) bool {
         const l = of(context).listener orelse return false;
         const call = l.refuses_request orelse return false;
@@ -173,3 +180,18 @@ pub const FetchDispatch = struct {
         call(l.context, request_id);
     }
 };
+
+test "every hook that a listener has is passed on" {
+    const testing = @import("std").testing;
+    const hooks = @typeInfo(Observer).@"struct";
+    var dispatch: FetchDispatch = .{ .idleness = undefined, .cache_reloads = undefined, .listener = .{ .context = undefined } };
+    inline for (hooks.field_names, hooks.field_types) |name, T| {
+        if (comptime @typeInfo(T) == .optional) @field(dispatch.listener.?, name) = @ptrCast(&FetchDispatch.observer);
+    }
+    const passed = dispatch.observer();
+    inline for (hooks.field_names, hooks.field_types) |name, T| {
+        // Else a listener's hook is one that nobody calls, and nothing says so.
+        errdefer @import("std").debug.print("a listener's {s} is not passed on\n", .{name});
+        if (comptime @typeInfo(T) == .optional) try testing.expect(@field(passed, name) != null);
+    }
+}

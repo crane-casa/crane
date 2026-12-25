@@ -33,6 +33,8 @@ pub const DialogAnswer = @import("html").navigation.user_prompts.DialogAnswer;
 pub const DialogKind = @import("html").navigation.user_prompts.Kind;
 /// A page asking for a new window (html.navigation.window_open).
 pub const WindowOpen = @import("html").navigation.window_open.Opened;
+/// A page's download, at one moment (html.navigation.download_events).
+pub const Download = @import("html").navigation.download_events.Change;
 /// A page opening a file chooser (html.navigation.file_chooser).
 pub const FileChooserOpening = @import("html").navigation.file_chooser.Opening;
 /// An open dialog as a host reads it from any thread
@@ -42,6 +44,9 @@ pub const UserPromptInfo = @import("html").simple_dialogs.Info;
 /// A tab: its top-level traversable's browsing context id (process-unique,
 /// kept for its life; the BiDi navigable id, the source of CDP's target id).
 pub const TabId = u64;
+/// Who opened a tab: the tab whose page did, and the navigable in it - the
+/// page's own, or a frame's.
+pub const OpenedBy = @import("html").window.browsing_context.OpenedBy;
 
 /// Who made a top-level traversable.
 pub const MadeBy = enum {
@@ -99,6 +104,11 @@ pub const Event = union(enum) {
     /// and navigable, the URL, the name and the features. tab_created
     /// follows when the window is made. BORROWED for the call.
     window_open: *const WindowOpen,
+    /// A page's download began, went on, is there or was canceled (CDP's
+    /// Browser.downloadWillBegin and downloadProgress). One that began ends
+    /// once, but for the Browser's own end, which nobody hears. BORROWED for
+    /// the call.
+    download: *const Download,
     /// Script reached, for the first time, the Window of a child navigable
     /// still on its initial about:blank (html_core BrowsingContext.
     /// touchedByScript): a host announces its main world context now, as
@@ -138,6 +148,8 @@ pub const Event = union(enum) {
         tab: TabId,
         /// The traversable whose page opened it, while that is not noopener.
         opener: ?TabId = null,
+        /// Who opened it, noopener or not; null for one the host made.
+        opened_by: ?OpenedBy = null,
         made_by: MadeBy,
         /// The URL its first navigation will go to ("about:blank" when it
         /// stays on its initial document). BORROWED for the call.
@@ -149,6 +161,10 @@ pub const Event = union(enum) {
 pub const Listener = struct {
     context: *anyopaque,
     on_event: *const fn (context: *anyopaque, event: *const Event) void,
+    /// The host is the external software that HTML hands a navigation's
+    /// download to: it has the response's whole body with `ready_to_commit`
+    /// (html.navigation.observer), and Crane saves nothing.
+    takes_downloads: bool = false,
 
     fn same(a: Listener, b: Listener) bool {
         return a.context == b.context and a.on_event == b.on_event;
