@@ -1129,7 +1129,7 @@ const HostWork = struct {
     }
 
     fn runner(w: *HostWork) phases.Runner {
-        return .{ .ctx = w, .hold = hold, .release = release, .memory = memory, .waits = waits, .build = build, .finish = finish };
+        return .{ .ctx = w, .hold = hold, .release = release, .memory = memory, .waits = waits, .build = build, .finish = finish, .look_again = .{ .duration = .{ .raw = .fromSeconds(60), .clock = .awake } } };
     }
 
     fn of(ctx: *anyopaque) *HostWork {
@@ -1161,7 +1161,7 @@ const HostWork = struct {
 
     fn waits(ctx: *anyopaque, index: usize, room_mb: u64) void {
         const w = of(ctx);
-        w.c.log.line("{s}: waits for another build to end: it needs {d} GB of memory, and {d} GB are left for it", .{ w.names[index], w.builds[index].memory_mb >> 10, room_mb >> 10 });
+        w.c.log.line("{s}: waits for memory: it needs {d} GB, and {d} GB are left for it", .{ w.names[index], w.builds[index].memory_mb >> 10, room_mb >> 10 });
     }
 
     fn build(ctx: *anyopaque, index: usize) bool {

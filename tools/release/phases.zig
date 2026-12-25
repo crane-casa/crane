@@ -15,8 +15,9 @@
 //! Memory is what a host has to share out. A build starts when what it takes
 //! at its peak is free, and what is free is less than what the host says it
 //! is: the builds under way have not all taken theirs yet. One that does not
-//! fit waits for another one's end, when the host is asked again. No clock is
-//! read, and a host that has room for none of them makes one at a time.
+//! fit waits until another one is over, or until something else on the host has
+//! given its memory back: the host is asked again at each end and every minute.
+//! A host that has room for none of them makes one at a time.
 //!
 //! A host is given back when its last build is over. The checks, the smoke and
 //! the archives of a target come after its builds, and hold nobody up. std only.
@@ -83,8 +84,8 @@ pub const Runner = struct {
     /// The host's memory now, in MB: what is free, and in `held` what each
     /// build of the list holds itself, nothing when it is not under way.
     memory: *const fn (ctx: *anyopaque, held: []u64) u64,
-    /// Said of each build that has to wait for another one's end, with the
-    /// memory that is left for it.
+    /// Said of each build that has to wait, with the memory that is left for
+    /// it: when a build is over or the run begins, not at every look between.
     waits: *const fn (ctx: *anyopaque, index: usize, room_mb: u64) void,
     /// Make build `index` of the list: whether it passed.
     build: *const fn (ctx: *anyopaque, index: usize) bool,
@@ -92,8 +93,9 @@ pub const Runner = struct {
     /// checks, its smoke, its assets. Whether it passed. One target at a time:
     /// they share the host's tools, and a release's keychain.
     finish: *const fn (ctx: *anyopaque, target: usize) bool,
-    /// How long a build waits for memory before the host is asked again.
-    look_again: Io.Timeout = .none,
+    /// How long a build waits for memory before the host is asked again: other
+    /// programs of the host give theirs back too, and nothing says when.
+    look_again: Io.Timeout,
 };
 
 /// One host's part of a run, on that host: its window queue held, the builds
@@ -106,12 +108,21 @@ pub fn runHost(io: Io, runner: Runner, builds: []const Build) usize {
     var host: HostRun = .{ .io = io, .runner = runner, .builds = builds };
     runner.hold(runner.ctx);
     host.mutex.lockUncancelable(io);
+    var told: ?usize = null;
     while (true) {
         const seen = host.ends;
-        host.startWhatFits();
+        host.startWhatFits(told != seen);
+        told = seen;
         const under_way = host.count(.under_way);
-        if (under_way == 0 and host.count(.waiting) == 0) break;
-        while (under_way > 0 and host.ends == seen) host.ended.waitUncancelable(io, &host.mutex);
+        const waiting = host.count(.waiting);
+        if (under_way == 0 and waiting == 0) break;
+        while (under_way > 0 and host.ends == seen) {
+            const again: Io.Timeout = if (waiting > 0) runner.look_again else .none;
+            host.ended.waitTimeout(io, &host.mutex, again) catch |err| switch (err) {
+                error.Timeout => break,
+                error.Canceled => host.ended.waitUncancelable(io, &host.mutex),
+            };
+        }
     }
     host.mutex.unlock(io);
     runner.release(runner.ctx);
@@ -141,8 +152,8 @@ const HostRun = struct {
 
     /// Starts each build that fits into what the host has left, in their
     /// order, and the first of them on a host where nothing is under way. The
-    /// mutex is held.
-    fn startWhatFits(host: *HostRun) void {
+    /// others are told that they wait, with `tell`. The mutex is held.
+    fn startWhatFits(host: *HostRun, tell: bool) void {
         if (host.count(.waiting) == 0) return;
         var held: [most_builds]u64 = @splat(0);
         var room_mb = host.runner.memory(host.runner.ctx, held[0..host.builds.len]);
@@ -152,7 +163,7 @@ const HostRun = struct {
         for (host.builds, 0..) |b, i| {
             if (host.states[i] != .waiting) continue;
             if (b.memory_mb > room_mb and host.count(.under_way) > 0) {
-                host.runner.waits(host.runner.ctx, i, room_mb);
+                if (tell) host.runner.waits(host.runner.ctx, i, room_mb);
                 continue;
             }
             host.states[i] = .under_way;
