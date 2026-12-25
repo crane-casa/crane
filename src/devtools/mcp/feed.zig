@@ -16,6 +16,7 @@ const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const json = std.json;
 const Session = @import("session.zig").Session;
+const TickClock = @import("tick_clock.zig").TickClock;
 const resources = @import("resources.zig");
 
 /// The time between two words about one resource, on the server's clock.
@@ -75,6 +76,12 @@ pub const Subscriber = struct {
             if (one.isDue(now_ms)) self.due = true else if (one.isNews()) self.later = true;
         }
     };
+
+    fn hasNews(self: *const Subscriber) bool {
+        if (self.list) |*one| if (one.isNews()) return true;
+        for (self.resources.values()) |*one| if (one.isNews()) return true;
+        return false;
+    }
 
     fn news(self: *const Subscriber, now_ms: i64) News {
         var all: News = .{};
@@ -177,9 +184,11 @@ pub const Feed = struct {
         later: bool = false,
     };
 
-    /// Compare what each has been told with what there is. Under the server's lock.
-    pub fn look(self: *Feed, session: *Session, now_ms: i64) Look {
+    /// Compare what each has been told with what there is. Under the server's lock. The clock is read when there is something to tell and not else: most looks
+    /// find nothing, and a test's clock may be set to go on after the read of the call that the test is about (tests/devtools/mcp_test_clock.zig).
+    pub fn look(self: *Feed, session: *Session, clock: TickClock) Look {
         var found: Look = .{};
+        var now_ms: ?i64 = null;
         self.acquire();
         defer self.release();
         for (self.subscribers.items) |subscriber| {
@@ -195,7 +204,9 @@ pub const Feed = struct {
                 };
                 i += 1;
             }
-            const news = subscriber.news(now_ms);
+            if (!subscriber.hasNews()) continue;
+            if (now_ms == null) now_ms = clock.nowMs();
+            const news = subscriber.news(now_ms.?);
             if (news.due and !subscriber.ready.swap(true, .acq_rel)) found.ready = true;
             if (news.later) found.later = true;
         }

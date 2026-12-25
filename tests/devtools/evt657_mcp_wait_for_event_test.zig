@@ -257,10 +257,14 @@ test "a text and an element that come and go, in the page and in a frame of it" 
     }.scene);
 }
 
-test "what a page says while nobody asks does not pile up in the queue" {
+test "what a page says while nobody asks does not pile up in the queue, and nobody reads the clock for it" {
+    var clock: rig_mod.TestClock = .{};
     var h: @import("mcp1_harness.zig").Harness = .{};
+    h.options.clock = clock.tickClock();
     try h.start();
     defer h.stop();
+    // (A test sets its clock to go on after the next read, which is its own call's: the server's thread, which looks what there is to tell, has nobody to tell.)
+    clock.jumpAfterNextRead(1000);
     const watcher = &h.mcp_server.watcher;
     const page = h.mcp_server.session.pages.items[0];
     {
@@ -279,6 +283,7 @@ test "what a page says while nobody asks does not pile up in the queue" {
         try give.check("the page's messages to be taken out of the queue");
         std.Io.sleep(testing.io, .fromMilliseconds(5), .awake) catch {};
     }
+    try testing.expect(clock.jump_ns.load(.seq_cst) != 0);
 }
 
 test "the arguments are checked, and the answer says what is wrong with them" {

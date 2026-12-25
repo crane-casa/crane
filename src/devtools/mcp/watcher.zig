@@ -148,7 +148,7 @@ pub const Watcher = struct {
             }
             self.acquire();
             if (hears) self.session.catchUp() catch |err| log.warn("mcp: what the pages said was not recorded: {t}", .{err});
-            const found = self.feed.look(self.session, self.clock.nowMs());
+            const found = self.feed.look(self.session, self.clock);
             self.watchDocuments();
             if (self.feed.isListened() != listened) {
                 listened = !listened;
