@@ -879,6 +879,30 @@ test "node650: where the maker makes less from period to period, what waited lon
     try testing.expectEqual(null, case.engine.takeViolation());
 }
 
+test "node650: what waits goes when the page went over to others and its maker made next to none, and stays when all is less" {
+    for ([_]usize{ 0, 32, 600 }, [_]bool{ false, false, true }) |few, alone| {
+        var case: Case = undefined;
+        try case.start(heap.Config.production);
+        defer case.end();
+        const before = case.live();
+        var made: [plenty]*runtime.Instance = undefined;
+        _ = try case.make(&made);
+        try testing.expectEqual(@as(usize, plenty), case.freeNodes(&made));
+        var some: [600]*runtime.Instance = undefined;
+        try testing.expectEqual(few, try case.make(some[0..few]));
+        if (!alone) try case.makeOthers(plenty);
+        // As many died, those few among them.
+        case.dead.openFor(plenty, plenty);
+        const stayed = case.leave(some[0..few]);
+        case.dead.close();
+        errdefer std.debug.print("{d} made, {d} of them stayed, {d} wait\n", .{ few, stayed, case.dead.waiting() });
+        try testing.expectEqual(if (alone) few else 0, stayed);
+        try testing.expectEqual(@as(usize, if (alone) plenty else 0), case.dead.waiting());
+        try testing.expectEqual(before, case.live());
+        try testing.expectEqual(null, case.engine.takeViolation());
+    }
+}
+
 test "parse2: what waits goes after some collections in a row in which nobody took one or left one, and what was made still counts" {
     for ([_]heap.Config{ heap.Config.production, heap.Config.debug_default }) |config| {
         var case: Case = undefined;

@@ -56,8 +56,8 @@
 //! Given back there, they and as many new ones went through the heap: 1,500 to 2,200 instructions a text, for 1,180 where nothing
 //! came between; GitHub #1360.)
 //!
-//! A maker that made none in a whole period has stopped, and what waits for it goes at once: of makers that take turns no more
-//! waits than the newest collection left, whatever kinds they make. Of those that wait, what goes back to the heap is what waited
+//! A maker that made next to none in a whole period has stopped, and what waits for it goes at once: of makers that take turns no
+//! more waits than the newest collection left, whatever kinds they make. Of those that wait, what goes back to the heap is what waited
 //! longest. All of it goes at the first idle turn, with a release of memory, when the maker lets go (`letGo`), after which only what
 //! it makes from there leaves any, and when several collections came one after another and nobody took any or left any between
 //! them (`Busy.collectionOver`): the page does something else now.
@@ -529,14 +529,16 @@ fn StorageOf(comptime Kind: type) type {
             return if (made == 0) 0 else made + self.leastAge() + run_length - 1;
         }
 
-        /// What waits stays as far as the maker may want it, and none of it when it made nothing in a whole period.
+        /// What waits stays as far as the maker may want it, and none of it when it has stopped: it made none in a whole period, or less than
+        /// an eighth of what it made in the one before and of what the page made in this one.
         fn endPeriod(self: *Self) void {
-            const stopped = self.made == 0;
+            const now = self.slab.generationNow();
+            const stopped = self.made == 0 or self.made *| few < @min(now -| self.began, self.made_before[0]);
             // One at a time: a literal of the two would be written over what it reads.
             self.made_before[1] = if (stopped) 0 else self.made_before[0];
             self.made_before[0] = self.made;
             self.made = 0;
-            self.began = self.slab.generationNow();
+            self.began = now;
             self.room = 0;
             self.room_after = 0;
             if (self.since_ordered == 0) self.dropNewest();
