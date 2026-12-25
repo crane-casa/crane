@@ -4,6 +4,7 @@
 //! collections, so each of those has to say in time where the object is, or that it is dead. What this file pins:
 //! - a wrapper that is dropped young never had a handle, and one that lives gets one, from the first collection that finds it alive;
 //! - what script put on a wrapper outlives every collection while its node is in a tree, and an unchanged one is let go of;
+//! - a wrapper that nothing reaches goes young with all that script put on it, when it alone holds its node;
 //! - whatever native code does with a young wrapper - a keep, a listener, the end of its node or of its realm, a second world - it is what
 //!   it is, and one that has ended reaches no node;
 //! - a wrapper that a native algorithm makes in the middle of a collection's business is as good as any;
@@ -148,6 +149,38 @@ test "node650: what script put on a node's wrapper stays while the node is in a 
             try testing.expect(left <= wrapped - 300);
         }
         try ok(page.realm, "{ let n = root.firstChild, lost = ''; for (let i = 0; i < 40; i++) for (const name of names) { if (!put[name][1](n)) lost += name + ' '; n = n.nextSibling; if (n.data !== 'unchanged') lost += 'the comment '; n = n.nextSibling; } lost || (n === null ? 'ok' : 'another tree') }");
+    }
+}
+
+test "node650: what script put on a node's wrapper goes with the node in the next young collection, when nothing but the wrapper holds that" {
+    // (Without young wrappers V8 judges each by its handle, and one that script has changed waits for a full collection.)
+    if (!v8.young_objects.enabled) return error.SkipZigTest;
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    var page = try Page.makeWithQueue(.{}, &queue);
+    defer page.end();
+    try ok(page.realm, "globalThis.keys = new WeakMap(); customElements.define('x-own', class extends HTMLElement { constructor() { super(); this.at = { i: 1 }; } }); 'ok'");
+    const changed = [_][]const u8{
+        "document.createElement('div').mark = { m: 1 };",
+        "document.createTextNode('t')[Symbol.for('s')] = 2;",
+        "Object.setPrototypeOf(document.createElement('p'), {});",
+        "keys.set(document.createElement('b'), 6);",
+        "document.createElement('x-own');",
+        "document.createElement('x-own').append('one', 'two');",
+    };
+    inline for (changed) |make| {
+        errdefer std.debug.print("{s}\n", .{make});
+        // (What the agent and the realm keep from the first of a kind on is there after the first.)
+        try ok(page.realm, make ++ " 'ok'");
+        full(&page);
+        safePoint(&page);
+        const before = try counter("node_wrappers");
+        try ok(page.realm, "for (let i = 0; i < 100; i++) { " ++ make ++ " } 'ok'");
+        const wrapped = try counter("node_wrappers") - before;
+        try young(&page);
+        const left = try counter("node_wrappers") - before;
+        errdefer std.debug.print("of {d} wrappers {d} lived through a young collection\n", .{ wrapped, left });
+        try testing.expect(wrapped >= 100 and left <= 8);
     }
 }
 

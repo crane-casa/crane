@@ -1960,6 +1960,9 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 /// - `node_anchors_made`, `node_anchors_reused`: the current isolate's
 ///   anchors made on the C++ heap so far, of nodes and of other platform
 ///   objects, and the wraps that took a dropped wrapper's instead;
+/// - `young_wrappers`: 1 in a build whose wrappers have no handle of V8's until a
+///   collection finds them alive, 0 with -Dv8-young-objects=false
+///   (engine_build.zig);
 /// - `plain_node_wraps`, `plain_object_wraps`: the current isolate's node
 ///   wrappers made in one entry so far (plain_node_wrap.zig), of the ones
 ///   made, and other platform objects' (plain_object_wrap.zig) - these two,
@@ -2066,6 +2069,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "wrapper_cache_pool_bytes", .value = @intCast(@import("wrapper_cache.zig").livePoolBytes()) },
         .{ .name = "node_anchors_made", .value = @intCast(anchors.made) },
         .{ .name = "node_anchors_reused", .value = @intCast(anchors.reused) },
+        .{ .name = "young_wrappers", .value = @intFromBool(@import("young_objects.zig").enabled) },
         .{ .name = "plain_node_wraps", .value = @intCast(anchors.plain_node_wraps) },
         .{ .name = "plain_object_wraps", .value = @intCast(anchors.plain_object_wraps) },
         .{ .name = "plain_object_ends", .value = @intCast(anchors.plain_object_ends) },

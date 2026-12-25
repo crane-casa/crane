@@ -30,6 +30,15 @@ const kinds = [_]Kind{
         \\globalThis.make = (n) => { for (let i = 0; i < n; i++) list.cloneNode(true).nodeType; };
         ,
     },
+    .{ .name = "elements with a property of the page's", .make = "globalThis.make = (n) => { for (let i = 0; i < n; i++) document.createElement('div').mark = i; };" },
+    .{
+        .name = "elements of a class that the page wrote",
+        .make =
+        \\class XOwn extends HTMLElement { constructor() { super(); this.at = { i: 1 }; } }
+        \\customElements.define('x-own', XOwn);
+        \\globalThis.make = (n) => { for (let i = 0; i < n; i++) (i % 2 ? document.createElement('x-own') : new XOwn()).nodeType; };
+        ,
+    },
 };
 
 /// A page whose young generation has grown to its most, and tasks of it that make 1 MB of nodes each.
@@ -158,6 +167,25 @@ test "node650: copies of a tree that a page makes and drops in its tasks bring a
     try h.onFreshThread(struct {
         fn run() !void {
             try droppedInTasks(kinds[2]);
+        }
+    }.run);
+}
+
+/// Whether a new wrapper has no handle of the engine's before a collection finds it alive: on V8, but for a build that says
+/// -Dv8-young-objects=false. In any other one that script has changed waits for a full collection.
+fn wrappersAreYoung() !bool {
+    const counters = try h.engine.diagnosticCounters(testing.allocator);
+    defer testing.allocator.free(counters);
+    for (counters) |counter| if (std.mem.eql(u8, counter.name, "young_wrappers")) return counter.value == 1;
+    return false;
+}
+
+test "node650: elements that the page has changed, and those of a class that it wrote, go in the same young collections: nothing else holds them" {
+    if (!try wrappersAreYoung()) return error.SkipZigTest;
+    try h.onFreshThread(struct {
+        fn run() !void {
+            try droppedInTasks(kinds[3]);
+            try droppedInTasks(kinds[4]);
         }
     }.run);
 }
