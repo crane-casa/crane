@@ -562,12 +562,12 @@ pub fn get_type(instance: *runtime.Instance) anyerror!runtime.DOMString {
 /// Returns the direction of selection: "none", "forward", or "backward"
 pub fn get_direction(instance: *runtime.Instance) anyerror!runtime.DOMString {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    if (liveRange(internal) == null) return .initInterned("none");
-    return .initInterned(switch (internal.direction) {
-        .none => "none",
-        .forward => "forward",
-        .backward => "backward",
-    });
+    if (pageBoundaries(internal) == null) return .initInterned("none");
+    // "Directionless" is what a user agent may make of a user's selection, and Crane makes none so: a caret has no direction, however it came
+    // to be one, and every range has one, also where a page opened it from a caret (Chrome 160 and Firefox 162; GitHub #1329). What is
+    // selected in a shadow tree is a range, as for `type`.
+    if (isCollapsed(boundaries(internal) orelse return .initInterned("none"))) return .initInterned("none");
+    return .initInterned(if (internal.direction == .backward) "backward" else "forward");
 }
 
 // =============================================================================
