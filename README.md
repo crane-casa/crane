@@ -92,7 +92,7 @@ Measured continuously and published at [crane-casa.github.io/crane](https://cran
 
 | | |
 |---|---|
-| **[Web Platform Tests](https://crane-casa.github.io/crane/)** | **1,908,694 of 1,916,839 WPT subtests pass (99.58%)** across 15,158 WPT files (98.9% outside `encoding/`; 96.1% mean per file), and **0 files block the 0.1 gate**. Against Lightpanda's nightly of the same day, on the 18,539 test URLs both run, Crane is ahead in 148 of 155 areas. |
+| **[Web Platform Tests](https://crane-casa.github.io/crane/)** | **1,908,694 of 1,916,818 WPT subtests pass (99.58%)** across 15,158 WPT files (98.9% outside `encoding/`; 96.1% mean per file), and **0 files block the 0.1 gate**. Against Lightpanda's nightly of the same day, on the 18,539 test URLs both run, Crane is ahead in 148 of 155 areas. |
 | **[Performance and memory](https://crane-casa.github.io/crane/performance/)** | On Linux, Crane uses 6% of Chrome's steady memory, 4% of Firefox's, 32% of Lightpanda's and 14% of Ladybird's, and 165%, 175%, 618% and 130% of their instructions (geometric means, round 19L). |
 | **[MCP parity](https://crane-casa.github.io/crane/mcp/)** | Against `chrome-devtools-mcp` 1.13.0: 107 of 121 cases equal, 14 differing only where expected; 64 of its 66 tools (WebMCP's two are planned for 0.5). |
 | **[JavaScript frameworks](https://crane-casa.github.io/crane/frameworks/)** | Each framework's own test suite, run in Crane beside Chrome. |
