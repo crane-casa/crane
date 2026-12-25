@@ -26,11 +26,12 @@
 //! build every incremental layout is checked against a whole-document one
 //! (verify.zig). A document's state ends with `discardLayout` or the Browser.
 //!
-//! Phase 2: box generation, block and inline layout, T1 text, replaced
-//! elements and form controls, hit testing. Flex, grid, positioning, floats
-//! and tables are approximated (block.zig) until phase 3; the viewport and
-//! the elements that are scroll containers scroll (`scrollPosition`,
-//! `setScrollPosition`; scroll.zig); transforms are phase 4's.
+//! What there is: box generation, block and inline layout, floats,
+//! positioning, flex layout (flex.zig), T1 text, replaced elements and form
+//! controls, hit testing. Grids and tables are approximated (block.zig;
+//! GitHub #512). The viewport and the elements that are scroll containers
+//! scroll (`scrollPosition`, `setScrollPosition`; scroll.zig); there are no
+//! transforms.
 
 const std = @import("std");
 const builtin = @import("builtin");

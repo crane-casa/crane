@@ -1842,8 +1842,8 @@ pub const Builder = struct {
     /// one skips as `content-visibility: hidden` does. `run` is what comes before that block from here on; that block's contents and
     /// what comes after it are the two runs that it interrupts.
     ///
-    /// Its own `display` lays the two out as a block's whatever it is (APPROXIMATION: a flex or grid details' items are these
-    /// two in the browsers), or as its parent's children where it is `contents`, as in the browsers.
+    /// The two are the items of a details that is a flex container (Chrome and Firefox), and its parent's children where its
+    /// `display` is `contents`, as in the browsers. (APPROXIMATION: one that is a grid lays them out as a block's.)
     fn detailsRuns(self: *Builder, outer: *std.ArrayList(Run), run: *Run) Allocator.Error!void {
         const children = run.children;
         const style = run.style;

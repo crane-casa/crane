@@ -33,7 +33,7 @@
 //! horizontal ones.
 //!
 //! The steps are the specification's. Where it leaves something open they are what
-//! Chrome 160 and Firefox 162 do, which agree in all but two of the pages that
+//! Chrome 160 and Firefox 162 do, which agree in all but a few of the pages that
 //! flex_test.zig asked them (Blink's flex_layout_algorithm.cc and line_flexer.cc
 //! were read for that; no code is taken).
 
@@ -505,8 +505,10 @@ const Flex = struct {
         const style = tree.get(index).style;
         const self = try allocator.create(Flex);
         const axes: Axes = .of(style);
-        // 8: a percentage of a size that is not definite is no gap (Chrome and
-        // Firefox).
+        // A gap in percent is none of a size that is not known yet. DEPARTURE from CSS
+        // Gaps 1 2.3, "cyclic percentage sizes resolve against zero in all cases"
+        // (docs/deviations.md): of a width that the contents made without the gap it is
+        // a part, once the items are laid out in that (Chrome and Firefox).
         const column_gap = @max(0, style_mod.resolveOr(style, style.column_gap, width, 0));
         const row_gap = @max(0, style_mod.resolveOr(style, style.row_gap, height, 0));
         self.* = .{
@@ -803,12 +805,13 @@ const Flex = struct {
         return if (across) .widths else .height;
     }
 
-    /// 4.5: a scroll container has no automatic least size, nor has one whose size
-    /// is held (Chrome).
+    /// 4.5: a scroll container has no automatic least size. (Nor has one with `contain:
+    /// size` in Chrome, whatever `contain-intrinsic-size` says that its contents
+    /// take; it is held by that here, as the text says and Firefox does.)
     fn hasAutomaticMinimum(self: *const Flex, box: *const Box) bool {
         const style = box.style;
-        if (self.axes.across) return style.min_width.kind == .auto and !style_mod.scrolls(style.overflow_x) and !style_mod.holdsWidth(style);
-        return style.min_height.kind == .auto and !style_mod.scrolls(style.overflow_y) and !style_mod.holdsHeight(style);
+        if (self.axes.across) return style.min_width.kind == .auto and !style_mod.scrolls(style.overflow_x);
+        return style.min_height.kind == .auto and !style_mod.scrolls(style.overflow_y);
     }
 
     /// Whether an item with a size of its own never gets smaller than that, so that
@@ -1429,6 +1432,11 @@ const Flex = struct {
     /// there; of its last one for who asks for the last. The first is the one at
     /// `start`, whatever is reversed (Chrome and Firefox). From the content box's
     /// top.
+    ///
+    /// DEPARTURE from rule 3, "take the baseline set from the first such flex item",
+    /// the first one that has any (docs/deviations.md): one that has none, such as a
+    /// picture before a text, gives its bottom border edge, as rule 4 has it where no
+    /// item has any (Chrome and Firefox).
     fn ownBaseline(self: *const Flex) f64 {
         const axes = self.axes;
         const lines = self.lines.items;

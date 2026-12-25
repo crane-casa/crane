@@ -21,13 +21,11 @@
 //! them) and the one at its bottom edge, and whether its top and bottom
 //! adjoin (it collapses through).
 //!
-//! APPROXIMATIONS (phase 2 of GitHub #53; phase 3 replaces them): flex and
-//! grid containers stack their items as blocks; floats take their
-//! shrink-to-fit size at the current position and shorten no line;
-//! absolutely positioned boxes are placed by their insets against their
-//! containing block's padding box, else at their static position. A
-//! relatively positioned box is laid out in the flow, then moved
-//! (`relativeOffset`): its position stays the flow's (Tree.offsets).
+//! APPROXIMATIONS (GitHub #512 replaces them): a grid container stacks its items
+//! as blocks, a table its rows, and a row its cells; an absolutely positioned
+//! child of a grid container is where a block would have it. A flex container's
+//! items are flex.zig's. A relatively positioned box is laid out in the flow,
+//! then moved (`relativeOffset`): its position stays the flow's (Tree.offsets).
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -1624,10 +1622,10 @@ fn settle(tree: *Tree, child: Index, result: Result, shift: f64, clears: ?f64, a
 pub fn meetPositioned(ctx: *Context, child: Index, parent: Index, available: *const Available, static_y: f64) Allocator.Error!void {
     const tree = ctx.tree;
     // An inline box's place is the one of a line with nothing else on it, but
-    // that a flex or grid container has none (APPROXIMATION: nor does it align
-    // its positioned children: CSS Flexbox 4.1).
+    // that a grid container has none (APPROXIMATION: nor does it align its
+    // positioned children, as a flex container does: flex.zig `standPositioned`).
     const box = tree.get(parent);
-    const on_a_line = tree.get(child).style.display.was_inline and box.style.display.inner != .flex and box.style.display.inner != .grid;
+    const on_a_line = tree.get(child).style.display.was_inline and box.style.display.inner != .grid;
     const x = if (on_a_line) inline_layout.aloneOnLine(tree, parent, child, available.*, static_y) else startSide(box.style, available.width);
     try recordStatic(ctx, child, .{ .origin_box = parent, .x = x, .y = static_y, .x_edge = if (box.style.direction == .rtl) .last else .first });
 }
