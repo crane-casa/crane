@@ -213,8 +213,9 @@ pub const max_value_bytes: usize = (1 << 30) - 1;
 /// to 8 bytes fits malloc's 16-byte class.
 pub const Value = extern struct {
     /// The attributes whose entries name it, and the holders that took one
-    /// (`Hold`). Written only by its table, on its Browser's window agent's
-    /// thread.
+    /// (`Hold`); or, once nobody has it, `parked_bit` and its place among the
+    /// ones that wait (`Table.Parking`). Written only by its table, on its
+    /// Browser's window agent's thread.
     references: u32,
     /// Its length in bytes (bits 0-29) and its id's two flags (bits 30-31,
     /// `ValueId`'s).
@@ -222,6 +223,18 @@ pub const Value = extern struct {
 
     comptime {
         std.debug.assert(@sizeOf(Value) == 8);
+    }
+
+    const parked_bit: u32 = 1 << 31;
+
+    /// Whether nobody has it: it waits to be had again, or to be freed.
+    pub inline fn isParked(self: *const Value) bool {
+        return self.references >= parked_bit;
+    }
+
+    inline fn retain(self: *Value) void {
+        if (self.references >= parked_bit - 1) @panic("an attribute value record's count overflowed, or nobody has it");
+        self.references += 1;
     }
 
     /// Its length in bytes.
@@ -261,7 +274,7 @@ pub const Value = extern struct {
 /// Here it is the value record's own: its table keeps it by the record's
 /// slot (`Table.class_names`), makes it on the record's first class read -
 /// the class selector, classList, getElementsByClassName - and frees it with
-/// the record; a parked record keeps it, so a value the ring revives comes
+/// the record; a parked record keeps it, so a value that is had again comes
 /// back with its tokens.
 ///
 /// Its tokens are DOM's ordered set parser over the value (split on ASCII
@@ -415,7 +428,7 @@ pub const Table = struct {
     /// read. 64 bits, never reset and never narrowed - a wrap would make a
     /// stale id look valid. Only those records move it, so the values a
     /// page churns (style, data-*, aria writes, freed at once past the
-    /// ring's per-record cap) leave every selector's ids valid.
+    /// cap of what may wait) leave every selector's ids valid.
     operand_frees: u64 = 0,
     /// The classes that SVG animations give elements (SVG Animations 2 2.6),
     /// each by the address of its element's data (dom.element_data), which
@@ -483,71 +496,64 @@ pub const Table = struct {
     /// reference, at once. Crane takes Gecko's reuse and none of its sweep:
     /// at most `max_records` records and `max_bytes` bytes wait; a record of
     /// more than `max_record_bytes` never waits (a page cannot park
-    /// megabytes); a full ring frees its OLDEST record - one, synchronously,
+    /// megabytes); where there is no room the OLDEST is freed - one, synchronously,
     /// on the owning thread - and the table's end frees the rest. A record
-    /// the ring holds is never counted: an intern that finds it takes it out.
+    /// that waits is never counted: an intern that finds it takes it out.
     const Parking = struct {
-        /// The records' slots in a circle: the oldest at `start`, each younger
-        /// one after it. A full ring lets its oldest go at every release, and
-        /// moved the other 255 down for it (lane sel667 round 7).
-        slots: [max_records]u32 = undefined,
-        start: At = 0,
+        /// The records' slots, each linked to the next older and the next
+        /// younger one. A record knows its place here (`Value.references`), so
+        /// one that comes back is taken out from between two others, whichever
+        /// it is, and an attribute that goes round 256 values pays what one
+        /// with two of them does (GitHub #1125).
+        entries: [max_records]Entry = undefined,
+        oldest: At = 0,
+        youngest: At = 0,
+        /// The first of the places that were left, linked by `younger`.
+        left: At = 0,
+        /// The places that were ever taken.
+        taken: usize = 0,
         len: usize = 0,
         /// The parked records' bytes, headers included.
         bytes: usize = 0,
-        /// Debug: the records a `removeAt` moved, for the test that the
-        /// oldest one's leaving moves none.
-        moves: if (debug_checks) usize else void = if (debug_checks) 0 else {},
 
         pub const max_records = 256;
         pub const max_bytes = 16 * 1024;
         pub const max_record_bytes = 256;
 
-        /// An index into `slots`: it wraps where the circle does.
+        const Entry = struct { slot: u32, older: At, younger: At };
+
+        /// An index into `entries`.
         const At = u8;
 
         comptime {
             std.debug.assert(max_records == std.math.maxInt(At) + 1);
         }
 
-        /// The `index`th oldest record's slot.
-        inline fn slotAt(self: *const Parking, index: usize) *u32 {
-            return @constCast(&self.slots[self.start +% @as(At, @truncate(index))]);
-        }
-
-        fn indexOf(self: *const Parking, slot: u32) ?usize {
-            var i = self.len;
-            while (i > 0) {
-                i -= 1;
-                if (self.slotAt(i).* == slot) return i;
-            }
-            return null;
-        }
-
-        /// The youngest from here on.
-        fn append(self: *Parking, slot: u32) void {
-            if (self.len >= max_records) @panic("an attribute value ring has no room");
-            self.slotAt(self.len).* = slot;
+        /// The youngest from here on. The place it has.
+        fn append(self: *Parking, slot: u32) At {
+            if (self.len >= max_records) @panic("the parked attribute values have no room");
+            var at = self.left;
+            if (self.len == self.taken) {
+                at = @intCast(self.taken);
+                self.taken += 1;
+            } else self.left = self.entries[at].younger;
+            self.entries[at] = .{ .slot = slot, .older = self.youngest, .younger = at };
+            if (self.len == 0) self.oldest = at else self.entries[self.youngest].younger = at;
+            self.youngest = at;
             self.len += 1;
+            return at;
         }
 
-        /// Take out the record at `index`; the younger ones move down one,
-        /// in order. None does when it is the newest, which an
-        /// `el.id = 'x' / 'y'` toggle takes back (the cost pair's setter row,
-        /// 2026-11-11), nor when it is the oldest: the circle starts one on.
-        fn removeAt(self: *Parking, index: usize) u32 {
-            const len = self.len;
-            if (index >= len or len > max_records) @panic("an attribute value ring index out of range");
-            const slot = self.slotAt(index).*;
-            self.len = len - 1;
-            if (index == 0) {
-                self.start +%= 1;
-                return slot;
-            }
-            var at = index + 1;
-            while (at < len) : (at += 1) self.slotAt(at - 1).* = self.slotAt(at).*;
-            if (debug_checks) self.moves += len - 1 - index;
-            return slot;
+        /// The record at `at` leaves; the others stay where they are. Its slot.
+        fn remove(self: *Parking, at: At) u32 {
+            if (self.len == 0) @panic("a parked attribute value where none is");
+            const entry = self.entries[at];
+            if (at == self.oldest) self.oldest = entry.younger else self.entries[entry.older].younger = entry.younger;
+            if (at == self.youngest) self.youngest = entry.older else self.entries[entry.younger].older = entry.older;
+            self.entries[at].younger = self.left;
+            self.left = at;
+            self.len -= 1;
+            return entry.slot;
         }
     };
 
@@ -658,12 +664,12 @@ pub const Table = struct {
 
     /// `find` for a value an attribute has, or a holder: a parked record is none's. A query compares the values of
     /// attributes with it to its end, and no attribute changes while it runs, so a value none has is no match. The id of
-    /// a parked record would be no number to compare with: a class name the query asks for next may push that record out
-    /// of the ring, and the tokens of a value it reads are records made in the slots that come free.
+    /// a parked record would be no number to compare with: a class name the query asks for next may have that record
+    /// freed, and the tokens of a value it reads are records made in the slots that come free.
     pub inline fn findCounted(self: *const Table, bytes: []const u8) ?ValueId {
         const id = self.numberOf(bytes);
         if (id == ValueId.none) return null;
-        return if (id == .empty or self.recordAt(id.slot()).references != 0) id else null;
+        return if (id == .empty or !self.recordAt(id.slot()).isParked()) id else null;
     }
 
     /// `find`, with `.none` for no record: one word, the answer of a function
@@ -840,10 +846,9 @@ pub const Table = struct {
 
     /// One reference more to a value a look-up found.
     inline fn takeAgain(self: *Table, slot: u32, value: *Value) ValueId {
-        // A parked record comes back: out of the ring, with its id.
-        if (value.references == 0) self.unpark(slot, value);
-        if (value.references == std.math.maxInt(u32)) @panic("an attribute value record's count overflowed");
-        value.references += 1;
+        // A parked record comes back, with its id.
+        if (value.isParked()) self.unpark(slot, value);
+        value.retain();
         return ValueId.of(slot, self.ids.generation(slot), value.flags());
     }
 
@@ -859,16 +864,15 @@ pub const Table = struct {
     pub fn retain(self: *Table, id: ValueId) void {
         if (id == .empty) return;
         const value: *Value = @constCast(self.get(id));
-        if (value.references == std.math.maxInt(u32)) @panic("an attribute value record's count overflowed");
-        value.references += 1;
+        value.retain();
     }
 
     /// `retain` for a caller that kept `id` without a reference (module `retainIf`).
     fn retainIf(self: *Table, id: ValueId, bytes: []const u8) bool {
         if (!self.isCurrent(id)) return false;
         const value = self.recordAt(id.slot());
-        // A record nobody has is parked: `intern` takes it out of the ring.
-        if (value.references == 0 or !std.mem.eql(u8, value.bytes(), bytes)) return false;
+        // `intern` takes a parked one out of those that wait.
+        if (value.isParked() or !std.mem.eql(u8, value.bytes(), bytes)) return false;
         self.retain(id);
         return true;
     }
@@ -878,28 +882,29 @@ pub const Table = struct {
     pub fn release(self: *Table, id: ValueId) void {
         if (id == .empty) return;
         const value: *Value = @constCast(self.get(id));
-        if (value.references == 0) @panic("an attribute value record released more often than it was kept");
+        if (value.isParked()) @panic("an attribute value record released more often than it was kept");
         value.references -= 1;
         if (value.references != 0) return;
         self.park(id.slot(), value);
     }
 
     /// A record whose count reached zero: parked, or freed now when it is
-    /// too big to wait. A full ring frees its oldest first (`Parking`). A
-    /// record's size here is its block and its ClassNames' (which it keeps
-    /// while parked), so the ring's bounds hold both.
+    /// too big to wait. Where there is no room the oldest is freed first
+    /// (`Parking`). A record's size here is its block and its ClassNames'
+    /// (which it keeps while parked), so the bounds hold both.
     fn park(self: *Table, slot: u32, value: *Value) void {
         const size = self.parkedSize(slot, value);
         if (size > Parking.max_record_bytes) return self.free(slot, value);
         // A freed record's list releases its tokens, which can park (and
-        // evict) in turn: the loop re-reads the ring each time round.
+        // evict) in turn: the loop asks again each time round.
         while (self.parked.len == Parking.max_records or self.parked.bytes + size > Parking.max_bytes) {
-            const oldest = self.parked.removeAt(0);
+            const oldest = self.parked.remove(self.parked.oldest);
             const evicted: *Value = self.recordAt(oldest);
             self.parked.bytes -= self.parkedSize(oldest, evicted);
+            evicted.references = 0;
             self.free(oldest, evicted);
         }
-        self.parked.append(slot);
+        value.references = Value.parked_bit | self.parked.append(slot);
         self.parked.bytes += size;
     }
 
@@ -912,10 +917,10 @@ pub const Table = struct {
         return value.blockSize() + ClassNames.blockSize(names.len);
     }
 
-    /// A parked record an intern found: out of the ring.
-    fn unpark(self: *Table, slot: u32, value: *const Value) void {
-        const index = self.parked.indexOf(slot) orelse @panic("an attribute value record with no reference was not parked");
-        _ = self.parked.removeAt(index);
+    /// A parked record an intern found: nobody's still, and it waits no longer.
+    fn unpark(self: *Table, slot: u32, value: *Value) void {
+        if (self.parked.remove(@intCast(value.references - Value.parked_bit)) != slot) @panic("a parked attribute value record has another one's place");
+        value.references = 0;
         self.parked.bytes -= self.parkedSize(slot, value);
     }
 
@@ -994,7 +999,7 @@ pub const Table = struct {
         const value = self.get(id);
         // Only a counted record is read as classes (an element's value, a
         // DOMTokenList's own): a parked record's size must not change.
-        if (debug_checks and value.references == 0) @panic("a class read of a value no attribute holds");
+        if (debug_checks and value.isParked()) @panic("a class read of a value no attribute holds");
         // Checked in every build: park, revive and free skip the lists of a
         // value that may have none (`Value.mayHaveClassNames`), so a list
         // made for one would outlive its record. Every caller asks only for
@@ -1100,7 +1105,7 @@ pub const Table = struct {
     /// kept - .empty when the name can be no token (empty, or holding ASCII
     /// whitespace: Blink's token vector never holds such a name, so `.a\ b`
     /// matches no element), null when it cannot be kept as an id (too long
-    /// to wait in the ring: compare bytes). `folded` (quirks mode): the name
+    /// to wait: compare bytes). `folded` (quirks mode): the name
     /// ASCII-lowercased.
     ///
     /// The record is made if it is missing and then released: parked when no
@@ -1113,7 +1118,7 @@ pub const Table = struct {
         if (name.len == 0) return .empty;
         const flags = ValueId.flagsOf(name);
         if (flags & ValueId.one_token_bit == 0) return .empty;
-        // Past the ring's per-record cap the record would be freed at its
+        // Past the cap of what may wait the record would be freed at its
         // release (room left for a ClassNames block a one-token record can
         // have: its folded record's link).
         if (@sizeOf(Value) + name.len + @sizeOf(ClassNames) > Parking.max_record_bytes) return null;
@@ -1314,15 +1319,21 @@ pub const Hold = struct {
 // Tests
 // ============================================================================
 
-/// Every parked record has no reference, and the ring's bytes add up
-/// (the ruling's condition: the ring never holds a counted record).
+/// Every parked record knows its place, the links go both ways, and the bytes
+/// add up (the ruling's condition: no counted record is among them).
 fn expectParkingSound(table: *const Table) !void {
+    const parked = &table.parked;
     var bytes: usize = 0;
-    for (0..table.parked.len) |index| {
-        const slot = table.parked.slotAt(index).*;
-        const value = table.ids.get(slot);
-        try std.testing.expectEqual(@as(u32, 0), value.references);
-        bytes += table.parkedSize(slot, value);
+    var at = parked.oldest;
+    for (0..parked.len) |index| {
+        const entry = parked.entries[at];
+        const value = table.ids.get(entry.slot);
+        try std.testing.expectEqual(Value.parked_bit | @as(u32, at), value.references);
+        if (index + 1 == parked.len) {
+            try std.testing.expectEqual(parked.youngest, at);
+        } else try std.testing.expectEqual(at, parked.entries[entry.younger].older);
+        bytes += table.parkedSize(entry.slot, value);
+        at = entry.younger;
     }
     try std.testing.expectEqual(bytes, table.parkedBytes());
     try std.testing.expect(table.parkedRecords() <= Table.Parking.max_records);
@@ -1359,7 +1370,7 @@ test "a value is interned once per Browser; its last release parks it" {
     release(&scope, .empty);
 }
 
-test "a parked record comes back with its id and a count of one, and leaves the ring" {
+test "a parked record comes back with its id and a count of one, and waits no longer" {
     var scope = runtime.BrowserScope.init(std.testing.allocator);
     defer scope.deinit();
     const x = try intern(&scope, "x");
@@ -1390,7 +1401,7 @@ test "a found value is read by its slot once: no second read for its id's flags 
     const again = try table.intern("x");
     try std.testing.expectEqual(first, again);
     try std.testing.expectEqual(reads + 1, table.slot_reads);
-    // Parked: the found path that takes it out of the ring.
+    // Parked: the found path that takes it out of those that wait.
     table.release(again);
     table.release(first);
     reads = table.slot_reads;
@@ -1420,14 +1431,14 @@ test "a value that is its own classes and its own fold never looks for a token l
     try std.testing.expectEqual(x, back);
     release(&scope, back);
     try std.testing.expectEqual(reads, table.class_names_reads);
-    // A value over the ring's cap is freed at its release: no list to take.
+    // A value over the cap is freed at its release: no list to take.
     const long: [Table.Parking.max_record_bytes + 1]u8 = @splat('z');
     reads = table.class_names_reads;
     release(&scope, try intern(&scope, &long));
     try std.testing.expect(table.find(&long) == null);
     try std.testing.expectEqual(reads, table.class_names_reads);
     // Control: a value with an upper-case letter can have a list (its
-    // folded record's), so its ring trips look.
+    // folded record's), so it looks each time that it comes or goes.
     const upper = try intern(&scope, "X");
     reads = table.class_names_reads;
     release(&scope, upper);
@@ -1436,23 +1447,39 @@ test "a value that is its own classes and its own fold never looks for a token l
     try expectParkingSound(table);
 }
 
-test "the ring takes a record out at its front, middle or end and keeps the rest in order" {
-    // From every place the circle can start at: it goes round in the middle of some.
-    for (0..Table.Parking.max_records) |start| {
-        var ring: Table.Parking = .{ .start = @intCast(start) };
-        for (0..5) |i| ring.append(@intCast(10 + i));
-        try std.testing.expectEqual(@as(u32, 14), ring.removeAt(4)); // the newest
-        try std.testing.expectEqual(@as(u32, 10), ring.removeAt(0)); // the oldest
-        try std.testing.expectEqual(@as(u32, 12), ring.removeAt(1));
-        try std.testing.expectEqual(@as(usize, 2), ring.len);
-        try std.testing.expectEqual(@as(u32, 11), ring.slotAt(0).*);
-        try std.testing.expectEqual(@as(u32, 13), ring.slotAt(1).*);
-        try std.testing.expectEqual(@as(?usize, 1), ring.indexOf(13));
-        try std.testing.expectEqual(@as(?usize, null), ring.indexOf(12));
-        _ = ring.removeAt(0);
-        _ = ring.removeAt(0);
-        try std.testing.expectEqual(@as(usize, 0), ring.len);
+test "a parked record leaves from anywhere, and the rest keep their order" {
+    // Held against a list that does the same, as they grow to all that may wait and go down again.
+    const Parked = struct { slot: u32, at: Table.Parking.At };
+    var parked: Table.Parking = .{};
+    var order: std.ArrayList(Parked) = .empty;
+    defer order.deinit(std.testing.allocator);
+    var prng = std.Random.DefaultPrng.init(std.testing.random_seed);
+    const random = prng.random();
+    var fullest: usize = 0;
+    for (0..12_000) |step| {
+        const more: u8 = if (step / 2_000 % 2 == 0) 8 else 2;
+        if (order.items.len == 0 or order.items.len < Table.Parking.max_records and random.uintLessThan(u8, 10) < more) {
+            const slot: u32 = @intCast(step);
+            try order.append(std.testing.allocator, .{ .slot = slot, .at = parked.append(slot) });
+        } else {
+            const index = switch (random.uintLessThan(u8, 4)) {
+                0 => 0,
+                1 => order.items.len - 1,
+                else => random.uintLessThan(usize, order.items.len),
+            };
+            const gone = order.orderedRemove(index);
+            try std.testing.expectEqual(gone.slot, parked.remove(gone.at));
+        }
+        fullest = @max(fullest, order.items.len);
+        try std.testing.expectEqual(order.items.len, parked.len);
+        if (step % 16 != 0) continue;
+        var at = parked.oldest;
+        for (order.items) |expected| {
+            try std.testing.expectEqual(expected.slot, parked.entries[at].slot);
+            at = parked.entries[at].younger;
+        }
     }
+    try std.testing.expectEqual(Table.Parking.max_records, fullest);
 }
 
 test "a short value's hash is of every byte and of its length" {
@@ -1513,8 +1540,8 @@ test "a new value is looked for and placed in one walk of the map" {
     defer release(&scope, kept);
     const table = classTable(&scope).?;
     var buffer: [24]u8 = undefined;
-    // Past the table's growths, and past the ring: each made, parked and, in
-    // the end, freed by one walk each.
+    // Past the table's growths, and past all that may wait: each made, parked
+    // and, in the end, freed by one walk each.
     for (0..2 * Table.Parking.max_records) |i| {
         const walks = table.map_walks;
         const id = try intern(&scope, try std.fmt.bufPrint(&buffer, "row-{d}", .{i}));
@@ -1525,18 +1552,16 @@ test "a new value is looked for and placed in one walk of the map" {
     try expectParkingSound(table);
 }
 
-test "the oldest parked record leaves a full ring and no other moves" {
-    if (!debug_checks) return error.SkipZigTest;
+test "where there is no room the oldest parked record is freed, and one from the middle may come back" {
     var scope = runtime.BrowserScope.init(std.testing.allocator);
     defer scope.deinit();
     const kept = try intern(&scope, "kept");
     defer release(&scope, kept);
     const table = classTable(&scope).?;
     var buffer: [24]u8 = undefined;
-    // Three times round, so the ring's start is everywhere it can be.
+    // Three times as many as wait after the first ones, so each place has had several.
     for (0..4 * Table.Parking.max_records) |i| release(&scope, try intern(&scope, try std.fmt.bufPrint(&buffer, "row-{d}", .{i})));
     try std.testing.expectEqual(Table.Parking.max_records, table.parkedRecords());
-    try std.testing.expectEqual(@as(usize, 0), table.parked.moves);
     // The newest of them are there, the ones before them gone.
     for (0..4 * Table.Parking.max_records) |i| {
         const there = table.find(try std.fmt.bufPrint(&buffer, "row-{d}", .{i})) != null;
@@ -1600,7 +1625,7 @@ test "a value id's slot ignores its flags and generation" {
     try std.testing.expect(!ids[3].isOneToken() and !ids[3].isLowercase());
 }
 
-test "a million distinct values end at the table's size plus at most the ring" {
+test "a million distinct values end at the table's size plus at most what may wait" {
     // The churn tests' allocator (tests/test_runner/poisoning.zig
     // ChurnAllocator: poisoned frees and the leak check, no stack traces):
     // std.testing.allocator's capture at every allocation and free made this
@@ -1628,7 +1653,7 @@ fn millionDistinctValues(scope: *runtime.BrowserScope) !void {
     release(scope, keep);
 }
 
-test "the ring is bounded by bytes, and a record over the per-record cap is freed at once" {
+test "what waits is bounded by bytes, and a record over the per-record cap is freed at once" {
     var scope = runtime.BrowserScope.init(std.testing.allocator);
     defer scope.deinit();
     var big: [Table.Parking.max_record_bytes]u8 = undefined;
@@ -1675,7 +1700,7 @@ test "values that come and go keep ids dense and the table small" {
         live[at] = try intern(&scope, try std.fmt.bufPrint(&buffer, "v{d}", .{i}));
         if (i % 1000 == 0 and !table.records.isSound()) return error.AValueIsOutOfPlace;
     }
-    // The live values and, at most, the ring.
+    // The live values and, at most, the ones that wait.
     try std.testing.expect(table.ids.len() <= 64 + Table.Parking.max_records + 1);
     try std.testing.expect(table.records.len <= 512);
     for (live) |id| release(&scope, id);
@@ -1846,7 +1871,7 @@ test "freeing a record an operand names moves operand_frees; freeing any other d
     @memset(&long, 'L');
     release(&scope, try intern(&scope, &long));
     try std.testing.expectEqual(@as(u64, 0), table.operand_frees);
-    // Fill the ring until "named" is evicted.
+    // As many as it takes until "named" is freed.
     var buffer: [24]u8 = undefined;
     var i: usize = 0;
     while (table.find("named") != null) : (i += 1) release(&scope, try intern(&scope, try std.fmt.bufPrint(&buffer, "v{d}", .{i})));
@@ -1872,7 +1897,7 @@ test "a value of 20,000 tokens, most of them repeats, splits into its distinct t
     try expectClassNamesSound(table);
 }
 
-test "a freed record's list lets its tokens go, and a cascade through the ring keeps it sound" {
+test "a freed record's list lets its tokens go, and a cascade among those that wait keeps them sound" {
     var scope = runtime.BrowserScope.init(std.testing.allocator);
     defer scope.deinit();
     const table = blk: {
@@ -1921,7 +1946,7 @@ test "a style update keeps a miss until a record is made: an element's token lis
 test "a style update's kept hit holds no longer than its record: freed and its slot reused, the old name finds nothing" {
     var table = Table.init(std.testing.allocator);
     defer table.deinit();
-    // Forced: a value past the ring's per-record cap is freed at its last
+    // Forced: a value past the cap of what may wait is freed at its last
     // release, not parked (`release`, `Table.Parking.max_record_bytes`), and the
     // next record takes the slot it freed (IdSlots' free list), so a kept id
     // would name another value - in a release build, with no generation in
