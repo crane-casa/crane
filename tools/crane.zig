@@ -32,6 +32,7 @@ const crane_options = @import("crane_options");
 const crane_channel = @import("crane_channel");
 /// crane's command line (pub: tests/cli reads it, and its first window).
 pub const browser_cli = @import("browser_cli");
+const infra = @import("infra");
 
 /// No debug log spam in user-facing output; no 256 KiB thread-local signal
 /// stack (main attaches the platform alternate signal stack instead so every
@@ -790,6 +791,22 @@ noinline fn smokeMergedChecks(values: [4]u8) u8 {
     return sum;
 }
 
+/// `--smoke-crash=hot-check` (GitHub #790): a list of bytes says that it holds
+/// more than its place has, and a byte is appended to it. The function that
+/// appends is one that pages run all the time, so the counted profile knows it
+/// well, and knows that nobody ever came to this: the optimizer lays such a
+/// path far from the rest of the function. The check there still has to end
+/// the process.
+fn smokeHotCheck(allocator: std.mem.Allocator) void {
+    const Bytes = infra.ListWithCapacity(u8, 4);
+    var bytes: Bytes = .init(allocator);
+    // A length that the optimizer cannot see.
+    const len: *volatile usize = &bytes.len;
+    len.* = 9;
+    // The function itself, never a copy of it laid out here.
+    @call(.never_inline, Bytes.append, .{ &bytes, 'x' }) catch {};
+}
+
 pub fn main(init: std.process.Init) !u8 {
     _ = platform.attachSignalStack();
     crash_handler.installSignalHandlers(build_info);
@@ -857,6 +874,7 @@ pub fn main(init: std.process.Init) !u8 {
         const values: *volatile [4]u8 = &buffer;
         _ = smokeMergedChecks(values.*);
     }
+    if (options.smoke_crash_hot) smokeHotCheck(init.gpa);
 
     if (options.version) {
         try channel.writeVersionLine(std_out, build_info.version, build_info.git_sha);

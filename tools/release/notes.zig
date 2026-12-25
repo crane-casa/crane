@@ -36,6 +36,17 @@ pub fn summaryLine(a: Allocator, cross: bool, floor: []const u8, smoke: Smoke) !
     return std.fmt.allocPrint(a, "{s}; runs on {s}; loads system libraries only; {s}", .{ if (cross) "cross-compiled" else "built", floor, smoke.text() });
 }
 
+/// What a target's line adds when the profile that its program was optimized
+/// with is too old: how much of it the program still had, by the build's own
+/// report (`<binary>.counted`; docs/releasing.md, "The counted profile"). ""
+/// for any other report. A reader who measures the nightly's speed wants to
+/// know it; the program is right all the same.
+pub fn countedText(a: Allocator, report: []const u8) ![]const u8 {
+    if (std.mem.indexOf(u8, report, "\nTOO OLD: ") == null) return "";
+    const end = std.mem.indexOf(u8, report, " percent ") orelse return "";
+    return std.fmt.allocPrint(a, "; slower than it could be: its optimizer still had {s} percent of its [counted profile](https://github.com/" ++ repo_slug ++ "/blob/main/docs/releasing.md#the-counted-profile)", .{report[0..end]});
+}
+
 pub const Info = struct {
     target: []const u8,
     tag: []const u8,

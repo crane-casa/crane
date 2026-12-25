@@ -350,6 +350,7 @@ test "crane's own switches: its listeners by default, --timeout only with a dump
     try testing.expect((try cli.parse(&.{"--version"}, &bad)).version);
     // crane keeps a crash log (lane cli2).
     try testing.expect((try cli.parse(&.{"--smoke-crash"}, &bad)).smoke_crash);
+    try testing.expect((try cli.parse(&.{"--smoke-crash=hot-check"}, &bad)).smoke_crash_hot);
     // The retired console's own switches are nobody's now (GitHub #549).
     for ([_][]const u8{ "--wait-for-navigation", "--memory-map", "--profile=/tmp/p" }) |gone| {
         try testing.expectError(error.UnknownOption, cli.parse(&.{gone}, &bad));

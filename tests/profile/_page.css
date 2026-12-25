@@ -1,0 +1,156 @@
+:root {
+  --ink: #222;
+  --paper: #fff;
+  --gap: 8px;
+  --accent: rebeccapurple;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  font: 16px/1.5 system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--paper);
+}
+.bar {
+  display: flex;
+  gap: var(--gap);
+  padding: calc(var(--gap) * 2);
+  border-bottom: 1px solid #ddd;
+}
+.bar h1 {
+  font-size: 1.25rem;
+  margin: 0;
+}
+nav a {
+  color: inherit;
+  text-decoration: none;
+  padding: 0 var(--gap);
+}
+nav a.on, nav a:hover {
+  color: var(--accent);
+}
+.orders {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.order {
+  display: grid;
+  grid-template-columns: 2em 4em 1fr 6em 2em;
+  padding: 4px 8px;
+}
+.order:nth-child(even) {
+  background: #fafafa;
+}
+.order.paid .sum {
+  color: green;
+}
+.order .drop {
+  visibility: hidden;
+}
+.order:hover .drop {
+  visibility: visible;
+}
+.card {
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  padding: 12px;
+  margin: 0 0 12px;
+}
+.card.paid {
+  opacity: 0.7;
+}
+.card.on > .name {
+  font-weight: 700;
+}
+.card .tags {
+  display: flex;
+}
+.card .tag + .tag {
+  margin-left: 4px;
+}
+.btn {
+  background: var(--accent);
+  color: white;
+  border: 0;
+  padding: 4px 12px;
+}
+.btn[disabled] {
+  background: #999;
+}
+.btn:not([disabled]):focus {
+  outline: 2px solid orange;
+}
+form.f label {
+  display: block;
+}
+form.f input:invalid {
+  border-color: red;
+}
+form.f input:checked + span {
+  font-weight: bold;
+}
+.dark {
+  --ink: #eee;
+  --paper: #111;
+  --accent: gold;
+}
+.hidden {
+  display: none !important;
+}
+.open > .panel {
+  display: block;
+}
+.panel {
+  display: none;
+}
+article p {
+  margin: 0 0 1em;
+}
+article > h2:first-child {
+  margin-top: 0;
+}
+article ul li::before {
+  content: '- ';
+}
+table td, table th {
+  padding: 4px;
+  border: 1px solid #ddd;
+}
+table tr:nth-child(2n) td {
+  background: #f6f6f6;
+}
+@media (max-width: 600px) {
+  .order {
+    grid-template-columns: 1fr;
+  }
+  .bar {
+    flex-direction: column;
+  }
+}
+@media (prefers-color-scheme: dark) {
+  body {
+    background: #000;
+  }
+}
+@keyframes in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.in {
+  animation: in 40ms ease-out;
+}
+.fade {
+  transition: opacity 30ms linear, color 30ms;
+}
+.fade.off {
+  opacity: 0;
+}
