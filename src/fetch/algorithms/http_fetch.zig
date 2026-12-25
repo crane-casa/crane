@@ -24,6 +24,7 @@ const csp_check = @import("csp_check.zig");
 const InternalResponse = internal_response.InternalResponse;
 const ResponseType = internal_response.ResponseType;
 const internal_request = @import("../internal/request.zig");
+const Refusal = @import("../internal/refusal.zig").Refusal;
 const InternalRequest = internal_request.InternalRequest;
 const RedirectMode = internal_request.RedirectMode;
 const CredentialsMode = internal_request.CredentialsMode;
@@ -739,10 +740,14 @@ pub fn httpRedirectFetchStart(
                 .client => true,
                 .origin => |o| origins.sameOrigin(allocator, location_url, o) catch return HttpFetchError.OutOfMemory,
             };
-            if (request.mode == .cors and !same) return .{ .response = try internal_response.networkError(allocator) };
             // 10. If request's response tainting is "cors" and locationURL
             //     includes credentials, then return a network error.
-            if (request.response_tainting == .cors) return .{ .response = try internal_response.networkError(allocator) };
+            if ((request.mode == .cors and !same) or request.response_tainting == .cors) {
+                const told = @import("csp").violation_events.stripUrlForReports(allocator, location_url) catch return HttpFetchError.OutOfMemory;
+                defer allocator.free(told);
+                request.refuse(.cors_redirect_credentials, told);
+                return .{ .response = try internal_response.networkError(allocator) };
+            }
         }
     }
 
@@ -2447,7 +2452,8 @@ pub const CorsCheckResult = enum {
     failure,
 };
 
-/// Fetch "CORS check" for `request` and `response`.
+/// Fetch "CORS check" for `request` and `response`. What fails it is the
+/// request's `refusal`, for the one who watches the request.
 ///
 /// Spec: https://fetch.spec.whatwg.org/#concept-cors-check
 pub fn corsCheck(allocator: Allocator, request: *InternalRequest, response: *InternalResponse) !CorsCheckResult {
@@ -2456,6 +2462,7 @@ pub fn corsCheck(allocator: Allocator, request: *InternalRequest, response: *Int
     //    "a, b", which matches nothing).
     const origin = (try response.header_list.get(allocator, "Access-Control-Allow-Origin")) orelse {
         // 2. If origin is null, then return failure.
+        request.refuse(.cors_origin_missing, "");
         return .failure;
     };
     defer allocator.free(origin);
@@ -2466,18 +2473,39 @@ pub fn corsCheck(allocator: Allocator, request: *InternalRequest, response: *Int
     //    not origin, then return failure.
     const serialized = try request.serializeOrigin(allocator);
     defer allocator.free(serialized);
-    if (!std.mem.eql(u8, serialized, origin)) return .failure;
+    if (!std.mem.eql(u8, serialized, origin)) {
+        if (std.mem.eql(u8, origin, "*")) request.refuse(.cors_origin_wildcard, "") else request.refuse(try whatIsWrongWith(allocator, origin), origin);
+        return .failure;
+    }
     // 5. If request's credentials mode is not "include", then return
     //    success.
     if (request.credentials_mode != .include) return .success;
     // 6. Let credentials be the result of getting
     //    `Access-Control-Allow-Credentials` from response's header list.
-    const credentials = (try response.header_list.get(allocator, "Access-Control-Allow-Credentials")) orelse return .failure;
+    const credentials = (try response.header_list.get(allocator, "Access-Control-Allow-Credentials")) orelse {
+        request.refuse(.cors_credentials, "");
+        return .failure;
+    };
     defer allocator.free(credentials);
     // 7. If credentials is `true`, then return success.
     if (std.mem.eql(u8, credentials, "true")) return .success;
     // 8. Return failure.
+    request.refuse(.cors_credentials, credentials);
     return .failure;
+}
+
+/// Why `origin`, the `Access-Control-Allow-Origin` of an answer, does not name
+/// a request's: the reasons that Chromium tells apart (services/network/public/
+/// cpp/cors/cors.cc CheckAccess).
+fn whatIsWrongWith(allocator: Allocator, origin: []const u8) !Refusal.Rule {
+    if (std.mem.findAny(u8, origin, ", ") != null) return .cors_origin_several;
+    if (std.mem.eql(u8, origin, "null")) return .cors_origin_other;
+    var record = basic_parser.parse(allocator, origin, null) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .cors_origin_invalid,
+    };
+    record.deinit();
+    return .cors_origin_other;
 }
 
 /// Check if response is a network error.
@@ -2736,21 +2764,39 @@ fn preflightAllows(allocator: Allocator, request: *InternalRequest, network_resp
     // 7. If a CORS check for request (not preflight: request's credentials
     //    mode is the one that counts) and response returns success and
     //    response's status is an ok status:
-    if (try corsCheck(allocator, request, response) == .failure) return false;
-    if (!internal_response.isOkStatus(response.status)) return false;
+    //    (A redirect is no ok status, and what is wrong with the answer
+    //    before what its headers say.)
+    if (internal_response.isRedirectStatus(response.status)) {
+        request.refuse(.cors_preflight_redirect, "");
+        return false;
+    }
+    if (try corsCheck(allocator, request, response) == .failure) {
+        request.refusal.?.at_preflight = true;
+        return false;
+    }
+    if (!internal_response.isOkStatus(response.status)) {
+        request.refuse(.cors_preflight_status, "");
+        return false;
+    }
 
     // 1-3. methods and headerNames: the `Access-Control-Allow-Methods` and
     //      `Access-Control-Allow-Headers` values; failure is a network error.
     const listed_methods = tokenList(allocator, response, "Access-Control-Allow-Methods") catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.NotATokenList => return false,
+        error.NotATokenList => {
+            request.refuse(.cors_methods_invalid, "");
+            return false;
+        },
     };
     const methods_null = listed_methods == null;
     var methods = listed_methods orelse TokenList{};
     defer methods.deinit(allocator);
     var header_names = (tokenList(allocator, response, "Access-Control-Allow-Headers") catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.NotATokenList => return false,
+        error.NotATokenList => {
+            request.refuse(.cors_headers_invalid, "");
+            return false;
+        },
     }) orelse TokenList{};
     defer header_names.deinit(allocator);
 
@@ -2762,12 +2808,20 @@ fn preflightAllows(allocator: Allocator, request: *InternalRequest, network_resp
     // 5. If request's method is not in methods, is not a CORS-safelisted
     //    method, and request's credentials mode is "include" or methods does
     //    not contain `*`: a network error.
-    if (!method_listed and !isCorsSafelistedMethod(request.method) and (include or !methods.containsExact("*"))) return false;
+    if (!method_listed and !isCorsSafelistedMethod(request.method) and (include or !methods.containsExact("*"))) {
+        request.refuse(.cors_method, request.method);
+        return false;
+    }
 
     // 6. A CORS non-wildcard request-header name (`Authorization`) in
     //    request's header list must be in headerNames, `*` or not.
     for (request.header_list.entries.items) |header| {
-        if (validation.isCORSNonWildcardRequestHeaderName(header.name) and !header_names.containsIgnoreCase(header.name)) return false;
+        if (validation.isCORSNonWildcardRequestHeaderName(header.name) and !header_names.containsIgnoreCase(header.name)) {
+            const lowercased = try std.ascii.allocLowerString(allocator, header.name);
+            defer allocator.free(lowercased);
+            request.refuse(.cors_header, lowercased);
+            return false;
+        }
     }
 
     // 7. Each CORS-unsafe request-header name must be in headerNames, or
@@ -2776,7 +2830,10 @@ fn preflightAllows(allocator: Allocator, request: *InternalRequest, network_resp
     const unsafe_names = try validation.getCORSUnsafeRequestHeaderNames(allocator, &request.header_list);
     defer freeNames(allocator, unsafe_names);
     for (unsafe_names) |name| {
-        if (!header_names.containsIgnoreCase(name) and (include or !header_names.containsExact("*"))) return false;
+        if (!header_names.containsIgnoreCase(name) and (include or !header_names.containsExact("*"))) {
+            request.refuse(.cors_header, name);
+            return false;
+        }
     }
 
     // 8-15. Cache the permissions, each with its own monotonic expiry.

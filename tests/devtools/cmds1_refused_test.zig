@@ -1,7 +1,7 @@
 //! What a rule of the web refuses is told to a client in words (GitHub #1344): which rule it was, and what of the answer or of the policy it
 //! was. Playwright's `page.on('console')` and the MCP tool list_console_messages hand on what Log.entryAdded says, and Playwright's
 //! addScriptTag() fails with it. The words are Chrome 160's, which was asked for each of them:
-//! wpt-results/lanes/cmds1/evidence/policies/{cors,csp}-chrome160.txt.
+//! wpt-results/lanes/cmds1/evidence/policies/{cors,csp}-chrome160.txt. (A frame has its whole address, where Chrome says its origin.)
 
 const std = @import("std");
 const testing = std.testing;
@@ -24,6 +24,7 @@ const pages = [_]events.Page{
     .{ "/p", "<!doctype html><title>p</title><p>p", "" },
     .{ "/none", "x", "" },
     .{ "/none.js", "x = 1", "" },
+    .{ "/worker.js", "onmessage = e => fetch(e.data).then(() => 'answered', e => e.name).then(postMessage)", "Content-Security-Policy: connect-src http://localhost:*/none\r\n" },
     .{ "/else", "x", allow ++ "http://else.example\r\n" },
     .{ "/two", "x", allow ++ "http://a.example\r\n" ++ allow ++ "http://b.example\r\n" },
     .{ "/invalid", "x", allow ++ "nonsense\r\n" },
@@ -33,6 +34,7 @@ const pages = [_]events.Page{
     .{ "/headers", "x", allow ++ "*\r\nAccess-Control-Allow-Methods: PUT\r\nAccess-Control-Allow-Headers: x y\r\n" },
     .{ "/put", "x", allow ++ "*\r\nAccess-Control-Allow-Methods: PUT\r\nAccess-Control-Allow-Headers: x-other\r\n" },
     .{ "/moved", "", "Location: /none\r\n" ++ allow ++ "*\r\n" },
+    .{ "/away", "", "Location: /nowhere\r\n" },
     .{ "/secret", "", "Location: http://name:word@127.0.0.1:1/star\r\n" ++ allow ++ "*\r\n" },
     .{ "/strict", "<!doctype html><title>strict</title><p id=t>p", "Content-Security-Policy: " ++ strict },
     .{ "/reported", "<!doctype html><title>reported</title><p id=t>p", "Content-Security-Policy-Report-Only: " ++ strict },
@@ -161,6 +163,8 @@ test "a request that CORS refuses says which header it was, and what it said" {
         \\network error cors: Failed to load resource: net::ERR_FAILED | OTHER/none
         \\
     );
+    // (An answer that is an error is the address's that it came from, too.)
+    try page.expect("fetch('SITE/away').then(r => r.status)", "404", .requests_too, "network error: Failed to load resource: the server responded with a status of 404 (Not Found) | SITE/nowhere\n");
     // What the request's own mode, and its scheme, refuse.
     try page.expect("fetch('OTHER/star', { mode: 'same-origin' }).then(() => 'answered', e => e.name)", "TypeError", .requests_too,
         \\javascript error cors: Fetch API cannot load OTHER/star. Request mode is "same-origin" but the URL's origin is not same as the request origin SITE. | SITE/p
@@ -194,6 +198,18 @@ test "a request that CORS refuses is named for what makes it" {
     const request = "new Promise(done => {{ const x = new XMLHttpRequest; x.open('GET', 'OTHER{s}'); x.withCredentials = {}; x.onloadend = () => done(x.status); x.send(); }})";
     try page.blocked(try page.tab.format(request, .{ "/none", false }), "0", "XMLHttpRequest", "OTHER/none", missing, "MissingAllowOriginHeader ''");
     try page.blocked(try page.tab.format(request, .{ "/star", true }), "0", "XMLHttpRequest", "OTHER/star", no_star ++ " The credentials mode of requests initiated by the XMLHttpRequest is controlled by the withCredentials attribute.", "WildcardOriginNotAllowed ''");
+    // A worker's session is told by its requests, for it has no log.
+    const from = page.fx.rec.log.items.len;
+    _ = try page.tab.ok("Target.setAutoAttach", .{ .autoAttach = true, .waitForDebuggerOnStart = false, .flatten = true });
+    try page.tab.run("window.w = new Worker('/worker.js')");
+    const attached = page.fx.rec.at(try page.tab.hears("Target.attachedToTarget", from, &.{}));
+    const worker: Tab = .{ .fx = &page.fx, .session = cdp.stringAt(attached, "params.sessionId").? };
+    _ = try worker.ok("Network.enable", .{});
+    for ([_][]const u8{ "none", "star" }) |path| {
+        try page.tab.expect("TypeError", try page.tab.format("new Promise(done => {{ w.onmessage = e => done(e.data); w.postMessage('{s}/{s}'); }})", .{ page.other, path }));
+        _ = try worker.hears("Network.loadingFailed", from, &.{});
+    }
+    try testing.expectEqualStrings("failed 'net::ERR_FAILED' MissingAllowOriginHeader ''\nfailed '' csp\n", try page.heard(worker, from, .requests_too));
 }
 
 const at = " violates the following Content Security Policy directive";
@@ -258,8 +274,9 @@ test "what a content security policy blocks, or would block, says by which direc
         })[i];
         for (cases) |case| try page.expect(case.script, case.answers[i], .requests_too, try page.tab.format("security {s}: {s} {s} | SITE{s}\n{s}", .{ level, case.text, end, path, if (case.request and i == 0) "failed '' csp\n" else "" }));
     }
-    // A script is told what it may not evaluate by what it throws; a policy that only reports tells nobody but the console.
-    const evaluates = "(() => { try { return eval('1') } catch (e) { return e.name } })()";
+    // A script is told what it may not evaluate by what it throws; a policy that only reports tells nobody but the console. (In a task of
+    // the page's own: a client's script may evaluate whatever the policy.)
+    const evaluates = "new Promise(done => setTimeout(() => { try { done(eval('1')) } catch (e) { done(e.name) } }))";
     try page.expect(evaluates, "1", .log, "security info: Evaluating a string as JavaScript" ++ at ++ " because 'unsafe-eval' is not an allowed source of script: \"script-src 'self'\". The policy is report-only, so the violation has been logged but no further action has been taken. | SITE/reported\n");
     try page.tab.go("/strict");
     try page.expect(evaluates, "EvalError", .log, "");
@@ -288,10 +305,10 @@ test "a frame that may not be shown says whose header keeps it out" {
     defer page.stop();
     const frame = "new Promise(done => {{ const f = document.createElement('iframe'); f.onload = () => done(f.contentDocument ? f.contentDocument.body.textContent : 'nothing'); f.src = '{s}'; document.body.append(f); }})";
     for ([_]struct { []const u8, []const u8, []const u8 }{
-        .{ "SITE/deny", "nothing", "other error: Refused to display 'SITE/' in a frame because it set 'X-Frame-Options' to 'deny'. | SITE/deny\n" },
-        .{ "SITE/both", "nothing", "other error: Refused to display 'SITE/' in a frame because it set multiple 'X-Frame-Options' headers with conflicting values ('DENY, SAMEORIGIN'). Falling back to 'deny'. | SITE/both\n" },
-        .{ "SITE/bad", "bad", "other error: Invalid 'X-Frame-Options' header encountered when loading 'SITE/': 'whatever' is not a recognized directive. The header will be ignored. | SITE/bad\n" },
-        .{ "SITE/ancestors", "nothing", "security error: Framing 'SITE/'" ++ at ++ ": \"frame-ancestors 'none'\". The request has been blocked. | SITE/ancestors\n" },
+        .{ "SITE/deny", "nothing", "other error: Refused to display 'SITE/deny' in a frame because it set 'X-Frame-Options' to 'deny'. | SITE/deny\n" },
+        .{ "SITE/both", "nothing", "other error: Refused to display 'SITE/both' in a frame because it set multiple 'X-Frame-Options' headers with conflicting values ('DENY, SAMEORIGIN'). Falling back to 'deny'. | SITE/both\n" },
+        .{ "SITE/bad", "bad", "other error: Invalid 'X-Frame-Options' header encountered when loading 'SITE/bad': 'whatever' is not a recognized directive. The header will be ignored. | SITE/bad\n" },
+        .{ "SITE/ancestors", "nothing", "security error: Framing 'SITE/ancestors'" ++ at ++ ": \"frame-ancestors 'none'\". The request has been blocked. | SITE/ancestors\n" },
     }) |case| {
         const url, const answer, const lines = case;
         try page.expect(try page.tab.format(frame, .{url}), answer, .log, lines);

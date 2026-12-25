@@ -12,9 +12,13 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const engine = @import("engine");
+const runtime = @import("runtime");
 const PageSession = @import("../page_session.zig").PageSession;
 const BrowserSide = @import("../browser_side.zig").BrowserSide;
 const host_bridge = @import("../host_bridge.zig");
+const contexts = @import("../contexts.zig");
+const Refused = @import("../refusals.zig").Told.Said;
 const protocol = @import("../protocol/root.zig");
 const L = protocol.Log;
 const html = @import("html");
@@ -136,11 +140,73 @@ fn emitToTab(side: *BrowserSide, tab: u64, entry: L.LogEntry) void {
     }
 }
 
+/// Who hears what the browser itself says in the consoles of the side's
+/// Browser (dom.console_messages): Blink's InspectorLogAgent::
+/// ConsoleMessageAdded, for a message that is no script's.
+pub fn listener(side: *BrowserSide) dom.console_messages.Listener {
+    return .{ .context = side, .hears = hears };
+}
+
+fn hears(context: *anyopaque, window: *runtime.Instance, message: *const dom.console_messages.Message) void {
+    const side: *BrowserSide = @ptrCast(@alignCast(context));
+    const navigable = dom.browser_state.browsingContextOf(window) orelse return;
+    var arena_state: std.heap.ArenaAllocator = .init(side.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    emitToTab(side, navigable.getTop().id, .{
+        .source = switch (message.source) {
+            .security => .security,
+            .other => .other,
+        },
+        .level = switch (message.level) {
+            .info => .info,
+            .@"error" => .@"error",
+        },
+        .text = printable(arena, message.text),
+        .timestamp = wallMs(),
+        // Both, where Chrome gives the stack alone: Playwright and Puppeteer
+        // read these two.
+        .url = if (message.url.len > 0) printable(arena, message.url) else null,
+        .lineNumber = if (message.line > 0) message.line - 1 else null,
+        .stackTrace = runningStack(side, arena),
+    });
+}
+
+/// `text` as JSON can carry it: a header that it has words of may have any
+/// byte.
+fn printable(arena: Allocator, text: []const u8) []const u8 {
+    if (std.unicode.utf8ValidateSlice(text)) return text;
+    return std.fmt.allocPrint(arena, "{f}", .{std.unicode.fmtUtf8(text)}) catch "";
+}
+
+/// The stack of the script that runs, in `arena`; null when none does.
+fn runningStack(side: *BrowserSide, arena: Allocator) ?protocol.Runtime.StackTrace {
+    if (comptime !contexts.have_inspector) return null;
+    const browser = side.browser orelse return null;
+    const json = (engine.inspectorStackTrace(browser.agent orelse return null, 200, arena) catch return null) orelse return null;
+    const stack = std.json.parseFromSliceLeaky(protocol.Runtime.StackTrace, arena, json, .{ .ignore_unknown_fields = true }) catch return null;
+    return if (stack.callFrames.len > 0) stack else null;
+}
+
+/// A fetch of the tab's was refused by a rule of the web's (refusals.zig),
+/// for the document at `page`: Blink's ResourceLoader::HandleError, which
+/// says so before the request ends.
+pub fn refused(side: *BrowserSide, tab: u64, said: Refused, page: []const u8) void {
+    emitToTab(side, tab, .{
+        .source = said.source,
+        .level = .@"error",
+        .category = said.category,
+        .text = said.text,
+        .timestamp = wallMs(),
+        .url = if (page.len > 0) page else null,
+    });
+}
+
 /// A fetch of the tab's failed (the fetch observer's loadingFailed, not for
 /// a cancellation): Blink's FrameConsole::DidFailLoading - "Failed to load
 /// resource" and the error's description, source network, level error, the
-/// failing URL and the request's id.
-pub fn loadingFailed(side: *BrowserSide, tab: u64, url: []const u8, request_id: []const u8, error_text: []const u8) void {
+/// failing URL and the request's id; `by_cors`: a rule of CORS refused it.
+pub fn loadingFailed(side: *BrowserSide, tab: u64, url: []const u8, request_id: []const u8, error_text: []const u8, by_cors: bool) void {
     var buffer: [256]u8 = undefined;
     const text = if (error_text.len > 0)
         std.fmt.bufPrint(&buffer, "Failed to load resource: {s}", .{error_text}) catch "Failed to load resource"
@@ -149,6 +215,7 @@ pub fn loadingFailed(side: *BrowserSide, tab: u64, url: []const u8, request_id: 
     emitToTab(side, tab, .{
         .source = .network,
         .level = .@"error",
+        .category = if (by_cors) .cors else null,
         .text = text,
         .timestamp = wallMs(),
         .url = if (url.len > 0) url else null,
@@ -212,15 +279,15 @@ pub const Storage = struct {
         /// The document the page shows, from its top-level commits; null
         /// when none was seen (the remote end came after it).
         document: ?DocumentRef = null,
-        /// The entries, their strings OWNED: in order while fewer than
-        /// `max_entries`; once full, a ring whose oldest is at `head`.
-        ring: std.ArrayList(L.LogEntry) = .empty,
+        /// The entries: in order while fewer than `max_entries`; once full,
+        /// a ring whose oldest is at `head`.
+        ring: std.ArrayList(Kept) = .empty,
         head: usize = 0,
         /// How many the bound dropped since the last clear.
         expired: u64 = 0,
 
         fn clearEntries(self: *Page, allocator: Allocator) void {
-            for (self.ring.items) |*entry| freeEntry(allocator, entry);
+            for (self.ring.items) |*kept| kept.free(allocator);
             self.ring.deinit(allocator);
             self.ring = .empty;
             self.head = 0;
@@ -258,8 +325,8 @@ pub const Storage = struct {
     /// Keep a copy of `entry` for `tab`'s page; when it has `max_entries`
     /// already, its oldest goes and is counted.
     pub fn add(self: *Storage, allocator: Allocator, tab: u64, entry: L.LogEntry) Allocator.Error!void {
-        var copy = try copyEntry(allocator, entry);
-        errdefer freeEntry(allocator, &copy);
+        var copy: Kept = try .of(allocator, entry);
+        errdefer copy.free(allocator);
         const page = self.current(tab) orelse blk: {
             try self.pages.append(allocator, .{ .tab = tab });
             break :blk &self.pages.items[self.pages.items.len - 1];
@@ -268,7 +335,7 @@ pub const Storage = struct {
             try page.ring.append(allocator, copy);
             return;
         }
-        freeEntry(allocator, &page.ring.items[page.head]);
+        page.ring.items[page.head].free(allocator);
         page.ring.items[page.head] = copy;
         page.head = (page.head + 1) % max_entries;
         page.expired += 1;
@@ -361,31 +428,58 @@ pub const Storage = struct {
         const page = self.current(tab) orelse return;
         if (page.expired > 0) visit(context, page.expired, null);
         const n = page.ring.items.len;
-        for (0..n) |i| visit(context, 0, &page.ring.items[(page.head + i) % n]);
+        for (0..n) |i| visit(context, 0, &page.ring.items[(page.head + i) % n].entry);
     }
 };
 
-/// A copy of `entry` whose strings are `allocator`'s. A network entry
-/// carries no stack trace, worker or arguments; none is kept.
-fn copyEntry(allocator: Allocator, entry: L.LogEntry) Allocator.Error!L.LogEntry {
-    var copy = entry;
-    copy.stackTrace = null;
-    copy.workerId = null;
-    copy.args = null;
-    copy.text = try allocator.dupe(u8, entry.text);
-    errdefer allocator.free(copy.text);
-    copy.url = if (entry.url) |url| try allocator.dupe(u8, url) else null;
-    errdefer if (copy.url) |url| allocator.free(url);
-    copy.networkRequestId = if (entry.networkRequestId) |id| try allocator.dupe(u8, id) else null;
-    return copy;
-}
+/// An entry that is kept, with all that it says in memory of its own. No entry
+/// is a worker's or has arguments; none is kept.
+const Kept = struct {
+    entry: L.LogEntry,
+    memory: std.heap.ArenaAllocator.State,
 
-fn freeEntry(allocator: Allocator, entry: *L.LogEntry) void {
-    allocator.free(entry.text);
-    if (entry.url) |url| allocator.free(url);
-    if (entry.networkRequestId) |id| allocator.free(id);
-    entry.* = undefined;
-}
+    fn of(allocator: Allocator, entry: L.LogEntry) Allocator.Error!Kept {
+        var arena_state: std.heap.ArenaAllocator = .init(allocator);
+        errdefer arena_state.deinit();
+        const arena = arena_state.allocator();
+        var copy = entry;
+        copy.workerId = null;
+        copy.args = null;
+        copy.text = try arena.dupe(u8, entry.text);
+        if (entry.url) |url| copy.url = try arena.dupe(u8, url);
+        if (entry.networkRequestId) |id| copy.networkRequestId = try arena.dupe(u8, id);
+        if (entry.stackTrace) |stack| copy.stackTrace = try stackIn(arena, stack);
+        return .{ .entry = copy, .memory = arena_state.state };
+    }
+
+    /// `stack` with all that it says in `arena`.
+    fn stackIn(arena: Allocator, stack: protocol.Runtime.StackTrace) Allocator.Error!protocol.Runtime.StackTrace {
+        var copy = stack;
+        if (stack.description) |text| copy.description = try arena.dupe(u8, text);
+        const calls = try arena.dupe(protocol.Runtime.CallFrame, stack.callFrames);
+        for (calls) |*call| {
+            call.functionName = try arena.dupe(u8, call.functionName);
+            call.scriptId = try arena.dupe(u8, call.scriptId);
+            call.url = try arena.dupe(u8, call.url);
+        }
+        copy.callFrames = calls;
+        if (stack.parent) |parent| {
+            const its = try arena.create(protocol.Runtime.StackTrace);
+            its.* = try stackIn(arena, parent.*);
+            copy.parent = its;
+        }
+        if (stack.parentId) |id| copy.parentId = .{
+            .id = try arena.dupe(u8, id.id),
+            .debuggerId = if (id.debuggerId) |debugger| try arena.dupe(u8, debugger) else null,
+        };
+        return copy;
+    }
+
+    fn free(self: *Kept, allocator: Allocator) void {
+        self.memory.promote(allocator).deinit();
+        self.* = undefined;
+    }
+};
 
 /// InspectorLogAgent::InnerEnable's replay to `session`: when entries were
 /// dropped, a warning saying how many ("<n> log entries are not shown.",

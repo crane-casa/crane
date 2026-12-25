@@ -5981,7 +5981,20 @@ fn xFrameOptionsBlocks(integration: *IFrameIntegration, record: *const Navigatio
         raw_xfo,
         &origins,
     ) catch return true;
+    sayAdherence(integration, if (container) |*c| &c.csp_list else null, raw_xfo, adheres, response_url);
     return !adheres;
+}
+
+/// What the header came to, for whoever listens to the console of the
+/// container's page.
+fn sayAdherence(integration: *IFrameIntegration, csp_list: ?*const @import("csp").types.CSPList, raw_xfo: []const u8, adheres: bool, url: []const u8) void {
+    const document = containerDocumentOf(integration) orelse return;
+    const window = windowOfRealm(document.ctx) orelse return;
+    const listener = dom_module.console_messages.listenerOf(window) orelse return;
+    const allocator = integration.allocator;
+    const text = (html_core.navigation.security_policies.adherenceText(allocator, csp_list, raw_xfo, adheres, url) catch return) orelse return;
+    defer allocator.free(text);
+    listener.hears(listener.context, window, &.{ .source = .other, .level = .@"error", .text = text, .url = url });
 }
 
 /// Step 9's origins for `xFrameOptionsBlocks`, gathered only if the

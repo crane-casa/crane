@@ -50,6 +50,8 @@ const frames = @import("frames.zig");
 const contexts = @import("contexts.zig");
 const fetch_interception = @import("fetch_interception.zig");
 const network_resources = @import("network_resources.zig");
+const refusals = @import("refusals.zig");
+const log_domain = @import("domains/log.zig");
 const BrowserSide = @import("browser_side.zig").BrowserSide;
 const PageSession = @import("page_session.zig").PageSession;
 
@@ -617,7 +619,7 @@ fn responseReceived(context: *anyopaque, request: *const InternalRequest, respon
     const preflight = request.preflight_of != null;
     if (response.status >= 400 and !preflight) {
         var log_id_buffer: [48]u8 = undefined;
-        @import("domains/log.zig").errorResponse(side, who.tab, request.getUrl(), requestIdTextFor(side.token, request.request_id, &log_id_buffer), response.status, response.status_message);
+        log_domain.errorResponse(side, who.tab, request.currentUrl(), requestIdTextFor(side.token, request.request_id, &log_id_buffer), response.status, response.status_message);
     }
     const info = requestInfo(side, request.request_id);
     var buffer: [16]*PageSession = undefined;
@@ -712,6 +714,12 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
     };
     const refused = if (requestInfo(side, request.request_id)) |info| info.refused else false;
     endRequest(side, request.request_id);
+    var arena_state: std.heap.ArenaAllocator = .init(side.allocator);
+    defer arena_state.deinit();
+    const page = if (request.refusal != null) pageUrlOf(arena_state.allocator(), side, who.frame) else "";
+    const refusal: ?refusals.Told = if (canceled or request.preflight_of != null) null else refusals.of(arena_state.allocator(), request, page) catch null;
+    const blocked: ?N.BlockedReason = if (refused) .inspector else if (refusal) |told| told.blocked else null;
+    if (refusal) |told| if (told.said) |said| log_domain.refused(side, who.tab, said, page);
     var buffer: [16]*PageSession = undefined;
     var id_buffer: [48]u8 = undefined;
     for (sessionsWith(side, who.tab, "Network", &buffer)) |s| {
@@ -719,11 +727,13 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
             .requestId = requestIdText(s, request.request_id, &id_buffer),
             .timestamp = monotonicSeconds(),
             .type = events.answeredTypeOf(request),
-            // A request refused by a list says why and names no error, as in
-            // Chrome (Blink's InspectorNetworkAgent::DidBlockRequest).
-            .errorText = if (canceled) "net::ERR_ABORTED" else if (refused) "" else error_text,
-            .canceled = if (canceled) true else if (refused) false else null,
-            .blockedReason = if (refused) .inspector else null,
+            // A request refused by a list, or by a rule of the page's, says why
+            // and names no error, as in Chrome (Blink's InspectorNetworkAgent::
+            // DidBlockRequest).
+            .errorText = if (canceled) "net::ERR_ABORTED" else if (blocked != null) "" else error_text,
+            .canceled = if (canceled) true else if (blocked != null) false else null,
+            .blockedReason = blocked,
+            .corsErrorStatus = if (refusal) |told| told.cors else null,
         });
     }
     // Log.entryAdded "Failed to load resource: ..." for the tab's Log
@@ -731,7 +741,15 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
     // went (lane cdph's domains/log.zig; Blink's
     // FrameConsole::DidFailLoading, which hears of neither, nor of a CORS
     // preflight).
-    if (!canceled and !refused and request.preflight_of == null) @import("domains/log.zig").loadingFailed(side, who.tab, request.getUrl(), requestIdTextFor(side.token, request.request_id, &id_buffer), error_text);
+    if (!canceled and blocked == null and request.preflight_of == null) log_domain.loadingFailed(side, who.tab, request.currentUrl(), requestIdTextFor(side.token, request.request_id, &id_buffer), error_text, if (refusal) |told| told.cors != null else false);
+}
+
+/// The URL of the document that navigable `frame` shows, in `arena`; "" for
+/// none.
+fn pageUrlOf(arena: Allocator, side: *BrowserSide, frame: u64) []const u8 {
+    const navigables = dom.browser_state.existingNavigablesIn(side.browser.?.scope) orelse return "";
+    const document = frames.documentOf(navigables.byId(frame) orelse return "") orelse return "";
+    return frames.documentUrl(arena, document) catch "";
 }
 
 /// Network.setCacheDisabled: a tab whose session disabled the cache sends

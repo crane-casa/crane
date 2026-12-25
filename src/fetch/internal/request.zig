@@ -8,6 +8,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const header_list = @import("header_list.zig");
+const Refusal = @import("refusal.zig").Refusal;
 const HeaderList = header_list.HeaderList;
 const validation = @import("validation.zig");
 const body_mod = @import("body.zig");
@@ -561,6 +562,10 @@ pub const InternalRequest = struct {
     /// request the headers of the one before it (algorithms/told_headers.zig).
     lost_body_headers: []header_list.Header = &.{},
 
+    /// The rule that refused this, once one has (refusal.zig): for the one who
+    /// watches it. A clone is a request that nothing has refused.
+    refusal: ?Refusal = null,
+
     /// Request body (null, byte sequence, or Body)
     body: ?RequestBody = null,
 
@@ -1098,6 +1103,17 @@ pub const InternalRequest = struct {
         self.allocator.free(self.lost_body_headers);
     }
 
+    /// This is refused by `rule`, for `value`. Only an observer is told: with
+    /// no memory for the value, without it.
+    pub fn refuse(self: *Self, rule: Refusal.Rule, value: []const u8) void {
+        self.freeRefusal();
+        self.refusal = .{ .rule = rule, .value = self.allocator.dupe(u8, value) catch "" };
+    }
+
+    fn freeRefusal(self: *Self) void {
+        if (self.refusal) |refusal| self.allocator.free(refusal.value);
+    }
+
     /// Deinitialize the request.
     pub fn deinit(self: *Self) void {
         if (self.override_snapshot) |snapshot| snapshot.destroy(self.allocator);
@@ -1107,6 +1123,7 @@ pub const InternalRequest = struct {
         self.allocator.free(self.method);
         self.header_list.deinit();
         self.freeLostBodyHeaders();
+        self.freeRefusal();
 
         // A URL referrer is owned - see the field's doc comment.
         if (self.referrer == .url) self.allocator.free(self.referrer.url);
