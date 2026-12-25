@@ -10,6 +10,7 @@
 const std = @import("std");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
+const fragments = @import("fragments.zig");
 const scroll_mod = @import("scroll.zig");
 const style_mod = @import("style.zig");
 const Corners = @import("corners.zig").Corners;
@@ -27,6 +28,7 @@ const left = style_mod.left;
 /// The clip paths of a tree's boxes at the point of one hit.
 pub const ClipPaths = struct {
     tree: *const Tree,
+    frame: fragments.Frame,
     allocator: Allocator,
     corners: *Corners,
     /// By box, whether its path leaves the point out, of those that were asked.
@@ -57,7 +59,8 @@ pub const ClipPaths = struct {
         const x = from_x - piece.x;
         const y = from_y - piece.y;
         const whole: Rect = .{ .width = piece.width, .height = piece.height };
-        const margin = box.margin;
+        // (As the style has them: a block's that is not as wide as what it is in goes no further than it says.)
+        const margin = fragments.usedBox(self.tree, self.frame, index).margin;
         const padding_box = within(whole, box.border());
         const boxes: platform.ClipBoxes = .{
             .width = piece.width,

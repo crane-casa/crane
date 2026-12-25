@@ -396,7 +396,7 @@ pub fn hit(tree: *const Tree, reader: Reader, order: []const Index, point: platf
     defer if (by_box) |all| allocator.free(all);
     var corners: Corners = .{ .tree = tree, .allocator = allocator };
     defer corners.deinit();
-    var paths: ClipPaths = .{ .tree = tree, .allocator = allocator, .corners = &corners };
+    var paths: ClipPaths = .{ .tree = tree, .frame = frame, .allocator = allocator, .corners = &corners };
     defer paths.deinit();
     // Where those of `out` are, while there is `by_box`.
     var places: std.ArrayList(moved_mod.Matrices.Place) = .empty;

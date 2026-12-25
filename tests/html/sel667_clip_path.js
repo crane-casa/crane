@@ -126,9 +126,13 @@ globalThis.clipRows = [
     '............../............../............../....iiiiii..../...iiiiiii..../...iiiiiii..../............../............../............../..............'],
   ['F', 'clip-path: border-box; border-radius: 30px; corner-shape: notch', '', 0,
     '............../............../.....####...../.....####...../.....####...../.....####...../.....####...../.....####...../............../..............'],
+  // What is in it, whatever it is placed in; and the box where it is seen.
+  ['', '', '<i style="display: block; width: 40px; height: 20px; margin: 10px; clip-path: margin-box"><b style="position: absolute; left: -20px; top: -20px; width: 140px; height: 100px"></b></i>', 0,
+    '............../............../..bbbbbb####../..bbbbbb####../..bbbbbb####../..bbbbbb####../..##########../..##########../............../..............'],
+  ['', '', '<i style="display: block; width: 40px; height: 20px; margin: 10px auto; clip-path: margin-box"><b style="position: absolute; left: -20px; top: -20px; width: 140px; height: 100px"></b></i>', 0,
+    '............../............../..bbbbbbbbbb../..bbbbbbbbbb../..bbbbbbbbbb../..bbbbbbbbbb../..##########../..##########../............../..............'],
   ['', 'clip-path: circle(50%) content-box; box-sizing: border-box; padding: 0 40px 0 0', '', 0,
     '............../............../...####......./..######....../..######....../..######....../..######....../...####......./............../..............'],
-  // What is in it, whatever it is placed in; and the box where it is seen.
   ['', 'clip-path: inset(10px 20px)', '<i style="display: block; height: 30px"></i>', 0,
     '............../............../............../....iiiiii..../....iiiiii..../....######..../....######..../............../............../..............'],
   ['', 'clip-path: inset(10px 20px); position: static', '<i style="position: absolute; left: 0; top: 0; width: 140px; height: 100px"></i>', 0,
