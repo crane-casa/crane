@@ -39,10 +39,10 @@ fn readsOf(page: helpers.Page) !usize {
 const changes = [_]struct { what: []const u8, script: []const u8, most: usize }{
     .{ .what = "a style element whose class nobody has", .script = "put('.nobody { color: red }')", .most = 20 },
     .{ .what = "one that styles an element", .script = "put('.pic { color: red }')", .most = 20 },
-    // The texts may need it: each with what it is in, and no element for its images.
-    .{ .what = "a face of a script's", .script = "globalThis.mine = new FontFace('Mine', `url(data:font/ttf;base64,${ahem})`); document.fonts.add(mine);", .most = 8000 },
+    // The texts may need it: each with what it is in and what that is in, three styles a text, and no element for its images.
+    .{ .what = "a face of a script's", .script = "globalThis.mine = new FontFace('Mine', `url(data:font/ttf;base64,${ahem})`); document.fonts.add(mine);", .most = 11_000 },
     .{ .what = "it loads", .script = "mine.load();", .most = 20 },
-    .{ .what = "a face in a sheet", .script = "put('@font-face { font-family: Nobody; src: url(data:font/ttf;base64,AAAB) }')", .most = 8000 },
+    .{ .what = "a face in a sheet", .script = "put('@font-face { font-family: Nobody; src: url(data:font/ttf;base64,AAAB) }')", .most = 11_000 },
 };
 
 /// `ahem`: a font that is one, for a data: address.
@@ -63,7 +63,7 @@ fn countReads() !void {
     defer page.close();
     try giveFont(page);
     try page.run("{ " ++ setup ++ " }");
-    try page.run("page(5, 4);");
+    try page.run("page(5, 4); document.body.offsetWidth;");
     for (0..3) |_| try page.settle();
     var failed = false;
     for (changes) |change| {

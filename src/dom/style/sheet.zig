@@ -1459,9 +1459,9 @@ pub const Contents = struct {
         container_styles: bool = false,
         properties: bool = false,
         fonts: bool = false,
-        /// A rule is found by a name (@keyframes, @font-face, @property,
-        /// @function), or is of a kind that no list is kept of
-        /// (`other_global_rules`).
+        /// A style may find a rule by a name (@keyframes, @property,
+        /// @function), or one is of a kind that no list is kept of
+        /// (`other_global_rules`). A face is found by the texts.
         named: bool = false,
         /// The pseudo-elements that its rules may make of an element of another
         /// tree: of the host of the tree that the sheet is in (`:host::before`), of
@@ -1490,8 +1490,7 @@ pub const Contents = struct {
             .container_styles = container_styles,
             .properties = self.property_rules.items.len != 0,
             .fonts = self.font_rules.items.len != 0,
-            .named = self.keyframes_rules.items.len != 0 or self.font_rules.items.len != 0 or self.property_rules.items.len != 0 or
-                self.function_rules.items.len != 0 or self.other_global_rules,
+            .named = self.keyframes_rules.items.len != 0 or self.property_rules.items.len != 0 or self.function_rules.items.len != 0 or self.other_global_rules,
             .of_host = self.generatedBy(self.buckets.pseudo.items, .a_host),
             .of_slotted = self.generatedBy(self.buckets.slotted.items, .any),
             .of_part = self.generatedBy(self.buckets.part.items, .any),

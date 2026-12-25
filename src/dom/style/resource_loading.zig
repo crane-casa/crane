@@ -393,19 +393,25 @@ pub const State = struct {
     /// found: what the next one looks at (`touch`; GitHub #314). An element may
     /// be in it more than once.
     touched: std.ArrayList(Touched) = .empty,
-    /// The next selection looks at every element: the first one, after a sheet
-    /// or a font environment change, after a step that did not complete, and
-    /// where more were touched than a list is good for.
-    everything: bool = true,
+    /// The next selection looks at every element for its images: the first one,
+    /// after a change of sheets that may give any element another style, after a
+    /// step that did not complete, and where more were touched than a list is
+    /// good for.
+    every_image: bool = true,
+    /// And at every text for the faces it needs: then, and where the set has a
+    /// face that nobody asked for yet, or one of a family could not be had.
+    every_text: bool = true,
+    /// Sheets of the document brought @font-face rules, or took some: its font
+    /// set is gone over before anything is looked at.
+    face_rules_moved: bool = true,
+    /// The document's font set waits to hear that the step is over (`Set.environmentReady`).
+    set_waits: bool = false,
     /// A selection runs: what it resolves itself it looks at (`touch`).
     selecting: bool = false,
     /// The elements that an animation brings something to.
     animated: animated_resources.Looked = .{},
     /// Debug: what is found now is known already (`auditSelection`).
     auditing: bool = false,
-    /// How many faces the font set had at the last font pass: a step that
-    /// finds more reads every text and generated text again.
-    font_members: usize = 0,
     cache: Cache,
     svg: svg_resources.Cache,
     fonts: ?*font_loading.ResourceCache = null,
@@ -456,7 +462,10 @@ pub const State = struct {
 
     pub fn noteInterest(self: *State) void {
         // Nothing was noted before.
-        if (!self.css_interested) self.touchAll();
+        if (!self.css_interested) {
+            self.touchAll();
+            self.face_rules_moved = true;
+        }
         self.css_interested = true;
         self.invalidate();
     }
@@ -473,7 +482,7 @@ pub const State = struct {
     /// here the first request is the rendering step's, whoever made the style. `below`: so may everything in it. Its contents
     /// were skipped and are shown now, or an animation gives it another value that it hands down.
     pub fn touch(self: *State, element: *runtime.Instance, below: bool) void {
-        if (self.everything or self.selecting) return;
+        if (self.selecting or self.every_image and self.every_text) return;
         // What is under it in the flat tree may be elsewhere in the document, where there are slots.
         if (below and (instance_bridge.getNodeBase(self.document) orelse return).documentBits().shadow_trees_seen) return self.touchAll();
         const items = self.touched.items;
@@ -500,8 +509,20 @@ pub const State = struct {
 
     /// Every element may.
     pub fn touchAll(self: *State) void {
-        self.everything = true;
+        self.every_image = true;
+        self.touchTexts();
         self.touched.clearAndFree(self.allocator);
+    }
+
+    /// Every text may need a face that was not asked for. What brings one gives no element another image.
+    pub fn touchTexts(self: *State) void {
+        self.every_text = true;
+    }
+
+    /// @font-face rules came to the document's sheets, or went (StyleEngine.restyleChanged).
+    pub fn faceRulesMoved(self: *State) void {
+        self.face_rules_moved = true;
+        self.invalidate();
     }
 
     pub fn fontSet(self: *State) ?*font_loading.Set {
@@ -945,7 +966,7 @@ pub fn waits(document: *runtime.Instance) bool {
     const style_engine = hooks.engineOf(document) orelse return false;
     const state = style_engine.resourceState() orelse return false;
     if (!state.pending) return false;
-    if (state.everything or state.touched.items.len != 0 or state.animated.waits or @import("engine.zig").stylesWait(document)) return true;
+    if (state.every_image or state.every_text or state.touched.items.len != 0 or state.face_rules_moved or state.set_waits or state.animated.waits or @import("engine.zig").stylesWait(document)) return true;
     state.pending = false;
     return false;
 }
@@ -965,6 +986,7 @@ fn renderingSteps(context: ?*anyopaque) void {
     const state = style_engine.ensureResourceState(document) catch return;
     if (!document_activity.fullyActive(document, state.document_generation)) return;
     state.pending = false;
+    state.set_waits = false;
     // The styles that a change made stale are made again first, and what is
     // another then is touched where the engine keeps it. (In a document that
     // declares a transition or an animation the update of its styles, just
@@ -1000,18 +1022,29 @@ fn select(state: *State, selection: *ResourceSelection) !void {
         touched.clearRetainingCapacity();
         state.touched = touched;
     };
-    const some: ?[]const State.Touched = if (state.everything) null else touched.items;
+    // First the faces that the sheets say now: one that came, or went, has every text looked at.
+    const faces = try documentFaces(state);
+    const images: ?[]const State.Touched = if (state.every_image) null else touched.items;
+    const texts: ?[]const State.Touched = if (state.every_text) null else touched.items;
     // A change of what all are read with may come while this runs (a face that settles at once): it is the next one's.
-    state.everything = false;
+    state.every_image = false;
+    state.every_text = false;
+    const root = instance_bridge.getNodeBase(state.document) orelse return;
+    // A look at many is a walk of the tree, whose styles are read on the way down (`TreeStyleReader.open`), and not each from the root on. No script runs in it.
+    var reader: @import("engine.zig").TreeStyleReader = .init(state.allocator);
+    defer reader.deinit();
+    const walks = images == null or texts == null or touched.items.len > 8;
+    const scope = if (walks) reader.open(state.document) else null;
+    defer if (scope) |open| open.close();
     if (state.css_interested) {
-        if (some) |elements| {
+        if (images) |elements| {
             for (elements) |one| if (one.nodeIn(state.document)) |node| {
                 if (one.below) try selectResourcesIn(state, selection, node) else try selectElementResources(state, selection, node);
             };
-        } else try selectResourcesIn(state, selection, instance_bridge.getNodeBase(state.document) orelse return);
+        } else try selectResourcesIn(state, selection, root);
     }
-    try selectDocumentFonts(state, selection, some);
-    if (audits) if (some != null) try auditSelection(state);
+    if (faces) |set| try font_loading.selectUsedFonts(set, selection, .{ .touched = texts });
+    if (audits) if (images != null or texts != null) try auditSelection(state);
 }
 
 /// Whether this build looks at every element after a selection that looked at some, and fails where one of the others uses an
@@ -1027,30 +1060,33 @@ fn auditSelection(state: *State) !void {
     state.auditing = true;
     defer state.auditing = false;
     if (state.css_interested) try selectResourcesIn(state, &selection, instance_bridge.getNodeBase(state.document) orelse return);
-    if (state.fontSet()) |set| try font_loading.selectUsedFonts(set, &selection, .{ .touched = null, .prior_members = &state.font_members, .auditing = true });
+    if (state.fontSet()) |set| try font_loading.selectUsedFonts(set, &selection, .{ .auditing = true });
 }
 
-fn selectDocumentFonts(state: *State, selection: *ResourceSelection, touched: ?[]const State.Touched) !void {
-    var set = state.fontSet();
-    if (set == null and state.css_interested) {
-        const Find = struct {
-            document: *runtime.Instance,
-            found: bool = false,
-            pub fn visit(self: *@This(), rule: *@import("rules.zig").Rule, scope: *runtime.Instance) !void {
-                if (scope == self.document and rule.data == .font_face and rule.data.font_face.sources != null) self.found = true;
-            }
-        };
-        var find = Find{ .document = state.document };
-        try @import("engine.zig").visitFontRules(state.document, &find);
-        // A CSS image alone must not allocate a FontFaceSet or promises.
-        if (!find.found) return;
-        const instance = try interfaces.Document.get_fonts(state.document);
-        set = hooks.fontSetOf(instance);
+/// The document's font set, with the faces that its sheets say now; null where it has none.
+fn documentFaces(state: *State) !?*font_loading.Set {
+    if (state.fontSet()) |set| {
+        try set.reconcile();
+        state.face_rules_moved = false;
+        return set;
     }
-    if (set) |fonts| {
-        try fonts.reconcile();
-        try font_loading.selectUsedFonts(fonts, selection, .{ .touched = touched, .prior_members = &state.font_members });
-    }
+    if (!state.face_rules_moved) return null;
+    state.face_rules_moved = false;
+    if (!state.css_interested) return null;
+    const Find = struct {
+        document: *runtime.Instance,
+        found: bool = false,
+        pub fn visit(self: *@This(), rule: *@import("rules.zig").Rule, scope: *runtime.Instance) !void {
+            if (scope == self.document and rule.data == .font_face and rule.data.font_face.sources != null) self.found = true;
+        }
+    };
+    var find = Find{ .document = state.document };
+    try @import("engine.zig").visitFontRules(state.document, &find);
+    // A CSS image alone must not allocate a FontFaceSet or promises.
+    if (!find.found) return null;
+    const set = hooks.fontSetOf(try interfaces.Document.get_fonts(state.document)) orelse return null;
+    try set.reconcile();
+    return set;
 }
 
 /// Q5's browser-majority image policy differs from font eligibility.
