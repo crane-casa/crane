@@ -937,10 +937,8 @@ test "so it is in a size container whose children are read before what is in it,
     f.marks = true;
     _, const body = try test_tree.page(&f.tree);
     const container = try f.tree.element(body, "div", sizeContainer(200));
-    // Beside a block, so that it is in an anonymous one: as deep as it is in `around`.
-    const away = try f.tree.element(container, "span", test_tree.inlineBox());
-    const text = try f.tree.text(away, "X");
-    _ = try f.tree.element(container, "p", sized(test_tree.block(), null, 5));
+    const away = try f.tree.element(container, "div", test_tree.block());
+    const after = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
     const elsewhere = try f.tree.element(body, "div", test_tree.block());
     var others: [4]u64 = undefined;
     for (&others) |*other| other.* = try f.tree.element(body, "div", test_tree.block());
@@ -953,8 +951,7 @@ test "so it is in a size container whose children are read before what is in it,
     f.removed(container, away);
     f.adopted(away);
     f.elsewhere = true;
-    f.tree.at(text).text = "XX XX";
-    f.mutated(text, .text);
+    try addRow(&f, away, 4);
     f.elsewhere = false;
     // In an element that was in no document before.
     const around = try f.tree.create(.{ .kind = .element, .name = "div", .style = test_tree.block() });
@@ -967,7 +964,7 @@ test "so it is in a size container whose children are read before what is in it,
     try f.tree.insertBefore(elsewhere, guest, 0);
     f.inserted(elsewhere, guest);
     try f.expectWhole();
-    try testing.expectEqual(@as(f64, 50), (try f.rect(text)).width);
+    try testing.expectEqual(@as(f64, 4), (try f.rect(after)).y);
 }
 
 test "a row that came into what went to another document, got a child there and came back alone, in one batch, has the box of that child" {
