@@ -11,6 +11,7 @@ const std = @import("std");
 const testing = std.testing;
 const runtime = @import("runtime");
 const dom = @import("dom");
+const browser_mod = @import("browser");
 const helpers = @import("edges_node_holders_helpers.zig");
 const resource_loading = dom.style.engine.resource_loading;
 
@@ -95,6 +96,8 @@ const rows = [_]Row{
     .{ .name = "file-button", .css = ".c4::file-selector-button { background-image: $ }", .html = "<input class=c4 type=file>" },
     .{ .name = "file-button-mask", .css = ".c5::file-selector-button { mask: $ }", .html = "<input class=c5 type=file>" },
     .{ .name = "text-button", .css = ".c6::file-selector-button { background-image: $ }", .html = "<input class=c6>", .want = false },
+    // (Nobody has read such a rule before it is asked for its picture.)
+    .{ .name = "placeholder-variable", .css = ".c7 { --picture: $ } .c7::placeholder { background: var(--picture) }", .html = "<input class=c7 placeholder=x>" },
 
     // The top layer and a details.
     .{ .name = "backdrop", .css = "#d1::backdrop { background-image: $ }", .html = "<dialog id=d1>x</dialog>" },
@@ -207,6 +210,26 @@ fn eachComesWithItsBox() !void {
 
 test "a pseudo-element that comes to have a box asks for its picture then (GitHub #1412)" {
     try helpers.onFreshThread(eachComesWithItsBox);
+}
+
+fn eachComesWithItsWindow() !void {
+    const page = try Page.open();
+    defer page.close();
+    try page.run(
+        \\document.head.innerHTML = '<style>@media (max-width: 600px) { #field::placeholder { background-image: url(data:image/gif,narrow) } #one::before { content: ""; mask: url(data:image/gif,mask) } }</style>';
+        \\document.body.innerHTML = '<p id=one>x</p><input id=field placeholder=x>';
+    );
+    try page.settle();
+    inline for (.{ "narrow", "mask" }) |name| try testing.expect(!try asked(page, name));
+    try testing.expect(browser_mod.viewport.setOverride(page.browser.scope, page.browser.hostTraversableId().?, .{ .width = 500, .height = 600 }));
+    try page.settle();
+    var missing: usize = 0;
+    inline for (.{ "narrow", "mask" }) |name| missing += try missingAfter(page, "the window has become narrow", name);
+    try testing.expectEqual(@as(usize, 0), missing);
+}
+
+test "a rule that begins to hold with the width of the window brings its pictures (GitHub #1412)" {
+    try helpers.onFreshThread(eachComesWithItsWindow);
 }
 
 /// The styles that one selection of every element read, on a page whose sheet has `rule` beside a picture for one element.
