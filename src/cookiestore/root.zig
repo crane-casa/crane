@@ -77,6 +77,7 @@ pub const domainMatches = domain_matching.domainMatches;
 pub const pathMatches = domain_matching.pathMatches;
 pub const getDefaultPath = domain_matching.getDefaultPath;
 pub const isPublicSuffix = domain_matching.isPublicSuffix;
+pub const siteDomain = domain_matching.siteDomain;
 pub const isRegistrableDomainSuffixOrEqual = domain_matching.isRegistrableDomainSuffixOrEqual;
 pub const normalizeDomain = domain_matching.normalizeDomain;
 
@@ -141,9 +142,11 @@ pub const sameSite = @import("same_site.zig").sameSite;
 pub const SiteComparison = @import("same_site.zig").SiteComparison;
 pub const websocketSameSite = @import("same_site.zig").websocketSameSite;
 pub const siteOf = @import("same_site.zig").siteOf;
+pub const partitionOf = @import("same_site.zig").partitionOf;
 pub const CookieSource = http_integration.CookieSource;
 pub const webdriverAssociatedCookies = http_integration.webdriverAssociatedCookies;
 pub const webdriverDeleteCookies = http_integration.webdriverDeleteCookies;
+pub const clearSiteCookies = http_integration.clearSiteCookies;
 pub const processSetCookieHeaders = http_integration.processSetCookieHeaders;
 
 // The state the API's platform objects keep, and their query

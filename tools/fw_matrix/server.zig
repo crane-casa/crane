@@ -31,6 +31,10 @@ pub const Options = struct {
     /// 0: the kernel picks.
     port: u16 = 0,
     overlays: []const Overlay = &.{},
+    /// A directory that answers for what the root does not have: files that
+    /// were made for this run, which never go into the tree
+    /// (tools/release/training.zig).
+    also: ?[]const u8 = null,
 };
 
 /// The largest file served.
@@ -45,6 +49,7 @@ pub const Server = struct {
     gpa: Allocator,
     io: Io,
     root: Io.Dir,
+    also: ?Io.Dir,
     overlays: []OpenOverlay,
     listener: Io.net.Server,
     thread: ?std.Thread = null,
@@ -57,6 +62,8 @@ pub const Server = struct {
         errdefer gpa.destroy(self);
         var root = try Io.Dir.cwd().openDir(io, options.root, .{});
         errdefer root.close(io);
+        const also: ?Io.Dir = if (options.also) |dir| try Io.Dir.cwd().openDir(io, dir, .{}) else null;
+        errdefer if (also) |dir| dir.close(io);
         const overlays = try gpa.alloc(OpenOverlay, options.overlays.len);
         errdefer gpa.free(overlays);
         var opened: usize = 0;
@@ -70,6 +77,7 @@ pub const Server = struct {
             .gpa = gpa,
             .io = io,
             .root = root,
+            .also = also,
             .overlays = overlays,
             .listener = try address.listen(io, .{ .reuse_address = true }),
         };
@@ -95,6 +103,7 @@ pub const Server = struct {
         while (self.active.load(.acquire) != 0) std.Thread.yield() catch {};
         for (self.overlays) |o| o.dir.close(self.io);
         self.gpa.free(self.overlays);
+        if (self.also) |dir| dir.close(self.io);
         self.root.close(self.io);
         self.gpa.destroy(self);
     }
@@ -155,6 +164,7 @@ pub const Server = struct {
             if (rel[o.prefix.len] != '/') continue;
             return self.serveFile(request, o.dir, rel[o.prefix.len + 1 ..], target);
         }
+        if (self.also) |dir| if (self.root.access(self.io, rel, .{})) |_| {} else |_| return self.serveFile(request, dir, rel, target);
         return self.serveFile(request, self.root, rel, target);
     }
 
@@ -457,4 +467,29 @@ test "an overlay: a repository directory answers below its prefix, beside the tr
     const near = try fetchRaw(testing.allocator, server.port(), "GET /crane/todomvcx HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
     defer testing.allocator.free(near);
     try testing.expect(std.mem.startsWith(u8, near, "HTTP/1.1 404 Not Found\r\n"));
+}
+
+test "a second directory answers for what the root does not have, and never for what it has" {
+    var tree = testing.tmpDir(.{});
+    defer tree.cleanup();
+    try tree.dir.createDirPath(testing.io, "streams");
+    try tree.dir.writeFile(testing.io, .{ .sub_path = "streams/pipe.any.js", .data = "the tree's" });
+    var made = testing.tmpDir(.{});
+    defer made.cleanup();
+    try made.dir.createDirPath(testing.io, "streams");
+    try made.dir.writeFile(testing.io, .{ .sub_path = "streams/pipe.any.js", .data = "never" });
+    try made.dir.writeFile(testing.io, .{ .sub_path = "streams/pipe.any.html", .data = "made" });
+    const root = try tree.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+    const also = try made.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(also);
+    const server = try Server.start(testing.allocator, testing.io, .{ .root = root, .also = also });
+    defer server.stop();
+    for ([_][2][]const u8{ .{ "streams/pipe.any.js", "the tree's" }, .{ "streams/pipe.any.html", "made" }, .{ "streams/none.html", "not found\n" } }) |case| {
+        const request = try std.fmt.allocPrint(testing.allocator, "GET /{s} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", .{case[0]});
+        defer testing.allocator.free(request);
+        const got = try fetchRaw(testing.allocator, server.port(), request);
+        defer testing.allocator.free(got);
+        try testing.expect(std.mem.endsWith(u8, got, case[1]));
+    }
 }

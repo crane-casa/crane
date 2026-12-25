@@ -15,6 +15,23 @@ pub const OverrideStore = struct {
     mutex: std.Io.Mutex = .init,
     entries: std.HashMapUnmanaged(Key, States, KeyContext, 80) = .empty,
 
+    /// The key of what is set for every origin at once (CDP Browser.setPermission and
+    /// grantPermissions with no `origin`), which stands where a permission key has none of
+    /// its own: no permission key is empty.
+    pub const everywhere = "";
+
+    /// The permission keys of one origin, as the features' key generators give them.
+    pub const Keys = struct {
+        /// The top-level origin (Permissions 5.1, the default).
+        origin: []const u8 = everywhere,
+        /// Storage Access 4: the pair of the top-level site and the requester's.
+        sites: []const u8 = everywhere,
+
+        pub fn of(self: Keys, name: types.PermissionName) []const u8 {
+            return if (name == .storage_access) self.sites else self.origin;
+        }
+    };
+
     const Key = struct { permission_key: []const u8, name: types.PermissionName };
     const States = [2]?State;
     const KeyContext = struct {
@@ -45,8 +62,11 @@ pub const OverrideStore = struct {
     pub fn get(self: *OverrideStore, permission_key: []const u8, descriptor: Descriptor) ?State {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
-        const states = self.entries.get(.{ .permission_key = permission_key, .name = descriptor.name }) orelse return null;
-        return states[strength(descriptor)];
+        for ([_][]const u8{ permission_key, everywhere }) |key| {
+            const states = self.entries.get(.{ .permission_key = key, .name = descriptor.name }) orelse continue;
+            if (states[strength(descriptor)]) |state| return state;
+        }
+        return null;
     }
 
     /// Permissions 3.2 "set a permission store entry", steps 1-3. Returns
@@ -64,6 +84,34 @@ pub const OverrideStore = struct {
         _ = update(&states, descriptor, state);
         try self.entries.put(self.allocator, .{ .permission_key = owned_key, .name = descriptor.name }, states);
         return true;
+    }
+
+    /// `granted` are granted for `keys`, and every other permission is denied,
+    /// whatever was set before (Chromium PermissionOverrides::GrantPermissions). A
+    /// failure leaves all entries unchanged.
+    pub fn grantAlone(self: *OverrideStore, keys: Keys, granted: []const Descriptor) std.mem.Allocator.Error!void {
+        const names = comptime std.enums.values(types.PermissionName);
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        var owned: [names.len][]u8 = undefined;
+        var made: usize = 0;
+        errdefer for (owned[0..made]) |key| self.allocator.free(key);
+        for (names) |name| {
+            if (self.entries.contains(.{ .permission_key = keys.of(name), .name = name })) continue;
+            owned[made] = try self.allocator.dupe(u8, keys.of(name));
+            made += 1;
+        }
+        try self.entries.ensureUnusedCapacity(self.allocator, @intCast(made));
+        var next: usize = 0;
+        for (names) |name| {
+            if (self.entries.getPtr(.{ .permission_key = keys.of(name), .name = name })) |states| {
+                states.* = @splat(.denied);
+                continue;
+            }
+            self.entries.putAssumeCapacity(.{ .permission_key = owned[next], .name = name }, @splat(.denied));
+            next += 1;
+        }
+        for (granted) |descriptor| _ = update(self.entries.getPtr(.{ .permission_key = keys.of(descriptor.name), .name = descriptor.name }).?, descriptor, .granted);
     }
 
     /// Every override gone: the store as a new Browser's (the automation's

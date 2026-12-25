@@ -2675,3 +2675,11 @@ kind = upstream-test-change
 why = 32 -> 26 in generation 249: one of Crane's own files, written anew with fewer subtests for GitHub #481 (a body's Blob has the MIME type that Fetch extracts from the headers, as upstream's tests ask since 43ad44a7c4); all 26 pass.
 wpt.before = 7295aa9a0d75678b8991ebc092755fcea70b5b2f
 wpt.after = 1d887182d11113d8792be5245ffccca0a42398ad
+
+[long-animation-frame/loaf-first-ui-event.html]
+generation = 252
+kind = fixed
+why = A bug, filed as GitHub #1090 and fixed with batch 19. Since #1053 the layout heard of each element whose :hover or :active moved, so a click that changes no style asked for a frame, and the key that the test presses 1.3 ms later belonged to the click's frame. Now the layout hears of a state only where a rule for it changes what is laid out or painted, and an input is a task of its own. 20 of 20 runs of the landed tree's frozen runner pass (c18feb72b3, December 24, 2026).
+commit = ed234cd12db
+test = tests/html/str652_click_frame_test.zig
+repro = before 10/20; after 0/20

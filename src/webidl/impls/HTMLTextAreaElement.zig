@@ -162,23 +162,49 @@ fn validationState(instance: *runtime.Instance) !*forms.Validation {
 }
 
 fn constraintFlags(instance: *runtime.Instance) forms.ValidityFlags {
+    return problemsOf(nodeOf(instance)).flags();
+}
+
+fn nodeOf(instance: *const runtime.Instance) *dom.NodeBase {
+    return dom.node_base.ofState(instance.state);
+}
+
+/// What the textarea suffers from (HTML 4.10.21.1, 4.10.11).
+fn problemsOf(element: *const dom.NodeBase) forms.Problems {
+    const instance = element.instance();
     const internal = madeState(instance);
-    var flags = forms.ValidityFlags{ .customError = if (internal) |state| !state.validation.custom_error.isEmpty() else false };
-    const value = currentApiValue(instance) catch return flags;
-    defer instance.ctx.allocator.free(value);
+    var found: forms.Problems = .{ .custom_error = if (internal) |state| !state.validation.custom_error.isEmpty() else false };
+    const given: forms.Given = .of(dom.element_data.ofElement(element));
     // HTML 4.10.11: required, mutable, and an empty API value.
-    flags.valueMissing = form_associated.hasAttribute(instance, "required") and
-        !form_associated.isDisabled(instance) and !form_associated.hasAttribute(instance, "readonly") and value.len == 0;
-    if (internal) |state| if (state.last_user_edit) {
-        // HTML 4.10.19.3–4: dirty and last changed by a user edit. Count
-        // normalized API newlines, not the raw CRLF pair.
-        const length = form_associated.utf16Length(value);
+    if (given.required and !given.readonly and isEmpty(element)) found.value_missing = !form_associated.isDisabled(instance);
+    // HTML 4.10.19.3–4: dirty and last changed by a user edit. Count
+    // normalized API newlines, not the raw CRLF pair.
+    if (internal) |state| if (state.last_user_edit and (given.maxlength or given.minlength)) {
+        const value = currentApiValue(instance) catch return found;
+        defer instance.ctx.allocator.free(value);
         const maximum = interfaces.HTMLTextAreaElement.get_maxLength(instance) catch -1;
         const minimum = interfaces.HTMLTextAreaElement.get_minLength(instance) catch -1;
-        flags.tooLong = maximum >= 0 and length > @as(u32, @intCast(maximum));
-        flags.tooShort = value.len != 0 and minimum >= 0 and length < @as(u32, @intCast(minimum));
+        // (A text has no more code units than bytes.)
+        if (maximum >= 0 and value.len > @as(u32, @intCast(maximum))) found.too_long = form_associated.utf16Length(value) > @as(u32, @intCast(maximum));
+        if (minimum >= 0 and value.len != 0) found.too_short = form_associated.utf16Length(value) < @as(u32, @intCast(minimum));
     };
-    return flags;
+    return found;
+}
+
+/// Its custom validity error message (HTML 4.10.21.1).
+fn customError(instance: *runtime.Instance) []const u8 {
+    return if (madeState(instance)) |state| state.validation.custom_error.asSlice() else "";
+}
+
+/// Whether the API value is the empty string: the raw value's newlines are what it changes of it.
+fn isEmpty(element: *const dom.NodeBase) bool {
+    if (madeState(element.instance())) |internal| if (internal.raw_value) |own| return own.len == 0;
+    // Its child text content (HTML 4.10.11), of its Text children alone.
+    var child = element.firstChild();
+    while (child) |node| : (child = node.next_sibling) {
+        if ((node.node_type == dom.NodeBase.TEXT_NODE or node.node_type == dom.NodeBase.CDATA_SECTION_NODE) and dom.character_data.Data.ofLeaf(node).getData().len != 0) return false;
+    }
+    return true;
 }
 
 fn editorText(instance: *runtime.Instance) !runtime.DOMString {
@@ -421,7 +447,16 @@ pub fn get_textLength(instance: *runtime.Instance) anyerror!u32 {
 
 /// Getter for willValidate
 pub fn get_willValidate(instance: *runtime.Instance) anyerror!bool {
-    return !forms.isBarred(instance) and !form_associated.hasAttribute(instance, "readonly");
+    return isCandidate(nodeOf(instance));
+}
+
+pub fn direct_willValidate(element: *const dom.NodeBase) bool {
+    return isCandidate(element);
+}
+
+fn isCandidate(element: *const dom.NodeBase) bool {
+    const given: forms.Given = .of(dom.element_data.ofElement(element));
+    return !given.disabled and !given.readonly and !forms.validity.isBarredFromAround(element);
 }
 
 /// Getter for validity
@@ -443,7 +478,14 @@ pub fn get_validity(instance: *runtime.Instance) anyerror!*runtime.Instance {
 
 /// Getter for validationMessage
 pub fn get_validationMessage(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    return forms.validationMessage(instance.ctx.allocator, try get_willValidate(instance), constraintFlags(instance), (try validationState(instance)).custom_error);
+    return runtime.DOMString.initDupe(instance.ctx.allocator, direct_validationMessage(nodeOf(instance)));
+}
+
+/// HTML 4.10.21.3: "Return the empty string if this element is not a candidate for constraint validation or if this element satisfies its
+/// constraints", else the words for what is wrong with it.
+pub fn direct_validationMessage(element: *const dom.NodeBase) []const u8 {
+    const found = problemsOf(element);
+    return if (found.any() and isCandidate(element)) found.message(customError(element.instance())) else "";
 }
 
 /// The list of `labels` that has an instance, while it lives: a page's has none (codegen held_results.zig, "Kept objects").
@@ -527,6 +569,7 @@ fn setEditorSelection(instance: *runtime.Instance, selection: dom.form_controls.
 /// order in which Chrome 160 and Firefox 162 fire them (no text orders the two).
 fn setSelectionRange(instance: *runtime.Instance, start: ?u32, end: ?u32, direction: ?[]const u8) !void {
     const internal = try ownState(instance);
+    @import("html").field_caret.selectedByScript(instance);
     if (internal.selection.setRange(start, end, direction, apiValueLength(instance))) {
         form_associated.queueSelectEvent(instance, &pendingSelectTasks);
         dom.selection.scheduleTextControlSelectionchange(instance, &selectionchangeScheduled) catch {};
@@ -649,12 +692,21 @@ pub fn call_setRangeText__1(instance: *runtime.Instance, replacement: runtime.DO
 
 /// Operation: checkValidity
 pub fn call_checkValidity(instance: *runtime.Instance) anyerror!bool {
-    return forms.checkValidity(instance, try get_willValidate(instance), constraintFlags(instance));
+    const element = nodeOf(instance);
+    const found = problemsOf(element);
+    return !found.any() or try forms.checkValidity(instance, isCandidate(element), found.flags());
+}
+
+/// One with nothing wrong has no event to fire, and what is around it does not matter.
+pub fn direct_checkValidity(element: *const dom.NodeBase) error{AskGeneric}!bool {
+    return if (problemsOf(element).any() and isCandidate(element)) error.AskGeneric else true;
 }
 
 /// Operation: reportValidity
 pub fn call_reportValidity(instance: *runtime.Instance) anyerror!bool {
-    return forms.reportValidity(instance, try get_willValidate(instance), constraintFlags(instance));
+    const element = nodeOf(instance);
+    const found = problemsOf(element);
+    return !found.any() or try forms.reportValidity(instance, isCandidate(element), found.flags());
 }
 
 /// Operation: setCustomValidity

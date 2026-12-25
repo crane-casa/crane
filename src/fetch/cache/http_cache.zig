@@ -893,6 +893,37 @@ pub const HttpCache = struct {
         freeNodes(self.allocator, gone);
     }
 
+    /// Remove every response, in every partition and on the disk level, and
+    /// doom each that is on its way: a request made after this is answered by
+    /// the network, whatever was asked for before it (CDP
+    /// Network.clearBrowserCache). Chrome 160 does the same with both (asked
+    /// on 2026-12-24): its disk cache's DoomAllEntries takes the entries that
+    /// are being written too. The fetches they belong to go on, and their
+    /// waiters look again (`invalidate`).
+    pub fn clear(self: *HttpCache) void {
+        defer if (self.persistence) |persistence| persistence.deleteMatching({}, struct {
+            fn any(_: void, _: []const u8) bool {
+                return true;
+            }
+        }.any);
+        if (self.entryCount() == 0 and self.in_flight_count.load(.acquire) == 0) return;
+        var gone: ?*Node = null;
+        {
+            lock(self);
+            defer unlock(self);
+            var writes = self.in_flight.valueIterator();
+            while (writes.next()) |head| {
+                var record: ?*InFlight = head.*;
+                while (record) |r| : (record = r.next_writer) {
+                    r.doomed.store(true, .release);
+                    r.settle();
+                }
+            }
+            gone = self.evictTo(0);
+        }
+        freeNodes(self.allocator, gone);
+    }
+
     /// Memory pressure at `level`, answered as Chrome's in-memory HTTP cache
     /// answers it (net/disk_cache/memory/mem_backend_impl.cc,
     /// MemBackendImpl::OnReleaseMemory; read, not copied): the least recently

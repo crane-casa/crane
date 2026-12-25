@@ -5,11 +5,13 @@
 //! A Notification object represents a non-persistent notification (2.1): the
 //! constructor runs "create a notification with a settings object" (2.2) and
 //! the getters read the notification it made (3.4). Nothing displays one yet:
-//! no host NotificationBackend from src/platform/ is wired into the browser,
-//! so the notifications permission state is always its default ("prompt",
-//! read as "default"), the constructor's in-parallel steps fire `error`
-//! (3.2 step 5.1), the notification show steps never run, and the list of
-//! notifications never holds one - so close() aborts at its first step.
+//! no host NotificationBackend from src/platform/ is wired into the browser.
+//! The notifications permission state is what a client that drives the browser
+//! has set (CDP Browser.grantPermissions, WebDriver's Set Permission), else its
+//! default ("prompt", read as "default"). Without a grant the constructor's
+//! in-parallel steps fire `error` (3.2 step 5.1); with one the notification show
+//! steps do not run, and the list of notifications never holds one - so close()
+//! aborts at its first step.
 //! TODO: ask the host's NotificationBackend for the permission state, and run
 //! the show steps (fetch, display, `show`) through it, once the browser holds
 //! one.
@@ -23,6 +25,7 @@ const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const webidl = @import("webidl");
 const engine = @import("engine");
+const permissions = @import("permissions");
 const Notification = interfaces.Notification;
 
 pub const State = Notification.State;
@@ -108,10 +111,26 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 
 /// The getting the notifications permission state steps (2.10): the
 /// permission state for "notifications", with "prompt" read as "default".
-/// No host decides it yet (the module comment), so it is the permission's
-/// default state, "prompt".
-fn notificationsPermissionState() enums.NotificationPermission {
-    return ._default_;
+/// No host decides it yet (the module comment): it is what the Browser's
+/// permission store has for `realm`'s permission key, and "prompt" with none.
+fn notificationsPermissionState(realm: runtime.Context) enums.NotificationPermission {
+    return switch (overriddenPermission(realm) orelse .prompt) {
+        .granted => ._granted_,
+        .denied => ._denied_,
+        .prompt => ._default_,
+    };
+}
+
+fn overriddenPermission(realm: runtime.Context) ?permissions.PermissionState {
+    const scope = realm.browserScope() orelse return null;
+    const store = scope.existing(permissions.BrowserStore) orelse return null;
+    const global = relevantGlobal(realm) orelse return null;
+    const settings = @import("dom").global_settings.of(global) orelse return null;
+    const top_level_origin = settings.top_level_origin orelse return null;
+    // The settings hooks allocate with the global's allocator.
+    const key = (top_level_origin(global) catch return null) orelse return null;
+    defer global.ctx.allocator.free(key);
+    return store.get(key, .simple(.notifications));
 }
 
 /// `instance`'s relevant global object, from its realm record.
@@ -402,7 +421,7 @@ pub fn call_constructor(instance: *runtime.Instance, title: runtime.DOMString, o
     //       yet (the module comment).
     // The steps hold this until their task has run: a keep taken before the
     // object has a wrapper is the wrapper's when the binding makes it.
-    if (notificationsPermissionState() != ._granted_) {
+    if (notificationsPermissionState(ctx) != ._granted_) {
         try engine.keepPlatformObjectAliveChecked(instance);
         notification.kept_alive = true;
         ErrorTask.queue(instance);
@@ -416,8 +435,7 @@ pub fn call_constructor(instance: *runtime.Instance, title: runtime.DOMString, o
 /// the notifications permission state" - the current permission state for
 /// "notifications", with "prompt" answered as "default" (the module comment).
 pub fn get_static_permission(instance: *runtime.Instance) anyerror!enums.NotificationPermission {
-    _ = instance;
-    return notificationsPermissionState();
+    return notificationsPermissionState(instance.ctx);
 }
 
 /// Static getter for maxActions

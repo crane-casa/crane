@@ -161,11 +161,31 @@ test "node650: a run of dead elements alike is freed as one, and each among them
     try h.onFreshThread(aRunWithOthersInIt);
 }
 
+/// A frame's turn as far as the intersection observers of `page` are asked: they queue their news, and the task that tells it waits.
+fn askIntersections(page: h.Page) !void {
+    dom.update_the_rendering.run(.intersection_observations, (try page.node("document")).instance(), .{ .timestamp_ns = 0 });
+}
+
+/// The news that the intersection observers of `page` have queued is told. An IntersectionObserverEntry holds its target from the frame that
+/// made it (Intersection Observer 2.2, `target`) until script has let go of it, or never saw it.
+fn newsIsTold(page: h.Page) !void {
+    const document = (try page.node("document")).instance();
+    const deadline = give_up.Deadline.default();
+    while (dom.document_internals.intersectionObserverTaskQueued(document)) {
+        _ = try page.browser.runEventLoopBlocking(20);
+        if (deadline.expired()) return error.TestConditionNeverCame;
+    }
+}
+
 /// The words that refuse `node` once its wrapper is gone, which script must have let go of.
 fn refusedAfterWrap(page: h.Page, node: *NodeBase) !plain_teardown.Words {
     // Counted, so the node outlives its wrapper's collection.
     dom.refcount.holderRef(node);
-    try page.collect();
+    // As `h.Page.collect`, whose turn of the event loop may end where a frame's did (GitHub #1221): by hand here, so that it is so each time.
+    try page.run("TestUtils.gc();");
+    try askIntersections(page);
+    try newsIsTold(page);
+    try page.run("TestUtils.gc(); TestUtils.gc();");
     try testing.expect(node.wrapper.isEmpty());
     try testing.expectEqual(@as(u32, 1), dom.refcount.count(node));
     var words = plain_teardown.refusedBy(node);
@@ -214,6 +234,7 @@ fn marksOutliveTheWrapper() !void {
         try page.run(case.script);
         const node = try page.node("node");
         try page.run("globalThis.node = null;");
+        errdefer std.debug.print("of: {s}\n", .{case.script});
         const words = try refusedAfterWrap(page, node);
         errdefer {
             std.debug.print("{s} refused by:", .{case.script});
@@ -229,6 +250,30 @@ fn marksOutliveTheWrapper() !void {
 
 test "node650: what is true of a node beside its wrapper is still marked when the wrapper is gone" {
     try h.onFreshThread(marksOutliveTheWrapper);
+}
+
+fn newsHoldsItsTarget() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    try page.run("globalThis.told = 0; globalThis.also = new IntersectionObserver((news) => { told += news.length; }); globalThis.node = document.createElement('div');");
+    const node = try page.node("node");
+    dom.refcount.holderRef(node);
+    try page.run("also.observe(node); node = null;");
+    try askIntersections(page);
+    // Nothing else has it: not the observer, which observes it weakly, nor script. (The news names its wrapper to the collector too.)
+    try page.run("TestUtils.gc(); TestUtils.gc();");
+    try testing.expect(dom.refcount.count(node) > 1);
+    // Told, it is let go of with what the callback was given.
+    try newsIsTold(page);
+    try expectOk(page, "told === 1 ? 'ok' : String(told)");
+    try page.run("TestUtils.gc(); TestUtils.gc();");
+    try testing.expect(node.wrapper.isEmpty());
+    try testing.expectEqual(@as(u32, 1), dom.refcount.count(node));
+    dom.refcount.holderDeref(node);
+}
+
+test "node650: what an intersection observer has to say holds its target until it is told" {
+    try h.onFreshThread(newsHoldsItsTarget);
 }
 
 /// The Browser's observers of `list` that observe something.

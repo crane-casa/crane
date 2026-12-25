@@ -225,7 +225,7 @@ fn numberText(room: *[32]u8, number: f64) []const u8 {
     return @import("infra").number.numberToString(room, number);
 }
 
-fn isAscii(text: []const u8) bool {
+pub fn isAscii(text: []const u8) bool {
     var bits: u8 = 0;
     for (text) |c| bits |= c;
     return bits < 0x80;

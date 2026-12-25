@@ -47,6 +47,7 @@ pub const ByteSequence = bytes.ByteSequence;
 pub const List = list.List;
 pub const ListWithCapacity = list.ListWithCapacity;
 pub const FirstInPlaceList = first_in_place_list.FirstInPlaceList;
+pub const InPlaceList = first_in_place_list.InPlaceList;
 pub const OrderedMap = map.OrderedMap;
 pub const OrderedSet = set.OrderedSet;
 pub const Stack = stack.Stack;

@@ -4322,6 +4322,8 @@ test "constructing a DOMException leaves no handle behind, as constructing an Ev
     const isolate = test_isolate.?;
     // DOMException's interface object, and Event's for the control.
     v8.interface_bindings.registerAllInterfaces(isolate, test_context.?);
+    // (This file's realm is made by hand: a page's has the accessor `stack` from its making.)
+    ffi.v8_Realm_InstallErrorStack(isolate, test_context.?);
 
     // What one handle costs in V8's count.
     const handle_bytes = blk: {
@@ -4351,9 +4353,11 @@ test "constructing a DOMException leaves no handle behind, as constructing an Ev
     // The control: the same constructor path, cache and all, without a stack.
     const events = try Measure.leftAfter(isolate, "new Event('x')");
     // A DOMException gets a `stack` (WebIDL: when the implementation gives
-    // errors one), captured by running a script in its realm: that script,
-    // the global object it went through, and its completion value were three
-    // Globals left per construction, and the global object is the whole page.
+    // errors one). It was captured by running a script in its realm: that
+    // script, the global object it went through, and its completion value were
+    // three Globals left per construction, and the global object is the whole
+    // page. Now the calls that lead to all of these are recorded once, in one
+    // Global that the isolate may keep (GitHub #928).
     const exceptions = try Measure.leftAfter(isolate, "new DOMException('m', 'AbortError')");
     if (exceptions -| events >= handle_bytes * rounds / 4) {
         std.debug.print("{d} DOMExceptions left {d} bytes of global handles; {d} Events left {d} ({d} bytes a handle)\n", .{ rounds, exceptions, rounds, events, handle_bytes });

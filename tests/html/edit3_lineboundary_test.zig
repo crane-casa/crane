@@ -3,11 +3,13 @@
 //! through its SelectionModifier, which the key bindings MoveToBeginningOf-
 //! Line / MoveToEndOfLine run too) where no renderer is needed: the line
 //! ends at a forced break, a block edge or the host's edge before any soft
-//! wrap could. Where a soft wrap could come first, the selection stays - a
-//! renderer's read (src/html/execcommand/visible_position.zig
-//! logicalLineBoundary). Both cases are pinned here.
+//! wrap could. Where a soft wrap could come first the renderer's lines say
+//! (GitHub #1151, src/html/page_lines.zig), and with none the selection stays
+//! (src/html/execcommand/visible_position.zig logicalLineBoundary). Both cases
+//! are pinned here.
 const std = @import("std");
 const html = @import("html");
+const platform = @import("platform");
 const helpers = @import("edges_node_holders_helpers.zig");
 const harness = @import("editing4_harness.zig");
 
@@ -24,6 +26,8 @@ const script =
     \\  return describe(s.anchorNode, s.anchorOffset) + (s.isCollapsed ? '' : '..' + describe(s.focusNode, s.focusOffset));
     \\};
 ;
+
+const has_lines = platform.capabilities.layout != .unsupported;
 
 fn modifyCases() !void {
     const page = try helpers.Page.open();
@@ -46,10 +50,10 @@ fn modifyCases() !void {
         // Extending.
         .{ .call = "focusAfter('<div contenteditable>abc</div>', 'abc', 1, 'forward', 'extend')", .expected = "\"abc\"@1..\"abc\"@3" },
         // Where a soft wrap could come first - a space, a wbr - the
-        // selection stays: the renderer's line boxes decide.
-        .{ .call = "focusAfter('<div contenteditable>abc def</div>', 'abc', 1, 'forward')", .expected = "\"abc def\"@1" },
-        .{ .call = "focusAfter('<div contenteditable>abc def</div>', 'abc', 6, 'backward')", .expected = "\"abc def\"@6" },
-        .{ .call = "focusAfter('<div contenteditable>abc<wbr>def</div>', 'abc', 1, 'forward')", .expected = "\"abc\"@1" },
+        // renderer's lines decide, of which there is one here.
+        .{ .call = "focusAfter('<div contenteditable>abc def</div>', 'abc', 1, 'forward')", .expected = if (has_lines) "\"abc def\"@7" else "\"abc def\"@1" },
+        .{ .call = "focusAfter('<div contenteditable>abc def</div>', 'abc', 6, 'backward')", .expected = if (has_lines) "\"abc def\"@0" else "\"abc def\"@6" },
+        .{ .call = "focusAfter('<div contenteditable>abc<wbr>def</div>', 'abc', 1, 'forward')", .expected = if (has_lines) "\"def\"@3" else "\"abc\"@1" },
     };
     var failures: usize = 0;
     for (rows) |row| {
@@ -85,10 +89,11 @@ fn homeEndKeys() !void {
     try harness.expectEval(page, "getSelection().focusOffset + ',' + getSelection().isCollapsed", "4,true");
     pressKey(page, home, .{ .shift = true });
     try harness.expectEval(page, "getSelection().anchorOffset + ',' + getSelection().focusOffset", "4,0");
-    // A line a soft wrap could end first: the caret stays.
+    // A line a soft wrap could end first: the caret goes to the end of the
+    // renderer's, and with none it stays.
     try page.run("setupHost('ab[]c def').focus();");
     pressKey(page, end, .{});
-    try harness.expectEval(page, "String(getSelection().focusOffset)", "2");
+    try harness.expectEval(page, "String(getSelection().focusOffset)", if (has_lines) "7" else "2");
 }
 
 test "Home and End move the caret to the line's ends where no renderer is needed" {

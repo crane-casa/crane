@@ -226,6 +226,16 @@ pub fn deleteTheSelection(edit: *Edit, block_merging: bool, strip_wrappers: bool
     // `<p><br></p>`, and the same for `<p><b><i>[foo]</i></b>` and
     // `<span>[abc]</span>` -> `<br>` (editing/run/delete.html and
     // forwarddelete.html at wpt.fyi c645564b0e).
+    // In a plaintext-only host they run in the spec's order, and the line
+    // keeps the wrapper with the br in it. What restoreTypingStyle records is
+    // gone with the caret's next move, and nobody can make the style again
+    // there: its commands are disabled. Firefox keeps it for that reason
+    // (HTMLEditorDeleteHandler.cpp, "Don't remove empty inline elements in the
+    // plaintext-only mode because nobody can restore the style again"); in
+    // Chrome 162 and Safari 27.3 the next letter is plain (editing/
+    // plaintext-only/insertText.html, "Moving caret shouldn't cause loosing
+    // the style").
+    const keeps_wrapper = try common.hostIsPlaintextOnly(edit);
     // Whether the deletion removed a line's inline content - only inline
     // nodes, one of them text or a replaced element, not just a line break
     // (see padEmptiedLine).
@@ -238,6 +248,7 @@ pub fn deleteTheSelection(edit: *Edit, block_merging: bool, strip_wrappers: bool
         if (!removed_line_content and try holdsLineContent(node)) removed_line_content = true;
         // Step 25.2.
         try edit.removeNode(node);
+        if (keeps_wrapper) try padEmptiedBlock(edit, p);
         // Step 25.4: strip the emptied inline wrappers. Without strip
         // wrappers (insertText), the wrappers kept are those around the
         // range's start as given, not the start steps 4 and 7 normalized
@@ -253,24 +264,7 @@ pub fn deleteTheSelection(edit: *Edit, block_merging: bool, strip_wrappers: bool
                 p = grandparent;
             }
         }
-        // Step 25.3: a block emptied by the removal gets a br - but never
-        // an inline editing host (golden rule 2, no newer spec): an inline
-        // host keeps a line's height empty, and Chrome 157 and Firefox 159
-        // leave `<div><span contenteditable>D[]</span></div>` as
-        // `<span contenteditable></span>` (editing/other/br-tag-not-added-
-        // with-inline-root-editable-element.html; Safari 27.2 pads it), as
-        // editing/run/delete.html's `<p contenteditable=false><span
-        // contenteditable=true>[abc]</span></p>` expects. Gecko:
-        // HTMLEditor::InsertPaddingBRElementToMakeEmptyLineVisibleIfNeeded
-        // (editor/libeditor/HTMLEditSubActionHandler.cpp) adds no padding
-        // <br> once the walk reaches an inline editing host.
-        if (try common.blockNodeOf(p)) |block| {
-            const inline_host = common.isInlineNode(p) and try common.isEditingHost(p);
-            if (!inline_host and !(try hasVisibleChild(block)) and try common.isEditableOrEditingHost(p)) {
-                const br = try edit.createElement("br");
-                try edit.appendChild(p, br);
-            }
-        }
+        if (!keeps_wrapper) try padEmptiedBlock(edit, p);
     }
     // Step 26.
     if (common.isText(end.node) and try common.isEditable(end.node)) {
@@ -499,6 +493,23 @@ pub fn deleteTheSelection(edit: *Edit, block_merging: bool, strip_wrappers: bool
     } else {
         try overrides.restoreTypingStyle(edit, recorded);
     }
+}
+
+/// Step 25.3: a block emptied by the removal of a child of `p` gets a br -
+/// but never an inline editing host (golden rule 2, no newer spec): an inline
+/// host keeps a line's height empty, and Chrome 157 and Firefox 159 leave
+/// `<div><span contenteditable>D[]</span></div>` as `<span contenteditable>
+/// </span>` (editing/other/br-tag-not-added-with-inline-root-editable-
+/// element.html; Safari 27.2 pads it), as editing/run/delete.html's `<p
+/// contenteditable=false><span contenteditable=true>[abc]</span></p>` expects.
+/// Gecko: HTMLEditor::InsertPaddingBRElementToMakeEmptyLineVisibleIfNeeded
+/// (editor/libeditor/HTMLEditSubActionHandler.cpp) adds no padding <br> once
+/// the walk reaches an inline editing host.
+fn padEmptiedBlock(edit: *Edit, p: *Instance) !void {
+    const block = (try common.blockNodeOf(p)) orelse return;
+    const inline_host = common.isInlineNode(p) and try common.isEditingHost(p);
+    if (inline_host or (try hasVisibleChild(block)) or !try common.isEditableOrEditingHost(p)) return;
+    try edit.appendChild(p, try edit.createElement("br"));
 }
 
 /// The caret's place after a join: the spec's first equivalent point -
