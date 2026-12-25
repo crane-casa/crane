@@ -83,8 +83,19 @@ pub const Context = struct {
     measuring: bool = false,
     /// How many were met so.
     unfinished: usize = 0,
+    /// The box whose layout asks how wide contents are: a height that is of what is
+    /// around it is looked for no further up than there (`definiteHeight`).
+    known: Known = .{},
     /// Set for the text of a control alone (control_text.zig).
     lines_of_text: ?inline_layout.LinesOfText = null,
+};
+
+/// The content box of box `box` as far as its layout knows it so far.
+pub const Known = struct {
+    box: Index = box_tree.none,
+    width: ?f64 = null,
+    /// Where it is definite.
+    height: ?f64 = null,
 };
 
 /// What an absolutely positioned box's insets say of its size (CSS 2 10.3.7,
@@ -519,15 +530,19 @@ fn containerDirection(tree: *const Tree, box: *const Box) LayoutStyle.Direction 
     return .ltr;
 }
 
-/// CSS Sizing 4 aspect-ratio for a non-replaced box: the content width an
-/// auto width takes from a definite height through the ratio, which
-/// relates the box-sizing box's sides.
-fn ratioWidth(style: *const LayoutStyle, cb_height: ?f64, extra_h: f64) ?f64 {
-    if (style.aspect_ratio <= 0) return null;
-    // `height` is the box-sizing box's height; so is the width the ratio
-    // gives, less its frame (extra_h, 0 for content-box).
-    const height = style_mod.resolve(style, style.height, cb_height) orelse return null;
-    return @max(0, style_mod.bounded(height * style.aspect_ratio) - extra_h);
+/// CSS Sizing 4 aspect-ratio for a non-replaced box: the content width that an
+/// automatic width takes from `height`, its content box's, through the ratio,
+/// which relates the box-sizing box's sides (`extra_h` and `extra_v`).
+fn ratioWidth(style: *const LayoutStyle, height: f64, extra_h: f64, extra_v: f64) f64 {
+    return @max(0, style_mod.bounded((height + extra_v) * style.aspect_ratio) - extra_h);
+}
+
+/// Whether that is no less than the contents need (CSS Sizing 4 5.1.1: "the
+/// automatic minimum size in the ratio-dependent axis of a box with a preferred
+/// aspect ratio that is neither a replaced element nor a scroll container is its
+/// min-content size").
+fn hasRatioMinimum(style: *const LayoutStyle) bool {
+    return style.min_width.kind == .auto and !style_mod.scrolls(style.overflow_x);
 }
 
 /// The content height an auto height takes from the content width through
@@ -863,7 +878,12 @@ pub const Midway = struct {
         const stretched = if (placing) |p| p.width else null;
         const room = stretched orelse if (placing) |p| p.room else cb_width;
         const fill = @max(0, room - (margins[left] orelse 0) - (margins[right] orelse 0) - frame_h);
-        const sizes: ?Intrinsic = if (box.replaced == .no and isHeldByContents(style) and (given_width == null or growsWithContents(style))) try intrinsicContent(ctx, index) else null;
+        // Its height as far as it is not by its contents or its width, and whether
+        // a percentage in it is of that.
+        const height_basis = percentHeightBasis(ctx, box, available);
+        const own_height: ?f64 = if (given_height) |h| @max(0, h - frame_v) else style_mod.contentSize(style, style.height, height_basis, extra_v) orelse placed_height;
+        const known_height: ?f64 = if (given_height != null) (if (available.given.definite) own_height else null) else if (own_height) |h| style_mod.clamp(style, h, style.min_height, style.max_height, height_basis, extra_v) else null;
+        const sizes: ?Intrinsic = if (box.replaced == .no and isHeldByContents(style) and (given_width == null or growsWithContents(style))) try widthsAt(ctx, index, known_height) else null;
         if (box.replaced != .no) {
             const own = try tree.naturalOf(ctx.reader, index);
             const size = if (available.given.isNone())
@@ -880,13 +900,15 @@ pub const Midway = struct {
             content_width = @max(0, w - frame_h, if (sizes) |of| of.min else 0);
         } else if (style_mod.contentSize(style, style.width, cb_width, extra_h)) |w| {
             content_width = within(style, w, cb_width, extra_h, sizes, fill);
-        } else if (ratioWidth(style, available.height, extra_h)) |w| {
+        } else if (style.aspect_ratio > 0 and known_height != null and stretched == null and style.width.kind != .stretch) {
             // CSS Sizing 4 aspect-ratio: an auto width from a definite height
             // through the preferred aspect ratio (the box-sizing box's).
-            content_width = within(style, w, cb_width, extra_h, sizes, fill);
-        } else if (placed_height != null and placing.?.width == null and style.aspect_ratio > 0) {
-            // The same from a height that the insets make.
-            content_width = within(style, @max(0, style_mod.bounded((placed_height.? + extra_v) * style.aspect_ratio) - extra_h), cb_width, extra_h, sizes, fill);
+            content_width = ratioWidth(style, known_height.?, extra_h, extra_v);
+            if (hasRatioMinimum(style)) {
+                content_width = @max(content_width, (sizes orelse try widthsAt(ctx, index, known_height)).min);
+                box.flags.shrink = true;
+            }
+            content_width = within(style, content_width, cb_width, extra_h, sizes, fill);
         } else {
             // A table's auto width is its content's (CSS Tables 3 3.9.2,
             // approximated): shrink-to-fit.
@@ -894,7 +916,7 @@ pub const Midway = struct {
             // From its content: a change inside it may change its width
             // (incremental.zig lays it out again).
             box.flags.shrink = width_mode == .shrink or isNamed(style.width);
-            content_width = if (box.flags.shrink) ofContents(sizes orelse try intrinsicContent(ctx, index), fill, if (isNamed(style.width)) style.width.kind else .fit_content) else fill;
+            content_width = if (box.flags.shrink) ofContents(sizes orelse try widthsAt(ctx, index, known_height), fill, if (isNamed(style.width)) style.width.kind else .fit_content) else fill;
             content_width = within(style, content_width, cb_width, extra_h, sizes, fill);
         }
         if (sizes != null) box.flags.shrink = true;
@@ -924,14 +946,13 @@ pub const Midway = struct {
         // The height a percentage of the children resolves against; an auto
         // height with a preferred aspect ratio is the width's through it (CSS
         // Sizing 4), as a minimum the content may exceed (its automatic minimum).
-        const height_basis = percentHeightBasis(ctx, box, available);
         const ratio_height = if (replaced_height == null and placed_height == null and given_height == null and style_mod.isAuto(style, style.height, height_basis)) ratioHeight(style, content_width, extra_h, extra_v) else null;
-        const specified_height = if (replaced_height) |h| h else if (given_height) |h| @max(0, h - frame_v) else style_mod.contentSize(style, style.height, height_basis, extra_v) orelse placed_height;
+        const specified_height = replaced_height orelse own_height;
         const bfc = establishesBfc(tree, box);
         const shares = !bfc and available.floats != null;
         const floats_before = if (shares) available.floats.?.count else 0;
-        const definite_height = if (given_height != null and replaced_height == null)
-            (if (available.given.definite) specified_height else null)
+        const definite_height = if (replaced_height == null and (given_height != null or own_height != null))
+            known_height
         else if (specified_height orelse ratio_height) |h| style_mod.clamp(style, h, style.min_height, style.max_height, height_basis, extra_v) else null;
         // An anonymous box is ignored by a percentage in it (CSS 2 9.2.1.1): it
         // is of what the box is in.
@@ -1703,12 +1724,83 @@ pub fn within(style: *const LayoutStyle, width: f64, basis: ?f64, extra: f64, si
 
 pub const Intrinsic = struct { min: f64 = 0, max: f64 = 0 };
 
+/// `intrinsicContent` of a box that is laid out now, whose content box is `height`
+/// high where that is definite.
+fn widthsAt(ctx: *Context, index: Index, height: ?f64) Allocator.Error!Intrinsic {
+    const before = ctx.known;
+    ctx.known = .{ .box = index, .height = height };
+    const widths = try intrinsicContent(ctx, index);
+    ctx.known = before;
+    return widths;
+}
+
+/// The height of the content box of `index` where that is definite before
+/// anything in it is laid out (CSS Sizing 3 3.2), for who asks how wide its
+/// contents are: a picture may be as wide as a height makes it, and a column goes
+/// on beside itself where that ends. It is the box's own, or one that is of what
+/// it is in - a percentage, an item that is stretched to the only line of a row -
+/// up to the box that is laid out now (`Context.known`). Null for none.
+pub noinline fn definiteHeight(ctx: *const Context, index: Index) ?f64 {
+    const tree = ctx.tree;
+    // Those whose height is of what is around them, up to the first whose is not.
+    var inside: [64]Index = undefined;
+    var count: usize = 0;
+    var at = index;
+    var height: ?f64 = while (at != box_tree.none) : (at = tree.get(at).parent) {
+        if (tree.itemOf(at)) |item| item.widths_by_height = true;
+        if (at == ctx.known.box) break ctx.known.height;
+        const box = tree.get(at);
+        const style = box.style;
+        // CSS 2 9.2.1.1: a percentage is of what an anonymous block is in.
+        if (box.kind == .anonymous_block or box.kind == .inline_box) continue;
+        if (!style.height.has_percent and !flex.isStretched(tree, at)) {
+            const frame = Frame.of(style, 0);
+            if (style_mod.contentSize(style, style.height, null, frame.extra)) |own| break style_mod.clamp(style, own, style.min_height, style.max_height, null, frame.extra);
+            // Quirks Mode 3.5: a percentage goes past a block with none.
+            if (count != 0 and ctx.quirks == .quirks and passesQuirkHeight(box)) continue;
+            break null;
+        }
+        // counted walk: a percentage of so many percentages is of nothing.
+        if (count == inside.len) break null;
+        inside[count] = at;
+        count += 1;
+        if (box.out_of_flow.isPositioned()) break roomOf(tree, ctx.viewport, at).height;
+    } else ctx.viewport.height;
+    while (count > 0) {
+        count -= 1;
+        const basis = height orelse return null;
+        const box = tree.get(inside[count]);
+        const style = box.style;
+        const width = if (box.parent == ctx.known.box) ctx.known.width orelse 0 else 0;
+        const frame = Frame.of(style, width);
+        const own = style_mod.contentSize(style, style.height, basis, frame.extra) orelse stretched: {
+            const margins = style_mod.margins(style, width);
+            break :stretched @max(0, basis - (margins[top] orelse 0) - (margins[bottom] orelse 0) - frame.height);
+        };
+        height = style_mod.clamp(style, own, style.min_height, style.max_height, basis, frame.extra);
+    }
+    return height;
+}
+
+/// What is above and below the content box of a box of `style`, and how much of
+/// it is in its height (`box-sizing`); percentages of `basis`.
+const Frame = struct {
+    height: f64,
+    extra: f64,
+
+    fn of(style: *const LayoutStyle, basis: f64) Frame {
+        const pad = style_mod.paddings(style, basis);
+        const height = pad[top] + pad[bottom] + style.border[top] + style.border[bottom];
+        return .{ .height = height, .extra = if (style.box_sizing == .border_box) height else 0 };
+    }
+};
+
 /// The min-content and max-content widths of `index`'s content box (CSS
 /// Sizing 3 5.1). (It is on the stack, as `intrinsicOuter` is, once for each box
 /// around: block.Midway.)
 pub fn intrinsicContent(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
     var out: Intrinsic = .{};
-    if (try intrinsicOfItself(ctx, index, &out)) return remembered(ctx.tree, index, out);
+    if (try intrinsicOfItself(ctx, index, &out)) return remembered(ctx, index, out);
     if (ctx.tree.get(index).isFlexContainer()) {
         out = try flex.intrinsic(ctx, index);
     } else if (hasOnlyInlineChildren(ctx.tree, index)) {
@@ -1722,17 +1814,19 @@ pub fn intrinsicContent(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
             out.max = @max(out.max, outer.max);
         }
     }
-    return remembered(ctx.tree, index, out);
+    return remembered(ctx, index, out);
 }
 
 /// `widths` of item `index` are kept until something in it is another one.
-fn remembered(tree: *const Tree, index: Index, widths: Intrinsic) Intrinsic {
-    if (tree.itemOf(index)) |item| {
+/// (Nobody needs them of one with a size of its own: `replaced.contentSize`.)
+fn remembered(ctx: *const Context, index: Index, widths: Intrinsic) Intrinsic {
+    if (ctx.tree.itemOf(index)) |item| if (ctx.tree.get(index).replaced == .no) {
         item.least = widths.min;
         item.most = widths.max;
         item.widths_hold = true;
-        tree.get(index).flags.shrink = true;
-    }
+        if (item.widths_by_height) item.widths_height = optional(definiteHeight(ctx, index));
+        ctx.tree.get(index).flags.shrink = true;
+    };
     return widths;
 }
 
@@ -1740,29 +1834,36 @@ fn remembered(tree: *const Tree, index: Index, widths: Intrinsic) Intrinsic {
 /// it already.
 noinline fn intrinsicOfItself(ctx: *Context, index: Index, out: *Intrinsic) Allocator.Error!bool {
     const box = ctx.tree.get(index);
-    if (ctx.tree.itemOf(index)) |item| if (item.widths_hold) {
-        out.* = .{ .min = item.least, .max = item.most };
-        return true;
-    };
+    if (ctx.tree.itemOf(index)) |item| {
+        if (item.widths_hold and (!item.widths_by_height or box_tree.Item.same(item.widths_height, optional(definiteHeight(ctx, index))))) {
+            out.* = .{ .min = item.least, .max = item.most };
+            return true;
+        }
+        item.widths_by_height = false;
+    }
+    const style = box.style;
     if (box.replaced != .no) {
         // CSS Sizing 3 5.2.2: a percentage of its container's width is of none for
         // the least width, down to which such a box can be pressed, and says
         // nothing of the largest.
         const own = try ctx.tree.naturalOf(ctx.reader, index);
-        const pad = style_mod.paddings(box.style, 0);
-        const extra_h = style_mod.sizingExtra(box.style, pad, box.style.border, true);
-        const extra_v = style_mod.sizingExtra(box.style, pad, box.style.border, false);
+        const pad = style_mod.paddings(style, 0);
+        const extra_h = style_mod.sizingExtra(style, pad, style.border, true);
+        const extra_v = style_mod.sizingExtra(style, pad, style.border, false);
+        const around = if (style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent) definiteHeight(ctx, box.parent) else null;
+        // (One that is stretched has its width of that.)
+        const given = if (flex.isStretched(ctx.tree, index)) definiteHeight(ctx, index) else null;
         out.* = .{
-            .min = replaced.contentSize(box, own, 0, null, extra_h, extra_v, false)[0],
-            .max = replaced.contentSize(box, own, null, null, extra_h, extra_v, false)[0],
+            .min = replaced.sizeOfItem(box, own, 0, around, extra_h, extra_v, null, given)[0],
+            .max = replaced.sizeOfItem(box, own, null, around, extra_h, extra_v, null, given)[0],
         };
         return true;
     }
     // CSS Contain 2 3.2, 3.3: under size or inline-size containment the
     // inline size is the empty box's - contain-intrinsic-width (CSS Sizing
     // 4 5.1), else 0.
-    if (!style_mod.holdsWidth(box.style)) return false;
-    const width = @max(0, box.style.contain_intrinsic_width);
+    if (!style_mod.holdsWidth(style)) return false;
+    const width = @max(0, style.contain_intrinsic_width);
     out.* = .{ .min = width, .max = width };
     return true;
 }
@@ -1774,11 +1875,12 @@ pub fn intrinsicOuter(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
     const box = ctx.tree.get(index);
     const asks = box.replaced != .no or style_mod.resolve(box.style, box.style.width, null) == null or isHeldByContents(box.style);
     const sizes: Intrinsic = if (asks) try intrinsicContent(ctx, index) else .{};
-    return outerOf(box, if (asks) &sizes else null);
+    return outerOf(ctx, index, if (asks) &sizes else null);
 }
 
-/// `intrinsicOuter` of `box`, whose contents' widths are `sizes`, if they are asked for.
-noinline fn outerOf(box: *const Box, sizes: ?*const Intrinsic) Intrinsic {
+/// `intrinsicOuter` of a box whose contents' widths are `sizes`, if they are asked for.
+noinline fn outerOf(ctx: *const Context, index: Index, sizes: ?*const Intrinsic) Intrinsic {
+    const box = ctx.tree.get(index);
     const style = box.style;
     const pad = style_mod.paddings(style, 0);
     const margins = style_mod.margins(style, 0);
@@ -1790,6 +1892,10 @@ noinline fn outerOf(box: *const Box, sizes: ?*const Intrinsic) Intrinsic {
     if (box.replaced == .no) {
         if (style_mod.contentSize(style, style.width, null, extra)) |w| {
             inner = .{ .min = w, .max = w };
+        } else if (if (style.aspect_ratio > 0) definiteHeight(ctx, index) else null) |height| {
+            const w = ratioWidth(style, height, extra, style_mod.sizingExtra(style, pad, style.border, false));
+            const width = if (hasRatioMinimum(style)) @max(w, inner.min) else w;
+            inner = .{ .min = width, .max = width };
         } else switch (style.width.kind) {
             .min_content => inner.max = inner.min,
             .max_content => inner.min = inner.max,

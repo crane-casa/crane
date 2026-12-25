@@ -2121,3 +2121,155 @@ test "what pages are made of: a bar, an application, cards, a picture beside its
         },
     });
 }
+
+test "a height that is definite makes the width of a picture or of a box with a ratio, and with it that of what is as wide as its contents (CSS Sizing 3 5.2; CSS Sizing 4 5.1)" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "a picture in a float",
+            .page =
+            \\<div t=c style="float:left;height:50px"><canvas t=p width=20 height=20 style="height:100%"></canvas></div>
+            ,
+            .browser = "c=0,0,50,50 | p=0,0,50,50",
+        },
+        .{
+            .what = "in an inline-block",
+            .page =
+            \\<div t=c style="display:inline-block;height:50px;padding:5px;box-sizing:border-box"><canvas t=p width=20 height=20 style="height:100%"></canvas></div>
+            ,
+            .browser = "c=0,0,50,50 | p=5,5,40,40",
+        },
+        .{
+            .what = "a percentage of a percentage",
+            .page =
+            \\<div style="height:100px"><div t=c style="float:left;height:50%"><div t=d style="height:50%"><canvas t=p width=20 height=20 style="height:100%"></canvas></div></div></div>
+            ,
+            .browser = "c=0,0,25,50 | d=0,0,25,25 | p=0,0,25,25",
+        },
+        .{
+            .what = "a height that is of no definite one",
+            .page =
+            \\<div t=c style="float:left"><div t=d style="height:100%"><canvas t=p width=20 height=20 style="height:100%"></canvas></div></div>
+            ,
+            .browser = "c=0,0,20,22 | d=0,0,20,22 | p=0,0,20,20",
+        },
+        .{
+            .what = "a least and a largest height",
+            .page =
+            \\<div t=c style="float:left;height:50px;max-height:40px"><div t=d style="height:100%;min-height:30px"><canvas t=p width=20 height=20 style="height:100%"></canvas></div></div>
+            ,
+            .browser = "c=0,0,40,40 | d=0,0,40,40 | p=0,0,40,40",
+        },
+        .{
+            .what = "one that is no higher than what it is in",
+            .page =
+            \\<div t=c style="float:left;height:10px"><canvas t=p width=20 height=20 style="max-height:100%"></canvas></div>
+            ,
+            .browser = "c=0,0,10,10 | p=0,0,10,10",
+        },
+        .{
+            .what = "in an item of a row",
+            .page =
+            \\<div t=c style="display:flex;height:60px"><div t=a style="padding:5px"><canvas t=p width=20 height=20 style="height:100%"></canvas></div><div t=b style="">B</div></div>
+            ,
+            .browser = "c=0,0,400,60 | a=0,0,60,60 | p=5,5,50,50 | b=60,0,10,60",
+        },
+        .{
+            .what = "in an item that has its own height",
+            .page =
+            \\<div t=c style="display:flex;height:60px"><div t=a style="height:50%"><canvas t=p width=20 height=20 style="height:100%"></canvas></div><div t=b style="">B</div></div>
+            ,
+            .browser = "c=0,0,400,60 | a=0,0,30,30 | p=0,0,30,30 | b=30,0,10,60",
+        },
+        .{
+            .what = "in an item that is not stretched",
+            .page =
+            \\<div t=c style="display:flex;height:60px;align-items:center"><div t=a style=""><canvas t=p width=20 height=20 style="height:100%"></canvas></div><div t=b style="">B</div></div>
+            ,
+            .browser = "c=0,0,400,60 | a=0,19,20,22 | p=0,19,20,20 | b=20,25,10,10",
+        },
+        .{
+            .what = "in an item of an item",
+            .page =
+            \\<div t=c style="display:flex;height:60px"><div t=a style="display:flex"><div t=d style=""><canvas t=p width=20 height=20 style="height:100%"></canvas></div></div><div t=b style="">B</div></div>
+            ,
+            .browser = "c=0,0,400,60 | a=0,0,60,60 | d=0,0,60,60 | p=0,0,60,60 | b=60,0,10,60",
+        },
+        .{
+            .what = "in an item of a row in a block in one",
+            .page =
+            \\<div t=c style="display:flex;height:60px"><div t=a style=""><div t=e style="display:flex;height:50%"><div t=d style=""><canvas t=p width=20 height=20 style="height:100%"></canvas></div></div></div><div t=b style="">B</div></div>
+            ,
+            .browser = "c=0,0,400,60 | a=0,0,30,60 | e=0,0,30,30 | d=0,0,30,30 | p=0,0,30,30 | b=30,0,10,60",
+        },
+        .{
+            .what = "in an item of a row that may have many lines",
+            .page =
+            \\<div t=c style="display:flex;flex-wrap:wrap;height:60px"><div t=a style=""><canvas t=p width=20 height=20 style="height:100%"></canvas></div><div t=b style="">B</div></div>
+            ,
+            .browser = "c=0,0,400,60 | a=0,0,20,60 | p=0,0,60,60 | b=20,0,10,60",
+        },
+        .{
+            .what = "in an item of a column",
+            .page =
+            \\<div t=c style="display:inline-flex;flex-direction:column;height:60px"><div t=a style="height:50%"><canvas t=p width=20 height=20 style="height:100%"></canvas></div><div t=b style="flex:1"><canvas t=q width=20 height=20 style="height:100%"></canvas></div></div>
+            ,
+            .browser = "c=0,0,30,60 | a=0,0,30,30 | p=0,0,30,30 | b=0,30,30,30 | q=0,30,30,30",
+        },
+        .{
+            .what = "a picture that is an item, in a container as wide as its contents",
+            .page =
+            \\<div t=c style="display:inline-flex;height:60px"><canvas t=p width=20 height=20 style=""></canvas><div t=b style="">B</div></div>
+            ,
+            .browser = "c=0,0,70,60 | p=0,0,60,60 | b=60,0,10,60",
+        },
+        .{
+            .what = "a picture that is an item with a percentage",
+            .page =
+            \\<div t=c style="display:inline-flex;height:60px;align-items:center"><canvas t=p width=20 height=20 style="height:50%"></canvas><div t=b style="">B</div></div>
+            ,
+            .browser = "c=0,0,40,60 | p=0,15,30,30 | b=30,25,10,10",
+        },
+        .{
+            .what = "a ratio and a height",
+            .page =
+            \\<div t=c style="float:left"><div t=a style="height:50px;aspect-ratio:2">A</div></div>
+            ,
+            .browser = "c=0,0,100,50 | a=0,0,100,50",
+        },
+        .{
+            .what = "a ratio and a height, less than the contents take",
+            .page =
+            \\<div t=c style="float:left"><div t=a style="height:10px;aspect-ratio:2">AAAA</div></div>
+            ,
+            .browser = "c=0,0,40,10 | a=0,0,40,10",
+        },
+        .{
+            .what = "a ratio and a percentage of a height",
+            .page =
+            \\<div t=c style="float:left;height:50px"><div t=a style="height:50%;aspect-ratio:2;padding:2px;box-sizing:border-box">A</div></div>
+            ,
+            .browser = "c=0,0,50,50 | a=0,0,50,25",
+        },
+        .{
+            .what = "a ratio in a row that is as wide as its contents",
+            .page =
+            \\<div t=c style="display:inline-flex;height:50px"><div t=a style="aspect-ratio:1">A</div><div t=b style="">B</div></div>
+            ,
+            .browser = "c=0,0,60,50 | a=0,0,50,50 | b=50,0,10,50",
+        },
+        .{
+            .what = "a ratio and a height in a row that is as wide as its contents",
+            .page =
+            \\<div t=c style="display:inline-flex"><div t=a style="height:40px;aspect-ratio:2">A</div><div t=b style="aspect-ratio:1;height:50%">B</div></div>
+            ,
+            .browser = "c=0,0,90,40 | a=0,0,80,40 | b=80,0,10,10",
+        },
+        .{
+            .what = "a ratio in a column that is as wide as its contents",
+            .page =
+            \\<div t=c style="display:inline-flex;flex-direction:column"><div t=a style="height:40px;aspect-ratio:2">A</div><div t=b style="">B</div></div>
+            ,
+            .browser = "c=0,0,80,50 | a=0,0,80,40 | b=0,40,80,10",
+        },
+    });
+}

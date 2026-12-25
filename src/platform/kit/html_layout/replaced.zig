@@ -68,7 +68,8 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, 
 /// `contentSize` of an item whose container has made its width, its height, or
 /// both (`width` and `height`, of its content box): the other one is its own, or
 /// follows by its ratio.
-pub noinline fn sizeOfItem(box: *const Box, own: ?platform.NaturalSize, cb_width: f64, cb_height: ?f64, extra_h: f64, extra_v: f64, width: ?f64, height: ?f64) struct { f64, f64 } {
+pub noinline fn sizeOfItem(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, cb_height: ?f64, extra_h: f64, extra_v: f64, width: ?f64, height: ?f64) struct { f64, f64 } {
+    if (width == null and height == null) return contentSize(box, own, cb_width, cb_height, extra_h, extra_v, false);
     var style = box.style.*;
     if (width) |w| {
         style.width = platform.LayoutLength.fixed(w + extra_h);

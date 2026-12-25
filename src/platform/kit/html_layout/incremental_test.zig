@@ -2523,7 +2523,9 @@ const Fuzz = struct {
     /// are put into them; 20: and what is taken out may be put back, now or after a
     /// read, half of it from another document, where it changed and nobody was
     /// told; 21: and a third of the blocks are list items, and a quarter of the
-    /// boxes have a least height above most of their contents').
+    /// boxes have a least height above most of their contents'; 22: and half of
+    /// the boxes that can be one are flex containers, of every kind, whose items
+    /// have factors, bases, orders and alignments).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -2748,7 +2750,53 @@ const Fuzz = struct {
             s.list_style_none = r.uintLessThan(u8, 4) == 0;
         }
         if (r.uintLessThan(u8, 4) == 0) s.min_height = LayoutLength.fixed(@floatFromInt(r.uintLessThan(u32, 60)));
+        if (self.version < 22) return s;
+        self.asContainer(&s);
+        self.asItem(&s);
         return s;
+    }
+
+    /// Half of the boxes that can be one are flex containers.
+    fn asContainer(self: *Fuzz, s: *LayoutStyle) void {
+        const r = self.rand;
+        if (s.display.box != .normal or (s.display.outer != .block and s.display.inner == .flow) or r.boolean()) return;
+        s.display.inner = .flex;
+        s.display.list_item = false;
+        s.flex_direction = r.enumValue(LayoutStyle.FlexDirection);
+        if (r.boolean()) s.flex_wrap = r.enumValue(LayoutStyle.FlexWrap);
+        if (r.boolean()) s.justify_content = self.alignment();
+        if (r.boolean()) s.align_items = self.alignment();
+        if (r.boolean()) s.align_content = self.alignment();
+        if (r.uintLessThan(u8, 3) == 0) s.column_gap = self.amount(20);
+        if (r.uintLessThan(u8, 3) == 0) s.row_gap = self.amount(20);
+    }
+
+    /// What a box says as an item, whatever it is in.
+    fn asItem(self: *Fuzz, s: *LayoutStyle) void {
+        const r = self.rand;
+        if (r.uintLessThan(u8, 3) == 0) s.flex_grow = ([_]f32{ 0.3, 1, 2 })[r.uintLessThan(usize, 3)];
+        if (r.uintLessThan(u8, 4) == 0) s.flex_shrink = ([_]f32{ 0, 0.3, 3 })[r.uintLessThan(usize, 3)];
+        if (r.uintLessThan(u8, 3) == 0) s.flex_basis = switch (r.uintLessThan(u8, 4)) {
+            0 => .{ .kind = .content },
+            1 => .{ .kind = .min_content },
+            else => self.amount(120),
+        };
+        if (r.uintLessThan(u8, 4) == 0) s.align_self = self.alignment();
+        if (r.uintLessThan(u8, 6) == 0) s.order = @as(i32, r.uintLessThan(u8, 4)) - 2;
+        if (r.boolean()) s.min_width = .{};
+        if (r.boolean()) s.min_height = .{};
+        if (r.uintLessThan(u8, 8) == 0) s.margin[r.uintLessThan(usize, 4)] = .{};
+        if (r.uintLessThan(u8, 12) == 0) s.visibility = .collapse;
+        if (r.uintLessThan(u8, 12) == 0) s.writing_mode = r.enumValue(LayoutStyle.WritingMode);
+    }
+
+    fn alignment(self: *Fuzz) platform.LayoutAlign {
+        return .{ .position = self.rand.enumValue(platform.LayoutAlign.Position), .safe = self.rand.uintLessThan(u8, 4) == 0 };
+    }
+
+    fn amount(self: *Fuzz, most: u32) LayoutLength {
+        const value: f64 = @floatFromInt(self.rand.uintLessThan(u32, most));
+        return if (self.rand.uintLessThan(u8, 3) == 0) LayoutLength.percentage(value) else LayoutLength.fixed(value);
     }
 
     /// What a new element of that name has besides a style.
@@ -3474,4 +3522,19 @@ test "fuzz rounds that differed only without the inserted element's style report
     try fuzzRound(0x946b36fdf9752650, 4);
     try fuzzRound(0x870029610bb44bb, 4);
     try fuzzRound(0x65ef452a382ebdb5, 4);
+}
+
+test "fuzz (version 22): flex containers in one another, rows and columns that wrap or not, whose items grow, shrink, are ordered, aligned and measured: every box is where the whole layout has it (GitHub #512)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x512);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 22, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
+}
+
+test "fuzz (version 22), of few changes: what a container keeps of its items is old once something in one of them is another one (GitHub #512)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1512);
+    for (0..60) |_| try fuzzRoundWith(prng.random().int(u64), 22, .{ .changes = 1 });
+}
+
+test "zz replay" {
+    try fuzzRoundWith(0x6e32c4e03ff16622, 16, .{});
+    try fuzzRoundWith(0x867f6e6bd84ad08a, 22, .{ .marks = true, .changes = 40 });
 }

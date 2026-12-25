@@ -200,7 +200,9 @@ pub fn layout(ctx: *block.Context, index: Index, level: *block.Midway, available
     const scratch = try ctx.scratch.enter();
     defer scratch.leave();
     const flex = try Flex.begin(ctx, index, scratch, level.child_available.width, level.child_available.height, level.child_available.baseline);
+    ctx.known = .{ .box = index, .width = flex.width, .height = flex.height };
     for (flex.items) |*item| try flex.sizeItem(item);
+    ctx.known = flex.known_before;
     try flex.flexLines(level, available);
     for (flex.items) |*item| if (flex.asksCross(item)) try flex.measure(item, flex.widthToMeasure(item));
     if (flex.finishLines(level, available)) return;
@@ -220,10 +222,12 @@ pub fn layout(ctx: *block.Context, index: Index, level: *block.Midway, available
 pub fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!block.Intrinsic {
     const scratch = try ctx.scratch.enter();
     defer scratch.leave();
-    const flex = try Flex.begin(ctx, index, scratch, null, knownHeight(ctx.tree, index), .first);
-    var widths: Widths = .{};
+    const style = ctx.tree.get(index).style;
     // How high a column may be before it goes on in another one beside it.
-    const highest = if (flex.axes.across or !flex.wraps) null else flex.height orelse flex.largestHeight(null);
+    const goes_on = style.flex_wrap != .nowrap and !Axes.of(style).across;
+    const flex = try Flex.begin(ctx, index, scratch, null, if (goes_on) block.definiteHeight(ctx, index) else null, .first);
+    const highest = if (goes_on) flex.height orelse flex.largestHeight(null) else null;
+    var widths: Widths = .{};
     for (flex.items) |*item| {
         const outer = try block.intrinsicOuter(ctx, item.box);
         if (flex.axes.across) {
@@ -261,9 +265,15 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     const tree = ctx.tree;
     const before = (tree.itemOf(index) orelse return false).*;
     const box = tree.get(index).*;
+    // One with a size of its own is asked for that each time (`Flex.contentsOf`),
+    // and one whose widths are of its height for each that it might have.
+    if (box.replaced != .no or before.widths_by_height) return false;
     if (!std.math.isNan(before.least)) {
+        const known = ctx.known;
+        ctx.known = .{ .box = index };
         const now = try block.intrinsicContent(ctx, index);
-        if (now.min != before.least or now.max != before.most) return false;
+        ctx.known = known;
+        if (tree.itemOf(index).?.widths_by_height or now.min != before.least or now.max != before.most) return false;
     }
     const measured = &before.measured;
     var offer: block.Available = .{ .width = box.cache.width, .height = block.numberOrNull(box.cache.height), .quirk_height = block.numberOrNull(box.cache.quirk_height), .baseline = box.more.asked };
@@ -291,17 +301,25 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     return true;
 }
 
-/// The height of the content box of `index`, for who asks how wide its contents
-/// are: its own, or the one that its container is to give it (box_tree.Item.
-/// known_height).
-fn knownHeight(tree: *const Tree, index: Index) ?f64 {
+/// Whether `index` is an item that is as high as the only line of a row, which has
+/// the height of its container (8.3 `stretch`, 9.4 step 8, 9.8 case 1).
+pub fn isStretched(tree: *const Tree, index: Index) bool {
     const box = tree.get(index);
-    const pad = style_mod.paddings(box.style, 0);
-    const border = box.border();
-    const frame = pad[top] + pad[bottom] + border[top] + border[bottom];
-    if (tree.itemOf(index)) |item| if (!std.math.isNan(item.known_height)) return @max(0, item.known_height - frame);
-    const own = style_mod.contentSize(box.style, box.style.height, null, style_mod.sizingExtra(box.style, pad, border, false)) orelse return null;
-    return style_mod.clamp(box.style, own, box.style.min_height, box.style.max_height, null, style_mod.sizingExtra(box.style, pad, border, false));
+    const style = box.style;
+    if (box.parent == box_tree.none or style.height.kind != .auto or box.out_of_flow.isPositioned()) return false;
+    const container = tree.get(box.parent);
+    if (!container.isFlexContainer() or container.style.flex_wrap != .nowrap or !Axes.of(container.style).across) return false;
+    if (style.margin[top].kind == .auto or style.margin[bottom].kind == .auto) return false;
+    return switch (alignOf(container.style, style).position) {
+        .normal, .auto, .stretch => true,
+        else => false,
+    };
+}
+
+/// 8.3: `align-self` of an item of `style`, and the container's `align-items` where
+/// that is `auto`.
+fn alignOf(container: *const LayoutStyle, style: *const LayoutStyle) platform.LayoutAlign {
+    return if (style.align_self.position == .auto) container.align_items else style.align_self;
 }
 
 /// The two widths, of the items so far.
@@ -379,6 +397,8 @@ const Flex = struct {
     automatic: f64 = 0,
     /// Which baseline the container is asked for.
     asked: box_tree.AskedBaseline,
+    /// `Context.known` as it was.
+    known_before: block.Known,
     /// Below the lowest margin edge of an item, from the content box's top.
     end: f64 = 0,
     /// What the item is offered that is asked something now. (`Available` is large,
@@ -409,6 +429,7 @@ const Flex = struct {
             .gap = if (axes.row) column_gap else row_gap,
             .line_gap = if (axes.row) row_gap else column_gap,
             .asked = asked,
+            .known_before = ctx.known,
             .offer = .{ .width = width orelse 0, .height = height },
         };
         var count: usize = 0;
@@ -466,10 +487,10 @@ const Flex = struct {
         return item;
     }
 
-    /// 8.3: `align-self`, and the container's `align-items` where that is `auto`.
+    /// 8.3: where it stands across its line.
     fn alignItem(self: *const Flex, style: *const LayoutStyle, item: *Item) void {
         const axes = self.axes;
-        const own = if (style.align_self.position == .auto) self.ctx.tree.get(self.index).style.align_items else style.align_self;
+        const own = alignOf(self.ctx.tree.get(self.index).style, style);
         item.safe = own.safe;
         const from_start = axes.cross_far == axes.cross_start_far;
         item.place = switch (own.position) {
@@ -563,9 +584,7 @@ const Flex = struct {
         item.asks = item.by_contents or block.isNamed(min) or block.isNamed(max) or block.growsWithContents(style) or
             (self.hasAutomaticMinimum(box) and !self.staysAbove(style, item, base.?));
         if (!item.asks or box.replaced != .no) return .nothing;
-        if (!across) return .height;
-        self.sayHeight(box, item);
-        return .widths;
+        return if (across) .widths else .height;
     }
 
     /// 4.5: a scroll container has no automatic least size, nor has one whose size
@@ -594,23 +613,13 @@ const Flex = struct {
         return style_mod.contentSize(style, if (across) style.width else style.height, self.definiteMain(), if (across) item.extra_width else item.extra_height);
     }
 
-    /// The height that `item` of a row is to have, as far as it is known, before it
-    /// is asked for its widths: the columns in it may go on beside one another
-    /// where it is that high.
-    fn sayHeight(self: *const Flex, box: *const Box, item: *const Item) void {
-        if (!box.isFlexContainer()) return;
-        const known = if (self.crossBefore(box, item)) |height| height + item.frame_height else nan;
-        const record = self.ctx.tree.itemOf(item.box).?;
-        if (box_tree.Item.same(record.known_height, known)) return;
-        record.known_height = known;
-        record.widths_hold = false;
-    }
-
     /// The cross size of `item`'s content box where that is definite before the
     /// lines have theirs (9.8 cases 1 and 3): its own, or that of the only line.
     fn crossBefore(self: *const Flex, box: *const Box, item: *const Item) ?f64 {
         const style = box.style;
         if (self.axes.across) {
+            // (Asked how wide its contents are, the container has no height yet.)
+            if (self.width == null) return block.definiteHeight(self.ctx, item.box);
             const own = style_mod.contentSize(style, style.height, self.height, item.extra_height) orelse stretched: {
                 if (!item.stretches or self.wraps) return null;
                 break :stretched @max(0, (self.height orelse return null) - item.margin[top] - item.margin[bottom] - item.frame_height);

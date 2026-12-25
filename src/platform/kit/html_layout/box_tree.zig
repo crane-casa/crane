@@ -464,18 +464,18 @@ pub const Static = struct {
 /// same its container is not laid out again (`flex.answersAsBefore`).
 pub const Item = struct {
     /// How wide its contents are at the least and at the most (CSS Sizing 3 5.1:
-    /// `block.intrinsicContent`), for the height that it was to have as far as
-    /// that was known (`known_height`).
+    /// `block.intrinsicContent`).
     least: f64 = nan,
     most: f64 = nan,
+    /// Whether they are of how high it is to be, as a picture's in it that has a
+    /// percentage of that, and the height that it was to have when that was asked
+    /// (`block.definiteHeight`).
+    widths_by_height: bool = false,
+    widths_height: f64 = nan,
     /// Whether nothing in it is another one since that was asked, and since it was
     /// measured.
     widths_hold: bool = false,
     measure_holds: bool = false,
-    /// The height of its border box that its container will give it, said before it
-    /// is asked for its widths: they may be of that (a column that wraps, an
-    /// aspect ratio).
-    known_height: f64 = nan,
     /// Its last measure: in what and at which width it was made, and what it came
     /// to.
     measured: Measure = .{},
@@ -526,7 +526,6 @@ pub const Item = struct {
     /// The heights that its contents came to: with the floats in it, and the end of
     /// what is in the flow and of its lines (`ContentEnd`).
     pub const Contained = struct { height: f64 = nan, end: ContentEnd = .{ .all = 0, .lines = 0 } };
-
 };
 
 /// How far the text of a control goes, from its content box's origin
@@ -1970,6 +1969,9 @@ pub const Builder = struct {
     /// the same made here.
     fn takeOffered(self: *Builder, offered: *Offered, child: LayoutNode, parent: Index) Allocator.Error!?Index {
         const at = (try offered.find(self.reader.scratch, self.tree, child)) orelse return null;
+        // One that floats is none in a flex container, and was none where that was.
+        const kept = self.tree.get(offered.entries.items[at].box);
+        if (kept.style.float != .none and !kept.out_of_flow.isPositioned() and kept.out_of_flow.isFloat() == self.tree.get(parent).isFlexContainer()) return null;
         // Deeper in the tree than it was: an element around it that had
         // display: contents makes a box now.
         if (self.depth != self.level_depth + offered.entries.items[at].deeper and !self.standsHere(offered.entries.items[at].box)) return null;
