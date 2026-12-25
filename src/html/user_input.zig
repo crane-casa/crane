@@ -933,11 +933,11 @@ pub const Pointer = struct {
 // ============================================================================
 
 /// The element that a pointer put on `element` is over, at its in-view
-/// centre point offset by (`x`, `y`) CSS pixels: `element` itself, whatever
-/// lies over it, except for a frame, whose page has something at that point,
-/// and for an image with an image map: there the point is inside the image's
-/// box, and the first area of the map whose shape contains it is what the
-/// pointer is over (HTML 4.8.14 "image maps" processing model).
+/// centre point offset by (`x`, `y`) CSS pixels: what `element` has there
+/// (`insideAt`), or `element` itself, whatever lies over it. A frame's page has
+/// something at every point; and for an image with an image map the point is
+/// inside the image's box, and the first area of the map whose shape contains
+/// it is what the pointer is over (HTML 4.8.14 "image maps" processing model).
 ///
 /// Stated deviation, for the box's size without layout: the image's
 /// declared size (getBoundingClientRect, which reads the inline style), else
@@ -963,7 +963,7 @@ pub fn hitTest(element: *Instance, x: f64, y: f64) *Instance {
         }
         return element;
     }
-    if (!form_associated.isElementNamed(element, "img")) return element;
+    if (!form_associated.isElementNamed(element, "img")) return insideAt(element, x, y) orelse element;
     const map = imageMapOf(element) orelse return element;
     const size = imageSize(element, map);
     const point = [2]f64{ size[0] / 2 + x, size[1] / 2 + y };
@@ -973,6 +973,23 @@ pub fn hitTest(element: *Instance, x: f64, y: f64) *Instance {
         if (areaContains(n, point, size[0], size[1])) return n;
     }
     return element;
+}
+
+/// What of `element` is at that point: the button of a row, the rectangle of a
+/// drawing, a part of its shadow tree, or what a frame in it shows. Null where
+/// nothing of it is: what else is there does not take the pointer from the
+/// element that a client named, since where boxes are is an approximation.
+fn insideAt(element: *Instance, x: f64, y: f64) ?*Instance {
+    const document = nodeDocument(element) orelse return null;
+    const centre = pointer_point.centreOf(element) orelse return null;
+    const at = centre.plus(.{ .x = x, .y = y }).minus(pointer_point.viewportOrigin(document));
+    const hit = pointer_point.elementAt(document, at) orelse return null;
+    var above: ?*Instance = hit;
+    while (above) |one| {
+        if (one == element) return hit;
+        above = form_associated.flatParentOf(one) orelse focus.containerOf(one);
+    }
+    return null;
 }
 
 /// The size of `img`'s box, without layout (see `hitTest`).
