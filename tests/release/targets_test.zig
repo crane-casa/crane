@@ -287,7 +287,7 @@ test "what is kept free for a build is no less than the most that one of its kin
     const Held = struct { target: []const u8, program_mb: u64, library_mb: u64 };
     for ([_]Held{
         .{ .target = "linux-x86_64", .program_mb = 28_037, .library_mb = 20_823 },
-        .{ .target = "linux-arm64", .program_mb = 31_657, .library_mb = 32_500 },
+        .{ .target = "linux-arm64", .program_mb = 33_632, .library_mb = 32_566 },
         .{ .target = "macos-arm64", .program_mb = 25_691, .library_mb = 23_703 },
         .{ .target = "macos-x86_64", .program_mb = 14_519, .library_mb = 16_360 },
     }) |held| {

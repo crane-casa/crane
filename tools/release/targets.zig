@@ -47,18 +47,19 @@ pub const Target = struct {
     cpu: []const u8,
     run: Run,
     /// The memory that is kept free for the program's build, from its start to
-    /// its end (tools/release/phases.zig): the most that a process of it held,
-    /// a tenth more, in whole GB. What each holds is in the nightly's log
-    /// ("its largest process held"), which warns when it is more than this.
+    /// its end (tools/release/phases.zig): the most that a process of it held
+    /// and a twentieth more or a tenth, in whole GB. A GB too many has a library
+    /// wait for a program's end. What each holds is in the nightly's log ("its
+    /// largest process held"), which warns when it is more than this.
     /// The most is the step that optimizes the program as a whole at its link,
     /// with the counted profile (GitHub #790; docs/releasing.md). On the hosts
     /// that make nightlies it held, by 2026-12-25, in MB: linux-x86_64 28,037,
-    /// linux-arm64 31,657, macos-arm64 25,691, macos-x86_64 14,519. A Mac's
+    /// linux-arm64 33,632, macos-arm64 25,691, macos-x86_64 14,519. A Mac's
     /// program is made in one part since GitHub #1394 (kit_build.zig
     /// `linkTimeParts`), which takes longer and holds less than eight did.
     program_memory_gb: u64,
     /// The same for the library's build, which has no such step: its compile
-    /// writes the machine code itself. In that order: 20,823, 32,500, 23,703
+    /// writes the machine code itself. In that order: 20,823, 32,566, 23,703
     /// and 16,360.
     library_memory_gb: u64,
     /// Where qemu-user finds the target's C library: the directory holding
