@@ -810,10 +810,12 @@ fn mayPlay(element: *runtime.Instance) bool {
 
 /// The attribute change steps of `requiredExtensions` and `systemLanguage`, of
 /// any element of SVG: the animations of the document play now, or not, as they
-/// say.
+/// say, and the focus is looked at.
 fn conditionChanged(element: *runtime.Instance, _: []const u8, _: ?[]const u8, _: ?[]const u8, _: ?[]const u8) void {
     if (!isConnected(element)) return;
     const document = documentOf(element) orelse return;
+    // What has the focus may be drawn no more, and no style says so (html.focus `fixupWaits`).
+    style_engine.stylesStillMoved(document);
     const state = documentState(document, false) orelse return;
     var animations: std.ArrayListUnmanaged(*AnimationState) = .empty;
     const allocator = document.ctx.allocator;

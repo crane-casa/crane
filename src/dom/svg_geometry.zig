@@ -294,6 +294,89 @@ const Kind = enum {
     }
 };
 
+/// What `node` is to the drawing that it is in.
+fn kindIn(reader: NodeReader, node: *const NodeBase) Kind {
+    if (node.node_type != NodeBase.ELEMENT_NODE) return .none;
+    const name = reader.viewOf(node).name;
+    if (name.namespace != .svg) return .none;
+    const kind = Kind.names.get(name.local_name) orelse return .none;
+    return if (kind == .container and std.mem.eql(u8, name.local_name, "a") and textAround(reader, node) != null) .span else kind;
+}
+
+/// The `text` element that `node` is in, with nothing but parts of a text between them.
+fn textAround(reader: NodeReader, node: *const NodeBase) ?*NodeBase {
+    var at = node.parent_node;
+    while (at) |parent| : (at = parent.parent_node) {
+        if (parent.node_type != NodeBase.ELEMENT_NODE) return null;
+        const name = reader.viewOf(parent).name;
+        if (name.namespace != .svg) return null;
+        switch (Kind.names.get(name.local_name) orelse return null) {
+            .text => return parent,
+            .span => {},
+            else => if (!std.mem.eql(u8, name.local_name, "a")) return null,
+        }
+    }
+    return null;
+}
+
+/// Whether `node` is a part of the text that `holder`, a `text` element or a part of one, holds. A `textPath` in a `tspan` is none (11.8.1:
+/// it is no text content child element of that; so in all three browsers).
+fn isPartOf(reader: NodeReader, node: *const NodeBase, holder: *const NodeBase) bool {
+    if (kindIn(reader, node) != .span) return false;
+    if (!std.mem.eql(u8, reader.viewOf(node).name.local_name, "textPath")) return true;
+    const around = reader.viewOf(holder).name.local_name;
+    return std.mem.eql(u8, around, "text") or std.mem.eql(u8, around, "a");
+}
+
+/// Whether SVG draws such an element at all: of the symbols, one "that is instanced by a use element", and not the one that it is an
+/// instance of (5.5).
+fn mayBeDrawn(node: *const NodeBase, kind: Kind) bool {
+    return kind != .none and (kind != .symbol or useOf(node) != null);
+}
+
+/// Whether `node`, which is `kind`, is among what `holder`, the element around it, draws. `asks_languages` as in `svg_conditions.hold`.
+fn holds(reader: NodeReader, holder: *NodeBase, node: *const NodeBase, kind: Kind, asks_languages: *bool) bool {
+    return switch (kindIn(reader, holder)) {
+        .container, .svg, .symbol => kind != .span,
+        // Its instances, and none of its own children.
+        .use => node.parent_node != holder,
+        .@"switch" => kind != .span and svg_conditions.chosenOf(holder, asks_languages) == node,
+        .text, .span => isPartOf(reader, node, holder),
+        else => false,
+    };
+}
+
+/// Whether the drawings that `element` is in draw it, whatever its style and those around it say (style.engine `isRenderedForFocus` has those): what is in a
+/// `defs`, a `clipPath` or a gradient, a `symbol` itself, a `title` and what a condition or a `switch` leaves out are drawn nowhere, however they are styled
+/// (SVG 2 3.2, "never-rendered element"; 5.6), nor is HTML in a `foreignObject` there. An element in no drawing is held by none.
+///
+/// Blink and Gecko ask the box: one below a LayoutSVGHiddenContainer takes no focus, nor a frame that has NS_FRAME_IS_NONDISPLAY. Here it is the tree that says
+/// so, and says it only of an element that is asked about.
+///
+/// HTML that a script put into a drawing with no `foreignObject` around it, which no browser draws, is not looked for in a document that never had one: that
+/// would be a walk for each element of a page.
+pub fn isDrawable(element: *NodeBase) bool {
+    const reader = NodeReader.of(runtime.BrowserScope.ofInstance(element.instance())) orelse return true;
+    var asks_languages = false;
+    var at = element;
+    while (true) {
+        const view = reader.viewOf(at);
+        const is_svg = view.name.namespace == .svg;
+        if (!is_svg) if (at.getNodeDocument()) |document| if (!document.documentBits().foreign_objects_seen) return true;
+        const kind = if (is_svg) kindIn(reader, at) else .none;
+        if (is_svg and !(mayBeDrawn(at, kind) and svg_conditions.hold(view, at.instance(), &asks_languages))) return false;
+        var holder = style_engine.whatItIsIn(at) orelse return !is_svg or kind == .svg;
+        while (holder.node_type != NodeBase.ELEMENT_NODE) holder = style_engine.whatItIsIn(holder) orelse return !is_svg or kind == .svg;
+        const held = switch (kindIn(reader, holder)) {
+            // What begins there is none of the drawing around it (8.8).
+            .foreign_object => !is_svg or kind == .svg,
+            else => if (reader.viewOf(holder).name.namespace != .svg) !is_svg or kind == .svg else is_svg and holds(reader, holder, at, kind, &asks_languages),
+        };
+        if (!held) return false;
+        at = holder;
+    }
+}
+
 /// What `node` is for "find the non-container graphics elements" (SVG 2 5.13.2): one that holds others, one that is drawn by itself - a `use`
 /// element too, which is in the lists of what a rectangle has - or neither.
 pub fn roleOf(node: *const NodeBase) enum { container, graphics, other } {
@@ -715,15 +798,7 @@ pub const Drawing = struct {
         if (!mayBeDrawn(node, kind)) return null;
         if (node != self.svg) {
             const holder = svg_fragments.elementAbove(node) orelse return null;
-            const holds = switch (self.kindOf(holder)) {
-                .container, .svg, .symbol => true,
-                // Its instances, and none of its own children.
-                .use => node.parent_node != holder,
-                .@"switch" => svg_conditions.chosenOf(holder, &self.unsettled) == node,
-                .text, .span => self.isPartOf(node, holder),
-                else => false,
-            };
-            if (!holds) return null;
+            if (!holds(self.reader, holder, node, kind, &self.unsettled)) return null;
         }
         const held = (try self.styleOf(node)) orelse return null;
         defer held.release();
@@ -1059,11 +1134,7 @@ pub const Drawing = struct {
     };
 
     fn kindOf(self: *const Drawing, node: *const NodeBase) Kind {
-        if (node.node_type != NodeBase.ELEMENT_NODE) return .none;
-        const name = self.reader.viewOf(node).name;
-        if (name.namespace != .svg) return .none;
-        const kind = Kind.names.get(name.local_name) orelse return .none;
-        return if (kind == .container and std.mem.eql(u8, name.local_name, "a") and self.textAbove(node) != null) .span else kind;
+        return kindIn(self.reader, node);
     }
 
     /// The next child of `level` that is drawn, in the order that it is drawn or from the last one back.
@@ -1112,12 +1183,6 @@ pub const Drawing = struct {
     /// Whether `node`, or what is in it, is drawn there.
     fn isDrawn(self: *Drawing, node: *NodeBase, kind: Kind) Error!bool {
         return try self.standing(node, kind) != .away;
-    }
-
-    /// Whether SVG draws such an element at all: of the symbols, one "that is instanced by a use element", and not the one that it is an
-    /// instance of (5.5).
-    fn mayBeDrawn(node: *const NodeBase, kind: Kind) bool {
-        return kind != .none and (kind != .symbol or useOf(node) != null);
     }
 
     /// Whether what the conditional processing attributes of `node` ask holds.
@@ -1773,29 +1838,8 @@ pub const Drawing = struct {
     // Text (11)
     // ------------------------------------------------------------------------------------------------------------------------------------
 
-    /// The `text` element that `node` is in, with nothing but parts of a text between them.
     fn textAbove(self: *const Drawing, node: *const NodeBase) ?*NodeBase {
-        var at = node.parent_node;
-        while (at) |parent| : (at = parent.parent_node) {
-            if (parent.node_type != NodeBase.ELEMENT_NODE) return null;
-            const name = self.reader.viewOf(parent).name;
-            if (name.namespace != .svg) return null;
-            switch (Kind.names.get(name.local_name) orelse return null) {
-                .text => return parent,
-                .span => {},
-                else => if (!std.mem.eql(u8, name.local_name, "a")) return null,
-            }
-        }
-        return null;
-    }
-
-    /// Whether `node` is a part of the text that `holder`, a `text` element or a part of one, holds. A `textPath` in a `tspan` is none (11.8.1:
-    /// it is no text content child element of that; so in all three browsers).
-    fn isPartOf(self: *const Drawing, node: *const NodeBase, holder: *const NodeBase) bool {
-        if (self.kindOf(node) != .span) return false;
-        if (!std.mem.eql(u8, self.reader.viewOf(node).name.local_name, "textPath")) return true;
-        const around = self.reader.viewOf(holder).name.local_name;
-        return std.mem.eql(u8, around, "text") or std.mem.eql(u8, around, "a");
+        return textAround(self.reader, node);
     }
 
     /// The shape whose outline the `textPath` element `node` names (11.8.2 `href`: "a path or a basic shape"); null for none.
@@ -2516,7 +2560,7 @@ const TextCollector = struct {
             switch (child.node_type) {
                 NodeBase.TEXT_NODE, NodeBase.CDATA_SECTION_NODE => try self.addText(level.*, child),
                 // What is no part of a text is not rendered in it: a `title`, an element of a name that SVG has not (11.2, 5.10).
-                NodeBase.ELEMENT_NODE => if (self.drawing.isPartOf(child, level.node)) try self.enter(child, .span),
+                NodeBase.ELEMENT_NODE => if (isPartOf(self.drawing.reader, child, level.node)) try self.enter(child, .span),
                 else => {},
             }
         }
