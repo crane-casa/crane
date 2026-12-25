@@ -1370,6 +1370,15 @@ fn runsText(p: *const Page) ![]const u8 {
     return std.fmt.allocPrint(p.arena, "Crane runs every test {s}, the other browser{s} {s},", .{ try crane.text(p.arena), if (others == 1) "" else "s", try theirs.text(p.arena) });
 }
 
+/// Whether some figure here is of an even number of runs: there is no middle
+/// one of these, and `stats.median` takes the value half way between the two.
+fn evenRuns(p: *const Page) bool {
+    for (shown) |e| for (p.tests) |t| if (p.cell(e, t)) |c| {
+        if (c.ok > 0 and c.ok % 2 == 0) return true;
+    };
+    return false;
+}
+
 /// From which rounds the other browsers' figures are, where not all of them
 /// are of this one: how many tests of each, the browsers that agree together.
 fn writeFrom(w: W, p: *const Page) !void {
@@ -1433,7 +1442,7 @@ fn writeMethod(w: W, p: *const Page) !void {
         try html.text(w, c.host.cpu);
         try w.print(", {d} cores, ", .{c.host.cores});
         try html.text(w, c.host.os);
-        try w.writeAll(". A bar shows the middle run.</li>\n");
+        try w.print(". A bar shows the middle run{s}.</li>\n", .{if (evenRuns(p)) ", or the value half way between the middle two" else ""});
     }
     const all = if (p.engines.len > 2) try std.fmt.allocPrint(arena, "all {s} browsers", .{try countWord(arena, p.engines.len)}) else "both browsers";
     try w.print("<li><strong>Wall time</strong>, <strong>instructions</strong> and <strong>CPU cycles</strong> add up the tests that {s} finished. Every process of a browser counts.</li>\n<li><strong>Memory</strong> is what all processes of the browser hold when the test ends, shared program files left out.</li>\n", .{all});
