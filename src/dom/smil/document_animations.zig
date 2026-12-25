@@ -48,6 +48,12 @@
 //!   is the element's style too (`buildStyles`), and a class's is the class
 //!   that selectors match (`giveClasses`).
 //!
+//! - An <animateMotion> gives no attribute a value: it moves its target
+//!   (motion.zig). Which ones do, and where each is in time, is kept beside
+//!   the values (`DocumentState.motions`); the matrix is made when somebody
+//!   asks where the element is (dom.svg_geometry), because the path may be
+//!   that of another element, whose style it is made of.
+//!
 //! Lifetimes. The per-element states are their impls' (SVGAnimationElement
 //! owns an `AnimationState`, SVGSVGElement a `Timeline`), reached through
 //! the hooks the impls install. Elements are held weakly - a document's
@@ -92,6 +98,7 @@ const timed = @import("timed_element.zig");
 const animation_function = @import("animation_function.zig");
 const attribute_types = @import("attribute_types.zig");
 const css_values = @import("css_values.zig");
+const motion = @import("motion.zig");
 const svg_animation_values = @import("../svg_animation_values.zig");
 const svg_lengths = @import("../svg_lengths.zig");
 const effect_stack = @import("../animations/effect_stack.zig");
@@ -277,8 +284,8 @@ pub const LateBegin = struct {
 
 /// A document's SVG animation state, in its rare data: the outermost svg
 /// elements with a timeline, and the animated values computed last. `values`,
-/// `styles` and `computed` are each in the order of their targets' addresses
-/// (`entriesOf`).
+/// `styles`, `computed` and `motions` are each in the order of their targets'
+/// addresses (`entriesOf`).
 pub const DocumentState = struct {
     timelines: std.ArrayListUnmanaged(Link) = .empty,
     values: std.ArrayListUnmanaged(AnimatedValue) = .empty,
@@ -288,6 +295,8 @@ pub const DocumentState = struct {
     /// has one, lowest priority first. The style engine folds them over the
     /// target's style without SMIL (computedOverrideBlock).
     computed: std.ArrayListUnmanaged(ComputedLayer) = .empty,
+    /// The <animateMotion> elements that move their targets, lowest priority first at each.
+    motions: std.ArrayListUnmanaged(MotionLayer) = .empty,
     /// A hash of what `styles` declared at the last computation: a change
     /// re-keys the document's cached styles.
     style_signature: u64 = 0,
@@ -321,6 +330,7 @@ pub const DocumentState = struct {
         for (self.styles.items) |*style| style.block.deinit();
         self.styles.deinit(allocator);
         self.computed.deinit(allocator);
+        self.motions.deinit(allocator);
         self.classes.deinit(allocator);
     }
 };
@@ -340,6 +350,14 @@ pub const ComputedLayer = struct {
     /// The animation's simple-time fraction and iteration at the sample.
     fraction: f64,
     repeat: u32,
+};
+
+/// An <animateMotion> element that moves its target, at the sample (SVG
+/// Animations 2 2.15).
+pub const MotionLayer = struct {
+    target: Link,
+    animation: Link,
+    moment: motion.Moment,
 };
 
 fn documentState(document: *runtime.Instance, create: bool) ?*DocumentState {
@@ -684,10 +702,10 @@ pub fn attributeChanged(element: *runtime.Instance, local_name: []const u8, old_
 }
 
 /// The attributes that decide an animation's values: its target attribute
-/// (SVG Animations 2 2.6) and the animation value and addition attributes
-/// (2.10, 2.11).
+/// (SVG Animations 2 2.6), the animation value and addition attributes
+/// (2.10, 2.11), and a motion's own (2.15).
 fn isAnimationValueAttribute(local_name: []const u8) bool {
-    const names = [_][]const u8{ "attributeName", "attributeType", "to", "from", "by", "values", "calcMode", "keyTimes", "keySplines", "additive", "accumulate" };
+    const names = [_][]const u8{ "attributeName", "attributeType", "to", "from", "by", "values", "calcMode", "keyTimes", "keySplines", "additive", "accumulate", "path", "keyPoints", "rotate" };
     for (names) |name| {
         if (std.mem.eql(u8, local_name, name)) return true;
     }
@@ -1078,6 +1096,7 @@ fn recomputeValues(document: *runtime.Instance, state: *DocumentState) void {
     for (state.styles.items) |*style| style.block.deinit();
     state.styles.clearRetainingCapacity();
     state.computed.clearRetainingCapacity();
+    state.motions.clearRetainingCapacity();
     state.values_dirty = false;
     var attribute_candidates: std.ArrayListUnmanaged(AttributeCandidate) = .empty;
     defer {
@@ -1086,6 +1105,8 @@ fn recomputeValues(document: *runtime.Instance, state: *DocumentState) void {
     }
     var css_candidates: std.ArrayListUnmanaged(CssCandidate) = .empty;
     defer css_candidates.deinit(allocator);
+    var motion_candidates: std.ArrayListUnmanaged(MotionCandidate) = .empty;
+    defer motion_candidates.deinit(allocator);
     for (state.timelines.items) |link| {
         if (!link.isLive()) continue;
         const timeline = timelineOf(link.instance, false) orelse continue;
@@ -1098,8 +1119,10 @@ fn recomputeValues(document: *runtime.Instance, state: *DocumentState) void {
             const target = targetElement(animation) orelse continue;
             const view = element_data.of(animation.element) orelse continue;
             const kind = kindOf(view.name.local_name) orelse continue;
-            // TODO(animateMotion): no value of its own here yet.
-            if (kind == .animate_motion) continue;
+            if (kind == .animate_motion) {
+                motion_candidates.append(allocator, .{ .target = target, .source = timed_element, .time = time }) catch {};
+                continue;
+            }
             const attribute_name = view.findValue(null, "attributeName") orelse continue;
             // SVG Animations 2 2.6: "the implementation must first search
             // through the list of CSS properties for a matching property
@@ -1167,6 +1190,7 @@ fn recomputeValues(document: *runtime.Instance, state: *DocumentState) void {
         }
     }
     foldAttributes(allocator, state, attribute_candidates.items);
+    orderMotions(allocator, state, motion_candidates.items);
     const specified = splitComputed(allocator, state, css_candidates.items);
     var declared: std.ArrayListUnmanaged(Declared) = .empty;
     defer declared.deinit(allocator);
@@ -1181,6 +1205,53 @@ fn recomputeValues(document: *runtime.Instance, state: *DocumentState) void {
         }
     }.lessThan);
     buildStyles(document, state, declared.items);
+}
+
+/// An <animateMotion> that contributes, before they are in order.
+const MotionCandidate = struct { target: *runtime.Instance, source: *TimedElement, time: Time };
+
+fn orderMotions(allocator: Allocator, state: *DocumentState, candidates: []MotionCandidate) void {
+    sorting.stable(MotionCandidate, candidates, {}, struct {
+        fn lessThan(_: void, a: MotionCandidate, b: MotionCandidate) bool {
+            if (a.target != b.target) return @intFromPtr(a.target) < @intFromPtr(b.target);
+            return b.source.isHigherPriorityThan(a.source, a.time);
+        }
+    }.lessThan);
+    for (candidates) |candidate| {
+        const progress = candidate.source.calculateProgress(candidate.time);
+        state.motions.append(allocator, .{
+            .target = Link.to(candidate.target),
+            .animation = Link.to(AnimationState.fromTimed(candidate.source).element),
+            .moment = .{ .fraction = progress.fraction, .repeat = progress.repeat },
+        }) catch return;
+    }
+}
+
+/// Whether a motion moves any element of `document` now.
+pub fn hasMotions(document: *runtime.Instance) bool {
+    const state = documentState(document, false) orelse return false;
+    if (state.timelines.items.len == 0) return false;
+    if (state.values_dirty) recomputeValues(document, state);
+    return state.motions.items.len != 0;
+}
+
+/// The motions that move `element` of `document`, the lowest priority first: BORROWED until the animations next change.
+pub fn motionsOf(document: *runtime.Instance, element: *runtime.Instance) []const MotionLayer {
+    const state = documentState(document, false) orelse return &.{};
+    return entriesOf(MotionLayer, state.motions.items, element);
+}
+
+/// What the attributes of `layer`'s element say, but for its path (motion.Attributes): BORROWED from them.
+pub fn motionAttributes(layer: MotionLayer) ?motion.Attributes {
+    if (!layer.animation.isLive()) return null;
+    const view = element_data.of(layer.animation.instance) orelse return null;
+    const state = stateOf(layer.animation.instance) orelse return null;
+    return .{
+        .spec = valueAttributes(view),
+        .key_points = view.findValue(null, "keyPoints"),
+        .rotate = view.findValue(null, "rotate"),
+        .simple_duration_indefinite = state.timed.simpleDuration().isIndefinite(),
+    };
 }
 
 /// Whether `name` is a presentation attribute of the transform property.
@@ -1386,6 +1457,7 @@ fn layerValue(allocator: Allocator, layer: AttributeCandidate, below: ?[]const u
             const progress = layer.source.calculateProgress(layer.time);
             return svg_animation_values.animateTransformValue(allocator, view.findValue(null, "type"), &function, progress.fraction, progress.repeat, below);
         },
+        // It has no attribute to give a value to.
         .animate_motion => return null,
     }
 }
@@ -1446,7 +1518,15 @@ fn splitComputed(allocator: Allocator, state: *DocumentState, candidates: []CssC
 /// <animate> element) describe, for a target type with or without addition;
 /// null when the animation has no effect (SMIL Animation 3.4).
 fn animationFunction(allocator: Allocator, view: anytype, timed_element: *const TimedElement, supports_addition: bool) ?animation_function.Function {
-    return animation_function.Function.init(allocator, .{
+    return animation_function.Function.init(allocator, valueAttributes(view), .{
+        .supports_addition = supports_addition,
+        .simple_duration_indefinite = timed_element.simpleDuration().isIndefinite(),
+    }) catch null;
+}
+
+/// The animation value and addition attributes of an animation element, BORROWED from them.
+fn valueAttributes(view: anytype) animation_function.Spec {
+    return .{
         .values = view.findValue(null, "values"),
         .from = view.findValue(null, "from"),
         .to = view.findValue(null, "to"),
@@ -1456,10 +1536,7 @@ fn animationFunction(allocator: Allocator, view: anytype, timed_element: *const 
         .key_splines = view.findValue(null, "keySplines"),
         .additive = view.findValue(null, "additive"),
         .accumulate = view.findValue(null, "accumulate"),
-    }, .{
-        .supports_addition = supports_addition,
-        .simple_duration_indefinite = timed_element.simpleDuration().isIndefinite(),
-    }) catch null;
+    };
 }
 
 /// The animation value and addition attributes (SVG Animations 2 2.10, 2.11).
