@@ -828,6 +828,8 @@ fn writeDays(w: W, p: *const Page, s: *const Series, m: Measure) !void {
         try w.writeByte('.');
     }
     try writeNotCrane(w, p, s, slots);
+    // A change of the build is not the work of what landed that day.
+    if (dayFrom(s, report.countedFrom(p.rows.m))) |day| if (day > slots[0].?.day) try w.print(" Since {s} Crane is built with a count of how often each part of its code runs, so that day&rsquo;s step is the build&rsquo;s, not one change&rsquo;s.", .{try dayText(p.arena, day, false)});
     try w.print("</p>\n<div class=\"days\" style=\"--slots:{d}\"><div class=\"plot\">", .{slots.len});
 
     // The levels, and how far each one's name has to move off the other's.
@@ -881,11 +883,13 @@ fn monthsText(arena: Allocator, from: i64, to: i64) ![]const u8 {
     return std.fmt.allocPrint(arena, "{s} {d}", .{ last, b.y });
 }
 
-/// The day of the round from which each repeat of a test is a task of its own
-/// and is counted with its own clean-up (journal `own_tasks`, GitHub #762);
-/// null where the series has no such change.
-fn ownTasksDay(p: *const Page, s: *const Series) ?i64 {
-    const round = report.ownTasksFrom(p.rows.m) orelse return null;
+/// The day of the round `from`, from which on something of the series is
+/// another than before: that each repeat of a test is a task of its own and is
+/// counted with its own clean-up (`report.ownTasksFrom`, GitHub #762), or that
+/// Crane is built with a counted profile (`report.countedFrom`, GitHub #790).
+/// Null where the series has no such change.
+fn dayFrom(s: *const Series, from: ?u32) ?i64 {
+    const round = from orelse return null;
     for (s.rounds) |r| if (r.round == round) return r.day;
     return null;
 }
@@ -900,7 +904,7 @@ fn writeNotCrane(w: W, p: *const Page, s: *const Series, slots: []const ?*const 
         before = r;
     };
     const n = days.items.len;
-    const measured = if (ownTasksDay(p, s)) |day| if (day > slots[0].?.day) day else null else null;
+    const measured = if (dayFrom(s, report.ownTasksFrom(p.rows.m))) |day| if (day > slots[0].?.day) day else null else null;
     if (n == 0 and measured == null) return;
     var on: std.ArrayList(u8) = .empty;
     for (days.items, 0..) |day, i| try on.print(p.arena, "{s}{s}", .{ if (i == 0) "" else if (i + 1 == n) " and " else ", ", try dayText(p.arena, day, false) });
@@ -968,7 +972,8 @@ fn writeRounds(w: W, p: *const Page, s: *const Series, archive_href: []const u8)
         };
         try w.writeAll(".</p>");
     }
-    if (ownTasksDay(p, s) != null) try w.print("\n<p class=\"cap\">From round {d}L on, each repeat of a test is counted with its own clean-up, and no longer with a part of the warm-up&rsquo;s: a change in the way of measuring, not in Crane.</p>", .{report.ownTasksFrom(p.rows.m).?});
+    if (dayFrom(s, report.ownTasksFrom(p.rows.m)) != null) try w.print("\n<p class=\"cap\">From round {d}L on, each repeat of a test is counted with its own clean-up, and no longer with a part of the warm-up&rsquo;s: a change in the way of measuring, not in Crane.</p>", .{report.ownTasksFrom(p.rows.m).?});
+    if (dayFrom(s, report.countedFrom(p.rows.m)) != null) try w.print("\n<p class=\"cap\">From round {d}L on, Crane is built with a counted profile: its compiler is told how often each part of its code runs while pages do what pages do, as Chrome&rsquo;s is. None of the pages that were counted is a test here.</p>", .{report.countedFrom(p.rows.m).?});
     try w.writeAll("</details>\n");
 }
 
@@ -2544,6 +2549,25 @@ test "a browser's figure of another machine does not stand beside Crane's; one f
         const m = try report.build(a, recs.items);
         try expectSays(try textOf(a, try panelOf(try sectionOf((try render(a, .{ .linux = &m }, .{})).index_html, "round"), "t")), c[1]);
     }
+}
+
+test "the release got a counted profile between two days of the chart: the page says that this day's step is the build's" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var recs = try seriesOf(a, &december);
+    const after = try seriesOf(a, &.{.{ 27, "2026-12-24T10:00:00Z", 1500 }});
+    for (after.items) |*r| if (r.engine.name == .crane) {
+        r.engine.optimize = "root ReleaseSafe, Crane modules ReleaseSafe, C libraries ReleaseSafe, sanitize_c trap, libc malloc, counted profile";
+    };
+    try recs.appendSlice(a, after.items);
+    const m = try report.build(a, recs.items);
+    const progress = try sectionOf((try render(a, .{ .linux = &m }, .{})).index_html, "progress");
+    inline for (.{ "t", "m", "i", "c" }) |key| try expectSays(try textOf(a, try panelOf(progress, key)), "Since December 24 Crane is built with a count of how often each part of its code runs, so that day’s step is the build’s, not one change’s.");
+    try expectSays(try textOf(a, progress), "From round 27L on, Crane is built with a counted profile");
+    // A series that has one throughout, or not at all, has no such step.
+    const before = try report.build(a, (try seriesOf(a, &december)).items);
+    try testing.expect(!has((try render(a, .{ .linux = &before }, .{})).index_html, "each part of its code"));
 }
 
 test "the sections in their order, and how it is measured: the runs in words, the machine by its processor and never by its name or a path on it" {

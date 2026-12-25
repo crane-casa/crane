@@ -222,6 +222,10 @@ pub const Options = struct {
     /// so that the trace goes from Crane's code through the engine, its C++
     /// and what it compiled, and Crane's code again down to `main`.
     smoke_crash_script: bool = false,
+    /// `--smoke-crash=hot-check` (GitHub #790): a safety check fails in a
+    /// function that pages run all the time - what the release tool asks of
+    /// each program whose optimizer was told how often its blocks run.
+    smoke_crash_hot: bool = false,
     /// `--send-crash-report`: this process is the crash reporter (GitHub
     /// #129) - it sends the pending crash-log entries and exits. Started by
     /// the crash handler, or by a start that finds entries still pending;
@@ -1030,6 +1034,10 @@ pub fn parse(args: []const []const u8, bad: *[]const u8) OptionsError!Options {
         }
         if (std.mem.eql(u8, arg, "--smoke-crash=script")) {
             options.smoke_crash_script = true;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--smoke-crash=hot-check")) {
+            options.smoke_crash_hot = true;
             continue;
         }
         if (std.mem.eql(u8, arg, crash_report.reporter_switch)) {
