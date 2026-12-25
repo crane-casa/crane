@@ -47,6 +47,7 @@ fn collected(page: *Page) !void {
 /// The event loop's turns until the engine has nothing to do at once: what it answers when the loop asks how long it may wait, and its
 /// tasks when that is not at all.
 fn loopWaits(page: *Page) !void {
+    // counted wait: a round is a turn of the loop, and an engine that has more to do after 64 of them is the failure.
     for (0..64) |_| {
         while (engine.runEngineTasks(page.agent)) {}
         const delay = engine.nextEngineTaskDelay(page.agent) orelse return;
