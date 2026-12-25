@@ -831,13 +831,20 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
         .inline_level => try level.layoutLines(ctx, index),
         .blocks => level.flow = try layoutBlockChildren(ctx, index, &level.child_available, level.top_separated, &level.result.top),
         .items => try flex.layout(ctx, index, &level, &available),
-        .frames => {
-            level.content_height = level.child_available.height orelse 0;
-            try frames.layout(ctx, index, level.child_available.width, level.content_height);
-        },
-        .foreign => try foreign.layout(ctx, index, level.child_available.width, level.child_available.height orelse 0),
+        .frames, .foreign => try layoutInRoom(ctx, index, &level),
     }
     return level.finish(ctx, index, &available, mode);
+}
+
+/// The frames of a frameset, or what is in the foreignObjects of a drawing: in the room
+/// that the box has, which they make no larger. (No part of `layoutBlockLevel`: each
+/// level of a page has the frame of that on the stack.)
+noinline fn layoutInRoom(ctx: *Context, index: Index, level: *Midway) Allocator.Error!void {
+    const width = level.child_available.width;
+    const height = level.child_available.height orelse 0;
+    if (level.contents == .foreign) return foreign.layout(ctx, index, width, height);
+    level.content_height = height;
+    try frames.layout(ctx, index, width, height);
 }
 
 /// Whether box `index` answers from its last layout (`cacheHit`), if only with
