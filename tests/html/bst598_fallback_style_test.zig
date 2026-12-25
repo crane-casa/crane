@@ -6,7 +6,11 @@
 //!
 //! Held here: the fallback of a slot that shows other nodes, and everything in it, has no computed style, read before or not; it has one again
 //! when the last assigned node goes; and its CSS animations and transitions end and begin with that, as those of a host's child do that no
-//! slot takes, while an animation that script made goes on. (The animations' figures are Chrome 160's.)
+//! slot takes, while an animation that script made goes on.
+//!
+//! What the browsers do (this file's own scripts, run in them): Firefox 162 lists no declaration, as here and as the specification says;
+//! Chrome 160 lists the names, each with an empty value. The animations are Chrome's; Firefox lets them run. WebKit takes the slot for the
+//! parent of its fallback whatever it shows (Node::parentElementInComposedTree), so Safari gives a style (read in its code).
 const std = @import("std");
 const testing = std.testing;
 const helpers = @import("edges_node_holders_helpers.zig");
