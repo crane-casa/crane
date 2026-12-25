@@ -143,6 +143,7 @@ fn runThread(context: ?*anyopaque) callconv(.c) void {
     if (comptime builtin.is_test) if (stream.probe.before_run) |hold| hold.call(hold.context);
     ffi.v8_ScriptStream_Run(stream.native.?);
     parseStopped(stream);
+    if (comptime builtin.is_test) if (stream.probe.before_end) |hold| hold.call(hold.context);
 }
 
 /// `scriptStreamState` says from now on that the parse has stopped, so the agent's loop looks again. On the parse's thread: one wake, as
@@ -155,6 +156,8 @@ fn parseStopped(stream: *Stream) void {
 /// the loop that waits for it (tests/html/evt657_parsed_answer_test.zig). Nothing outside a test build.
 pub const Probe = if (builtin.is_test) struct {
     before_run: ?runtime.task_sink.Hold = null,
+    /// And once it has told the agent's loop that the parse has stopped: the thread has only its end left.
+    before_end: ?runtime.task_sink.Hold = null,
 } else struct {};
 
 /// An agent's streams (AgentRecord `script_streams`). Reached on the agent's

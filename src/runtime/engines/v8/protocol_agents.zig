@@ -1182,6 +1182,7 @@ const TestHooks = struct {
             @export(&postEngineTask, .{ .name = "crane_test_post_engine_task" });
             @export(&nextEngineTaskDelay, .{ .name = "crane_test_next_engine_task_delay" });
             @export(&holdScriptStreams, .{ .name = "crane_test_hold_script_streams" });
+            @export(&holdScriptStreamEnds, .{ .name = "crane_test_hold_script_stream_ends" });
         }
     }
 
@@ -1190,6 +1191,12 @@ const TestHooks = struct {
     fn holdScriptStreams(agent: *anyopaque, hold: ?*const runtime.task_sink.Hold) callconv(.c) void {
         const record = recordOf(@ptrCast(@alignCast(agent))) orelse return;
         record.script_streams.probe.before_run = if (hold) |h| h.* else null;
+    }
+
+    /// As `holdScriptStreams`, once its parse has stopped and the agent's loop knows.
+    fn holdScriptStreamEnds(agent: *anyopaque, hold: ?*const runtime.task_sink.Hold) callconv(.c) void {
+        const record = recordOf(@ptrCast(@alignCast(agent))) orelse return;
+        record.script_streams.probe.before_end = if (hold) |h| h.* else null;
     }
 
     fn dropNothing(_: ?*anyopaque) callconv(.c) void {}

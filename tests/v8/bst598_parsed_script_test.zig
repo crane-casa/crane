@@ -6,6 +6,7 @@
 //! - its agent's thread does not parse a text whose parse has ended;
 //! - the owner of a parse is told once that it has stopped, on the agent's turn, never after it let go of it, never after the agent's end; what it is told
 //!   with may begin and release parses;
+//! - nobody waits for the thread of a parse that has stopped: its owner is told, its script runs and its slot is another's before that thread has ended;
 //! - a parse that has stopped holds no slot of the process, however long its script waits, and no copy of its text; and the copies of the process's parses
 //!   stay under 16 MB together, but for a parse that Fetch waits for;
 //! - V8 reads the text that was pushed, though it begins with the byte order mark that V8 passes over;
@@ -21,6 +22,7 @@ const test_process = @import("test_process.zig");
 const script_stream = @import("v8").protocol_script_stream;
 
 extern fn crane_test_hold_script_streams(agent: *anyopaque, hold: ?*const runtime.task_sink.Hold) void;
+extern fn crane_test_hold_script_stream_ends(agent: *anyopaque, hold: ?*const runtime.task_sink.Hold) void;
 
 const hooks: engine.HostHooks = .{};
 const url = "https://example.test/script.js";
@@ -124,6 +126,8 @@ const Told = struct {
 const Gate = struct {
     agent: *engine.Agent,
     is_open: std.atomic.Value(bool) = .init(false),
+    /// Some thread was held until it gave up: the test waited for it.
+    gave_up: std.atomic.Value(bool) = .init(false),
     hold: runtime.task_sink.Hold = undefined,
 
     fn close(self: *Gate) void {
@@ -131,16 +135,23 @@ const Gate = struct {
         crane_test_hold_script_streams(self.agent, &self.hold);
     }
 
+    /// Their threads instead, once each has parsed its text and told the agent's loop.
+    fn closeEnds(self: *Gate) void {
+        self.hold = .{ .context = self, .call = wait };
+        crane_test_hold_script_stream_ends(self.agent, &self.hold);
+    }
+
     fn open(self: *Gate) void {
         self.is_open.store(true, .release);
         crane_test_hold_script_streams(self.agent, null);
+        crane_test_hold_script_stream_ends(self.agent, null);
     }
 
     fn wait(context: *anyopaque) void {
         const self: *Gate = @ptrCast(@alignCast(context));
         const waiting: give_up.Deadline = .default();
         while (!self.is_open.load(.acquire)) {
-            if (!waiting.on("the test to let the parse run")) return;
+            if (!waiting.on("the test to let the parse run")) return self.gave_up.store(true, .release);
             std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
         }
     }
@@ -315,6 +326,30 @@ test "the owner of a parse is told once that it has stopped, on the agent's turn
         try testing.expectEqual(@as(usize, 0), script_stream.liveStreams(page.agent));
     }
     try testing.expectEqual(@as(usize, 0), script_stream.slotsInUse());
+}
+
+test "nobody waits for the thread of a parse that has stopped" {
+    const page = try Page.open();
+    defer page.close();
+    var gate: Gate = .{ .agent = page.agent };
+    gate.closeEnds();
+    var streams: [5]?*engine.ScriptStream = @splat(null);
+    defer for (streams) |stream| if (stream) |one| engine.scriptStreamRelease(page.agent, one);
+    // (A release does wait, since the thread has the stream until it ends.)
+    defer gate.open();
+    // One more than the process parses at a time, each with its thread not ended.
+    for (&streams) |*stream| {
+        stream.* = try page.parse("globalThis.did = (globalThis.did | 0) + 1;");
+        try testing.expect(!gate.gave_up.load(.acquire));
+        try testing.expectEqual(@as(usize, 0), script_stream.slotsInUse());
+    }
+    var said: Said = .{};
+    for (streams) |stream| page.run(.{ .parsed = .{ .utf8 = "globalThis.did = (globalThis.did | 0) + 1;", .stream = stream.? } }, false, &said);
+    try testing.expectEqualStrings("", said.text());
+    const did = try page.read("String(did)");
+    defer testing.allocator.free(did);
+    try testing.expectEqualStrings("5", did);
+    try testing.expect(!gate.gave_up.load(.acquire));
 }
 
 test "nobody is told after the agent's end, and what an owner still has is a shell" {
