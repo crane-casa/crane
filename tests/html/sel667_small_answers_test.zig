@@ -1,0 +1,157 @@
+//! Small answers about style, scrolling and clips that differed from Chrome's and Firefox's (GitHub #1405).
+//!
+//! The functions are in sel667_small_answers.js, which a browser runs as it stands.
+const std = @import("std");
+const testing = std.testing;
+const platform = @import("platform");
+const helpers = @import("edges_node_holders_helpers.zig");
+
+fn answers(source: []const u8, expected: []const u8) !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(@embedFile("sel667_small_answers.js"));
+    const answer = try page.evaluate(source);
+    defer testing.allocator.free(answer);
+    try testing.expectEqualStrings(expected, answer);
+}
+
+fn styles() !void {
+    try answers("smallStyles()",
+        \\textarea: inline-block auto 0px text pre-wrap
+        \\img: inline clip content-box auto normal
+        \\canvas: inline clip content-box auto normal
+        \\video: inline clip content-box auto normal
+        \\audio: inline visible 0px auto normal
+        \\select: inline-block clip content-box default pre
+        \\option: block visible 0px default nowrap
+        \\label: inline visible 0px default normal
+        \\in a label: inline visible 0px default normal
+        \\a field in a label: inline-block clip 0px text normal
+        \\file: inline-block clip 0px default pre
+        \\marquee: inline-block hidden 0px auto nowrap
+    );
+}
+
+test "a textarea is an inline-block, a picture clips what is drawn in it, and a label, an option and a file field have the pointer and the lines of every browser" {
+    try helpers.onFreshThread(styles);
+}
+
+fn scrolls() !void {
+    try answers("smallScrolls()",
+        \\as wide: 200 200, 200 200, 200 200, 200 200, 200 200, 200 200
+        \\as wide, a part in view: 50 200, 50 200, 50 200, 50 200, 50 200, 50 200
+        \\as wide, before: 50 200, 50 200, 50 200, 50 200, 50 200, 50 200
+        \\as wide, in view: 50 200, 50 200, 50 200, 50 200, 50 200, 50 200
+        \\narrower: 190 200, 190 190, 190 190, 195 195, 195 195, 190 190
+        \\wider: 200 200, 200 200, 210 210, 205 205, 205 205, 200 200
+        \\wider, around it: 50 200, 50 200, 200 400, 50 300, 50 300, 50 200
+    );
+}
+
+test "scrollIntoView() brings a box to the edge of a scroller that is exactly as wide, and scrollIntoViewIfNeeded() to its middle" {
+    try helpers.onFreshThread(scrolls);
+}
+
+fn texts() !void {
+    try answers("smallTexts()",
+        \\a "" "" 4, b "" "" 3, c "" "" 1, d "zw" "zw" 2, e "w" "w" 1, f "before  after" "before  after" 15
+    );
+}
+
+test "innerText of an element in what content-visibility: hidden skips is empty" {
+    try helpers.onFreshThread(texts);
+}
+
+fn lines() !void {
+    try answers("smallLines()",
+        \\font: 20px serif: 0 one
+        \\font: 16px monospace: 0 one
+        \\font: 13.3333px Arial: 0 one
+        \\font: 40px sans-serif: 0 one
+        \\font: 20px/1.5 serif: 0 one
+        \\font: 20px/30px serif: 0 one
+        \\font: 0px serif: 0 one
+    );
+}
+
+test "a box of 10lh is as wide as ten lines are high, where the font says how high a line is" {
+    try helpers.onFreshThread(lines);
+}
+
+fn rootLines() !void {
+    try answers("smallRootLines()",
+        \\1lh 0, 0, 1rlh 0, 0, 2lh 0, 0, 2rlh 0, 0, rlh 0, 0
+    );
+}
+
+test "lh and rlh of a normal line height on the root are of its font, and of the initial one for the font and the line themselves" {
+    try helpers.onFreshThread(rootLines);
+}
+
+fn screen() !void {
+    try answers("smallScreen()",
+        \\true; width 0, height 0, availWidth 0, availHeight 0, availTop 0, availLeft 0, colorDepth 24, pixelDepth 24; true
+    );
+}
+
+test "the screen of a window whose frame has gone has no size" {
+    try helpers.onFreshThread(screen);
+}
+
+fn transforms() !void {
+    try answers("smallTransforms()",
+        \\view-box rect: 0px 0px; (150, 75); 150px 37.5px; 150px 37.5px
+        \\view-box viewBox: 0px 0px; (25, 25); 25px 12.5px; 25px 12.5px
+        \\view-box inner svg: 0px 0px; (40, 20); 40px 10px; 40px 10px
+        \\view-box g: 0px 0px; (150, 75); 150px 37.5px; 150px 37.5px
+        \\view-box empty g: 0px 0px; (150, 75); 150px 37.5px; 150px 37.5px
+        \\view-box in defs: 0px 0px; (150, 75); 150px 37.5px; 150px 37.5px
+        \\view-box foreignObject: 0px 0px; (150, 75); 150px 37.5px; 150px 37.5px
+        \\fill-box rect: 0px 0px; (50, 30); 50px 15px; 50px 15px
+        \\fill-box viewBox: 0px 0px; (10, 5); 10px 2.5px; 10px 2.5px
+        \\fill-box inner svg: 0px 0px; (10, 5); 10px 2.5px; 10px 2.5px
+        \\fill-box g: 0px 0px; (50, 30); 50px 15px; 50px 15px
+        \\fill-box empty g: 0px 0px; (0, 0); 0px 0px; 0px 0px
+        \\fill-box in defs: 0px 0px; (10, 5); 10px 2.5px; 10px 2.5px
+        \\fill-box foreignObject: 0px 0px; (20, 10); 20px 5px; 20px 5px
+        \\stroke-box rect: 0px 0px; (55, 35); 55px 17.5px; 55px 17.5px
+        \\stroke-box viewBox: 0px 0px; (11, 6); 11px 3px; 11px 3px
+        \\stroke-box inner svg: 0px 0px; (10, 5); 10px 2.5px; 10px 2.5px
+        \\stroke-box g: 0px 0px; (50, 30); 50px 15px; 50px 15px
+        \\stroke-box empty g: 0px 0px; (0, 0); 0px 0px; 0px 0px
+        \\stroke-box in defs: 0px 0px; (10, 5); 10px 2.5px; 10px 2.5px
+        \\stroke-box foreignObject: 0px 0px; (20, 10); 20px 5px; 20px 5px
+        \\content-box rect: 0px 0px; (50, 30); 50px 15px; 50px 15px
+        \\content-box viewBox: 0px 0px; (10, 5); 10px 2.5px; 10px 2.5px
+        \\content-box inner svg: 0px 0px; (10, 5); 10px 2.5px; 10px 2.5px
+        \\content-box g: 0px 0px; (50, 30); 50px 15px; 50px 15px
+        \\content-box empty g: 0px 0px; (0, 0); 0px 0px; 0px 0px
+        \\content-box in defs: 0px 0px; (10, 5); 10px 2.5px; 10px 2.5px
+        \\content-box foreignObject: 0px 0px; (20, 10); 20px 5px; 20px 5px
+        \\border-box rect: 0px 0px; (55, 35); 55px 17.5px; 55px 17.5px
+        \\border-box viewBox: 0px 0px; (11, 6); 11px 3px; 11px 3px
+        \\border-box inner svg: 0px 0px; (10, 5); 10px 2.5px; 10px 2.5px
+        \\border-box g: 0px 0px; (50, 30); 50px 15px; 50px 15px
+        \\border-box empty g: 0px 0px; (0, 0); 0px 0px; 0px 0px
+        \\border-box in defs: 0px 0px; (10, 5); 10px 2.5px; 10px 2.5px
+        \\border-box foreignObject: 0px 0px; (20, 10); 20px 5px; 20px 5px
+    );
+}
+
+test "the computed transform and its origin of what is in a drawing are by its reference box" {
+    try helpers.onFreshThread(transforms);
+}
+
+fn clips() !void {
+    try answers("smallClips()",
+        \\objectBoundingBox objectBoundingBox: .##...../####..../####..../.##...../......../......../......../......../
+        \\userSpaceOnUse objectBoundingBox: .##...../####..../####..../.##...../......../......../......../......../
+        \\objectBoundingBox userSpaceOnUse: .##...../####..../####..../.##...../......../......../......../......../
+        \\userSpaceOnUse userSpaceOnUse: .##...../####..../####..../.##...../......../......../......../......../
+    );
+}
+
+test "a clipPath that another clips leaves the points of both in a box of the page" {
+    try helpers.onFreshThread(clips);
+}
