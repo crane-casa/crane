@@ -12,6 +12,10 @@
 //! had a whole trace from a program in which 63,203 functions of the engine
 //! shared one wrong entry (2026-12-24). On this page the engine's C++ calls
 //! the console, and the walk goes through C++ first.
+//!
+//! This reads names, which a stripped test program has not, and the suites are
+//! built so. tests/v8/rel1102_who_calls_a_native_function_test.zig asks the
+//! same of the engine without them.
 
 const std = @import("std");
 const builtin = @import("builtin");

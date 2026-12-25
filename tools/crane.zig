@@ -797,7 +797,8 @@ noinline fn smokeMergedChecks(values: [4]u8) u8 {
 /// to the end. The engine's compiled code has no entry. Where that calls the
 /// console, as for `console.log(1)`, the table is never asked for the
 /// engine's C++, and the trace is whole in a program that describes all of it
-/// wrongly (tests/cli/rel1102_crash_page_test.zig).
+/// wrongly (tests/v8/rel1102_who_calls_a_native_function_test.zig,
+/// tests/cli/rel1102_crash_page_test.zig).
 ///
 /// The script has no function of its own: the frames of an interpreted call
 /// inside another have one return address, and a trace with several of them
