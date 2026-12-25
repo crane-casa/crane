@@ -219,7 +219,7 @@ pub const Tree = struct {
         try tree.nodes.append(arena, .{ .source = .{ .node = document }, .role = .RootWebArea, .native_role = .RootWebArea, .has_layout = true });
         try tree.by_node.put(arena, document, 0);
         try tree.collectLabelTargets(bridge.getNodeBase(document).?);
-        try tree.addChildren(0, document, .{});
+        try tree.addChildren(0, document, &.{});
         return tree;
     }
 
@@ -289,9 +289,12 @@ pub const Tree = struct {
         pseudo: PseudoKind,
     };
 
+    // `addChildren` and `addNodeChild` call each other for each level of the page, up to `max_depth`: what one of them has on the
+    // stack is there a thousand times. So what is done for one node alone is done in functions of its own.
+
     /// Add `dom`'s children to object `owner` (an object in the tree),
     /// flattening those not in the tree into it.
-    fn addChildren(self: *Tree, owner: Index, dom: *Instance, inherited: Inherited) anyerror!void {
+    fn addChildren(self: *Tree, owner: Index, dom: *Instance, inherited: *const Inherited) anyerror!void {
         const base = bridge.getNodeBase(dom) orelse return;
         if (base.node_type == NodeBase.ELEMENT_NODE) {
             // An image with a map: its areas are its children
@@ -301,16 +304,8 @@ pub const Tree = struct {
             // Children of frames are never part of layout (AddNodeChildren).
             if (isFrame(dom)) return;
         }
-        // A menu-list select's options are in its pop-up (Blink: the UA
-        // shadow tree's picker, role MenuListPopup), kept in the tree while
-        // the pop-up is closed ("keep structure of <select size=1>").
-        // Crane has no UA shadow tree: the pop-up is a nodeless object.
-        var into = owner;
-        if (base.node_type == NodeBase.ELEMENT_NODE and isHtml(dom) and eq(localName(dom), "select") and usesMenuList(dom)) {
-            into = @intCast(self.nodes.items.len);
-            try self.nodes.append(self.arena, .{ .source = .{ .nodeless = 0 }, .parent = owner, .role = .MenuListPopup, .native_role = .MenuListPopup, .has_layout = true });
-            try self.nodes.items[owner].children.append(self.arena, into);
-        }
+        const pop_up = base.node_type == NodeBase.ELEMENT_NODE and isHtml(dom) and eq(localName(dom), "select") and usesMenuList(dom);
+        const into = if (pop_up) try self.addPopUp(owner) else owner;
         var children: std.ArrayListUnmanaged(Child) = .empty;
         try self.flatChildren(dom, &children);
         for (children.items) |child| switch (child) {
@@ -323,6 +318,17 @@ pub const Tree = struct {
                 if (self.names.ownerOf(owned) == dom) try self.addNodeChild(owner, owned, inherited, true);
             }
         }
+    }
+
+    /// A menu-list select's options are in its pop-up (Blink: the UA
+    /// shadow tree's picker, role MenuListPopup), kept in the tree while
+    /// the pop-up is closed ("keep structure of <select size=1>").
+    /// Crane has no UA shadow tree: the pop-up is a nodeless object.
+    noinline fn addPopUp(self: *Tree, owner: Index) !Index {
+        const index: Index = @intCast(self.nodes.items.len);
+        try self.nodes.append(self.arena, .{ .source = .{ .nodeless = 0 }, .parent = owner, .role = .MenuListPopup, .native_role = .MenuListPopup, .has_layout = true });
+        try self.nodes.items[owner].children.append(self.arena, index);
+        return index;
     }
 
     /// The areas of the map an <img usemap> names, each an AXImageMapLink:
@@ -381,19 +387,31 @@ pub const Tree = struct {
 
     /// AddNodeChild: an object for `dom` under `owner`, or its children in
     /// its place when it is not in the tree.
-    fn addNodeChild(self: *Tree, owner: Index, dom: *Instance, inherited: Inherited, from_owns: bool) anyerror!void {
+    fn addNodeChild(self: *Tree, owner: Index, dom: *Instance, inherited: *const Inherited, from_owns: bool) anyerror!void {
+        var next: Inherited = undefined;
+        const into = (try self.addObject(owner, dom, inherited, from_owns, &next)) orelse return;
+        const in_canvas = self.in_canvas;
+        self.in_canvas = in_canvas or isCanvas(dom);
+        defer self.in_canvas = in_canvas;
+        try self.addChildren(into, dom, &next);
+        if (into != owner) try self.childrenAdded(into);
+    }
+
+    /// `addNodeChild`'s object for `dom`, without what is in it. Answers where that goes: into the object, or into `owner` when it is
+    /// not in the tree; null for a node that has none, a text or one that is left out. `next` is what the children inherit.
+    noinline fn addObject(self: *Tree, owner: Index, dom: *Instance, inherited: *const Inherited, from_owns: bool, next: *Inherited) anyerror!?Index {
         // An owned node is its owner's child, not its natural parent's.
-        if (!from_owns and self.names.ownerOf(dom) != null) return;
-        if (inherited.depth >= max_depth) return;
-        const base = bridge.getNodeBase(dom) orelse return;
+        if (!from_owns and self.names.ownerOf(dom) != null) return null;
+        if (inherited.depth >= max_depth) return null;
+        const base = bridge.getNodeBase(dom) orelse return null;
         const kind = base.node_type;
-        if (kind != NodeBase.ELEMENT_NODE and kind != NodeBase.TEXT_NODE and kind != NodeBase.CDATA_SECTION_NODE) return;
-        if (try self.pruned(dom)) return;
-        var object = try self.objectFor(dom, inherited);
+        if (kind != NodeBase.ELEMENT_NODE and kind != NodeBase.TEXT_NODE and kind != NodeBase.CDATA_SECTION_NODE) return null;
+        if (try self.pruned(dom)) return null;
+        var object = try self.objectFor(dom, inherited.*);
         object.parent = owner;
-        object.used_for_label = try self.usedForLabel(dom, &object, inherited);
+        object.used_for_label = try self.usedForLabel(dom, &object, inherited.*);
         const included = from_owns or !object.ignored or try self.ignoredButIncluded(dom, &object);
-        const next: Inherited = .{
+        next.* = .{
             .hidden_via_style = object.hidden_via_style,
             .parent_role = object.role,
             .in_label = isHtml(dom) and eq(localName(dom), "label"),
@@ -408,9 +426,6 @@ pub const Tree = struct {
                 else => null,
             },
         };
-        const in_canvas = self.in_canvas;
-        defer self.in_canvas = in_canvas;
-        self.in_canvas = in_canvas or isCanvas(dom);
         if (!included) {
             // Kept for lookup only (Blink's cache has the object; the tree
             // does not).
@@ -419,22 +434,23 @@ pub const Tree = struct {
             try self.nodes.append(self.arena, object);
             // InsertChild: an object not in the tree gives its children to
             // the nearest ancestor that is.
-            if (kind == NodeBase.ELEMENT_NODE) try self.addChildren(owner, dom, next);
-            return;
+            return if (kind == NodeBase.ELEMENT_NODE) owner else null;
         }
         const index: Index = @intCast(self.nodes.items.len);
         try self.nodes.append(self.arena, object);
         try self.by_node.put(self.arena, dom, index);
         try self.nodes.items[owner].children.append(self.arena, index);
-        if (kind == NodeBase.ELEMENT_NODE) {
-            try self.addChildren(index, dom, next);
-            // A drawing that has nothing to read in it is an image, not a document of its own (ComputeFinalRoleForSerialization;
-            // w3c/svg-aam#12).
-            if (object.role == .SvgRoot and !self.hasSaidChild(index)) self.nodes.items[index].role = .Image;
-        } else if (!object.ignored and !self.in_canvas) {
-            try self.addInlineTextBoxes(index);
-        }
-        if (object.role == .LineBreak and !object.ignored) try self.addInlineTextBoxes(index);
+        if (kind == NodeBase.ELEMENT_NODE) return index;
+        if (!object.ignored and !self.in_canvas) try self.addInlineTextBoxes(index);
+        return null;
+    }
+
+    /// What is decided for the object of an element once its children are there.
+    noinline fn childrenAdded(self: *Tree, index: Index) !void {
+        // A drawing that has nothing to read in it is an image, not a document of its own (ComputeFinalRoleForSerialization;
+        // w3c/svg-aam#12).
+        if (self.nodes.items[index].role == .SvgRoot and !self.hasSaidChild(index)) self.nodes.items[index].role = .Image;
+        if (self.nodes.items[index].role == .LineBreak and !self.nodes.items[index].ignored) try self.addInlineTextBoxes(index);
     }
 
     /// Whether anything under object `index` is not ignored (UnignoredChildCountSlow).
@@ -1192,7 +1208,7 @@ pub const Tree = struct {
     /// - one that is hidden, or in what is hidden or inert, is ignored with
     ///   nothing in it (ShouldIgnoreForHiddenOrInert): the bullets of a menu
     ///   that is not open are not told.
-    fn addPseudoChild(self: *Tree, owner: Index, element: *Instance, kind: PseudoKind, inherited: Inherited) !void {
+    fn addPseudoChild(self: *Tree, owner: Index, element: *Instance, kind: PseudoKind, inherited: *const Inherited) !void {
         const computed_hold = (try style.computedStyle(element, kind.name())) orelse return;
         defer computed_hold.release();
         const computed = computed_hold.style;
