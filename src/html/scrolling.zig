@@ -263,15 +263,18 @@ fn distance(position: Align, from: f64, to: f64, start: f64, end: f64, enough: ?
             // height is less than scrolling box height, or element edge B is
             // outside scrolling box edge B and element height is greater than
             // scrolling box height: align element edge A with scrolling box edge
-            // A."
-            if ((near < 0 and length < size) or (far > size and length > size)) return near;
+            // A." The text has nothing for one that is as large as the box, which
+            // fits where its two edges are the box's: Chrome, Firefox and Safari
+            // put it there (WPT css/cssom-view/
+            // scrollIntoView-horizontal-partially-visible.html; GitHub #1405).
+            if ((near < 0 and length <= size) or (far > size and length >= size)) return near;
             // "If element edge A is outside scrolling box edge A and element
             // height is greater than scrolling box height, or element edge B is
             // outside scrolling box edge B and element height is less than
             // scrolling box height: align element edge B with scrolling box edge
             // B."
             if ((near < 0 and length > size) or (far > size and length < size)) return far - size;
-            // Inside the box already (or as tall as it): stay.
+            // Inside the box already: stay.
             return 0;
         },
         .if_needed => {
