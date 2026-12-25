@@ -483,6 +483,10 @@ pub const FrameTouched = struct {
     touched: *const fn (context: *anyopaque, navigable: u64) void,
 };
 
+/// Who opened a top-level traversable, by id: the navigable whose document did,
+/// and the tab that it is in - the same for a page's own, another for a frame's.
+pub const OpenedBy = struct { tab: u64, navigable: u64 };
+
 pub const BrowsingContext = struct {
     /// Allocator used for this context
     allocator: Allocator,
@@ -516,6 +520,12 @@ pub const BrowsingContext = struct {
     /// Whether the opener relationship has been disowned (§7.1)
     /// Set to true when noopener is used or relationship is severed.
     disowned: bool,
+
+    /// Who opened this top-level traversable, whatever becomes of `opener`: a
+    /// link with target=_blank gives its tab none, a page can give its own up.
+    /// Null for one that the host made. No script reads it: a host does (CDP's
+    /// openerId and openerFrameId).
+    opened_by: ?OpenedBy = null,
 
     /// Whether this is a popup browsing context (§7.1)
     /// True if created via window.open() with is_popup flag.
@@ -912,6 +922,7 @@ pub const BrowsingContext = struct {
         ctx.virtual_browsing_context_group_id = opener_ctx.getTop().virtual_browsing_context_group_id;
         ctx.cross_origin_isolation_mode = opener_ctx.getTop().cross_origin_isolation_mode;
         ctx.opener = opener_ctx;
+        ctx.opened_by = .{ .tab = opener_ctx.getTop().id, .navigable = opener_ctx.id };
         ctx.is_popup = is_popup_flag;
         // Step 9: "Set browsingContext's opener origin at creation to
         // opener's active document's origin."

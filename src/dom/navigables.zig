@@ -1176,6 +1176,10 @@ pub fn contentDocument(integration: *IFrameIntegration, container_document: *run
     // Step 1 of same origin-domain: one origin on both sides - the content
     // document inherited the container document's.
     if (container_record != null and container_record == record) return document;
+    // The same for two records of one opaque origin, a page's that was opened
+    // as a file and that of the document of its own blob (GitHub #1211): the
+    // navigation's origins, below, do not know which opaque one they are.
+    if (container_record) |container| if (record) |own| if (container.isSameOpaque(own)) return document;
     const container_domain = if (container_record) |r| r.domain else null;
     const document_domain = if (record) |r| r.domain else null;
     // Step 2.2: with both domains null, same origin-domain is exactly same

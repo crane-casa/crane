@@ -1187,6 +1187,7 @@ pub fn promptAnswered(allocator: Allocator, params: *FetchParams, options: HttpF
                     };
                 }
             }
+            if (prompt.source == .proxy) return unansweredProxyChallenge(allocator, request, prompt.response);
             return .{ .response = prompt.response };
         },
         .credentials => |credentials| {
@@ -1341,8 +1342,8 @@ pub fn httpNetworkOrCacheFetchFinish(allocator: Allocator, params: *FetchParams,
 /// response to the result of running HTTP-network-or-cache fetch given
 /// fetchParams." The prompt is `.prompt` (source proxy): a Basic
 /// `Proxy-Authenticate` challenge is asked of whoever can answer, and with
-/// nobody - there is no prompting UI - the 407 is handed on. Consumes
-/// `response`.
+/// nobody - there is no prompting UI - it ends as `unansweredProxyChallenge`.
+/// Consumes `response`.
 fn proxyAuthenticationRequired(allocator: Allocator, params: *FetchParams, response: *InternalResponse) HttpFetchError!HttpNetworkFinish {
     const request = params.request;
     // 16.1.
@@ -1357,8 +1358,23 @@ fn proxyAuthenticationRequired(allocator: Allocator, params: *FetchParams, respo
         response.deinit();
         return .{ .response = failed };
     }
-    const realm = (try basicChallengeRealmOf(allocator, &response.header_list, "Proxy-Authenticate")) orelse return .{ .response = response };
+    const realm = (try basicChallengeRealmOf(allocator, &response.header_list, "Proxy-Authenticate")) orelse return unansweredProxyChallenge(allocator, request, response);
     return .{ .prompt = .{ .response = response, .realm = realm, .source = .proxy } };
+}
+
+/// A 407 that nobody answered. For an http: URL it is the response, which the
+/// proxy gave in the site's place. For an https: URL it is a network error: it
+/// is the proxy's answer to CONNECT (network/curl_backend.zig), which is no
+/// response of the site's (RFC 9110 9.3.6) - or the site's own, which no site
+/// has a proxy's password to ask for. Chrome 160 fails the first with
+/// ERR_INVALID_AUTH_CREDENTIALS and the second with ERR_UNEXPECTED_PROXY_AUTH
+/// (net/http/http_network_transaction.cc, HandleAuthChallenge). Consumes
+/// `response`.
+fn unansweredProxyChallenge(allocator: Allocator, request: *const InternalRequest, response: *InternalResponse) HttpFetchError!HttpNetworkFinish {
+    if (!std.ascii.startsWithIgnoreCase(request.currentUrl(), "https:")) return .{ .response = response };
+    const failed = try internal_response.networkErrorWith(allocator, .invalid_auth_credentials);
+    response.deinit();
+    return .{ .response = failed };
 }
 
 /// HTTP-network-or-cache fetch step 15.2.2's "set request's body to the body

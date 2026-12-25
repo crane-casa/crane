@@ -8,7 +8,7 @@
 //! Frames the next key belonged to the click's.
 //!
 //! Each input is a task of its own, whose end asks whether an update is due (dom.script_timing
-//! `endInputTask`): the press that a rule names is drawn, and so is its release.
+//! `endDocumentTask`): the press that a rule names is drawn, and so is its release.
 //!
 //! The changes that these updates are for, by the way: tests/html/parse2_unneeded_updates_test.zig.
 
