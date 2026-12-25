@@ -148,7 +148,8 @@ fn readResult(instance: *runtime.Instance, internal: *InternalState) !runtime.JS
 }
 
 fn setDone(instance: *runtime.Instance, done: bool) void {
-    (instance.getState(State).own._internal orelse return).done = done;
+    const state = instance.stateAs(State) orelse return;
+    (state.own._internal orelse return).done = done;
 }
 fn setSource(instance: *runtime.Instance, source: ?*runtime.Instance) void {
     if (instance.getState(State).own._internal == null) return;
