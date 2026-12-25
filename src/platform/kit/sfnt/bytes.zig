@@ -1,5 +1,16 @@
 //! Big-endian reading over untrusted font data: every read is bounds-checked
 //! and a short read is `error.Corrupt` - a font is used whole or not at all.
+//!
+//! How the reading of a stranger's file fails, here and in every file of
+//! kit/sfnt: with an error, never with a trap. An overflow ends the process
+//! in the build that ships too (ReleaseSafe), which is right for a mistake of
+//! Crane's own and wrong for a number that somebody wrote into a font. So a
+//! sum, a difference or a product of a file's numbers is made in a type that
+//! holds whatever the file can say (u32 for a field of 8, 16 or 24 bits,
+//! usize or u64 for one of 32), what must not be less is compared before it
+//! is subtracted, and what is out of range is `error.Corrupt`. The fields of
+//! 24 bits are handed out as u32 for that reason. tests/platform/
+//! font_fuzz_test.zig changes the bytes of every kind of font.
 
 const std = @import("std");
 
@@ -51,7 +62,8 @@ pub const Reader = struct {
         return std.mem.readInt(i16, (try self.take(2))[0..2], .big);
     }
 
-    pub fn u24_(self: *Reader) Error!u24 {
+    /// A field of 24 bits, as a u32: a sum of it and another field fits.
+    pub fn u24_(self: *Reader) Error!u32 {
         return std.mem.readInt(u24, (try self.take(3))[0..3], .big);
     }
 

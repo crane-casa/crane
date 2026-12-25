@@ -13,6 +13,11 @@
 //! bitmap tables, kern, hdmx, VDMX, LTSH, gasp and VORG, and CFF charstrings,
 //! FDSelect and Private DICTs: an optional table OTS would fail passes here.
 //! Crane draws nothing, so a damaged optional table harms nothing.
+//!
+//! A table fails with an error, never with a trap (bytes.zig), and with no more
+//! work or memory than its own size asks for: a subtable that many records
+//! name is checked once, and so are the points of a glyph that many
+//! composites name.
 
 const std = @import("std");
 const sorting = @import("sorting");
@@ -331,7 +336,7 @@ fn checkPost(data: []const u8, num_glyphs: u16) Error!void {
         const length = data[s];
         if (s + 1 + length > data.len) return error.Corrupt;
         if (std.mem.indexOfScalar(u8, data[s + 1 ..][0..length], 0) != null) return error.Corrupt;
-        s += 1 + length;
+        s += 1 + @as(usize, length);
         strings += 1;
     }
     var i: usize = 0;
@@ -388,7 +393,8 @@ fn checkCmap(allocator: std.mem.Allocator, data: []const u8, num_glyphs: u16) Er
         if (@as(u64, h.offset) + h.length > data.len) return error.Corrupt;
     }
     // Overlap: identical ranges may repeat (a Unicode and a Windows
-    // subtable often share their data); any other overlap fails.
+    // subtable often share their data); any other overlap fails. A subtable
+    // is told by its offset, as its length stands in it.
     const Edge = struct {
         at: u64,
         start: u1,
@@ -398,14 +404,12 @@ fn checkCmap(allocator: std.mem.Allocator, data: []const u8, num_glyphs: u16) Er
     };
     var edges: std.ArrayList(Edge) = .empty;
     defer edges.deinit(allocator);
-    for (headers, 0..) |h, i| {
-        const end = @as(u64, h.offset) + h.length;
-        const repeated = for (headers[0..i]) |earlier| {
-            if (earlier.offset == h.offset and @as(u64, earlier.offset) + earlier.length == end) break true;
-        } else false;
-        if (repeated) continue;
+    var seen: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    defer seen.deinit(allocator);
+    for (headers) |h| {
+        if ((try seen.getOrPut(allocator, h.offset)).found_existing) continue;
         try edges.append(allocator, .{ .at = h.offset, .start = 1 });
-        try edges.append(allocator, .{ .at = end, .start = 0 });
+        try edges.append(allocator, .{ .at = @as(u64, h.offset) + h.length, .start = 0 });
     }
     sorting.stable(Edge, edges.items, {}, Edge.less);
     var open: i32 = 0;
@@ -418,49 +422,40 @@ fn checkCmap(allocator: std.mem.Allocator, data: []const u8, num_glyphs: u16) Er
     var full_rank: u8 = 0;
     var bmp: ?Subtable = null; // format 4
     var bmp_rank: u8 = 0;
+    seen.clearRetainingCapacity();
     for (headers) |h| {
+        // What OTS reads, and how good it is for a Unicode lookup: (3,0) is a
+        // symbol font's, and no lookup's.
+        const rank: u8 = switch (h.platform) {
+            0 => switch (h.format) {
+                4 => if (h.encoding == 3) 2 else if (h.encoding == 0 or h.encoding == 1) 1 else continue,
+                12 => if (h.encoding == 3 or h.encoding == 4) 1 else continue,
+                14 => if (h.encoding == 5) 0 else continue,
+                else => continue,
+            },
+            1 => if (h.encoding == 0 and h.format == 0) 0 else continue,
+            3 => switch (h.format) {
+                4 => if (h.encoding == 1) 3 else if (h.encoding == 0) 0 else continue,
+                12 => if (h.encoding == 10) 2 else continue,
+                13 => if (h.encoding == 10) 0 else continue,
+                else => continue,
+            },
+            else => continue,
+        };
         const sub = data[h.offset..][0..@intCast(if (h.length != 0) h.length else data.len - h.offset)];
-        switch (h.platform) {
-            0 => {
-                if ((h.encoding == 0 or h.encoding == 1 or h.encoding == 3) and h.format == 4) {
-                    try checkFormat4(sub, num_glyphs);
-                    const rank: u8 = if (h.encoding == 3) 2 else 1;
-                    if (rank > bmp_rank) {
-                        bmp = .{ .format = 4, .data = sub };
-                        bmp_rank = rank;
-                    }
-                } else if ((h.encoding == 3 or h.encoding == 4) and h.format == 12) {
-                    try checkFormat12(sub, num_glyphs);
-                    if (full_rank < 1) {
-                        full = .{ .format = 12, .data = sub };
-                        full_rank = 1;
-                    }
-                } else if (h.encoding == 5 and h.format == 14) {
-                    try checkFormat14(sub);
-                }
-            },
-            1 => if (h.encoding == 0 and h.format == 0) {
-                if (sub.len < 262) return error.Corrupt;
-            },
-            3 => switch (h.encoding) {
-                0, 1 => if (h.format == 4) {
-                    try checkFormat4(sub, num_glyphs);
-                    // (3,0) is a symbol font's: not a Unicode lookup.
-                    if (h.encoding == 1 and bmp_rank < 3) {
-                        bmp = .{ .format = 4, .data = sub };
-                        bmp_rank = 3;
-                    }
-                },
-                10 => if (h.format == 12) {
-                    try checkFormat12(sub, num_glyphs);
-                    full = .{ .format = 12, .data = sub };
-                    full_rank = 2;
-                } else if (h.format == 13) {
-                    try checkFormat13(sub, num_glyphs);
-                },
-                else => {},
-            },
-            else => {},
+        if (!(try seen.getOrPut(allocator, h.offset)).found_existing) switch (h.format) {
+            0 => if (sub.len < 262) return error.Corrupt,
+            4 => try checkFormat4(sub, num_glyphs),
+            12 => try checkFormat12(sub, num_glyphs),
+            13 => try checkFormat13(sub, num_glyphs),
+            else => try checkFormat14(sub),
+        };
+        if (h.format == 4 and rank > bmp_rank) {
+            bmp = .{ .format = 4, .data = sub };
+            bmp_rank = rank;
+        } else if (h.format == 12 and rank > full_rank) {
+            full = .{ .format = 12, .data = sub };
+            full_rank = rank;
         }
     }
     return .{ full, bmp };
@@ -618,7 +613,9 @@ fn checkFormat14(data: []const u8) Error!void {
 }
 
 /// The glyph `code_point` maps to through the face's Unicode subtables, or
-/// null (glyph 0, .notdef, is no glyph).
+/// null (glyph 0, .notdef, is no glyph, and neither is one that the face does
+/// not have: a format 4's delta, which OTS does not add, can lead to it, and
+/// FreeType reads such a character as one without a glyph).
 pub fn glyphFor(checked: Checked, code_point: u21) ?u16 {
     for (checked.cmap) |maybe| {
         const sub = maybe orelse continue;
@@ -627,7 +624,7 @@ pub fn glyphFor(checked: Checked, code_point: u21) ?u16 {
             else => if (code_point <= 0xFFFF) lookup4(sub.data, @intCast(code_point)) else null,
         };
         if (glyph) |g| {
-            if (g != 0) return g;
+            if (g != 0 and g < checked.num_glyphs) return g;
         }
     }
     return null;
@@ -687,7 +684,9 @@ fn checkLoca(data: []const u8, num_glyphs: u16, format: i16) Error!void {
 pub fn glyphData(glyf: []const u8, loca: []const u8, format: i16, glyph: u16) Error![]const u8 {
     const start: u32 = if (format == 0) @as(u32, try bytes.u16At(loca, 2 * @as(usize, glyph))) * 2 else try bytes.u32At(loca, 4 * @as(usize, glyph));
     const end: u32 = if (format == 0) @as(u32, try bytes.u16At(loca, 2 * (@as(usize, glyph) + 1))) * 2 else try bytes.u32At(loca, 4 * (@as(usize, glyph) + 1));
-    const length = end - start; // checkLoca: never decreasing
+    // Never less for one of the font's glyphs (checkLoca).
+    if (end < start) return error.Corrupt;
+    const length = end - start;
     if (length == 0) return glyf[0..0];
     if (start >= glyf.len or @as(u64, start) + length > glyf.len) return error.Corrupt;
     return glyf[start..][0..length];
@@ -704,10 +703,9 @@ const WE_HAVE_INSTRUCTIONS = 1 << 8;
 /// coordinates within its data, a composite's components in range and their
 /// nesting and point total at most 0xFFFF.
 fn checkGlyf(allocator: std.mem.Allocator, glyf: []const u8, loca: []const u8, num_glyphs: u16, format: i16) Error!void {
-    // One stack for every composite's components: a font's glyphs cost no
-    // allocation each.
-    var stack: std.ArrayList(Pending) = .empty;
-    defer stack.deinit(allocator);
+    // Made with the first composite: a font's glyphs cost no allocation each.
+    var points: Points = .{ .allocator = allocator, .glyf = glyf, .loca = loca, .format = format, .num_glyphs = num_glyphs };
+    defer points.deinit();
     for (0..num_glyphs) |i| {
         const glyph = try glyphData(glyf, loca, format, @intCast(i));
         if (glyph.len == 0) continue;
@@ -730,7 +728,7 @@ fn checkGlyf(allocator: std.mem.Allocator, glyf: []const u8, loca: []const u8, n
             _ = try simpleGlyph(glyph);
         } else {
             try compositeGlyph(glyph, num_glyphs);
-            try countComponentPoints(allocator, &stack, glyf, loca, format, glyph);
+            try points.count(@intCast(i));
         }
     }
 }
@@ -835,56 +833,111 @@ fn compositeGlyph(glyph: []const u8, num_glyphs: u16) Error!void {
     }
 }
 
-/// OTS TraverseComponentsCountingPoints: the components of a composite,
-/// nested, are at most 0xFFFF levels deep and add up to at most 0xFFFF
-/// points. Bounded here also in the work it does: a component graph that
-/// would make more visits than any font needs is Corrupt.
-const Pending = struct { glyph: u16, level: u32 };
+/// The glyphs that a composite names, one after the other.
+const Components = struct {
+    r: Reader,
+    ended: bool = false,
 
-fn countComponentPoints(allocator: std.mem.Allocator, stack: *std.ArrayList(Pending), glyf: []const u8, loca: []const u8, format: i16, root: []const u8) Error!void {
-    stack.clearRetainingCapacity();
-    try pushComponents(allocator, stack, root, 1);
-    var points: u32 = 0;
-    var visits: u32 = 0;
-    while (stack.pop()) |pending| {
-        visits += 1;
-        if (visits > 1 << 20) return error.Corrupt;
-        const data = try glyphData(glyf, loca, format, pending.glyph);
-        if (data.len == 0) continue;
-        if (data.len < 10) return error.Corrupt;
-        const contours = try bytes.i16At(data, 0);
-        if (contours <= -2) return error.Corrupt;
-        if (contours >= 0) {
-            if (contours > 0) {
-                const last_end = try bytes.u16At(data, 10 + 2 * (@as(usize, @intCast(contours)) - 1));
-                points += @as(u32, last_end) + 1;
-                if (points > 0xffff) return error.Corrupt;
-            }
-            continue;
-        }
-        if (pending.level > 0xffff) return error.Corrupt;
-        try pushComponents(allocator, stack, data, pending.level + 1);
+    fn init(glyph: []const u8) Error!Components {
+        return .{ .r = try Reader.at(glyph, 10) };
     }
-}
 
-fn pushComponents(allocator: std.mem.Allocator, stack: *std.ArrayList(Pending), glyph: []const u8, level: u32) Error!void {
-    var r = Reader.init(glyph);
-    try r.skip(10);
-    while (true) {
-        const flags = try r.u16_();
-        const component = try r.u16_();
-        try stack.append(allocator, .{ .glyph = component, .level = level });
-        try r.skip(if (flags & ARG_1_AND_2_ARE_WORDS != 0) 4 else 2);
+    fn next(self: *Components) Error!?u16 {
+        if (self.ended) return null;
+        const flags = try self.r.u16_();
+        const component = try self.r.u16_();
+        try self.r.skip(if (flags & ARG_1_AND_2_ARE_WORDS != 0) 4 else 2);
         if (flags & WE_HAVE_A_SCALE != 0) {
-            try r.skip(2);
+            try self.r.skip(2);
         } else if (flags & WE_HAVE_AN_X_AND_Y_SCALE != 0) {
-            try r.skip(4);
+            try self.r.skip(4);
         } else if (flags & WE_HAVE_A_TWO_BY_TWO != 0) {
-            try r.skip(8);
+            try self.r.skip(8);
         }
-        if (flags & MORE_COMPONENTS == 0) break;
+        self.ended = flags & MORE_COMPONENTS == 0;
+        return component;
     }
-}
+};
+
+/// OTS TraverseComponentsCountingPoints: the components of a composite, and
+/// theirs, add up to at most 0xFFFF points. OTS walks all that is below every
+/// composite and gives up at 0xFFFF levels, which is where a glyph that is
+/// among its own components ends. Here the points of each glyph are counted
+/// once, whoever names it: a file of a few kilobytes can name one glyph a
+/// trillion times, and what is still to be walked can grow past any memory.
+const Points = struct {
+    allocator: std.mem.Allocator,
+    glyf: []const u8,
+    loca: []const u8,
+    format: i16,
+    num_glyphs: u16,
+    /// Each glyph's points with those of its components, or one of the two
+    /// below. Empty until there is a composite.
+    of: []u32 = &.{},
+    /// The composites that are being counted, each a component of the one
+    /// before it: at most as many as there are glyphs.
+    open: std.ArrayList(Open) = .empty,
+
+    const unknown = std.math.maxInt(u32);
+    const counting = unknown - 1;
+    const Open = struct { glyph: u16, components: Components, points: u32 = 0 };
+
+    fn deinit(self: *Points) void {
+        self.allocator.free(self.of);
+        self.open.deinit(self.allocator);
+    }
+
+    /// Count the points of the composite `glyph`: Corrupt when it has too many,
+    /// or a component that is damaged.
+    fn count(self: *Points, glyph: u16) Error!void {
+        if (self.of.len == 0) {
+            self.of = try self.allocator.alloc(u32, self.num_glyphs);
+            @memset(self.of, unknown);
+        }
+        if (try self.known(glyph) != null) return;
+        while (true) {
+            const top = &self.open.items[self.open.items.len - 1];
+            const points = if (try top.components.next()) |component|
+                try self.known(component) orelse continue
+            else done: {
+                const ended = self.open.pop() orelse invariant.fail(@src(), "the composite whose components ended is not open");
+                self.of[ended.glyph] = ended.points;
+                if (self.open.items.len == 0) return;
+                break :done ended.points;
+            };
+            const parent = &self.open.items[self.open.items.len - 1];
+            parent.points += points;
+            if (parent.points > 0xffff) return error.Corrupt;
+        }
+    }
+
+    /// The points of `glyph`; or null, when it is a composite that nobody has
+    /// counted: it is the last of `open` now.
+    fn known(self: *Points, glyph: u16) Error!?u32 {
+        if (glyph >= self.num_glyphs) return error.Corrupt;
+        switch (self.of[glyph]) {
+            // It is among its own components.
+            counting => return error.Corrupt,
+            unknown => {},
+            else => |points| return points,
+        }
+        const data = try glyphData(self.glyf, self.loca, self.format, glyph);
+        var points: u32 = 0;
+        if (data.len > 0) {
+            if (data.len < 10) return error.Corrupt;
+            const contours = try bytes.i16At(data, 0);
+            if (contours <= -2) return error.Corrupt;
+            if (contours == -1) {
+                try self.open.append(self.allocator, .{ .glyph = glyph, .components = try .init(data) });
+                self.of[glyph] = counting;
+                return null;
+            }
+            if (contours > 0) points = @as(u32, try bytes.u16At(data, 10 + 2 * (@as(usize, @intCast(contours)) - 1))) + 1;
+        }
+        self.of[glyph] = points;
+        return points;
+    }
+};
 
 /// The top of glyph `glyph`'s outline, or null for an empty glyph. A
 /// composite's is its header's yMax (OTS adjusts only simple glyphs).

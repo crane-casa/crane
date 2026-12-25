@@ -21,7 +21,11 @@
 //!   Firefox on wpt.fyi.
 //!
 //! The decoded sfnt then goes through kit/sfnt's checks, as Blink runs OTS
-//! on woff2's output.
+//! on woff2's output. What those would refuse in any case is refused here
+//! where it cannot be written: as many tables as an sfnt's header cannot say,
+//! and a contour without a point.
+//!
+//! Reading and unpacking fail with an error, never with a trap (bytes.zig).
 
 const std = @import("std");
 const sorting = @import("sorting");
@@ -89,6 +93,8 @@ const Table = struct {
     /// Where the decoded table landed, once written.
     out_offset: u32 = 0,
     out_length: u32 = 0,
+    /// Its checksum, once a font's directory has asked for it.
+    checksum: ?u32 = null,
 };
 
 const Font = struct {
@@ -105,6 +111,9 @@ pub fn decode(allocator: std.mem.Allocator, data: []const u8, max_sfnt: u64) Err
     if (try r.u32_() != data.len) return error.Corrupt;
     const num_tables = try r.u16_();
     if (num_tables == 0) return error.Corrupt;
+    // One font's tables are what its header can say (writeOffsetTable); a
+    // collection's are those of all its fonts.
+    if (flavor != tag("ttcf") and num_tables >= sfnt.max_tables) return error.Corrupt;
     try r.skip(2); // reserved: a decoder MUST NOT reject a non-zero value
     const total_sfnt_size = try r.u32_();
     const compressed_length = try r.u32_();
@@ -142,6 +151,7 @@ pub fn decode(allocator: std.mem.Allocator, data: []const u8, max_sfnt: u64) Err
         src_offset = std.math.add(u32, src_offset, transform_length) catch return error.Corrupt;
         t.out_offset = 0;
         t.out_length = 0;
+        t.checksum = null;
     }
     const uncompressed_size = tables[tables.len - 1].src_offset + tables[tables.len - 1].src_length;
 
@@ -160,7 +170,7 @@ pub fn decode(allocator: std.mem.Allocator, data: []const u8, max_sfnt: u64) Err
         try fonts.ensureTotalCapacity(allocator, num_fonts);
         for (0..num_fonts) |_| {
             const count = try read255UShort(&r);
-            if (count == 0) return error.Corrupt;
+            if (count == 0 or count >= sfnt.max_tables) return error.Corrupt;
             const font_flavor = try r.u32_();
             if (r.remaining() < count) return error.Corrupt;
             const indices = try allocator.alloc(u16, count);
@@ -367,7 +377,10 @@ fn rebuild(allocator: std.mem.Allocator, out: *Output, tables: []Table, fonts: [
                     t.out_offset = @intCast(start);
                     t.out_length = @intCast(src.len);
                 } else if (t.tag == glyf_tag) {
-                    glyf_info = try reconstructGlyf(allocator, out, src, t, loca.?);
+                    const info = try reconstructGlyf(allocator, out, src, t, loca.?);
+                    // (A damaged font can have two tables of outlines.)
+                    if (glyf_info) |*earlier| earlier.deinit(allocator);
+                    glyf_info = info;
                 } else if (t.tag == loca_tag) {
                     // Written with its glyf, which comes first.
                     if (glyf_info == null) return error.Corrupt;
@@ -384,9 +397,12 @@ fn rebuild(allocator: std.mem.Allocator, out: *Output, tables: []Table, fonts: [
             }
         }
         for (entry_at[font_index].items) |entry| {
-            const t = tables[entry.index];
-            const data = out.list.items[t.out_offset..][0..t.out_length];
-            out.put32(entry.at + 4, sfnt.checksum(data));
+            const t = &tables[entry.index];
+            // The fonts of a collection share their tables: each is added up
+            // once, not for every font that names it.
+            const checksum = t.checksum orelse sfnt.checksum(out.list.items[t.out_offset..][0..t.out_length]);
+            t.checksum = checksum;
+            out.put32(entry.at + 4, checksum);
             out.put32(entry.at + 8, t.out_offset);
             out.put32(entry.at + 12, t.out_length);
         }
@@ -394,24 +410,29 @@ fn rebuild(allocator: std.mem.Allocator, out: *Output, tables: []Table, fonts: [
     // A single font's head.checkSumAdjustment (WOFF2 5); a collection's
     // fonts share tables, and kit/sfnt reads no checksum.
     if (collection_version == 0) {
+        // (Of two heads the last is the font's, sfnt.zig: the whole font is
+        // added up once.)
+        var head: ?Table = null;
         for (tables) |t| {
-            if (t.tag != head_tag or t.out_length < 12) continue;
-            const sum = sfnt.checksum(out.list.items);
-            out.put32(t.out_offset + 8, 0xB1B0AFBA -% sum);
+            if (t.tag == head_tag and t.out_length >= 12) head = t;
         }
+        if (head) |t| out.put32(t.out_offset + 8, 0xB1B0AFBA -% sfnt.checksum(out.list.items));
     }
 }
 
+/// The header of a font of `num_tables` tables, which are fewer than
+/// sfnt.max_tables: 16 times their number is a field of 16 bits.
 fn writeOffsetTable(out: *Output, flavor: u32, num_tables: usize) Error!void {
+    if (num_tables >= sfnt.max_tables) return error.Corrupt;
     const n: u16 = @intCast(num_tables);
-    var power: u32 = 1;
+    var power: u16 = 1;
     var log2: u16 = 0;
     while (power * 2 <= n) : (log2 += 1) power *= 2;
     try out.u32_(flavor);
     try out.u16_(n);
-    try out.u16_(@intCast(power * 16));
+    try out.u16_(power * 16);
     try out.u16_(log2);
-    try out.u16_(@intCast(@as(u32, n) * 16 - power * 16));
+    try out.u16_((n - power) * 16);
 }
 
 const GlyfInfo = struct {
@@ -512,26 +533,30 @@ fn reconstructGlyf(allocator: std.mem.Allocator, out: *Output, src: []const u8, 
             var total: u32 = 0;
             for (0..contours) |_| {
                 const count = try read255UShort(&n_points);
+                // The last point of a contour that has none is the one before
+                // it, or 0xFFFF for the first: the library writes it so, and
+                // OTS refuses both (tables.zig simpleGlyph).
+                if (count == 0) return error.Corrupt;
                 try contour_points.append(allocator, count);
                 total += count;
+                // The last point's number is a field of 16 bits.
+                if (total > 1 << 16) return error.Corrupt;
             }
             if (total > flags.remaining()) return error.Corrupt;
             const flag_bytes = try flags.take(total);
             try points.resize(allocator, total);
             glyphs.pos += try tripletDecode(flag_bytes, glyphs.data[glyphs.pos..], points.items);
             const instruction_size = try read255UShort(&glyphs);
-            if (total >= 1 << 27) return error.Corrupt;
             try out.u16_(contours);
             if (have_bbox) {
                 try out.write(try bboxes.take(8));
             } else {
                 try writeBbox(out, points.items);
             }
-            var end_point: i32 = -1;
+            var ended: u32 = 0;
             for (contour_points.items) |count| {
-                end_point += count;
-                if (end_point >= 65536) return error.Corrupt;
-                try out.u16_(@intCast(end_point));
+                ended += count;
+                try out.u16_(@intCast(ended - 1)); // 1 to 1 << 16 points
             }
             try out.u16_(instruction_size);
             try out.write(try instructions.take(instruction_size));
@@ -604,18 +629,12 @@ fn withSign(flag: u8, value: i32) i32 {
     return if (flag & 1 != 0) value else -value;
 }
 
-/// woff2's ComputeBbox, stored as Int16s.
+/// woff2's ComputeBbox, stored as Int16s: of one point or more.
 fn writeBbox(out: *Output, points: []const Point) Error!void {
-    var x_min: i32 = 0;
-    var y_min: i32 = 0;
-    var x_max: i32 = 0;
-    var y_max: i32 = 0;
-    if (points.len > 0) {
-        x_min = points[0].x;
-        x_max = points[0].x;
-        y_min = points[0].y;
-        y_max = points[0].y;
-    }
+    var x_min: i32 = points[0].x;
+    var y_min: i32 = points[0].y;
+    var x_max: i32 = points[0].x;
+    var y_max: i32 = points[0].y;
     for (points[1..]) |p| {
         x_min = @min(x_min, p.x);
         x_max = @max(x_max, p.x);

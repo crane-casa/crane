@@ -3,7 +3,8 @@
 //! ProcessTTF, ProcessTTC and ProcessGeneric), which Blink and Gecko run on
 //! every web font before using it. What OTS only warns about (a wrong
 //! searchRange, entrySelector or rangeShift, tables out of tag order, a tag
-//! that is not printable ASCII) is accepted here; what it fails, fails.
+//! that is not printable ASCII) is accepted here; what it fails, fails - with
+//! an error, never with a trap (bytes.zig).
 
 const std = @import("std");
 const sorting = @import("sorting");
@@ -49,6 +50,11 @@ pub const Face = struct {
 /// OTS rejects any file over 1 GiB "for sanity".
 pub const max_file = 1 << 30;
 
+/// A font has fewer tables than this: searchRange, a field of 16 bits, is 16
+/// times the largest power of 2 that is no more than their number. OTS fixes
+/// the three search fields and only warns; a number that has none, it fails.
+pub const max_tables = 1 << 12;
+
 /// The face whose offset table is at `offset` in `data` (0 for a single
 /// font): ProcessTTF's directory, then ProcessGeneric's checks of it.
 pub fn parseFace(allocator: std.mem.Allocator, data: []const u8, offset: u32) Error!Face {
@@ -58,9 +64,7 @@ pub fn parseFace(allocator: std.mem.Allocator, data: []const u8, offset: u32) Er
     const version = try r.u32_();
     if (!isSfntVersion(version)) return error.Corrupt;
     const num_tables = try r.u16_();
-    // searchRange is (largest power of 2 <= numTables) * 16, so numTables
-    // is at most 2^12; OTS fixes the three search fields and only warns.
-    if (num_tables == 0 or num_tables >= 4096) return error.Corrupt;
+    if (num_tables == 0 or num_tables >= max_tables) return error.Corrupt;
     try r.skip(6);
     const records = try allocator.alloc(Record, num_tables);
     defer allocator.free(records);
