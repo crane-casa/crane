@@ -459,6 +459,8 @@ fn youngOutOfOwnRoom() !void {
     var agent: Agent = undefined;
     try agent.init();
     defer agent.deinit();
+    // What the making of its realm left behind is no use of its room.
+    engine.requestGarbageCollection(agent.agent);
     // Half of that is its old generation's, and now there is nothing beside what it has.
     const held = crane_test_cage_budget_granted();
     try std.testing.expect(held - before >= 100 * mb);
@@ -606,7 +608,8 @@ test "busy agents whose budget is soon all promised, and would hold more than tw
             defer agent.deinit();
             _ = shared.made.fetchAdd(1, .acq_rel);
             made = true;
-            while (shared.made.load(.acquire) != agents) std.Thread.yield() catch {};
+            // (One that waits for the others here is as idle as one that is done.)
+            idleUntil(&agent, &shared.made, agents);
             try agent.expect("rested", busy_script);
             try std.testing.expectEqual(@as(u32, 0), agent.heard.limit_calls.load(.monotonic));
             _ = shared.done.fetchAdd(1, .acq_rel);
