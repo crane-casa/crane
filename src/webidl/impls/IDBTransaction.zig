@@ -254,8 +254,13 @@ pub fn call_commit(instance: *runtime.Instance) anyerror!void {
 
     // IDL commit step 1: only active; outstanding requests finish asynchronously.
     if (txn.state != .active) return error.InvalidStateError;
+    // "2. Run commit a transaction with this": what its requests do is done
+    // now, and their events come in their tasks.
     txn.state = .committing;
-    if (internal.task) |task| task.schedule() catch task.failScheduling();
+    if (internal.task) |task| {
+        task.commitAhead();
+        task.schedule() catch task.failScheduling();
+    }
 }
 
 /// Operation: abort
@@ -406,7 +411,7 @@ fn finishTransaction(instance: *runtime.Instance, abort: bool) !?bool {
                 // state. ConnectionTask still holds the unprocessed open
                 // operation, whose later database task will report error.
                 try dom.indexeddb.completeRequest(request, .jsUndefined, null);
-                dom.indexeddb.setRequestPending(request);
+                dom.indexeddb.setRequestDone(request, false);
             }
         }
     }
@@ -429,7 +434,12 @@ fn endEvent(instance: *runtime.Instance, did_throw: bool) !bool {
             try transaction.abort();
         }
     }
-    if (internal.task) |task| task.schedule() catch task.failScheduling();
+    if (internal.task) |task| {
+        // An upgrade that placed no request is complete with its event.
+        if (transaction.state == .inactive and !task.hasRequests()) transaction.state = .committing;
+        task.commitAhead();
+        task.schedule() catch task.failScheduling();
+    }
     return internal.aborted;
 }
 
@@ -480,7 +490,7 @@ fn enqueueRequest(instance: *runtime.Instance, source: *runtime.Instance, operat
     // queued, the work below - and its root - may already be gone.
     dom.indexeddb.setRequestTransaction(request, instance);
     dom.indexeddb.setRequestSource(request, source);
-    dom.indexeddb.setRequestPending(request);
+    dom.indexeddb.setRequestDone(request, false);
     // The work is the task's before the task is handed to its queue: a
     // closing worker's loop drops the task inside schedule(), and the drop
     // frees it with its pending work. A queue failure calls neither run nor
@@ -541,6 +551,29 @@ const TransactionTask = struct {
         root: engine.Owned,
         cursor_root: ?engine.Owned = null,
         operation: dom.indexeddb.Operation,
+        /// What came of it, executed before its task (`executeAhead`).
+        outcome: ?anyerror!void = null,
+
+        /// Whether a realm that it needs has ended, and it does nothing.
+        fn retired(self: *const Work) bool {
+            // No value is made in a realm that has ended (ED 6.2 / 6.7 use
+            // ! StructuredDeserialize and define no failure branch). The
+            // target realm is the request's (checked where its event is
+            // fired) or, for index population, the source's (below): this
+            // restates both.
+            if (!self.operation.target_realm.?.hasEngine()) return true;
+            // Cursor writes own their native source and never inspect the
+            // cursor wrapper. Other sources share the transaction's live
+            // realm; iteration additionally keeps the reused cursor's realm
+            // separately.
+            if (self.operation.cursor_write == null and !self.source_realm.hasEngine()) return true;
+            return if (self.cursor_realm) |cursor_realm| !cursor_realm.hasEngine() else false;
+        }
+
+        fn execute(self: *Work) anyerror!void {
+            return if (self.request) |request| dom.indexeddb.executeRequest(self.source, request, &self.operation) else dom.indexeddb.executeInternal(self.source);
+        }
+
         fn deinit(self: *Work) void {
             self.operation.deinit();
             if (self.cursor_root) |root| root.release();
@@ -557,7 +590,7 @@ const TransactionTask = struct {
         task.* = .{ .allocator = allocator, .instance = instance, .realm = instance.ctx, .backend = backend, .root = root };
         // ED 2.7.2: the Browser's server tells the transaction when it may
         // start - an earlier one finished, in any agent, on any thread.
-        backend.wake_hook = .{ .context = task, .call = wake };
+        backend.wake_hook = .{ .context = task, .call = wake, .page_ended = pageEnded };
         return task;
     }
     /// The server's wake, on this thread: try to start.
@@ -569,8 +602,9 @@ const TransactionTask = struct {
         if (self.queued or self.running or self.cancelled or self.finished) return;
         if (self.backend.state != .finished and !self.backend.canStart()) return;
         // Its commit is being written on the storage sequence: the job's
-        // task wakes this one when it is done (no task meanwhile).
-        if (self.backend.commitWriting()) return;
+        // task wakes this one when it is done (no task meanwhile, once every
+        // request had its event).
+        if (self.pending.items.len == 0 and self.backend.commitWriting()) return;
         if (!self.realm.hasEngine()) return;
         // A closing worker's loop drops a task before queueTask returns
         // (WorkerEventLoop.queueTask), and the drop's cancel can free this
@@ -625,7 +659,93 @@ const TransactionTask = struct {
             }
             return self.destroy();
         }
+        // ED 5.9 step 8.3 / 5.10 step 8.3: "If transaction's request list is
+        // empty, then run commit a transaction with transaction" - in the
+        // task of its last request's event.
+        self.commitAhead();
         if (self.pending.items.len != 0 or self.backend.state != .active) self.schedule() catch self.failScheduling();
+    }
+
+    /// Whether the transaction's request list has one left. An index that is
+    /// filled is not a request: no event comes for it.
+    fn hasRequests(self: *const TransactionTask) bool {
+        for (self.pending.items) |*work| if (work.request != null) return true;
+        return false;
+    }
+
+    /// ED 5.4 "commit a transaction", for one that is committing: every
+    /// request is placed, by commit() or by the end of its last one's event.
+    /// What it changes goes to the store in this very task - its requests
+    /// executed, their events still to come one by one in tasks of their own,
+    /// as they did - and the end of its page does not take it back: step 2
+    /// runs in parallel, and only step 2.5, which fires complete, is a task
+    /// of the page. So it is in the browsers, whose pages send it to the
+    /// process that keeps the database behind every request before it: Blink
+    /// as commit() is called and as the last event's dispatch ends
+    /// (IDBTransaction::commit, SetActive), Gecko (IDBTransaction::SendCommit,
+    /// OnRequestFinished) and WebKit (IDBTransaction::commitInternal,
+    /// autoCommit) the same. A transaction that waits for an earlier one
+    /// goes on once that is over (`wake`), or as its page ends
+    /// (`pageEnded`). Nothing for any other state, and once it is done.
+    fn commitAhead(self: *TransactionTask) void {
+        if (!self.commitsNext()) return;
+        // A cursor that moves on is what script holds, and moves in its task.
+        for (self.pending.items) |*work| if (work.operation.kind == .iterate_cursor and work.outcome == null) return;
+        self.commitNow();
+    }
+
+    /// Whether it is to be committed, and nobody is before it. One that only
+    /// read has nothing to keep.
+    fn commitsNext(self: *TransactionTask) bool {
+        return self.backend.state == .committing and self.backend.mode != .readonly and !self.backend.commitBegun() and self.backend.canStart();
+    }
+
+    fn commitNow(self: *TransactionTask) void {
+        if (!self.commitsNext()) return;
+        if (!self.executeAhead()) return;
+        // This agent's endpoint, told when the write is done - made only when
+        // the commit goes to the sequence, so a Browser with no profile
+        // directory makes none.
+        self.backend.writeCommit(if (self.backend.commitsOnSequence()) dom.indexeddb.endpointOf(self.realm) else null);
+    }
+
+    /// Execute every request that waits for its task, in order: ED 5.6 step
+    /// 5.2, whose step 5.6 is the task. The request has its result and is
+    /// not done before that. Whether all succeeded: a failure aborts the
+    /// transaction (step 5.3) in the task of the request that failed, after
+    /// the events before it.
+    fn executeAhead(self: *TransactionTask) bool {
+        if (self.pending.items.len == 0) return true;
+        if (!self.realm.hasEngine()) return false;
+        engine.runInRealm(self.realm, aheadSteps, self) catch return false;
+        for (self.pending.items) |*work| (work.outcome orelse return false) catch return false;
+        return true;
+    }
+
+    fn aheadSteps(data: ?*anyopaque) void {
+        const self: *TransactionTask = @ptrCast(@alignCast(data.?));
+        for (self.pending.items) |*work| {
+            if (work.outcome != null) continue;
+            if (work.retired()) {
+                // Not to be touched, and nobody hears of it.
+                work.outcome = {};
+                continue;
+            }
+            self.backend.beginRequestExecution() catch return;
+            const outcome = work.execute();
+            self.backend.endRequestExecution();
+            work.outcome = outcome;
+            outcome catch return;
+            if (work.request) |request| dom.indexeddb.setRequestDone(request, false);
+        }
+    }
+
+    /// Its page goes away (`dom.indexeddb.globalEnded`), its realm still
+    /// there: what it committed is kept, and anything else aborted.
+    fn pageEnded(context: *anyopaque) void {
+        const self: *TransactionTask = @ptrCast(@alignCast(context));
+        if (!self.cancelled and !self.finished) self.commitNow();
+        self.cancel();
     }
     fn failScheduling(self: *TransactionTask) void {
         // Q28: queue failure aborts; it must not run the queued steps on the
@@ -687,21 +807,12 @@ const TransactionTask = struct {
             try self.dispatch(request, true);
             return;
         }
-        if (!work.operation.target_realm.?.hasEngine()) {
-            // No value is made in a realm that has ended (ED 6.2 / 6.7 use
-            // ! StructuredDeserialize and define no failure branch). The
-            // target realm is the request's (checked above) or, for index
-            // population, the source's (checked below): this restates both.
-            return;
-        }
-        // Cursor writes own their native source and never inspect the
-        // cursor wrapper. Other sources share the transaction's live realm;
-        // iteration additionally keeps the reused cursor's realm separately.
-        if (work.operation.cursor_write == null and !work.source_realm.hasEngine()) return;
-        if (work.cursor_realm) |cursor_realm| if (!cursor_realm.hasEngine()) return;
-        try self.backend.beginRequestExecution();
-        const execution = if (work.request) |request| dom.indexeddb.executeRequest(work.source, request, &work.operation) else dom.indexeddb.executeInternal(work.source);
-        self.backend.endRequestExecution();
+        if (work.retired()) return;
+        const execution: anyerror!void = work.outcome orelse blk: {
+            try self.backend.beginRequestExecution();
+            defer self.backend.endRequestExecution();
+            break :blk work.execute();
+        };
         execution catch |err| {
             const request = work.request orelse return self.abortWith(err);
             // 5.6.5.3: an error after explicit commit aborts, regardless of an
@@ -712,7 +823,9 @@ const TransactionTask = struct {
             try self.dispatch(request, true);
             return;
         };
-        if (work.request) |request| try self.dispatch(request, false);
+        const request = work.request orelse return;
+        if (work.outcome != null) dom.indexeddb.setRequestDone(request, true);
+        try self.dispatch(request, false);
     }
     fn dispatch(self: *TransactionTask, request: *runtime.Instance, is_error: bool) !void {
         const realm = self.current.?.request_realm.?;
@@ -742,12 +855,15 @@ const TransactionTask = struct {
                 internal.aborted = true;
                 try self.backend.abortForError(error.AbortError);
             }
-            if (self.backend.state != .finished and self.pending.items.len == 0) self.backend.state = .committing;
+            // Step 8.3: "If transaction's request list is empty, then run
+            // commit a transaction with transaction."
+            if (self.backend.state != .finished and !self.hasRequests()) self.backend.state = .committing;
         }
     }
     fn abortWith(self: *TransactionTask, reason: anyerror) !void {
         const internal = (self.instance.stateAs(State) orelse return).own._internal orelse return;
-        if (self.backend.state == .finished) return;
+        // A commit that was begun is past aborting, whatever failed since.
+        if (self.backend.state == .finished or self.backend.commitBegun()) return;
         const exception = try makeException(self.instance, reason);
         keepException(self.instance, internal, exception, self.realm) catch |err| {
             runtime.gc.releaseOwned(exception);
@@ -760,7 +876,8 @@ const TransactionTask = struct {
         const self: *TransactionTask = @ptrCast(@alignCast(data.?));
         dom.indexeddb.databaseTaskStarted(&self.queued_task);
         self.queued = false;
-        self.cancel();
+        // A closing worker's: its loop ends before its realm does.
+        pageEnded(self);
     }
     fn cancel(self: *TransactionTask) void {
         const was_running = self.running;
@@ -771,6 +888,7 @@ const TransactionTask = struct {
             if (self.realm.hasEngine()) if (self.instance.getState(State).own._internal) |internal| {
                 if (internal.task == self) internal.task = null;
             };
+            // (A commit that was begun is past aborting, and is completed.)
             if (self.backend.state != .finished) self.backend.abortForError(error.AbortError) catch {};
             const root = self.root;
             self.root = null;

@@ -286,6 +286,8 @@ pub fn installHooks() void {
     // A document's unload or destruction, or a worker's end, closes the
     // connections made in it (IndexedDB 2.? connection).
     dom.unloading_cleanup.install(dom.indexeddb.environmentEnded);
+    // And its global's end ends what is going on in them.
+    dom.unloading_cleanup.installGlobalTeardown(dom.indexeddb.globalEnded);
 }
 
 /// An upgrade transaction of this factory's agent finished: its open
