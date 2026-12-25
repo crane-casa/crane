@@ -1151,7 +1151,7 @@ fn clampScroll(doc: *DocumentLayout, point: platform.Point) platform.Point {
     const max_x = @max(0, scroll_width - doc.frame.viewport.width);
     const max_y = @max(0, scroll_height - doc.frame.viewport.height);
     // A right-to-left page's run from 0 to the left (CSSOM View 1).
-    const min_x = if (fragments.scrollsToTheLeft(&doc.tree, doc.tree.root)) 0 - max_x else 0;
+    const min_x = if (fragments.scrollsTo(.left, &doc.tree, doc.tree.root)) 0 - max_x else 0;
     return .{ .x = std.math.clamp(point.x, min_x, min_x + max_x), .y = std.math.clamp(point.y, 0, max_y) };
 }
 

@@ -576,12 +576,15 @@ pub const Tree = struct {
     /// there it has no box of its own (CSS 2 9.2.1.1), though its rectangle and
     /// its fragments are as wide as the line.
     line_areas: std.AutoArrayHashMapUnmanaged(Index, platform.Rect) = .empty,
-    /// How far left each box's contents reach, by box, from its border box's
-    /// origin (fragments.leftReach), while `Flags.overflow_valid`: what a
-    /// right-to-left box is scrolled to. Kept from the first such box on
-    /// (`has_rtl`), and empty in a tree with none, which most are.
+    /// How far left and how far up each box's contents reach, by box, from its
+    /// border box's origin (fragments.nearReach), while `Flags.overflow_valid`:
+    /// what a box is scrolled to whose scroll origin is at its right or its bottom
+    /// edge (`fragments.scrollsFrom`). Each is kept from the first such box on, and
+    /// empty in a tree with none, which most are.
     lefts: std.ArrayList(f64) = .empty,
-    has_rtl: bool = false,
+    tops: std.ArrayList(f64) = .empty,
+    keeps_lefts: bool = false,
+    keeps_tops: bool = false,
     /// A fixed box was made in this tree: only then is a level that is
     /// generated again asked what holds the fixed ones in it (`Offered`).
     has_fixed: bool = false,
@@ -664,6 +667,7 @@ pub const Tree = struct {
         self.content_shifts.deinit(allocator);
         self.line_areas.deinit(allocator);
         self.lefts.deinit(allocator);
+        self.tops.deinit(allocator);
         self.boxes.deinit(allocator);
         self.free.deinit(allocator);
         self.fragments.deinit(allocator);
@@ -694,7 +698,9 @@ pub const Tree = struct {
         self.content_shifts.clearRetainingCapacity();
         self.line_areas.clearRetainingCapacity();
         self.lefts.clearRetainingCapacity();
-        self.has_rtl = false;
+        self.tops.clearRetainingCapacity();
+        self.keeps_lefts = false;
+        self.keeps_tops = false;
         self.has_fixed = false;
         self.has_fixed_held = false;
         self.has_top_layer = false;
@@ -831,17 +837,23 @@ pub const Tree = struct {
         // Room on the free list for every slot there is: freeing a box then
         // never allocates.
         try self.free.ensureTotalCapacity(allocator, self.boxes.items.len + 1);
-        if (self.has_rtl) try self.lefts.resize(allocator, self.boxes.items.len + 1);
+        if (self.keeps_lefts) try self.lefts.resize(allocator, self.boxes.items.len + 1);
+        if (self.keeps_tops) try self.tops.resize(allocator, self.boxes.items.len + 1);
         try self.boxes.append(allocator, box);
         return index;
     }
 
-    /// The tree has a right-to-left box from now on: how far left its boxes
-    /// reach is kept too (`lefts`), and no extent read so far knows it.
-    pub noinline fn keepLefts(self: *Tree, allocator: Allocator) Allocator.Error!void {
-        if (self.has_rtl) return;
-        try self.lefts.resize(allocator, self.boxes.items.len);
-        self.has_rtl = true;
+    /// The tree has a box from now on that is scrolled from its right edge (`left`),
+    /// or from its bottom one (`up`): how far to that side its boxes reach is kept
+    /// too (`lefts`, `tops`), and no extent read so far knows it.
+    pub noinline fn keepNear(self: *Tree, allocator: Allocator, to_left: bool, up: bool) Allocator.Error!void {
+        const more_lefts = to_left and !self.keeps_lefts;
+        const more_tops = up and !self.keeps_tops;
+        if (!more_lefts and !more_tops) return;
+        if (more_lefts) try self.lefts.resize(allocator, self.boxes.items.len);
+        if (more_tops) try self.tops.resize(allocator, self.boxes.items.len);
+        if (more_lefts) self.keeps_lefts = true;
+        if (more_tops) self.keeps_tops = true;
         for (self.boxes.items) |*box| box.flags.overflow_valid = false;
     }
 

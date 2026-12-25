@@ -202,6 +202,10 @@ pub fn layout(ctx: *block.Context, index: Index, level: *block.Midway, available
     const scratch = try ctx.scratch.enter();
     defer scratch.leave();
     const flex = try Flex.begin(ctx, index, scratch, level.child_available.width, level.child_available.height, level.child_available.baseline);
+    if (flex.axes.main_far or flex.axes.cross_far) {
+        const from = scrollsFrom(ctx.tree.get(index).style);
+        try ctx.tree.keepNear(ctx.allocator, from.right, from.bottom);
+    }
     ctx.known = .{ .box = index, .width = flex.width, .height = flex.height, .quirk_height = flex.height };
     for (flex.items) |*item| try flex.sizeItem(item);
     ctx.known = flex.known_before;
@@ -317,6 +321,13 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     // The automatic ones are the container's to say.
     now.margin = box.margin;
     return true;
+}
+
+/// Whether a container of `style` is scrolled from its right, and from its bottom
+/// edge: an axis of it begins there (CSS Overflow 3 2.3).
+pub fn scrollsFrom(style: *const LayoutStyle) struct { right: bool, bottom: bool } {
+    const axes: Axes = .of(style);
+    return if (axes.across) .{ .right = axes.main_far, .bottom = axes.cross_far } else .{ .right = axes.cross_far, .bottom = axes.main_far };
 }
 
 /// Whether `index` is an item whose measure may be another one where nothing in it

@@ -43,12 +43,15 @@ pub fn positionOf(tree: *const Tree, positions: *const Positions, index: Index) 
 
 /// `point` within the scrolling area of `index`'s box, a scroll container
 /// (CSSOM View 1 "scroll an element" steps 2-3): to the left of the origin where
-/// it is right-to-left.
+/// it is right-to-left, and up from it where it is a flex container that begins at
+/// its bottom (`fragments.scrollsTo`).
 pub fn clamped(tree: *Tree, frame: fragments.Frame, index: Index, point: platform.Point) platform.Point {
     const width, const height, const client = fragments.scrollingArea(tree, frame, index);
     const max_x = @max(0, width - client.width);
-    const min_x = if (fragments.scrollsToTheLeft(tree, index)) 0 - max_x else 0;
-    return .{ .x = std.math.clamp(point.x, min_x, min_x + max_x), .y = std.math.clamp(point.y, 0, @max(0, height - client.height)) };
+    const max_y = @max(0, height - client.height);
+    const min_x = if (fragments.scrollsTo(.left, tree, index)) 0 - max_x else 0;
+    const min_y = if (fragments.scrollsTo(.up, tree, index)) 0 - max_y else 0;
+    return .{ .x = std.math.clamp(point.x, min_x, min_x + max_x), .y = std.math.clamp(point.y, min_y, min_y + max_y) };
 }
 
 /// Where a box shows what is in it, from its border box's origin: without end

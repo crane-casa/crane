@@ -862,7 +862,7 @@ pub const Midway = struct {
         if (tree.items.items.len != 0) readsHeight(tree, index);
         const given_width: ?f64 = numberOrNull(available.given.width);
         const given_height: ?f64 = numberOrNull(available.given.height);
-        if (style.direction == .rtl and !tree.has_rtl) try tree.keepLefts(ctx.allocator);
+        if (style.direction == .rtl and !tree.keeps_lefts) try tree.keepNear(ctx.allocator, true, false);
         const cb_width = available.width;
         const border = box.border();
         box.padding = style_mod.paddings(style, cb_width);
