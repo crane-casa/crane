@@ -499,7 +499,7 @@ const most_named = 20;
 fn open(e: *Eyes, r: Release, why: *std.ArrayList([]const u8)) !void {
     const milestone = try Milestone.of(e, r) orelse return why.append(e.a, try e.print("GitHub has no milestone {s}", .{r.minor()}));
     if (milestone.open == 0) return;
-    try why.append(e.a, try e.print("{d} issues of {s} are open: each is closed or has another milestone before a release", .{ milestone.open, r.minor() }));
+    try why.append(e.a, try e.print("open issues of {s}: {d}. Each is closed, or has another milestone, before a release", .{ r.minor(), milestone.open }));
     const listed = try e.read(&.{
         "gh",                                                                                                                                                                                                   "issue", "list", "--repo", Release.repo, "--milestone", r.minor(), "--state", "open", "--limit", "1000", "--json", "number,title,labels", "-q",
         // What crashes, leaks or got worse first.
@@ -737,6 +737,9 @@ fn mirror(e: *Eyes, r: Release) !Found {
 }
 
 fn after(e: *Eyes, r: Release) !Found {
+    // GitHub has no answer about the protection of a branch that is not there.
+    var moved: std.ArrayList([]const u8) = .empty;
+    if (!try there(e, .{ .repo = Release.repo, .ref = try e.print("refs/heads/{s}", .{r.minor()}), .commit = r.commit }, &moved)) return .{ .refused = try e.a.dupe([]const u8, &.{try e.print("there is no branch {s}: `tag` makes it", .{r.minor()})}) };
     var acts: std.ArrayList(Act) = .empty;
     const milestone = try Milestone.of(e, r) orelse return .{ .refused = try e.a.dupe([]const u8, &.{try e.print("GitHub has no milestone {s}", .{r.minor()})}) };
     if (!milestone.closed) try acts.append(e.a, .{ .write = .{ .does = try e.print("closes the milestone {s}", .{r.minor()}), .argv = try e.a.dupe([]const u8, &.{

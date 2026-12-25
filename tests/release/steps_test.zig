@@ -93,7 +93,10 @@ const Model = struct {
         if (starts(line, "gh api repos/crane-casa/crane/milestones?")) return m.milestones;
         if (starts(line, "gh issue list ")) return m.issues;
         if (starts(line, "gh api repos/crane-casa/crane/commits?sha=gh-pages")) return m.pages;
-        if (starts(line, "gh api repos/crane-casa/crane/branches/9.8 ")) return if (m.protected) "true" else "false";
+        if (starts(line, "gh api repos/crane-casa/crane/branches/9.8 ")) {
+            if (m.refs.get("crane-casa/crane refs/heads/9.8") == null) return error.CommandFailed;
+            return if (m.protected) "true" else "false";
+        }
         if (starts(line, "curl ")) return m.performance;
         if (starts(line, "gh api repos/crane-casa/crane/compare/")) {
             const both = argv[2]["repos/crane-casa/crane/compare/".len..];
@@ -195,11 +198,13 @@ const Model = struct {
         return "";
     }
 
-    /// The proofs of all steps before `step`, as a run that went well left them.
+    /// The proofs of all steps before `step`, as a run that went well left
+    /// them, and the names that it gave the commit.
     fn before(m: *Model, step: Step) void {
         for (std.enums.values(Step)) |s| {
             if (s == step) return;
             m.proofs.set(s, "commit " ++ commit ++ "\n");
+            if (s == .tag) for ([_][]const u8{ "refs/heads/9.8", "refs/tags/v9.8.7" }) |ref| m.refs.put(m.a, std.fmt.allocPrint(m.a, "crane-casa/crane {s}", .{ref}) catch @panic("OOM"), commit) catch @panic("OOM");
         }
     }
 
@@ -397,7 +402,7 @@ test "no release begins while main is not green, while an issue of the version i
                 m.runs = commit ++ " in_progress \n" ++ older ++ " completed success\n" ++ measured ++ " completed success";
             }
         }.f },
-        .{ .name = "open issues", .says = "refused: 2 issues of 9.8 are open: each is closed or has another milestone before a release\ngreen: refused: #12 [crash] A page ends the browser\ngreen: refused: #7 [docs] A page is out of date\n", .change = struct {
+        .{ .name = "open issues", .says = "refused: open issues of 9.8: 2. Each is closed, or has another milestone, before a release\ngreen: refused: #12 [crash] A page ends the browser\ngreen: refused: #7 [docs] A page is out of date\n", .change = struct {
             fn f(m: *Model, _: *Release) void {
                 m.milestones = "9.8\t7\topen\t2";
                 m.issues = "#12 [crash] A page ends the browser\n#7 [docs] A page is out of date";
@@ -575,9 +580,8 @@ test "where every step stands, in a release that has just begun: nothing is writ
         \\  builds, signs, checks and publishes the program's and the library's releases, in about an hour
         \\check: to do
         \\  installs and runs what was published, on hosts that have nothing of it
-        \\after: to do
-        \\  closes the milestone 9.8
-        \\  protects the branch 9.8: changes by pull request alone, no forced push, no deletion
+        \\after: not yet:
+        \\  there is no branch 9.8: `tag` makes it
         \\
     , m.said.items);
     try m.expectWrote(&.{});
@@ -594,7 +598,7 @@ test "what stands in the way of several steps is said once" {
     try testing.expectEqual(@as(u8, 1), try steps.survey(m.world(), m.a, r));
     try m.expectSaid(
         \\green: not yet:
-        \\  1 issues of 9.8 are open: each is closed or has another milestone before a release
+        \\  open issues of 9.8: 1. Each is closed, or has another milestone, before a release
         \\  #12 [crash] A page ends the browser
         \\forks: to do
     );
