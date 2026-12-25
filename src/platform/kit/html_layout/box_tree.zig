@@ -619,6 +619,16 @@ pub const Tree = struct {
         return &self.boxes.items[index];
     }
 
+    /// Box `index` is in another one now: it is laid out again, and where that comes
+    /// before the layout of this one (incremental.zig `climb`), asked for the first
+    /// baseline, as every box is that nobody asked yet. What the one before asked for
+    /// is nothing that this one knows of (`More.asked_inside`; GitHub #1276).
+    pub fn putElsewhere(self: *Tree, index: Index) void {
+        const box = self.get(index);
+        box.flags.needs_layout = true;
+        box.more.asked = .first;
+    }
+
     /// Whether `index` is in contents that a box around it skips.
     pub fn isSkipped(self: *const Tree, index: Index) bool {
         if (!self.lays_out_skipped) return false;
