@@ -311,8 +311,8 @@ test "the crash smoke starts the program with a home of its own, and reads how i
 }
 
 test "the smoke finds the port of the program's DevTools server in the line that it prints for its clients" {
-    try testing.expectEqual(@as(?u16, 51234), smoke.devtoolsPort("crane 0.2.0 (abc)\nDevTools listening on ws://127.0.0.1:51234/devtools/browser/0f-1\nran 42\n"));
-    try testing.expectEqual(null, smoke.devtoolsPort("crane 0.2.0 (abc)\nDevTools listening on ws://127.0.0.1:"));
+    try testing.expectEqual(@as(?u16, 51234), smoke.devtoolsPort("crane 9.8.7 (abc)\nDevTools listening on ws://127.0.0.1:51234/devtools/browser/0f-1\nran 42\n"));
+    try testing.expectEqual(null, smoke.devtoolsPort("crane 9.8.7 (abc)\nDevTools listening on ws://127.0.0.1:"));
     try testing.expectEqual(null, smoke.devtoolsPort("ran 42\n"));
 }
 

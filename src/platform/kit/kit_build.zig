@@ -171,9 +171,9 @@ pub fn vectorizesAtLink(target: std.Target) bool {
 /// One for a Mac. What one part has and another uses gets a name for the whole
 /// link, the functions among it that were private by then, and of those LLVM may
 /// have changed how they take their arguments. Some are functions of a C++
-/// header that V8's library has as well. Zig's Mach-O link gave V8's calls of
+/// header that the engine's library has as well. Zig's Mach-O link gave its calls of
 /// `std::vector<uint8_t>::emplace_back(const uint8_t&)` Crane's, which took the
-/// byte itself where V8 passes its address: the DevTools protocol then refused
+/// byte itself where the engine passes its address: the DevTools protocol then refused
 /// each array and each null (GitHub #1394). An ELF link has read the libraries
 /// before it optimizes, and leaves what they use as it is.
 ///
