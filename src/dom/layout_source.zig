@@ -51,6 +51,7 @@ const held_style = @import("style/held_style.zig");
 const script_timing = @import("script_timing.zig");
 const scroll_events = @import("scroll_events.zig");
 const refcount = @import("refcount.zig");
+const selector_matching = @import("selector_matching.zig");
 const browser_state = @import("browser_state.zig");
 const document_internals = @import("document_internals.zig");
 const character_data = @import("character_data.zig");
@@ -61,6 +62,7 @@ const pointer_states = @import("pointer_states.zig");
 const image_sources = @import("image_sources.zig");
 const html_pseudo_classes = @import("html_pseudo_classes.zig");
 const embedded_rendering = @import("embedded_rendering.zig");
+const generated_text = @import("style/generated_text.zig");
 const top_layer = @import("top_layer.zig");
 
 const Instance = runtime.Instance;
@@ -376,7 +378,20 @@ fn passEnds(context: ?*anyopaque, document: LayoutNode) callconv(.c) platform.La
     if (rest == .whole) pass.containers = true;
     if (pass.last) |last| last.held.release();
     pass.last = null;
+    // The texts of counters are the last thing that is settled, once every style is there.
+    if (rest == .nothing and settleTexts(self, of, true)) return .reported;
     return rest;
+}
+
+/// Have the texts counted again that the open pass, of `document`, shows, where something that they are counted from has changed
+/// (dom.style.generated_text; GitHub #1187). Whether the layout was told of one that is another now.
+fn settleTexts(self: *Source, document: *Instance, ends: bool) bool {
+    if (!generated_text.isKept(document)) return false;
+    const reader = self.passReader() orelse return false;
+    return generated_text.settle(document, reader, ends) catch {
+        noteOutOfMemory(self);
+        return false;
+    };
 }
 
 /// The elements of the document's top layer, the lowest first (protocol 6.9
@@ -483,7 +498,7 @@ const NumberedStyle = struct {
 
     const Adapted = struct {
         pub fn hash(_: Adapted, asked: Asked) u32 {
-            var out: u64 = @as(u5, @bitCast(asked.state));
+            var out: u64 = @as(u6, @bitCast(asked.state));
             inline for (layout_groups) |g| out = (std.math.rotl(u64, out, 23) ^ @intFromPtr(asked.style.slots[g.group])) *% 0x9e3779b97f4a7c15;
             return @truncate(out >> 32);
         }
@@ -509,6 +524,13 @@ const NumberedStyles = std.ArrayHashMapUnmanaged(NumberedStyle, void, NumberedSt
 
 fn beginPass(context: ?*anyopaque, document: LayoutNode) callconv(.c) void {
     const self = sourceOf(context);
+    openPassOf(self, document);
+    // What came or went since the last pass is counted first, so that this one reads it all at once.
+    const pass = self.openPass() orelse return;
+    if (pass.document) |of| _ = settleTexts(self, of, false);
+}
+
+fn openPassOf(self: *Source, document: LayoutNode) void {
     defer self.pass_depth += 1;
     if (self.pass_depth >= pass_capacity) return;
     const pass = &self.passes[self.pass_depth];
@@ -649,7 +671,16 @@ pub fn changedIn(document_base: *NodeBase, node: *Instance, reason: platform.Inv
 /// The mark rests on this: a layout that was told keeps boxes made from the list only until its next pass, and that pass reads the list. Where it
 /// does not read it - the node is not displayed, or out of the document, its contents are skipped, its slot has other nodes - it has no box made
 /// from it either, and the pass that makes one reads it then. So the mark of such a node may stand for as long as it has none.
+///
+/// What the texts of the document are counted from may be something else where an element comes or goes, or where a details or an object element
+/// shows other children (dom.style.generated_text). A list that is told of no more until it is read again has said so already.
 fn tell(document: *Instance, base: *NodeBase, node: *Instance, reason: platform.InvalidationReason, child: ?*Instance) void {
+    switch (reason) {
+        .tree => generated_text.treeMoved(document, base),
+        .inserted, .removed => if (child) |came| if (bridge.getNodeBase(came)) |its| if (its.node_type == NodeBase.ELEMENT_NODE) generated_text.treeMoved(document, base),
+        .style, .attribute => if (element_data.ofNode(base)) |data| if (data.name.is(.html, "details") or data.name.is(.html, "object")) generated_text.treeMoved(document, base),
+        .text, .inherited, .adopted => {},
+    }
     const send = style_hooks.layoutChanged() orelse return;
     if (!send(document, node, reason, child)) return;
     switch (reason) {
@@ -663,7 +694,7 @@ fn tell(document: *Instance, base: *NodeBase, node: *Instance, reason: platform.
 }
 
 /// The layout has read the child list of `base`, or its data if it is a Text: it is told of the next change there again.
-inline fn readNow(base: *NodeBase) void {
+pub inline fn readNow(base: *NodeBase) void {
     base.child_facts.layout_told = false;
 }
 
@@ -813,9 +844,9 @@ fn children(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: 
 
 /// What the flat tree has under an element: a host's shadow tree, a slot's
 /// assigned nodes, the children of any other.
-const List = union(enum) { children_of: *NodeBase, assigned_to: *slots.SlotState, nothing };
+pub const List = union(enum) { children_of: *NodeBase, assigned_to: *slots.SlotState, nothing };
 
-fn listOf(node: *Instance, base: *NodeBase) List {
+pub fn listOf(node: *Instance, base: *NodeBase) List {
     if (shadows.rootForHost(node)) |shadow| return if (bridge.getNodeBase(shadow)) |of_shadow| .{ .children_of = of_shadow } else .nothing;
     return if (slotted(base)) |slot| .{ .assigned_to = slot } else .{ .children_of = base };
 }
@@ -882,9 +913,28 @@ fn kind(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutNodeKi
     };
 }
 
-/// A Text node's data; a ::before's or ::after's generated text - the
-/// strings of its computed `content` (CSS Content 3: counters, quotes and
-/// images are left out: APPROXIMATION).
+/// Whether what is in `element`, whose computed style is `computed`, has no box, as far as a layout asks for none: it is skipped
+/// (`content-visibility: hidden`), or it is what a replaced element has beside what it shows. (What a closed details skips is told by its
+/// children: dom.details_contents.)
+pub fn skipsContents(element: *Instance, node: *const NodeBase, computed: *const ComputedStyle) bool {
+    const read: Read = .{ .style = computed };
+    if (read.keyword(.content_visibility) == .hidden) return true;
+    const data = element_data.ofNode(node) orelse return false;
+    if (data.name.namespace == .svg) return data.name.is(.svg, "svg");
+    if (data.name.is(.html, "select")) return read.keyword(.appearance) != .base_select;
+    if (data.name.is(.html, "object")) return !embedded_rendering.representsNestedContent(element);
+    inline for (.{ "video", "audio", "canvas", "iframe", "embed", "textarea", "meter", "progress" }) |replaced| if (data.name.is(.html, replaced)) return true;
+    return false;
+}
+
+/// Whether a box of the style `computed` has style containment (CSS Contain 2 3.4).
+pub fn containsStyle(computed: *const ComputedStyle) bool {
+    const read: Read = .{ .style = computed };
+    return Containment.of(read, displayOf(read.display())).style;
+}
+
+/// A Text node's data; a ::before's, an ::after's or an inside ::marker's
+/// generated text (`generatedText`).
 fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
     const source = sourceOf(context);
     const resolved = source.resolveRead(id) orelse return .empty;
@@ -897,26 +947,82 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
             noteAttributesRead(resolved);
             return platform.Str.from(controlText(source, resolved.node) orelse buttonLabel(resolved.node) orelse optionLabels(source, resolved));
         },
-        .marker, .backdrop => return .empty,
-        .before, .after => {},
+        .backdrop => return .empty,
+        .before, .after, .marker => {},
     }
-    const held = (source.readStyleOf(resolved.node, pseudoName(resolved.pseudo)) catch {
+    return platform.Str.from(generatedText(source, id, resolved) catch {
         noteOutOfMemory(source);
         return .empty;
-    }) orelse return .empty;
+    });
+}
+
+/// What is written in a pseudo-element's box: the strings of its computed `content` (CSS Content 3 1), and among them the values of counters and
+/// the marks of quotations, which are counted over the whole document (dom.style.generated_text; GitHub #1187); in a ::marker without a
+/// `content` of its own the string or the number that `list-style-type` says (CSS Lists 3 3.2). A symbol is drawn, and nothing is written for it
+/// (`markerRoom`). Images are left out (APPROXIMATION).
+fn generatedText(source: *Source, id: LayoutNode, resolved: Resolved) style_engine.Error![]const u8 {
+    const held = (try source.readStyleOf(resolved.node, pseudoName(resolved.pseudo))) orelse return "";
     defer held.release();
-    const value = (Read{ .style = held.style }).get(.content);
-    if (value != .content) return .empty;
+    const read: Read = .{ .style = held.style };
+    const value = read.get(.content);
     source.scratch.clearRetainingCapacity();
-    const content = value.content;
-    const items = if (content.alternate) |alternate| content.items[0..alternate] else content.items;
-    for (items) |item| if (item.kind == .text) {
-        source.scratch.appendSlice(source.allocator, item.text) catch {
-            noteOutOfMemory(source);
-            return .empty;
-        };
+    if (value == .content) {
+        if (generated_text.isCounted(value)) return countedText(source, id, resolved.node);
+        const content = value.content;
+        const items = if (content.alternate) |alternate| content.items[0..alternate] else content.items;
+        for (items) |item| if (item.kind == .text) try source.scratch.appendSlice(source.allocator, item.text);
+        return source.scratch.items;
+    }
+    if (resolved.pseudo != .marker) return "";
+    comptime checkRead(.list_style_type);
+    comptime checkRead(.list_style_image);
+    switch (generated_text.Marker.of(held.style)) {
+        .nothing, .bullet, .disclosure => return "",
+        .number => return countedText(source, id, resolved.node),
+        .string => |string| {
+            const decoded = try css.tokenizer.decode(source.allocator, string[1 .. string.len - 1]);
+            defer source.allocator.free(decoded);
+            try source.scratch.appendSlice(source.allocator, decoded);
+            return source.scratch.items;
+        },
+    }
+}
+
+fn countedText(source: *Source, id: LayoutNode, element: *Instance) style_engine.Error![]const u8 {
+    const node = bridge.getNodeBase(element) orelse return "";
+    const document = node.documentInstance() orelse return "";
+    if (source.passReader()) |reader| return (try generated_text.textFor(document, id.id, reader)) orelse "";
+    // Outside of a pass.
+    var own: style_engine.TreeStyleReader = .init(source.allocator);
+    defer own.deinit();
+    const scope = own.openInLayout(document);
+    defer scope.close();
+    return (try generated_text.textFor(document, id.id, scope.reader() orelse return error.OutOfMemory)) orelse "";
+}
+
+/// The room that the marker of a list item takes in its line where it is a symbol, which nothing is written for: how wide a disc, a circle or a
+/// square, and the triangle of a summary, are, and how far what follows stands from them. No specification says it (CSS Counter Styles 3 6.3
+/// leaves the look of the symbols to the browser), and the browsers differ: this is Blink's, whose sizes hang on the font alone
+/// (ListMarker::WidthOfSymbol and InlineMarginsForInside, list_marker.cc). In Gecko a symbol is as wide as its glyph and a space, in WebKit the
+/// distance is the rest of the font's ascent. The font's ascent is the renderer's to know: 0.9 em here (APPROXIMATION).
+fn markerRoom(marker: *const ComputedStyle, out: *LayoutStyle) void {
+    const read: Read = .{ .style = marker };
+    if (read.get(.content) == .content) return;
+    const size = px(read.get(.font_size));
+    if (size == 0) return;
+    const Room = struct { before: f64 = 0, wide: f64, after: f64 };
+    const room: Room = switch (generated_text.Marker.of(marker)) {
+        // In whole px, as Blink reckons.
+        .bullet => .{ .before = -1, .wide = @floor((@floor(@round(size * 0.9) * 2 / 3) + 1) / 2) + 2, .after = size },
+        .disclosure => .{ .wide = 0.66 * size, .after = 0.4 * size },
+        .nothing, .string, .number => return,
     };
-    return platform.Str.from(source.scratch.items);
+    // The places of the four sides: top, right, bottom, left.
+    const start: usize = if (out.direction == .rtl) 1 else 3;
+    const end = 4 - start;
+    out.margin[start] = .fixed(room.before);
+    out.padding[start] = .fixed(room.wide);
+    out.margin[end] = .fixed(room.after);
 }
 
 /// What a text area or a field of one line shows (HTML 15.5.3, 15.5.17): the
@@ -1065,6 +1171,17 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     // any other has no box yet.
     if (builtin.mode == .debug and resolved.pseudo == .none) invariant.assert(state != null, @src());
     if (resolved.pseudo == .backdrop) out.top_layer = true;
+    if (resolved.pseudo == .marker) {
+        // The spaces of a marker in a line, `white-space: pre` by the browser's sheet (marker.css), and those that the item's own text begins
+        // with are one: by the rule alone `<li> text` would have two. CSS Lists 3 says of its rule that it has not "quite the right behavior",
+        // and that what follows is to be dropped (3.1.1; https://github.com/w3c/csswg-drafts/issues/4448 and 4891). So it is in Chrome.
+        if (out.white_space_collapse == .preserve) out.white_space_collapse = .collapse;
+        // The marker of an inline list item is in its line wherever it is said to be (3.5).
+        if (state) |s| if (s.cached) |*cached| if (generated_text.isInside(cached.style)) {
+            out.list_style_position = .inside;
+        };
+        markerRoom(held.style, out);
+    }
     if (resolved.pseudo == .none) {
         const now = source.stateOf(id, resolved.node, held.style);
         out.line_if_empty = now.line_if_empty;
@@ -1072,10 +1189,16 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         out.picker_open = now.picker_open;
         out.details = now.details;
         out.details_open = now.details_open;
+        out.line_break_ideographic = now.line_break_ideographic;
         out.size_container = source.holdsSize(held.style);
         // What was answered is the layout's now (`styleChanged`).
         if (state) |s| s.layout.answered(now.bits());
-    } else if (state) |s| s.layout.answeredPseudo(@tagName(resolved.pseudo));
+    } else {
+        if (breaksByLanguage(held.style)) if (bridge.getNodeBase(resolved.node)) |node| {
+            out.line_break_ideographic = isIdeographic(node);
+        };
+        if (state) |s| s.layout.answeredPseudo(@tagName(resolved.pseudo));
+    }
     return true;
 }
 
@@ -1177,7 +1300,7 @@ fn mayDiffer(state: *const element_style.ElementStyle, computed: *const Computed
 
 /// What an element's box takes from HTML's state rather than its style
 /// (`elementState`).
-const ElementState = packed struct(u5) {
+const ElementState = packed struct(u6) {
     line_if_empty: bool = false,
     base_select: bool = false,
     picker_open: bool = false,
@@ -1185,6 +1308,8 @@ const ElementState = packed struct(u5) {
     /// change. Another's is another style (`NumberedStyle`).
     details: bool = false,
     details_open: bool = false,
+    /// Not in `bits` either: a language that moves says so (`languageMoved`).
+    line_break_ideographic: bool = false,
 
     fn bits(self: ElementState) element_style.ElementStyle.LayoutRead.State {
         return .{ .line_if_empty = self.line_if_empty, .base_select = self.base_select, .picker_open = self.picker_open, .details_open = self.details_open };
@@ -1194,7 +1319,8 @@ const ElementState = packed struct(u5) {
 /// What an element's box takes from HTML's state rather than its style: an
 /// editing host's line (`lineIfEmpty`); a customizable select (appearance:
 /// base-select) lays out its children, its picker's while it matches :open;
-/// and what a details element shows beside its first summary while it is open.
+/// what a details element shows beside its first summary while it is open; and
+/// for the two values of line-break that go by it, the language of its text.
 fn elementState(source: *Source, element: *runtime.Instance, computed: *const ComputedStyle) ElementState {
     const node = bridge.getNodeBase(element) orelse return .{};
     const data = element_data.ofNode(node) orelse return .{};
@@ -1206,7 +1332,72 @@ fn elementState(source: *Source, element: *runtime.Instance, computed: *const Co
         out.details = true;
         out.details_open = details_contents.isOpen(node);
     }
+    out.line_break_ideographic = breaksByLanguage(computed) and isIdeographic(node);
     return out;
+}
+
+/// Whether where a line of the text of this style ends goes by its language (CSS Text 3 5.2).
+fn breaksByLanguage(computed: *const ComputedStyle) bool {
+    return switch ((Read{ .style = computed }).keyword(.line_break)) {
+        .normal, .loose => true,
+        else => false,
+    };
+}
+
+/// Whether the text of the element `node` is in a language that is written in Chinese or Japanese. The document hears of a language that moves from
+/// now on. (Without memory for that note it does not.)
+fn isIdeographic(node: *NodeBase) bool {
+    if (documentOf(node)) |document| if (style_hooks.engineOf(document)) |engine| if (engine.ensureRare()) |rare| {
+        rare.language_laid_out = true;
+    } else |_| {};
+    return writtenInIdeographs(selector_matching.languageOf(node));
+}
+
+fn documentOf(node: *NodeBase) ?*Instance {
+    return (node.getNodeDocument() orelse return null).registeredInstance();
+}
+
+/// The language of `root`, an element or the Document, and of what is in it and says none of its own is another one: each text whose
+/// `line-break` goes by its language is told to the layout. Asked only where one was laid out (`StyleEngine.Rare.language_laid_out`).
+pub fn languageMoved(document_base: *NodeBase, root: *NodeBase) void {
+    var walk = @import("tree_helpers.zig").ShadowIncludingWalk.init(root);
+    while (walk.next()) |node| {
+        if (node.node_type != NodeBase.ELEMENT_NODE) continue;
+        const state = element_style.existingOfNode(node) orelse continue;
+        const cached = state.cached orelse continue;
+        const asks = breaksByLanguage(cached.style) or for (state.pseudo.items) |*p| {
+            if (breaksByLanguage(p.cached.style)) break true;
+        } else false;
+        if (!asks) continue;
+        state.layout.own = true;
+        for (state.pseudo.items) |*p| state.layout.markPseudo(p.name);
+        changedIn(document_base, node.registeredInstance() orelse continue, .style);
+    }
+}
+
+/// CSS Text 3 Appendix F: whether a language is written in Chinese or Japanese, by the script that its tag names or else by the most common one of
+/// the language.
+fn writtenInIdeographs(tag: []const u8) bool {
+    var parts = std.mem.splitScalar(u8, tag, '-');
+    const language = parts.first();
+    // (A tag has one script subtag, of four letters, before its region: BCP 47 2.2.3. "x" begins what is private.)
+    if (language.len == 1) return false;
+    while (parts.next()) |part| {
+        if (part.len == 1) break;
+        if (part.len != 4 or !std.ascii.isAlphabetic(part[0])) continue;
+        return isOneOf(part, &.{ "hant", "hans", "hani", "hanb", "bopo", "jpan", "hira", "kana", "hrkt" });
+    }
+    return isOneOf(language, &.{ "zh", "ja", "yue", "wuu", "cmn", "hak", "nan", "gan", "hsn", "lzh" });
+}
+
+fn isOneOf(tag: []const u8, some: []const []const u8) bool {
+    for (some) |one| if (std.ascii.eqlIgnoreCase(tag, one)) return true;
+    return false;
+}
+
+test "a language is written in Chinese or Japanese by its script, or by its own" {
+    for ([_][]const u8{ "ja", "JA-jp", "zh", "zh-Hant-TW", "yue-HK", "ko-Hani", "en-Jpan" }) |tag| try std.testing.expect(writtenInIdeographs(tag));
+    for ([_][]const u8{ "", "en", "de-CH", "ko", "ja-Latn", "zh-Latn-CN-pinyin", "x-hani", "jam" }) |tag| try std.testing.expect(!writtenInIdeographs(tag));
 }
 
 /// Whether `element`'s box keeps a line when it has none: an empty editing
@@ -1280,6 +1471,12 @@ fn naturalSize(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Natur
     noteAttributesRead(resolved);
     const data = element_data.of(resolved.node) orelse return .{};
     if (std.mem.eql(u8, data.localName(), "object")) return .{ .nested_content = embedded_rendering.representsNestedContent(resolved.node) };
+    // HTML 15.5.12: an image button whose image is there "is expected to be
+    // treated as a replaced element", with that image's natural dimensions.
+    if (std.mem.eql(u8, data.localName(), "input")) {
+        const picture = image_sources.buttonPictureSize(resolved.node) orelse return .{};
+        return .{ .has_width = true, .has_height = true, .width = @floatFromInt(picture[0]), .height = @floatFromInt(picture[1]) };
+    }
     if (!std.mem.eql(u8, data.localName(), "img")) return .{};
     const width, const height = image_sources.imageSize(resolved.node) orelse return .{};
     return .{ .has_width = true, .has_height = true, .width = @floatFromInt(width), .height = @floatFromInt(height) };
@@ -1472,8 +1669,8 @@ fn parentOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) LayoutNode {
 // ---------------------------------------------------------------------------
 
 /// The longhands a layout reads (GitHub #637): what `fill` turns into a
-/// LayoutStyle, what `elementState` reads beside it and what `text` reads
-/// of a pseudo-element - ONE table. They read a computed style only through
+/// LayoutStyle, what `elementState` reads beside it, what `text` reads
+/// of a pseudo-element and what its counters are counted from - ONE table. They read a computed style only through
 /// `Read`, which rejects at compile time a longhand this table lacks, so the
 /// comparison a resolution makes for the layout (`layoutValuesDiffer`, the
 /// answer of `styleChanged`) covers every value a layout reads by
@@ -1497,7 +1694,8 @@ pub const layout_longhands = [_]Longhand{
     .contain_intrinsic_height, .margin_trim,          .appearance,         .content,
     .container_type,           .overflow_clip_margin, .overlay,            .baseline_source,
     .table_layout,             .flex_direction,       .flex_wrap,          .column_gap,
-    .list_style_type,          .list_style_image,
+    .list_style_type,          .list_style_image,     .counter_reset,      .counter_increment,
+    .counter_set,              .quotes,               .line_break,
 };
 
 const Longhand = css.properties.Longhand;
@@ -1618,6 +1816,33 @@ fn displayOf(display: css.style_values.Display) platform.LayoutDisplay {
     };
 }
 
+/// What `style` says of how its text is measured (platform.measureText): the
+/// part of `fill` that a text of no box is asked with, a drawing's.
+pub fn textStyle(style_values: *const ComputedStyle) LayoutStyle {
+    var out: LayoutStyle = .{};
+    fillFont(.{ .style = style_values }, &out);
+    return out;
+}
+
+fn fillFont(computed: Read, out: *LayoutStyle) void {
+    out.font_size = px(computed.get(.font_size));
+    fontFamilies(computed.get(.font_family), out);
+    const weight = computed.get(.font_weight);
+    out.font_weight = if (weight == .number) @floatCast(weight.number) else 400;
+    out.font_italic = switch (computed.keyword(.font_style)) {
+        .italic, .oblique => true,
+        else => computed.get(.font_style) == .font_oblique,
+    };
+    out.letter_spacing = px(computed.get(.letter_spacing));
+    out.word_spacing = px(computed.get(.word_spacing));
+    out.text_transform = switch (computed.textTransform().case) {
+        .uppercase => .uppercase,
+        .lowercase => .lowercase,
+        .capitalize => .capitalize,
+        else => .none,
+    };
+}
+
 /// `computed`'s values as a layout reads them (platform.LayoutStyle): CSS's
 /// computed values typed, nothing resolved against a box.
 ///
@@ -1695,22 +1920,13 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     out.z_index = if (z == .integer) z.integer else 0;
     const opacity = computed.get(.opacity);
     out.opacity = if (opacity == .number) @floatCast(opacity.number) else 1;
-    out.font_size = px(computed.get(.font_size));
+    fillFont(computed, out);
     const line_height = computed.get(.line_height);
     out.line_height = switch (line_height) {
         .number => |n| .{ .kind = .number, .value = bounded(n) },
         .length => |l| .{ .kind = .length, .value = bounded(l.value) },
         else => .{},
     };
-    fontFamilies(computed.get(.font_family), out);
-    const weight = computed.get(.font_weight);
-    out.font_weight = if (weight == .number) @floatCast(weight.number) else 400;
-    out.font_italic = switch (computed.keyword(.font_style)) {
-        .italic, .oblique => true,
-        else => computed.get(.font_style) == .font_oblique,
-    };
-    out.letter_spacing = px(computed.get(.letter_spacing));
-    out.word_spacing = px(computed.get(.word_spacing));
     const indent = computed.get(.text_indent);
     out.text_indent = try calculations.size(if (indent == .indent) indent.indent.offset else indent);
     out.text_align = switch (computed.keyword(.text_align)) {
@@ -1721,13 +1937,6 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         .justify => .justify,
         .match_parent => .match_parent,
         else => .start,
-    };
-    const transform = computed.textTransform();
-    out.text_transform = switch (transform.case) {
-        .uppercase => .uppercase,
-        .lowercase => .lowercase,
-        .capitalize => .capitalize,
-        else => .none,
     };
     out.white_space_collapse = switch (computed.keyword(.white_space_collapse)) {
         .preserve => .preserve,
@@ -1744,11 +1953,24 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         .break_word => .break_word,
         else => .normal,
     };
+    out.line_break = switch (computed.keyword(.line_break)) {
+        .loose => .loose,
+        .normal => .normal,
+        .strict => .strict,
+        .anywhere => .anywhere,
+        else => .auto,
+    };
     out.overflow_wrap = switch (computed.keyword(.overflow_wrap)) {
         .break_word => .break_word,
         .anywhere => .anywhere,
         else => .normal,
     };
+    // CSS Text 3 5.1: "the same effect as word-break: normal and overflow-wrap: anywhere, regardless of the actual value of the overflow-wrap
+    // property".
+    if (out.word_break == .break_word) {
+        out.word_break = .normal;
+        out.overflow_wrap = .anywhere;
+    }
     out.direction = if (computed.keyword(.direction) == .rtl) .rtl else .ltr;
     out.writing_mode = switch (computed.keyword(.writing_mode)) {
         .vertical_rl => .vertical_rl,
@@ -1861,6 +2083,7 @@ const Containment = struct {
     size: LayoutStyle.SizeContainment = .none,
     paint: bool = false,
     layout: bool = false,
+    style: bool = false,
     any: bool = false,
 
     fn of(computed: Read, display: platform.LayoutDisplay) Containment {
@@ -1873,7 +2096,8 @@ const Containment = struct {
         // An internal table box (a caption is none) or an internal ruby box.
         const is_internal = display.box == .internal and display.internal != .table_caption;
         const is_table = display.box == .normal and display.inner == .table;
-        var result: Containment = .{ .any = contain.style or container != null };
+        const is_styled = contain.style or container != null;
+        var result: Containment = .{ .style = is_styled, .any = is_styled };
         if (!is_inline and !is_internal and !is_table) {
             if (contain.size == .size or container == .size or visibility == .hidden) {
                 result.size = .size;
@@ -1885,6 +2109,7 @@ const Containment = struct {
             if (visibility != .visible) {
                 result.paint = true;
                 result.layout = true;
+                result.style = true;
                 result.any = true;
             }
             if (result.size != .none) result.any = true;

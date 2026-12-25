@@ -235,6 +235,7 @@ fn contentLanguageState(meta: *runtime.Instance) void {
 fn pragmaUnreadable(meta: *runtime.Instance, err: anyerror) void {
     log.warn("a meta element's http-equiv could not be read ({s}): its pragma is not run, and the document's CSP list fails closed", .{@errorName(err)});
     const document = (interfaces.Node.get_ownerDocument(meta) catch null) orelse return;
+    if (policiesBypassed(document)) return;
     const container = dom_module.policy_containers.of(document) orelse return;
     container.csp_list.markUnenforceable();
 }
@@ -253,6 +254,7 @@ fn pragmaUnreadable(meta: *runtime.Instance, err: anyerror) void {
 /// Spec: https://html.spec.whatwg.org/multipage/semantics.html#attr-meta-http-equiv-content-security-policy
 fn contentSecurityPolicyState(meta: *runtime.Instance, node: *NodeBase) void {
     const document = (interfaces.Node.get_ownerDocument(meta) catch return) orelse return;
+    if (policiesBypassed(document)) return;
     const container = dom_module.policy_containers.of(document) orelse return;
     // Steps 1-2: whether the element has a policy to enforce. Not knowing
     // (out of memory reading its parent or its content) fails closed too.
@@ -266,6 +268,15 @@ fn contentSecurityPolicyState(meta: *runtime.Instance, node: *NodeBase) void {
     const delivery_url: ?[]const u8 = interfaces.Document.get_URL(document) catch null;
     defer if (delivery_url) |url| document.ctx.allocator.free(url);
     @import("csp").integration.enforceMetaPolicy(&container.csp_list, content, self_origin, delivery_url);
+}
+
+/// Whether a client that drives `document`'s tab bypasses the policies of its
+/// documents (host_overrides.csp_bypasses): a `<meta>` gives none then, as Blink's
+/// http_equiv.cc ProcessHttpEquivContentSecurityPolicy asks.
+fn policiesBypassed(document: *runtime.Instance) bool {
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
+    const context = dom_module.browser_state.browsingContextOf(window) orelse return false;
+    return context.getTop().host_overrides.csp_bypasses != 0;
 }
 
 /// Steps 1-2 of the Content Security Policy state: the meta element's

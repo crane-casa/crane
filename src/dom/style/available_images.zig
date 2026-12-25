@@ -653,6 +653,8 @@ pub const Loader = struct {
     image: ?*Image = null,
     /// The outcome fires load or error at the element (`Options.fire_events`).
     fire_events: bool = true,
+    /// `Options.changed`.
+    changed: ?*const fn (element: *runtime.Instance) void = null,
 
     pub const Options = struct {
         initiator: fetch.internal.InitiatorType,
@@ -667,6 +669,9 @@ pub const Loader = struct {
         /// poster frame": "If an image is thus obtained, the poster frame is
         /// that image. Otherwise, there is no poster frame.").
         fire_events: bool = true,
+        /// Told when the image is in, or the element has none any more, before
+        /// the event: its box may be of another size.
+        changed: ?*const fn (element: *runtime.Instance) void = null,
     };
 
     pub fn create(element: *runtime.Instance) Allocator.Error!*Loader {
@@ -765,6 +770,7 @@ pub const Loader = struct {
             input.len == 0;
         if (empty and options.invalid_source == .ignore) return;
         self.fire_events = options.fire_events;
+        self.changed = options.changed;
         const document = (try interfaces.Node.get_ownerDocument(self.element)) orelse return;
         const document_generation = runtime.SlabAllocator.generationOf(document);
         if (!document.ctx.hasEngine() or document_activity.activity(document, document_generation) == .gone) return;
@@ -912,6 +918,7 @@ pub const Loader = struct {
             defer if (self.current()) self.loader.finishPending();
             if (self.loader.image) |old| old.release();
             self.loader.image = if (self.image) |image| image.retain() else null;
+            if (self.loader.changed) |changed| changed(self.loader.element);
             engine.runTaskInRealm(self.loader.realm, steps, self) catch {};
         }
 

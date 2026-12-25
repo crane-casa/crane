@@ -95,6 +95,8 @@ pub const Implementation = struct {
     update_image_data: ?*const fn (image: *runtime.Instance) void = null,
     /// SVGImageElement: the width and the height of its picture, once that is there.
     svg_picture_size: ?*const fn (image: *runtime.Instance) ?[2]u32 = null,
+    /// HTMLInputElement: the same of an image button (HTML 4.10.5.1.19).
+    button_picture_size: ?*const fn (input: *runtime.Instance) ?[2]u32 = null,
     /// HTMLCanvasElement: its usability as an image source - its bitmap.
     canvas_usability: ?*const fn (canvas: *runtime.Instance) Usability = null,
     /// ImageBitmap: its usability as an image source - its bitmap data.
@@ -179,6 +181,17 @@ pub fn installSvgImageElement(picture_size: *const fn (*runtime.Instance) ?[2]u3
 pub fn svgPictureSize(image: *runtime.Instance) ?[2]u32 {
     const step = implementation.read().svg_picture_size orelse return null;
     return step(image);
+}
+
+/// HTMLInputElement's installHooks.
+pub fn installImageButton(picture_size: *const fn (*runtime.Instance) ?[2]u32) void {
+    implementation.installField("button_picture_size", picture_size);
+}
+
+/// The size of the picture of `input`; null while it has none, and for an input that is no image button.
+pub fn buttonPictureSize(input: *runtime.Instance) ?[2]u32 {
+    const step = implementation.read().button_picture_size orelse return null;
+    return step(input);
 }
 
 pub fn installCanvasElement(usability: *const fn (*runtime.Instance) Usability) void {

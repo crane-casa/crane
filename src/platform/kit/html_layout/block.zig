@@ -71,6 +71,11 @@ pub const Context = struct {
     /// The absolutely positioned box that is laid out now, by `placePositioned`
     /// alone: what its insets make of its automatic sizes.
     placing: Placing = .{},
+    /// How many positioned boxes it placed (`placePositioned`), for a test.
+    placed: u64 = 0,
+    /// What an incremental pass laid out; null in a layout of the whole
+    /// document, which places every positioned box (`layoutPositioned`).
+    fresh: ?*Fresh = null,
     /// Set for the text of a control alone (control_text.zig).
     lines_of_text: ?inline_layout.LinesOfText = null,
 };
@@ -86,6 +91,27 @@ pub const Placing = struct {
     /// The width there is for its margin box where its contents make its
     /// width: what the one inset leaves, or its static position.
     room: f64 = 0,
+};
+
+/// The boxes that an incremental pass laid out, and the positioned ones that
+/// it moved: a bit for each of the tree. A positioned box is placed again for
+/// those between it and its containing block (`isDue`).
+pub const Fresh = struct {
+    boxes: std.DynamicBitSetUnmanaged,
+    /// Since `layoutPositioned` looked at the positioned boxes last, one of
+    /// these is new, or one of them is marked to be laid out
+    /// (incremental.zig `climb`).
+    news: bool = false,
+
+    /// Of a tree whose boxes are all made: a pass makes none while it lays out.
+    pub fn init(scratch: Allocator, tree: *const Tree) Allocator.Error!Fresh {
+        return .{ .boxes = try .initEmpty(scratch, tree.boxes.items.len) };
+    }
+
+    fn note(self: *Fresh, index: Index) void {
+        self.boxes.set(index);
+        self.news = true;
+    }
 };
 
 /// The working memory of a layout pass's formatting contexts: one arena per
@@ -1002,6 +1028,7 @@ const Midway = struct {
         box.flags.collapses_through = result.collapses_through;
         box.cache = .{ .width = available.width, .height = optional(available.height), .quirk_height = optional(available.quirk_height), .top = result.top, .bottom = result.bottom };
         if (box.isSizeContainer()) tree.noteSized(index);
+        if (ctx.fresh) |fresh| fresh.note(index);
         return result.*;
     }
 };
@@ -1687,14 +1714,14 @@ pub fn recordStatic(ctx: *Context, box: Index, static: box_tree.Static) Allocato
 /// (fixed: the nearest that holds it, else the viewport, which is the initial
 /// containing block until scrolling, phase 4) - at its static position where
 /// its insets are auto.
-/// Every positioned box of the document, each pass (a box whose containing
-/// block and content did not change answers from its cache and stays where
-/// it was), in rounds: a box once every positioned box it is in has been
-/// placed in an earlier round - whose layout may move the boxes it is placed
-/// from, or meet it for the first time - and by depth within a round. A box
-/// a pass placed before kept its static position, so a round never takes
-/// it before its positioned ancestors' layouts (the order a whole layout,
-/// which meets it only in their layouts, has).
+/// Every one that the pass has to place again (`isDue`: in a layout of the
+/// whole document, all of them), in rounds: a box once every positioned box it
+/// is in and that is placed again has been, in an earlier round - whose layout
+/// may move the boxes it is placed from, or meet it for the first time - and
+/// by depth within a round. A box a pass placed before kept its static
+/// position, so a round never takes it before its positioned ancestors'
+/// layouts (the order a whole layout, which meets it only in their layouts,
+/// has).
 pub fn layoutPositioned(ctx: *Context) Allocator.Error!void {
     const tree = ctx.tree;
     if (tree.positioned.count() == 0) return;
@@ -1703,18 +1730,28 @@ pub fn layoutPositioned(ctx: *Context) Allocator.Error!void {
     defer order.deinit(ctx.allocator);
     var placed: std.AutoHashMapUnmanaged(Index, void) = .empty;
     defer placed.deinit(ctx.allocator);
+    var waiting = false;
     while (true) {
+        // None is due where nothing is new.
+        if (ctx.fresh) |fresh| {
+            if (!fresh.news and !waiting) {
+                if (builtin.mode == .debug) for (tree.positioned.keys()) |box| {
+                    if (isDue(ctx, box) and !placed.contains(box)) std.debug.panic("html_layout: a positioned box is to be placed, and nobody said so", .{});
+                };
+                return;
+            }
+            fresh.news = false;
+        }
         order.clearRetainingCapacity();
-        var waiting = false;
+        waiting = false;
         for (tree.positioned.keys()) |box| {
-            if (placed.contains(box)) continue;
+            if (!isDue(ctx, box) or placed.contains(box)) continue;
             var depth: u32 = 0;
             var ready = true;
             var at = tree.get(box).parent;
             while (at != box_tree.none) : (at = tree.get(at).parent) {
                 depth += 1;
-                const a = tree.get(at);
-                if (a.out_of_flow.isPositioned() and !placed.contains(at)) ready = false;
+                if (ready and tree.get(at).out_of_flow.isPositioned() and isDue(ctx, at) and !placed.contains(at)) ready = false;
             }
             if (!ready) {
                 waiting = true;
@@ -1725,7 +1762,7 @@ pub fn layoutPositioned(ctx: *Context) Allocator.Error!void {
         // A box under a positioned one no layout met (none: every positioned
         // box is recorded when its parent lays out) is placed as it is.
         if (order.items.len == 0 and waiting) for (tree.positioned.keys()) |box| {
-            if (placed.contains(box)) continue;
+            if (!isDue(ctx, box) or placed.contains(box)) continue;
             var depth: u32 = 0;
             var at = tree.get(box).parent;
             while (at != box_tree.none) : (at = tree.get(at).parent) depth += 1;
@@ -1745,6 +1782,43 @@ pub fn layoutPositioned(ctx: *Context) Allocator.Error!void {
     }
 }
 
+/// Whether a pass has to place the positioned box `index` again. What decides
+/// its place and size is its own, or lies between it and its containing block,
+/// that one included: how large that is, where it is in the flow (its static
+/// position), and where the box is that its own place is relative to. A box's
+/// size is written by its own layout and its place by its parent's, a
+/// positioned one's by `placePositioned`, so nothing there is another one where
+/// none of those boxes was laid out or moved. Above the containing block
+/// everything moves with it.
+///
+/// A containing block lays out the positioned boxes in it in the browsers, and
+/// is not asked where it was not laid out: Blink's OutOfFlowLayoutPart, run by
+/// the containing block's algorithm, Gecko's AbsoluteContainingBlock::Reflow
+/// (which leaves the clean ones that FrameDependsOnContainer finds to depend on
+/// nothing that changed), WebKit's RenderBlock::layoutOutOfFlowBoxes behind
+/// `outOfFlowChildNeedsLayout`. Here the boxes ask, as they are kept in one
+/// list (GitHub #1227: each pass placed all of them).
+fn isDue(ctx: *const Context, index: Index) bool {
+    const fresh = ctx.fresh orelse return true;
+    const tree = ctx.tree;
+    const box = tree.get(index);
+    if (box.flags.needs_layout or !box.flags.laid_out) return true;
+    const to_viewport = box.out_of_flow == .fixed or box.out_of_flow == .page;
+    var at = box.parent;
+    while (at != box_tree.none) : (at = tree.get(at).parent) {
+        if (fresh.boxes.isSet(at)) return true;
+        if (!to_viewport and holds(tree.get(at), box.out_of_flow)) return false;
+    }
+    return false;
+}
+
+/// Whether `around` is the containing block of a box that is positioned as
+/// `positioned` in it, not the viewport's: for its geometry, which looks past
+/// inline boxes.
+fn holds(around: *const Box, positioned: box_tree.OutOfFlow) bool {
+    return (if (positioned == .fixed_held) around.holdsFixed() else around.holdsPositioned()) and around.kind != .inline_box;
+}
+
 /// The containing block of a positioned box: its padding box, or the viewport,
 /// from the initial containing block's origin.
 pub const Room = struct { x: f64, y: f64, width: f64, height: f64, direction: LayoutStyle.Direction };
@@ -1755,7 +1829,7 @@ pub fn roomOf(tree: *const Tree, viewport: platform.Size, index: Index) Room {
         var at = tree.get(index).parent;
         while (at != box_tree.none) : (at = tree.get(at).parent) {
             const a = tree.get(at);
-            if ((if (placed_as == .fixed_held) a.holdsFixed() else a.holdsPositioned()) and (a.kind != .inline_box)) {
+            if (holds(a, placed_as)) {
                 const x, const y = tree.absolute(at);
                 const border = a.border();
                 return .{
@@ -1785,6 +1859,7 @@ pub fn fillsInsets(box: *const Box) bool {
 }
 
 fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
+    ctx.placed += 1;
     const tree = ctx.tree;
     const cb = roomOf(tree, ctx.viewport, index);
     const box = tree.get(index);
@@ -1876,6 +1951,8 @@ fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     placed.x = x - frame_x;
     placed.y = y - frame_y;
     const moved = old[0] != placed.x or old[1] != placed.y or old[2] != placed.width or old[3] != placed.height;
+    // A fixed box in it stands from the viewport still.
+    if (moved) if (ctx.fresh) |fresh| fresh.note(index);
     if (moved or !placed.flags.overflow_valid) if (placed.parent != box_tree.none) tree.invalidateOverflow(placed.parent) else rootLaidOut(tree);
 }
 

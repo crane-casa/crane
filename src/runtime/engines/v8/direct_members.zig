@@ -1972,6 +1972,11 @@ noinline fn answerFirst(comptime first: type, isolate: *ffi.Isolate, info: *cons
         invariant.assert(owner.vtable.traced_fields > first.owner_field, @src());
         if (first.object_field) |field| invariant.assert(object.vtable.traced_fields > field, @src());
     }
+    // hasdecl: codegen writes no such part, and the one impl that has it (AbortController's `first_signal`) declares it pub
+    if (comptime @hasDecl(first, "passed_on")) if (first.hasSomethingOf(owner)) {
+        if (comptime checks) invariant.assert(object.vtable.traced_fields > first.passed_on, @src());
+        ffi.v8_FunctionCallbackInfo_PassOn(info, first.owner_field, wrapper, first.passed_on);
+    };
     ffi.v8_FunctionCallbackInfo_KeepInFields(info, first.owner_field, wrapper, if (first.object_field) |field| field else -1);
     const record = wrapper_cache.mainRecordOf(object) orelse invariant.fail(@src(), "the object was given its wrapper above");
     young_objects.settle(record);
@@ -2325,7 +2330,7 @@ fn Payload(comptime read: anytype) type {
 /// Whether a direct member's result `T` is one world's script's own, which no other world is answered with: a value that the
 /// script gave, or an observable array.
 fn isScripts(comptime T: type) bool {
-    return T == runtime.JSValue or T == *engine.ObservableArray;
+    return T == runtime.JSValue or T == engine.KeptValue or T == *engine.ObservableArray;
 }
 
 /// Whether a direct member's result is one world's: a platform object, by its wrapper, or a value of script's.
@@ -2376,6 +2381,20 @@ fn returnJoinedIn(buffer: *[longest_joined]u8, isolate: *ffi.Isolate, info: *con
 
 const longest_joined = 1024;
 
+/// The result `value`, one that a script gave the object, or that stands for none: BORROWED.
+inline fn setValue(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, value: runtime.JSValue) AskGeneric!Left {
+    switch (value) {
+        .undefined => {},
+        .null => layout.returnNull(isolate, info),
+        .boolean => |given| layout.returnBool(isolate, info, given),
+        .number => |number| layout.returnNumber(info, number),
+        .string => |text| binding_plumbing.returnText(isolate, info, text.data),
+        .handle => |held| if (!layout.returnHandle(info, @ptrCast(@alignCast(held.ptr)))) return error.AskGeneric,
+        .instance => |instance| return setObject(info, instance),
+    }
+    return .nothing;
+}
+
 /// The result as the call's return value, and what is left to do: nothing, or the wrapper of an object that has none.
 pub inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, value: anytype) AskGeneric!Left {
     switch (@TypeOf(value)) {
@@ -2388,15 +2407,14 @@ pub inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallback
             if (!layout.returnNodeWrapper(info, &node.wrapper)) return .wrapperOf(node.registeredInstance() orelse return error.AskGeneric);
         } else layout.returnNull(isolate, info),
         ?*const runtime.Instance, ?*runtime.Instance => if (value) |instance| return setObject(info, instance) else layout.returnNull(isolate, info),
-        // A value a script gave the object, or that stands for none: BORROWED.
-        runtime.JSValue => switch (value) {
-            .undefined => {},
-            .null => layout.returnNull(isolate, info),
-            .boolean => |given| layout.returnBool(isolate, info, given),
-            .number => |number| layout.returnNumber(info, number),
-            .string => |text| binding_plumbing.returnText(isolate, info, text.data),
-            .handle => |held| if (!layout.returnHandle(info, @ptrCast(@alignCast(held.ptr)))) return error.AskGeneric,
-            .instance => |instance| return setObject(info, instance),
+        runtime.JSValue => return setValue(isolate, info, value),
+        // The same, or the place of the receiver's that has it.
+        engine.KeptValue => switch (value) {
+            .value => |given| return setValue(isolate, info, given),
+            .in_place => |place| switch (place) {
+                inline 0...3 => |field| layout.returnReceiverField(info, field),
+                else => return error.AskGeneric,
+            },
         },
         // An observable array that the object has made (WebIDL 3.10), by the engine's name of it: its Proxy.
         *engine.ObservableArray => if (!observable_array.returnTo(info, value)) return error.AskGeneric,

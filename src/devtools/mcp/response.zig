@@ -28,6 +28,9 @@ pub const Response = struct {
     error_message: ?[]const u8 = null,
     /// attachWaitForResult: what the action led to.
     wait_result: ?WaitResult = null,
+    /// Crane's own: what the pages have begun to download since the last
+    /// answer, and what is there now (downloads.zig), a line each.
+    downloads: []const []const u8 = &.{},
     /// The sections McpResponse.handle computes, in format's order after
     /// the pages: the page's snapshot (includeSnapshot: its text, each line
     /// ending in a newline), the attached request's and message's detailed
@@ -144,6 +147,7 @@ pub const Response = struct {
                 for (opened.items) |p| try out.append(self.arena, try pageLabel(self.arena, p));
             }
         }
+        try out.appendSlice(self.arena, self.downloads);
         // The page's emulation, in McpResponse's order.
         if (self.page) |page| try emulationLines(self.arena, &page.emulation, &out);
         if (self.page) |page| if (!page.closed) if (page.dialog) |dialog| {

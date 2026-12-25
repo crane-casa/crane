@@ -77,6 +77,15 @@ pub const Options = struct {
     /// (BrowserConfig.profile_dir, decision D6), where DevToolsActivePort is
     /// written too.
     user_data_dir: ?[]const u8 = null,
+    /// `--download-path=<dir>`: where what the pages download is saved, unless
+    /// a client says otherwise (GitHub #707). Without it an MCP client's
+    /// pages have a new folder in the temporary directory, and over CDP nothing
+    /// is saved that no client has given a folder for.
+    download_path: ?[]const u8 = null,
+    /// `--max-downloads=<n>` and `--max-download-bytes=<n>`: how much either
+    /// folder may have, for each browser context.
+    max_downloads: u32 = 100,
+    max_download_bytes: u64 = 1 << 30,
     /// chrome-devtools-mcp's `--isolated`: a profile-less in-memory Browser.
     isolated: bool = false,
     /// chrome-devtools-mcp's `--viewport=<WxH>`: the first window's size.
@@ -113,6 +122,16 @@ pub const Options = struct {
     /// `navigator.webdriver` (BrowserConfig.enable_automation). Puppeteer and
     /// Playwright pass it to the browser that they launch.
     enable_automation: bool = false,
+    /// Chrome's `--disable-features=LocalNetworkAccessChecks` (GitHub #1168):
+    /// a page of the public web may ask the network around this machine, and
+    /// the machine itself, without a permission (BrowserConfig.local_network).
+    /// No other feature of Chrome's list is one of Crane's.
+    local_network_allowed: bool = false,
+    /// Chrome's `--ip-address-space-overrides=<ip:port=space,...>`
+    /// (network_switches.cc kIpAddressSpaceOverrides): addresses that are not
+    /// what the table of Local Network Access says
+    /// (BrowserConfig.address_space_overrides).
+    address_space_overrides: []const u8 = "",
     /// A leak-checking allocator (std's DebugAllocator; per-allocation stack
     /// traces with CRANE_LEAK_TRACES=1) instead of libc malloc; what leaked
     /// is reported at exit.
@@ -333,6 +352,7 @@ pub const Options = struct {
             .experimental_structured_content = self.experimental_structured_content,
             .blocked_url_patterns = if (self.blocked_url_pattern_count > 0) self.blocked_url_patterns[0..self.blocked_url_pattern_count] else null,
             .allowed_url_patterns = if (self.allowed_url_pattern_count > 0) self.allowed_url_patterns[0..self.allowed_url_pattern_count] else null,
+            .downloads = .{ .path = self.download_path, .max_files = self.max_downloads, .max_bytes = self.max_download_bytes },
         };
     }
 };
@@ -396,6 +416,7 @@ const McpOptions = if (devtools.enabled) devtools.mcp.server.Options else struct
     experimental_structured_content: bool = false,
     blocked_url_patterns: ?[]const []const u8 = null,
     allowed_url_patterns: ?[]const []const u8 = null,
+    downloads: struct { path: ?[]const u8 = null, max_files: u32 = 100, max_bytes: u64 = 1 << 30 } = .{},
 };
 
 pub const OptionsError = error{
@@ -407,6 +428,9 @@ pub const OptionsError = error{
     InvalidViewport,
     /// `--renderer-process-limit` not a whole number from 1.
     InvalidRendererLimit,
+    /// `--ip-address-space-overrides` has an entry that is none; `bad` is its
+    /// value.
+    InvalidAddressSpaceOverrides,
     RefusedOption,
     /// `--maxNavigationSaved` outside 1..25; `bad` is its value.
     InvalidMaxNavigationSaved,
@@ -417,8 +441,11 @@ pub const OptionsError = error{
     InvalidScreenshotMaxHeight,
     /// `--html-dump` names no format the HTML engine dumps; `bad` is it.
     InvalidHtmlDump,
-    /// `--html-dump-max-bytes` is not a whole number from 1.
+    /// `--html-dump-max-bytes` or `--max-download-bytes` is not a whole number
+    /// from 1.
     InvalidMaxBytes,
+    /// `--max-downloads` is not a whole number.
+    InvalidMaxDownloads,
     /// `--html-markdown-mode|links|images` is not one of the option's values.
     InvalidMarkdownMode,
     InvalidMarkdownLinks,
@@ -537,9 +564,11 @@ pub fn writeOptionsError(w: *std.Io.Writer, program: []const u8, err: OptionsErr
             error.InvalidPort => "not a port number (expected 0-65535 or off/none)",
             error.InvalidViewport => "expected <width>x<height> with positive integers",
             error.InvalidRendererLimit => "not a number of renderers (expected a whole number from 1)",
+            error.InvalidAddressSpaceOverrides => "expected <ip>:<port>=<space> or <ip>/<bits>=<space>, comma-separated, of the spaces loopback, local and public",
             error.InvalidTimeout => "not a number of milliseconds",
             error.InvalidHtmlDump => "not a dump format (expected html, markdown or links, comma-separated)",
             error.InvalidMaxBytes => "not a number of bytes (expected a whole number from 1)",
+            error.InvalidMaxDownloads => "not a number of downloads (expected a whole number)",
             error.InvalidMarkdownMode => "expected raw or fit",
             error.InvalidMarkdownLinks => "expected inline, references or none",
             error.InvalidMarkdownImages => "expected keep, alt or none",
@@ -985,6 +1014,21 @@ pub fn parse(args: []const []const u8, bad: *[]const u8) OptionsError!Options {
             options.user_data_dir = value;
             continue;
         }
+        if (try takeFlagValue(args, &index, "--download-path")) |value| {
+            options.download_path = value;
+            continue;
+        }
+        if (try takeFlagValue(args, &index, "--max-downloads")) |value| {
+            bad.* = value;
+            options.max_downloads = std.fmt.parseUnsigned(u32, value, 10) catch return error.InvalidMaxDownloads;
+            continue;
+        }
+        if (try takeFlagValue(args, &index, "--max-download-bytes")) |value| {
+            bad.* = value;
+            options.max_download_bytes = std.fmt.parseUnsigned(u64, value, 10) catch return error.InvalidMaxBytes;
+            if (options.max_download_bytes == 0) return error.InvalidMaxBytes;
+            continue;
+        }
         if (try takeFlagValue(args, &index, "--ca-bundle")) |value| {
             options.ca_bundle = value;
             continue;
@@ -1011,6 +1055,18 @@ pub fn parse(args: []const []const u8, bad: *[]const u8) OptionsError!Options {
         if (try takeFlagValue(args, &index, "--proxy-bypass-list")) |value| {
             options.proxy_bypass_list = value;
             continue;
+        }
+        if (try takeFlagValue(args, &index, "--ip-address-space-overrides")) |value| {
+            bad.* = value;
+            if (!BrowserConfig.AddressSpaceOverride.valid(value)) return error.InvalidAddressSpaceOverrides;
+            options.address_space_overrides = value;
+            continue;
+        }
+        if (valueOf(arg, "--disable-features")) |features| {
+            if (namesFeature(features, "LocalNetworkAccessChecks")) {
+                options.local_network_allowed = true;
+                continue;
+            }
         }
         // A dump's wait (#465: "give up and dump what is there").
         if (valueOf(arg, "--timeout")) |value| {
@@ -1611,6 +1667,16 @@ fn trimCrashLog(allocator: std.mem.Allocator, path: []const u8) void {
 /// fetch.network.NetworkContext.ProxyRules, as BrowserConfig names it.
 pub const ProxyRules = @typeInfo(@FieldType(BrowserConfig.Proxy, "rules")).pointer.child;
 
+/// Whether the list of Chrome's --disable-features, whose entries may have
+/// parameters after "<" or ":", names `feature`.
+fn namesFeature(list: []const u8, feature: []const u8) bool {
+    var each = std.mem.tokenizeAny(u8, list, ", ");
+    while (each.next()) |entry| {
+        if (std.mem.eql(u8, entry[0 .. std.mem.indexOfAny(u8, entry, "<:") orelse entry.len], feature)) return true;
+    }
+    return false;
+}
+
 /// Chrome's `--proxy-server` and `--proxy-bypass-list`, parsed as Chrome
 /// parses them (fetch/network/proxy_rules.zig); null without
 /// --proxy-server. OWNED: `deinit`.
@@ -1644,9 +1710,12 @@ pub fn browserConfigWith(options: Options, rules: ?*ProxyRules, profile: ?*brows
         .profile = profile,
         .enable_test_utils = options.enable_test_utils,
         .enable_automation = options.enable_automation,
+        .local_network = if (options.local_network_allowed) .allow else .permission,
+        .address_space_overrides = options.address_space_overrides,
     };
     if (comptime @hasField(BrowserConfig, "profile_dir")) config.profile_dir = if (options.isolated) null else options.user_data_dir;
     if (options.disable_back_forward_cache) config.back_forward_cache_size = 0;
+    if (options.download_path) |path| config.downloads = .{ .folder = path, .max_files = options.max_downloads, .max_bytes = options.max_download_bytes };
     std.debug.assert(config.general_memory == .crane);
     return config;
 }
@@ -1813,7 +1882,7 @@ const DumpRun = struct {
     pages: []DumpPage,
 
     fn listener(self: *DumpRun) browser_mod.host_events.Listener {
-        return .{ .context = self, .on_event = onEvent };
+        return .{ .context = self, .on_event = onEvent, .takes_downloads = true };
     }
 
     fn pageOf(self: *DumpRun, navigable: u64) ?*DumpPage {

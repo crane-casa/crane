@@ -40,6 +40,7 @@ const std = @import("std");
 const sorting = @import("sorting");
 const runtime = @import("runtime");
 const css = @import("css");
+const infra = @import("infra");
 const interfaces = @import("interfaces");
 const element_style = @import("element_style.zig");
 const resource_loading = @import("resource_loading.zig");
@@ -229,9 +230,12 @@ pub fn svgHint(element: *runtime.Instance, state: *ElementStyle, data: element_d
     var any_url = false;
     var it = data.attributeIterator();
     while (it.nextName()) |entry| {
-        if (entry.namespace_uri != null) continue;
-        if (css.svg_presentation.lookup(svg_namespace, local, entry.local_name) == null) continue;
-        const input: Key.BorrowedInput = .{ .name = entry.local_name, .value = it.value() };
+        const attribute = if (entry.namespace_uri) |namespace|
+            (if (std.mem.eql(u8, entry.local_name, "space") and std.mem.eql(u8, namespace, infra.namespaces.XML_NAMESPACE)) css.svg_presentation.xml_space else continue)
+        else
+            entry.local_name;
+        if (css.svg_presentation.lookup(svg_namespace, local, attribute) == null) continue;
+        const input: Key.BorrowedInput = .{ .name = attribute, .value = it.value() };
         if (more.items.len == 0 and n < stack_inputs.len) {
             stack_inputs[n] = input;
         } else {

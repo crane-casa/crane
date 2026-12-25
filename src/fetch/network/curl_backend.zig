@@ -18,6 +18,7 @@ const std = @import("std");
 const log = std.log.scoped(.curl);
 const Allocator = std.mem.Allocator;
 const backend = @import("backend.zig");
+const address_space = @import("address_space.zig");
 const NetworkBackend = backend.NetworkBackend;
 const NetworkRequest = backend.NetworkRequest;
 const NetworkResponse = backend.NetworkResponse;
@@ -199,6 +200,15 @@ pub const LibcurlBackend = struct {
         /// The easy handle the callbacks read for, so the header callback
         /// can keep its connection from being reused (`noteHeaderLine`).
         easy: ?*anyopaque = null,
+        /// The connection that the request went out on last
+        /// (CURLINFO_CONN_ID; `beforeEachRequest`).
+        sent_on: i64 = -1,
+        /// The header block now arriving is a proxy's answer to CONNECT
+        /// (`answersRequest`).
+        of_tunnel: bool = false,
+        /// The status of the proxy's answer when it opened no tunnel, else 0:
+        /// the transfer fails (`tunnelRefused`).
+        tunnel_refused: u16 = 0,
         /// The network thread's record of the connection of each
         /// destination that first carried an HTTP/2 request in its current
         /// turn (`SessionRace`), this transfer's destination, and whether it
@@ -279,11 +289,26 @@ pub const LibcurlBackend = struct {
         tls_seen: u32 = 0,
         tls_started_ns: u64 = 0,
         tls_timed_out: bool = false,
+        /// What the request may connect to (`NetworkRequest.reach`), and an
+        /// operator's words on addresses (BORROWED from the network context).
+        reach: address_space.Reach = .all,
+        overrides: []const address_space.Override = &.{},
+        /// The connection was to an address out of reach (`beforeEachRequest`).
+        out_of_reach: bool = false,
 
         // Strings that must persist until request completes (curl doesn't copy them)
         url_z: ?[:0]u8 = null,
         method_z: ?[:0]u8 = null,
         header_list: ?*curl.curl_slist = null,
+        /// What the proxy alone is told (kit_curl.options.setProxyHeaders).
+        proxy_header_list: ?*curl.curl_slist = null,
+
+        /// The IP address space of the address `ip` that the transfer is
+        /// connected to; null through a proxy, whose own address it is.
+        fn spaceOf(self: *const CallbackContext, ip: [*c]const u8, port: c_long) ?address_space.AddressSpace {
+            if (ip == null or kit_curl.multi.isProxied(self.easy orelse return null)) return null;
+            return address_space.of(std.mem.span(ip), std.math.cast(u16, port) orelse 0, self.overrides);
+        }
 
         fn init(allocator: Allocator, aborted: *std.atomic.Value(bool)) CallbackContext {
             return .{
@@ -313,6 +338,18 @@ pub const LibcurlBackend = struct {
             if (self.url_z) |url| self.allocator.free(url);
             if (self.method_z) |method| self.allocator.free(method);
             if (self.header_list) |list| curl.slist_free_all(list);
+            if (self.proxy_header_list) |list| curl.slist_free_all(list);
+        }
+
+        /// Whether the header block that starts now is of an answer to the
+        /// request: the request has gone out, on the connection that the block
+        /// comes on. Otherwise it is the proxy's answer to CONNECT, which curl
+        /// hands to the header callback too, before the TLS handshake with the
+        /// site and before the request - of the first connection, or of one
+        /// that curl opens to send the request again.
+        fn answersRequest(self: *const CallbackContext) bool {
+            const easy = self.easy orelse return true;
+            return self.requests_sent > 0 and self.sent_on == kit_curl.multi.connectionId(easy);
         }
 
         /// The final network-response start time (ms after the transfer
@@ -489,9 +526,21 @@ pub const LibcurlBackend = struct {
         // without Accept, a form Content-Type, `Expect`), the order would
         // break: tests/fetch/net2_header_order_test.zig reads the field names
         // a server receives, Host's place included.
+        //
+        // Proxy-Authorization (step 8.22) of a request that goes through a
+        // tunnel is the proxy's to read, in the CONNECT, and never the site's
+        // (RFC 9110 11.7.2): `proxy_header_list`. For an http: URL the proxy
+        // reads the request itself.
+        const by_tunnel = std.ascii.startsWithIgnoreCase(request.url, "https:");
         var has_content_type = false;
         var has_content_length = false;
         for (request.headers) |header| {
+            if (by_tunnel and std.ascii.eqlIgnoreCase(header.name, "proxy-authorization")) {
+                const line = try std.fmt.allocPrintSentinel(ctx.allocator, "{s}: {s}", .{ header.name, header.value }, 0);
+                defer ctx.allocator.free(line);
+                ctx.proxy_header_list = curl.slist_append(ctx.proxy_header_list, line.ptr);
+                continue;
+            }
             if (std.ascii.eqlIgnoreCase(header.name, "content-type")) has_content_type = true;
             if (std.ascii.eqlIgnoreCase(header.name, "content-length")) has_content_length = true;
             const header_z = if (header.value.len == 0)
@@ -521,6 +570,7 @@ pub const LibcurlBackend = struct {
         if (ctx.header_list != null) {
             _ = curl.easy_setopt(handle, curl.CURLOPT_HTTPHEADER, ctx.header_list);
         }
+        if (ctx.proxy_header_list) |list| kit_curl.options.setProxyHeaders(handle, list);
 
         // HTTP version. HTTP/2 is CURL_HTTP_VERSION_2TLS: h2 where ALPN
         // chooses it, HTTP/1.1 otherwise - CURL_HTTP_VERSION_2_0 would also
@@ -546,6 +596,8 @@ pub const LibcurlBackend = struct {
         // CURLE_ABORTED_BY_CALLBACK: a network error, with nothing sent.
         // Every other request keeps falling back to HTTP/1.1.
         ctx.require_http2 = request.require_http2;
+        ctx.reach = request.reach;
+        if (request.network) |context| ctx.overrides = context.address_overrides;
         _ = curl.easy_setopt(handle, curl.c.CURLOPT_PREREQFUNCTION, beforeEachRequest);
         _ = curl.easy_setopt(handle, curl.c.CURLOPT_PREREQDATA, @as(?*anyopaque, @ptrCast(ctx)));
 
@@ -1015,6 +1067,7 @@ pub const Transfer = struct {
             .redirect_count = 0,
             .remote_ip = if (primary_ip != null) allocator.dupe(u8, std.mem.span(primary_ip.?)) catch null else null,
             .remote_port = if (primary_port > 0) @intCast(primary_port) else null,
+            .address_space = self.ctx.spaceOf(primary_ip, primary_port),
             .dns_lookup_time_ms = connection.dns_lookup_time_ms,
             .connect_time_ms = connection.connect_time_ms,
             .app_connect_time_ms = connection.app_connect_time_ms,
@@ -1067,6 +1120,8 @@ pub const Transfer = struct {
     pub fn outcome(self: *Transfer, result: curl.CURLcode) NetworkError!void {
         if (self.ctx.aborted.load(.seq_cst)) return NetworkError.Aborted;
         if (self.ctx.tls_timed_out) return self.tlsHandshakeTimedOut();
+        if (self.ctx.out_of_reach) return NetworkError.LocalNetworkAccess;
+        if (self.ctx.tunnel_refused != 0) return self.tunnelRefused();
         if (self.ctx.decode_failed) return self.decodingFailed();
         if (result == curl.CURLE_OK) return;
         const end = self.ctx.head_end orelse self.ctx.raw_headers.items.len;
@@ -1087,6 +1142,11 @@ pub const Transfer = struct {
         return net_err;
     }
 
+    fn tunnelRefused(self: *const Transfer) NetworkError {
+        log.warn("{s} {s} failed: the proxy answered CONNECT with {d}", .{ self.method, self.url, self.ctx.tunnel_refused });
+        return NetworkError.TunnelFailed;
+    }
+
     fn decodingFailed(self: *const Transfer) NetworkError {
         log.warn("{s} {s} failed: its body is not what its Content-Encoding says ({d} bytes arrived)", .{ self.method, self.url, self.ctx.encoded_bytes });
         return NetworkError.ContentDecodingFailed;
@@ -1105,6 +1165,8 @@ pub const Transfer = struct {
         // Check for abort
         if (ctx.aborted.load(.seq_cst)) return NetworkError.Aborted;
         if (ctx.tls_timed_out) return self.tlsHandshakeTimedOut();
+        if (ctx.out_of_reach) return NetworkError.LocalNetworkAccess;
+        if (ctx.tunnel_refused != 0) return self.tunnelRefused();
 
         // Parse headers from raw header data. This has to happen before the
         // error check below, which needs the response's framing headers to tell
@@ -1239,6 +1301,7 @@ pub const Transfer = struct {
             .redirect_count = @intCast(redirect_count),
             .remote_ip = remote_ip,
             .remote_port = if (primary_port > 0) @intCast(primary_port) else null,
+            .address_space = self.ctx.spaceOf(primary_ip, primary_port),
             // Resource Timing API fields
             .dns_lookup_time_ms = connection.dns_lookup_time_ms,
             .connect_time_ms = connection.connect_time_ms,
@@ -1391,12 +1454,73 @@ fn headerCallback(data: [*]u8, size: usize, nmemb: usize, userdata: *anyopaque) 
 
     const total_size = size * nmemb;
     const starts_block = ctx.raw_headers.items.len == ctx.block_start;
+    if (starts_block) ctx.of_tunnel = !ctx.answersRequest();
     ctx.raw_headers.appendSlice(ctx.allocator, data[0..total_size]) catch {
         return 0; // Signal error
     };
+    if (ctx.of_tunnel) {
+        noteTunnelLine(ctx, data[0..total_size]);
+        return total_size;
+    }
     if (starts_block) noteStatusLine(ctx, data[0..total_size]);
     noteHeaderLine(ctx, data[0..total_size]);
     return total_size;
+}
+
+/// A line of the proxy's answer to CONNECT. It is no response to the request
+/// (RFC 9110 9.3.6), and nothing of it is the site's: a block that opened the
+/// tunnel goes, and one that did not is the transfer's failure (Chromium's
+/// ERR_TUNNEL_CONNECTION_FAILED). A 407 is a question first: its status and its
+/// Proxy-Authenticate, and nothing else of it, are handed on as a head, which
+/// HTTP-network-or-cache fetch step 16 answers. curl answers none itself: a
+/// password that it knows goes with the first CONNECT.
+fn noteTunnelLine(ctx: *LibcurlBackend.CallbackContext, line: []const u8) void {
+    if (!std.mem.eql(u8, line, "\r\n") and !std.mem.eql(u8, line, "\n")) return;
+    const block = ctx.raw_headers.items[ctx.block_start..];
+    const status = statusOfBlock(block) orelse 0;
+    ctx.tunnel_refused = if (status >= 200 and status < 300) 0 else status;
+    if (status != 407) return ctx.raw_headers.shrinkRetainingCapacity(ctx.block_start);
+    var kept: usize = 0;
+    var at: usize = 0;
+    while (at < block.len) {
+        const end = if (std.mem.indexOfScalarPos(u8, block, at, '\n')) |i| i + 1 else block.len;
+        const field = block[at .. std.mem.indexOfScalarPos(u8, block[0..end], at, ':') orelse at];
+        if (at == 0 or end == block.len or std.ascii.eqlIgnoreCase(field, "proxy-authenticate")) {
+            std.mem.copyForwards(u8, block[kept..], block[at..end]);
+            kept += end - at;
+        }
+        at = end;
+    }
+    ctx.raw_headers.shrinkRetainingCapacity(ctx.block_start + kept);
+    ctx.head_end = ctx.raw_headers.items.len;
+}
+
+test "a proxy's answer to CONNECT: one that opens the tunnel leaves nothing, a 407 its challenge, any other its status" {
+    var aborted: std.atomic.Value(bool) = .init(false);
+    const Case = struct { block: []const u8, head: []const u8 = "", refused: u16 = 0 };
+    for ([_]Case{
+        .{ .block = "HTTP/1.1 200 Connection established\r\nVia: p\r\n\r\n" },
+        .{ .block = "HTTP/1.1 403 Forbidden\r\nSet-Cookie: of=proxy\r\n\r\n", .refused = 403 },
+        .{
+            .block = "HTTP/1.1 407 Who?\r\nSet-Cookie: of=proxy\r\nproxy-authenticate: Basic realm=\"a\"\r\nVia: p\r\nProxy-Authenticate: Digest realm=\"b\"\r\n\r\n",
+            .head = "HTTP/1.1 407 Who?\r\nproxy-authenticate: Basic realm=\"a\"\r\nProxy-Authenticate: Digest realm=\"b\"\r\n\r\n",
+            .refused = 407,
+        },
+    }) |case| {
+        var ctx = LibcurlBackend.CallbackContext.init(std.testing.allocator, &aborted);
+        defer ctx.deinit();
+        ctx.of_tunnel = true;
+        var lines = std.mem.splitSequence(u8, case.block, "\r\n");
+        while (lines.next()) |line| {
+            if (lines.index == null) break;
+            try ctx.raw_headers.appendSlice(ctx.allocator, line);
+            try ctx.raw_headers.appendSlice(ctx.allocator, "\r\n");
+            noteTunnelLine(&ctx, if (line.len == 0) "\r\n" else line);
+        }
+        try std.testing.expectEqualStrings(case.head, ctx.raw_headers.items);
+        try std.testing.expectEqual(case.refused, ctx.tunnel_refused);
+        try std.testing.expectEqual(case.head.len > 0, ctx.head_end != null);
+    }
 }
 
 /// The interim response timing of a transfer that received a 1xx: the
@@ -1574,8 +1698,19 @@ test "the reason-phrase is the status line after its code, whatever it holds" {
 /// goes out is counted (`CallbackContext.requests_sent`). `clientp` is the
 /// transfer's callback context, whose `easy` is its handle (both set by
 /// `Transfer.create` before the request is configured).
-fn beforeEachRequest(clientp: ?*anyopaque, _: [*c]u8, _: [*c]u8, _: c_int, _: c_int) callconv(.c) c_int {
+fn beforeEachRequest(clientp: ?*anyopaque, address: [*c]u8, _: [*c]u8, port: c_int, _: c_int) callconv(.c) c_int {
     const ctx: *LibcurlBackend.CallbackContext = @ptrCast(@alignCast(clientp.?));
+    const it_ends = curl.c.CURL_PREREQFUNC_ABORT;
+    // "Local Network Access check" (3.1.1), right after "obtain a
+    // connection": a new one's, and one's of the pool. Its answers for each
+    // space were found before the request left its agent.
+    if (ctx.reach != address_space.Reach.all) {
+        const space = ctx.spaceOf(address, port);
+        if (!ctx.reach.has(space orelse .public)) {
+            ctx.out_of_reach = true;
+            return it_ends;
+        }
+    }
     // The connection is made, its TLS handshake done: the TLS cap stops.
     ctx.tls_seen = ctx.handshakes.begun;
     ctx.tls_started_ns = 0;
@@ -1598,8 +1733,11 @@ fn beforeEachRequest(clientp: ?*anyopaque, _: [*c]u8, _: [*c]u8, _: c_int, _: c_
         }
     };
     const goes = !joins and (!ctx.require_http2 or ctx.connection_http2);
-    if (goes) ctx.requests_sent +|= 1;
-    return if (goes) curl.c.CURL_PREREQFUNC_OK else curl.c.CURL_PREREQFUNC_ABORT;
+    if (goes) {
+        ctx.requests_sent +|= 1;
+        ctx.sent_on = kit_curl.multi.connectionId(ctx.easy.?);
+    }
+    return if (goes) curl.c.CURL_PREREQFUNC_OK else it_ends;
 }
 
 /// Whether `handle`'s connection negotiated HTTP/2: ALPN chose "h2" in its

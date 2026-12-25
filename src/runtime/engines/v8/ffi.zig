@@ -5258,6 +5258,9 @@ pub extern fn v8_Object_TracedField(isolate: *Isolate, owner: *Object, field: c_
 /// The receiver of the call `info` keeps `object`, the wrapper just made of what one of its [SameObject] attributes is, in its internal field
 /// `owner_field`, and `object` the receiver in `object_field`, or with -1 not. Inside a callback; both have the fields.
 pub extern fn v8_FunctionCallbackInfo_KeepInFields(info: *const FunctionCallbackInfo, owner_field: c_int, object: *Object, object_field: c_int) void;
+/// What the receiver of the call `info` has in its internal field `owner_field` is in the field `object_field` of `object` from here as well: a
+/// value that `object`, whose place `owner_field` is to be, takes over. Inside a callback; both have the fields.
+pub extern fn v8_FunctionCallbackInfo_PassOn(info: *const FunctionCallbackInfo, owner_field: c_int, object: *Object, object_field: c_int) void;
 /// The items of argument `index` of the call `info`, an Array that iterates by default and has `room` of them at most, each a value of its
 /// own: tagged addresses, valid until the next thing that can collect. How many, or -1 for any other value. Runs nothing.
 pub extern fn v8_FunctionCallbackInfo_ArgumentItems(info: *const FunctionCallbackInfo, index: c_int, items: [*]usize, room: c_int) c_int;
@@ -5892,10 +5895,15 @@ pub extern fn v8_Isolate_HeapSizeLimit(isolate: *Isolate, heap_size_limit: *usiz
 /// at its current size (HeapSpaceStatistics of "new_space", used plus
 /// available). On the isolate's thread.
 pub extern fn v8_Isolate_YoungSemispace(isolate: *Isolate) usize;
+/// [memory_limit] The bytes of all pages of the isolate's old generation
+/// (HeapSpaceStatistics space_size). On the isolate's thread.
+pub extern fn v8_Isolate_OldGenerationPages(isolate: *Isolate) usize;
 /// V8's GCCallbackWithData: (isolate, GCType, GCCallbackFlags, data).
 pub const CollectionEpilogue = *const fn (isolate: *Isolate, gc_type: c_int, flags: c_int, data: ?*anyopaque) callconv(.c) void;
 /// GCType kGCTypeMarkSweepCompact (include/v8-callbacks.h).
 pub const gc_type_mark_sweep_compact: c_int = 1 << 2;
+/// GCCallbackFlags kGCCallbackFlagLastResort: a collection for an allocation that failed after the ones before it.
+pub const gc_callback_flag_last_resort: c_int = 1 << 7;
 /// [memory_limit] Isolate::AddGCEpilogueCallback for scavenges, minor
 /// mark-sweeps and full collections; Remove takes off the one with the same
 /// callback and data. On the isolate's thread.
@@ -6165,6 +6173,8 @@ pub const InspectorHooks = extern struct {
     /// template of each interface the inspector's isolate has registered,
     /// said yes to one: the others are not asked.
     any_interface: ?*const fn (host: ?*anyopaque, data: ?*anyopaque, asks: *const fn (data: ?*anyopaque, template: *FunctionTemplate) callconv(.c) bool) callconv(.c) bool,
+    /// beginUserGesture, inside the context that the client's script runs in.
+    begin_user_gesture: ?*const fn (host: ?*anyopaque) callconv(.c) void,
 };
 pub extern fn v8_Inspector_New(isolate: *Isolate) ?*Inspector;
 pub extern fn v8_Inspector_Delete(inspector: ?*Inspector) void;

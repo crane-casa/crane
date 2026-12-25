@@ -40,6 +40,8 @@ pub const State = struct {
     /// Network.setCacheDisabled (the worker's requests read it with F3c's
     /// observer).
     cache_disabled: bool = false,
+    /// Network.setBypassServiceWorker, in force while Network is enabled.
+    bypass_service_worker: bool = false,
     /// Network.setBlockedURLs: the worker's requests that are refused while
     /// Network is enabled (worker_fetch_observer.zig refusesRequest). OWNED
     /// (session.allocator).
@@ -159,6 +161,12 @@ pub fn getRequestPostData(session: *WorkerSession, params: N.getRequestPostData.
 
 pub fn setCacheDisabled(session: *WorkerSession, params: N.setCacheDisabled.Params) !N.setCacheDisabled.Result {
     session.network.cache_disabled = params.cacheDisabled;
+    return .{};
+}
+
+/// The worker's own requests go past its service worker.
+pub fn setBypassServiceWorker(session: *WorkerSession, params: N.setBypassServiceWorker.Params) !N.setBypassServiceWorker.Result {
+    session.network.bypass_service_worker = params.bypass;
     return .{};
 }
 

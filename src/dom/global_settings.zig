@@ -139,7 +139,9 @@ pub const Settings = struct {
     top_level_site: ?*const fn (global: *runtime.Instance) error{OutOfMemory}!?[]u8 = null,
     /// Permissions 5.1's key input: the settings object's top-level origin,
     /// serialized and OWNED by the caller (global.ctx.allocator). Null when
-    /// absent or opaque. A site or the requesting origin cannot replace it.
+    /// absent or opaque. A site or the requesting origin cannot replace it, but
+    /// for a shared or a service worker, whose is its own (WorkerGlobalScope's
+    /// settingsTopLevelOrigin).
     top_level_origin: ?*const fn (global: *runtime.Instance) error{OutOfMemory}!?[]u8 = null,
     /// Storage "obtain a storage key for non-storage purposes" for the
     /// settings object, as `storage.StorageKey.serialize` writes it: its
@@ -203,7 +205,13 @@ pub fn hasCrossSiteAncestorOf(global: *runtime.Instance) error{OutOfMemory}!?boo
 /// opaque origin, and where the global's kind keeps no key. BORROWS the site
 /// from the global.
 pub fn cookiePartitionOf(global: *runtime.Instance) error{OutOfMemory}!?cookiestore.PartitionKey {
-    const key = (try storageKeyForNonStoragePurposesOf(global)) orelse return null;
+    return cookiePartitionOfKey((try storageKeyForNonStoragePurposesOf(global)) orelse return null);
+}
+
+/// `cookiePartitionOf` the global that `key` is of, for one who asks the key
+/// for the site for cookies too: to look it up and parse it is a twentieth of
+/// what document.cookie costs.
+pub fn cookiePartitionOfKey(key: storage.StorageKey) ?cookiestore.PartitionKey {
     if (std.mem.eql(u8, key.top_level_site, "null")) return null;
     var partition: cookiestore.PartitionKey = .initBorrowed(key.top_level_site);
     partition.has_cross_site_ancestor = key.has_cross_site_ancestor;
@@ -458,6 +466,9 @@ pub fn requestClient(global: *runtime.Instance) error{OutOfMemory}!Client {
     if (settings.policy_container) |container_of| client.request.policy_container = container_of(global);
     // Mixed Content 4.3 is captured by value, like the policy snapshot.
     if (settings.prohibits_mixed_security_contexts) |prohibits| client.request.prohibits_mixed_security_contexts = try prohibits(global);
+    // Local Network Access 3.1.1: what it may reach of the network around
+    // this machine, by value too.
+    client.request.reach = try @import("local_network.zig").reachOf(global);
     // CSP 2.4.2: the global its requests' violations are reported to.
     client.request.csp_violation_reporter = @import("csp_violations.zig").reporterFor(global);
     // Fetch "report timing": the global its requests' resource timing is
