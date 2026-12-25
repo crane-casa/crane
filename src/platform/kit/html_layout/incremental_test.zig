@@ -4609,6 +4609,32 @@ test "an item in which something is another one is measured again where a change
     try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
 }
 
+test "what is a flex container's item now is as high as what is in it, where a box below a block that did not change has one more child, and something deeper in the container changed too" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const container = try f.tree.element(body, "div", test_tree.contents());
+    const item = try f.tree.element(container, "div", itemStyle());
+    const inner = try f.tree.element(try f.tree.element(item, "div", test_tree.block()), "div", test_tree.block());
+    _ = try f.tree.element(inner, "p", sized(test_tree.block(), 10, 10));
+    var deep = try f.tree.element(container, "div", itemStyle());
+    for (0..6) |_| deep = try f.tree.element(deep, "div", test_tree.block());
+    const deeper = try f.tree.element(deep, "p", sized(test_tree.block(), 10, 10));
+    try f.start();
+    try testing.expectEqual(@as(f64, 10), (try f.rect(item)).height);
+    // This one is laid out first, and the container with it.
+    f.tree.at(deeper).style.height = LayoutLength.fixed(20);
+    f.restyled(deeper);
+    // A column as wide as the page was, so that the block in the item is asked for nothing new. Nobody
+    // knows of a box that is an item now whether what is in it goes by its height: it is asked how
+    // high it is, and a second time with that.
+    f.tree.at(container).style = sized(flexbox(.column), null, 200);
+    f.restyled(container);
+    f.inserted(inner, try f.tree.element(inner, "p", sized(test_tree.block(), 10, 30)));
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 40), (try f.rect(item)).height);
+}
+
 test "an item that is a size container and has another text in its ::before, laid out with that in a round that does not read it yet: its container hears how high it is (GitHub #512)" {
     var f = try Fixture.init();
     defer f.deinit();
