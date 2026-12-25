@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../">Crane WPT results</a></li><li aria-current="page"><code>trusted-<wbr>types/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">62</span><code>trusted-<wbr>types/</code></h1>
 <div class="figures" role="group" aria-label="trusted-types/">
-<p class="figures-main"><span class="fg-pass">2,732</span><span class="fg-of"> / 2,740</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>8</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>225</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">2,736</span><span class="fg-of"> / 2,740</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>4</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>225</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>2,657</b> / 2,728 WPT subtests passing on the same files, <span class="blk">9 blocking</span>, <span class="quiet">4 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of trusted-types/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">225 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="219 clean, 6 with failures, 0 blocking, 0 with no subtests, 0 not run, of 225 files"><span class="m-clean" style="width:97.333%"></span><span class="m-partial" style="width:2.667%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>219</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>6</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
+<div class="meter" role="img" aria-label="221 clean, 4 with failures, 0 blocking, 0 with no subtests, 0 not run, of 225 files"><span class="m-clean" style="width:98.222%"></span><span class="m-partial" style="width:1.778%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>221</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>4</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -1397,18 +1397,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="block-text-node-insertion-into-svg-script-element.html" data-gate="partial" data-pass="8" data-of="9" data-failed="1" data-ref-pass="9" data-ref-of="9"><summary><span class="tf-name"><code>block-<wbr>text-<wbr>node-<wbr>insertion-<wbr>into-<wbr>svg-<wbr>script-<wbr>element.<wbr>html</code></span><span class="tf-n"><b>8</b> / 9<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>9</b> / 9</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="block-text-node-insertion-into-svg-script-element.html" data-gate="clean" data-pass="9" data-of="9" data-failed="0" data-ref-pass="9" data-ref-of="9"><summary><span class="tf-name"><code>block-<wbr>text-<wbr>node-<wbr>insertion-<wbr>into-<wbr>svg-<wbr>script-<wbr>element.<wbr>html</code></span><span class="tf-n"><b>9</b> / 9<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>9</b> / 9</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>9</b> / 9 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/trusted-types/block-text-node-insertion-into-svg-script-element.html"><code>trusted-<wbr>types/<wbr>block-<wbr>text-<wbr>node-<wbr>insertion-<wbr>into-<wbr>svg-<wbr>script-<wbr>element.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-8f87bec36b82"><details><summary><span class="mark">FAIL</span><span class="sub-name">Test that default policy applies with module script. svg:script</span></summary><pre class="msg">assert_equals: no exception thrown expected (object) null but got (string) &quot;&#39;done&#39; received, but unexpected counts: expected 1 != actual 0 (done)&quot;</pre></details><a class="self" href="#s-8f87bec36b82" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>8 passing subtests</summary><ol class="pass-list"><li>Regression test: Bypass via insertAdjacentText, textContent. svg:script</li><li>Regression test: Bypass via appendChild into off-document script element. svg:script</li><li>Regression test: Bypass via appendChild into live script element. svg:script</li><li>Spot tests around script + innerHTML interaction.</li><li>Prep for subsequent tests: Create default policy.</li><li>Test that default policy applies. svg:script</li><li>Test a failing default policy. svg:script</li><li>Spot tests around script + innerHTML interaction with default policy.</li></ol></details>
+<details class="passing"><summary>9 passing subtests</summary><ol class="pass-list"><li>Regression test: Bypass via insertAdjacentText, textContent. svg:script</li><li>Regression test: Bypass via appendChild into off-document script element. svg:script</li><li>Regression test: Bypass via appendChild into live script element. svg:script</li><li>Spot tests around script + innerHTML interaction.</li><li>Prep for subsequent tests: Create default policy.</li><li>Test that default policy applies. svg:script</li><li>Test that default policy applies with module script. svg:script</li><li>Test a failing default policy. svg:script</li><li>Spot tests around script + innerHTML interaction with default policy.</li></ol></details>
 </div>
 </div>
 </details>
@@ -2012,7 +2009,7 @@
 </div>
 </div>
 </details>
-<details class="tf" id="script-enforcement-007.html" data-gate="partial" data-pass="2" data-of="4" data-failed="2" data-ref-pass="4" data-ref-of="4"><summary><span class="tf-name"><code>script-<wbr>enforcement-<wbr>007.<wbr>html</code></span><span class="tf-n"><b>2</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>4</b> / 4</span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="script-enforcement-007.html" data-gate="partial" data-pass="3" data-of="4" data-failed="1" data-ref-pass="4" data-ref-of="4"><summary><span class="tf-name"><code>script-<wbr>enforcement-<wbr>007.<wbr>html</code></span><span class="tf-n"><b>3</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>4</b> / 4</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
 <div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
@@ -2021,10 +2018,9 @@
 </dl>
 <div class="run">
 <ol class="subtests">
-<li class="sub s-fail" id="s-ebde5b0ef5a8"><details><summary><span class="mark">FAIL</span><span class="sub-name">Untrusted SVGScriptElement of module type uses the source text returned by the default policy.</span></summary><pre class="msg">assert_array_equals: lengths differ, expected array [&quot;CREATE_SCRIPT&quot;, &quot;SVGScriptElement text&quot;, &quot;MODULE&quot;] length 3, got [&quot;CREATE_SCRIPT&quot;, &quot;SVGScriptElement text&quot;] length 2</pre></details><a class="self" href="#s-ebde5b0ef5a8" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-87b4aaccf73a"><details><summary><span class="mark">FAIL</span><span class="sub-name">Untrusted SVGScriptElement of two importmap type use the source text returned by the default policy.</span></summary><pre class="msg">assert_array_equals: expected property 2 to be &quot;IMPORTMAP2&quot; but got &quot;UNMAPPED2&quot; (expected array [&quot;CREATE_SCRIPT&quot;, &quot;SVGScriptElement text&quot;, &quot;IMPORTMAP2&quot;, &quot;CREATE_SCRIPT&quot;, &quot;SVGScriptElement text&quot;, &quot;IMPORTMAP3&quot;] got [&quot;CREATE_SCRIPT&quot;, &quot;SVGScriptElement text&quot;, &quot;UNMAPPED2&quot;, &quot;CREATE_SCRIPT&quot;, &quot;SVGScriptElement text&quot;, &quot;UNMAPPED3&quot;])</pre></details><a class="self" href="#s-87b4aaccf73a" aria-label="Link to this subtest">&para;</a></li>
 </ol>
-<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Untrusted SVGScriptElement with classic type uses the source text returned by the default policy.</li><li>Untrusted SVGScriptElement of importmap type uses the source text returned by the default policy.</li></ol></details>
+<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>Untrusted SVGScriptElement with classic type uses the source text returned by the default policy.</li><li>Untrusted SVGScriptElement of importmap type uses the source text returned by the default policy.</li><li>Untrusted SVGScriptElement of module type uses the source text returned by the default policy.</li></ol></details>
 </div>
 </div>
 </details>
@@ -2043,7 +2039,7 @@
 </div>
 </div>
 </details>
-<details class="tf" id="script-enforcement-009.https.html" data-gate="partial" data-pass="3" data-of="5" data-failed="2" data-ref-pass="5" data-ref-of="5"><summary><span class="tf-name"><code>script-<wbr>enforcement-<wbr>009.<wbr>https.<wbr>html</code></span><span class="tf-n"><b>3</b> / 5<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>5</b> / 5</span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="script-enforcement-009.https.html" data-gate="partial" data-pass="4" data-of="5" data-failed="1" data-ref-pass="5" data-ref-of="5"><summary><span class="tf-name"><code>script-<wbr>enforcement-<wbr>009.<wbr>https.<wbr>html</code></span><span class="tf-n"><b>4</b> / 5<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>5</b> / 5</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
 <div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
@@ -2052,10 +2048,9 @@
 </dl>
 <div class="run">
 <ol class="subtests">
-<li class="sub s-fail" id="s-f3fd3de9b96e"><details><summary><span class="mark">FAIL</span><span class="sub-name">Untrusted SVGScriptElement of module type uses the source text returned by the default policy for inline CSP check.</span></summary><pre class="msg">assert_array_equals: lengths differ, expected array [&quot;CREATE_SCRIPT&quot;, &quot;SVGScriptElement text&quot;, &quot;MODULE&quot;] length 3, got [&quot;CREATE_SCRIPT&quot;, &quot;SVGScriptElement text&quot;] length 2</pre></details><a class="self" href="#s-f3fd3de9b96e" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-a62d3eceaeb2"><details><summary><span class="mark">FAIL</span><span class="sub-name">Untrusted SVGScriptElement of 2 importmap types use the source text returned by the default policy for inline CSP check.</span></summary><pre class="msg">assert_array_equals: expected property 2 to be &quot;IMPORTMAP2&quot; but got &quot;UNMAPPED2&quot; (expected array [&quot;CREATE_SCRIPT&quot;, &quot;SVGScriptElement text&quot;, &quot;IMPORTMAP2&quot;, &quot;CREATE_SCRIPT&quot;, &quot;SVGScriptElement text&quot;, &quot;IMPORTMAP3&quot;] got [&quot;CREATE_SCRIPT&quot;, &quot;SVGScriptElement text&quot;, &quot;UNMAPPED2&quot;, &quot;CREATE_SCRIPT&quot;, &quot;SVGScriptElement text&quot;, &quot;UNMAPPED3&quot;])</pre></details><a class="self" href="#s-a62d3eceaeb2" aria-label="Link to this subtest">&para;</a></li>
 </ol>
-<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>script-src CSP directive is properly set.</li><li>Untrusted SVGScriptElement with classic type uses the source text returned by the default policy for inline CSP check.</li><li>Untrusted SVGScriptElement of importmap type uses the source text returned by the default policy for inline CSP check.</li></ol></details>
+<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>script-src CSP directive is properly set.</li><li>Untrusted SVGScriptElement with classic type uses the source text returned by the default policy for inline CSP check.</li><li>Untrusted SVGScriptElement of importmap type uses the source text returned by the default policy for inline CSP check.</li><li>Untrusted SVGScriptElement of module type uses the source text returned by the default policy for inline CSP check.</li></ol></details>
 </div>
 </div>
 </details>
@@ -2071,18 +2066,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="script-enforcement-011.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>script-<wbr>enforcement-<wbr>011.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="script-enforcement-011.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0" data-ref-pass="2" data-ref-of="2"><summary><span class="tf-name"><code>script-<wbr>enforcement-<wbr>011.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>2</b> / 2</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>2</b> / 2 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/trusted-types/script-enforcement-011.html"><code>trusted-<wbr>types/<wbr>script-<wbr>enforcement-<wbr>011.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-02f7eafcc879"><details><summary><span class="mark">FAIL</span><span class="sub-name">Changing script&#39;s type from module to classic in the default policy works.</span></summary><pre class="msg">assert_array_equals: lengths differ, expected array [&quot;CREATE_SCRIPT&quot;, &quot;SVGScriptElement text&quot;, &quot;MODULE&quot;] length 3, got [&quot;CREATE_SCRIPT&quot;, &quot;SVGScriptElement text&quot;] length 2</pre></details><a class="self" href="#s-02f7eafcc879" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Changing script&#39;s type from classic to module in the default policy works.</li></ol></details>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Changing script&#39;s type from classic to module in the default policy works.</li><li>Changing script&#39;s type from module to classic in the default policy works.</li></ol></details>
 </div>
 </div>
 </details>
@@ -3163,7 +3155,7 @@
 <li class="toc-front"><a href="../"><span class="secno"></span><span class="toc-name">Subtest totals</span></a></li>
 <li class="toc-front"><a href="../#status"><span class="secno"></span><span class="toc-name">Status of this document</span></a></li>
 <li class="toc-front"><a href="../chrome.html"><span class="secno"></span><span class="toc-name">Crane and Chrome</span></a></li>
-<li class="toc-suite"><a href="../FileAPI/"><span class="secno">1</span><span class="toc-name">FileAPI/</span><span class="toc-count" title="74 test files">74</span></a></li>
+<li class="toc-suite"><a href="../FileAPI/"><span class="secno">1</span><span class="toc-name">FileAPI/</span><span class="toc-count" title="75 test files">75</span></a></li>
 <li class="toc-suite"><a href="../IndexedDB/"><span class="secno">2</span><span class="toc-name">IndexedDB/</span><span class="toc-count" title="228 test files">228</span></a></li>
 <li class="toc-suite"><a href="../WebCryptoAPI/"><span class="secno">3</span><span class="toc-name">WebCryptoAPI/</span><span class="toc-count" title="83 test files">83</span></a></li>
 <li class="toc-suite"><a href="../accessibility/"><span class="secno">4</span><span class="toc-name">accessibility/</span><span class="toc-count" title="59 test files">59</span></a></li>
@@ -3179,32 +3171,32 @@
 <li class="toc-suite"><a href="../core-aam/"><span class="secno">14</span><span class="toc-name">core-aam/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../cors/"><span class="secno">15</span><span class="toc-name">cors/</span><span class="toc-count" title="24 test files">24</span></a></li>
 <li class="toc-suite"><a href="../crane/"><span class="secno">16</span><span class="toc-name">crane/</span><span class="toc-count" title="2,580 test files">2,580</span></a></li>
-<li class="toc-suite"><a href="../css/"><span class="secno">17</span><span class="toc-name">css/</span><span class="toc-count" title="2,599 test files">2,599</span></a></li>
+<li class="toc-suite"><a href="../css/"><span class="secno">17</span><span class="toc-name">css/</span><span class="toc-count" title="2,672 test files">2,672</span></a></li>
 <li class="toc-suite"><a href="../custom-elements/"><span class="secno">18</span><span class="toc-name">custom-elements/</span><span class="toc-count" title="208 test files">208</span></a></li>
-<li class="toc-suite"><a href="../dom/"><span class="secno">19</span><span class="toc-name">dom/</span><span class="toc-count" title="634 test files">634</span></a></li>
+<li class="toc-suite"><a href="../dom/"><span class="secno">19</span><span class="toc-name">dom/</span><span class="toc-count" title="712 test files">712</span></a></li>
 <li class="toc-suite"><a href="../domparsing/"><span class="secno">20</span><span class="toc-name">domparsing/</span><span class="toc-count" title="97 test files">97</span></a></li>
 <li class="toc-suite"><a href="../domxpath/"><span class="secno">21</span><span class="toc-name">domxpath/</span><span class="toc-count" title="31 test files">31</span></a></li>
 <li class="toc-suite"><a href="../dpub-aam/"><span class="secno">22</span><span class="toc-name">dpub-aam/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../ecmascript/"><span class="secno">23</span><span class="toc-name">ecmascript/</span><span class="toc-count" title="2 test files">2</span></a></li>
-<li class="toc-suite"><a href="../editing/"><span class="secno">24</span><span class="toc-name">editing/</span><span class="toc-count" title="279 test files">279</span></a></li>
+<li class="toc-suite"><a href="../editing/"><span class="secno">24</span><span class="toc-name">editing/</span><span class="toc-count" title="281 test files">281</span></a></li>
 <li class="toc-suite"><a href="../encoding/"><span class="secno">25</span><span class="toc-name">encoding/</span><span class="toc-count" title="155 test files">155</span></a></li>
 <li class="toc-suite"><a href="../event-timing/"><span class="secno">26</span><span class="toc-name">event-timing/</span><span class="toc-count" title="9 test files">9</span></a></li>
 <li class="toc-suite"><a href="../eventsource/"><span class="secno">27</span><span class="toc-name">eventsource/</span><span class="toc-count" title="67 test files">67</span></a></li>
 <li class="toc-suite"><a href="../fetch/"><span class="secno">28</span><span class="toc-name">fetch/</span><span class="toc-count" title="318 test files">318</span></a></li>
 <li class="toc-suite"><a href="../forced-colors-mode/"><span class="secno">29</span><span class="toc-name">forced-colors-mode/</span><span class="toc-count" title="15 test files">15</span></a></li>
-<li class="toc-suite"><a href="../fullscreen/"><span class="secno">30</span><span class="toc-name">fullscreen/</span><span class="toc-count" title="88 test files">88</span></a></li>
+<li class="toc-suite"><a href="../fullscreen/"><span class="secno">30</span><span class="toc-name">fullscreen/</span><span class="toc-count" title="92 test files">92</span></a></li>
 <li class="toc-suite"><a href="../geolocation/"><span class="secno">31</span><span class="toc-name">geolocation/</span><span class="toc-count" title="24 test files">24</span></a></li>
 <li class="toc-suite"><a href="../graphics-aria/"><span class="secno">32</span><span class="toc-name">graphics-aria/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../hr-time/"><span class="secno">33</span><span class="toc-name">hr-time/</span><span class="toc-count" title="13 test files">13</span></a></li>
 <li class="toc-suite"><a href="../html-aam/"><span class="secno">34</span><span class="toc-name">html-aam/</span><span class="toc-count" title="26 test files">26</span></a></li>
-<li class="toc-suite"><a href="../html/"><span class="secno">35</span><span class="toc-name">html/</span><span class="toc-count" title="3,597 test files">3,597</span></a></li>
+<li class="toc-suite"><a href="../html/"><span class="secno">35</span><span class="toc-name">html/</span><span class="toc-count" title="3,693 test files">3,693</span></a></li>
 <li class="toc-suite"><a href="../intersection-observer/"><span class="secno">36</span><span class="toc-name">intersection-observer/</span><span class="toc-count" title="8 test files">8</span></a></li>
 <li class="toc-suite"><a href="../long-animation-frame/"><span class="secno">37</span><span class="toc-name">long-animation-frame/</span><span class="toc-count" title="40 test files">40</span></a></li>
 <li class="toc-suite"><a href="../longtask-timing/"><span class="secno">38</span><span class="toc-name">longtask-timing/</span><span class="toc-count" title="19 test files">19</span></a></li>
-<li class="toc-suite"><a href="../mathml/"><span class="secno">39</span><span class="toc-name">mathml/</span><span class="toc-count" title="35 test files">35</span></a></li>
+<li class="toc-suite"><a href="../mathml/"><span class="secno">39</span><span class="toc-name">mathml/</span><span class="toc-count" title="36 test files">36</span></a></li>
 <li class="toc-suite"><a href="../mimesniff/"><span class="secno">40</span><span class="toc-name">mimesniff/</span><span class="toc-count" title="4 test files">4</span></a></li>
 <li class="toc-suite"><a href="../mixed-content/"><span class="secno">41</span><span class="toc-name">mixed-content/</span><span class="toc-count" title="384 test files">384</span></a></li>
-<li class="toc-suite"><a href="../navigation-api/"><span class="secno">42</span><span class="toc-name">navigation-api/</span><span class="toc-count" title="449 test files">449</span></a></li>
+<li class="toc-suite"><a href="../navigation-api/"><span class="secno">42</span><span class="toc-name">navigation-api/</span><span class="toc-count" title="469 test files">469</span></a></li>
 <li class="toc-suite"><a href="../navigation-timing/"><span class="secno">43</span><span class="toc-name">navigation-timing/</span><span class="toc-count" title="59 test files">59</span></a></li>
 <li class="toc-suite"><a href="../page-visibility/"><span class="secno">44</span><span class="toc-name">page-visibility/</span><span class="toc-count" title="10 test files">10</span></a></li>
 <li class="toc-suite"><a href="../performance-timeline/"><span class="secno">45</span><span class="toc-name">performance-timeline/</span><span class="toc-count" title="44 test files">44</span></a></li>
@@ -3212,14 +3204,14 @@
 <li class="toc-suite"><a href="../pointerlock/"><span class="secno">47</span><span class="toc-name">pointerlock/</span><span class="toc-count" title="15 test files">15</span></a></li>
 <li class="toc-suite"><a href="../quirks/"><span class="secno">48</span><span class="toc-name">quirks/</span><span class="toc-count" title="11 test files">11</span></a></li>
 <li class="toc-suite"><a href="../referrer-policy/"><span class="secno">49</span><span class="toc-name">referrer-policy/</span><span class="toc-count" title="1,478 test files">1,478</span></a></li>
-<li class="toc-suite"><a href="../resize-observer/"><span class="secno">50</span><span class="toc-name">resize-observer/</span><span class="toc-count" title="17 test files">17</span></a></li>
+<li class="toc-suite"><a href="../resize-observer/"><span class="secno">50</span><span class="toc-name">resize-observer/</span><span class="toc-count" title="32 test files">32</span></a></li>
 <li class="toc-suite"><a href="../resource-timing/"><span class="secno">51</span><span class="toc-name">resource-timing/</span><span class="toc-count" title="118 test files">118</span></a></li>
 <li class="toc-suite"><a href="../sanitizer-api/"><span class="secno">52</span><span class="toc-name">sanitizer-api/</span><span class="toc-count" title="47 test files">47</span></a></li>
 <li class="toc-suite"><a href="../scheduler/"><span class="secno">53</span><span class="toc-name">scheduler/</span><span class="toc-count" title="24 test files">24</span></a></li>
 <li class="toc-suite"><a href="../screen-orientation/"><span class="secno">54</span><span class="toc-name">screen-orientation/</span><span class="toc-count" title="8 test files">8</span></a></li>
-<li class="toc-suite"><a href="../selection/"><span class="secno">55</span><span class="toc-name">selection/</span><span class="toc-count" title="116 test files">116</span></a></li>
+<li class="toc-suite"><a href="../selection/"><span class="secno">55</span><span class="toc-name">selection/</span><span class="toc-count" title="133 test files">133</span></a></li>
 <li class="toc-suite"><a href="../service-workers/"><span class="secno">56</span><span class="toc-name">service-workers/</span><span class="toc-count" title="280 test files">280</span></a></li>
-<li class="toc-suite"><a href="../shadow-dom/"><span class="secno">57</span><span class="toc-name">shadow-dom/</span><span class="toc-count" title="232 test files">232</span></a></li>
+<li class="toc-suite"><a href="../shadow-dom/"><span class="secno">57</span><span class="toc-name">shadow-dom/</span><span class="toc-count" title="257 test files">257</span></a></li>
 <li class="toc-suite"><a href="../streams/"><span class="secno">58</span><span class="toc-name">streams/</span><span class="toc-count" title="96 test files">96</span></a></li>
 <li class="toc-suite"><a href="../subresource-integrity/"><span class="secno">59</span><span class="toc-name">subresource-integrity/</span><span class="toc-count" title="7 test files">7</span></a></li>
 <li class="toc-suite"><a href="../svg-aam/"><span class="secno">60</span><span class="toc-name">svg-aam/</span><span class="toc-count" title="5 test files">5</span></a></li>
@@ -3231,7 +3223,7 @@
 <li class="toc-suite"><a href="../user-timing/"><span class="secno">66</span><span class="toc-name">user-timing/</span><span class="toc-count" title="38 test files">38</span></a></li>
 <li class="toc-suite"><a href="../wai-aria/"><span class="secno">67</span><span class="toc-name">wai-aria/</span><span class="toc-count" title="21 test files">21</span></a></li>
 <li class="toc-suite"><a href="../wasm/"><span class="secno">68</span><span class="toc-name">wasm/</span><span class="toc-count" title="340 test files">340</span></a></li>
-<li class="toc-suite"><a href="../web-animations/"><span class="secno">69</span><span class="toc-name">web-animations/</span><span class="toc-count" title="179 test files">179</span></a></li>
+<li class="toc-suite"><a href="../web-animations/"><span class="secno">69</span><span class="toc-name">web-animations/</span><span class="toc-count" title="181 test files">181</span></a></li>
 <li class="toc-suite"><a href="../web-locks/"><span class="secno">70</span><span class="toc-name">web-locks/</span><span class="toc-count" title="28 test files">28</span></a></li>
 <li class="toc-suite"><a href="../webauthn/"><span class="secno">71</span><span class="toc-name">webauthn/</span><span class="toc-count" title="54 test files">54</span></a></li>
 <li class="toc-suite"><a href="../webidl/"><span class="secno">72</span><span class="toc-name">webidl/</span><span class="toc-count" title="45 test files">45</span></a></li>
@@ -3241,7 +3233,7 @@
 <li class="toc-suite"><a href="../webvtt/"><span class="secno">76</span><span class="toc-name">webvtt/</span><span class="toc-count" title="75 test files">75</span></a></li>
 <li class="toc-suite"><a href="../workers/"><span class="secno">77</span><span class="toc-name">workers/</span><span class="toc-count" title="290 test files">290</span></a></li>
 <li class="toc-suite"><a href="../x-frame-options/"><span class="secno">78</span><span class="toc-name">x-frame-options/</span><span class="toc-count" title="6 test files">6</span></a></li>
-<li class="toc-suite"><a href="../xhr/"><span class="secno">79</span><span class="toc-name">xhr/</span><span class="toc-count" title="329 test files">329</span></a></li>
+<li class="toc-suite"><a href="../xhr/"><span class="secno">79</span><span class="toc-name">xhr/</span><span class="toc-count" title="330 test files">330</span></a></li>
 <li class="toc-back"><a href="../#history"><span class="secno">80</span><span class="toc-name">Revision history</span></a></li>
 </ol>
 </nav>

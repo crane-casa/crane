@@ -21,24 +21,60 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../../">Crane WPT results</a></li><li><a href="../../../../html/"><code>html/</code></a></li><li><a href="../../../../html/semantics/"><code>semantics/</code></a></li><li><a href="../../../../html/semantics/interactive-elements/"><code>interactive-<wbr>elements/</code></a></li><li aria-current="page"><code>the-<wbr>dialog-<wbr>element/</code></li></ol></nav>
 <h1 class="page-title"><code>html/<wbr>semantics/<wbr>interactive-<wbr>elements/<wbr>the-<wbr>dialog-<wbr>element/</code></h1>
 <div class="figures" role="group" aria-label="html/semantics/interactive-elements/the-dialog-element/">
-<p class="figures-main"><span class="fg-pass">369</span><span class="fg-of"> / 373</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>4</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>82</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">435</span><span class="fg-of"> / 440</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>5</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>101</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
-<p class="figures-ref"><span class="ref-name">Chrome</span> <b>342</b> / 373 WPT subtests passing on the same files, <span class="blk">1 blocking</span>, <span class="quiet">18 without a result</span></p>
+<p class="figures-ref"><span class="ref-name">Chrome</span> <b>342</b> / 373 WPT subtests passing on the same files, <span class="blk">1 blocking</span>, <span class="quiet">37 without a result</span></p>
 </header>
 <div class="boxes">
 <aside class="box conf" aria-label="Conformance of html/semantics/interactive-elements/the-dialog-element/">
-<div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">82 files</span></div>
+<div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">101 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="78 clean, 3 with failures, 0 blocking, 0 with no subtests, 0 not run, 1 exempt, of 82 files"><span class="m-clean" style="width:95.122%"></span><span class="m-partial" style="width:3.659%"></span><span class="m-exempt" style="width:1.220%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>78</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>3</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div><div><dt><span class="key key-exempt"></span>Exempt</dt><dd>1</dd></div></dl>
+<div class="meter" role="img" aria-label="96 clean, 4 with failures, 0 blocking, 0 with no subtests, 0 not run, 1 exempt, of 101 files"><span class="m-clean" style="width:95.050%"></span><span class="m-partial" style="width:3.960%"></span><span class="m-exempt" style="width:0.990%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>96</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>4</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div><div><dt><span class="key key-exempt"></span>Exempt</dt><dd>1</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
-<div class="box-head"><h2 class="box-title">Tests</h2><span class="box-sub">82 test files here</span></div>
+<div class="box-head"><h2 class="box-title">Tests</h2><span class="box-sub">101 test files here</span></div>
 <div class="tf-list has-ref">
 <p class="tf-hint">Each test file opens in place to its subtests, and each subtest that did not pass to its message.</p>
 <div class="tf-head"><span>Test file</span><span>Subtests passing</span><span>Chrome</span><span>Failed</span><span>Standing</span></div>
+<details class="tf" id="abspos-dialog-layout.html" data-gate="clean" data-pass="10" data-of="10" data-failed="0"><summary><span class="tf-name"><code>abspos-<wbr>dialog-<wbr>layout.<wbr>html</code></span><span class="tf-n"><b>10</b> / 10<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/interactive-elements/the-dialog-element/abspos-dialog-layout.html"><code>html/<wbr>semantics/<wbr>interactive-<wbr>elements/<wbr>the-<wbr>dialog-<wbr>element/<wbr>abspos-<wbr>dialog-<wbr>layout.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>10 passing subtests</summary><ol class="pass-list"><li>showModal() should center in the viewport</li><li>Dialog should be recentered if showModal() is called after close()</li><li>Dialog should not recenter on relayout.</li><li>A tall dialog should be positioned at the top of the viewport.</li><li>The dialog should be centered regardless of the presence of a horizontal scrollbar.</li><li>Centering should work when dialog is inside positioned containers.</li><li>A centered dialog&#39;s position should survive becoming display:none temporarily.</li><li>Dialog should not still be centered when removed, and re-added to the document.</li><li>Dialog&#39;s specified position should survive after close() and showModal().</li><li>Dialog should be recentered if showModal() is called after removing &#39;open&#39;.</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="backdrop-receives-element-events.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>backdrop-<wbr>receives-<wbr>element-<wbr>events.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/interactive-elements/the-dialog-element/backdrop-receives-element-events.html"><code>html/<wbr>semantics/<wbr>interactive-<wbr>elements/<wbr>the-<wbr>dialog-<wbr>element/<wbr>backdrop-<wbr>receives-<wbr>element-<wbr>events.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Test that ::backdrop receives events for the associated element</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="centering.html" data-gate="clean" data-pass="23" data-of="23" data-failed="0"><summary><span class="tf-name"><code>centering.<wbr>html</code></span><span class="tf-n"><b>23</b> / 23<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/interactive-elements/the-dialog-element/centering.html"><code>html/<wbr>semantics/<wbr>interactive-<wbr>elements/<wbr>the-<wbr>dialog-<wbr>element/<wbr>centering.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>23 passing subtests</summary><ol class="pass-list"><li>horizontal-tb: tall viewport, default-sizes: true</li><li>horizontal-tb: tall viewport, default-sizes: false</li><li>horizontal-tb: wide viewport, default-sizes: true</li><li>horizontal-tb: wide viewport, default-sizes: false</li><li>horizontal-tb: square viewport, default-sizes: true</li><li>horizontal-tb: square viewport, default-sizes: false</li><li>horizontal-tb: dialog and viewport match, default-sizes: false</li><li>vertical-rl: tall viewport, default-sizes: true</li><li>vertical-rl: tall viewport, default-sizes: false</li><li>vertical-lr: tall viewport, default-sizes: true</li><li>vertical-lr: tall viewport, default-sizes: false</li><li>vertical-rl (dialog horizontal-tb): tall viewport, default-sizes: true</li><li>vertical-rl (dialog horizontal-tb): tall viewport, default-sizes: false</li><li>vertical-lr (dialog horizontal-tb): tall viewport, default-sizes: true</li><li>vertical-lr (dialog horizontal-tb): tall viewport, default-sizes: false</li><li>horizontal-tb (container vertical-rl): tall viewport, default-sizes: true</li><li>horizontal-tb (container vertical-rl): tall viewport, default-sizes: false</li><li>vertical-rl (container horizontal-tb): tall viewport, default-sizes: true</li><li>vertical-rl (container horizontal-tb): tall viewport, default-sizes: false</li><li>horizontal-tb (container vertical-rl) (dialog horizontal-tb): tall viewport, default-sizes: true</li><li>horizontal-tb (container vertical-rl) (dialog horizontal-tb): tall viewport, default-sizes: false</li><li>vertical-rl (container horizontal-tb) (dialog vertical-rl): tall viewport, default-sizes: true</li><li>vertical-rl (container horizontal-tb) (dialog vertical-rl): tall viewport, default-sizes: false</li></ol></details>
+</div>
+</div>
+</details>
 <details class="tf" id="child-sequential-focus.html" data-gate="clean" data-pass="5" data-of="5" data-failed="0" data-ref-pass="1" data-ref-of="5"><summary><span class="tf-name"><code>child-<wbr>sequential-<wbr>focus.<wbr>html</code></span><span class="tf-n"><b>5</b> / 5<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>1</b> / 5</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
@@ -48,6 +84,18 @@
 </dl>
 <div class="run">
 <details class="passing"><summary>5 passing subtests</summary><ol class="pass-list"><li>dialog element with autofocus should get initial focus.</li><li>Only keyboard-focusable elements should get dialog initial focus.</li><li>Autofocus takes precedence over keyboard-focusable requirement.</li><li>Only keyboard-focusable elements should get dialog initial focus including in subtrees.</li><li>Only keyboard-focusable elements should get dialog initial focus including in nested buttons.</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="closed-dialog-does-not-block-mouse-events.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>closed-<wbr>dialog-<wbr>does-<wbr>not-<wbr>block-<wbr>mouse-<wbr>events.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/interactive-elements/the-dialog-element/closed-dialog-does-not-block-mouse-events.html"><code>html/<wbr>semantics/<wbr>interactive-<wbr>elements/<wbr>the-<wbr>dialog-<wbr>element/<wbr>closed-<wbr>dialog-<wbr>does-<wbr>not-<wbr>block-<wbr>mouse-<wbr>events.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Ensure that closed dialogs do not block mouse events. To test manually, click the red box. The test succeeds if the red box turns green.</li></ol></details>
 </div>
 </div>
 </details>
@@ -217,6 +265,18 @@
 </dl>
 <div class="run">
 <details class="passing"><summary>5 passing subtests</summary><ol class="pass-list"><li>close() fires a close event</li><li>close() on a &lt;dialog&gt; that doesn&#39;t have an open attribute aborts the steps</li><li>close() removes the open attribute and set the returnValue to the first argument</li><li>close() without argument removes the open attribute and there&#39;s no returnValue</li><li>close() should set the returnValue IDL attribute but not the JS property</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="dialog-closedby-bounds-clicking.html" data-gate="clean" data-pass="14" data-of="14" data-failed="0"><summary><span class="tf-name"><code>dialog-<wbr>closedby-<wbr>bounds-<wbr>clicking.<wbr>html</code></span><span class="tf-n"><b>14</b> / 14<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/interactive-elements/the-dialog-element/dialog-closedby-bounds-clicking.html"><code>html/<wbr>semantics/<wbr>interactive-<wbr>elements/<wbr>the-<wbr>dialog-<wbr>element/<wbr>dialog-<wbr>closedby-<wbr>bounds-<wbr>clicking.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>14 passing subtests</summary><ol class="pass-list"><li>Dialog show will not light dismiss if clicked inside of the dialog bounds</li><li>Dialog show will not light dismiss if clicked inside of the dialog bounds (bottom right)</li><li>Dialog show will not light dismiss if clicked inside the overflowing div bounds (center)</li><li>Dialog show will not light dismiss if clicked inside the overflowing div bounds (bottom right)</li><li>Dialog show light dismisses when clicked outside of the bounds of both the dialog and the div</li><li>Dialog show light dismisses when clicked outside of the bounds of the dialog - where the Y direction is in-line with the div still</li><li>Dialog show light dismisses when clicked outside of the bounds of the dialog - where the X direction is in-line with the div still</li><li>Dialog showModal will not light dismiss if clicked inside of the dialog bounds</li><li>Dialog showModal will not light dismiss if clicked inside of the dialog bounds (bottom right)</li><li>Dialog showModal will not light dismiss if clicked inside the overflowing div bounds (center)</li><li>Dialog showModal will not light dismiss if clicked inside the overflowing div bounds (bottom right)</li><li>Dialog showModal light dismisses when clicked outside of the bounds of both the dialog and the div</li><li>Dialog showModal light dismisses when clicked outside of the bounds of the dialog - where the Y direction is in-line with the div still</li><li>Dialog showModal light dismisses when clicked outside of the bounds of the dialog - where the X direction is in-line with the div still</li></ol></details>
 </div>
 </div>
 </details>
@@ -429,6 +489,18 @@
 </div>
 </div>
 </details>
+<details class="tf" id="dialog-inert.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>dialog-<wbr>inert.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/interactive-elements/the-dialog-element/dialog-inert.html"><code>html/<wbr>semantics/<wbr>interactive-<wbr>elements/<wbr>the-<wbr>dialog-<wbr>element/<wbr>dialog-<wbr>inert.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>dialog-inert</li></ol></details>
+</div>
+</div>
+</details>
 <details class="tf" id="dialog-insert-disconnected-node-crash.html" data-gate="clean" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>dialog-<wbr>insert-<wbr>disconnected-<wbr>node-<wbr>crash.<wbr>html</code></span><span class="tf-n"><span class="quiet">none reported</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
@@ -463,6 +535,30 @@
 </dl>
 <div class="run">
 <details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Dialog should not light dismiss when clicking inside the dialog and dragging outside of it.</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="dialog-light-dismiss-pointer-capture.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>dialog-<wbr>light-<wbr>dismiss-<wbr>pointer-<wbr>capture.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/interactive-elements/the-dialog-element/dialog-light-dismiss-pointer-capture.html"><code>html/<wbr>semantics/<wbr>interactive-<wbr>elements/<wbr>the-<wbr>dialog-<wbr>element/<wbr>dialog-<wbr>light-<wbr>dismiss-<wbr>pointer-<wbr>capture.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Light dismiss on dialog with touch input with pointer capture.</li><li>Light dismiss on dialog with mouse input with pointer capture.</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="dialog-light-dismiss-touch.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>dialog-<wbr>light-<wbr>dismiss-<wbr>touch.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/interactive-elements/the-dialog-element/dialog-light-dismiss-touch.html"><code>html/<wbr>semantics/<wbr>interactive-<wbr>elements/<wbr>the-<wbr>dialog-<wbr>element/<wbr>dialog-<wbr>light-<wbr>dismiss-<wbr>touch.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Dialog light dismiss should work with touch and not trigger a click event.</li></ol></details>
 </div>
 </div>
 </details>
@@ -571,10 +667,6 @@
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>6</b> / 6 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/interactive-elements/the-dialog-element/dialog-popover-closedby-simple.html"><code>html/<wbr>semantics/<wbr>interactive-<wbr>elements/<wbr>the-<wbr>dialog-<wbr>element/<wbr>dialog-<wbr>popover-<wbr>closedby-<wbr>simple.<wbr>html</code></a></dd></div>
 </dl>
-<div class="note" role="note"><p class="note-label">Exempt from the 0.1 gate until a renderer answers geometry</p>
-<p>every click is geometry: popover-utils clickOn() clicks the centre of element.getBoundingClientRect(), which with no renderer is a 0x0 rect at (0,0), so &quot;clicking on&quot; the popover or the dialog lands outside both and light-dismisses what the test means to click inside; all six subtests fail at their first click assertion. Their Escape steps are not geometry and pass on their own: tests/wpt/crane/blk2-dialog-popover-closedby-escape.html runs the same six setups and Escape sequences (with test_driver.bless() for the user activation the upstream clicks give) - 6/6 on blk2-l-bins/r4</p>
-<dl class="evidence"><div><dt>Failing assertion</dt><dd>assert_true: clicking on popover should always leave everything open expected true got false (3 subtests); assert_true: clicking on dialog should always leave everything open / popover should stay open expected true got false (3 subtests)</dd></div></dl>
-</div>
 <div class="run">
 <details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>Dialog closedby=any parent, popover child</li><li>Dialog closedby=closerequest parent, popover child</li><li>Dialog closedby=none parent, popover child</li><li>Popover parent, dialog closedby=any child</li><li>Popover parent, dialog closedby=closerequest child</li><li>Popover parent, dialog closedby=none child</li></ol></details>
 </div>
@@ -828,10 +920,6 @@
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>7</b> / 7 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/interactive-elements/the-dialog-element/focus-after-close.html"><code>html/<wbr>semantics/<wbr>interactive-<wbr>elements/<wbr>the-<wbr>dialog-<wbr>element/<wbr>focus-<wbr>after-<wbr>close.<wbr>html</code></a></dd></div>
 </dl>
-<div class="note" role="note"><p class="note-label">Exempt from the 0.1 gate until a renderer answers geometry</p>
-<p>6 of 7 subtests pass; the 7th focuses a button positioned at top: innerHeight + 10px and waits for the scroll event focus() causes when it scrolls the button into view (documentElement.scrollTop &gt; 0), then checks dialog.close() restores focus without scrolling; scrolling an element into view needs its layout box, and with no renderer focus() scrolls nothing, so the scroll event never comes and the file times out</p>
-<dl class="evidence"><div><dt>Failing assertion</dt><dd>TIMEOUT: Focus should not scroll if the previously focused element is outside the viewport (6/7 pass)</dd></div></dl>
-</div>
 <div class="run">
 <details class="passing"><summary>7 passing subtests</summary><ol class="pass-list"><li>Focus should be moved to the previously focused element (Simple dialog usage)</li><li>Focus should be moved to the previously focused element (Complex dialog usage)</li><li>Focus should be moved to the previously focused element even if it has moved in between show/close</li><li>Focus should be moved to the previously focused element even if it has moved to shadow DOM root in between show/close</li><li>Focus should be moved to the body if the previously focused element is removed</li><li>Focus should be moved to the shadow DOM host if the previouly focused element is a shadow DOM node</li><li>Focus should not scroll if the previously focused element is outside the viewport</li></ol></details>
 </div>
@@ -873,6 +961,42 @@
 </div>
 </div>
 </details>
+<details class="tf" id="inert-inlines.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>inert-<wbr>inlines.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/interactive-elements/the-dialog-element/inert-inlines.html"><code>html/<wbr>semantics/<wbr>interactive-<wbr>elements/<wbr>the-<wbr>dialog-<wbr>element/<wbr>inert-<wbr>inlines.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Tests that inert inlines do not receive mouse events.</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="inert-label-focus.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>inert-<wbr>label-<wbr>focus.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/interactive-elements/the-dialog-element/inert-label-focus.html"><code>html/<wbr>semantics/<wbr>interactive-<wbr>elements/<wbr>the-<wbr>dialog-<wbr>element/<wbr>inert-<wbr>label-<wbr>focus.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Tests focusing of an inert label for a non-inert target.</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="inert-node-is-uneditable.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>inert-<wbr>node-<wbr>is-<wbr>uneditable.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/interactive-elements/the-dialog-element/inert-node-is-uneditable.html"><code>html/<wbr>semantics/<wbr>interactive-<wbr>elements/<wbr>the-<wbr>dialog-<wbr>element/<wbr>inert-<wbr>node-<wbr>is-<wbr>uneditable.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Test that inert nodes cannot be edited. The test passes if the only text you can edit is in the dialog.</li></ol></details>
+</div>
+</div>
+</details>
 <details class="tf" id="inert-node-is-unfocusable.html" data-gate="clean" data-pass="16" data-of="16" data-failed="0" data-ref-pass="16" data-ref-of="16"><summary><span class="tf-name"><code>inert-<wbr>node-<wbr>is-<wbr>unfocusable.<wbr>html</code></span><span class="tf-n"><b>16</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>16</b> / 16</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
@@ -897,6 +1021,21 @@
 </div>
 </div>
 </details>
+<details class="tf" id="inert-svg-hittest.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1"><summary><span class="tf-name"><code>inert-<wbr>svg-<wbr>hittest.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/interactive-elements/the-dialog-element/inert-svg-hittest.html"><code>html/<wbr>semantics/<wbr>interactive-<wbr>elements/<wbr>the-<wbr>dialog-<wbr>element/<wbr>inert-<wbr>svg-<wbr>hittest.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<ol class="subtests">
+<li class="sub s-fail" id="s-2663b4037a21"><details><summary><span class="mark">FAIL</span><span class="sub-name">Hit-testing can reach contents of a no longer inert SVG</span></summary><pre class="msg">assert_true: target is active expected true got false</pre></details><a class="self" href="#s-2663b4037a21" aria-label="Link to this subtest">&para;</a></li>
+</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Hit-testing doesn&#39;t reach contents of an inert SVG</li></ol></details>
+</div>
+</div>
+</details>
 <details class="tf" id="inertness-with-modal-dialogs-and-iframes.html" data-gate="clean" data-pass="8" data-of="8" data-failed="0" data-ref-pass="8" data-ref-of="8"><summary><span class="tf-name"><code>inertness-<wbr>with-<wbr>modal-<wbr>dialogs-<wbr>and-<wbr>iframes.<wbr>html</code></span><span class="tf-n"><b>8</b> / 8<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>8</b> / 8</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
@@ -909,6 +1048,30 @@
 </div>
 </div>
 </details>
+<details class="tf" id="modal-dialog-ancestor-is-inert.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>modal-<wbr>dialog-<wbr>ancestor-<wbr>is-<wbr>inert.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/interactive-elements/the-dialog-element/modal-dialog-ancestor-is-inert.html"><code>html/<wbr>semantics/<wbr>interactive-<wbr>elements/<wbr>the-<wbr>dialog-<wbr>element/<wbr>modal-<wbr>dialog-<wbr>ancestor-<wbr>is-<wbr>inert.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Test that ancestors of modal dialog are inert.</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="modal-dialog-blocks-mouse-events.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>modal-<wbr>dialog-<wbr>blocks-<wbr>mouse-<wbr>events.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/interactive-elements/the-dialog-element/modal-dialog-blocks-mouse-events.html"><code>html/<wbr>semantics/<wbr>interactive-<wbr>elements/<wbr>the-<wbr>dialog-<wbr>element/<wbr>modal-<wbr>dialog-<wbr>blocks-<wbr>mouse-<wbr>events.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Ensure that mouse events are not dispatched to an inert node.</li></ol></details>
+</div>
+</div>
+</details>
 <details class="tf" id="modal-dialog-in-visibility-hidden.html" data-gate="clean" data-pass="3" data-of="3" data-failed="0" data-ref-pass="3" data-ref-of="3"><summary><span class="tf-name"><code>modal-<wbr>dialog-<wbr>in-<wbr>visibility-<wbr>hidden.<wbr>html</code></span><span class="tf-n"><b>3</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>3</b> / 3</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
@@ -918,6 +1081,42 @@
 </dl>
 <div class="run">
 <details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>Non-modal dialog should let parent visibility inherit</li><li>Modal dialog should have visibility: visible by default in UA sheet</li><li>Modal dialog visibility should be overridable</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="modal-dialog-scroll-height.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>modal-<wbr>dialog-<wbr>scroll-<wbr>height.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/interactive-elements/the-dialog-element/modal-dialog-scroll-height.html"><code>html/<wbr>semantics/<wbr>interactive-<wbr>elements/<wbr>the-<wbr>dialog-<wbr>element/<wbr>modal-<wbr>dialog-<wbr>scroll-<wbr>height.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>dialogs should be centered before computing overflow.</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="modal-dialog-selection.html" data-gate="clean" data-pass="3" data-of="3" data-failed="0"><summary><span class="tf-name"><code>modal-<wbr>dialog-<wbr>selection.<wbr>html</code></span><span class="tf-n"><b>3</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/interactive-elements/the-dialog-element/modal-dialog-selection.html"><code>html/<wbr>semantics/<wbr>interactive-<wbr>elements/<wbr>the-<wbr>dialog-<wbr>element/<wbr>modal-<wbr>dialog-<wbr>selection.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>By default, text inside a modal dialog can be selected</li><li>Clicking on backdrop doesn&#39;t select text</li><li>&#39;user-select: none&#39; prevents text from being selected</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="multiple-centered-dialogs.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>multiple-<wbr>centered-<wbr>dialogs.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/interactive-elements/the-dialog-element/multiple-centered-dialogs.html"><code>html/<wbr>semantics/<wbr>interactive-<wbr>elements/<wbr>the-<wbr>dialog-<wbr>element/<wbr>multiple-<wbr>centered-<wbr>dialogs.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Test that multiple dialogs are centered properly.</li></ol></details>
 </div>
 </div>
 </details>
@@ -942,6 +1141,30 @@
 </dl>
 <div class="run">
 <details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Ensure that non-modal dialogs do not block mouse events.</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="non-modal-dialog-layout.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>non-<wbr>modal-<wbr>dialog-<wbr>layout.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/interactive-elements/the-dialog-element/non-modal-dialog-layout.html"><code>html/<wbr>semantics/<wbr>interactive-<wbr>elements/<wbr>the-<wbr>dialog-<wbr>element/<wbr>non-<wbr>modal-<wbr>dialog-<wbr>layout.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Tests layout of non-modal dialogs.</li></ol></details>
+</div>
+</div>
+</details>
+<details class="tf" id="popover-dialog-does-not-block-mouse-events.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>popover-<wbr>dialog-<wbr>does-<wbr>not-<wbr>block-<wbr>mouse-<wbr>events.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
+<div class="tf-body">
+<dl class="file-meta">
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
+<div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/interactive-elements/the-dialog-element/popover-dialog-does-not-block-mouse-events.html"><code>html/<wbr>semantics/<wbr>interactive-<wbr>elements/<wbr>the-<wbr>dialog-<wbr>element/<wbr>popover-<wbr>dialog-<wbr>does-<wbr>not-<wbr>block-<wbr>mouse-<wbr>events.<wbr>html</code></a></dd></div>
+</dl>
+<div class="run">
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Ensure that popover dialogs do not block mouse events. To test manually, click the red box. The test succeeds if the red box turns green.</li></ol></details>
 </div>
 </div>
 </details>
@@ -1080,7 +1303,7 @@
 <li class="toc-front"><a href="../../../../"><span class="secno"></span><span class="toc-name">Subtest totals</span></a></li>
 <li class="toc-front"><a href="../../../../#status"><span class="secno"></span><span class="toc-name">Status of this document</span></a></li>
 <li class="toc-front"><a href="../../../../chrome.html"><span class="secno"></span><span class="toc-name">Crane and Chrome</span></a></li>
-<li class="toc-suite"><a href="../../../../FileAPI/"><span class="secno">1</span><span class="toc-name">FileAPI/</span><span class="toc-count" title="74 test files">74</span></a></li>
+<li class="toc-suite"><a href="../../../../FileAPI/"><span class="secno">1</span><span class="toc-name">FileAPI/</span><span class="toc-count" title="75 test files">75</span></a></li>
 <li class="toc-suite"><a href="../../../../IndexedDB/"><span class="secno">2</span><span class="toc-name">IndexedDB/</span><span class="toc-count" title="228 test files">228</span></a></li>
 <li class="toc-suite"><a href="../../../../WebCryptoAPI/"><span class="secno">3</span><span class="toc-name">WebCryptoAPI/</span><span class="toc-count" title="83 test files">83</span></a></li>
 <li class="toc-suite"><a href="../../../../accessibility/"><span class="secno">4</span><span class="toc-name">accessibility/</span><span class="toc-count" title="59 test files">59</span></a></li>
@@ -1096,32 +1319,32 @@
 <li class="toc-suite"><a href="../../../../core-aam/"><span class="secno">14</span><span class="toc-name">core-aam/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../../../cors/"><span class="secno">15</span><span class="toc-name">cors/</span><span class="toc-count" title="24 test files">24</span></a></li>
 <li class="toc-suite"><a href="../../../../crane/"><span class="secno">16</span><span class="toc-name">crane/</span><span class="toc-count" title="2,580 test files">2,580</span></a></li>
-<li class="toc-suite"><a href="../../../../css/"><span class="secno">17</span><span class="toc-name">css/</span><span class="toc-count" title="2,599 test files">2,599</span></a></li>
+<li class="toc-suite"><a href="../../../../css/"><span class="secno">17</span><span class="toc-name">css/</span><span class="toc-count" title="2,672 test files">2,672</span></a></li>
 <li class="toc-suite"><a href="../../../../custom-elements/"><span class="secno">18</span><span class="toc-name">custom-elements/</span><span class="toc-count" title="208 test files">208</span></a></li>
-<li class="toc-suite"><a href="../../../../dom/"><span class="secno">19</span><span class="toc-name">dom/</span><span class="toc-count" title="634 test files">634</span></a></li>
+<li class="toc-suite"><a href="../../../../dom/"><span class="secno">19</span><span class="toc-name">dom/</span><span class="toc-count" title="712 test files">712</span></a></li>
 <li class="toc-suite"><a href="../../../../domparsing/"><span class="secno">20</span><span class="toc-name">domparsing/</span><span class="toc-count" title="97 test files">97</span></a></li>
 <li class="toc-suite"><a href="../../../../domxpath/"><span class="secno">21</span><span class="toc-name">domxpath/</span><span class="toc-count" title="31 test files">31</span></a></li>
 <li class="toc-suite"><a href="../../../../dpub-aam/"><span class="secno">22</span><span class="toc-name">dpub-aam/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../../../ecmascript/"><span class="secno">23</span><span class="toc-name">ecmascript/</span><span class="toc-count" title="2 test files">2</span></a></li>
-<li class="toc-suite"><a href="../../../../editing/"><span class="secno">24</span><span class="toc-name">editing/</span><span class="toc-count" title="279 test files">279</span></a></li>
+<li class="toc-suite"><a href="../../../../editing/"><span class="secno">24</span><span class="toc-name">editing/</span><span class="toc-count" title="281 test files">281</span></a></li>
 <li class="toc-suite"><a href="../../../../encoding/"><span class="secno">25</span><span class="toc-name">encoding/</span><span class="toc-count" title="155 test files">155</span></a></li>
 <li class="toc-suite"><a href="../../../../event-timing/"><span class="secno">26</span><span class="toc-name">event-timing/</span><span class="toc-count" title="9 test files">9</span></a></li>
 <li class="toc-suite"><a href="../../../../eventsource/"><span class="secno">27</span><span class="toc-name">eventsource/</span><span class="toc-count" title="67 test files">67</span></a></li>
 <li class="toc-suite"><a href="../../../../fetch/"><span class="secno">28</span><span class="toc-name">fetch/</span><span class="toc-count" title="318 test files">318</span></a></li>
 <li class="toc-suite"><a href="../../../../forced-colors-mode/"><span class="secno">29</span><span class="toc-name">forced-colors-mode/</span><span class="toc-count" title="15 test files">15</span></a></li>
-<li class="toc-suite"><a href="../../../../fullscreen/"><span class="secno">30</span><span class="toc-name">fullscreen/</span><span class="toc-count" title="88 test files">88</span></a></li>
+<li class="toc-suite"><a href="../../../../fullscreen/"><span class="secno">30</span><span class="toc-name">fullscreen/</span><span class="toc-count" title="92 test files">92</span></a></li>
 <li class="toc-suite"><a href="../../../../geolocation/"><span class="secno">31</span><span class="toc-name">geolocation/</span><span class="toc-count" title="24 test files">24</span></a></li>
 <li class="toc-suite"><a href="../../../../graphics-aria/"><span class="secno">32</span><span class="toc-name">graphics-aria/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../../../hr-time/"><span class="secno">33</span><span class="toc-name">hr-time/</span><span class="toc-count" title="13 test files">13</span></a></li>
 <li class="toc-suite"><a href="../../../../html-aam/"><span class="secno">34</span><span class="toc-name">html-aam/</span><span class="toc-count" title="26 test files">26</span></a></li>
-<li class="toc-suite"><a href="../../../../html/" aria-current="page"><span class="secno">35</span><span class="toc-name">html/</span><span class="toc-count" title="3,597 test files">3,597</span></a></li>
+<li class="toc-suite"><a href="../../../../html/" aria-current="page"><span class="secno">35</span><span class="toc-name">html/</span><span class="toc-count" title="3,693 test files">3,693</span></a></li>
 <li class="toc-suite"><a href="../../../../intersection-observer/"><span class="secno">36</span><span class="toc-name">intersection-observer/</span><span class="toc-count" title="8 test files">8</span></a></li>
 <li class="toc-suite"><a href="../../../../long-animation-frame/"><span class="secno">37</span><span class="toc-name">long-animation-frame/</span><span class="toc-count" title="40 test files">40</span></a></li>
 <li class="toc-suite"><a href="../../../../longtask-timing/"><span class="secno">38</span><span class="toc-name">longtask-timing/</span><span class="toc-count" title="19 test files">19</span></a></li>
-<li class="toc-suite"><a href="../../../../mathml/"><span class="secno">39</span><span class="toc-name">mathml/</span><span class="toc-count" title="35 test files">35</span></a></li>
+<li class="toc-suite"><a href="../../../../mathml/"><span class="secno">39</span><span class="toc-name">mathml/</span><span class="toc-count" title="36 test files">36</span></a></li>
 <li class="toc-suite"><a href="../../../../mimesniff/"><span class="secno">40</span><span class="toc-name">mimesniff/</span><span class="toc-count" title="4 test files">4</span></a></li>
 <li class="toc-suite"><a href="../../../../mixed-content/"><span class="secno">41</span><span class="toc-name">mixed-content/</span><span class="toc-count" title="384 test files">384</span></a></li>
-<li class="toc-suite"><a href="../../../../navigation-api/"><span class="secno">42</span><span class="toc-name">navigation-api/</span><span class="toc-count" title="449 test files">449</span></a></li>
+<li class="toc-suite"><a href="../../../../navigation-api/"><span class="secno">42</span><span class="toc-name">navigation-api/</span><span class="toc-count" title="469 test files">469</span></a></li>
 <li class="toc-suite"><a href="../../../../navigation-timing/"><span class="secno">43</span><span class="toc-name">navigation-timing/</span><span class="toc-count" title="59 test files">59</span></a></li>
 <li class="toc-suite"><a href="../../../../page-visibility/"><span class="secno">44</span><span class="toc-name">page-visibility/</span><span class="toc-count" title="10 test files">10</span></a></li>
 <li class="toc-suite"><a href="../../../../performance-timeline/"><span class="secno">45</span><span class="toc-name">performance-timeline/</span><span class="toc-count" title="44 test files">44</span></a></li>
@@ -1129,14 +1352,14 @@
 <li class="toc-suite"><a href="../../../../pointerlock/"><span class="secno">47</span><span class="toc-name">pointerlock/</span><span class="toc-count" title="15 test files">15</span></a></li>
 <li class="toc-suite"><a href="../../../../quirks/"><span class="secno">48</span><span class="toc-name">quirks/</span><span class="toc-count" title="11 test files">11</span></a></li>
 <li class="toc-suite"><a href="../../../../referrer-policy/"><span class="secno">49</span><span class="toc-name">referrer-policy/</span><span class="toc-count" title="1,478 test files">1,478</span></a></li>
-<li class="toc-suite"><a href="../../../../resize-observer/"><span class="secno">50</span><span class="toc-name">resize-observer/</span><span class="toc-count" title="17 test files">17</span></a></li>
+<li class="toc-suite"><a href="../../../../resize-observer/"><span class="secno">50</span><span class="toc-name">resize-observer/</span><span class="toc-count" title="32 test files">32</span></a></li>
 <li class="toc-suite"><a href="../../../../resource-timing/"><span class="secno">51</span><span class="toc-name">resource-timing/</span><span class="toc-count" title="118 test files">118</span></a></li>
 <li class="toc-suite"><a href="../../../../sanitizer-api/"><span class="secno">52</span><span class="toc-name">sanitizer-api/</span><span class="toc-count" title="47 test files">47</span></a></li>
 <li class="toc-suite"><a href="../../../../scheduler/"><span class="secno">53</span><span class="toc-name">scheduler/</span><span class="toc-count" title="24 test files">24</span></a></li>
 <li class="toc-suite"><a href="../../../../screen-orientation/"><span class="secno">54</span><span class="toc-name">screen-orientation/</span><span class="toc-count" title="8 test files">8</span></a></li>
-<li class="toc-suite"><a href="../../../../selection/"><span class="secno">55</span><span class="toc-name">selection/</span><span class="toc-count" title="116 test files">116</span></a></li>
+<li class="toc-suite"><a href="../../../../selection/"><span class="secno">55</span><span class="toc-name">selection/</span><span class="toc-count" title="133 test files">133</span></a></li>
 <li class="toc-suite"><a href="../../../../service-workers/"><span class="secno">56</span><span class="toc-name">service-workers/</span><span class="toc-count" title="280 test files">280</span></a></li>
-<li class="toc-suite"><a href="../../../../shadow-dom/"><span class="secno">57</span><span class="toc-name">shadow-dom/</span><span class="toc-count" title="232 test files">232</span></a></li>
+<li class="toc-suite"><a href="../../../../shadow-dom/"><span class="secno">57</span><span class="toc-name">shadow-dom/</span><span class="toc-count" title="257 test files">257</span></a></li>
 <li class="toc-suite"><a href="../../../../streams/"><span class="secno">58</span><span class="toc-name">streams/</span><span class="toc-count" title="96 test files">96</span></a></li>
 <li class="toc-suite"><a href="../../../../subresource-integrity/"><span class="secno">59</span><span class="toc-name">subresource-integrity/</span><span class="toc-count" title="7 test files">7</span></a></li>
 <li class="toc-suite"><a href="../../../../svg-aam/"><span class="secno">60</span><span class="toc-name">svg-aam/</span><span class="toc-count" title="5 test files">5</span></a></li>
@@ -1148,7 +1371,7 @@
 <li class="toc-suite"><a href="../../../../user-timing/"><span class="secno">66</span><span class="toc-name">user-timing/</span><span class="toc-count" title="38 test files">38</span></a></li>
 <li class="toc-suite"><a href="../../../../wai-aria/"><span class="secno">67</span><span class="toc-name">wai-aria/</span><span class="toc-count" title="21 test files">21</span></a></li>
 <li class="toc-suite"><a href="../../../../wasm/"><span class="secno">68</span><span class="toc-name">wasm/</span><span class="toc-count" title="340 test files">340</span></a></li>
-<li class="toc-suite"><a href="../../../../web-animations/"><span class="secno">69</span><span class="toc-name">web-animations/</span><span class="toc-count" title="179 test files">179</span></a></li>
+<li class="toc-suite"><a href="../../../../web-animations/"><span class="secno">69</span><span class="toc-name">web-animations/</span><span class="toc-count" title="181 test files">181</span></a></li>
 <li class="toc-suite"><a href="../../../../web-locks/"><span class="secno">70</span><span class="toc-name">web-locks/</span><span class="toc-count" title="28 test files">28</span></a></li>
 <li class="toc-suite"><a href="../../../../webauthn/"><span class="secno">71</span><span class="toc-name">webauthn/</span><span class="toc-count" title="54 test files">54</span></a></li>
 <li class="toc-suite"><a href="../../../../webidl/"><span class="secno">72</span><span class="toc-name">webidl/</span><span class="toc-count" title="45 test files">45</span></a></li>
@@ -1158,7 +1381,7 @@
 <li class="toc-suite"><a href="../../../../webvtt/"><span class="secno">76</span><span class="toc-name">webvtt/</span><span class="toc-count" title="75 test files">75</span></a></li>
 <li class="toc-suite"><a href="../../../../workers/"><span class="secno">77</span><span class="toc-name">workers/</span><span class="toc-count" title="290 test files">290</span></a></li>
 <li class="toc-suite"><a href="../../../../x-frame-options/"><span class="secno">78</span><span class="toc-name">x-frame-options/</span><span class="toc-count" title="6 test files">6</span></a></li>
-<li class="toc-suite"><a href="../../../../xhr/"><span class="secno">79</span><span class="toc-name">xhr/</span><span class="toc-count" title="329 test files">329</span></a></li>
+<li class="toc-suite"><a href="../../../../xhr/"><span class="secno">79</span><span class="toc-name">xhr/</span><span class="toc-count" title="330 test files">330</span></a></li>
 <li class="toc-back"><a href="../../../../#history"><span class="secno">80</span><span class="toc-name">Revision history</span></a></li>
 </ol>
 </nav>

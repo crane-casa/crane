@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../">Crane WPT results</a></li><li><a href="../../../svg/"><code>svg/</code></a></li><li><a href="../../../svg/text/"><code>text/</code></a></li><li aria-current="page"><code>scripted/</code></li></ol></nav>
 <h1 class="page-title"><code>svg/<wbr>text/<wbr>scripted/</code></h1>
 <div class="figures" role="group" aria-label="svg/text/scripted/">
-<p class="figures-main"><span class="fg-pass">4</span><span class="fg-of"> / 95</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>91</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>24</dd></div><div class="blk"><dt>Blocking files</dt><dd>21</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">93</span><span class="fg-of"> / 95</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>2</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>24</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <span class="quiet">none reported</span> WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">24 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of svg/text/scripted/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">24 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="3 clean, 0 with failures, 21 blocking, 0 with no subtests, 0 not run, of 24 files"><span class="m-clean" style="width:12.500%"></span><span class="m-blocking" style="width:87.500%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>3</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>0</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>21</dd></div><p class="kinds"><b>21</b> NONE-PASSED</p></dl>
+<div class="meter" role="img" aria-label="23 clean, 1 with failures, 0 blocking, 0 with no subtests, 0 not run, of 24 files"><span class="m-clean" style="width:95.833%"></span><span class="m-partial" style="width:4.167%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>23</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>1</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -39,216 +39,147 @@
 <div class="tf-list has-ref">
 <p class="tf-hint">Each test file opens in place to its subtests, and each subtest that did not pass to its message.</p>
 <div class="tf-head"><span>Test file</span><span>Subtests passing</span><span>Chrome</span><span>Failed</span><span>Standing</span></div>
-<details class="tf" id="getcharnumatposition-zoomed.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>getcharnumatposition-<wbr>zoomed.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="getcharnumatposition-zoomed.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>getcharnumatposition-<wbr>zoomed.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/text/scripted/getcharnumatposition-zoomed.html"><code>svg/<wbr>text/<wbr>scripted/<wbr>getcharnumatposition-<wbr>zoomed.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-08d09d57d7a7"><details><summary><span class="mark">FAIL</span><span class="sub-name">CSS zoomed text</span></summary><pre class="msg">element.getNumberOfChars is not a function</pre></details><a class="self" href="#s-08d09d57d7a7" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>CSS zoomed text</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="getcharnumatposition.html" data-gate="none-passed" data-pass="0" data-of="4" data-failed="4"><summary><span class="tf-name"><code>getcharnumatposition.<wbr>html</code></span><span class="tf-n"><b>0</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">4</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="getcharnumatposition.html" data-gate="clean" data-pass="4" data-of="4" data-failed="0"><summary><span class="tf-name"><code>getcharnumatposition.<wbr>html</code></span><span class="tf-n"><b>4</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/text/scripted/getcharnumatposition.html"><code>svg/<wbr>text/<wbr>scripted/<wbr>getcharnumatposition.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-b18105f050e9"><details><summary><span class="mark">FAIL</span><span class="sub-name">horizontal-tb</span></summary><pre class="msg">element.getNumberOfChars is not a function</pre></details><a class="self" href="#s-b18105f050e9" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e99132a1d999"><details><summary><span class="mark">FAIL</span><span class="sub-name">vertical-lr</span></summary><pre class="msg">element.getNumberOfChars is not a function</pre></details><a class="self" href="#s-e99132a1d999" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-494d750af09a"><details><summary><span class="mark">FAIL</span><span class="sub-name">vertical-rl</span></summary><pre class="msg">element.getNumberOfChars is not a function</pre></details><a class="self" href="#s-494d750af09a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-35debfe4cce3"><details><summary><span class="mark">FAIL</span><span class="sub-name">sideways-rl</span></summary><pre class="msg">element.getNumberOfChars is not a function</pre></details><a class="self" href="#s-35debfe4cce3" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>horizontal-tb</li><li>vertical-lr</li><li>vertical-rl</li><li>sideways-rl</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="getextentofchar-zoomed.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>getextentofchar-<wbr>zoomed.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="getextentofchar-zoomed.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>getextentofchar-<wbr>zoomed.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/text/scripted/getextentofchar-zoomed.html"><code>svg/<wbr>text/<wbr>scripted/<wbr>getextentofchar-<wbr>zoomed.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-6bac4e4bf40b"><details><summary><span class="mark">FAIL</span><span class="sub-name">CSS Zoomed text</span></summary><pre class="msg">element.getNumberOfChars is not a function</pre></details><a class="self" href="#s-6bac4e4bf40b" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>CSS Zoomed text</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="getextentofchar.html" data-gate="none-passed" data-pass="0" data-of="2" data-failed="2"><summary><span class="tf-name"><code>getextentofchar.<wbr>html</code></span><span class="tf-n"><b>0</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="getextentofchar.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>getextentofchar.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/text/scripted/getextentofchar.html"><code>svg/<wbr>text/<wbr>scripted/<wbr>getextentofchar.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-574ea69a9c10"><details><summary><span class="mark">FAIL</span><span class="sub-name">Multiple chunks in a tspan</span></summary><pre class="msg">element.getNumberOfChars is not a function</pre></details><a class="self" href="#s-574ea69a9c10" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-35266719e6a1"><details><summary><span class="mark">FAIL</span><span class="sub-name">With dominant-baseline</span></summary><pre class="msg">element.getNumberOfChars is not a function</pre></details><a class="self" href="#s-35266719e6a1" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Multiple chunks in a tspan</li><li>With dominant-baseline</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="getnumberofchars.html" data-gate="none-passed" data-pass="0" data-of="4" data-failed="4"><summary><span class="tf-name"><code>getnumberofchars.<wbr>html</code></span><span class="tf-n"><b>0</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">4</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="getnumberofchars.html" data-gate="clean" data-pass="4" data-of="4" data-failed="0"><summary><span class="tf-name"><code>getnumberofchars.<wbr>html</code></span><span class="tf-n"><b>4</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/text/scripted/getnumberofchars.html"><code>svg/<wbr>text/<wbr>scripted/<wbr>getnumberofchars.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-fb7955fa468f"><details><summary><span class="mark">FAIL</span><span class="sub-name">latin text</span></summary><pre class="msg">text.getNumberOfChars is not a function</pre></details><a class="self" href="#s-fb7955fa468f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-253d7a4f28e4"><details><summary><span class="mark">FAIL</span><span class="sub-name">latin text and tspan</span></summary><pre class="msg">text.getNumberOfChars is not a function</pre></details><a class="self" href="#s-253d7a4f28e4" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-ca2c8f43aa25"><details><summary><span class="mark">FAIL</span><span class="sub-name">mixed-rtl text and tspan</span></summary><pre class="msg">text.getNumberOfChars is not a function</pre></details><a class="self" href="#s-ca2c8f43aa25" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-fd7a1e2c7f42"><details><summary><span class="mark">FAIL</span><span class="sub-name">mixed-rtl text and tested tspan</span></summary><pre class="msg">text.getNumberOfChars is not a function</pre></details><a class="self" href="#s-fd7a1e2c7f42" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>latin text</li><li>latin text and tspan</li><li>mixed-rtl text and tspan</li><li>mixed-rtl text and tested tspan</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="getrotationofchar.html" data-gate="none-passed" data-pass="0" data-of="25" data-failed="25"><summary><span class="tf-name"><code>getrotationofchar.<wbr>html</code></span><span class="tf-n"><b>0</b> / 25<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">25</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="getrotationofchar.html" data-gate="clean" data-pass="25" data-of="25" data-failed="0"><summary><span class="tf-name"><code>getrotationofchar.<wbr>html</code></span><span class="tf-n"><b>25</b> / 25<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/text/scripted/getrotationofchar.html"><code>svg/<wbr>text/<wbr>scripted/<wbr>getrotationofchar.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-e76922b61c48"><details><summary><span class="mark">FAIL</span><span class="sub-name">&#39;text-orientation: mixed&#39; - horizontal-tb</span></summary><pre class="msg">element.getRotationOfChar is not a function</pre></details><a class="self" href="#s-e76922b61c48" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-bc34369cdd16"><details><summary><span class="mark">FAIL</span><span class="sub-name">&#39;text-orientation: upright&#39; - horizontal-tb</span></summary><pre class="msg">element.getRotationOfChar is not a function</pre></details><a class="self" href="#s-bc34369cdd16" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-6c9eb46f3627"><details><summary><span class="mark">FAIL</span><span class="sub-name">&#39;text-orientation: sideways&#39; - horizontal-tb</span></summary><pre class="msg">element.getRotationOfChar is not a function</pre></details><a class="self" href="#s-6c9eb46f3627" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-805ed8dbbd65"><details><summary><span class="mark">FAIL</span><span class="sub-name">Rotation attribute - horizontal-tb</span></summary><pre class="msg">element.getRotationOfChar is not a function</pre></details><a class="self" href="#s-805ed8dbbd65" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-fa6cb1dc3611"><details><summary><span class="mark">FAIL</span><span class="sub-name">&lt;textPath&gt; - horizontal-tb</span></summary><pre class="msg">element.getRotationOfChar is not a function</pre></details><a class="self" href="#s-fa6cb1dc3611" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-71f27e4c2be0"><details><summary><span class="mark">FAIL</span><span class="sub-name">&#39;text-orientation: mixed&#39; - vertical-rl</span></summary><pre class="msg">element.getRotationOfChar is not a function</pre></details><a class="self" href="#s-71f27e4c2be0" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-9c571dff7552"><details><summary><span class="mark">FAIL</span><span class="sub-name">&#39;text-orientation: upright&#39; - vertical-rl</span></summary><pre class="msg">element.getRotationOfChar is not a function</pre></details><a class="self" href="#s-9c571dff7552" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d2da8b162222"><details><summary><span class="mark">FAIL</span><span class="sub-name">&#39;text-orientation: sideways&#39; - vertical-rl</span></summary><pre class="msg">element.getRotationOfChar is not a function</pre></details><a class="self" href="#s-d2da8b162222" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-3098a82d886c"><details><summary><span class="mark">FAIL</span><span class="sub-name">Rotation attribute - vertical-rl</span></summary><pre class="msg">element.getRotationOfChar is not a function</pre></details><a class="self" href="#s-3098a82d886c" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-54df54ebc77c"><details><summary><span class="mark">FAIL</span><span class="sub-name">&lt;textPath&gt; - vertical-rl</span></summary><pre class="msg">element.getRotationOfChar is not a function</pre></details><a class="self" href="#s-54df54ebc77c" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a5fc6ca3c5a1"><details><summary><span class="mark">FAIL</span><span class="sub-name">&#39;text-orientation: mixed&#39; - vertical-lr</span></summary><pre class="msg">element.getRotationOfChar is not a function</pre></details><a class="self" href="#s-a5fc6ca3c5a1" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-de22b230840b"><details><summary><span class="mark">FAIL</span><span class="sub-name">&#39;text-orientation: upright&#39; - vertical-lr</span></summary><pre class="msg">element.getRotationOfChar is not a function</pre></details><a class="self" href="#s-de22b230840b" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-6e01bfe25fed"><details><summary><span class="mark">FAIL</span><span class="sub-name">&#39;text-orientation: sideways&#39; - vertical-lr</span></summary><pre class="msg">element.getRotationOfChar is not a function</pre></details><a class="self" href="#s-6e01bfe25fed" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-9d0cd55b9eb7"><details><summary><span class="mark">FAIL</span><span class="sub-name">Rotation attribute - vertical-lr</span></summary><pre class="msg">element.getRotationOfChar is not a function</pre></details><a class="self" href="#s-9d0cd55b9eb7" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d38fbaefb7cc"><details><summary><span class="mark">FAIL</span><span class="sub-name">&lt;textPath&gt; - vertical-lr</span></summary><pre class="msg">element.getRotationOfChar is not a function</pre></details><a class="self" href="#s-d38fbaefb7cc" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-bca857d0e8cb"><details><summary><span class="mark">FAIL</span><span class="sub-name">&#39;text-orientation: mixed&#39; - sideways-rl</span></summary><pre class="msg">element.getRotationOfChar is not a function</pre></details><a class="self" href="#s-bca857d0e8cb" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-0fff6858ae21"><details><summary><span class="mark">FAIL</span><span class="sub-name">&#39;text-orientation: upright&#39; - sideways-rl</span></summary><pre class="msg">element.getRotationOfChar is not a function</pre></details><a class="self" href="#s-0fff6858ae21" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e48dd3b48f64"><details><summary><span class="mark">FAIL</span><span class="sub-name">&#39;text-orientation: sideways&#39; - sideways-rl</span></summary><pre class="msg">element.getRotationOfChar is not a function</pre></details><a class="self" href="#s-e48dd3b48f64" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d402ef8fd58a"><details><summary><span class="mark">FAIL</span><span class="sub-name">Rotation attribute - sideways-rl</span></summary><pre class="msg">element.getRotationOfChar is not a function</pre></details><a class="self" href="#s-d402ef8fd58a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c5a16f5975f3"><details><summary><span class="mark">FAIL</span><span class="sub-name">&lt;textPath&gt; - sideways-rl</span></summary><pre class="msg">element.getRotationOfChar is not a function</pre></details><a class="self" href="#s-c5a16f5975f3" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-1c572aee8352"><details><summary><span class="mark">FAIL</span><span class="sub-name">&#39;text-orientation: mixed&#39; - sideways-lr</span></summary><pre class="msg">element.getRotationOfChar is not a function</pre></details><a class="self" href="#s-1c572aee8352" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-8d2d97aff0ba"><details><summary><span class="mark">FAIL</span><span class="sub-name">&#39;text-orientation: upright&#39; - sideways-lr</span></summary><pre class="msg">element.getRotationOfChar is not a function</pre></details><a class="self" href="#s-8d2d97aff0ba" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a9524d100a75"><details><summary><span class="mark">FAIL</span><span class="sub-name">&#39;text-orientation: sideways&#39; - sideways-lr</span></summary><pre class="msg">element.getRotationOfChar is not a function</pre></details><a class="self" href="#s-a9524d100a75" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-0add0f23e95a"><details><summary><span class="mark">FAIL</span><span class="sub-name">Rotation attribute - sideways-lr</span></summary><pre class="msg">element.getRotationOfChar is not a function</pre></details><a class="self" href="#s-0add0f23e95a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-fc44aaccfa15"><details><summary><span class="mark">FAIL</span><span class="sub-name">&lt;textPath&gt; - sideways-lr</span></summary><pre class="msg">element.getRotationOfChar is not a function</pre></details><a class="self" href="#s-fc44aaccfa15" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>25 passing subtests</summary><ol class="pass-list"><li>&#39;text-orientation: mixed&#39; - horizontal-tb</li><li>&#39;text-orientation: upright&#39; - horizontal-tb</li><li>&#39;text-orientation: sideways&#39; - horizontal-tb</li><li>Rotation attribute - horizontal-tb</li><li>&lt;textPath&gt; - horizontal-tb</li><li>&#39;text-orientation: mixed&#39; - vertical-rl</li><li>&#39;text-orientation: upright&#39; - vertical-rl</li><li>&#39;text-orientation: sideways&#39; - vertical-rl</li><li>Rotation attribute - vertical-rl</li><li>&lt;textPath&gt; - vertical-rl</li><li>&#39;text-orientation: mixed&#39; - vertical-lr</li><li>&#39;text-orientation: upright&#39; - vertical-lr</li><li>&#39;text-orientation: sideways&#39; - vertical-lr</li><li>Rotation attribute - vertical-lr</li><li>&lt;textPath&gt; - vertical-lr</li><li>&#39;text-orientation: mixed&#39; - sideways-rl</li><li>&#39;text-orientation: upright&#39; - sideways-rl</li><li>&#39;text-orientation: sideways&#39; - sideways-rl</li><li>Rotation attribute - sideways-rl</li><li>&lt;textPath&gt; - sideways-rl</li><li>&#39;text-orientation: mixed&#39; - sideways-lr</li><li>&#39;text-orientation: upright&#39; - sideways-lr</li><li>&#39;text-orientation: sideways&#39; - sideways-lr</li><li>Rotation attribute - sideways-lr</li><li>&lt;textPath&gt; - sideways-lr</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="getstartpositionofchar-dominant-baseline-shift.html" data-gate="none-passed" data-pass="0" data-of="4" data-failed="4"><summary><span class="tf-name"><code>getstartpositionofchar-<wbr>dominant-<wbr>baseline-<wbr>shift.<wbr>html</code></span><span class="tf-n"><b>0</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">4</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="getstartpositionofchar-dominant-baseline-shift.html" data-gate="clean" data-pass="4" data-of="4" data-failed="0"><summary><span class="tf-name"><code>getstartpositionofchar-<wbr>dominant-<wbr>baseline-<wbr>shift.<wbr>html</code></span><span class="tf-n"><b>4</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/text/scripted/getstartpositionofchar-dominant-baseline-shift.html"><code>svg/<wbr>text/<wbr>scripted/<wbr>getstartpositionofchar-<wbr>dominant-<wbr>baseline-<wbr>shift.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-08dc8c84f472"><details><summary><span class="mark">FAIL</span><span class="sub-name">Horizontal: getStartPositionOfChar/getEndPositionOfChar not affected by inherited dominant-baseline</span></summary><pre class="msg">auto.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-08dc8c84f472" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-28e463d96d6d"><details><summary><span class="mark">FAIL</span><span class="sub-name">Horizontal: getStartPositionOfChar/getEndPositionOfChar not affected by explicit dominant-baseline on tspan</span></summary><pre class="msg">auto.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-28e463d96d6d" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-27d01ba74254"><details><summary><span class="mark">FAIL</span><span class="sub-name">Vertical: getStartPositionOfChar/getEndPositionOfChar not affected by dominant-baseline</span></summary><pre class="msg">auto.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-27d01ba74254" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-fe57b9d6914e"><details><summary><span class="mark">FAIL</span><span class="sub-name">Horizontal: x position unaffected by dominant-baseline</span></summary><pre class="msg">auto.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-fe57b9d6914e" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>Horizontal: getStartPositionOfChar/getEndPositionOfChar not affected by inherited dominant-baseline</li><li>Horizontal: getStartPositionOfChar/getEndPositionOfChar not affected by explicit dominant-baseline on tspan</li><li>Vertical: getStartPositionOfChar/getEndPositionOfChar not affected by dominant-baseline</li><li>Horizontal: x position unaffected by dominant-baseline</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="getstartpositionofchar-dominant-baseline.html" data-gate="none-passed" data-pass="0" data-of="2" data-failed="2"><summary><span class="tf-name"><code>getstartpositionofchar-<wbr>dominant-<wbr>baseline.<wbr>html</code></span><span class="tf-n"><b>0</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="getstartpositionofchar-dominant-baseline.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>getstartpositionofchar-<wbr>dominant-<wbr>baseline.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/text/scripted/getstartpositionofchar-dominant-baseline.html"><code>svg/<wbr>text/<wbr>scripted/<wbr>getstartpositionofchar-<wbr>dominant-<wbr>baseline.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-83701ebcdffd"><details><summary><span class="mark">FAIL</span><span class="sub-name">textPath: get*PositionOfChar().y should not depend on dominant-baseline</span></summary><pre class="msg">$(...).getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-83701ebcdffd" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-72513db4ccc2"><details><summary><span class="mark">FAIL</span><span class="sub-name">tspan: get*PositionOfChar().y should not depend on dominant-baseline</span></summary><pre class="msg">$(...).getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-72513db4ccc2" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>textPath: get*PositionOfChar().y should not depend on dominant-baseline</li><li>tspan: get*PositionOfChar().y should not depend on dominant-baseline</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="getstartpositionofchar.html" data-gate="none-passed" data-pass="0" data-of="5" data-failed="5"><summary><span class="tf-name"><code>getstartpositionofchar.<wbr>html</code></span><span class="tf-n"><b>0</b> / 5<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">5</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="getstartpositionofchar.html" data-gate="clean" data-pass="5" data-of="5" data-failed="0"><summary><span class="tf-name"><code>getstartpositionofchar.<wbr>html</code></span><span class="tf-n"><b>5</b> / 5<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/text/scripted/getstartpositionofchar.html"><code>svg/<wbr>text/<wbr>scripted/<wbr>getstartpositionofchar.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-6f5c34058de0"><details><summary><span class="mark">FAIL</span><span class="sub-name">vertical-rl</span></summary><pre class="msg">target.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-6f5c34058de0" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-8c92b28d4dc0"><details><summary><span class="mark">FAIL</span><span class="sub-name">vertical-lr</span></summary><pre class="msg">target.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-8c92b28d4dc0" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c49b924db077"><details><summary><span class="mark">FAIL</span><span class="sub-name">sideways-rl</span></summary><pre class="msg">target.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-c49b924db077" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-08a3855c4f6e"><details><summary><span class="mark">FAIL</span><span class="sub-name">sideways-lr</span></summary><pre class="msg">target.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-08a3855c4f6e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-870bda9e9187"><details><summary><span class="mark">FAIL</span><span class="sub-name">tspan</span></summary><pre class="msg">target.parentElement.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-870bda9e9187" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>5 passing subtests</summary><ol class="pass-list"><li>vertical-rl</li><li>vertical-lr</li><li>sideways-rl</li><li>sideways-lr</li><li>tspan</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="getsubstringlength-emoji-ligatures.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>getsubstringlength-<wbr>emoji-<wbr>ligatures.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="getsubstringlength-emoji-ligatures.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>getsubstringlength-<wbr>emoji-<wbr>ligatures.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/text/scripted/getsubstringlength-emoji-ligatures.html"><code>svg/<wbr>text/<wbr>scripted/<wbr>getsubstringlength-<wbr>emoji-<wbr>ligatures.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-70a0aac43f1f"><details><summary><span class="mark">FAIL</span><span class="sub-name">SVGTextContentElement.getSubStringLength on Emoji with ligatures</span></summary><pre class="msg">element.getNumberOfChars is not a function</pre></details><a class="self" href="#s-70a0aac43f1f" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>SVGTextContentElement.getSubStringLength on Emoji with ligatures</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="lengthadjust.html" data-gate="none-passed" data-pass="0" data-of="2" data-failed="2"><summary><span class="tf-name"><code>lengthadjust.<wbr>html</code></span><span class="tf-n"><b>0</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="lengthadjust.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>lengthadjust.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/text/scripted/lengthadjust.html"><code>svg/<wbr>text/<wbr>scripted/<wbr>lengthadjust.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-fa0aa575eb95"><details><summary><span class="mark">FAIL</span><span class="sub-name">Tests dynamic updates of the &quot;lengthAdjust&quot; content attribute</span></summary><pre class="msg">text.getComputedTextLength is not a function</pre></details><a class="self" href="#s-fa0aa575eb95" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-01f7d2ed48de"><details><summary><span class="mark">FAIL</span><span class="sub-name">Tests dynamic updates of the &quot;lengthAdjust&quot; IDL attribute</span></summary><pre class="msg">text.getComputedTextLength is not a function</pre></details><a class="self" href="#s-01f7d2ed48de" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Tests dynamic updates of the &quot;lengthAdjust&quot; content attribute</li><li>Tests dynamic updates of the &quot;lengthAdjust&quot; IDL attribute</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="range-getboundingclientrect-scaled.html" data-gate="none-passed" data-pass="0" data-of="6" data-failed="6"><summary><span class="tf-name"><code>range-<wbr>getboundingclientrect-<wbr>scaled.<wbr>html</code></span><span class="tf-n"><b>0</b> / 6<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">6</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="range-getboundingclientrect-scaled.html" data-gate="clean" data-pass="6" data-of="6" data-failed="0"><summary><span class="tf-name"><code>range-<wbr>getboundingclientrect-<wbr>scaled.<wbr>html</code></span><span class="tf-n"><b>6</b> / 6<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/text/scripted/range-getboundingclientrect-scaled.html"><code>svg/<wbr>text/<wbr>scripted/<wbr>range-<wbr>getboundingclientrect-<wbr>scaled.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-270afccaa33e"><details><summary><span class="mark">FAIL</span><span class="sub-name">Range sub-range geometry matches glyph positions (scaleX-0_5)</span></summary><pre class="msg">textEl.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-270afccaa33e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-f15d12ea1440"><details><summary><span class="mark">FAIL</span><span class="sub-name">Range sub-range geometry matches glyph positions (scaleX-1)</span></summary><pre class="msg">textEl.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-f15d12ea1440" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-53a0e11a1090"><details><summary><span class="mark">FAIL</span><span class="sub-name">Range sub-range geometry matches glyph positions (scaleX-1_7)</span></summary><pre class="msg">textEl.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-53a0e11a1090" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-24f66b9206a7"><details><summary><span class="mark">FAIL</span><span class="sub-name">Range sub-range geometry matches glyph positions (scaleX-3)</span></summary><pre class="msg">textEl.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-24f66b9206a7" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-3843c206be5d"><details><summary><span class="mark">FAIL</span><span class="sub-name">Range sub-range geometry matches glyph positions (scale-uniform-2)</span></summary><pre class="msg">textEl.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-3843c206be5d" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-1cb565f7845e"><details><summary><span class="mark">FAIL</span><span class="sub-name">Range sub-range geometry matches glyph positions (viewbox-scaled)</span></summary><pre class="msg">textEl.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-1cb565f7845e" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>Range sub-range geometry matches glyph positions (scaleX-0_5)</li><li>Range sub-range geometry matches glyph positions (scaleX-1)</li><li>Range sub-range geometry matches glyph positions (scaleX-1_7)</li><li>Range sub-range geometry matches glyph positions (scaleX-3)</li><li>Range sub-range geometry matches glyph positions (scale-uniform-2)</li><li>Range sub-range geometry matches glyph positions (viewbox-scaled)</li></ol></details>
 </div>
 </div>
 </details>
@@ -265,51 +196,39 @@
 </div>
 </div>
 </details>
-<details class="tf" id="textlength-inconsistent.svg" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>textlength-<wbr>inconsistent.<wbr>svg</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="textlength-inconsistent.svg" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>textlength-<wbr>inconsistent.<wbr>svg</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/text/scripted/textlength-inconsistent.svg"><code>svg/<wbr>text/<wbr>scripted/<wbr>textlength-<wbr>inconsistent.<wbr>svg</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-a7eeed4d208b"><details><summary><span class="mark">FAIL</span><span class="sub-name">The first characters should be on the left of the second character.</span></summary><pre class="msg">tspan.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-a7eeed4d208b" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>The first characters should be on the left of the second character.</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="textpath-href-path-mutated.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>textpath-<wbr>href-<wbr>path-<wbr>mutated.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="textpath-href-path-mutated.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>textpath-<wbr>href-<wbr>path-<wbr>mutated.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/text/scripted/textpath-href-path-mutated.html"><code>svg/<wbr>text/<wbr>scripted/<wbr>textpath-<wbr>href-<wbr>path-<wbr>mutated.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-7b7883cf7368"><details><summary><span class="mark">FAIL</span><span class="sub-name">Mutation of &#39;d&#39; on a &#39;display: none&#39; &lt;path&gt; referenced by &lt;textPath&gt;</span></summary><pre class="msg">text.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-7b7883cf7368" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Mutation of &#39;d&#39; on a &#39;display: none&#39; &lt;path&gt; referenced by &lt;textPath&gt;</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="textpath-path-attr-dynamic.html" data-gate="none-passed" data-pass="0" data-of="7" data-failed="7"><summary><span class="tf-name"><code>textpath-<wbr>path-<wbr>attr-<wbr>dynamic.<wbr>html</code></span><span class="tf-n"><b>0</b> / 7<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">7</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="textpath-path-attr-dynamic.html" data-gate="clean" data-pass="7" data-of="7" data-failed="0"><summary><span class="tf-name"><code>textpath-<wbr>path-<wbr>attr-<wbr>dynamic.<wbr>html</code></span><span class="tf-n"><b>7</b> / 7<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/text/scripted/textpath-path-attr-dynamic.html"><code>svg/<wbr>text/<wbr>scripted/<wbr>textpath-<wbr>path-<wbr>attr-<wbr>dynamic.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-78d988f49340"><details><summary><span class="mark">FAIL</span><span class="sub-name">with no path attribute the geometry comes from href</span></summary><pre class="msg">tp.getNumberOfChars is not a function</pre></details><a class="self" href="#s-78d988f49340" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e6eccae35dca"><details><summary><span class="mark">FAIL</span><span class="sub-name">setting path moves the text off the href geometry</span></summary><pre class="msg">tp.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-e6eccae35dca" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-67d026514290"><details><summary><span class="mark">FAIL</span><span class="sub-name">changing path moves the text again</span></summary><pre class="msg">tp.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-67d026514290" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-82047dbf9978"><details><summary><span class="mark">FAIL</span><span class="sub-name">an empty path value returns to href</span></summary><pre class="msg">tp.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-82047dbf9978" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-9489e5c9bd0a"><details><summary><span class="mark">FAIL</span><span class="sub-name">a path value with no valid segments returns to href</span></summary><pre class="msg">tp.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-9489e5c9bd0a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-342055affc14"><details><summary><span class="mark">FAIL</span><span class="sub-name">a path value that breaks after a valid segment keeps the valid part</span></summary><pre class="msg">tp.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-342055affc14" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-5d53b20b14a7"><details><summary><span class="mark">FAIL</span><span class="sub-name">removing path returns to href</span></summary><pre class="msg">tp.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-5d53b20b14a7" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>7 passing subtests</summary><ol class="pass-list"><li>with no path attribute the geometry comes from href</li><li>setting path moves the text off the href geometry</li><li>changing path moves the text again</li><li>an empty path value returns to href</li><li>a path value with no valid segments returns to href</li><li>a path value that breaks after a valid segment keeps the valid part</li><li>removing path returns to href</li></ol></details>
 </div>
 </div>
 </details>
@@ -325,89 +244,67 @@
 </div>
 </div>
 </details>
-<details class="tf" id="textpath-path-attr-moveto-only.html" data-gate="none-passed" data-pass="0" data-of="3" data-failed="3"><summary><span class="tf-name"><code>textpath-<wbr>path-<wbr>attr-<wbr>moveto-<wbr>only.<wbr>html</code></span><span class="tf-n"><b>0</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">3</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="textpath-path-attr-moveto-only.html" data-gate="clean" data-pass="3" data-of="3" data-failed="0"><summary><span class="tf-name"><code>textpath-<wbr>path-<wbr>attr-<wbr>moveto-<wbr>only.<wbr>html</code></span><span class="tf-n"><b>3</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/text/scripted/textpath-path-attr-moveto-only.html"><code>svg/<wbr>text/<wbr>scripted/<wbr>textpath-<wbr>path-<wbr>attr-<wbr>moveto-<wbr>only.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-d817dd273ce3"><details><summary><span class="mark">FAIL</span><span class="sub-name">control: with no path attribute the text is on the href geometry</span></summary><pre class="msg">noPath.getNumberOfChars is not a function</pre></details><a class="self" href="#s-d817dd273ce3" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a6c80e690fd8"><details><summary><span class="mark">FAIL</span><span class="sub-name">control: an empty path value does fall back, so the fallback works here</span></summary><pre class="msg">emptyPath.getNumberOfChars is not a function</pre></details><a class="self" href="#s-a6c80e690fd8" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-abd7f8cd3a6c"><details><summary><span class="mark">FAIL</span><span class="sub-name">a lone moveto does not fall back to href</span></summary><pre class="msg">movetoOnly.getNumberOfChars is not a function</pre></details><a class="self" href="#s-abd7f8cd3a6c" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>control: with no path attribute the text is on the href geometry</li><li>control: an empty path value does fall back, so the fallback works here</li><li>a lone moveto does not fall back to href</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="textpath-path-attr-positions.html" data-gate="none-passed" data-pass="0" data-of="7" data-failed="7"><summary><span class="tf-name"><code>textpath-<wbr>path-<wbr>attr-<wbr>positions.<wbr>html</code></span><span class="tf-n"><b>0</b> / 7<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">7</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="textpath-path-attr-positions.html" data-gate="clean" data-pass="7" data-of="7" data-failed="0"><summary><span class="tf-name"><code>textpath-<wbr>path-<wbr>attr-<wbr>positions.<wbr>html</code></span><span class="tf-n"><b>7</b> / 7<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/text/scripted/textpath-path-attr-positions.html"><code>svg/<wbr>text/<wbr>scripted/<wbr>textpath-<wbr>path-<wbr>attr-<wbr>positions.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-fc02589a8ce3"><details><summary><span class="mark">FAIL</span><span class="sub-name">control: the href reference is really laid out on the curve</span></summary><pre class="msg">fromHref.getNumberOfChars is not a function</pre></details><a class="self" href="#s-fc02589a8ce3" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-3bab24a17026"><details><summary><span class="mark">FAIL</span><span class="sub-name">control: different inline path data gives different positions</span></summary><pre class="msg">elsewhere.getNumberOfChars is not a function</pre></details><a class="self" href="#s-3bab24a17026" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e71d8b4577b9"><details><summary><span class="mark">FAIL</span><span class="sub-name">getNumberOfChars</span></summary><pre class="msg">fromPath.getNumberOfChars is not a function</pre></details><a class="self" href="#s-e71d8b4577b9" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e87e7790086a"><details><summary><span class="mark">FAIL</span><span class="sub-name">getStartPositionOfChar</span></summary><pre class="msg">fromHref.getNumberOfChars is not a function</pre></details><a class="self" href="#s-e87e7790086a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-1a9a6c1f5e31"><details><summary><span class="mark">FAIL</span><span class="sub-name">getEndPositionOfChar</span></summary><pre class="msg">fromHref.getNumberOfChars is not a function</pre></details><a class="self" href="#s-1a9a6c1f5e31" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-db895f5d83a0"><details><summary><span class="mark">FAIL</span><span class="sub-name">getRotationOfChar</span></summary><pre class="msg">fromHref.getNumberOfChars is not a function</pre></details><a class="self" href="#s-db895f5d83a0" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-62cf9798ac46"><details><summary><span class="mark">FAIL</span><span class="sub-name">getComputedTextLength</span></summary><pre class="msg">fromPath.getComputedTextLength is not a function</pre></details><a class="self" href="#s-62cf9798ac46" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>7 passing subtests</summary><ol class="pass-list"><li>control: the href reference is really laid out on the curve</li><li>control: different inline path data gives different positions</li><li>getNumberOfChars</li><li>getStartPositionOfChar</li><li>getEndPositionOfChar</li><li>getRotationOfChar</li><li>getComputedTextLength</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="textpath-path-attr-smil.tentative.html" data-gate="none-passed" data-pass="0" data-of="4" data-failed="4"><summary><span class="tf-name"><code>textpath-<wbr>path-<wbr>attr-<wbr>smil.<wbr>tentative.<wbr>html</code></span><span class="tf-n"><b>0</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">4</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="textpath-path-attr-smil.tentative.html" data-gate="partial" data-pass="2" data-of="4" data-failed="2"><summary><span class="tf-name"><code>textpath-<wbr>path-<wbr>attr-<wbr>smil.<wbr>tentative.<wbr>html</code></span><span class="tf-n"><b>2</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/text/scripted/textpath-path-attr-smil.tentative.html"><code>svg/<wbr>text/<wbr>scripted/<wbr>textpath-<wbr>path-<wbr>attr-<wbr>smil.<wbr>tentative.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
 <ol class="subtests">
-<li class="sub s-fail" id="s-deddce6b4bcb"><details><summary><span class="mark">FAIL</span><span class="sub-name">control: the SMIL clock samples under setCurrentTime</span></summary><pre class="msg">promise_test: Unhandled rejection with value: object &quot;TypeError: el.getStartPositionOfChar is not a function&quot;</pre></details><a class="self" href="#s-deddce6b4bcb" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-1a7a61dfcf03"><details><summary><span class="mark">FAIL</span><span class="sub-name">control: an unanimated inline path does not move with the clock</span></summary><pre class="msg">promise_test: Unhandled rejection with value: object &quot;TypeError: el.getStartPositionOfChar is not a function&quot;</pre></details><a class="self" href="#s-1a7a61dfcf03" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-16f7b36fd448"><details><summary><span class="mark">FAIL</span><span class="sub-name">SMIL reaches the path attribute</span></summary><pre class="msg">promise_test: Unhandled rejection with value: object &quot;TypeError: el.getStartPositionOfChar is not a function&quot;</pre></details><a class="self" href="#s-16f7b36fd448" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d4e64fa1f657"><details><summary><span class="mark">FAIL</span><span class="sub-name">the path attribute interpolates rather than switching</span></summary><pre class="msg">promise_test: Unhandled rejection with value: object &quot;TypeError: el.getStartPositionOfChar is not a function&quot;</pre></details><a class="self" href="#s-d4e64fa1f657" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-16f7b36fd448"><details><summary><span class="mark">FAIL</span><span class="sub-name">SMIL reaches the path attribute</span></summary><pre class="msg">assert_approx_equals: the to value, frozen expected 300 +/- 0.5 but got 100</pre></details><a class="self" href="#s-16f7b36fd448" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-d4e64fa1f657"><details><summary><span class="mark">FAIL</span><span class="sub-name">the path attribute interpolates rather than switching</span></summary><pre class="msg">assert_approx_equals: halfway between y=100 and y=300 expected 200 +/- 0.5 but got 100</pre></details><a class="self" href="#s-d4e64fa1f657" aria-label="Link to this subtest">&para;</a></li>
 </ol>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>control: the SMIL clock samples under setCurrentTime</li><li>control: an unanimated inline path does not move with the clock</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="textpath-path-attr-startoffset.html" data-gate="none-passed" data-pass="0" data-of="3" data-failed="3"><summary><span class="tf-name"><code>textpath-<wbr>path-<wbr>attr-<wbr>startoffset.<wbr>html</code></span><span class="tf-n"><b>0</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">3</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="textpath-path-attr-startoffset.html" data-gate="clean" data-pass="3" data-of="3" data-failed="0"><summary><span class="tf-name"><code>textpath-<wbr>path-<wbr>attr-<wbr>startoffset.<wbr>html</code></span><span class="tf-n"><b>3</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/text/scripted/textpath-path-attr-startoffset.html"><code>svg/<wbr>text/<wbr>scripted/<wbr>textpath-<wbr>path-<wbr>attr-<wbr>startoffset.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-0f52c4cb63c6"><details><summary><span class="mark">FAIL</span><span class="sub-name">control: startOffset moves the text along the inline path</span></summary><pre class="msg">zeroInline.getNumberOfChars is not a function</pre></details><a class="self" href="#s-0f52c4cb63c6" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-98e19603360b"><details><summary><span class="mark">FAIL</span><span class="sub-name">a percentage startOffset resolves the same way on inline path data as on href</span></summary><pre class="msg">el.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-98e19603360b" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-803ec5d138b2"><details><summary><span class="mark">FAIL</span><span class="sub-name">25% of the inline path equals the 90 user units it measures</span></summary><pre class="msg">el.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-803ec5d138b2" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>control: startOffset moves the text along the inline path</li><li>a percentage startOffset resolves the same way on inline path data as on href</li><li>25% of the inline path equals the 90 user units it measures</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="textpath-pathlength-zero-startoffset.html" data-gate="none-passed" data-pass="0" data-of="4" data-failed="4"><summary><span class="tf-name"><code>textpath-<wbr>pathlength-<wbr>zero-<wbr>startoffset.<wbr>html</code></span><span class="tf-n"><b>0</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">4</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="textpath-pathlength-zero-startoffset.html" data-gate="clean" data-pass="4" data-of="4" data-failed="0"><summary><span class="tf-name"><code>textpath-<wbr>pathlength-<wbr>zero-<wbr>startoffset.<wbr>html</code></span><span class="tf-n"><b>4</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/text/scripted/textpath-pathlength-zero-startoffset.html"><code>svg/<wbr>text/<wbr>scripted/<wbr>textpath-<wbr>pathlength-<wbr>zero-<wbr>startoffset.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-ce2b4e427771"><details><summary><span class="mark">FAIL</span><span class="sub-name">control: startOffset and pathLength scaling both work on this path</span></summary><pre class="msg">el(...).getNumberOfChars is not a function</pre></details><a class="self" href="#s-ce2b4e427771" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-b86adc5af6ad"><details><summary><span class="mark">FAIL</span><span class="sub-name">a startOffset of 0 is unaffected by pathLength=&quot;0&quot;</span></summary><pre class="msg">el(...).getNumberOfChars is not a function</pre></details><a class="self" href="#s-b86adc5af6ad" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-b348495e694e"><details><summary><span class="mark">FAIL</span><span class="sub-name">a percentage startOffset is unaffected by pathLength=&quot;0&quot;</span></summary><pre class="msg">el(...).getNumberOfChars is not a function</pre></details><a class="self" href="#s-b348495e694e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-461ec6f8f761"><details><summary><span class="mark">FAIL</span><span class="sub-name">pathLength=&quot;0&quot; places a percentage startOffset where no pathLength would</span></summary><pre class="msg">el(...).getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-461ec6f8f761" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>control: startOffset and pathLength scaling both work on this path</li><li>a startOffset of 0 is unaffected by pathLength=&quot;0&quot;</li><li>a percentage startOffset is unaffected by pathLength=&quot;0&quot;</li><li>pathLength=&quot;0&quot; places a percentage startOffset where no pathLength would</li></ol></details>
 </div>
 </div>
 </details>
@@ -423,20 +320,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="tspan-xml-space-preserve-position.html" data-gate="none-passed" data-pass="0" data-of="4" data-failed="4"><summary><span class="tf-name"><code>tspan-<wbr>xml-<wbr>space-<wbr>preserve-<wbr>position.<wbr>html</code></span><span class="tf-n"><b>0</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">4</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="tspan-xml-space-preserve-position.html" data-gate="clean" data-pass="4" data-of="4" data-failed="0"><summary><span class="tf-name"><code>tspan-<wbr>xml-<wbr>space-<wbr>preserve-<wbr>position.<wbr>html</code></span><span class="tf-n"><b>4</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/text/scripted/tspan-xml-space-preserve-position.html"><code>svg/<wbr>text/<wbr>scripted/<wbr>tspan-<wbr>xml-<wbr>space-<wbr>preserve-<wbr>position.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-93eab03d0123"><details><summary><span class="mark">FAIL</span><span class="sub-name">First tspan starts at its specified x/y</span></summary><pre class="msg">t1.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-93eab03d0123" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-7d2da2c5a5ab"><details><summary><span class="mark">FAIL</span><span class="sub-name">Second tspan starts at its specified x/y, not offset by inter-tspan whitespace</span></summary><pre class="msg">t2.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-7d2da2c5a5ab" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-8a206784b0e0"><details><summary><span class="mark">FAIL</span><span class="sub-name">Second character of multi-char tspan follows naturally without position shift</span></summary><pre class="msg">t2.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-8a206784b0e0" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-91e3536438e1"><details><summary><span class="mark">FAIL</span><span class="sub-name">Third tspan starts at its specified x/y</span></summary><pre class="msg">t3.getStartPositionOfChar is not a function</pre></details><a class="self" href="#s-91e3536438e1" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>First tspan starts at its specified x/y</li><li>Second tspan starts at its specified x/y, not offset by inter-tspan whitespace</li><li>Second character of multi-char tspan follows naturally without position shift</li><li>Third tspan starts at its specified x/y</li></ol></details>
 </div>
 </div>
 </details>
@@ -453,7 +345,7 @@
 <li class="toc-front"><a href="../../../"><span class="secno"></span><span class="toc-name">Subtest totals</span></a></li>
 <li class="toc-front"><a href="../../../#status"><span class="secno"></span><span class="toc-name">Status of this document</span></a></li>
 <li class="toc-front"><a href="../../../chrome.html"><span class="secno"></span><span class="toc-name">Crane and Chrome</span></a></li>
-<li class="toc-suite"><a href="../../../FileAPI/"><span class="secno">1</span><span class="toc-name">FileAPI/</span><span class="toc-count" title="74 test files">74</span></a></li>
+<li class="toc-suite"><a href="../../../FileAPI/"><span class="secno">1</span><span class="toc-name">FileAPI/</span><span class="toc-count" title="75 test files">75</span></a></li>
 <li class="toc-suite"><a href="../../../IndexedDB/"><span class="secno">2</span><span class="toc-name">IndexedDB/</span><span class="toc-count" title="228 test files">228</span></a></li>
 <li class="toc-suite"><a href="../../../WebCryptoAPI/"><span class="secno">3</span><span class="toc-name">WebCryptoAPI/</span><span class="toc-count" title="83 test files">83</span></a></li>
 <li class="toc-suite"><a href="../../../accessibility/"><span class="secno">4</span><span class="toc-name">accessibility/</span><span class="toc-count" title="59 test files">59</span></a></li>
@@ -469,32 +361,32 @@
 <li class="toc-suite"><a href="../../../core-aam/"><span class="secno">14</span><span class="toc-name">core-aam/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../../cors/"><span class="secno">15</span><span class="toc-name">cors/</span><span class="toc-count" title="24 test files">24</span></a></li>
 <li class="toc-suite"><a href="../../../crane/"><span class="secno">16</span><span class="toc-name">crane/</span><span class="toc-count" title="2,580 test files">2,580</span></a></li>
-<li class="toc-suite"><a href="../../../css/"><span class="secno">17</span><span class="toc-name">css/</span><span class="toc-count" title="2,599 test files">2,599</span></a></li>
+<li class="toc-suite"><a href="../../../css/"><span class="secno">17</span><span class="toc-name">css/</span><span class="toc-count" title="2,672 test files">2,672</span></a></li>
 <li class="toc-suite"><a href="../../../custom-elements/"><span class="secno">18</span><span class="toc-name">custom-elements/</span><span class="toc-count" title="208 test files">208</span></a></li>
-<li class="toc-suite"><a href="../../../dom/"><span class="secno">19</span><span class="toc-name">dom/</span><span class="toc-count" title="634 test files">634</span></a></li>
+<li class="toc-suite"><a href="../../../dom/"><span class="secno">19</span><span class="toc-name">dom/</span><span class="toc-count" title="712 test files">712</span></a></li>
 <li class="toc-suite"><a href="../../../domparsing/"><span class="secno">20</span><span class="toc-name">domparsing/</span><span class="toc-count" title="97 test files">97</span></a></li>
 <li class="toc-suite"><a href="../../../domxpath/"><span class="secno">21</span><span class="toc-name">domxpath/</span><span class="toc-count" title="31 test files">31</span></a></li>
 <li class="toc-suite"><a href="../../../dpub-aam/"><span class="secno">22</span><span class="toc-name">dpub-aam/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../../ecmascript/"><span class="secno">23</span><span class="toc-name">ecmascript/</span><span class="toc-count" title="2 test files">2</span></a></li>
-<li class="toc-suite"><a href="../../../editing/"><span class="secno">24</span><span class="toc-name">editing/</span><span class="toc-count" title="279 test files">279</span></a></li>
+<li class="toc-suite"><a href="../../../editing/"><span class="secno">24</span><span class="toc-name">editing/</span><span class="toc-count" title="281 test files">281</span></a></li>
 <li class="toc-suite"><a href="../../../encoding/"><span class="secno">25</span><span class="toc-name">encoding/</span><span class="toc-count" title="155 test files">155</span></a></li>
 <li class="toc-suite"><a href="../../../event-timing/"><span class="secno">26</span><span class="toc-name">event-timing/</span><span class="toc-count" title="9 test files">9</span></a></li>
 <li class="toc-suite"><a href="../../../eventsource/"><span class="secno">27</span><span class="toc-name">eventsource/</span><span class="toc-count" title="67 test files">67</span></a></li>
 <li class="toc-suite"><a href="../../../fetch/"><span class="secno">28</span><span class="toc-name">fetch/</span><span class="toc-count" title="318 test files">318</span></a></li>
 <li class="toc-suite"><a href="../../../forced-colors-mode/"><span class="secno">29</span><span class="toc-name">forced-colors-mode/</span><span class="toc-count" title="15 test files">15</span></a></li>
-<li class="toc-suite"><a href="../../../fullscreen/"><span class="secno">30</span><span class="toc-name">fullscreen/</span><span class="toc-count" title="88 test files">88</span></a></li>
+<li class="toc-suite"><a href="../../../fullscreen/"><span class="secno">30</span><span class="toc-name">fullscreen/</span><span class="toc-count" title="92 test files">92</span></a></li>
 <li class="toc-suite"><a href="../../../geolocation/"><span class="secno">31</span><span class="toc-name">geolocation/</span><span class="toc-count" title="24 test files">24</span></a></li>
 <li class="toc-suite"><a href="../../../graphics-aria/"><span class="secno">32</span><span class="toc-name">graphics-aria/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../../hr-time/"><span class="secno">33</span><span class="toc-name">hr-time/</span><span class="toc-count" title="13 test files">13</span></a></li>
 <li class="toc-suite"><a href="../../../html-aam/"><span class="secno">34</span><span class="toc-name">html-aam/</span><span class="toc-count" title="26 test files">26</span></a></li>
-<li class="toc-suite"><a href="../../../html/"><span class="secno">35</span><span class="toc-name">html/</span><span class="toc-count" title="3,597 test files">3,597</span></a></li>
+<li class="toc-suite"><a href="../../../html/"><span class="secno">35</span><span class="toc-name">html/</span><span class="toc-count" title="3,693 test files">3,693</span></a></li>
 <li class="toc-suite"><a href="../../../intersection-observer/"><span class="secno">36</span><span class="toc-name">intersection-observer/</span><span class="toc-count" title="8 test files">8</span></a></li>
 <li class="toc-suite"><a href="../../../long-animation-frame/"><span class="secno">37</span><span class="toc-name">long-animation-frame/</span><span class="toc-count" title="40 test files">40</span></a></li>
 <li class="toc-suite"><a href="../../../longtask-timing/"><span class="secno">38</span><span class="toc-name">longtask-timing/</span><span class="toc-count" title="19 test files">19</span></a></li>
-<li class="toc-suite"><a href="../../../mathml/"><span class="secno">39</span><span class="toc-name">mathml/</span><span class="toc-count" title="35 test files">35</span></a></li>
+<li class="toc-suite"><a href="../../../mathml/"><span class="secno">39</span><span class="toc-name">mathml/</span><span class="toc-count" title="36 test files">36</span></a></li>
 <li class="toc-suite"><a href="../../../mimesniff/"><span class="secno">40</span><span class="toc-name">mimesniff/</span><span class="toc-count" title="4 test files">4</span></a></li>
 <li class="toc-suite"><a href="../../../mixed-content/"><span class="secno">41</span><span class="toc-name">mixed-content/</span><span class="toc-count" title="384 test files">384</span></a></li>
-<li class="toc-suite"><a href="../../../navigation-api/"><span class="secno">42</span><span class="toc-name">navigation-api/</span><span class="toc-count" title="449 test files">449</span></a></li>
+<li class="toc-suite"><a href="../../../navigation-api/"><span class="secno">42</span><span class="toc-name">navigation-api/</span><span class="toc-count" title="469 test files">469</span></a></li>
 <li class="toc-suite"><a href="../../../navigation-timing/"><span class="secno">43</span><span class="toc-name">navigation-timing/</span><span class="toc-count" title="59 test files">59</span></a></li>
 <li class="toc-suite"><a href="../../../page-visibility/"><span class="secno">44</span><span class="toc-name">page-visibility/</span><span class="toc-count" title="10 test files">10</span></a></li>
 <li class="toc-suite"><a href="../../../performance-timeline/"><span class="secno">45</span><span class="toc-name">performance-timeline/</span><span class="toc-count" title="44 test files">44</span></a></li>
@@ -502,14 +394,14 @@
 <li class="toc-suite"><a href="../../../pointerlock/"><span class="secno">47</span><span class="toc-name">pointerlock/</span><span class="toc-count" title="15 test files">15</span></a></li>
 <li class="toc-suite"><a href="../../../quirks/"><span class="secno">48</span><span class="toc-name">quirks/</span><span class="toc-count" title="11 test files">11</span></a></li>
 <li class="toc-suite"><a href="../../../referrer-policy/"><span class="secno">49</span><span class="toc-name">referrer-policy/</span><span class="toc-count" title="1,478 test files">1,478</span></a></li>
-<li class="toc-suite"><a href="../../../resize-observer/"><span class="secno">50</span><span class="toc-name">resize-observer/</span><span class="toc-count" title="17 test files">17</span></a></li>
+<li class="toc-suite"><a href="../../../resize-observer/"><span class="secno">50</span><span class="toc-name">resize-observer/</span><span class="toc-count" title="32 test files">32</span></a></li>
 <li class="toc-suite"><a href="../../../resource-timing/"><span class="secno">51</span><span class="toc-name">resource-timing/</span><span class="toc-count" title="118 test files">118</span></a></li>
 <li class="toc-suite"><a href="../../../sanitizer-api/"><span class="secno">52</span><span class="toc-name">sanitizer-api/</span><span class="toc-count" title="47 test files">47</span></a></li>
 <li class="toc-suite"><a href="../../../scheduler/"><span class="secno">53</span><span class="toc-name">scheduler/</span><span class="toc-count" title="24 test files">24</span></a></li>
 <li class="toc-suite"><a href="../../../screen-orientation/"><span class="secno">54</span><span class="toc-name">screen-orientation/</span><span class="toc-count" title="8 test files">8</span></a></li>
-<li class="toc-suite"><a href="../../../selection/"><span class="secno">55</span><span class="toc-name">selection/</span><span class="toc-count" title="116 test files">116</span></a></li>
+<li class="toc-suite"><a href="../../../selection/"><span class="secno">55</span><span class="toc-name">selection/</span><span class="toc-count" title="133 test files">133</span></a></li>
 <li class="toc-suite"><a href="../../../service-workers/"><span class="secno">56</span><span class="toc-name">service-workers/</span><span class="toc-count" title="280 test files">280</span></a></li>
-<li class="toc-suite"><a href="../../../shadow-dom/"><span class="secno">57</span><span class="toc-name">shadow-dom/</span><span class="toc-count" title="232 test files">232</span></a></li>
+<li class="toc-suite"><a href="../../../shadow-dom/"><span class="secno">57</span><span class="toc-name">shadow-dom/</span><span class="toc-count" title="257 test files">257</span></a></li>
 <li class="toc-suite"><a href="../../../streams/"><span class="secno">58</span><span class="toc-name">streams/</span><span class="toc-count" title="96 test files">96</span></a></li>
 <li class="toc-suite"><a href="../../../subresource-integrity/"><span class="secno">59</span><span class="toc-name">subresource-integrity/</span><span class="toc-count" title="7 test files">7</span></a></li>
 <li class="toc-suite"><a href="../../../svg-aam/"><span class="secno">60</span><span class="toc-name">svg-aam/</span><span class="toc-count" title="5 test files">5</span></a></li>
@@ -521,7 +413,7 @@
 <li class="toc-suite"><a href="../../../user-timing/"><span class="secno">66</span><span class="toc-name">user-timing/</span><span class="toc-count" title="38 test files">38</span></a></li>
 <li class="toc-suite"><a href="../../../wai-aria/"><span class="secno">67</span><span class="toc-name">wai-aria/</span><span class="toc-count" title="21 test files">21</span></a></li>
 <li class="toc-suite"><a href="../../../wasm/"><span class="secno">68</span><span class="toc-name">wasm/</span><span class="toc-count" title="340 test files">340</span></a></li>
-<li class="toc-suite"><a href="../../../web-animations/"><span class="secno">69</span><span class="toc-name">web-animations/</span><span class="toc-count" title="179 test files">179</span></a></li>
+<li class="toc-suite"><a href="../../../web-animations/"><span class="secno">69</span><span class="toc-name">web-animations/</span><span class="toc-count" title="181 test files">181</span></a></li>
 <li class="toc-suite"><a href="../../../web-locks/"><span class="secno">70</span><span class="toc-name">web-locks/</span><span class="toc-count" title="28 test files">28</span></a></li>
 <li class="toc-suite"><a href="../../../webauthn/"><span class="secno">71</span><span class="toc-name">webauthn/</span><span class="toc-count" title="54 test files">54</span></a></li>
 <li class="toc-suite"><a href="../../../webidl/"><span class="secno">72</span><span class="toc-name">webidl/</span><span class="toc-count" title="45 test files">45</span></a></li>
@@ -531,7 +423,7 @@
 <li class="toc-suite"><a href="../../../webvtt/"><span class="secno">76</span><span class="toc-name">webvtt/</span><span class="toc-count" title="75 test files">75</span></a></li>
 <li class="toc-suite"><a href="../../../workers/"><span class="secno">77</span><span class="toc-name">workers/</span><span class="toc-count" title="290 test files">290</span></a></li>
 <li class="toc-suite"><a href="../../../x-frame-options/"><span class="secno">78</span><span class="toc-name">x-frame-options/</span><span class="toc-count" title="6 test files">6</span></a></li>
-<li class="toc-suite"><a href="../../../xhr/"><span class="secno">79</span><span class="toc-name">xhr/</span><span class="toc-count" title="329 test files">329</span></a></li>
+<li class="toc-suite"><a href="../../../xhr/"><span class="secno">79</span><span class="toc-name">xhr/</span><span class="toc-count" title="330 test files">330</span></a></li>
 <li class="toc-back"><a href="../../../#history"><span class="secno">80</span><span class="toc-name">Revision history</span></a></li>
 </ol>
 </nav>
