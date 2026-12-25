@@ -317,7 +317,17 @@ pub const Grammar = struct {
 /// Only information available without layout. null percentage_basis means
 /// that a percentage remains a percentage, including a zero percentage.
 /// Values 5 §10: scalar DOM sibling information, never a retained node.
-pub const TreeCounts = struct { index: usize, count: usize };
+pub const TreeCounts = struct {
+    index: usize,
+    count: usize,
+
+    /// Those of an element with no sibling: what a value has that is no element's, and
+    /// what a rule from outside of the element's shadow tree has, of which 10 says that
+    /// "the function returns 0", so as not to leak the tree. DEPARTURE
+    /// (docs/deviations.md; GitHub #1438): 1 leaks no more than 0 does, is what Chrome 160
+    /// and Firefox 162 have, and no page divides by it in vain.
+    pub const alone: TreeCounts = .{ .index = 1, .count = 1 };
+};
 
 const random = @import("random_values.zig");
 
@@ -1580,7 +1590,7 @@ const Builder = struct {
             return self.numeric(.{ .value = symbols.values[@backingInt(old.symbol)], .unit = .number });
         };
         if (old.tag == .sibling_index or old.tag == .sibling_count) if (self.context) |context| {
-            const counts: TreeCounts = context.tree_counts orelse (if (context.tree_count_provider) |provider| provider.get(provider.context) else .{ .index = 1, .count = 1 });
+            const counts: TreeCounts = context.tree_counts orelse (if (context.tree_count_provider) |provider| provider.get(provider.context) else .alone);
             return self.numeric(.{ .value = @floatFromInt(if (old.tag == .sibling_index) counts.index else counts.count), .unit = .number });
         };
         const node = try owned_room.create(Node, self.allocator);

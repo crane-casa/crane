@@ -1661,7 +1661,7 @@ const Builder = struct {
             try definition.parseValue(.{ .allocator = allocator, .tainted_ranges = taint }, text)) orelse return .{};
         defer value.deinit();
         var math = self.mathContext(math_longhand);
-        if (counts_trees) math.tree_count_provider = .{ .context = self, .get = pendingTreeCounts } else math.tree_counts = .{ .index = 0, .count = 0 };
+        if (counts_trees) math.tree_count_provider = .{ .context = self, .get = pendingTreeCounts } else math.tree_counts = .alone;
         var computed = try value.compute(allocator, .{
             .math = math,
             .color = .{ .scheme = self.used_scheme, .forced_colors = self.style.flags.forced_colors_active },
@@ -2465,7 +2465,7 @@ const Builder = struct {
         // Pending key math may need counts; the selected assignment's
         // normal dependency query still runs after substitution.
         var context = self.mathContext(l);
-        if (!source.tree_count_allowed) context.tree_counts = .{ .index = 0, .count = 0 } else context.tree_count_provider = .{ .context = self, .get = pendingTreeCounts };
+        if (!source.tree_count_allowed) context.tree_counts = .alone else context.tree_count_provider = .{ .context = self, .get = pendingTreeCounts };
         var host = self.substitutionHost(context);
         host.tree_scope = source.tree_scope.serial;
         // CSS Mixins 1 §3: the calling context's property.
@@ -3250,25 +3250,25 @@ const Builder = struct {
         const self: *Builder = @ptrCast(@alignCast(raw));
         self.record("tree_counts");
         if (self.cached_tree_counts == null) {
-            self.cached_tree_counts = if (self.ctx.tree_counts) |provider| provider.get(provider.context) else .{ .index = 1, .count = 1 };
+            self.cached_tree_counts = if (self.ctx.tree_counts) |provider| provider.get(provider.context) else .alone;
         }
         return self.cached_tree_counts.?;
     }
 
     /// Values 5 §10: the source restriction belongs to the winning value,
-    /// including every nested expression. No inherited value is recomputed.
+    /// including every nested expression (`TreeCounts.alone`). No inherited value is recomputed.
     fn computationContext(self: *Builder, l: Longhand, v: Value, source: ValueSource) @import("math_values.zig").Context {
         var context = self.mathContext(l);
         if (v.needsTreeCounts()) {
             if (!source.tree_count_allowed) {
-                context.tree_counts = .{ .index = 0, .count = 0 };
+                context.tree_counts = .alone;
             } else {
                 self.record("tree_counts");
                 if (self.cached_tree_counts == null) {
                     self.cached_tree_counts = if (self.ctx.tree_counts) |provider|
                         provider.get(provider.context)
                     else
-                        .{ .index = 1, .count = 1 };
+                        .alone;
                 }
                 context.tree_counts = self.cached_tree_counts;
             }
