@@ -280,13 +280,15 @@ const testing = std.testing;
 
 /// Test 0 passes; test 1 fails on its 3rd run in a process that has run it
 /// before (it fails after itself); test 2 fails on its 7th run overall
-/// (a 1-in-N flake); test 3 crashes the second time it runs alone (its
-/// first run in a process is counted: the batched one, then each alone run).
+/// (a 1-in-N flake); test 3 crashes the second time that it runs alone,
+/// wherever its batched process stands then.
 const Fake = struct {
     gpa: Allocator,
     runs: [4]std.atomic.Value(u32) = @splat(.init(0)),
-    alone_starts: [4]std.atomic.Value(u32) = @splat(.init(0)),
-    /// Per worker: how often each test ran in its current process.
+    alone_runs: [4]std.atomic.Value(u32) = @splat(.init(0)),
+    /// Per worker: whether its current process was started for one run alone,
+    /// and how often each test ran in it.
+    alone: [4]bool = @splat(false),
     in_process: [4][4]u32 = @splat(@splat(0)),
     starts: std.atomic.Value(u32) = .init(0),
     /// How long a run of each test takes: its first run half as long again, as on a busy host.
@@ -295,9 +297,10 @@ const Fake = struct {
     fn executor(f: *Fake) sched.Executor {
         return .{ .ptr = f, .vtable = &.{ .start = start, .run = run, .stop = stop } };
     }
-    fn start(ptr: *anyopaque, w: u32, _: []const u32, _: *Io.Writer) anyerror!void {
+    fn start(ptr: *anyopaque, w: u32, tests: []const u32, _: *Io.Writer) anyerror!void {
         const f: *Fake = @ptrCast(@alignCast(ptr));
         _ = f.starts.fetchAdd(1, .monotonic);
+        f.alone[w] = tests.len == 1;
         f.in_process[w] = @splat(0);
     }
     fn stop(_: *anyopaque, _: u32) void {}
@@ -309,7 +312,7 @@ const Fake = struct {
         const status: sched.Status = switch (t) {
             1 => if (here == 3) .fail else .pass,
             2 => if (overall == 7) .fail else .pass,
-            3 => if (here == 1 and f.alone_starts[3].fetchAdd(1, .monotonic) == 2) .crash else .pass,
+            3 => if (f.alone[w] and f.alone_runs[3].fetchAdd(1, .monotonic) == 1) .crash else .pass,
             else => .pass,
         };
         const out: []u8 = if (status.ok()) &.{} else try std.fmt.allocPrint(f.gpa, "test {d} said no on run {d}\n", .{ t, overall });
