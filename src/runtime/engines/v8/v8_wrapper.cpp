@@ -4242,14 +4242,11 @@ struct CraneYoungHooks {
     /// A young collection under way has copied what lives: each young object is
     /// found where it is now, or dead. No call of V8's.
     void (*judge)(void* data);
-    /// A full collection begins: each gets its handle, and what holds nodes or
-    /// values for script its anchor. Or, with `anchors`, everything has both.
-    void (*settle_all)(void* data, bool anchors);
-    /// The object of `cell`, a record with no anchor, gets it.
+    /// Every young object gets its anchor and its handle.
+    void (*settle_all)(void* data);
+    /// The object of `cell`, a record with no anchor, gets both: the record's
+    /// words are its own from here.
     void (*settle)(void* data, CraneWrapperCell* cell);
-    /// The object of `cell`, a young one's record, gets its handle: the record's
-    /// words are its own again.
-    void (*ground)(void* data, CraneWrapperCell* cell);
     /// The record that `name` leads to, or null: any record, whoever has it now.
     CraneWrapperCell* (*named)(void* data, uint32_t name);
     /// Whether a young collection would ask about the object at `address`.
@@ -6941,16 +6938,22 @@ bool v8_Isolate_SetArgumentKeys(Isolate* isolate, CraneArgumentKeys* keys) {
     return true;
 }
 
-static void settleYoungObjects(Isolate* isolate, bool anchors);
+static void settleYoungObjects(Isolate* isolate);
 [[noreturn]] static void youngObjectsNotAsked(const char* collection);
 
 /// GCPauses' two callbacks, for mark-compacts only (kGCTypeMarkSweepCompact):
 /// the prologue starts a pause, the matching epilogue records it.
 static void gcPausePrologue(Isolate* isolate, GCType, GCCallbackFlags, void* data) {
     GCPauses* pauses = static_cast<GCPauses*>(data);
-    settleYoungObjects(isolate, false);
+    settleYoungObjects(isolate);
     noteCollectionBegins(isolate, true);
     if (pauses->depth++ == 0) pauses->started = std::chrono::steady_clock::now();
+}
+
+/// V8 is about to mark for a full collection, which it does beside the page's script
+/// and ends in the pause of the callbacks above. Nothing marks yet.
+static void gcMarkingPrologue(Isolate* isolate, GCType, GCCallbackFlags, void*) {
+    settleYoungObjects(isolate);
 }
 
 /// A young-generation collection starts (GCPauses::minor_count).
@@ -7011,6 +7014,7 @@ static void gcPauseEpilogue(Isolate* isolate, GCType, GCCallbackFlags, void* dat
 static void installGCPauseRecorder(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     if (!record) return;
+    isolate->AddGCPrologueCallback(gcMarkingPrologue, nullptr, kGCTypeIncrementalMarking);
     isolate->AddGCPrologueCallback(gcPausePrologue, &record->gc_pauses, kGCTypeMarkSweepCompact);
     isolate->AddGCEpilogueCallback(gcPauseEpilogue, &record->gc_pauses, kGCTypeMarkSweepCompact);
     isolate->AddGCPrologueCallback(gcMinorPrologue, &record->gc_pauses,
@@ -8494,7 +8498,7 @@ static CraneWrapperCell* platformRecordOf(Isolate* isolate, Local<Object> object
     CraneWrapperCell* named = namedRecordOf(isolate, object);
     if (named) {
         const CraneYoungHooks& hooks = isolateData(isolate)->young_hooks;
-        hooks.ground(hooks.data, named);
+        hooks.settle(hooks.data, named);
     }
     return named;
 }
@@ -9968,10 +9972,9 @@ extern "C" void v8_PlatformWrapper_TakeReceiver(const FunctionCallbackInfo<Value
 // Most objects that a page makes, it drops before the next collection. For each of
 // them the anchor, its entry in V8's pointer table and the handle were made, and
 // taken back by the young collection that found the wrapper dead: about 1,000 of
-// the 2,560 instructions of `new EventTarget()` with its end. So a wrapper gets a
-// handle from the first collection that finds it alive, and an anchor from that one
-// if it holds something for script, or when somebody needs one (young_objects.zig,
-// which has the whole account). Until the handle is there its record has the
+// the 2,560 instructions of `new EventTarget()` with its end. So a wrapper gets them
+// from the first collection that finds it alive, or when somebody needs them
+// (young_objects.zig, which has the whole account). Until then its record has the
 // object's address, which every collection of V8's makes known in time:
 //
 // - a YOUNG one moves what lives and calls no one before what is dead is gone.
@@ -9984,9 +9987,18 @@ extern "C" void v8_PlatformWrapper_TakeReceiver(const FunctionCallbackInfo<Value
 //   (NodeWrapperRootsHandler::judgeYoungObjects) the caches read of each young
 //   object what V8 read of that one: a forwarding address, or none.
 // - a FULL one tells its prologue callbacks before it does anything, and by then
-//   none is young: each has its handle, and what holds nodes or values for script
-//   the anchor that traces them (settleYoungObjects). V8 calls no such callback for
-//   a collection that another's callbacks started; the adapter's own start none.
+//   none is young: each has its anchor and its handle (settleYoungObjects). V8 calls
+//   no such callback for a collection that another's callbacks started; the adapter's
+//   own start none.
+//   Most of it V8 has marked for by then, beside the page's script, and an object that
+//   gets its anchor in that time lives through the collection with all that it leads
+//   to, dead or not: V8 marks what a new link leads to, and a new traced reference
+//   (src/heap/heap-write-barrier.cc:MarkingSlowFromCppHeapWrappable,
+//   src/handles/traced-handles-inl.h:TracedHandles::Create). So they are settled when
+//   V8 is about to mark (src/heap/incremental-marking.cc:StartMarkingMajor, its first
+//   step), and only what was made since in the pause.
+//   No young collection comes between: V8 ends its marking in the place of one
+//   (src/heap/heap.cc:SelectGarbageCollector).
 //
 // Both ask to be told when the reading of V8 no longer holds: a young collection
 // that ends with the sentinel still there, and a full one that comes to its weak
@@ -10040,16 +10052,15 @@ extern "C" bool v8_YoungObjects_Arm(Isolate* isolate) {
     return record && (record->young_armed || armYoungObjects(isolate, record));
 }
 
-/// A full collection begins: no object is young from here, and what it asks through
-/// its anchor has one. With `anchors`, every object has.
-static void settleYoungObjects(Isolate* isolate, bool anchors) {
+/// No object is young from here: each has its anchor and its handle.
+static void settleYoungObjects(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     if (!record || !record->young_hooks.settle_all) return;
-    record->young_hooks.settle_all(record->young_hooks.data, anchors);
+    record->young_hooks.settle_all(record->young_hooks.data);
     record->young_sentinel.Reset();
     record->young_armed = false;
 }
-extern "C" void v8_YoungObjects_SettleAll(Isolate* isolate) { settleYoungObjects(isolate, true); }
+extern "C" void v8_YoungObjects_SettleAll(Isolate* isolate) { settleYoungObjects(isolate); }
 
 /// The young collection under way found the wrappers of `cells`, `n` records, dead,
 /// and they have left their objects: what v8_Isolate_QueueResetWrappers does for
@@ -10125,36 +10136,24 @@ static void holdByTracedReference(Isolate* isolate, Local<Object> object, CraneW
     cell->bits &= ~kWrapperCellWeakHandle;
 }
 
-/// The object of `cell`, a young one's record, has its handle from here, a weak one
-/// in the record's word, and the record's other words are its own. It keeps its name,
-/// and has no anchor. A handle's memory is malloc'd: nothing collects. On the
-/// isolate's thread, inside a collection's callbacks or outside them; it is entered
-/// for the call if it is not current.
-extern "C" void v8_WrapperCell_Ground(Isolate* isolate, CraneWrapperCell* cell) {
-    EnteredIsolate entered(isolate);
-    HandleScope scope(isolate);
-    holdByWeakHandle(isolate, weakHandleOf(cell)->Get(isolate), cell);
-}
-
-/// The object of `cell`, a record with no anchor, young or with its handle, gets
-/// what it would have had from the start (`holdPlatformWrapper`): the anchor, its
-/// place in V8's pointer table, and the handle that its interface's are held by,
-/// a `traced` one or a weak one. The C++ heap is told to wait: nothing collects. As
-/// v8_WrapperCell_Ground for the rest.
+/// The object of `cell`, a young one's record, gets what it would have had from the
+/// start (`holdPlatformWrapper`): the anchor, its place in V8's pointer table, and the
+/// handle that its interface's are held by, a `traced` one or a weak one; and the
+/// record's words are its own. A handle's memory is malloc'd, and the C++ heap is told
+/// to wait: nothing collects. On the isolate's thread, inside a collection's callbacks
+/// or outside them; it is entered for the call if it is not current.
 extern "C" void v8_WrapperCell_Settle(Isolate* isolate, CraneWrapperCell* cell, bool holds_nodes, bool traced) {
     EnteredIsolate entered(isolate);
     HandleScope scope(isolate);
-    const bool young = isYoungCell(cell);
     Local<Object> object = weakHandleOf(cell)->Get(isolate);
     cppgc::subtle::NoGarbageCollectionScope no_collection(isolate->GetCppHeap()->GetHeapHandle());
     PlatformAnchor* anchor = linkPlatformWrapper(isolate, isolateData(isolate), object, cell->instance, holds_nodes);
     anchor->attach(cell, true);
     if (traced) {
-        if (!young) weakHandleOf(cell)->Reset();
         holdByTracedReference(isolate, object, cell);
-        if (young) cell->same_object_owner = nullptr;
+        cell->same_object_owner = nullptr;
     } else {
-        if (young) holdByWeakHandle(isolate, object, cell);
+        holdByWeakHandle(isolate, object, cell);
         nameAnchor(cell, anchor);
     }
     cell->bits &= ~kWrapperCellNamed;
