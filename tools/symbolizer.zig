@@ -247,6 +247,48 @@ fn movedBy() usize {
     return by;
 }
 
+test "a line of a unit is read from its table where that lies, and no table of all its lines is made (GitHub #1223)" {
+    if (comptime builtin.object_format != .elf) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var symbolizer: Symbolizer = .{ .arena = arena.allocator(), .io = testing.io };
+    const program = (try symbolizer.programOf(try std.process.executablePathAlloc(testing.io, arena.allocator()))).?;
+    const table = program.elf.dwarf.?.section(.debug_line).?;
+    const before = arena.queryCapacity();
+    try testing.expect(symbolizer.lineOf(program, asked() - 1 - movedBy()) != null);
+    // As rows it takes several times what it takes as a program.
+    try testing.expect(arena.queryCapacity() - before < table.len);
+}
+
+test "the lines are those of a table of them all" {
+    if (comptime builtin.object_format != .elf) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var symbolizer: Symbolizer = .{ .arena = arena.allocator(), .io = testing.io };
+    const program = (try symbolizer.programOf(try std.process.executablePathAlloc(testing.io, arena.allocator()))).?;
+    const dwarf = &program.elf.dwarf.?;
+    var known: usize = 0;
+    var asked_for: usize = 0;
+    // The middle of every seventh function that has a unit.
+    var i: usize = 0;
+    while (i < program.symbols.len) : (i += 7) {
+        const symbol = program.symbols[i];
+        if (!symbol.function or symbol.size < 16) continue;
+        const address = symbol.address + symbol.size / 2;
+        const unit = dwarf.findCompileUnit(program.elf.endian, address) catch continue;
+        const wanted = dwarf.getLineNumberInfo(arena.allocator(), arena.allocator(), program.elf.endian, unit, address) catch continue;
+        asked_for += 1;
+        const got = symbolizer.lineOf(program, address) orelse continue;
+        known += 1;
+        try testing.expectEqual(wanted.line, got.line);
+        try testing.expectEqual(wanted.column, got.column);
+        try testing.expectEqualStrings(wanted.file_name, got.file_name);
+    }
+    try testing.expect(asked_for > 100);
+    // The table of all lines has one for the address after a function's end, too.
+    try testing.expect(known * 20 > asked_for * 19);
+}
+
 test "what is not known has two question marks, and every answer its empty line" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
