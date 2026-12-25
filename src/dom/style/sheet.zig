@@ -1529,8 +1529,11 @@ pub const Contents = struct {
         for ([_][]const u32{ b.pseudo.items, b.slotted.items, b.part.items }) |indices| for (indices) |index| {
             const rule = &self.rules.items[index];
             const which = std.meta.stringToEnum(resource_loading.PicturedPseudo, rule.pseudo orelse continue) orelse continue;
-            // (Where there is no memory to read its declarations, it may.)
-            if (!out.contains(which) and resource_loading.mayBePictured(rule.declarations(self) catch return .full)) out.insert(which);
+            if (out.contains(which)) continue;
+            // One whose declarations nobody has read yet is asked by its text first: most have nothing in them that a picture could come from.
+            if (rule.block.kind.unread) if (!(css.block_text.namesResource(self.style_rules.items[rule.position].unreadText()) orelse true)) continue;
+            // (Where there is no memory to read them, it may.)
+            if (resource_loading.mayBePictured(rule.declarations(self) catch return .full)) out.insert(which);
         };
         return out;
     }
