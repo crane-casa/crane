@@ -516,11 +516,15 @@ pub const BackingStore = struct {
     /// Write `changes` - each key's value, or null for its deletion - in one
     /// store transaction, under the commit lock (several agents' threads
     /// commit at once with no sequence; with one, only the sequence writes).
-    /// Durable on return with a profile (kit/sqlite).
-    pub fn apply(self: *BackingStore, ranges: []const OwnedRange, changes: []const Change) platform.StoreError!void {
+    /// Durable on return with a profile (kit/sqlite). Nothing is written, and
+    /// the answer is Closed, once `revoked` is set: the changes are a
+    /// database's that was cleared (`IDBDatabase.revoked`), and the deletion
+    /// of what it had takes the same lock after it was set.
+    pub fn apply(self: *BackingStore, ranges: []const OwnedRange, changes: []const Change, revoked: ?*const std.atomic.Value(bool)) platform.StoreError!void {
         if (changes.len == 0 and ranges.len == 0) return;
         std.Io.Threaded.mutexLockUncancelable(&self.commit_mutex);
         defer std.Io.Threaded.mutexUnlock(&self.commit_mutex);
+        if (revoked) |flag| if (flag.load(.acquire)) return error.Closed;
         const store = try self.open();
         defer platform.closeStore(store);
         const writer = try platform.beginTransaction(store, .write);
@@ -588,6 +592,8 @@ pub const CommitJob = struct {
     /// The batch, moved from the transaction. OWNED until written.
     ranges: std.ArrayListUnmanaged(OwnedRange) = .empty,
     changes: std.ArrayListUnmanaged(Change) = .empty,
+    /// The transaction's (`Transaction.revoked`), which waits for the job.
+    revoked: ?*const std.atomic.Value(bool) = null,
     /// Written by the sequence before `done` is set; read after it.
     result: platform.StoreError!void = {},
     done: sequence_mod.Done = .{},
@@ -678,7 +684,7 @@ pub const CommitJob = struct {
     /// On the storage sequence: the write.
     fn run(job: *sequence_mod.Job) void {
         const self: *CommitJob = @fieldParentPtr("job", job);
-        self.result = self.backing.apply(self.ranges.items, self.changes.items);
+        self.result = self.backing.apply(self.ranges.items, self.changes.items, self.revoked);
         self.finish();
     }
 
@@ -789,6 +795,10 @@ pub const Transaction = struct {
     /// (deleteRange clears the changes it covers). Chromium's
     /// LevelDBTransaction::RemoveRange.
     ranges: std.ArrayListUnmanaged(OwnedRange) = .empty,
+    /// Set once its database was cleared (`IDBDatabase.revoked`, which its
+    /// connection keeps while the transaction lives): its changes are written
+    /// no more. Null: a deletion's own.
+    revoked: ?*const std.atomic.Value(bool) = null,
     /// Key buffers the transaction's requests build their keys in, reused:
     /// a read allocates no key once they have grown.
     scratch: [@typeInfo(Slot).@"enum".field_names.len]std.ArrayListUnmanaged(u8) = @splat(.empty),
@@ -843,7 +853,7 @@ pub const Transaction = struct {
     /// Write the changes (LevelDBTransaction::Commit). On failure nothing
     /// was written and the changes are kept for an abort.
     pub fn commit(self: *Transaction) platform.StoreError!void {
-        try self.backing.apply(self.ranges.items, self.changes.items);
+        try self.backing.apply(self.ranges.items, self.changes.items, self.revoked);
         self.dropChanges();
     }
 
@@ -872,7 +882,7 @@ pub const Transaction = struct {
             }
             return err;
         };
-        job.* = .{ .backing = self.backing, .ranges = self.ranges, .changes = self.changes, .notify = notify, .hold = hold };
+        job.* = .{ .backing = self.backing, .ranges = self.ranges, .changes = self.changes, .revoked = self.revoked, .notify = notify, .hold = hold };
         self.ranges = .empty;
         self.changes = .empty;
         return job;

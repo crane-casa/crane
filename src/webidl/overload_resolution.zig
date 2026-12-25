@@ -298,6 +298,113 @@ pub fn select(overloads: []const Overload, arg_count: usize, args: anytype) !usi
     return error.TypeError;
 }
 
+/// The types of a value that is no Object (ECMAScript 6.1).
+pub const Primitive = enum {
+    undefined,
+    null,
+    boolean,
+    number,
+    bigint,
+    string,
+    symbol,
+
+    /// `select`'s questions of such a value, which its type answers.
+    const Value = struct {
+        type: Primitive,
+
+        fn isUndefined(self: Value) bool {
+            return self.type == .undefined;
+        }
+        fn isNull(self: Value) bool {
+            return self.type == .null;
+        }
+        fn isBoolean(self: Value) bool {
+            return self.type == .boolean;
+        }
+        fn isNumber(self: Value) bool {
+            return self.type == .number;
+        }
+        fn isBigInt(self: Value) bool {
+            return self.type == .bigint;
+        }
+        fn isObject(_: Value) bool {
+            return false;
+        }
+        fn isCallable(_: Value) bool {
+            return false;
+        }
+        fn isPlatformObject(_: Value) bool {
+            return false;
+        }
+        // What is asked of an Object alone.
+        fn implements(_: Value, _: Id) bool {
+            return false;
+        }
+        fn hasArrayBufferData(_: Value) bool {
+            return false;
+        }
+        fn isDataView(_: Value) bool {
+            return false;
+        }
+        fn typedArrayName(_: Value) ?[]const u8 {
+            return null;
+        }
+        fn hasStringData(_: Value) bool {
+            return false;
+        }
+        fn hasAsyncIteratorMethod(_: Value) Error!bool {
+            return false;
+        }
+        fn hasIteratorMethod(_: Value) Error!bool {
+            return false;
+        }
+    };
+
+    const Arguments = struct {
+        all: Primitive,
+
+        fn at(self: Arguments, _: usize) Value {
+            return .{ .type = self.all };
+        }
+    };
+};
+
+/// What `select` answers a call of a number of arguments, worked out where Crane is compiled (`plansOf`): the operation's overloads are known then, and
+/// of a value that is no Object the algorithm asks nothing but its type. Most calls of an overloaded operation are told by a String or a number -
+/// `form.append('name', 'value')` - and went through the whole of it: the sets, the types of each argument, a dozen questions of the value.
+pub const Plan = struct {
+    /// The argument that tells the overloads apart (step 8), or null where nothing does: each of `answers` is the same one then.
+    asked: ?usize,
+    /// The overload, by the `Primitive` type of that argument - one that is not passed is undefined - or `throws`.
+    answers: [@typeInfo(Primitive).@"enum".field_names.len]u8,
+
+    pub const throws = 0xff;
+};
+
+/// The plan of a call with so many arguments, at its place: one with more than any overload takes has the last one's.
+pub fn plansOf(comptime overloads: []const Overload) *const [longestOf(overloads) + 1]Plan {
+    return comptime plans: {
+        @setEvalBranchQuota(2_000_000);
+        var plans: [longestOf(overloads) + 1]Plan = undefined;
+        for (&plans, 0..) |*plan, arg_count| {
+            plan.asked = if (distinguishingPrefix(overloads, arg_count)) |prefix| prefix.d else null;
+            for (&plan.answers, std.enums.values(Primitive)) |*answer, of| {
+                answer.* = select(overloads, arg_count, Primitive.Arguments{ .all = of }) catch Plan.throws;
+            }
+        }
+        const kept = plans;
+        break :plans &kept;
+    };
+}
+
+fn longestOf(comptime overloads: []const Overload) usize {
+    comptime {
+        var longest: usize = 0;
+        for (overloads) |overload| longest = @max(longest, overload.args.len);
+        return longest;
+    }
+}
+
 /// What step 11 converts before step 12 looks at the value at the
 /// distinguishing index: the arguments before `d`, as the types of `entry` -
 /// any entry left in S, since they all agree there. Null when steps 1-8 leave

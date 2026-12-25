@@ -255,6 +255,7 @@ pub const Attr = struct {
     pub const direct_localName = AttrImpl.direct_localName;
     pub const direct_name = AttrImpl.direct_name;
     pub const direct_value = AttrImpl.direct_value;
+    pub const direct_set_value = AttrImpl.direct_set_value;
     pub const direct_ownerElement = AttrImpl.direct_ownerElement;
 
     /// HTML [CEReactions]: the functions that run a custom element reactions

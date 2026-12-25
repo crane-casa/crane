@@ -80,8 +80,14 @@ pub const TimeoutStart = union(enum) {
 pub const TimeoutSteps = struct {
     /// The timeout completed, and the task "queue a global task on the timer
     /// task source given global" queued runs: from the event loop, on the
-    /// window's thread.
+    /// window's thread. With `queues_its_own`: the timeout completed.
     completed: *const fn (data: *anyopaque) void,
+    /// The completion steps queue a task of their own kind - a scheduler's,
+    /// by its priority - and none on the timer task source: `completed` is
+    /// they, called from the event loop as soon as the wait is over, between
+    /// two tasks (step 5 runs them in parallel), so that the task has its
+    /// place from that moment (GitHub #1190). They run no script.
+    queues_its_own: bool = false,
     /// It will never complete: its window's map of active timers was cleared
     /// - its document unloaded or destroyed, its window ended - on the
     /// window's thread, its realm still standing, so the engine may be

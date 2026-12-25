@@ -170,6 +170,7 @@ fn shadowRealmContextCallback(initiator_context_ptr: ?*anyopaque) callconv(.c) ?
     }
 
     ffi.v8_WebAssembly_InstallAddressDescriptors(isolate, context);
+    ffi.v8_Realm_InstallErrorStack(isolate, context);
 
     // Create a Global handle for the new context
     // The C++ side expects a Global<Context>* which it will use and clean up

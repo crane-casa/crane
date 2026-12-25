@@ -763,6 +763,19 @@ pub const StorageShed = struct {
     pub fn count(self: Self) usize {
         return self.shelves.count();
     }
+
+    /// Clear Site Data 4.2.5 step 2 for a tab, whose shed this is: clear() on
+    /// the session storage area of `key`. Whether anything was there. The
+    /// shelf stays: the tab's Storage objects read it.
+    pub fn clearSessionArea(self: *Self, key: StorageKey) bool {
+        const shelf = self.getShelf(key) orelse return false;
+        const bucket = shelf.getDefaultBucket() orelse return false;
+        const bottle = bucket.getBottle(.sessionStorage) orelse return false;
+        if (bottle.map.count() == 0) return false;
+        const area: StorageProxyMap = .{ .backing_map = &bottle.map, .allocator = bottle.allocator };
+        area.clear();
+        return true;
+    }
 };
 
 // ============================================================================
@@ -1064,6 +1077,29 @@ pub const UserAgentStorage = struct {
         if (bucket.getBottle(.localStorage)) |bottle| return bottle;
         try bucket.bottle_map.put(.localStorage, StorageBottle.init(self.allocator, getEndpoint(.localStorage).quota));
         return bucket.bottle_map.getPtr(.localStorage).?;
+    }
+
+    /// Clear Site Data 4.2.5 step 1 for `key`: clear() on its local storage
+    /// area, which nobody's Storage object asks for, the pending writes of
+    /// the area's profile included. Whether anything was there: only then
+    /// does clear() tell anybody (HTML 12.2.1).
+    ///
+    /// The one Browser whose storage this is calls it on its window thread;
+    /// a Profile's, which its Browsers share, any thread. Each of those then
+    /// hears of it (`tell`, in the shared area's order) but the one whose
+    /// `own` it is, null for none, which its caller tells itself.
+    pub fn clearLocalArea(self: *UserAgentStorage, key: StorageKey, own: ?*const Hearer) !bool {
+        self.lock();
+        defer self.unlock();
+        // What an earlier Browser left in a profile directory is read first,
+        // for the profile to delete it.
+        const shelf = (if (self.profile != null) try self.obtainLocalShelfLocked(key) else self.shed.getShelf(key)) orelse return false;
+        const bucket = shelf.getDefaultBucket() orelse return false;
+        const bottle = bucket.getBottle(.localStorage) orelse return false;
+        if (bottle.map.count() == 0) return false;
+        bottle.sharedProxy(self).clear();
+        self.tellOthers(own, &.{ .key = null, .old_value = null, .new_value = null, .url = "", .storage_key = key });
+        return true;
     }
 
     /// A new shelf's localStorage, read from the profile.

@@ -1,5 +1,5 @@
-//! Per-rule reuse of selector matching inside one tree walk (lane sel667,
-//! GitHub #667, [rulings sel667-23, -27]).
+//! Per-rule reuse of selector matching between the elements of a document
+//! (lane sel667, GitHub #667, [rulings sel667-23, -27]).
 //!
 //! Most elements of a page repeat an earlier element's match inputs: the
 //! same name, class and attributes under the same ancestors. Their PATH is
@@ -37,6 +37,11 @@
 //! rule, source, generated pseudo-element, state read or a mark the replay
 //! did not leave (engine.zig `checkReplayed`).
 //!
+//! The answers stand for as long as the rules do: for the next walk too, for a
+//! read of one element by itself, and for an element that comes to the page
+//! later, like the ones before it (`Memo`). A menu that opens, a row that is
+//! put into a list or a theme that is changed back are matched by what is there.
+//!
 //! A walk whose elements repeat no path pays for the paths and takes
 //! nothing. So the search is a trial: `trial_paths` new paths with less than
 //! one repeat in `elements_per_repeat` elements end it for `first_pause`
@@ -56,9 +61,11 @@ const std = @import("std");
 const builtin = @import("builtin");
 const css = @import("css");
 const element_data = @import("../element_data.zig");
+const element_name = @import("../element_name.zig");
 const attribute_names = @import("../attribute_names.zig");
 const attribute_values = @import("../attribute_values.zig");
 const invariant = @import("invariant");
+const runtime = @import("runtime");
 const sheet_mod = @import("sheet.zig");
 const Allocator = std.mem.Allocator;
 const Matched = css.cascade.Matched;
@@ -79,6 +86,13 @@ const class_name = attribute_names.comptimeLocalId("class");
 /// The elements a walk resolves before it starts interning: a read of a few
 /// elements makes no table.
 pub const start_after = 8;
+
+/// The rules that are matched for a path, on the average, where the reads of a
+/// few elements look for theirs (`Memo.paysForOne`): each needs the paths of all
+/// that is above it, some 150 instructions an ancestor. The user agent's sheet
+/// alone gives an element eight, most of them told by a look at its attributes;
+/// a public page's give it twenty and more.
+const rules_for_one = 16;
 
 /// A trial: the new paths that end it, the elements for each of which it
 /// must have found one repeat to go on, and the elements the walk then does
@@ -268,10 +282,19 @@ pub const Mentions = struct {
     }
 };
 
-/// One walk's paths and recorded answers: a TreeStyleReader's, emptied
-/// whenever its prepared inputs move. It borrows - name records, the ids of
-/// attributes' names and values and of classes, rules - what cannot change
-/// while those inputs hold.
+/// A document's paths and the answers recorded for them, for as long as its
+/// rules are the same ones (`begin`): what matches a path hangs on nothing else,
+/// and a rule that reads anything else is asked again (`Retest`). It was a
+/// walk's before, and began with nothing each time, so every small change of a
+/// page had its elements matched in full: 25,000 instructions each on a code
+/// host's page, whose 877 paths are 22 M of a restyle's 115 M (GitHub #1086).
+///
+/// A path is compared by the records of names, values and classes, which are
+/// numbered anew once nobody has them: each path holds its own (`hold`).
+///
+/// Blink and Gecko keep no matches: they match each element that a change
+/// reaches (Blink narrows whom, StyleInvalidator; Stylo finds a sibling's whole
+/// style, style/sharing/mod.rs).
 pub const Memo = struct {
     entries: std.ArrayList(PathEntry) = .empty,
     /// What the selectors can tell of each path's attributes (`addKeys`).
@@ -282,10 +305,15 @@ pub const Memo = struct {
     /// Open addressing, linear probing, at most half full: an entry's index
     /// plus one, or 0.
     table: []u32 = &.{},
-    /// The elements the walk resolved under these inputs, and how many it
-    /// resolves before it looks for paths (`looks`).
+    /// The elements that were resolved under these rules, and how many are
+    /// before one looks for their paths (`looks`).
     resolved: u32 = 0,
     look_after: u32 = start_after,
+    /// The elements that were resolved since the last reads began (`begin`).
+    begun: u32 = 0,
+    /// The recorded paths, and the rules that were matched for them, together.
+    recorded_paths: u32 = 0,
+    matched_rules: u64 = 0,
     /// The elements the next trial that does not pay is followed by.
     pause: u32 = first_pause,
     trial: Trial = .{},
@@ -293,14 +321,25 @@ pub const Memo = struct {
     asked: ?*Asked = null,
     /// The path being recorded is one no element may take.
     refuse: bool = false,
+    /// Whose records the paths hold; null while there is none.
+    scope: ?*runtime.BrowserScope = null,
+    /// The rules that the answers are of (`begin`), and whether the document was
+    /// in quirks mode.
+    rules: ?u64 = null,
+    quirks: bool = false,
+    /// Another number once the paths were dropped: who has the number of one asks
+    /// (engine.zig TreeStyleReader.run).
+    run: u32 = 0,
 
-    /// The most paths one walk keeps (a table of 8,192 slots), and the most
-    /// declarations.
-    const max_entries = 4096;
+    /// The most paths there are at a time (a table of 16,384 slots), and the
+    /// most declarations; and how many of them a walk leaves to the next one: a
+    /// page of 4,000 elements has 2,000 paths, and as many again in its other
+    /// theme.
+    const max_entries = 8192;
     const max_matched = 32768;
-    /// The largest table `clear` keeps for the reader's next walk, and the
-    /// most declarations (115 KB): a layout pass's reader lives as long as its
-    /// document.
+    const most_left = 4096;
+    const most_matched_left = 24576;
+    /// The largest table `clear` keeps, and the most declarations (115 KB).
     const kept_table = 2048;
     const kept_matched = 2048;
 
@@ -317,16 +356,52 @@ pub const Memo = struct {
         fn init(name: NameId, of: u32) Key {
             return .{ .name = @backingInt(name), .of = of };
         }
+
+        /// The records that it says something of, held or let go.
+        fn hold(self: Key, scope: *runtime.BrowserScope) void {
+            attribute_names.retain(scope, @fromBackingInt(self.name));
+            if (self.of != present) attribute_values.retain(scope, @fromBackingInt(self.of));
+        }
+
+        fn letGo(self: Key, scope: *runtime.BrowserScope) void {
+            attribute_names.release(scope, @fromBackingInt(self.name));
+            if (self.of != present) attribute_values.release(scope, @fromBackingInt(self.of));
+        }
     };
 
     /// What `Mentions` said of the attributes whose names are the page's own and
-    /// of the classes that the walk met last, by their ids.
+    /// of the classes that a walk met last, by their ids, each held.
     const Asked = struct {
         names: [16]struct { id: ?NameId = null, told: Mentions.Told = .unasked } = @splat(.{}),
         classes: [128]struct { id: ValueId = .empty, named: bool = false } = @splat(.{}),
+
+        fn letGo(self: *Asked, scope: *runtime.BrowserScope) void {
+            for (&self.names) |*name| if (name.id) |id| attribute_names.release(scope, id);
+            for (&self.classes) |*class| attribute_values.release(scope, class.id);
+            self.* = .{};
+        }
     };
 
+    /// Reads begin - a walk's, or one of an element by itself - under the rules
+    /// that `rules` says (StyleEngine.mentionsEpoch), whatever a script did since the
+    /// last ones: what was recorded stands if they are the same.
+    pub fn begin(self: *Memo, allocator: Allocator, rules: u64, quirks: bool) void {
+        self.begun = 0;
+        if (self.rules == rules and self.quirks == quirks and self.entries.items.len <= most_left and self.matched.items.len <= most_matched_left) return;
+        if (self.rules != null) self.clear(allocator);
+        self.rules = rules;
+        self.quirks = quirks;
+    }
+
+    /// Whether one element's match, under the rules of `rules`, takes more than to
+    /// find the paths of all that is above it: so many rules were matched for each
+    /// path until now.
+    pub fn paysForOne(self: *const Memo, rules: u64) bool {
+        return self.rules == rules and self.recorded_paths != 0 and self.matched_rules >= @as(u64, self.recorded_paths) * rules_for_one;
+    }
+
     pub fn deinit(self: *Memo, allocator: Allocator) void {
+        self.letGo();
         self.entries.deinit(allocator);
         self.keys.deinit(allocator);
         self.matched.deinit(allocator);
@@ -334,19 +409,32 @@ pub const Memo = struct {
         self.generated.deinit(allocator);
         if (self.table.len != 0) allocator.free(self.table);
         if (self.asked) |asked| allocator.destroy(asked);
-        self.* = .{};
+        self.* = .{ .run = self.run +% 1 };
     }
 
-    /// Everything known goes: the inputs moved. (The lengths set directly:
+    /// The records that the paths hold go.
+    fn letGo(self: *Memo) void {
+        const scope = self.scope orelse return;
+        for (self.entries.items) |*entry| element_name.release(scope, entry.name);
+        for (self.keys.items) |key| key.letGo(scope);
+        if (self.asked) |asked| asked.letGo(scope);
+        self.scope = null;
+    }
+
+    /// Everything known goes: the rules are others. (The lengths set directly:
     /// no ReleaseSafe fill of the dropped items.)
-    pub fn clear(self: *Memo, allocator: Allocator) void {
+    fn clear(self: *Memo, allocator: Allocator) void {
+        self.letGo();
+        self.run +%= 1;
         self.resolved = 0;
         self.look_after = start_after;
+        self.begun = 0;
+        self.recorded_paths = 0;
+        self.matched_rules = 0;
         self.pause = first_pause;
         self.trial = .{};
         if (self.table.len == 0) return;
         if (self.table.len > kept_table) return self.deinit(allocator);
-        if (self.asked) |asked| asked.* = .{};
         self.entries.items.len = 0;
         self.keys.items.len = 0;
         if (self.matched.capacity > kept_matched) self.matched.clearAndFree(allocator) else self.matched.items.len = 0;
@@ -355,10 +443,12 @@ pub const Memo = struct {
         @memset(self.table, 0);
     }
 
-    /// One more element is resolved: whether the walk looks for its path.
+    /// One more element is resolved: whether its path is looked for. (The first
+    /// of a walk needs those of all that is above it.)
     pub inline fn looks(self: *Memo) bool {
         self.resolved +|= 1;
-        return self.resolved > self.look_after;
+        self.begun +|= 1;
+        return self.resolved > self.look_after and (self.begun > start_after or self.paysForOne(self.rules orelse return false));
     }
 
     /// The walk resolves `count` elements before it looks for a path.
@@ -423,6 +513,8 @@ pub const Memo = struct {
         if (self.entries.items.len >= max_entries) return untracked;
         try self.entries.append(allocator, .{ .parent = parent, .hash = hash, .name = view.name, .keys = .{ .start = @intCast(first), .len = @intCast(keys.len) } });
         made = true;
+        if (!view.name.is_static) element_name.retain(view.name);
+        for (keys) |key| key.hold(view.scope);
         self.trial.paths += 1;
         self.table[slot] = @intCast(self.entries.items.len);
         const path: Path = first_entry + @as(u32, @intCast(self.entries.items.len - 1));
@@ -439,6 +531,7 @@ pub const Memo = struct {
             self.asked = asked;
             break :new asked;
         };
+        self.scope = view.scope;
         var entries = view.data.stored();
         var index: usize = 0;
         while (index < entries.len) : (index += 1) {
@@ -471,7 +564,12 @@ pub const Memo = struct {
                 const one = [_]ValueId{value};
                 for (if (value.isOneToken()) &one else (try table.classNames(value)).tokens()) |class| {
                     const kept = &asked.classes[@backingInt(class) % asked.classes.len];
-                    if (kept.id != class) kept.* = .{ .id = class, .named = mentions.namesClass(table.bytesOf(class)) };
+                    if (kept.id != class) {
+                        const last = kept.id;
+                        attribute_values.retain(view.scope, class);
+                        kept.* = .{ .id = class, .named = mentions.namesClass(table.bytesOf(class)) };
+                        attribute_values.release(view.scope, last);
+                    }
                     if (kept.named) try self.keys.append(allocator, .init(class_name, @backingInt(class)));
                 }
             } else if (entry.name == id_name) {
@@ -481,9 +579,14 @@ pub const Memo = struct {
     }
 
     fn ofDynamic(asked: *Asked, mentions: *const Mentions, view: element_data.View, id: NameId) Mentions.Told {
-        const last = &asked.names[@backingInt(id) % asked.names.len];
-        if (last.id == null or last.id.? != id) last.* = .{ .id = id, .told = mentions.read(view.tables().name(id).local_name) };
-        return last.told;
+        const kept = &asked.names[@backingInt(id) % asked.names.len];
+        if (kept.id == null or kept.id.? != id) {
+            const last = kept.id;
+            attribute_names.retain(view.scope, id);
+            kept.* = .{ .id = id, .told = mentions.read(view.tables().name(id).local_name) };
+            if (last) |other| attribute_names.release(view.scope, other);
+        }
+        return kept.told;
     }
 
     fn grow(self: *Memo, allocator: Allocator, len: usize) Allocator.Error!void {
@@ -571,5 +674,6 @@ pub const Memo = struct {
         entry.retests.len = @intCast(self.retests.items.len - entry.retests.start);
         entry.generated.len = @intCast(self.generated.items.len - entry.generated.start);
         entry.state = .recorded;
+        self.recorded_paths +|= 1;
     }
 };

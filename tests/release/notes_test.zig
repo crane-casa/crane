@@ -151,7 +151,7 @@ test "NOTES.md says how to install the nightly beside a release: the one-line in
     defer a.free(text);
     for ([_][]const u8{
         // The installer, pinned to this nightly.
-        "curl -fsSL https://raw.githubusercontent.com/crane-casa/crane/main/install | bash -s -- --version nightly-2026-12-03",
+        "curl -fsSL https://crane.casa/install | bash -s -- --version nightly-2026-12-03",
         // By hand: the binary is crane-nightly, linked onto PATH.
         "tar -xzf crane-nightly-2026-12-03-<target>.tar.gz",
         "ln -sf \"$PWD/crane-nightly-2026-12-03-<target>/bin/crane-nightly\" ~/.local/bin/crane-nightly",
@@ -213,13 +213,13 @@ test "a release's NOTES.md: Crane <version> from its tag, the crane program, the
         \\
     );
     for ([_][]const u8{
-        "curl -fsSL https://raw.githubusercontent.com/crane-casa/crane/main/install | bash -s -- --version v9.8.7",
+        "curl -fsSL https://crane.casa/install | bash -s -- --version v9.8.7",
         "tar -xzf crane-v9.8.7-<target>.tar.gz",
         "ln -sf \"$PWD/crane-v9.8.7-<target>/bin/crane\" ~/.local/bin/crane",
         "crane --version",
         "signed with a Developer ID and notarized by Apple",
         "crane-v9.8.7-<target>.notary.json",
-        "--channel nightly",
+        "curl -fsSL https://crane.casa/install-nightly | bash",
         "unpack the `-symbols` asset beside it for source lines",
     }) |needle| {
         if (std.mem.indexOf(u8, text, needle) == null) {

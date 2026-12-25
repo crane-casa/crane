@@ -220,10 +220,8 @@ fn Fixture(comptime Http: type) type {
         }
 
         /// Turn until the tab's document has exactly `n` fetches in flight,
-        /// once every fetch the test holds has reached the server: a top-level
-        /// document fetches its icon after its load (html.icon_loading), and
-        /// that fetch counts until it ends, on a loaded host later than the
-        /// test's next look.
+        /// once every fetch the test holds has reached the server: one that has
+        /// been answered may end, on a loaded host, later than the test's next look.
         fn expectInFlight(self: *Self, n: u32) !void {
             self.want_in_flight = n;
             try self.turnUntil("the count of fetches in flight", hasWanted);
@@ -496,6 +494,34 @@ test "a keepalive fetch that outlives its document is not the next document's: t
     // Still held: the new document's idleness never waited for it.
     try testing.expectEqual(@as(u32, 0), f.server.answered("/keepalive"));
     f.server.release("/keepalive");
+}
+
+const icon_page =
+    \\<!doctype html><title>icon</title><link rel="icon" href="/icon.png"><p>text</p>
+;
+const no_icon_page =
+    \\<!doctype html><title>no icon</title><p>text</p>
+;
+
+const icon_routes = [_]module1.Route{
+    .{ .path = "/icon.html", .content_type = "text/html", .body = icon_page },
+    .{ .path = "/no-icon.html", .content_type = "text/html", .body = no_icon_page },
+    .{ .path = "/icon.png", .content_type = "image/png", .body = "", .held = true },
+    .{ .path = "/favicon.ico", .content_type = "image/x-icon", .body = "", .held = true },
+};
+
+test "an icon that does not come holds nothing back: the page goes network-idle while the one that it names, or the default one, is in flight (GitHub #572)" {
+    for ([_][2][]const u8{ .{ "http://idle3.test/icon.html", "/icon.png" }, .{ "http://idle3.test/no-icon.html", "/favicon.ico" } }) |c| {
+        const f = try Fixture(module1).start(&icon_routes);
+        defer f.stop();
+        try f.open(c[0]);
+        try f.awaitRequests(c[1], 1);
+        // The server has the request, and no fetch of the document's is in flight.
+        try testing.expectEqual(@as(u32, 0), f.inFlight());
+        try f.expectIdleSince(0);
+        try testing.expectEqual(@as(u32, 0), f.server.answered(c[1]));
+        f.server.release(c[1]);
+    }
 }
 
 test "a document with no detector of its own - the tab's about:blank - goes network-idle once a host waits for it" {

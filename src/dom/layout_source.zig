@@ -55,6 +55,7 @@ const browser_state = @import("browser_state.zig");
 const document_internals = @import("document_internals.zig");
 const character_data = @import("character_data.zig");
 const control_labels = @import("control_labels.zig");
+const form_controls = @import("form_controls.zig");
 const option_list = @import("option_list.zig");
 const pointer_states = @import("pointer_states.zig");
 const image_sources = @import("image_sources.zig");
@@ -246,13 +247,48 @@ pub const Source = struct {
             last.held.release();
             pass.last = null;
         }
-        openPassScope(self);
         // held-style: the caller releases it, as it does the other two answers
-        const held = (try style_engine.computedStyle(element, null)) orelse return null;
+        const held = (try self.readStyleOf(element, null)) orelse return null;
         errdefer held.release();
         const kept = held_style.hold(element.ctx, held.style);
         pass.last = .{ .id = id.id, .held = kept };
         return held;
+    }
+
+    /// The pass keeps `computed`, the style of `element`, which `id` names, that
+    /// it read just now, for what it is asked next (`heldStyleOf`).
+    fn keep(self: *Source, id: LayoutNode, element: *Instance, computed: *const ComputedStyle) void {
+        const pass = self.openPass() orelse return;
+        const held = held_style.hold(element.ctx, computed);
+        if (pass.last) |last| last.held.release();
+        pass.last = .{ .id = id.id, .held = held };
+    }
+
+    /// The computed style of `element`, or of its pseudo-element `pseudo`, held
+    /// for the caller: the one that is there, where it is current, else read.
+    fn readStyleOf(self: *Source, element: *Instance, pseudo: ?[]const u8) style_engine.Error!?style_engine.HeldStyle {
+        const reader = self.passReader() orelse {
+            return style_engine.computedStyle(element, pseudo);
+        };
+        if (pseudo) |pseudo_name| {
+            const there = (try reader.walkPseudo(element, pseudo_name)) orelse {
+                return style_engine.computedStyle(element, pseudo_name);
+            };
+            return held_style.hold(element.ctx, there);
+        }
+        return held_style.hold(element.ctx, (try reader.walkStyle(element)) orelse return null);
+    }
+
+    /// The reader of the innermost open pass, its scope opened now if this is
+    /// its first style read: a read of an element whose parent it read, and
+    /// whose style nothing made stale, is a few compares (TreeStyleReader.
+    /// walkStyle). A pass asks about each element that it was told of, and a
+    /// change of the page's colours tells of all (GitHub #1139). Null outside
+    /// any pass, or with no memory for one.
+    fn passReader(self: *Source) ?*style_engine.TreeStyleReader {
+        openPassScope(self);
+        const pass = self.openPass() orelse return null;
+        return (pass.scope orelse return null).reader();
     }
 
     /// `elementState` of `element`, which `id` names and whose style the
@@ -281,7 +317,7 @@ pub const Source = struct {
     fn generatedPseudos(self: *Source, id: LayoutNode, element: *Instance) style_engine.Error!style_engine.GeneratedPseudos {
         const held = (try self.heldStyleOf(id, element)) orelse return .{};
         defer held.release();
-        return style_engine.generatedPseudosForLayoutChecked(element, held.style);
+        return style_engine.generatedPseudosForLayoutChecked(element, held.style, self.passReader());
     }
 
     /// The LayoutSource the platform is handed (setLayoutSource). `self`
@@ -643,6 +679,25 @@ pub fn inheritedChanged(element: *Instance, node: *NodeBase, generated: element_
     changed(element, .inherited);
 }
 
+/// The style of `element`, whose base is `node`, was made again by an update of the document's styles, which comes to each element that is
+/// shown below it as well: the layout is told where a value that its box is made from is another one (`moved`), and of no element for what
+/// another one got. So do the browsers: Blink's LayoutObject::SetStyle marks the box of the element whose styles differ
+/// (ComputedStyle::VisualInvalidationDiff), WebKit's RenderElement::setStyle and Gecko's RestyleManager theirs. (It was told of the
+/// children of each element whose style was made again, whatever came out: a list and a style for each of them, GitHub #1086.)
+///
+/// `below`: what inherits from it may have another style. What an update does not come to is asked about from here, as before: the contents
+/// of a closed details, which have boxes once one is asked for, and what is in a slot of another tree. And what a box takes from its
+/// element's state (`elementState`) is nothing that a style says.
+pub fn restyled(element: *Instance, node: *NodeBase, moved: bool, below: bool, generated: element_style.Generated) void {
+    if (moved or mayHaveState(node)) changed(element, .style);
+    if (below and (slots.isSlot(node) or details_contents.isDetails(node) and !details_contents.isOpen(node))) inheritedChanged(element, node, generated);
+}
+
+fn mayHaveState(node: *const NodeBase) bool {
+    const data = element_data.ofNode(node) orelse return false;
+    return data.name.is(.html, "select") or data.name.is(.html, "details") or !cannotBeEditingRoot(node, data);
+}
+
 /// `child` was inserted into `parent` (`.inserted`) or removed from it
 /// (`.removed`; DOM insert and remove, refcount.linkChild / unlinkChild):
 /// the change told with both, as Blink's ContainerNode::ChildrenChanged and
@@ -840,13 +895,12 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
                 return platform.Str.from(data);
             }
             noteAttributesRead(resolved);
-            return platform.Str.from(buttonLabel(resolved.node) orelse optionLabels(source, resolved));
+            return platform.Str.from(controlText(source, resolved.node) orelse buttonLabel(resolved.node) orelse optionLabels(source, resolved));
         },
         .marker, .backdrop => return .empty,
         .before, .after => {},
     }
-    openPassScope(source);
-    const held = (style_engine.computedStyle(resolved.node, pseudoName(resolved.pseudo)) catch {
+    const held = (source.readStyleOf(resolved.node, pseudoName(resolved.pseudo)) catch {
         noteOutOfMemory(source);
         return .empty;
     }) orelse return .empty;
@@ -864,6 +918,44 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
     };
     return platform.Str.from(source.scratch.items);
 }
+
+/// What a text area or a field of one line shows (HTML 15.5.3, 15.5.17): the
+/// text that its user edits - of a password a dot for each character - and in an
+/// empty text area its placeholder, which it scrolls as it does a text (Chrome 160,
+/// Firefox 162; in a field one scrolls nowhere). Null for any other node.
+fn controlText(source: *Source, node: *Instance) ?[]const u8 {
+    const is_area = node.stateAs(interfaces.HTMLTextAreaElement.State) != null;
+    if (!is_area and (node.stateAs(interfaces.HTMLInputElement.State) == null or form_controls.editorSelection(node) == null)) return null;
+    source.scratch.clearRetainingCapacity();
+    writeControlText(node, is_area, source.allocator, &source.scratch) catch {
+        noteOutOfMemory(source);
+        source.scratch.clearRetainingCapacity();
+    };
+    return source.scratch.items;
+}
+
+fn writeControlText(node: *Instance, is_area: bool, allocator: std.mem.Allocator, out: *std.ArrayList(u8)) !void {
+    var edited = (try form_controls.editorText(node)) orelse return;
+    defer edited.deinit(node.ctx.allocator);
+    const value = edited.asSlice();
+    if (value.len == 0 and is_area) {
+        // HTML 4.10.11: a line break of a hint may be any of the three.
+        const hint = a11y.attribute(node, "placeholder") orelse return;
+        try out.ensureTotalCapacity(allocator, hint.len);
+        for (hint, 0..) |byte, i| {
+            if (byte == '\n' and i > 0 and hint[i - 1] == '\r') continue;
+            out.appendAssumeCapacity(if (byte == '\r') '\n' else byte);
+        }
+        return;
+    }
+    const is_password = !is_area and std.ascii.eqlIgnoreCase(a11y.attribute(node, "type") orelse "", "password");
+    if (!is_password) return out.appendSlice(allocator, value);
+    // U+2022 BULLET, one for each code point.
+    for (value) |byte| if (byte & 0xC0 != 0x80) try out.appendSlice(allocator, password_dot);
+}
+
+/// What a password shows in the place of each of its code points.
+pub const password_dot = "\u{2022}";
 
 /// What a button made with `<input>` says (HTML 15.5.12): "the text of the
 /// element's value attribute, if any, or text derived from the element's type
@@ -958,8 +1050,7 @@ fn noteAttributesRead(resolved: Resolved) void {
 fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) bool {
     const source = sourceOf(context);
     const resolved = source.resolveRead(id) orelse return false;
-    openPassScope(source);
-    const held = ((if (resolved.pseudo == .none) source.heldStyleOf(id, resolved.node) else style_engine.computedStyle(resolved.node, pseudoName(resolved.pseudo))) catch {
+    const held = ((if (resolved.pseudo == .none) source.heldStyleOf(id, resolved.node) else source.readStyleOf(resolved.node, pseudoName(resolved.pseudo))) catch {
         noteOutOfMemory(source);
         return false;
     }) orelse return false;
@@ -1033,8 +1124,18 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
 fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
     const source = sourceOf(context);
     const resolved = source.resolveRead(id) orelse return true;
-    openPassScope(source);
     const element = resolved.node;
+    // Most elements have no pseudo-element: what is asked of their own style
+    // reads no other, and needs no hold on it.
+    if (resolved.pseudo == .none) if (element_style.existingOf(element)) |state| if (state.pseudo.items.len == 0) if (source.passReader()) |reader| {
+        const computed = (reader.walkStyle(element) catch return true) orelse return true;
+        if (!source.holdsSize(computed)) {
+            if (!mayDiffer(state, computed) and elementState(source, element, computed).bits() == state.layout.state) return false;
+            // Its values are asked for next, of the same read.
+            source.keep(id, element, computed);
+            return true;
+        }
+    };
     const held = (source.heldStyleOf(id, element) catch return true) orelse return true;
     defer held.release();
     const state = element_style.existingOf(element) orelse return true;
@@ -1047,26 +1148,31 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
                 return state.layout.own or source.stateOf(id, element, held.style).bits() != state.layout.state;
             }
             inline for (.{ "before", "after", "marker", "backdrop" }) |pseudo_name| if (state.pseudoCached(pseudo_name) != null) {
-                const pseudo = (style_engine.computedStyle(element, pseudo_name) catch return true) orelse return true;
+                const pseudo = (source.readStyleOf(element, pseudo_name) catch return true) orelse return true;
                 defer pseudo.release();
             };
-            // The mark of a pseudo-element that no rule makes a box says nothing: a
-            // field's stay as they were made, because its box has no children that a
-            // layout would ask for. (One that a rule made until now is `own`.)
-            const marks = state.layout;
-            const may = (state.cached orelse return true).generated;
-            if (marks.own or marks.before and may.before or marks.after and may.after or
-                marks.marker and (may.marker or held.style.display().list_item)) return true;
-            return source.stateOf(id, element, held.style).bits() != marks.state;
+            return mayDiffer(state, held.style) or source.stateOf(id, element, held.style).bits() != state.layout.state;
         },
         else => |pseudo| {
             const pseudo_name = @tagName(pseudo);
             if (state.pseudoCached(pseudo_name) == null) return true;
-            const pseudo_held = (style_engine.computedStyle(element, pseudo_name) catch return true) orelse return true;
+            const pseudo_held = (source.readStyleOf(element, pseudo_name) catch return true) orelse return true;
             defer pseudo_held.release();
             return state.layout.pseudoChanged(pseudo_name);
         },
     }
+}
+
+/// Whether the resolutions of an element's style, `computed`, and of its
+/// pseudo-elements' noted a value that a layout has not been answered.
+fn mayDiffer(state: *const element_style.ElementStyle, computed: *const ComputedStyle) bool {
+    // The mark of a pseudo-element that no rule makes a box says nothing: a
+    // field's stay as they were made, because its box has no children that a
+    // layout would ask for. (One that a rule made until now is `own`.)
+    const marks = state.layout;
+    const may = (state.cached orelse return true).generated;
+    return marks.own or marks.before and may.before or marks.after and may.after or
+        marks.marker and (may.marker or computed.display().list_item);
 }
 
 /// What an element's box takes from HTML's state rather than its style

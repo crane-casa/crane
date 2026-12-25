@@ -148,6 +148,7 @@ pub const XMLDocument = struct {
             "createRange",
             "createNodeIterator",
             "createTreeWalker",
+            "caretRangeFromPoint",
             "startViewTransition",
             "elementFromPoint",
             "elementsFromPoint",

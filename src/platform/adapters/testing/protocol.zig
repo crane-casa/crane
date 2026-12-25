@@ -623,6 +623,7 @@ pub const protocol = struct {
     pub const initializeBeforeThreadCreation = posix.initializeBeforeThreadCreation;
     pub const initializePlatform = posix.initializePlatform;
     pub const deinitializePlatform = posix.deinitializePlatform;
+    pub const endProcess = posix.endProcess;
     pub const defaultDataDirectory = posix.defaultDataDirectory;
     pub const defaultLogDirectory = posix.defaultLogDirectory;
     pub const defaultConfigDirectory = posix.defaultConfigDirectory;
@@ -863,6 +864,8 @@ pub const protocol = struct {
     pub const contentBox = layout_ops.contentBox;
     pub const usedBox = layout_ops.usedBox;
     pub const clipAround = layout_ops.clipAround;
+    pub const textPlace = layout_ops.textPlace;
+    pub const textRects = layout_ops.textRects;
     pub const clientRects = layout_ops.clientRects;
     pub const scrollPosition = layout_ops.scrollPosition;
     pub const setScrollPosition = layout_ops.setScrollPosition;
@@ -1220,6 +1223,15 @@ pub const protocol = struct {
     /// a box reads changed.
     pub fn layoutStyleRechecks(browser: *platform.BrowserPlatform) html_layout.Rechecks {
         return State.of(browser).extra.layout.rechecks;
+    }
+
+    /// Test control: how often the text of a text area or a field of this Browser
+    /// was laid out (kit/html_layout control_text.zig): never for a page that asks
+    /// for none of what that says (GitHub #1067).
+    pub fn layoutControlTexts(browser: *platform.BrowserPlatform) u64 {
+        var total: u64 = 0;
+        for (State.of(browser).extra.layout.documents.values()) |doc| total += doc.control.made;
+        return total;
     }
 
     /// Test control: how many source nodes box generation read for this

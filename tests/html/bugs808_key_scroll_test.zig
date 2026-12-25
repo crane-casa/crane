@@ -80,7 +80,8 @@ test "the arrows, PageUp, PageDown, Home, End and Space scroll the page" {
 }
 
 fn others() !void {
-    const p = try Page.open(tall("<a id=link href='#'>a</a><button id=button>b</button><input id=box type=checkbox><input id=radio type=radio name=r><input type=radio name=r id=second>" ++
+    // (Below what the page is scrolled by, for a key that a text takes brings its line into view: GitHub #1137.)
+    const p = try Page.open(tall("<div style='height:600px'></div><a id=link href='#'>a</a><button id=button>b</button><input id=box type=checkbox><input id=radio type=radio name=r><input type=radio name=r id=second>" ++
         "<input id=text value=abc><textarea id=area>a</textarea><input id=slider type=range><select id=select><option>a<option>b</select>" ++
         "<div id=host contenteditable>ab</div><details><summary id=summary>s</summary></details><div id=plain tabindex=0>p</div><input id=day type=date>"));
     defer p.page.close();
@@ -91,18 +92,17 @@ fn others() !void {
     );
     const Case = struct { []const u8, []const u8, []const u8 };
     const cases = [_]Case{
-        .{ "link", "ArrowDown", "0 40" },           .{ "link", " ", "0 728" },          .{ "plain", "PageUp", "0 -500" },
+        .{ "link", "ArrowDown", "0 40" },        .{ "link", " ", "0 728" },          .{ "plain", "PageUp", "0 -500" },
         // A control takes Space, and the page the others.
-        .{ "button", " ", "0 0 button" },           .{ "button", "ArrowDown", "0 40" }, .{ "box", " ", "0 0 box" },
-        .{ "box", "PageDown", "0 728" },            .{ "summary", " ", "0 0 summary" }, .{ "summary", "ArrowUp", "0 -40" },
-        // (The next button of a group takes the focus, so it is brought into view.)
-        .{ "radio", "ArrowDown", "0 -500 second" }, .{ "radio", "PageDown", "0 728" },
+        .{ "button", " ", "0 0 button" },        .{ "button", "ArrowDown", "0 40" }, .{ "box", " ", "0 0 box" },
+        .{ "box", "PageDown", "0 728" },         .{ "summary", " ", "0 0 summary" }, .{ "summary", "ArrowUp", "0 -40" },
+        .{ "radio", "ArrowDown", "0 0 second" }, .{ "radio", "PageDown", "0 728" },
         // One where it writes, or that goes by keys, takes them all, but for the pages of a text of one
         // line (GitHub #1036).
          .{ "text", " ", "0 0" },
-        .{ "text", "PageDown", "0 728" },           .{ "area", "ArrowDown", "0 0" },    .{ "area", "PageDown", "0 728" },
-        .{ "slider", "PageDown", "0 0" },           .{ "slider", "ArrowUp", "0 0" },    .{ "host", "PageDown", "0 0" },
-        .{ "host", "ArrowDown", "0 0" },            .{ "select", "ArrowDown", "0 0" },  .{ "day", "ArrowUp", "0 0" },
+        .{ "text", "PageDown", "0 728" },        .{ "area", "ArrowDown", "0 0" },    .{ "area", "PageDown", "0 728" },
+        .{ "slider", "PageDown", "0 0" },        .{ "slider", "ArrowUp", "0 0" },    .{ "host", "PageDown", "0 0" },
+        .{ "host", "ArrowDown", "0 0" },         .{ "select", "ArrowDown", "0 0" },  .{ "day", "ArrowUp", "0 0" },
     };
     for (cases) |case| {
         errdefer std.debug.print("{s} with {s}\n", .{ case[1], case[0] });

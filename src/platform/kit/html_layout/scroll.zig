@@ -37,7 +37,7 @@ pub fn moved(tree: *const Tree, positions: *const Positions, index: Index) platf
 /// The scroll position of `index`'s box: the origin for one that is no scroll
 /// container, though its node may have had another while it was one.
 pub fn positionOf(tree: *const Tree, positions: *const Positions, index: Index) platform.Point {
-    if (!fragments.isScrollContainer(tree, index)) return .{};
+    if (!fragments.hasScrollPosition(tree, index)) return .{};
     return positions.get(tree.get(index).node.id) orelse .{};
 }
 

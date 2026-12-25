@@ -64,10 +64,10 @@ pub const Hooks = struct {
     /// A link element: its style sheet's resource arrived (HTML "process
     /// the linked resource" for the stylesheet link type), `text` decoded,
     /// at `url`: it creates its CSS style sheet.
-    link_sheet_arrived: ?*const fn (element: *runtime.Instance, text: []const u8, url: []const u8, origin_clean: bool) void = null,
+    link_sheet_arrived: ?*const fn (element: *runtime.Instance, arrived: *const Arrived) void = null,
     /// CSSOM 6.3.4: an xml-stylesheet processing instruction's sheet.
     pi_sheet_of: ?*const fn (owner: *runtime.Instance) ?*sheet.SheetRecord = null,
-    pi_sheet_arrived: ?*const fn (owner: *runtime.Instance, text: []const u8, url: []const u8, origin_clean: bool) void = null,
+    pi_sheet_arrived: ?*const fn (owner: *runtime.Instance, arrived: *const Arrived) void = null,
     /// MediaQueryList: CSSOM View 4.2's substep for one list - fire
     /// `change` at it if its matches state changed since the last report.
     report_media_query_list: ?*const fn (list: *runtime.Instance) void = null,
@@ -208,9 +208,27 @@ pub fn sheetOf(owner: *runtime.Instance) ?*sheet.SheetRecord {
     return null;
 }
 
-pub fn linkSheetArrived(element: *runtime.Instance, text: []const u8, url: []const u8, origin_clean: bool) void {
-    if (hooks.read().link_sheet_arrived) |f| f(element, text, url, origin_clean);
-    if (hooks.read().pi_sheet_arrived) |f| f(element, text, url, origin_clean);
+/// A style sheet that a load fetched. All BORROWED.
+pub const Arrived = struct {
+    /// The response's characters, decoded.
+    text: []const u8,
+    /// The response's URL: the sheet's location and its base.
+    url: []const u8,
+    origin_clean: bool,
+    /// What the text was decoded by, and the policy the response names, which
+    /// the sheet's own fetches follow (SheetRecord).
+    encoding: ?*const css.rules.stylesheet_encoding.Encoding = null,
+    referrer_policy: @import("fetch").internal.ReferrerPolicy = .empty,
+
+    /// What the sheet is made with, but for what its element says of it.
+    pub fn options(self: *const Arrived) sheet.SheetRecord.Options {
+        return .{ .location = self.url, .base_url = self.url, .origin_clean = self.origin_clean, .encoding = self.encoding, .referrer_policy = self.referrer_policy };
+    }
+};
+
+pub fn linkSheetArrived(element: *runtime.Instance, arrived: *const Arrived) void {
+    if (hooks.read().link_sheet_arrived) |f| f(element, arrived);
+    if (hooks.read().pi_sheet_arrived) |f| f(element, arrived);
 }
 
 /// The CSS style sheet the StyleSheet object `object` is over; null for an
