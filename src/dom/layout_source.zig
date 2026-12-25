@@ -55,6 +55,7 @@ const browser_state = @import("browser_state.zig");
 const document_internals = @import("document_internals.zig");
 const character_data = @import("character_data.zig");
 const control_labels = @import("control_labels.zig");
+const form_controls = @import("form_controls.zig");
 const option_list = @import("option_list.zig");
 const pointer_states = @import("pointer_states.zig");
 const image_sources = @import("image_sources.zig");
@@ -894,7 +895,7 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
                 return platform.Str.from(data);
             }
             noteAttributesRead(resolved);
-            return platform.Str.from(buttonLabel(resolved.node) orelse optionLabels(source, resolved));
+            return platform.Str.from(controlText(source, resolved.node) orelse buttonLabel(resolved.node) orelse optionLabels(source, resolved));
         },
         .marker, .backdrop => return .empty,
         .before, .after => {},
@@ -917,6 +918,44 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
     };
     return platform.Str.from(source.scratch.items);
 }
+
+/// What a text area or a field of one line shows (HTML 15.5.3, 15.5.17): the
+/// text that its user edits - of a password a dot for each character - and in an
+/// empty text area its placeholder, which it scrolls as it does a text (Chrome 160,
+/// Firefox 162; in a field one scrolls nowhere). Null for any other node.
+fn controlText(source: *Source, node: *Instance) ?[]const u8 {
+    const is_area = node.stateAs(interfaces.HTMLTextAreaElement.State) != null;
+    if (!is_area and (node.stateAs(interfaces.HTMLInputElement.State) == null or form_controls.editorSelection(node) == null)) return null;
+    source.scratch.clearRetainingCapacity();
+    writeControlText(node, is_area, source.allocator, &source.scratch) catch {
+        noteOutOfMemory(source);
+        source.scratch.clearRetainingCapacity();
+    };
+    return source.scratch.items;
+}
+
+fn writeControlText(node: *Instance, is_area: bool, allocator: std.mem.Allocator, out: *std.ArrayList(u8)) !void {
+    var edited = (try form_controls.editorText(node)) orelse return;
+    defer edited.deinit(node.ctx.allocator);
+    const value = edited.asSlice();
+    if (value.len == 0 and is_area) {
+        // HTML 4.10.11: a line break of a hint may be any of the three.
+        const hint = a11y.attribute(node, "placeholder") orelse return;
+        try out.ensureTotalCapacity(allocator, hint.len);
+        for (hint, 0..) |byte, i| {
+            if (byte == '\n' and i > 0 and hint[i - 1] == '\r') continue;
+            out.appendAssumeCapacity(if (byte == '\r') '\n' else byte);
+        }
+        return;
+    }
+    const is_password = !is_area and std.ascii.eqlIgnoreCase(a11y.attribute(node, "type") orelse "", "password");
+    if (!is_password) return out.appendSlice(allocator, value);
+    // U+2022 BULLET, one for each code point.
+    for (value) |byte| if (byte & 0xC0 != 0x80) try out.appendSlice(allocator, password_dot);
+}
+
+/// What a password shows in the place of each of its code points.
+pub const password_dot = "\u{2022}";
 
 /// What a button made with `<input>` says (HTML 15.5.12): "the text of the
 /// element's value attribute, if any, or text derived from the element's type
