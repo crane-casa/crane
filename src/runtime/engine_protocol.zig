@@ -2379,6 +2379,10 @@ pub const InspectorClient = struct {
     /// Null: the engine resumes at once.
     runMessageLoopOnPause: ?*const fn (host: ?*anyopaque, group: InspectorGroup) void = null,
     quitMessageLoopOnPause: ?*const fn (host: ?*anyopaque) void = null,
+    /// A client's script is about to run in `realm` as if the user had just acted on its
+    /// page (Runtime.evaluate and Runtime.callFunctionOn with `userGesture`; V8's
+    /// V8InspectorClient::beginUserGesture). On the agent's thread.
+    beginUserGesture: ?*const fn (host: ?*anyopaque, realm: Context) void = null,
     /// The RemoteObject `subtype` the host gives a platform object (V8's
     /// V8InspectorClient::valueSubtype; Blink's ThreadDebuggerCommonImpl):
     /// "node", "array", "error", "blob" or "trustedtype" - STATIC text - or

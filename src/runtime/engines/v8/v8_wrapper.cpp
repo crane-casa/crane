@@ -32784,6 +32784,9 @@ struct CraneInspectorHooks {
     /// `asks` of the constructor template of each interface this isolate has
     /// registered, until it says yes: whether it did.
     bool (*any_interface)(void* host, void* data, bool (*asks)(void* data, Global<FunctionTemplate>* tpl));
+    /// A client's script is about to run in the current context as if the user had just
+    /// acted on its page (V8InspectorClient::beginUserGesture). Null: nothing of it.
+    void (*begin_user_gesture)(void* host);
 };
 
 /// THE agent's inspector (engine section 4.2b): one V8Inspector per isolate
@@ -32927,6 +32930,9 @@ public:
     }
     void runIfWaitingForDebugger(int group) override {
         if (hooks_.run_if_waiting) hooks_.run_if_waiting(hooks_.host, group);
+    }
+    void beginUserGesture() override {
+        if (hooks_.begin_user_gesture) hooks_.begin_user_gesture(hooks_.host);
     }
     Local<Context> ensureDefaultContextInGroup(int group) override {
         if (!hooks_.default_context) return Local<Context>();
