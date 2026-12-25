@@ -11,6 +11,12 @@
 //! build put it, beside no snapshot file, and a program that says it started
 //! without one fails, however its page ran.
 //!
+//! Then a client asks something of a page (`evaluates`): an evaluation, as
+//! every `page.evaluate()` of Puppeteer and Playwright sends it.
+//!
+//! By hand: `zig run -lc tools/release/smoke.zig -- <crane>`, which says what
+//! did not pass and ends with 1.
+//!
 //! `prefix` runs it under an emulator (qemu-aarch64 -L <libc>); an x86_64
 //! macOS binary runs under Rosetta with no prefix (the kernel hands it on).
 //! Its output goes to `log_path`, which is read back for the line and kept
@@ -34,9 +40,45 @@ pub const page = "data:text/html,<body><script>(async()=>{" ++
 pub const ready_timeout_s = 60;
 pub const stop_timeout_s = 20;
 
+/// The program as an MCP server on its own stdin and stdout, its page opened
+/// and one function run in it. The program sends the engine
+/// `Runtime.callFunctionOn` for that, with a list of arguments, which the
+/// engine first turns into its own form (JSON into CBOR). A list and a null go
+/// another way there than the rest: on December 25, 2026 a macOS release wrote
+/// the low byte of an address for each (GitHub #1394). The optimizer had
+/// changed how Crane's copy of a function of the C++ library takes its
+/// argument, and the link gave the engine that copy. Every page ran, and every
+/// evaluation of every client failed.
+pub const evaluation = [_][]const u8{
+    \\{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}
+    ,
+    \\{"jsonrpc":"2.0","method":"notifications/initialized"}
+    ,
+    \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"new_page","arguments":{"url":"data:text/html,<p>6<p>7"}}}
+    ,
+    \\{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"evaluate_script","arguments":{"function":"() => [...document.querySelectorAll('p')].reduce((product, p) => product * p.textContent, 1)"}}}
+    ,
+};
+
+/// The answers of `evaluation`: the last one's, or null while it has not come.
+pub fn evaluationAnswer(output: []const u8) ?[]const u8 {
+    var lines = std.mem.splitScalar(u8, output, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, line, "{") and std.mem.indexOf(u8, line, "\"id\":3") != null) return line;
+    }
+    return null;
+}
+
+/// Whether that answer is the product.
+pub fn evaluatedRight(answer: []const u8) bool {
+    return std.mem.indexOf(u8, answer, "```json\\n42\\n```") != null;
+}
+
 pub const Result = struct {
     /// "ran 42" appeared.
     ran: bool,
+    /// What a client asked of a page was answered right (`evaluates`).
+    evaluated: bool,
     /// The exit status after SIGINT; null when it had to be killed.
     exit_status: ?u8,
     /// The program started from its snapshot: its output never said it
@@ -46,7 +88,7 @@ pub const Result = struct {
     banner: []const u8,
 
     pub fn passed(r: Result) bool {
-        return r.ran and r.snapshot and r.exit_status != null and r.exit_status.? == 0;
+        return r.ran and r.evaluated and r.snapshot and r.exit_status != null and r.exit_status.? == 0;
     }
 };
 
@@ -246,7 +288,85 @@ pub fn run(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u
     } else child.id = null;
     const text = try readLog(gpa, io, log_path);
     defer gpa.free(text);
-    return .{ .ran = ran or sawRan(text), .exit_status = status, .snapshot = !startedWithoutSnapshot(text), .banner = try gpa.dupe(u8, bannerOf(text)) };
+    const evaluation_log = try std.fmt.allocPrint(gpa, "{s}.evaluation", .{log_path});
+    defer gpa.free(evaluation_log);
+    return .{
+        .ran = ran or sawRan(text),
+        .evaluated = try evaluates(gpa, io, prefix, binary, evaluation_log),
+        .exit_status = status,
+        .snapshot = !startedWithoutSnapshot(text),
+        .banner = try gpa.dupe(u8, bannerOf(text)),
+    };
+}
+
+/// Whether the program answers `evaluation` right, and then ends with its
+/// input. Its answers are left as `log_path`.
+pub fn evaluates(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u8, log_path: []const u8) !bool {
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(gpa);
+    try argv.appendSlice(gpa, prefix);
+    try argv.appendSlice(gpa, &.{ binary, "--mcp", "--isolated", "--no-startup-window", "--no-page-id-routing" });
+    var log = try Io.Dir.cwd().createFile(io, log_path, .{ .truncate = true, .read = true });
+    defer log.close(io);
+    var child = try std.process.spawn(io, .{ .argv = argv.items, .stdin = .pipe, .stdout = .{ .file = log }, .stderr = .{ .file = log } });
+    const pid = child.id.?;
+    {
+        var writer = child.stdin.?.writer(io, &.{});
+        // A program that has ended takes nothing more, and its log says why.
+        for (evaluation) |line| {
+            writer.interface.writeAll(line) catch break;
+            writer.interface.writeAll("\n") catch break;
+        }
+    }
+    var right = false;
+    var status: ?u8 = null;
+    var waited_ms: u64 = 0;
+    while (waited_ms < ready_timeout_s * 1000) : (waited_ms += 100) {
+        try io.sleep(.fromMilliseconds(100), .awake);
+        const text = try readLog(gpa, io, log_path);
+        defer gpa.free(text);
+        if (evaluationAnswer(text)) |answer| {
+            right = evaluatedRight(answer);
+            break;
+        }
+        status = exitedAlready(pid);
+        if (status != null) break;
+    }
+    child.stdin.?.close(io);
+    child.stdin = null;
+    waited_ms = 0;
+    while (status == null and waited_ms < stop_timeout_s * 1000) : (waited_ms += 100) {
+        try io.sleep(.fromMilliseconds(100), .awake);
+        status = exitedAlready(pid);
+    }
+    if (status == null) {
+        std.posix.kill(pid, .KILL) catch {};
+        _ = child.wait(io) catch {};
+    } else child.id = null;
+    return right and status != null and status.? == 0;
+}
+
+/// The smoke by hand: `zig run -lc tools/release/smoke.zig -- <crane>`. Its two
+/// logs stay where it says.
+pub fn main(init: std.process.Init) !u8 {
+    const arena = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(arena);
+    if (args.len != 2) {
+        std.debug.print("usage: smoke <crane>\n", .{});
+        return 2;
+    }
+    const log_path = try std.fmt.allocPrint(arena, "{s}.smoke", .{std.fs.path.basename(args[1])});
+    const result = try run(arena, init.io, &.{}, args[1], log_path);
+    std.debug.print("{s}: the page {s}; an evaluation with arguments {s}; it started {s} snapshot; its exit status after SIGINT: {?d} (logs: {s}, {s}.evaluation)\n", .{
+        result.banner,
+        if (result.ran) "ran" else "did NOT run",
+        if (result.evaluated) "is answered right" else "is NOT ANSWERED RIGHT",
+        if (result.snapshot) "from its" else "WITHOUT its",
+        result.exit_status,
+        log_path,
+        log_path,
+    });
+    return if (result.passed()) 0 else 1;
 }
 
 /// What `--smoke-crash=hot-check` must do in every program that ships

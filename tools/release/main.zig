@@ -1945,7 +1945,7 @@ fn finishTarget(c: *Context, w: *const TargetWork) !void {
         .native, .rosetta => {
             const result = try smoke.run(c.gpa, io, &.{}, binary, log_path);
             defer c.gpa.free(result.banner);
-            c.log.line("{s}: smoke: {s}, {s}; exit status after SIGINT: {?d}; banner: {s}", .{ t.name, if (result.ran) "ran 42" else "NO ran 42", snapshotWords(result), result.exit_status, result.banner });
+            c.log.line("{s}: smoke: {s}, {s}, {s}; exit status after SIGINT: {?d}; banner: {s}", .{ t.name, if (result.ran) "ran 42" else "NO ran 42", snapshotWords(result), evaluationWords(result), result.exit_status, result.banner });
             if (!result.passed()) return error.Smoke;
             try crashSmoke(c, t, &.{}, binary, try std.fmt.allocPrint(a, "{s}/crane-{s}-{s}.crash", .{ out, tag, t.name }));
             try smokeHotCheck(c, io, t.name, &.{}, binary, log_path);
@@ -1954,7 +1954,7 @@ fn finishTarget(c: *Context, w: *const TargetWork) !void {
                 try signAndNotarize(c, t, repo, binary, try std.fs.path.join(a, &.{ out, try notaryLogName(a, tag, t.name) }));
                 const again = try smoke.run(c.gpa, io, &.{}, binary, try std.fmt.allocPrint(a, "{s}/crane-{s}-{s}.signed-smoke.log", .{ out, tag, t.name }));
                 defer c.gpa.free(again.banner);
-                c.log.line("{s}: smoke of the signed program: {s}, {s}; exit status after SIGINT: {?d}", .{ t.name, if (again.ran) "ran 42" else "NO ran 42", snapshotWords(again), again.exit_status });
+                c.log.line("{s}: smoke of the signed program: {s}, {s}, {s}; exit status after SIGINT: {?d}", .{ t.name, if (again.ran) "ran 42" else "NO ran 42", snapshotWords(again), evaluationWords(again), again.exit_status });
                 if (!again.passed()) return error.Smoke;
                 try crashSmoke(c, t, &.{}, binary, try std.fmt.allocPrint(a, "{s}/crane-{s}-{s}.signed-crash", .{ out, tag, t.name }));
                 signed = true;
@@ -1965,7 +1965,7 @@ fn finishTarget(c: *Context, w: *const TargetWork) !void {
             if (Io.Dir.cwd().access(io, libc, .{})) |_| {
                 const result = try smoke.run(c.gpa, io, &.{ "qemu-aarch64", "-L", libc }, binary, log_path);
                 defer c.gpa.free(result.banner);
-                c.log.line("{s}: smoke under qemu-aarch64: {s}, {s}; exit status after SIGINT: {?d}", .{ t.name, if (result.ran) "ran 42" else "NO ran 42", snapshotWords(result), result.exit_status });
+                c.log.line("{s}: smoke under qemu-aarch64: {s}, {s}, {s}; exit status after SIGINT: {?d}", .{ t.name, if (result.ran) "ran 42" else "NO ran 42", snapshotWords(result), evaluationWords(result), result.exit_status });
                 if (!result.passed()) return error.Smoke;
                 try crashSmoke(c, t, &.{ "qemu-aarch64", "-L", libc }, binary, try std.fmt.allocPrint(a, "{s}/crane-{s}-{s}.crash", .{ out, tag, t.name }));
                 try smokeHotCheck(c, io, t.name, &.{ "qemu-aarch64", "-L", libc }, binary, log_path);
@@ -2297,6 +2297,12 @@ fn smokeHotCheck(c: *Context, io: Io, target: []const u8, prefix: []const []cons
 /// (smoke.Result.snapshot; GitHub #211).
 fn snapshotWords(result: smoke.Result) []const u8 {
     return if (result.snapshot) "from its built-in snapshot" else "WITHOUT its snapshot";
+}
+
+/// What a client of the smoke's program got for its evaluation with arguments
+/// (smoke.Result.evaluated; GitHub #1394).
+fn evaluationWords(result: smoke.Result) []const u8 {
+    return if (result.evaluated) "an evaluation with arguments answered right" else "an evaluation with arguments NOT ANSWERED RIGHT";
 }
 
 /// One of the night's pre-releases on GitHub (`series`: the CLI's, with its
