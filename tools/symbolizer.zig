@@ -21,14 +21,18 @@
 //! comes from the symbol table, which has every function under the name its
 //! compiler gave it, demangled, and V8's own, for which there is no debug
 //! information; a line comes from the line table of the one unit that has the
-//! address. The functions of the debug information, half a gigabyte of entries,
-//! are never read, so an inlined call is not a frame of its own.
+//! address, read where it lies (`Lines`). The functions of the debug
+//! information, half a gigabyte of entries, are never read, so an inlined call
+//! is not a frame of its own.
 
 const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const scanUnits = @import("crash_symbols.zig").scanUnits;
+const Dwarf = std.debug.Dwarf;
+const LNS = std.dwarf.LNS;
+const LNE = std.dwarf.LNE;
+const crash_symbols = @import("crash_symbols.zig");
 
 /// One question of the runtime's.
 const Command = struct {
@@ -57,6 +61,8 @@ const Program = struct {
     elf: std.debug.ElfFile,
     /// The symbol table's functions and data, by address.
     symbols: []const Symbol,
+    /// Of the units that were asked about, by the unit's offset.
+    lines: std.AutoHashMapUnmanaged(u64, Lines) = .empty,
 
     const Symbol = struct { address: u64, size: u64, name: [:0]const u8, function: bool };
 
@@ -69,7 +75,7 @@ const Program = struct {
             .exe_dir = std.fs.path.dirname(path) orelse ".",
         });
         // Without its lines a program still has its names.
-        if (elf.dwarf) |*dwarf| scanUnits(dwarf, arena, elf.endian) catch {
+        if (elf.dwarf) |*dwarf| crash_symbols.scanUnits(dwarf, arena, elf.endian) catch {
             elf.dwarf = null;
         };
         return .{ .elf = elf, .symbols = try symbolsOf(arena, &elf) };
@@ -113,6 +119,237 @@ const Program = struct {
         }
         return null;
     }
+};
+
+/// The line program of one unit (DWARF 2 to 4, section 6.2), read where it
+/// lies. The unit of a test program's own code has one of 77 MB: the table of
+/// all its lines, which std makes for the first question, is four gigabytes and
+/// takes fourteen seconds, in each process that meets a report (GitHub #1223).
+/// What is kept of it here is where one can begin to read: at each sequence,
+/// and once more every so many bytes of a long one.
+const Lines = struct {
+    code: []const u8,
+    endian: std.builtin.Endian,
+    /// The bytes that an address moves by.
+    step: u64,
+    line_base: i8,
+    line_range: u8,
+    opcode_base: u8,
+    /// How many each opcode under `opcode_base` has.
+    arguments: []const u8,
+    directories: []const []const u8,
+    files: []const File,
+    /// By address.
+    stretches: []const Stretch = &.{},
+
+    const Error = crash_symbols.ScanError;
+    const File = struct { path: []const u8, directory: usize };
+    /// What a row says of its address; as a sequence begins.
+    const Row = struct { address: u64 = 0, file: u64 = 1, line: i64 = 1, column: u64 = 0 };
+    /// A part of the program that says where the code from `first` to `end`
+    /// comes from: it begins at `from`, with `row` as it stands there.
+    const Stretch = struct { first: u64, end: u64, from: usize, row: Row };
+
+    /// As much is read for an answer, or little more.
+    const stretch_bytes = 64 * 1024;
+
+    fn of(arena: Allocator, dwarf: *Dwarf, endian: std.builtin.Endian, unit: *const Dwarf.CompileUnit) Error!Lines {
+        const section = dwarf.section(.debug_line) orelse return error.InvalidDebugInfo;
+        const start = for (unit.die.attrs) |attr| {
+            if (attr.id == std.dwarf.AT.stmt_list) break switch (attr.value) {
+                .sec_offset, .udata => |offset| offset,
+                else => return error.InvalidDebugInfo,
+            };
+        } else return error.InvalidDebugInfo;
+        if (start >= section.len) return error.InvalidDebugInfo;
+        var r: Io.Reader = .fixed(section);
+        r.seek = @intCast(start);
+        const short = try r.takeInt(u32, endian);
+        const wide = short == 0xffff_ffff;
+        const length = if (wide) try r.takeInt(u64, endian) else short;
+        if (length > section.len - r.seek) return error.InvalidDebugInfo;
+        const end: usize = @intCast(r.seek + length);
+        const version = try r.takeInt(u16, endian);
+        if (version < 2 or version > 4) return error.UnsupportedDebugInfo;
+        const head = if (wide) try r.takeInt(u64, endian) else try r.takeInt(u32, endian);
+        if (r.seek > end or head > end - r.seek) return error.InvalidDebugInfo;
+        const from: usize = @intCast(r.seek + head);
+
+        const step = try r.takeByte();
+        // How many operations an instruction has: one, on every machine but the
+        // kinds that this is not for. Then whether a row begins a statement.
+        _ = try r.take(if (version == 4) 2 else 1);
+        const line_base = try r.takeByteSigned();
+        const line_range = try r.takeByte();
+        const opcode_base = try r.takeByte();
+        if (line_range == 0 or opcode_base == 0) return error.InvalidDebugInfo;
+        const arguments = try r.take(opcode_base - 1);
+
+        var directories: std.ArrayList([]const u8) = .empty;
+        try directories.append(arena, unit.die.getAttrString(dwarf, endian, std.dwarf.AT.comp_dir, dwarf.section(.debug_line_str), unit) catch "");
+        while (true) {
+            const path = try r.takeSentinel(0);
+            if (path.len == 0) break;
+            try directories.append(arena, path);
+        }
+        var files: std.ArrayList(File) = .empty;
+        while (true) {
+            const path = try r.takeSentinel(0);
+            if (path.len == 0) break;
+            const directory = try r.takeLeb128(usize);
+            // When it was written, and its size.
+            _ = try r.takeLeb128(u64);
+            _ = try r.takeLeb128(u64);
+            try files.append(arena, .{ .path = path, .directory = directory });
+        }
+        var lines: Lines = .{
+            .code = section[from..end],
+            .endian = endian,
+            .step = step,
+            .line_base = line_base,
+            .line_range = line_range,
+            .opcode_base = opcode_base,
+            .arguments = arguments,
+            .directories = directories.items,
+            .files = files.items,
+        };
+        lines.stretches = try lines.findStretches(arena);
+        return lines;
+    }
+
+    fn findStretches(lines: *const Lines, arena: Allocator) Error![]const Stretch {
+        var out: std.ArrayList(Stretch) = .empty;
+        var machine: Machine = .{ .lines = lines, .at = 0, .row = .{} };
+        var open: ?Stretch = null;
+        while (true) {
+            const from = machine.at;
+            const row = machine.row;
+            const event = try machine.next() orelse break;
+            const address = machine.row.address;
+            if (open) |*stretch| {
+                // Within a sequence the addresses go up (6.2.5): one that goes
+                // back begins another.
+                const back = address < stretch.end;
+                if (event == .row and !back and from - stretch.from < stretch_bytes) {
+                    stretch.end = address;
+                    continue;
+                }
+                stretch.end = if (back) stretch.end + 1 else address;
+                // What the link left out stands at the address 0.
+                if (stretch.first != 0 and stretch.end > stretch.first) try out.append(arena, stretch.*);
+                open = null;
+            }
+            switch (event) {
+                .row => open = .{ .first = address, .end = address, .from = from, .row = row },
+                .end => machine.row = .{},
+            }
+        }
+        std.mem.sortUnstable(Stretch, out.items, {}, struct {
+            fn before(_: void, a: Stretch, b: Stretch) bool {
+                return a.first < b.first;
+            }
+        }.before);
+        return out.items;
+    }
+
+    /// The row that `address` is under.
+    fn at(lines: *const Lines, address: u64) Error!?Row {
+        const after = std.sort.partitionPoint(Stretch, lines.stretches, address, struct {
+            fn before(wanted: u64, stretch: Stretch) bool {
+                return stretch.first <= wanted;
+            }
+        }.before);
+        if (after == 0) return null;
+        const stretch = lines.stretches[after - 1];
+        if (address >= stretch.end) return null;
+        var machine: Machine = .{ .lines = lines, .at = stretch.from, .row = stretch.row };
+        var found: ?Row = null;
+        while (try machine.next()) |event| {
+            if (event == .end or machine.row.address > address) break;
+            // Line 0 is code of no line, which counts to the one before it.
+            if (machine.row.line > 0) found = machine.row;
+        }
+        return found;
+    }
+
+    /// The program as it runs, row by row.
+    const Machine = struct {
+        lines: *const Lines,
+        at: usize,
+        row: Row,
+
+        /// On to the next row, or to the end of a sequence; null where the
+        /// program ends.
+        fn next(m: *Machine) error{ InvalidDebugInfo, UnsupportedDebugInfo }!?enum { row, end } {
+            const lines = m.lines;
+            while (m.at < lines.code.len) {
+                const opcode = lines.code[m.at];
+                m.at += 1;
+                if (opcode >= lines.opcode_base) {
+                    const both = opcode - lines.opcode_base;
+                    m.row.address +%= lines.step * (both / lines.line_range);
+                    m.row.line +%= @as(i64, lines.line_base) + both % lines.line_range;
+                    return .row;
+                }
+                switch (opcode) {
+                    LNS.extended_op => {
+                        const size = try m.unsigned();
+                        if (size == 0 or size > lines.code.len - m.at) return error.InvalidDebugInfo;
+                        const what = lines.code[m.at..][0..@intCast(size)];
+                        m.at += what.len;
+                        switch (what[0]) {
+                            LNE.end_sequence => return .end,
+                            LNE.set_address => m.row.address = switch (what.len) {
+                                9 => std.mem.readInt(u64, what[1..9], lines.endian),
+                                5 => std.mem.readInt(u32, what[1..5], lines.endian),
+                                else => return error.InvalidDebugInfo,
+                            },
+                            // A file that the head does not have, and what Zig's
+                            // own linker writes.
+                            LNE.define_file, LNE.ZIG_set_decl => return error.UnsupportedDebugInfo,
+                            else => {},
+                        }
+                    },
+                    LNS.copy => return .row,
+                    LNS.advance_pc => m.row.address +%= lines.step *% try m.unsigned(),
+                    LNS.advance_line => m.row.line +%= try m.signed(),
+                    LNS.set_file => m.row.file = try m.unsigned(),
+                    LNS.set_column => m.row.column = try m.unsigned(),
+                    LNS.const_add_pc => m.row.address +%= lines.step * ((255 - lines.opcode_base) / lines.line_range),
+                    LNS.fixed_advance_pc => {
+                        if (lines.code.len - m.at < 2) return error.InvalidDebugInfo;
+                        m.row.address +%= std.mem.readInt(u16, lines.code[m.at..][0..2], lines.endian);
+                        m.at += 2;
+                    },
+                    else => for (0..lines.arguments[opcode - 1]) |_| {
+                        _ = try m.unsigned();
+                    },
+                }
+            }
+            return null;
+        }
+
+        fn unsigned(m: *Machine) error{InvalidDebugInfo}!u64 {
+            return @bitCast((try m.leb()).value);
+        }
+
+        fn signed(m: *Machine) error{InvalidDebugInfo}!i64 {
+            const got = try m.leb();
+            return if (got.negative and got.bits < 64) got.value | @as(i64, -1) << @intCast(got.bits) else got.value;
+        }
+
+        fn leb(m: *Machine) error{InvalidDebugInfo}!struct { value: i64, bits: u8, negative: bool } {
+            var value: u64 = 0;
+            var bits: u8 = 0;
+            for (m.lines.code[m.at..]) |byte| {
+                m.at += 1;
+                if (bits < 64) value |= @as(u64, byte & 0x7f) << @intCast(bits);
+                bits +|= 7;
+                if (byte & 0x80 == 0) return .{ .value = @bitCast(value), .bits = bits, .negative = byte & 0x40 != 0 };
+            }
+            return error.InvalidDebugInfo;
+        }
+    };
 };
 
 /// What answers: each program opened once, at its first question.
@@ -159,8 +396,30 @@ const Symbolizer = struct {
     fn lineOf(self: *Symbolizer, program: *Program, address: u64) ?std.debug.SourceLocation {
         const dwarf = if (program.elf.dwarf) |*dwarf| dwarf else return null;
         const unit = dwarf.findCompileUnit(program.elf.endian, address) catch return null;
-        const at = dwarf.getLineNumberInfo(self.arena, self.arena, program.elf.endian, unit, address) catch return null;
-        return if (at.line == 0) null else at;
+        const lines = self.linesOf(program, dwarf, unit) catch |err| {
+            // Version 5, which nothing here is compiled to: as a table.
+            if (err != error.UnsupportedDebugInfo) return null;
+            const at = dwarf.getLineNumberInfo(self.arena, self.arena, program.elf.endian, unit, address) catch return null;
+            return if (at.line == 0) null else at;
+        };
+        const row = (lines.at(address) catch return null) orelse return null;
+        if (row.file == 0 or row.file > lines.files.len) return null;
+        const file = lines.files[@intCast(row.file - 1)];
+        if (file.directory >= lines.directories.len) return null;
+        return .{
+            .line = @intCast(row.line),
+            .column = row.column,
+            .file_name = std.fs.path.join(self.arena, &.{ lines.directories[file.directory], file.path }) catch return null,
+        };
+    }
+
+    fn linesOf(self: *Symbolizer, program: *Program, dwarf: *Dwarf, unit: *const Dwarf.CompileUnit) Lines.Error!*const Lines {
+        const known = try program.lines.getOrPut(self.arena, unit.offset);
+        if (!known.found_existing) {
+            errdefer _ = program.lines.remove(unit.offset);
+            known.value_ptr.* = try .of(self.arena, dwarf, program.elf.endian, unit);
+        }
+        return known.value_ptr;
     }
 };
 
