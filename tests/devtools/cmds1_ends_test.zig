@@ -18,13 +18,19 @@ const pages = [_]events.Page{
 /// The page has loaded.
 const loaded = "new Promise(done => document.readyState === 'complete' ? done('loaded') : addEventListener('load', () => done('loaded')))";
 
-/// The methods of the events that `tab`'s session has heard in the log from `from` to `to`.
-fn heard(tab: Tab, from: usize, to: usize) ![]const u8 {
+/// The methods of the events that `tab`'s session has heard in the log from `from` to `to`, but those of requests that are not in
+/// `requests`: a page's icon is loaded when it is.
+fn heard(tab: Tab, from: usize, to: usize, requests: []const []const u8) ![]const u8 {
     var list: std.ArrayList(u8) = .empty;
-    for (from..to) |i| {
+    next: for (from..to) |i| {
         const event = tab.fx.rec.at(i);
         const method = cdp.stringAt(event, "method") orelse continue;
         if (!std.mem.eql(u8, cdp.stringAt(event, "sessionId") orelse "", tab.session)) continue;
+        if (cdp.stringAt(event, "params.requestId")) |id| {
+            for (requests) |request| {
+                if (std.mem.eql(u8, id, request)) break;
+            } else continue :next;
+        }
         try list.print(tab.fx.arena_state.allocator(), "{s} ", .{method});
     }
     return list.items;
@@ -50,16 +56,29 @@ test "a page that is closed is told of until its documents have been left, and i
         };
         try page.expect("loaded", loaded);
         fx.site.hold("/slow");
-        const waits = [_]i64{ try page.begin("new Promise(() => {})"), try page.begin("fetch('/slow').then(() => 'answered', () => 'failed')") };
-        try testing.expect(fx.site.awaitHeld());
-        // Each has heard of the request.
-        for (both) |tab| try tab.expect("1", "1");
+        const before = fx.rec.log.items.len;
+        const waits = [_]i64{
+            try page.begin("new Promise(() => {})"),
+            // (Past the cache, where the second of two requests for one URL waits for the first.)
+            try page.begin("fetch('/slow', { cache: 'no-store' }).then(() => 'answered', () => 'failed')"),
+            // A frame's documents are left before the page's.
+            try page.begin("(f => { document.body.append(f); return f.contentWindow.fetch('/slow', { cache: 'no-store' }).then(() => 'answered', () => 'failed'); })(document.createElement('iframe'))"),
+        };
+        var requests: [2][]const u8 = undefined;
+        var at = before;
+        for (&requests) |*request| {
+            at = 1 + try page.hears("Network.requestWillBeSent", at, &.{.{ .path = "params.request.url", .equals = try page.format("{s}/slow", .{fx.origin}) }});
+            request.* = cdp.stringAt(fx.rec.at(at - 1), "params.requestId").?;
+        }
+        for (both) |tab| for (requests) |request| {
+            _ = try tab.hears("Network.requestWillBeSentExtraInfo", before, &.{.{ .path = "params.requestId", .equals = request }});
+        };
         const from = fx.rec.log.items.len;
         if (how[0] == 'P') _ = try page.tell("Page.close", .{}) else _ = try browser.tell("Target.closeTarget", .{ .targetId = page.target });
         const to = try browser.hears("Target.targetDestroyed", from, &.{.{ .path = "params.targetId", .equals = page.target }});
         fx.site.letGo();
         for (both) |tab| {
-            try testing.expectEqualStrings("Runtime.consoleAPICalled ", try heard(tab, from, to));
+            try testing.expectEqualStrings("Runtime.consoleAPICalled ", try heard(tab, from, to, &requests));
             _ = try browser.hears("Target.detachedFromTarget", from, &.{.{ .path = "params.sessionId", .equals = tab.session }});
         }
         for (waits) |id| try testing.expectEqual(null, fx.rec.responseIndex(id));
@@ -184,6 +203,6 @@ test "the context of a frame whose address is a script is told before the script
         const created = fx.rec.eventIndex("Runtime.executionContextCreated", tab.session, from, &.{.{ .path = "params.context.auxData.frameId", .equals = attached }}) orelse return error.NoContext;
         try testing.expect(created < said);
         try testing.expectEqual(context, cdp.at(fx.rec.at(created), "params.context.id").?.integer);
-        try testing.expectEqualStrings("about:blank", try tab.saysIn(context, "location.href"));
+        try tab.expect("about:blank", "document.querySelector('iframe').contentWindow.location.href");
     }
 }

@@ -275,6 +275,13 @@ pub const Event = union(enum) {
     /// document, and for a host-made one, whose host knows its own (GitHub
     /// #535). BORROWED for the call.
     navigable_created: struct { parent_id: ?u64 = null, opener_id: ?u64 = null, created_by: CreatedBy = .page, url: []const u8 = "about:blank" },
+    /// A tab is being closed, and its documents are unloaded next, those of its
+    /// frames first (HTML "definitely close" step 3.2): their listeners run, and
+    /// what was theirs ends.
+    unloading,
+    /// They have been: what follows, until `navigable_destroyed`, takes apart
+    /// what no script or user meets again.
+    unloaded,
     /// A navigable is gone - after its close steps: its documents unloaded
     /// and destroyed. Never sent while the navigable still runs. Each one of
     /// the Browser's is told once, children first. `with`: the document of

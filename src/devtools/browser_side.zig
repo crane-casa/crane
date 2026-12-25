@@ -543,6 +543,12 @@ pub const BrowserSide = struct {
             .stayed => |c| self.postNavigated(milestone.navigable_id, c.url, true),
             .same_document => |c| if (if (self.popup(milestone.navigable_id)) |bc| !frames.isNew(bc) else true) self.postNavigated(milestone.navigable_id, c.url, false),
             .navigable_destroyed => |gone| contexts.onServedEnd(self, milestone.navigable_id, gone.with),
+            .unloading => for (self.sessions.items) |session| {
+                if (session.tab == milestone.navigable_id) session.leaving = true;
+            },
+            .unloaded => for (self.sessions.items) |session| {
+                if (session.tab == milestone.navigable_id) session.link.end();
+            },
             else => {},
         }
         page_domain.onBrowserMilestoneTold(self, milestone);

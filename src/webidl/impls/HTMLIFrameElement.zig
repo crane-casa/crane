@@ -11018,6 +11018,12 @@ fn pageSwapOfTraversal(integration: *IFrameIntegration, entry_id: u64) ?PageSwap
     };
 }
 
+/// The observer hears that `bc`, a tab that is being closed, unloads its
+/// documents (`unloading`), and that it has (`unloaded`).
+fn tellClosing(bc: *html_core.BrowsingContext, event: html_core.navigation.observer.Event) void {
+    html_core.navigation.observer.notify(bc.navigables, .{ .navigable_id = bc.id, .event = event });
+}
+
 /// dom.auxiliary_navigables: HTML "definitely close" the top-level
 /// traversable whose active window is `window` - prompting to unload or not
 /// (`prompt`) - and what it came to (.not_top_level when `window` is not a
@@ -11092,6 +11098,7 @@ fn definitelyCloseTraversable(window: *runtime.Instance, prompt: dom_module.auxi
     const active: *runtime.Instance = @ptrCast(@alignCast(bc.getActiveDocument() orelse return .closed));
     var documents = dom_module.navigables.inclusiveDescendantDocuments(active, allocator);
     defer documents.deinit(allocator);
+    tellClosing(bc, .unloading);
     const made = integration orelse {
         // The host's page: unloaded, children first, and its windows'
         // timers ended; not destroyed.
@@ -11105,6 +11112,7 @@ fn definitelyCloseTraversable(window: *runtime.Instance, prompt: dom_module.auxi
             }
             document_lifecycle.unload(entry.document);
         }
+        tellClosing(bc, .unloaded);
         dom_module.navigables.destroyWindowDocuments(bc, .discarded);
         return .closed;
     };
@@ -11113,6 +11121,7 @@ fn definitelyCloseTraversable(window: *runtime.Instance, prompt: dom_module.auxi
     // entry's document: the pages its back/forward cache keeps go first.
     evictCachedPagesOf(made);
     unloadDocumentAndDescendants(active, made);
+    tellClosing(bc, .unloaded);
     // "Destroy a document and its descendants", children first.
     var i = documents.items.len;
     while (i > 0) {
