@@ -21,7 +21,7 @@ const rows = [_]struct { []const u8, []const u8 }{
     // Listeners of the window, the document and the body are passive unless they say something else (DOM 2.7).
     .{ "for (const type of all) addEventListener(type, tell)", "touchstart false, touchmove false, wheel false" },
     .{ "hear(on, true, ...all)", "touchstart false, touchmove false, wheel false" },
-    .{ "hear(on, true, ...all); hear(beside, false, ...all); hear(on, false, 'touchend', 'mousewheel')", "touchstart false, touchmove false, wheel false" },
+    .{ "hear(on, true, ...all); hear(beside, false, ...all); on.addEventListener('touchend', () => {}, {passive: false})", "touchstart false, touchmove false, wheel false" },
     // One that may cancel it, anywhere on the way.
     .{ "for (const type of all) on.addEventListener(type, tell)", "touchstart true, touchmove true, wheel true" },
     .{ "hear(on, true, ...all); hear(window, false, 'touchmove')", "touchstart false, touchmove true, touchmove true, wheel false" },
