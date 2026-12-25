@@ -98,6 +98,13 @@ pub fn of(realm: runtime.Context) ?*platform.BrowserPlatform {
     return state.browser;
 }
 
+/// How the platform's layout reads the documents of `realm`'s Browser. Null as `of`, and with no renderer.
+pub fn layoutSourceOf(realm: runtime.Context) ?*dom.layout_source.Source {
+    const scope = realm.browserScope() orelse return null;
+    const state = scope.existing(PlatformState) orelse return null;
+    return if (state.layout_source) |*source| source else null;
+}
+
 /// The store platform of `realm`'s Browser: its Profile's platform state when
 /// the Browser shares one - where what the Profile's Browsers share is kept:
 /// its IndexedDB and Cache Storage stores (lane conc1 B3), the files its

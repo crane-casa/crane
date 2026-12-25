@@ -2436,30 +2436,35 @@ const scrolling = @import("html").scrolling;
 /// renderer. The document's is the viewport of its frame (Blink's LayoutView).
 fn boxesOf(node: *runtime.Instance, arena: Allocator) ![]const platform.Rect {
     const document = nodeDocumentOf(node) orelse return &.{};
-    const origin = pointer_point.viewportOrigin(document);
     if (node == document) {
         const window = (interfaces.Document.get_defaultView(document) catch null) orelse return &.{};
         const out = try arena.alloc(platform.Rect, 1);
-        out[0] = .{
-            .x = origin.x,
-            .y = origin.y,
+        out[0] = pointer_point.rectToPage(document, .{
             .width = @floatFromInt(interfaces.Window.get_innerWidth(window) catch 0),
             .height = @floatFromInt(interfaces.Window.get_innerHeight(window) catch 0),
-        };
+        });
         return out;
     }
     const rects = try layout_reads.clientRects(node, arena);
     const out = try arena.dupe(platform.Rect, rects);
-    for (out) |*rect| {
-        rect.x += origin.x;
-        rect.y += origin.y;
-    }
+    for (out) |*rect| rect.* = pointer_point.rectToPage(document, rect.*);
     return out;
 }
 
 fn quadOf(arena: Allocator, r: platform.Rect) Allocator.Error!D.Quad {
     const points = try arena.alloc(f64, 8);
     points[0..8].* = .{ r.x, r.y, r.x + r.width, r.y, r.x + r.width, r.y + r.height, r.x, r.y + r.height };
+    return points;
+}
+
+/// The quad of `r`, a part of `node`'s box from the corner of its border box: a transform leaves four corners, and no rectangle.
+fn quadIn(arena: Allocator, node: *runtime.Instance, r: platform.Rect) Allocator.Error!D.Quad {
+    const document = nodeDocumentOf(node) orelse return quadOf(arena, r);
+    const points = try arena.alloc(f64, 8);
+    for ([_]f64{ r.x, r.x + r.width, r.x + r.width, r.x }, [_]f64{ r.y, r.y, r.y + r.height, r.y + r.height }, 0..) |x, y, i| {
+        const at = pointer_point.rectToPage(document, layout_reads.mapRect(node, .{ .x = x, .y = y }, .out_of) orelse .{ .x = x, .y = y });
+        points[2 * i ..][0..2].* = .{ at.x, at.y };
+    }
     return points;
 }
 
@@ -2497,6 +2502,9 @@ fn collectQuads(node: *runtime.Instance, arena: Allocator, out: *std.ArrayList(D
             if (children.items.len != 0) return;
         }
     }
+    if (is_element) if (layout_reads.usedBox(node, .none)) |used| if (!used.inline_box) if (layout_reads.boxSize(node)) |size| {
+        return out.append(arena, try quadIn(arena, node, .{ .width = size.offset.width, .height = size.offset.height }));
+    };
     for (boxesOf(node, arena) catch return error.OutOfMemory) |rect| try out.append(arena, try quadOf(arena, rect));
 }
 
@@ -2526,10 +2534,22 @@ pub fn getBoxModel(session: *PageSession, params: D.getBoxModel.Params, reply: R
     var margin = box;
     // A text's box has none of these: they are its element's.
     const used = if ((interfaces.Node.get_nodeType(node) catch 0) == 1) layout_reads.usedBox(node, .none) else null;
+    if (used) |u| if (!u.inline_box) if (layout_reads.boxSize(node)) |size| {
+        const own: platform.Rect = .{ .width = size.offset.width, .height = size.offset.height };
+        const inner = expanded(own, inward(u.border));
+        return reply.ok(.{ .model = .{
+            .content = try quadIn(arena, node, expanded(inner, inward(u.padding))),
+            .padding = try quadIn(arena, node, inner),
+            .border = try quadIn(arena, node, own),
+            .margin = try quadIn(arena, node, expanded(own, u.margin)),
+            .width = std.math.lossyCast(i64, @round(own.width)),
+            .height = std.math.lossyCast(i64, @round(own.height)),
+        } });
+    };
     if (used) |u| {
         padding = expanded(box, inward(u.border));
         content = expanded(padding, inward(u.padding));
-        margin = expanded(box, if (u.inline_box) .{ 0, u.margin[1], 0, u.margin[3] } else u.margin);
+        margin = expanded(box, .{ 0, u.margin[1], 0, u.margin[3] });
     }
     // An element's offset size; the pixels that anything else covers.
     const width = if (used != null) box.width else @ceil(box.x + box.width) - @floor(box.x);

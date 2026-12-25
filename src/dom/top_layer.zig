@@ -352,6 +352,7 @@ pub const State = struct {
             if (entry.id != id) continue;
             _ = self.entries.orderedRemove(index);
             self.revision +%= 1;
+            if (entry.fullscreen) self.displayMoved();
             const was_member = entry.isTopLayerMember();
             defer if (was_member) self.membersChanged();
             if (self.last_modal == entry) self.recomputeLastModal();
@@ -433,6 +434,15 @@ pub const State = struct {
         return null;
     }
 
+    /// The document has another fullscreen element, or none: `display-mode` has
+    /// another answer in the tab's media queries (Media Queries 5 4.9), and the
+    /// rules behind them another part in its styles. Before anything reads one.
+    fn displayMoved(self: *State) void {
+        const window = @import("global_settings.zig").liveGlobalOf(self.owner.ctx) orelse return;
+        const bc = @import("browser_state.zig").browsingContextOf(window) orelse return;
+        bc.getTop().layoutInputsMoved();
+    }
+
     /// "Fullscreen an element" steps 3-5: set `node`'s fullscreen flag,
     /// "remove from the top layer immediately" given it, and "add to the top
     /// layer" given it - its fullscreen entry, moved to the end.
@@ -441,6 +451,7 @@ pub const State = struct {
         self.removePendingRemovalsFor(node, false);
         const entry = try self.pin(node);
         entry.fullscreen = true;
+        self.displayMoved();
         self.memberMoved(node);
         self.membersChanged();
         return entry;

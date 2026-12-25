@@ -82,6 +82,7 @@ pub const live_range_list = @import("live_range_list.zig");
 pub const node_document = @import("node_document.zig");
 pub const template_contents = @import("template_contents.zig");
 pub const navigable_container = @import("navigable_container.zig");
+pub const frame_reads = @import("frame_reads.zig");
 pub const document_lifecycle = @import("document_lifecycle.zig");
 pub const document_fetches = @import("document_fetches.zig");
 /// Fire-and-forget fetches (sendBeacon, Reporting uploads, hyperlink

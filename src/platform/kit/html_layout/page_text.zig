@@ -84,11 +84,52 @@ pub const Asked = struct {
             const to = @min(last, line.last);
             const is_empty = line.first == line.last and line.first >= first and line.first < last;
             if (from >= to and !is_empty) continue;
-            const letters = lettersOf(line, box.style, text);
-            const x = letters.edgeAt(from);
-            try out.append(allocator, .{ .x = x, .y = line.top, .width = letters.edgeAt(to) - x, .height = line.height });
+            const begin = edgeOn(line, box.style, text, from);
+            const end = edgeOn(line, box.style, text, to);
+            try out.append(allocator, .{ .x = @min(begin, end), .y = line.top, .width = @abs(end - begin), .height = line.height });
         }
         if (out.items.len == 0) if (try self.placeIn(index, .{ .kind = .offset, .offset = first })) |place| try out.append(allocator, place.caret);
+        return out.toOwnedSlice(allocator);
+    }
+
+    /// The pieces of the text of box `index` (protocol 6.9 textBoxes).
+    pub fn boxesOf(self: Asked, index: Index, allocator: Allocator) Allocator.Error![]platform.TextBox {
+        const style = self.tree.get(index).style;
+        const lines = try self.linesOf(index);
+        var out: std.ArrayList(platform.TextBox) = .empty;
+        errdefer out.deinit(allocator);
+        const text = box_tree.textOf(self.tree, self.reader, index);
+        for (lines) |*line| {
+            var letters = lettersOf(line, style, text);
+            var piece: platform.TextBox = .{ .rect = .{ .x = letters.x, .y = line.top, .height = line.height }, .first = line.first, .last = line.first };
+            const begun = out.items.len;
+            // (From left to right first, whichever way the line runs.)
+            defer if (isTurned(line)) for (out.items[begun..]) |*box| {
+                box.rect.x = turned(line, box.rect.x + box.rect.width);
+            };
+            while (true) {
+                const behind_space = letters.after_space;
+                const letter = letters.next() orelse break;
+                const collapsed = letters.collapses and behind_space and isSpace(text[letter.from]);
+                if (!collapsed) {
+                    piece.last = letters.at;
+                    piece.rect.width = letters.x - piece.rect.x;
+                    continue;
+                }
+                if (piece.last > piece.first) try out.append(allocator, piece);
+                piece.first = letters.at;
+                piece.last = letters.at;
+                piece.rect.x = letters.x;
+                piece.rect.width = 0;
+            }
+            if (piece.last > piece.first) try out.append(allocator, piece);
+            // The line break that it ends with, where the text has one that is kept; spaces before that collapse.
+            if (!keepsLineBreaks(style)) continue;
+            var end: usize = line.last;
+            if (letters.collapses) while (end < text.len and isSpace(text[end]) and !isLineBreak(text[end])) : (end += 1) {};
+            if (end == text.len or !isLineBreak(text[end])) continue;
+            try out.append(allocator, .{ .rect = .{ .x = letters.x, .y = line.top, .height = line.height }, .first = end, .last = end + 1 });
+        }
         return out.toOwnedSlice(allocator);
     }
 
@@ -135,6 +176,8 @@ pub const Asked = struct {
     /// Whether a caret has a place in or beside what box `index` shows.
     fn hasPlace(self: Asked, index: Index) bool {
         const box = self.tree.get(index);
+        // (What a line-clamp container cuts off is not there for a point.)
+        if (self.tree.suppressed.count() != 0 and self.tree.suppressed.get(index) == 0) return false;
         if (box.kind == .text or box.kind == .line_break) return isShown(box) and box.fragment_count > 0;
         if (box.isChildless()) return isShown(box);
         var it = self.tree.children(index);
@@ -150,6 +193,9 @@ pub const Asked = struct {
         own: usize = 0,
         /// Nothing stands behind it.
         ends_line: bool = false,
+        /// Which line of its block it is on, where that has its lines in order
+        /// (box_tree.Tree.line_tops).
+        line: ?usize = null,
         /// It and the inline boxes that it is in stand on the baseline of their line.
         on_baseline: bool,
         left: f64,
@@ -159,13 +205,14 @@ pub const Asked = struct {
         bottom: f64,
 
         fn of(box: Index, rect: Rect, leading: f64, on_baseline: bool) Leaf {
-            return .{ .box = box, .on_baseline = on_baseline, .left = rect.x, .right = rect.x + rect.width, .top = rect.y - leading / 2, .bottom = rect.y + rect.height + leading / 2 };
+            const top = rect.y - style_mod.leadingAbove(leading);
+            return .{ .box = box, .on_baseline = on_baseline, .left = rect.x, .right = rect.x + rect.width, .top = top, .bottom = top + rect.height + leading };
         }
     };
 
     fn nearestOnLines(self: Asked, index: Index, point: Point) Allocator.Error!?TextPlace {
         var all: std.ArrayList(Leaf) = .empty;
-        try self.collect(index, true, &all);
+        try self.leavesOf(index, &all);
         if (all.items.len == 0) return null;
         var rest: []const Leaf = all.items;
         var on_line: []const Leaf = &.{};
@@ -201,7 +248,8 @@ pub const Asked = struct {
         const box = self.tree.get(leaf.box);
         if (leaf.lines.len > 0) {
             const text = box_tree.textOf(self.tree, self.reader, leaf.box);
-            return self.placeOn(leaf.box, leaf.lines, leaf.own, lettersOf(&leaf.lines[leaf.own], box.style, text).nearestTo(point.x));
+            const line = &leaf.lines[leaf.own];
+            return self.placeOn(leaf.box, leaf.lines, leaf.own, lettersOf(line, box.style, text).nearestTo(if (isTurned(line)) turned(line, point.x) else point.x));
         }
         if (box.kind == .line_break) return self.edgeOf(leaf, .start);
         const found = if (box.isChildless()) null else if (met) |side| try self.onEdgeLine(leaf.box, point.x, side) else try self.nearest(leaf.box, point);
@@ -213,6 +261,10 @@ pub const Asked = struct {
     /// is at the right or in the middle, and what floats leaves it more room.) And what stands
     /// on its baseline and has a height begins over it, where nothing else that does has ended.
     fn lineLength(leaves: []const Leaf) usize {
+        if (leaves[0].line) |line| {
+            for (leaves[1..], 1..) |leaf, i| if (leaf.line != line) return i;
+            return leaves.len;
+        }
         for (leaves[1..], leaves[0 .. leaves.len - 1], 1..) |leaf, before, i| {
             if (before.ends_line or leaf.box == before.box or leaf.left < before.right - slack) return i;
             if (leaf.on_baseline and before.on_baseline and leaf.bottom > leaf.top + slack and leaf.top > before.bottom - slack) return i;
@@ -247,7 +299,7 @@ pub const Asked = struct {
         const block = self.blockAround(index);
         if (block == box_tree.none or !self.hasLines(block)) return null;
         var all: std.ArrayList(Leaf) = .empty;
-        try self.collect(block, true, &all);
+        try self.leavesOf(block, &all);
         var from: usize = 0;
         while (from < all.items.len) {
             const to = from + lineLength(all.items[from..]);
@@ -342,7 +394,7 @@ pub const Asked = struct {
         if (!self.hasLines(index)) return self.onEdgeLine(self.childAtEdge(index, rect, x, met) orelse return null, x, met);
         // Beside something that floats there are lines.
         var all: std.ArrayList(Leaf) = .empty;
-        try self.collect(index, true, &all);
+        try self.leavesOf(index, &all);
         var rest: []const Leaf = all.items;
         var found: ?[]const Leaf = null;
         while (rest.len > 0) {
@@ -362,7 +414,7 @@ pub const Asked = struct {
         if (self.tree.get(index).isChildless()) return self.beside(index, x);
         if (!self.hasLines(index)) return self.onEdgeLine(self.childAtEdge(index, null, x, met) orelse return null, x, met);
         var all: std.ArrayList(Leaf) = .empty;
-        try self.collect(index, true, &all);
+        try self.leavesOf(index, &all);
         if (all.items.len == 0) return null;
         var line: OnLine = .{ .block = index, .all = all.items, .from = all.items.len, .to = 0 };
         return self.nearestOn(line.beside(met).?, .{ .x = x }, met);
@@ -432,6 +484,23 @@ pub const Asked = struct {
         return if (on_line.len > 1 and last.ends_line and last.lines.len == 0) &on_line[on_line.len - 2] else last;
     }
 
+    /// What stands on the lines of box `index`, in the order of the page. (`nearest` may ask it of an inline box, whose lines are not known.)
+    fn leavesOf(self: Asked, index: Index, out: *std.ArrayList(Leaf)) Allocator.Error!void {
+        try self.collect(index, true, out);
+        if (self.tree.line_tops.count() == 0) return;
+        const block = if (self.tree.get(index).kind == .inline_box) self.blockAround(index) else index;
+        const tops = self.tree.line_tops.get(block) orelse return;
+        const first = self.tree.get(block).first_child;
+        _, const y = self.tree.contentOrigin(block);
+        const origin = y - self.frame.scrolledBy(self.tree, first).y;
+        // The middle of what is on a line is on it, however high it stands there.
+        for (out.items) |*leaf| leaf.line = std.sort.partitionPoint(f64, tops, (leaf.top + leaf.bottom) / 2 - origin, beginsAbove) -| 1;
+    }
+
+    fn beginsAbove(y: f64, top: f64) bool {
+        return top <= y;
+    }
+
     /// What stands on the lines of box `index`, a block or an inline box: `on_baseline` says that the latter is
     /// where its line has it.
     fn collect(self: Asked, index: Index, on_baseline: bool, out: *std.ArrayList(Leaf)) Allocator.Error!void {
@@ -449,7 +518,9 @@ pub const Asked = struct {
             switch (box.kind) {
                 .text => {
                     const lines = try self.linesOf(child);
+                    const cut = self.cutOf(child);
                     for (lines, 0..) |line, own| {
+                        if (line.top >= cut) break;
                         var leaf: Leaf = .of(child, .{ .x = line.left, .y = line.top, .width = line.right - line.left, .height = line.height }, leadingOf(box.style), is_level);
                         leaf.lines = lines;
                         leaf.own = own;
@@ -475,6 +546,13 @@ pub const Asked = struct {
                 },
             }
         }
+    }
+
+    /// From where down the lines of text `index` are cut off by a line-clamp container.
+    fn cutOf(self: Asked, index: Index) f64 {
+        const all = self.tree.fragmentsOf(self.tree.get(index));
+        const shown = self.tree.shownFragments(index).len;
+        return if (shown == all.len) std.math.inf(f64) else self.originOf(index).y + all[shown].y - slack;
     }
 
     const Side = enum { start, end };
@@ -510,7 +588,7 @@ pub const Asked = struct {
             .node = box.node,
             .offset = @backingInt(side),
             .caret = caret,
-            .line = .{ .x = caret.x, .y = caret.y - leading / 2, .height = caret.height + leading },
+            .line = .{ .x = caret.x, .y = caret.y - style_mod.leadingAbove(leading), .height = caret.height + leading },
             .last = 1,
         };
     }
@@ -527,8 +605,8 @@ pub const Asked = struct {
             .offset = offset,
             .upstream = wraps and offset == line.last,
             .wraps = wraps,
-            .caret = .{ .x = lettersOf(line, box.style, text).edgeAt(offset), .y = line.top, .height = line.height },
-            .line = .{ .x = line.left, .y = line.top - leading / 2, .width = line.right - line.left, .height = line.height + leading },
+            .caret = .{ .x = edgeOn(line, box.style, text, offset), .y = line.top, .height = line.height },
+            .line = .{ .x = line.left, .y = line.top - style_mod.leadingAbove(leading), .width = line.right - line.left, .height = line.height + leading },
             .first = line.first,
             .last = line.last,
         };
@@ -545,7 +623,8 @@ pub const Asked = struct {
         const origin = self.originOf(index);
         var start_of_lines = rects[0].x;
         for (rects) |rect| start_of_lines = @min(start_of_lines, rect.x);
-        const begins_with_space = begins: {
+        const runs = self.tree.runsOf(index);
+        const begins_with_space = runs == null and begins: {
             const first = box_tree.textOf(self.tree, self.reader, index)[0];
             if (!isSpace(first) or !letters_mod.collapsesSpaces(box.style) or (isLineBreak(first) and keepsLineBreaks(box.style))) break :begins false;
             break :begins self.standsBehind(index, rects[0]);
@@ -562,9 +641,21 @@ pub const Asked = struct {
             made.before = self.endBefore(index);
             made.text = box_tree.textOf(self.tree, self.reader, index);
         }
-        for (rects, 0..) |rect, i| {
+        if (runs) |own| {
+            for (rects, own, 0..) |rect, run, i| try made.fillRun(.{ .x = origin.x + rect.x, .y = origin.y + rect.y, .width = rect.width, .height = rect.height }, run, i == 0);
+            try made.finish();
+            return made.lines.items;
+        }
+        const hyphen = Font.of(box.style).hyphen();
+        var i: usize = 0;
+        while (i < rects.len) : (i += 1) {
+            const rect = rects[i];
             const at: Rect = .{ .x = origin.x + rect.x, .y = origin.y + rect.y, .width = rect.width, .height = rect.height };
-            try made.fill(at, i == 0, i == 0 and begins_with_space);
+            // The hyphen that a line ends with has one of its own beside that of the letters (inline.zig `collectFragments`).
+            const is_first = i == 0;
+            const ends_with_hyphen = i + 1 < rects.len and isHyphenOf(rects[i + 1], rect, hyphen);
+            if (ends_with_hyphen) i += 1;
+            try made.fill(at, if (ends_with_hyphen) hyphen else 0, is_first, is_first and begins_with_space);
         }
         try made.finish();
         return made.lines.items;
@@ -582,7 +673,8 @@ pub const Asked = struct {
                 const origin = self.originOf(before);
                 const rects = self.tree.fragmentsOf(box);
                 const last = rects[rects.len - 1];
-                return .{ .x = origin.x + last.x + last.width, .y = origin.y + last.y, .height = last.height };
+                const ends_left = if (self.tree.runsOf(before)) |runs| runs[runs.len - 1].level & 1 == 1 else false;
+                return .{ .x = origin.x + last.x + if (ends_left) 0 else last.width, .y = origin.y + last.y, .height = last.height };
             },
             .atomic_inline => {
                 const rect = self.rectOf(before);
@@ -696,20 +788,47 @@ const Made = struct {
     at: usize = 0,
     lines: std.ArrayList(Line) = .empty,
 
-    /// The next line, whose letters have `rect`.
-    fn fill(self: *Made, rect: Rect, is_first: bool, begins_with_space: bool) Allocator.Error!void {
-        const from = self.at;
-        const shown = if (begins_with_space) from else self.shownFrom(from);
-        // Each line break in between ends a line. The first one is that of the line before
-        // it, or of what stands before the text.
-        const breaks = self.lineBreaksIn(from, shown);
+    /// The lines that the line breaks end which come before the letters from `shown` on, those with `rect`. The first one is that of the line before
+    /// it, or of what stands before the text.
+    fn fillBefore(self: *Made, shown: usize, rect: Rect, is_first: bool) Allocator.Error!void {
+        const breaks = self.lineBreaksIn(self.at, shown);
         var seen: usize = 0;
-        for (self.text[from..shown], from..) |byte, i| {
+        for (self.text[self.at..shown], self.at..) |byte, i| {
             if (!isLineBreak(byte) or !keepsLineBreaks(self.style)) continue;
             defer seen += 1;
             if (seen > 0 or (is_first and self.before == null)) try self.empty(i, rect, -@as(f64, @floatFromInt(breaks - seen)));
             if (seen == 0 and is_first) if (self.before) |end| try self.lineAt(i, end.x, end.y, end.height);
         }
+    }
+
+    /// The next part of a line that was put in order, whose letters are known (box_tree.TextRun).
+    fn fillRun(self: *Made, rect: Rect, run: box_tree.TextRun, is_first: bool) Allocator.Error!void {
+        // The hyphen that the one before it ends with.
+        if (run.first == run.last and self.lines.items.len != 0) {
+            const last = &self.lines.items[self.lines.items.len - 1];
+            last.hyphen = rect.width;
+            last.left = @min(last.left, rect.x);
+            last.right = @max(last.right, rect.x + rect.width);
+            return;
+        }
+        try self.fillBefore(run.first, rect, is_first);
+        self.at = run.last;
+        try self.lines.append(self.allocator, .{
+            .first = run.first,
+            .last = run.last,
+            .left = rect.x,
+            .right = rect.x + rect.width,
+            .top = rect.y,
+            .height = rect.height,
+            .baseline = Font.of(self.style).ascent(),
+            .level = run.level,
+        });
+    }
+
+    /// The next line, whose letters have `rect`, with a hyphen `hyphen` wide behind them.
+    fn fill(self: *Made, rect: Rect, hyphen: f64, is_first: bool, begins_with_space: bool) Allocator.Error!void {
+        const shown = if (begins_with_space) self.at else self.shownFrom(self.at);
+        try self.fillBefore(shown, rect, is_first);
         var letters: Letters = .of(self.style, self.text, shown, self.text.len, rect.x);
         letters.after_space = !begins_with_space;
         self.at = endOf(letters, rect.x + rect.width, self.style);
@@ -717,10 +836,11 @@ const Made = struct {
             .first = @intCast(shown),
             .last = @intCast(self.at),
             .left = rect.x,
-            .right = rect.x + rect.width,
+            .right = rect.x + rect.width + hyphen,
             .top = rect.y,
             .height = rect.height,
             .baseline = Font.of(self.style).ascent(),
+            .hyphen = hyphen,
         });
     }
 
@@ -766,6 +886,11 @@ const Made = struct {
     }
 };
 
+/// Whether `rect` is that of a hyphen `width` wide behind the letters that have `letters`: no other two of a text are beside one another.
+fn isHyphenOf(rect: Rect, letters: Rect, width: f64) bool {
+    return rect.y == letters.y and @abs(rect.x - letters.x - letters.width) < slack and @abs(rect.width - width) < slack and rect.width > 0;
+}
+
 /// Where the line ends that `from` begins and that has room as far as `right`.
 fn endOf(from: Letters, right: f64, style: *const LayoutStyle) usize {
     // The spaces that are kept where a line wraps hang there, with the room that is left
@@ -785,9 +910,27 @@ fn endOf(from: Letters, right: f64, style: *const LayoutStyle) usize {
     }
 }
 
+/// Whether the letters of `line` run from right to left.
+fn isTurned(line: *const Line) bool {
+    return line.level & 1 == 1;
+}
+
+/// `x` on a line that `isTurned`, as if it were not; and back.
+fn turned(line: *const Line, x: f64) f64 {
+    return line.left + line.right - x;
+}
+
+/// Where on `line`, a part of `text`, the edge before the letter at `offset` is.
+fn edgeOn(line: *const Line, style: *const LayoutStyle, text: []const u8, offset: usize) f64 {
+    const x = lettersOf(line, style, text).edgeAt(offset);
+    return if (isTurned(line)) turned(line, x) else x;
+}
+
+/// Its letters, from left to right.
 fn lettersOf(line: *const Line, style: *const LayoutStyle, text: []const u8) Letters {
     var letters: Letters = .of(style, text, line.first, line.last, line.left);
     letters.most = line.right;
+    letters.hyphen = line.hyphen;
     // One that collapses is on no line.
     letters.after_space = false;
     return letters;

@@ -738,7 +738,7 @@ const Told = union(enum) {
         if (!node.is_connected and node.node_type != NodeBase.DOCUMENT_NODE and !(counts.left and mayHaveBoxes(counts, node))) return .outside;
         return switch (reason) {
             .tree, .inserted, .removed, .text => if (node.child_facts.layout_told) .{ .already = reason } else .{ .report = reason },
-            .style, .attribute, .inherited, .adopted => .{ .report = reason },
+            .style, .attribute, .inherited, .adopted, .transform => .{ .report = reason },
         };
     }
 };
@@ -1045,7 +1045,10 @@ noinline fn watchedAttributeChanged(element: *runtime.Instance, its: *NodeBase, 
         break :change .{ .attribute = .{ .element = node, .name = name, .old = old } };
     };
     const read_by_none = @import("attribute_names.zig").isReadByRulesAlone(name, record) or (name != style_attribute and counts.boxed_kinds & DocumentCounts.kindBit(kind) == 0);
-    const told: Told = if (read_by_none) .outside else .of(counts, node, .attribute);
+    // (What a new element is given for its style is nothing to a layout until it comes into the document, which marks its style
+    // and tells of it: dom.style.invalidation `markInserted`. The caller says nothing of it before that, so the version that the
+    // layout compares stays where it is.)
+    const told: Told = if (read_by_none or name == style_attribute and !node.is_connected) .outside else .of(counts, node, .attribute);
     bumpTreeVersion(counts, .{ .own = .{ .instance = element, .document = its } }, if (name == style_attribute and told == .report) .by_caller else told, change);
 }
 

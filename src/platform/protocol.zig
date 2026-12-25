@@ -1851,6 +1851,9 @@ pub const UsedBox = extern struct {
     inline_box: bool,
 };
 
+/// Which way a rectangle goes between a viewport and a box (`mapRect`).
+pub const BoxWay = enum(u8) { into, out_of, laid_out };
+
 /// What a box shows of the boxes that it is around (`clipAround`; GitHub #640),
 /// in viewport coordinates: its padding box for a scroll container, and what is
 /// within its overflow clip edge for one with `overflow: clip` or paint
@@ -1923,6 +1926,15 @@ pub const TextPlace = extern struct {
     line: Rect,
     /// Which bytes are on it. A line break that ends it is none of them.
     first: usize = 0,
+    last: usize,
+};
+
+/// A piece of a text on a line (`textBoxes`; GitHub #1191).
+pub const TextBox = extern struct {
+    /// Where its letters are, as high as they are, in viewport coordinates.
+    rect: Rect,
+    /// Which they are, in bytes, as `TextAt.offset`.
+    first: usize,
     last: usize,
 };
 
@@ -2017,7 +2029,8 @@ pub const LayoutLength = extern struct {
     px: f64 = 0,
     percent: f64 = 0,
 
-    pub const Kind = enum(u8) { auto = 0, none = 1, length = 2, min_content = 3, max_content = 4, fit_content = 5, stretch = 6 };
+    /// (`content` is `flex-basis`'s alone.)
+    pub const Kind = enum(u8) { auto = 0, none = 1, length = 2, min_content = 3, max_content = 4, fit_content = 5, stretch = 6, content = 7 };
 
     pub fn fixed(px: f64) LayoutLength {
         return .{ .kind = .length, .px = px };
@@ -2084,6 +2097,40 @@ pub const LayoutVerticalAlign = extern struct {
     pub const Kind = enum(u8) { baseline = 0, sub = 1, super = 2, text_top = 3, text_bottom = 4, middle = 5, top = 6, bottom = 7, length = 8 };
 };
 
+/// An alignment, computed (CSS Box Alignment 3 4, 5, 6): where a box, or all that a
+/// container has, stands in the room there is for it. `flex_start` and `flex_end`
+/// are what `flow-start` and `flow-end` are called too.
+pub const LayoutAlign = extern struct {
+    position: Position = .normal,
+    /// Where it does not fit, it stands at the start (4.4, `safe`).
+    safe: bool = false,
+    /// Where it does not fit, it stands there all the same (4.4, `unsafe`). One that
+    /// says neither does so too, but for an absolutely positioned box, which is then
+    /// kept in its containing block as far as that goes (4.4.1.2).
+    unsafe: bool = false,
+
+    pub const Position = enum(u8) {
+        normal = 0,
+        /// `align-self`: what the container's `align-items` says.
+        auto = 1,
+        stretch = 2,
+        baseline = 3,
+        last_baseline = 4,
+        center = 5,
+        start = 6,
+        end = 7,
+        self_start = 8,
+        self_end = 9,
+        flex_start = 10,
+        flex_end = 11,
+        left = 12,
+        right = 13,
+        space_between = 14,
+        space_around = 15,
+        space_evenly = 16,
+    };
+};
+
 /// CSS's computed values of one box, typed, as a layout implementation reads
 /// them (LayoutSource.style). Versioned and sized so it can grow without
 /// breaking a C caller: Crane fills the fields up to `size`, and later
@@ -2139,7 +2186,6 @@ pub const LayoutStyle = extern struct {
     /// The edge of the box that `overflow_clip_margin` is measured from.
     overflow_clip_box: ClipBox = .padding_box,
     z_index: i32 = 0,
-    opacity: f32 = 1,
     font_size: f64 = 16,
     line_height: LayoutLineHeight = .{},
     /// The first generic family in the `font-family` list (`none`: the list
@@ -2166,8 +2212,15 @@ pub const LayoutStyle = extern struct {
     /// Text 3 Appendix F), in which `line-break: normal` and `loose` allow more:
     /// said with these two, and with no other.
     line_break_ideographic: bool = false,
+    /// `none`: no line ends at a soft hyphen, U+00AD. With the other two one may,
+    /// and shows a hyphen there (CSS Text 3 5.3); a renderer that has rules for the
+    /// words of a language ends lines by them under `auto`.
+    hyphens: Hyphens = .manual,
     overflow_wrap: OverflowWrap = .normal,
     direction: Direction = .ltr,
+    /// `unicode-bidi` (CSS Writing Modes 4 2.2): the controls that an inline box
+    /// stands for in the text that the Unicode Bidirectional Algorithm has.
+    unicode_bidi: UnicodeBidi = .normal,
     writing_mode: WritingMode = .horizontal_tb,
     vertical_align: LayoutVerticalAlign = .{},
     list_style_position: ListStylePosition = .outside,
@@ -2218,13 +2271,31 @@ pub const LayoutStyle = extern struct {
     /// `table-layout: fixed` (CSS Tables 3 3.5.1): a table with it and with a width
     /// is as wide as that says, however wide what is in it is.
     table_layout_fixed: bool = false,
-    /// A flex container's main axis, whether its items go on on another line where
-    /// one is full (CSS Flexbox 1 5.1, 5.2), and the room between two items that are
-    /// beside one another (CSS Box Alignment 3 8.1: `normal` is 0). The initial
-    /// values for any other box.
+    /// A flex container's main axis, and whether its items go on on another line
+    /// where one is full (CSS Flexbox 1 5.1, 5.2). The initial values for any other
+    /// box.
     flex_direction: FlexDirection = .row,
-    flex_wraps: bool = false,
+    flex_wrap: FlexWrap = .nowrap,
+    /// How a flex container places its items and its lines, and what is between
+    /// them (CSS Box Alignment 3 5, 6 and 8; `normal` gaps are 0): the initial
+    /// values for any other box.
+    justify_content: LayoutAlign = .{},
+    align_content: LayoutAlign = .{},
+    align_items: LayoutAlign = .{},
+    /// What `justify_self: auto` is of a positioned child without insets.
+    justify_items: LayoutAlign = .{},
     column_gap: LayoutLength = LayoutLength.fixed(0),
+    row_gap: LayoutLength = LayoutLength.fixed(0),
+    /// What an item says to its container (CSS Flexbox 1 7.2, 8.3; CSS Display 4
+    /// 4.1), whatever the box is in: who lays it out as anything else reads none of
+    /// it. `flex_basis` alone may be `.content`. The first two are an absolutely
+    /// positioned box's too, in its containing block (CSS Position 3 4.3).
+    align_self: LayoutAlign = .{ .position = .auto },
+    justify_self: LayoutAlign = .{ .position = .auto },
+    flex_grow: f32 = 0,
+    flex_shrink: f32 = 1,
+    order: i32 = 0,
+    flex_basis: LayoutLength = .{},
     /// An HTML details element: its first summary child is laid out first, and the rest in a block of their own (the two slots of
     /// its shadow tree, HTML 15.5.5). `details_open` while it has its `open` attribute: without it that block skips its contents,
     /// as `content-visibility: hidden` does.
@@ -2254,6 +2325,33 @@ pub const LayoutStyle = extern struct {
     /// as if it were empty, which is as large on the axes that are asked for
     /// (`size_containment`), and its contents after it was told.
     size_container: bool = false,
+    /// Which of the positioned boxes in it the box is the containing block of for
+    /// a transform, a perspective or a filter that it has, or that `will-change`
+    /// says it will have. (One that is positioned itself holds the absolute ones,
+    /// and one with containment all of them.)
+    holds: Holds = .nothing,
+    /// The box makes a stacking context by an opacity, a filter, a blend mode, a
+    /// clip path or a mask, or isolates what is in it: it is painted, and hit,
+    /// above what is in the flow (CSS 2 Appendix E, step 8). An inline box too. One
+    /// that holds what is positioned in it (`holds`, containment) is another.
+    stacks: bool = false,
+    /// The box, or what is in it, is somewhere else than the layout has it:
+    /// `LayoutSource.transform` says where. A layout does not read more of it: the
+    /// matrix is asked for by who asks where the box is.
+    transformed: bool = false,
+    /// `transform-style: preserve-3d`: the boxes in it are in its space, not
+    /// drawn flat on it (CSS Transforms 2 4).
+    preserves_3d: bool = false,
+    /// `backface-visibility: hidden`: a box that shows its back is not seen, nor
+    /// hit.
+    hides_back: bool = false,
+    /// It has a clip path: what that leaves out of the box, and of all that is in it,
+    /// is neither seen nor hit (LayoutSource.clipPathAt). No layout reads it.
+    clip_path: bool = false,
+    /// How many lines of its block formatting context a line-clamp container shows
+    /// (CSS Overflow 4 5.2, 5.3.1): what comes after them is cut off. `maxInt` for
+    /// one that names no number, 0 for a box that is none.
+    line_clamp: u32 = 0,
     /// The steps of its lengths that are calculations (`LayoutLength`), the
     /// source's, until it is asked for the next style: a layout that keeps the
     /// style copies them.
@@ -2283,9 +2381,23 @@ pub const LayoutStyle = extern struct {
 
     pub const BaselineSource = enum(u8) { auto = 0, first = 1, last = 2 };
 
+    pub const UnicodeBidi = enum(u8) { normal = 0, embed = 1, isolate = 2, bidi_override = 3, isolate_override = 4, plaintext = 5 };
+
     pub const FlexDirection = enum(u8) { row = 0, row_reverse = 1, column = 2, column_reverse = 3 };
+    pub const FlexWrap = enum(u8) { nowrap = 0, wrap = 1, wrap_reverse = 2 };
 
     pub const Position = enum(u8) { static = 0, relative = 1, absolute = 2, fixed = 3, sticky = 4 };
+    pub const Holds = enum(u8) {
+        nothing = 0,
+        /// The absolutely positioned ones: `will-change: position` (CSS Will Change
+        /// 1 3).
+        absolute = 1,
+        /// All, if it is the box of a "transformable element" (CSS Transforms 1 3),
+        /// which an inline box is not: the renderer knows which box is one.
+        transformable = 2,
+        /// All, whichever box it is: a filter (Filter Effects 1 5).
+        any = 3,
+    };
     pub const Float = enum(u8) { none = 0, left = 1, right = 2 };
     pub const Clear = enum(u8) { none = 0, left = 1, right = 2, both = 3 };
     pub const BoxSizing = enum(u8) { content_box = 0, border_box = 1 };
@@ -2298,6 +2410,7 @@ pub const LayoutStyle = extern struct {
     pub const TextWrapMode = enum(u8) { wrap = 0, nowrap = 1 };
     pub const WordBreak = enum(u8) { normal = 0, break_all = 1, keep_all = 2, break_word = 3 };
     pub const LineBreak = enum(u8) { auto = 0, loose = 1, normal = 2, strict = 3, anywhere = 4 };
+    pub const Hyphens = enum(u8) { none = 0, manual = 1, auto = 2 };
     pub const OverflowWrap = enum(u8) { normal = 0, break_word = 1, anywhere = 2 };
     pub const Direction = enum(u8) { ltr = 0, rtl = 1 };
     pub const WritingMode = enum(u8) { horizontal_tb = 0, vertical_rl = 1, vertical_lr = 2, sideways_rl = 3, sideways_lr = 4 };
@@ -2509,6 +2622,100 @@ pub const LayoutSource = extern struct {
     /// style asks for the size of a container for the first time: no box was told
     /// to be one until then. Optional.
     passEnds: ?*const fn (context: ?*anyopaque, document: LayoutNode) callconv(.c) LayoutRest = null,
+    /// Where the box of `node`, one with `LayoutStyle.transformed`, and what is in
+    /// it are seen (CSS Transforms 1 and 2; GitHub #513): two matrices about the
+    /// corner of its border box, which `box` says how large it is. False: neither
+    /// is there, and `out` stays as it is.
+    ///
+    /// Asked at a read of a rectangle or a hit, never for a layout, as often as the
+    /// renderer likes: the answer stands until the box has another size or a
+    /// report names the node (`InvalidationReason.transform`). Optional: a source
+    /// that never sets `transformed` leaves it null.
+    ///
+    /// (A renderer that draws frames by itself while a page animates may want the
+    /// list of functions rather, to go from one to the next: a question for the
+    /// first one that does.)
+    transform: ?*const fn (context: ?*anyopaque, node: LayoutNode, box: *const TransformBox, out: *BoxTransforms) callconv(.c) bool = null,
+    /// The round corners of `node`'s box, whose border box is `width` by `height` px
+    /// (CSS Borders 4 3; GitHub #1199): made smaller already where two have no room
+    /// beside one another. False: it has none, and `out` stays as it is.
+    ///
+    /// Asked at a hit, of the boxes that are at the point and of those that clip them,
+    /// never for a layout: no layout reads a corner, and no report says that one is
+    /// another. Optional: every corner is a right angle.
+    corners: ?*const fn (context: ?*anyopaque, node: LayoutNode, width: f64, height: f64, out: *BoxCorners) callconv(.c) bool = null,
+    /// What the clip path of `node`'s box, one with `LayoutStyle.clip_path`, has at the
+    /// point `x` and `y` from the corner of its border box (CSS Masking 1 5; GitHub
+    /// #1339). `boxes` are the ones that the path may be about; those of an inline box
+    /// are of its first piece (Chrome, Firefox).
+    ///
+    /// Asked at a hit, of the boxes at the point and of those that they are in, never
+    /// for a layout, and no report says that a path is another. Optional: nothing is
+    /// clipped so.
+    clipPathAt: ?*const fn (context: ?*anyopaque, node: LayoutNode, boxes: *const ClipBoxes, x: f64, y: f64) callconv(.c) ClipPathAt = null,
+    /// The foreignObject elements that the drawing of `svg`, an svg element with a box,
+    /// shows, in the order that it paints them in (SVG 2 12.1; GitHub #1117): the count,
+    /// as `children` has it. Each is a block container in the box of `svg`, with the
+    /// style that `style` says and what `children` lists in it: as large as its
+    /// `ForeignBox` says and no other, whatever that is, and seen where its matrix has
+    /// it. `size` is the content box of `svg`, 0 by 0 for who has none yet and asks which
+    /// there are. Of a document: whether there may be any in it, 1 or 0.
+    ///
+    /// Asked for a layout, and again in every pass after it, as no report says that one
+    /// is another: a change of anything that they are read from is reported of its
+    /// element, which has no box. Optional: what is in one has no box.
+    foreignObjects: ?*const fn (context: ?*anyopaque, svg: LayoutNode, size: Size, out: [*]ForeignBox, capacity: u32) callconv(.c) u32 = null,
+};
+
+/// A foreignObject in a drawing (LayoutSource.foreignObjects): how wide and how high its
+/// border box is, in the units of the drawing, and what takes a point from its corner to
+/// one from the corner of the svg element's content box: x to `a` x + `c` y + `e`, y to
+/// `b` x + `d` y + `f`.
+pub const ForeignBox = extern struct {
+    node: LayoutNode,
+    width: f64,
+    height: f64,
+    matrix: extern struct { a: f64, b: f64, c: f64, d: f64, e: f64, f: f64 },
+};
+
+/// The boxes of an element from the corner of its border box, which is as large as
+/// `width` and `height` say (LayoutSource.clipPathAt).
+pub const ClipBoxes = extern struct { width: f64, height: f64, margin: Rect, padding: Rect, content: Rect };
+
+/// What a clip path has at a point (LayoutSource.clipPathAt). The last four: it is that
+/// edge of the box "including any corner shaping" (CSS Masking 1 5.1), which the
+/// renderer has (`corners`).
+pub const ClipPathAt = enum(u8) { shown = 0, cut_off = 1, border_box = 2, padding_box = 3, content_box = 4, margin_box = 5 };
+
+/// The corners of a box as they are used (LayoutSource.corners): from the top left
+/// round.
+pub const BoxCorners = extern struct {
+    /// How far a corner's curve goes along the top or the bottom of the box, and
+    /// along its side; 0 twice for a right angle.
+    radii: [4][2]f64 = @splat(.{ 0, 0 }),
+    /// How it is curved, the superellipse parameter of `corner-shape` (CSS Borders 4
+    /// 3.7): 1 is a quarter of an ellipse, 0 a straight line, infinity a right angle;
+    /// below zero it is cut into the box, -1 as the quarter of an ellipse around the
+    /// corner and -infinity as a rectangle.
+    shapes: [4]f64 = @splat(1),
+};
+
+/// The box that a transform is about and has its percentages of
+/// (LayoutSource.transform): its border box, and its content box from the corner of
+/// that.
+pub const TransformBox = extern struct { width: f64, height: f64, content: Rect };
+
+/// What moves a box and what is in it (LayoutSource.transform). Column by column:
+/// the number of column c and row r is at c * 4 + r.
+pub const BoxTransforms = extern struct {
+    /// Its own: `translate`, `rotate`, `scale` and `transform` about
+    /// `transform-origin`.
+    own: [16]f64 = in_place,
+    /// What the boxes in it are seen through: `perspective` about
+    /// `perspective-origin`.
+    contents: [16]f64 = in_place,
+
+    pub const in_place: [16]f64 = .{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
 };
 
 /// What a layout pass has left to read (LayoutSource.passEnds).
@@ -2646,6 +2853,12 @@ pub const InvalidationReason = enum(u8) {
     /// of what was taken out of the document, from the top, before any of them is
     /// changed there: so what stood in the box of one that was told of is known.
     adopted,
+    /// The element is transformed otherwise than it was (`LayoutSource.
+    /// transform`), and nothing else of its style that a layout reads is another
+    /// (GitHub #513): no box is laid out again for it, but the element, and what
+    /// is in it, is somewhere else, and may reach out of what holds it as it did not. An
+    /// animation's every frame is one.
+    transform,
 };
 
 /// The node's box metrics; null: no layout box (offsetWidth 0, offsetParent
@@ -2714,6 +2927,19 @@ pub inline fn clientRects(browser: *BrowserPlatform, document: LayoutNode, node:
     return impl.clientRects(browser, document, node, allocator);
 }
 
+/// `rect` of the document's viewport from the corner of the node's border box, where the layout has it (`.into`), or a part of that box in the
+/// viewport (`.out_of`): with the transforms of the box and of those around it undone, or done (GitHub #513) - the smallest rectangle around the
+/// corners, then. Or a part of the box in the viewport as if nothing were transformed (`.laid_out`), which is what an image's `x` and `y` are of
+/// (CSSOM View 8). One of no size is a point. What a frame is in, and what a pointer is over, is asked so: MouseEvent's offsetX is "relative to the
+/// origin of the padding edge of the target node" however that is turned, and what is at a point in a scaled frame is at another one of the page
+/// in it. An inline box's corner is that of its first line (`clientRects`). Blink's LayoutObject::AbsoluteToLocalPoint and LocalToAbsoluteQuad,
+/// Gecko's nsLayoutUtils::TransformRect, WebKit's RenderObject::absoluteToLocal. Null: no layout box, or none that a point is on (one that is
+/// scaled to nothing, or behind the eye).
+pub inline fn mapRect(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, rect: Rect, way: BoxWay) ?Rect {
+    comptime gate(.layout, "mapRect");
+    return impl.mapRect(browser, document, node, rect, way);
+}
+
 /// Where the letters from `first` to `last` of a Text node are (GitHub #1145): a
 /// rectangle for each line that some of them are on, as high as the letters there,
 /// in viewport coordinates (CSS px), OWNED; one of no width where the two are one
@@ -2724,6 +2950,18 @@ pub inline fn clientRects(browser: *BrowserPlatform, document: LayoutNode, node:
 pub inline fn textRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, first: usize, last: usize, allocator: std.mem.Allocator) Error![]Rect {
     comptime gate(.layout, "textRects");
     return impl.textRects(browser, document, node, first, last, allocator);
+}
+
+/// The pieces on the lines of a Text node, or of the text that a pseudo-element
+/// generates, in the text's order, OWNED (GitHub #1191). A line's end ends one, and
+/// so do spaces that collapse: the letters of each stand beside one another both
+/// there and in the text. A line break that is kept is one of its own, of no width,
+/// and a hyphen that a line ends with is in none. Empty for a text that is on no
+/// line, and with no box. The text boxes of a DevTools client's snapshot; Blink's
+/// LayoutText::GetTextBoxInfo.
+pub inline fn textBoxes(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: std.mem.Allocator) Error![]TextBox {
+    comptime gate(.layout, "textBoxes");
+    return impl.textBoxes(browser, document, node, allocator);
 }
 
 /// The metrics of the font that the renderer measures the text of a family
@@ -2794,7 +3032,8 @@ pub inline fn setScrollPosition(browser: *BrowserPlatform, document: LayoutNode,
 
 /// elementsFromPoint (CSSOM View 5): the elements whose boxes are at `point`
 /// (viewport coordinates, CSS px), topmost first in painting order, OWNED; a
-/// hit on a text run or a pseudo-element's box answers its element. Empty
+/// hit on a text run or a pseudo-element's box answers its element, which is
+/// there again where the box of another is between two of its own. Empty
 /// with no layout, and for a point outside the viewport.
 ///
 /// The id of a Text node may be among them, before that of the element whose box
