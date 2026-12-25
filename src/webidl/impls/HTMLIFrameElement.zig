@@ -694,6 +694,10 @@ fn createNavigationDocument(
             integration.next_persisted_state = null;
             html_module.forms.form_state.setStateForNewControls(document_instance, bytes);
         }
+        if (integration.next_beginning) |beginning| {
+            integration.next_beginning = null;
+            dom_module.fragment_scroll.beginAt(document_instance, beginning);
+        }
         // The host page's traversable: the host's names for the page's
         // document follow it now, before its parser runs.
         if (integration.host_realms) |host| if (host.document_created) |notify| notify(host.context, document_instance);
@@ -6406,6 +6410,8 @@ fn commitInRealm(integration: *IFrameIntegration, record: *Navigation, response:
     defer integration.next_document_state = null;
     integration.next_persisted_state = persistedStateOf(integration, record);
     defer integration.next_persisted_state = null;
+    integration.next_beginning = beginningOf(integration, record);
+    defer integration.next_beginning = null;
     // The navigation observer's `committed`, told by the document factory
     // when the new document is made (`reportCommitted`): this navigation's.
     integration.committing_navigation_id = record.id;
@@ -6438,9 +6444,9 @@ fn commitInRealm(integration: *IFrameIntegration, record: *Navigation, response:
     finishParserlessNavigation(integration);
 }
 
-/// HTML 7.4.6.5 "save persisted state" step 2, as "activate history entry"
-/// step 1 runs it for the navigable's active session history entry: the
-/// leaving document's form control states (html.forms.form_state - Blink's
+/// HTML 7.4.6.5 "save persisted state", as "activate history entry"
+/// step 1 runs it for the navigable's active session history entry: where the
+/// leaving document is scrolled to, and its form control states (html.forms.form_state - Blink's
 /// FormController, which HistoryItem::SetDocumentState keeps; WebKit
 /// HistoryController::saveDocumentState) go into the entry it shows - the
 /// one a traversal leaves, the one listed before the unload made way for
@@ -6460,6 +6466,10 @@ fn savePersistedState(integration: *IFrameIntegration, record: *const Navigation
         entry.id
     else
         return;
+    if (interfaces.Document.get_defaultView(document) catch null) |window| {
+        const at = dom_module.window_globals.scrollPosition(window);
+        history.saveScrollPositionOf(entry_id, at[0], at[1]);
+    }
     const bytes = html_module.forms.form_state.save(history.allocator, document) catch return;
     _ = history.setPersistedUserState(entry_id, bytes);
 }
@@ -6477,12 +6487,26 @@ fn savePersistedState(integration: *IFrameIntegration, record: *const Navigation
 /// The states go to the document when it is made, before its parser runs
 /// (createNavigationDocument takes `next_persisted_state`), so that a load
 /// completed at the end of the parse restores them; this gives them to a
-/// document made with no parser, which did not take them.
+/// document made with no parser, which did not take them. So with step 1's
+/// scroll position.
 fn restorePersistedState(integration: *IFrameIntegration) void {
+    const document = activeDocumentOf(integration) orelse return;
+    if (integration.next_beginning) |beginning| {
+        integration.next_beginning = null;
+        dom_module.fragment_scroll.beginAt(document, beginning);
+    }
     const bytes = integration.next_persisted_state orelse return;
     integration.next_persisted_state = null;
-    const document = activeDocumentOf(integration) orelse return;
     html_module.forms.form_state.setStateForNewControls(document, bytes);
+}
+
+/// Where the document that `record` makes begins, for a traversal or a reload
+/// (JointHistory.beginningOf); null for any other navigation.
+fn beginningOf(integration: *IFrameIntegration, record: *const Navigation) ?dom_module.fragment_scroll.Beginning {
+    if (record.traversal_entry == 0) return null;
+    const bc = integration.browsing_context orelse return null;
+    const history = bc.jointHistory() catch return null;
+    return history.beginningOf(record.traversal_entry, record.traversal_entry != record.traversal_from);
 }
 
 /// The persisted form control states `record`'s traversal restores

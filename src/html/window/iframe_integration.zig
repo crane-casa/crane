@@ -541,6 +541,9 @@ pub const IFrameIntegration = struct {
     /// load). Set just before a commit, taken when the document is made,
     /// cleared after.
     next_persisted_state: ?[]const u8 = null,
+    /// Where that document begins instead of at its fragment ("restore
+    /// persisted state" step 1), for a traversal or a reload: taken with it.
+    next_beginning: ?joint_history.JointHistory.Beginning = null,
     /// Whether the document the next commit makes is "initial about:blank"
     /// too: the document a navigable's synchronously committed first
     /// navigation to about:blank makes stays the initial one in all three

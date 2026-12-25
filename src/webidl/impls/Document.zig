@@ -4964,7 +4964,7 @@ fn lifecycleFinishLoading(document: *runtime.Instance) void {
     // before DOMContentLoaded, as WebKit (FrameLoader::finishedParsing ->
     // scrollToFragment) and Blink (FragmentAnchor, from
     // Document::FinishedParsing) do - :target then holds in load listeners.
-    @import("dom").fragment_scroll.scrollToTheFragment(document);
+    @import("dom").fragment_scroll.begin(document);
     // Step 6, synchronously: DOMContentLoaded fires now, in the task in which
     // the parser stopped, and not in a task of its own.
     //

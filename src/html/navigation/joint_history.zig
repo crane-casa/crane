@@ -218,10 +218,9 @@ pub const Entry = struct {
     /// "Scroll restoration mode" is "manual".
     scroll_restoration_manual: bool = false,
     /// "Scroll position data": the viewport's scroll position (x, y) when
-    /// the entry's document last left it in a same-document navigation;
-    /// null until then. Crane lays nothing out, so its only restorable
-    /// scrollable region is the viewport, read and written through the
-    /// Window's scroll position.
+    /// the entry was last left; null until then. Of the restorable scrollable
+    /// regions it has the viewport alone, as Chrome's and Safari's have, read
+    /// and written through the Window's scroll position.
     scroll_position: ?[2]f64 = null,
     /// Its document's referrer policy was "no-referrer" or "origin" when the
     /// document went (`forgetDocument`): a NavigationHistoryEntry for it,
@@ -1167,6 +1166,31 @@ pub const JointHistory = struct {
     pub fn saveScrollPosition(self: *JointHistory, navigable: u64, x: f64, y: f64) void {
         const entry = self.displayedEntry(navigable) orelse return;
         entry.scroll_position = .{ x, y };
+    }
+
+    /// The same of the entry `entry_id`, whose document a navigation leaves
+    /// for another ("activate history entry" step 1).
+    pub fn saveScrollPositionOf(self: *JointHistory, entry_id: u64, x: f64, y: f64) void {
+        const entry = self.entryById(entry_id) orelse return;
+        entry.scroll_position = .{ x, y };
+    }
+
+    /// Where a page begins that is made again for its entry ("restore
+    /// persisted state" step 1), and its fragment does not say.
+    pub const Beginning = union(enum) {
+        position: [2]f64,
+        /// `history.scrollRestoration` is "manual": where its script puts it.
+        of_its_own,
+    };
+
+    /// That of the document which a traversal to the entry `entry_id`, or else
+    /// a reload of it, makes. Null: at its fragment, as if it were new - and so
+    /// is a page with "manual" that is loaded again on the spot, as in Chrome
+    /// (FrameLoader::ProcessFragment, uses_manual_scroll_restoration).
+    pub fn beginningOf(self: *JointHistory, entry_id: u64, is_traversed: bool) ?Beginning {
+        const entry = self.entryById(entry_id) orelse return null;
+        if (entry.scroll_restoration_manual) return if (is_traversed) .of_its_own else null;
+        return if (entry.scroll_position) |at| .{ .position = at } else null;
     }
 
     /// The entry `navigable`'s document shows - "displayedEntry" of "apply the
