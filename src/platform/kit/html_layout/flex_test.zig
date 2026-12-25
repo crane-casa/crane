@@ -3290,3 +3290,30 @@ test "a column that wraps goes on beside itself at its least height where its la
         },
     });
 }
+
+test "a column that wraps goes on beside itself where its largest height is, less the paddings and the borders that are a part of that, for who asks how wide it is too (CSS Sizing 3 3.3; GitHub #512)" {
+    // (Chrome 160: Firefox 162 has its columns so, and is as wide as one of them.)
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "with paddings",
+            .page =
+            \\<div t=c style="display:inline-flex;flex-direction:column;flex-wrap:wrap;max-height:60px;box-sizing:border-box;padding:5px"><div t=a style="width:50px;height:20px"></div><div t=b style="width:50px;height:20px"></div><div t=d style="width:50px;height:20px"></div></div>
+            ,
+            .browser = "c=0,0,110,50 | a=5,5,50,20 | b=5,25,50,20 | d=55,5,50,20",
+        },
+        .{
+            .what = "with borders",
+            .page =
+            \\<div t=c style="display:inline-flex;flex-direction:column;flex-wrap:wrap;max-height:60px;box-sizing:border-box;border:5px solid"><div t=a style="width:50px;height:20px"></div><div t=b style="width:50px;height:20px"></div><div t=d style="width:50px;height:20px"></div></div>
+            ,
+            .browser = "c=0,0,110,50 | a=5,5,50,20 | b=5,25,50,20 | d=55,5,50,20",
+        },
+        .{
+            .what = "in a box that is as wide as it is",
+            .page =
+            \\<div t=o style="float:left"><div t=c style="display:flex;flex-direction:column;flex-wrap:wrap;max-height:60px;box-sizing:border-box;padding:5px"><div t=a style="width:50px;height:20px"></div><div t=b style="width:50px;height:20px"></div><div t=d style="width:50px;height:20px"></div></div></div>
+            ,
+            .browser = "o=0,0,110,50 | c=0,0,110,50 | a=5,5,50,20 | b=5,25,50,20 | d=55,5,50,20",
+        },
+    });
+}

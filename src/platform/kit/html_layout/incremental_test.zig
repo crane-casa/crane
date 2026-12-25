@@ -4060,7 +4060,7 @@ test "containers in one another cost each level as many layouts as the next, how
         .{ .what = "columns that align them by their baselines", .twenty = 60, .outer = column_by_baseline },
         .{ .what = "the same, each with a height", .twenty = 100, .outer = column_by_baseline, .height = 2000 },
         .{ .what = "a column that does so in a row that goes on below itself", .twenty = 100, .outer = going_on, .inner = column_by_baseline },
-        .{ .what = "columns with something in them that is as wide as they are high", .twenty = 120, .outer = column_by_baseline, .height = 2000, .beside = of_height },
+        .{ .what = "columns with something in them that is as wide as they are high", .twenty = 260, .outer = column_by_baseline, .height = 2000, .beside = of_height },
         .{ .what = "the same in columns that go on beside themselves", .twenty = 100, .outer = wrapping, .height = 2000, .fits = true, .beside = of_height },
     }) |nest| {
         var counts: [3]u64 = undefined;
@@ -4221,6 +4221,36 @@ test "an item beside a collapsed one is measured with that one on its line and w
     try testing.expectEqual(@as(f64, 80), (try f.rect(item)).width);
     try testing.expectEqual(@as(f64, 20), (try f.rect(row)).height);
     // As long, its longest word too, and as high where it stands.
+    f.tree.at(text).text = "XX XXX X";
+    f.mutated(text, .text);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 30), (try f.rect(row)).height);
+    try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
+}
+
+test "an item that was measured at two widths is asked again when a block in it changes, though that is as high as it was where it stands (GitHub #512)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var style = flexbox(.row);
+    style.width = LayoutLength.fixed(100);
+    const row = try f.tree.element(body, "div", style);
+    // 40px are left beside this one, and all of the 100px once it has collapsed.
+    var aside = sized(itemStyle(), 60, 10);
+    aside.visibility = .collapse;
+    aside.flex_shrink = 0;
+    _ = try f.tree.element(row, "p", aside);
+    var fills = itemStyle();
+    fills.flex_grow = 1;
+    fills.flex_basis = LayoutLength.fixed(0);
+    fills.min_width = LayoutLength.fixed(0);
+    const item = try f.tree.element(row, "div", fills);
+    const text = try f.tree.text(try f.tree.element(item, "p", test_tree.block()), "XX X XXX");
+    try f.start();
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 100), (try f.rect(item)).width);
+    try testing.expectEqual(@as(f64, 20), (try f.rect(row)).height);
+    // One line in 100px, as before, and three in 40px.
     f.tree.at(text).text = "XX XXX X";
     f.mutated(text, .text);
     try f.expectWhole();
