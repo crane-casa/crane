@@ -34,6 +34,8 @@ const cases = [_]Case{
     .{ .what = "two are slotted", .inner = "<div><input id=i></div><div><p id=p>x</p></div>", .change = "red(); i.className = 'e'" },
     .{ .what = "a script reads the slotted element's style", .inner = "<div id=i><p id=p>x</p></div>", .change = "red(); getComputedStyle(i).color" },
     .{ .what = "a script reads the style of something in it", .inner = "<div><input id=i><p id=p>x</p></div>", .change = "red(); getComputedStyle(i).color" },
+    .{ .what = "a script asks for the animations of the shadow tree", .inner = "<div><p id=p>x</p></div>", .change = "red(); slot.getRootNode().getAnimations()" },
+    .{ .what = "or of the slot and what is in it", .inner = "<div><p id=p>x</p></div>", .change = "red(); slot.getAnimations({ subtree: true })" },
     .{ .what = "above the slot, whose own does not change, and something in it does", .inner = "<div><p id=p>x</p><input id=i></div>", .change = "slot.getRootNode().host.style.opacity = 0.9; red(); i.className = 'e'" },
     .{ .what = "five thousand others have another class", .inner = "<div>" ++ "${'<b>x</b>'.repeat(5000)}" ++ "</div><div><p id=p>x</p></div>", .change = "for (const b of document.querySelectorAll('b')) b.className = 'e'; red()" },
     .{ .what = "the slot has a style that is nothing to them", .inner = "<div><p id=p>x</p><input id=i></div>", .change = "slot.style.outlineColor = 'red'; i.className = 'e'", .runs = "" },
