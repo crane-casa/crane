@@ -94,7 +94,10 @@ pub fn buildImageCodecs(b: *std.Build, target: std.Build.ResolvedTarget, optimiz
     lib.root_module.addCMacro("XML_STATIC", "1");
     lib.root_module.addCSourceFiles(.{ .root = b.path("src/platform/kit/image_codecs"), .files = &.{ "jpeg.c", "jpeg_vectors.c", "svg.c" }, .flags = &.{"-std=c11"} });
     // The JPEG's vector code once more for the processors that have more of it
-    // (jpeg_kernels_avx2.zig): compiled as Crane's own is, with every check.
+    // (jpeg_kernels_avx2.zig): compiled as Crane's own is, with every check. It
+    // has to say itself that it may lie anywhere in memory: a program under the
+    // thread checker does, and so may one that links Crane's library. The rest of
+    // this archive links the C library, for which Zig makes all code so.
     if (target.result.cpu.arch == .x86_64) {
         var query = target.query;
         query.cpu_features_add.addFeature(@backingInt(std.Target.x86.Feature.avx2));
@@ -102,6 +105,7 @@ pub fn buildImageCodecs(b: *std.Build, target: std.Build.ResolvedTarget, optimiz
             .root_source_file = b.path("src/platform/kit/image_codecs/jpeg_kernels_avx2.zig"),
             .target = b.resolveTargetQuery(query),
             .optimize = optimize,
+            .pic = true,
         }) }));
     }
     lib.root_module.linkLibrary(jpeg_lib);
