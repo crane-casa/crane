@@ -36,6 +36,7 @@ const fetch = @import("fetch");
 const mimesniff = @import("mimesniff");
 const origin_record = @import("../origin_record.zig");
 const image_decodes = @import("../image_decodes.zig");
+const invariant = @import("invariant");
 const tombstones = @import("infra").tombstones;
 const Allocator = std.mem.Allocator;
 const log = std.log.scoped(.available_images);
@@ -258,7 +259,7 @@ pub const Image = struct {
     }
 
     fn destroy(self: *Image) void {
-        std.debug.assert(self.refs == 0 and self.listed == null and self.told == 0);
+        invariant.assert(self.refs == 0 and self.listed == null and self.told == 0, @src());
         self.dropPixels();
         if (self.encoded) |encoded| encoded.release();
         self.allocator.destroy(self);
@@ -565,7 +566,7 @@ pub const Cache = struct {
     /// with ignore-higher-layer-caching SET. The caller keeps its reference.
     /// One that a list has already stays where it is.
     pub fn put(self: *Cache, key: Key, image: *Image) Allocator.Error!void {
-        std.debug.assert(image.refs != 0);
+        invariant.assert(image.refs != 0, @src());
         if (image.listed != null) return;
         if (self.entries.get(key)) |replaced| self.remove(replaced);
         const owned_key = try key.owned(self.allocator);
