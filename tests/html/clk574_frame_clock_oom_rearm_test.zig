@@ -383,16 +383,25 @@ test "clk574: while memory stays out the loop retries the frame clock once per r
     if (event_loop.hasPendingWork()) return error.LoopNeverIdle;
 }
 
-/// A page timer this far ahead: the settled loop's only wake-up of its own.
-const settled_timer_ms: u64 = 200;
+/// A page timer this far ahead: the settled loop's only wake-up of its own. No
+/// machine takes so much time from the thread that it is due before the loop
+/// has chosen how long to wait for it.
+const settled_timer_ms: u64 = 60_000;
 
-/// Each step-4 wait of the loop's turns (EventLoop.before_wait), ns.
+/// A wait that no cap at the refresh interval made: such a one is 17 ms at most.
+const uncapped_ns: u64 = 3 * 17 * std.time.ns_per_ms;
+
+/// Each step-4 wait of the loop's turns (EventLoop.before_wait), ns: how long
+/// the loop is about to wait. One that is long enough is over as it begins,
+/// because its length is all that is asked.
 const Waits = struct {
+    loop: *EventLoop,
     list: [64]u64 = undefined,
     len: usize = 0,
 
     fn record(hook: *anyopaque, wait_ns: u64) void {
         const self: *Waits = @ptrCast(@alignCast(hook));
+        if (wait_ns >= uncapped_ns) self.loop.sink.notify();
         if (self.len == self.list.len) return;
         self.list[self.len] = wait_ns;
         self.len += 1;
@@ -411,7 +420,7 @@ test "clk574: a settled loop with no clock waiting to arm still waits for its wh
     defer browser.deinit();
     try browser.navigateWithOptions(page_url, .window, .{ .skip_load = true });
     const page = browser.current_context orelse return error.NoPage;
-    try page.loadHTML("<!doctype html><body><script>globalThis.fired = false; globalThis.framed = false;</script>", .{ .base_url = page_url });
+    try page.loadHTML("<!doctype html><body><script>globalThis.framed = false;</script>", .{ .base_url = page_url });
     try loop_settle.settle(browser);
     const event_loop = browser.event_loop orelse return error.NoEventLoop;
     // A frame first, so the tab has a clock - settled, with nothing to arm.
@@ -419,23 +428,23 @@ test "clk574: a settled loop with no clock waiting to arm still waits for its wh
     framed.release();
     try loop_settle.settle(browser);
     if (event_loop.frame_clocks.items.len != 1) return error.NoFrameClock;
-    const timer = try browser.evaluateScript(std.fmt.comptimePrint("setTimeout(() => {{ fired = true; }}, {d}); 'ok'", .{settled_timer_ms}));
+    const timer = try browser.evaluateScript(std.fmt.comptimePrint("setTimeout(() => {{}}, {d}); 'ok'", .{settled_timer_ms}));
     timer.release();
-    var waits: Waits = .{};
+    var waits: Waits = .{ .loop = event_loop };
     event_loop.before_wait = .{ .context = &waits, .run = Waits.record };
     defer event_loop.before_wait = null;
-    try loop_settle.settle(browser);
-    const fired = try browser.evaluateScript("fired");
-    defer fired.release();
-    const realm = browser.getRealm() orelse return error.NoRealm;
-    if (!engine.toBoolean(realm, fired.borrow())) return error.TimerNeverFired;
-    // main d26cd8f64 waits 55, 1, 143 and 0.56 ms (the loop's own wake-ups
-    // and then the timer's remaining time; 7 turns). A wait capped at the
-    // refresh interval would be 17 ms at most, every one.
-    const longest_ms = waits.longest() / std.time.ns_per_ms;
-    if (longest_ms < 3 * 17) {
+    // Turns of the loop itself, which wait for its next wake-up: a call that
+    // turns it for a time (runEventLoopBlocking) can lose that time first.
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("a wait longer than the refresh interval")) {
+        if (waits.longest() >= uncapped_ns or waits.len == waits.list.len) break;
+        _ = event_loop.runOnceBlocking(settled_timer_ms);
+    }
+    // main d26cd8f64 waited 55, 1, 143 and 0.56 ms for a timer of 200 ms (the
+    // loop's own wake-ups and then the timer's remaining time; 7 turns).
+    if (waits.longest() < uncapped_ns) {
         for (waits.list[0..waits.len]) |wait| std.debug.print("wait {d} us\n", .{wait / std.time.ns_per_us});
-        std.debug.print("a settled loop's {d} ms timer: the longest wait {d} ms\n", .{ settled_timer_ms, longest_ms });
+        std.debug.print("a settled loop's timer of {d} ms: the longest wait {d} ms\n", .{ settled_timer_ms, waits.longest() / std.time.ns_per_ms });
         return error.WaitCapped;
     }
 }
