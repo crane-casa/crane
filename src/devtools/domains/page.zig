@@ -1494,19 +1494,12 @@ fn runScript(session: *PageSession, bc: *frames.BrowsingContext, main: runtime.C
 /// console as uncaught).
 fn reportToPage(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
     const window: *runtime.Instance = @ptrCast(@alignCast(host orelse return));
-    const extracted: runtime.ErrorInfo = .{
-        .message = info.message,
-        .filename = info.filename,
-        .lineno = info.lineno,
-        .colno = info.colno,
-        .error_value = if (info.error_value == .undefined) null else info.error_value,
-        .muted = info.muted,
-        // The realm whose script threw: a world's new-document script's
-        // exception is that world's, and fires no error event at the page
-        // (engine section 4.2a; lane cdpw's world-scoped error events).
-        .realm = info.realm,
-    };
-    _ = @import("html").report_exception.reportErrorInfo(window, &extracted, .{});
+    const report_exception = @import("html").report_exception;
+    // The realm whose script threw: a world's new-document script's
+    // exception is that world's, and fires no error event at the page
+    // (engine section 4.2a; lane cdpw's world-scoped error events).
+    const extracted = report_exception.errorInfoOf(info, info.realm);
+    _ = report_exception.reportErrorInfo(window, &extracted, .{});
 }
 
 // ============================================================================
