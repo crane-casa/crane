@@ -98,7 +98,8 @@ pub const Font = struct {
     }
 
     /// CSS Fonts 5 3.4: "the adjusted font size to use u is calculated as u = ( m / m′ ) s", m what `font-size-adjust` says and m′ what `face` has. The faces
-    /// have no measure of 水: it is an em, as for the unit `ic` (CSS Values 4 6.1.1).
+    /// have no measure of 水: it is an em, as for the unit `ic` (CSS Values 4 6.1.1). The size is one that an f32 has, as the figure of the font is that
+    /// `from-font` was made of (platform.FontMetrics): so that is the size that the font has without it.
     noinline fn adjusted(style: *const platform.LayoutStyle, face: *const Face) f64 {
         const own: f64 = switch (style.font_size_adjust_by) {
             .ex_height => face.x_height,
@@ -106,7 +107,7 @@ pub const Font = struct {
             .ch_width => @floatFromInt(face.advances['0' - 0x20]),
             .ic_width, .ic_height => units_per_em,
         };
-        return @min(style.font_size * style.font_size_adjust * units_per_em / own, platform.max_layout_length);
+        return @as(f32, @floatCast(@min(style.font_size * style.font_size_adjust * units_per_em / own, platform.max_layout_length)));
     }
 
     pub fn ascent(self: Font) f64 {
