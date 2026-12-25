@@ -122,16 +122,16 @@ const macos_arm64 =
     \\???:?:?: 0x187040f8f in start (/usr/lib/dyld)
     \\
 ;
-/// V8's archive for arm64 Macs without an unwind entry for its functions
-/// (GitHub #51, build 2, never published), as today's crash handler writes
-/// the walk that stands still.
+/// The same program with V8's archive for arm64 Macs in which its functions
+/// have no unwind entry (GitHub #51, build 2, never published): the walk
+/// takes them all for zlib's adler32, and stands still in the first.
 const no_unwind_entries =
     \\Crane crashed unexpectedly!
     \\Stack trace:
-    \\/w/tools/crane.zig:812:5: 0x100edd211 in crashInConsole (crane)
-    \\/w/src/webidl/impls/console.zig:139:23: 0x101b0a4c3 in call_log (crane)
-    \\???:?:?: 0x105631bd3 in __ZN2v88internal13JSArrayBuffer5SetupENS_4base11StrongAliasINS0_13SharedFlagTagEbEE (/w/bin/crane)
-    \\(the frame above 1020 more times)
+    \\/w/tools/crane.zig:821:5: 0x101bd4893 in crashInConsole (crane-nightly)
+    \\/w/src/webidl/impls/console.zig:139:23: 0x1017b669b in call_log (crane-nightly)
+    \\???:?:?: 0x103439d17 in __ZN2v88internal8Builtins17InvokeApiFunctionEPNS0_7IsolateEbNS0_12DirectHandleINS0_20FunctionTemplateInfoEEENS4_INS0_6ObjectEEENS_4base6VectorIKS8_EENS4_INS0_10HeapObjectEEE (/w/bin/crane-nightly)
+    \\(the frame above 1018 more times)
     \\(the walk ended here, after 1024 frames: there may be more)
     \\
 ;

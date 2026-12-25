@@ -790,20 +790,28 @@ noinline fn smokeMergedChecks(values: [4]u8) u8 {
     return sum;
 }
 
-/// The page of `--smoke-crash=script`. Its script calls the console from no
-/// function of its own: the frames of an interpreted call inside another have
-/// one return address, and a trace with several of them would look like one
-/// that stands still.
-pub const smoke_crash_page = "data:text/html,<script>console.log('the panic is in what hears this')</script>";
+/// The page of `--smoke-crash=script`. Its script has the engine's C++ call
+/// the console, as the `toJSON` of what it writes, because of how a walk of
+/// the stack goes (Zig std's StackIterator): by the program's unwind table
+/// until it comes to a function without an entry, then by the frame pointers
+/// to the end. The engine's compiled code has no entry. Where that calls the
+/// console, as for `console.log(1)`, the table is never asked for the
+/// engine's C++, and the trace is whole in a program that describes all of it
+/// wrongly (tests/cli/rel1102_crash_page_test.zig).
+///
+/// The script has no function of its own: the frames of an interpreted call
+/// inside another have one return address, and a trace with several of them
+/// would look like one that stands still.
+pub const smoke_crash_page = "data:text/html,<script>JSON.stringify({toJSON:console.log})</script>";
 
 /// `--smoke-crash=script` (GitHub #1102): a panic below a page's script. The
-/// script calls the console, and what hears the console panics, so the trace
-/// goes from Crane's code through the engine - what it compiled and its C++ -
-/// into Crane's again, down to `main`: the page is run on this thread, as a
-/// dump's is. A fault in how the engine's functions are described to a reader
-/// of the stack shows in such a trace only; the release tool reads it from
-/// every program that it packs (tools/release/smoke.zig `traceProblem`, which
-/// looks for `crashInConsole` by its name).
+/// script has the engine call the console, and what hears the console panics,
+/// so the trace goes from Crane's code through the engine - its C++, what it
+/// compiled, its C++ again - into Crane's, down to `main`: the page is run on
+/// this thread, as a dump's is. A fault in how the engine's functions are
+/// described to a reader of the stack shows in such a trace only; the release
+/// tool reads it from every program that it packs (tools/release/smoke.zig
+/// `traceProblem`, which looks for `crashInConsole` by its name).
 fn smokeCrashInScript(allocator: std.mem.Allocator, options: Options, err_out: *std.Io.Writer) !u8 {
     const browser = try Browser.init(allocator, browser_cli.browserConfigWith(options, null, null));
     defer browser.deinit();
