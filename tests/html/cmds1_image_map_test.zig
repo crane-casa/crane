@@ -5,6 +5,7 @@
 //! measures from the border's edge.
 const std = @import("std");
 const testing = std.testing;
+const engine = @import("engine");
 const interfaces = @import("interfaces");
 const html = @import("html");
 const platform = @import("platform");
@@ -91,6 +92,9 @@ fn pressed() !void {
         const hit = pointer_point.elementAt(document, at) orelse return error.NothingThere;
         // What a debugger asks for (DOM.getNodeForLocation).
         try testing.expectEqual(hit, pointer_point.elementOf(document, at, .all));
+        // The user's input is a task of the event loop's, which keeps what it hands to script.
+        const task = engine.enterNativeFrame(page.browser.agent);
+        defer task.leave();
         mouse.place(.{ .origin = user_input.Weak.of(root), .x = at.x, .y = at.y, .from_viewport = true });
         user_input.pointerMove(&mouse, hit, .{});
         user_input.pointerDown(&mouse, 0, .{});
@@ -122,6 +126,8 @@ fn entered() !void {
         defer testing.allocator.free(focused);
         try testing.expectEqualStrings(id, focused);
         for ([_]bool{ false, true }) |ctrl| {
+            const task = engine.enterNativeFrame(page.browser.agent);
+            defer task.leave();
             const enter: user_input.Key = .{ .key = "Enter", .code = "Enter", .key_code = 13, .text = "\r" };
             user_input.keyDown(&keyboard, document, enter, .{ .ctrl = ctrl });
             user_input.keyUp(&keyboard, document, enter, .{ .ctrl = ctrl });
