@@ -53,7 +53,7 @@ fn aroundAGrid() !void {
         \\itself: null null null null
         \\two as far: the first of the document: a
         \\null for both: b h d f
-        \\no direction: TypeError: Failed to execute 'spatialNavigationSearch' on 'Element': The provided value 'north' is not a valid enum value of type SpatialNavigationDirection.
+        \\no direction: TypeError: Failed to execute 'spatialNavigationSearch' on 'Element': 'north' is not a value of SpatialNavigationDirection.
     );
 }
 
@@ -186,7 +186,7 @@ fn whatIsAnArea() !void {
         \\a new list each time: false
         \\of the shadow tree: #document #document
         \\lengths: 0,1,0
-        \\no such mode: TypeError: Failed to execute 'focusableAreas' on 'Element': Failed to read the 'mode' property from 'FocusableAreasOption': The provided value 'some' is not a valid enum value of type FocusableAreaSearchMode.
+        \\no such mode: TypeError: Failed to execute 'focusableAreas' on 'Element': 'some' is not a value of FocusableAreaSearchMode.
     );
 }
 

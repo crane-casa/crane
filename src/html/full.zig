@@ -231,6 +231,8 @@ pub const platform_state = @import("platform_state.zig");
 pub const layout_reads = @import("layout_reads.zig");
 pub const scrolling = @import("scrolling.zig");
 pub const visible_area = @import("visible_area.zig");
+/// What is next to an element in a direction (GitHub #223).
+pub const spatial_navigation = @import("spatial_navigation.zig");
 
 /// What an object or embed element represents, and its fetch, events and
 /// child navigable (HTML 4.8.6, 4.8.7).

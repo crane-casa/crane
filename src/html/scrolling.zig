@@ -287,6 +287,11 @@ fn distance(position: Align, from: f64, to: f64, start: f64, end: f64, enough: ?
     }
 }
 
+/// "The optimal viewing region" of `element`, a scroll container.
+pub fn viewingRegionOf(element: *Instance) ?Area {
+    return lessPadding(element, portOf(element) orelse return null);
+}
+
 /// `port` less the `scroll-padding` of `element` ("the optimal viewing region",
 /// CSS Scroll Snap 1 4.2).
 fn lessPadding(element: *Instance, port: Area) Area {
