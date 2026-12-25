@@ -207,6 +207,7 @@ pub const Responder = struct {
         // Create Fetch Event and Dispatch step 18: the response's service
         // worker timing info is timingInfo.
         copy.service_worker_timing_info = self.timing;
+        copy.service_worker_source = sourceOf(if (isOpaque(inner)) inner.internal orelse inner else inner);
         // An opaque response's body is its internal response's, which script
         // cannot read (the Response's body is null): it is copied as the
         // associated response is, from Zig.
@@ -255,6 +256,14 @@ pub fn potentialResponse(allocator: Allocator, inner: *const InternalResponse) A
     return copy;
 }
 
+/// What the worker has `response` from, as a DevTools client is told (Blink's FetchResponseData: the source of a Response that
+/// script constructs is unspecified, "fallback-code" in the protocol).
+fn sourceOf(response: *const InternalResponse) InternalResponse.ServiceWorkerSource {
+    if (response.cache_name.len != 0) return .cache_storage;
+    if (response.url_list.items.len == 0) return .script;
+    return if (response.cache_state == .local) .http_cache else .network;
+}
+
 /// A copy of `from`'s response but its body (respondWith() step 10.2.4),
 /// made with `allocator` - the Browser's: it crosses to the fetching thread.
 pub fn copyResponse(allocator: Allocator, from: *const InternalResponse) Allocator.Error!*InternalResponse {
@@ -274,6 +283,7 @@ pub fn copyResponse(allocator: Allocator, from: *const InternalResponse) Allocat
         };
     }
     copy.cache_state = from.cache_state;
+    try copy.setCacheName(from.cache_name);
     copy.range_requested = from.range_requested;
     copy.request_includes_credentials = from.request_includes_credentials;
     copy.timing_allow_passed = from.timing_allow_passed;

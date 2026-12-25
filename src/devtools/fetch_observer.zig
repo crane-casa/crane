@@ -585,7 +585,7 @@ fn responseReceived(context: *anyopaque, request: *const InternalRequest, respon
     const sessions = sessionsWith(side, who.tab, "Network", &buffer);
     if (info) |i| i.response_seen = true;
     if (sessions.len == 0) return;
-    var head = Head.of(side.allocator, response) catch return;
+    var head = Head.answering(side.allocator, request, response) catch return;
     defer head.deinit(side.allocator);
     var id_buffer: [48]u8 = undefined;
     var loader_buffer: [32]u8 = undefined;

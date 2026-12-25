@@ -90,7 +90,7 @@ pub const InternalState = struct {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{ "body", "cached_headers", "cached_headers_generation" });
             runtime.endKnowsFields(InternalState, &.{ "allocator", "response", "own", "headers_guard", "body_pin", "signal", "signal_generation", "signal_pin" });
-            runtime.endKnowsFields(InternalResponse, &.{ "allocator", "response_type", "network_error_cause", "net_error", "http_version", "aborted", "url_list", "status", "status_message", "header_list", "body", "cache_state", "cors_exposed_header_name_list", "range_requested", "request_includes_credentials", "timing_allow_passed", "body_info", "service_worker_timing_info", "redirect_taint", "internal" });
+            runtime.endKnowsFields(InternalResponse, &.{ "allocator", "response_type", "network_error_cause", "net_error", "http_version", "aborted", "url_list", "status", "status_message", "header_list", "body", "cache_state", "cors_exposed_header_name_list", "range_requested", "request_includes_credentials", "timing_allow_passed", "body_info", "service_worker_timing_info", "service_worker_source", "cache_name", "redirect_taint", "internal" });
         }
         const self: *const InternalState = &state._embedded;
         return state.own.body == null and self.signal == null and self.response == &self.own and self.own.holdsNothing();

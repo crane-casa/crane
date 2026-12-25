@@ -121,6 +121,14 @@ pub const InternalResponse = struct {
     /// (Create Fetch Event and Dispatch step 18), null otherwise.
     service_worker_timing_info: ?fetch_timing.ServiceWorkerTimingInfo = null,
 
+    /// What the service worker made it of, where the timing info above is set: engine metadata for a DevTools client (Blink's
+    /// mojom::FetchAPIResponse.response_source).
+    service_worker_source: ServiceWorkerSource = .script,
+
+    /// The name of the cache that the Cache API found it in, which a clone of it has too (Blink's cache_storage_cache_name).
+    /// Empty: none. OWNED when it is not empty.
+    cache_name: []const u8 = "",
+
     /// Redirect taint
     redirect_taint: RedirectTaint = .same_origin,
 
@@ -135,6 +143,8 @@ pub const InternalResponse = struct {
     /// (`applyFilter`), and main fetch's response is unfiltered until a
     /// consumer applies it.
     internal: ?*Self = null,
+
+    pub const ServiceWorkerSource = enum { script, cache_storage, http_cache, network };
 
     const Self = @This();
 
@@ -165,7 +175,7 @@ pub const InternalResponse = struct {
 
     /// Whether it has nothing that `release` would give back.
     pub fn holdsNothing(self: *const Self) bool {
-        return self.url_list.capacity == 0 and self.status_message.len == 0 and self.header_list.entries.capacity == 0 and
+        return self.url_list.capacity == 0 and self.status_message.len == 0 and self.cache_name.len == 0 and self.header_list.entries.capacity == 0 and
             self.cors_exposed_header_name_list.capacity == 0 and self.body == null and self.internal == null;
     }
 
@@ -180,6 +190,7 @@ pub const InternalResponse = struct {
         // The status message is owned whenever it is non-empty - see the
         // field's doc comment.
         if (self.status_message.len > 0) self.allocator.free(self.status_message);
+        if (self.cache_name.len > 0) self.allocator.free(self.cache_name);
 
         self.header_list.deinit();
 
@@ -206,6 +217,13 @@ pub const InternalResponse = struct {
         const copy: []const u8 = if (message.len > 0) try self.allocator.dupe(u8, message) else "";
         if (self.status_message.len > 0) self.allocator.free(self.status_message);
         self.status_message = copy;
+    }
+
+    /// The Cache API found it in the cache `name`, which is copied.
+    pub fn setCacheName(self: *Self, name: []const u8) Allocator.Error!void {
+        const copy: []const u8 = if (name.len > 0) try self.allocator.dupe(u8, name) else "";
+        if (self.cache_name.len > 0) self.allocator.free(self.cache_name);
+        self.cache_name = copy;
     }
 
     /// Apply this response's filter in place, as `applyFilter` does, but
@@ -249,6 +267,8 @@ pub const InternalResponse = struct {
         kept.net_error = self.net_error;
         kept.http_version = self.http_version;
         kept.cache_state = self.cache_state;
+        kept.cache_name = self.cache_name;
+        self.cache_name = "";
         kept.range_requested = self.range_requested;
         kept.request_includes_credentials = self.request_includes_credentials;
         kept.timing_allow_passed = self.timing_allow_passed;
@@ -367,10 +387,12 @@ pub const InternalResponse = struct {
             .timing_allow_passed = self.timing_allow_passed,
             .body_info = self.body_info,
             .service_worker_timing_info = self.service_worker_timing_info,
+            .service_worker_source = self.service_worker_source,
             .redirect_taint = self.redirect_taint,
         };
         initialized = true;
         errdefer new_response.deinit();
+        try new_response.setCacheName(self.cache_name);
 
         // Clone URL list
         for (self.url_list.items) |u| try new_response.addUrl(u);

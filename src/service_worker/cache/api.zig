@@ -317,10 +317,12 @@ fn storedResponseOf(allocator: Allocator, filtered: *const InternalResponse) All
     return out;
 }
 
-/// A response from its record. OWNED.
-fn internalResponseOf(allocator: Allocator, stored: *const records.StoredResponse) !*InternalResponse {
+/// The response of `entry`, from its record. OWNED.
+fn internalResponseOf(allocator: Allocator, entry: *const records.Entry) !*InternalResponse {
+    const stored = &entry.response;
     const response = try InternalResponse.init(allocator);
     errdefer response.deinit();
+    try response.setCacheName(entry.cache_name);
     response.response_type = enumOf(@TypeOf(response.response_type), stored.response_type, .default);
     for (stored.url_list) |url| {
         const copy = try allocator.dupe(u8, url);
@@ -365,8 +367,8 @@ fn wrapNow(realm: runtime.Context, object: *runtime.Instance) !*runtime.Instance
 
 /// "A new Response object associated with response and a new Headers object
 /// whose guard is immutable", in `realm`.
-fn responseObject(realm: runtime.Context, stored: *const records.StoredResponse) !*runtime.Instance {
-    const internal = try internalResponseOf(realm.allocator, stored);
+fn responseObject(realm: runtime.Context, entry: *const records.Entry) !*runtime.Instance {
+    const internal = try internalResponseOf(realm.allocator, entry);
     const object = interfaces.Response.init(realm.allocator, realm) catch |err| {
         internal.deinit();
         return err;
@@ -478,7 +480,7 @@ fn routerMatchSteps(realm: runtime.Context, allocator: Allocator, storage_key: [
     var entry = (storage.routerMatch(browser, allocator, storage_key, cache_name, store_mod.Query.of(&stored)) catch return null) orelse return null;
     defer entry.deinit(allocator);
     // 13.3.3.7.4.2. Its response.
-    return try internalResponseOf(allocator, &entry.response);
+    return try internalResponseOf(allocator, &entry);
 }
 
 // ============================================================================
@@ -1334,14 +1336,14 @@ const PendingCall = struct {
                 const entries = outcome.entries;
                 if (try corpBlocks(realm, entries)) return self.reject(error.TypeError);
                 if (entries.len == 0) return self.resolve(runtime.JSValue.jsUndefined);
-                try self.resolve(runtime.JSValue.fromInstance(try responseObject(realm, &entries[0].response)));
+                try self.resolve(runtime.JSValue.fromInstance(try responseObject(realm, &entries[0])));
             },
             .responses => {
                 const entries = outcome.entries;
                 if (try corpBlocks(realm, entries)) return self.reject(error.TypeError);
                 const values = try realm.allocator.alloc(runtime.JSValue, entries.len);
                 defer realm.allocator.free(values);
-                for (entries, values) |*entry, *value| value.* = runtime.JSValue.fromInstance(try responseObject(realm, &entry.response));
+                for (entries, values) |*entry, *value| value.* = runtime.JSValue.fromInstance(try responseObject(realm, entry));
                 const array = try engine.createFrozenArray(realm, values);
                 defer array.release();
                 try self.resolve(array.borrow());
