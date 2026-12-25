@@ -141,7 +141,8 @@ pub const HostOverrides = struct {
     layout_inputs: ?*u64 = null,
     media: ?Media = null,
     media_owner: Owner = 0,
-    /// navigator.maxTouchPoints (Pointer Events 3).
+    /// navigator.maxTouchPoints (Pointer Events 3): of a touch screen, which
+    /// is all that the user points with then (Media Queries 5 section 7).
     max_touch_points: ?i32 = null,
     touch_owner: Owner = 0,
     /// The emulated device's screen (html.screen_info reads it).
@@ -254,6 +255,7 @@ pub const HostOverrides = struct {
     }
 
     pub fn setMaxTouchPoints(self: *HostOverrides, owner: Owner, points: ?i32) void {
+        self.layoutInputMoved();
         self.max_touch_points = points;
         self.touch_owner = if (points != null) owner else 0;
     }

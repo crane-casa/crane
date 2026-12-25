@@ -8,7 +8,9 @@
 //! box with visibility other than visible or pointer-events: none is not hit (its
 //! descendants still may be), but for an svg element; a point outside an ancestor
 //! scroll container's padding box does not hit what that container clips. A hit
-//! on text or a pseudo-element's box answers its element; the root element
+//! on text or a pseudo-element's box answers the element that it is in the
+//! box of, and on a text of an element without a box (`display: contents`)
+//! before that the text itself. The root element
 //! answers any point in the viewport no box covers (Blink's hit test ends
 //! at the LayoutView, which answers the document element).
 
@@ -21,6 +23,7 @@ const style_mod = @import("style.zig");
 const scroll_mod = @import("scroll.zig");
 const moved_mod = @import("moved.zig");
 const Corners = @import("corners.zig").Corners;
+const Reader = @import("source.zig").Reader;
 
 const Box = box_tree.Box;
 const Index = box_tree.Index;
@@ -308,8 +311,9 @@ const Points = struct {
 };
 
 /// The elements at `point` (in the initial containing block's coordinates),
-/// topmost first, each once: those of `targets`.
-pub fn hit(tree: *const Tree, order: []const Index, point: platform.Point, targets: platform.HitTargets, frame: fragments.Frame, allocator: Allocator, out: *std.ArrayList(platform.LayoutNode)) Allocator.Error!void {
+/// topmost first, each once: those of `targets`. A text comes before its box's
+/// element where that is not the one around it, which has no box then.
+pub fn hit(tree: *const Tree, reader: Reader, order: []const Index, point: platform.Point, targets: platform.HitTargets, frame: fragments.Frame, allocator: Allocator, out: *std.ArrayList(platform.LayoutNode)) Allocator.Error!void {
     const at_origins = try origins(tree, allocator);
     defer allocator.free(at_origins);
     const moved = try shifts(tree, frame, allocator);
@@ -337,18 +341,22 @@ pub fn hit(tree: *const Tree, order: []const Index, point: platform.Point, targe
         const seen = seenFrom(moved, order[i], points.in(order[i]));
         if (!contains(tree, box, at_origins[order[i]], seen)) continue;
         const element = tree.elementOf(order[i]);
-        // (Of one that is there nothing more is to be said.)
-        if (element.id == 0 or has(out.items, element)) continue;
+        if (element.id == 0) continue;
+        const names_itself = box.node_kind == .text and box.node.id != 0 and tree.contents.count() != 0 and reader.parent(box.node).id != element.id;
+        // (Of an element that is there nothing more is to be said.)
+        const is_there = has(out.items, element);
+        if (is_there and !names_itself) continue;
         if (isCutOff(tree, &corners, order[i], at_origins[order[i]], seen)) continue;
         if (clipped(tree, &corners, at_origins, moved, order[i], points)) continue;
         // In one space the nearest is the topmost.
         var at = out.items.len;
-        if (by_box) |all| {
-            const own = &all[order[i]];
-            while (at > 0 and own.isAbove(&places.items[at - 1])) at -= 1;
-            try places.insert(allocator, at, own.*);
+        if (by_box) |all| while (at > 0 and all[order[i]].isAbove(&places.items[at - 1])) : (at -= 1) {};
+        for ([_]?platform.LayoutNode{ if (names_itself) box.node else null, if (is_there) null else element }) |named| {
+            const node = named orelse continue;
+            if (by_box) |all| try places.insert(allocator, at, all[order[i]]);
+            try out.insert(allocator, at, node);
+            at += 1;
         }
-        try out.insert(allocator, at, element);
     }
     if (tree.root != box_tree.none) {
         const root = tree.elementOf(tree.root);

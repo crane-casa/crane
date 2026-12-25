@@ -173,6 +173,11 @@ pub fn textPlace(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNo
     return null;
 }
 
+pub fn measureText(browser: *BrowserPlatform, style: *const platform.LayoutStyle, text: []const u8, advances: []f64) ?platform.TextMeasure {
+    _ = .{ browser, style, text, advances };
+    return null;
+}
+
 pub fn scrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) platform.Point {
     _ = .{ browser, document, node };
     return .{};

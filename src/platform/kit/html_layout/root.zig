@@ -51,6 +51,7 @@ pub const incremental = @import("incremental.zig");
 pub const control_text = @import("control_text.zig");
 pub const moved = @import("moved.zig");
 const sticky = @import("sticky.zig");
+const letters = @import("letters.zig");
 const page_text = @import("page_text.zig");
 pub const verify = @import("verify.zig");
 
@@ -1196,7 +1197,8 @@ pub const Layout = struct {
         self.bringOrder(document, &doc.tree) catch return error.OutOfMemory;
         var hits: std.ArrayList(LayoutNode) = .empty;
         defer hits.deinit(allocator);
-        hit_test.hit(&doc.tree, doc.tree.paint_order.?, point, targets, self.frameOf(document, doc), allocator, &hits) catch return error.OutOfMemory;
+        const src = self.source orelse return allocator.alloc(LayoutNode, 0);
+        hit_test.hit(&doc.tree, .{ .source = src, .scratch = doc.scratch.allocator() }, doc.tree.paint_order.?, point, targets, self.frameOf(document, doc), allocator, &hits) catch return error.OutOfMemory;
         return hits.toOwnedSlice(allocator) catch error.OutOfMemory;
     }
 
@@ -1228,6 +1230,11 @@ pub const Layout = struct {
     noinline fn stick(self: *Layout, doc: *DocumentLayout, frame: fragments.Frame) void {
         doc.stuck_at = .{ doc.epoch, doc.scrolls };
         sticky.stick(&doc.tree, frame, self.allocator) catch {};
+    }
+
+    /// Protocol 6.9 forceLayout: with what is scrolled within what there is now (`frameOf`).
+    pub fn makeCurrent(self: *Layout, document: LayoutNode) void {
+        if (self.ensure(document)) |doc| _ = self.frameOf(document, doc);
     }
 
     noinline fn clampAll(self: *Layout, document: LayoutNode, doc: *DocumentLayout) void {
@@ -1379,6 +1386,12 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
             return text_metrics.metricsOf(family.slice(), generic, request.weight >= 600);
         }
 
+        /// Of no document: nothing is laid out for it.
+        pub fn measureText(browser: *BrowserPlatform, text_style: *const platform.LayoutStyle, text: []const u8, advances: []f64) ?platform.TextMeasure {
+            _ = browser;
+            return letters.measure(text_style, text, advances);
+        }
+
         pub fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: platform.Point, targets: platform.HitTargets, allocator: Allocator) platform.Error![]LayoutNode {
             return layoutOf(browser).hitTest(document, point, targets, allocator);
         }
@@ -1400,7 +1413,7 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
         }
 
         pub fn forceLayout(browser: *BrowserPlatform, document: LayoutNode) void {
-            _ = layoutOf(browser).ensure(document);
+            layoutOf(browser).makeCurrent(document);
         }
 
         pub fn setLayoutSource(browser: *BrowserPlatform, layout_source: platform.LayoutSource) void {
@@ -1426,6 +1439,7 @@ test {
     _ = @import("corners.zig");
     _ = @import("corners_test.zig");
     _ = @import("control_text_test.zig");
+    _ = letters;
     _ = @import("page_text.zig");
     _ = @import("page_text_test.zig");
     _ = @import("inv1_pass_hooks_test.zig");

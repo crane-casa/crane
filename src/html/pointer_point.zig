@@ -124,7 +124,7 @@ pub fn elementOf(document: *Instance, point: Point, targets: platform.HitTargets
     var found: ?*Instance = null;
     for (0..frame_depth) |_| {
         const allocator = current.ctx.allocator;
-        const hits = layout_reads.hitTestOf(current, at.x, at.y, targets, allocator) catch return found;
+        const hits = layout_reads.hitTestOf(current, at.x, at.y, targets, .shown_in, allocator) catch return found;
         defer allocator.free(hits);
         // A frame's root is under its whole viewport.
         const hit = if (hits.len != 0) hits[0] else (if (found == null) null else interfaces.Document.get_documentElement(current) catch null) orelse return found;

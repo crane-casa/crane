@@ -338,7 +338,7 @@ fn parseBypassRule(a: Allocator, token: []const u8) Allocator.Error!?BypassRule 
     return .{ .host = .{ .scheme = scheme, .pattern = pattern, .port = port } };
 }
 
-fn stripBrackets(text: []const u8) []const u8 {
+pub fn stripBrackets(text: []const u8) []const u8 {
     if (text.len >= 2 and text[0] == '[' and text[text.len - 1] == ']') return text[1 .. text.len - 1];
     return text;
 }
@@ -395,7 +395,8 @@ pub fn matchesImplicitRules(target: Target) bool {
     return b[0] == 0xfe and (b[1] & 0xc0) == 0x80;
 }
 
-fn prefixMatches(address: [16]u8, block: [16]u8, prefix: u8) bool {
+/// Whether `address` is in the block of the first `prefix` bits of `block`.
+pub fn prefixMatches(address: [16]u8, block: [16]u8, prefix: u8) bool {
     var bits: u16 = prefix;
     for (address, block) |x, y| {
         if (bits == 0) return true;
@@ -432,10 +433,10 @@ fn wildcardMatch(pattern: []const u8, text: []const u8) bool {
     return p == pattern.len;
 }
 
-const Ip = struct { bytes: [16]u8, is_v4: bool };
+pub const Ip = struct { bytes: [16]u8, is_v4: bool };
 
 /// An IPv4 dotted quad (as an IPv4-mapped address) or an IPv6 literal.
-fn parseIp(text: []const u8) ?Ip {
+pub fn parseIp(text: []const u8) ?Ip {
     if (parseIp4(text)) |v4| {
         // ::ffff:a.b.c.d
         var bytes: [16]u8 = @splat(0);
@@ -444,6 +445,12 @@ fn parseIp(text: []const u8) ?Ip {
         @memcpy(bytes[12..16], &v4);
         return .{ .bytes = bytes, .is_v4 = true };
     }
+    // RFC 4291 2.2.3: the last 32 bits may be a dotted quad, as an IPv4-mapped address is written.
+    if (std.mem.lastIndexOfScalar(u8, text, ':')) |colon| if (parseIp4(text[colon + 1 ..])) |v4| {
+        var buffer: [64]u8 = undefined;
+        const whole = std.fmt.bufPrint(&buffer, "{s}{x}:{x}", .{ text[0 .. colon + 1], std.mem.readInt(u16, v4[0..2], .big), std.mem.readInt(u16, v4[2..4], .big) }) catch return null;
+        return if (parseIp6(whole)) |v6| .{ .bytes = v6, .is_v4 = false } else null;
+    };
     return if (parseIp6(text)) |v6| .{ .bytes = v6, .is_v4 = false } else null;
 }
 

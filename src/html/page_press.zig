@@ -17,8 +17,11 @@
 //! - `selectstart` is fired before the selection is another one, where it was empty or collapsed, and may
 //!   keep it as it was (Selection API; as in Chrome; Firefox fires none for a caret).
 //!
-//! Nothing is selected from a control, from a link or anything else that would be dragged, nor from what
-//! has `user-select: none` (CSS UI 4 6.1), but in an editing host.
+//! Nothing is selected from a control, from a link or anything else that would be dragged, from a canvas or
+//! a video, on which the page draws or shows its own (both browsers: wpt-results/lanes/parse2/evidence/
+//! drag-canvas-focus-chrome-firefox-linux1.txt; WPT selection/canvas-drag.html), nor from what has
+//! `user-select: none` (CSS UI 4 6.1), but in an editing host. And when the page puts the focus somewhere else
+//! while the button is down, the selection follows the pointer no longer.
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -28,6 +31,7 @@ const dom = @import("dom");
 const drag_and_drop = @import("drag_and_drop.zig");
 const editing = @import("execcommand/common.zig");
 const find_in_page = @import("find_in_page.zig");
+const focusing = @import("focus.zig");
 const form_associated = @import("form_associated.zig");
 const inner_text = @import("inner_text.zig");
 const page_text = @import("page_text.zig");
@@ -51,6 +55,8 @@ pub const Hold = struct {
     /// `at` still.
     waits: bool = false,
     at: ?pointer_point.Point,
+    /// Who has the focus from this press on.
+    focused: ?user_input.Weak = null,
 
     /// The pointer has gone to `point` of the page around every frame.
     pub fn move(self: *Hold, point: ?pointer_point.Point) void {
@@ -59,6 +65,12 @@ pub const Hold = struct {
             return;
         }
         const document = self.document.get() orelse return;
+        // The page has given it to a field, say, and the selection with it: it does not come back with the pointer (WPT
+        // selection/textcontrols/focus.html, which all three browsers pass).
+        if (focusing.designatedAreaOf(document) != if (self.focused) |weak| weak.get() else null) {
+            self.by = .nothing;
+            return;
+        }
         const host = if (self.host) |weak| weak.get() orelse return else null;
         const to = placeAt(document, host, point) orelse return;
         const selection = selectionOf(document) orelse return;
@@ -129,6 +141,13 @@ pub const Press = struct {
 /// A button went down on `hit` at `point` of the page around every frame, and the page has left it to the
 /// user agent. What the pointer holds from now on; null where the selection stays as it is.
 pub fn pressed(hit: *Instance, point: ?pointer_point.Point, how: Press) ?Hold {
+    var hold = begun(hit, point, how) orelse return null;
+    // (The press has moved the focus before, and the caret may have, into an editing host.)
+    hold.focused = if (focusing.designatedAreaOf(hold.document.get() orelse return null)) |area| .of(area) else null;
+    return hold;
+}
+
+fn begun(hit: *Instance, point: ?pointer_point.Point, how: Press) ?Hold {
     const host = editing.editingHostOf(hit) catch null;
     if (host == null and (how.is_tap or !startsSelection(hit))) return null;
     const document = (interfaces.Node.get_ownerDocument(hit) catch null) orelse return null;
@@ -171,6 +190,7 @@ fn startsSelection(hit: *Instance) bool {
     var current: ?*Instance = hit;
     while (current) |node| : (current = dom.style.engine.flatTreeParentElement(node)) {
         if (form_associated.isButton(node) or form_associated.isSelect(node) or form_associated.isInput(node)) return false;
+        inline for (.{ "canvas", "video", "audio" }) |name| if (node == hit and form_associated.isElementNamed(node, name)) return false;
         if (node.stateAs(interfaces.HTMLElement.State) != null and (interfaces.HTMLElement.get_draggable(node) catch false)) return false;
     }
     return inner_text.isSelectable(hit);

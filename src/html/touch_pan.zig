@@ -25,6 +25,7 @@
 
 const std = @import("std");
 const runtime = @import("runtime");
+const interfaces = @import("interfaces");
 const css = @import("css");
 const dom = @import("dom");
 const platform = @import("platform");
@@ -127,8 +128,17 @@ pub const Pan = struct {
         self.rail = .of(whole, way);
         self.first = self.ways.only(self.rail.only(way));
         // What is under a finger that goes up comes up with it.
-        self.box = .of(user_scroll.panned(document, target, -self.first.?.x, -self.first.?.y));
+        const box = user_scroll.panned(document, target, -self.first.?.x, -self.first.?.y);
+        self.box = .of(box);
+        dom.scroll_events.gestureBegins(if (box.stateAs(interfaces.Document.State) != null) box else (interfaces.Node.get_ownerDocument(box) catch null) orelse document, box);
         return true;
+    }
+
+    /// The finger has lifted, or is gone.
+    pub fn ends(self: *const Pan) void {
+        if (self.state != .scrolls) return;
+        const box = self.box orelse return;
+        dom.scroll_events.gestureEnds(box.get() orelse return);
     }
 
     /// The finger is at `at`: what it has gone since the last scroll scrolls.

@@ -268,6 +268,8 @@ pub const InternalState = struct {
     screen_y: i32 = 0,
     scroll_x: f64 = 0.0,
     scroll_y: f64 = 0.0,
+    /// How often a script and the user have moved its viewport (dom.window_globals).
+    scrolls: @import("dom").window_globals.Scrolls = .{},
 
     /// V8 global object that this Window IS bound to (for cross-realm support)
     /// When this is set, `instanceToV8` returns this global directly instead of
@@ -436,6 +438,7 @@ pub fn installHooks() void {
         .location = &locationOf,
         .perform_scroll = &performViewportScroll,
         .scroll_position = &scrollPositionOf,
+        .scrolls = &scrollsOf,
         .local_storage = &localStorageOf,
         .session_storage = &sessionStorageOf,
         .has_internal = &windowHasInternal,
@@ -2452,6 +2455,11 @@ fn scrollPositionOf(window: *runtime.Instance) [2]f64 {
     return viewportScroll(getInternal(window) orelse return .{ 0, 0 });
 }
 
+/// dom.window_globals.scrolls.
+fn scrollsOf(window: *runtime.Instance) @import("dom").window_globals.Scrolls {
+    return (getInternal(window) orelse return .{}).scrolls;
+}
+
 /// Move the viewport's scroll position to (`x`, `y`), both finite: through
 /// the renderer, which clamps it to the scrolling area - x to 0 and less on a
 /// page that overflows to the left (CSSOM View 1 window scroll() steps 7-8;
@@ -3439,9 +3447,7 @@ fn scrollViewportTo(instance: *runtime.Instance, left: ?f64, top: ?f64) !runtime
         const y = if (top) |value| normalizeNonFinite(value) else current[1];
         // Steps 7-12: clamped to the scrolling area, and no scroll when the
         // position stays.
-        if (setViewportScroll(internal, x, y)) {
-            if (internal.document) |doc| @import("dom").scroll_events.queueViewportScroll(doc);
-        }
+        if (setViewportScroll(internal, x, y)) scrolled(internal, .script);
     }
     // CSSOM View 3.1 "perform a scroll" steps 3-7: the promise this call
     // returns, resolved with a non-interrupted ScrollResult in a DOM
@@ -3450,16 +3456,24 @@ fn scrollViewportTo(instance: *runtime.Instance, left: ?f64, top: ?f64) !runtime
     return @import("dom").scroll_promises.settled(instance);
 }
 
+/// The viewport was moved, for `by`: it is counted, and its document hears of it.
+fn scrolled(internal: *InternalState, by: @import("dom").window_globals.Scroller) void {
+    switch (by) {
+        .nobody => {},
+        .script => internal.scrolls.script +%= 1,
+        .user => internal.scrolls.user +%= 1,
+    }
+    if (internal.document) |doc| @import("dom").scroll_events.queueViewportScroll(doc);
+}
+
 /// dom.window_globals.perform_scroll: CSSOM View "perform a scroll" of this
 /// window's viewport to (`x`, `y`) - instant, clamped to the scrolling area
 /// as scroll() clamps it (`setViewportScroll`); a window with no viewport
 /// left (closed) keeps its position.
-fn performViewportScroll(window: *runtime.Instance, x: f64, y: f64) void {
+fn performViewportScroll(window: *runtime.Instance, x: f64, y: f64, by: @import("dom").window_globals.Scroller) void {
     const internal = getInternal(window) orelse return;
     if (internal.closed) return;
-    if (setViewportScroll(internal, normalizeNonFinite(x), normalizeNonFinite(y))) {
-        if (internal.document) |doc| @import("dom").scroll_events.queueViewportScroll(doc);
-    }
+    if (setViewportScroll(internal, normalizeNonFinite(x), normalizeNonFinite(y))) scrolled(internal, by);
 }
 
 /// Operation: resizeTo

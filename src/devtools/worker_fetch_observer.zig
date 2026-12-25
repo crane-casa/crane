@@ -387,7 +387,7 @@ fn responseHeadReceived(context: *anyopaque, request: *const InternalRequest, ne
         .requestId = networkIdOf(relay, request, main, &id_buffer),
         .blockedCookies = &.{},
         .headers = .{ .object = headers },
-        .resourceIPAddressSpace = events.addressSpaceOf(network_response.remote_ip),
+        .resourceIPAddressSpace = events.addressSpaceOf(network_response.address_space),
         .statusCode = network_response.status,
     });
 }

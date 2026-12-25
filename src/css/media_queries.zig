@@ -7,8 +7,8 @@
 //!
 //! - Media Queries Level 5: https://drafts.csswg.org/mediaqueries-5/
 //!   (specs/w3c/mediaqueries-5.md) sections 2 (queries, types, features),
-//!   3 (syntax, evaluation, error handling), 4, 5.1, 6.1-6.3, 9, 12 and
-//!   appendix A (the features answered here).
+//!   3 (syntax, evaluation, error handling), 4, 5.1, 5.3, 5.4, 6.1-6.3, 7, 9,
+//!   12 and appendix A (the features answered here).
 //! - CSSOM 4.1 "parse a media query list", 4.2 "serialize a media query list".
 //!
 //! ## Shape
@@ -20,9 +20,9 @@
 //!
 //! ## Choices the specification leaves open (see the tests)
 //!
-//! - A media feature the environment holds no fact for (hover, pointer,
-//!   display-mode, ...) evaluates to unknown - never an invented answer. So
-//!   does a feature name nobody defined (section 3.2).
+//! - A media feature the environment holds no fact for (scan, nav-controls,
+//!   ...) evaluates to unknown - never an invented answer. So does a feature
+//!   name nobody defined (section 3.2).
 //! - "Negative values" of a range feature that is "false in the negative
 //!   range" (width, height, resolution, color, ...) are valid and parsed
 //!   (section 2.4.3); only aspect-ratio (whose <ratio> cannot be negative)
@@ -45,8 +45,8 @@ const Token = tokenizer.Token;
 // ============================================================================
 
 /// What a media query is evaluated against: the facts a headless engine can
-/// state. Everything else a media feature could ask (hover, pointer,
-/// display-mode, ...) has no fact here and is unknown (module doc).
+/// state. Everything else a media feature could ask (scan, nav-controls, ...)
+/// has no fact here and is unknown (module doc).
 pub const MediaValues = struct {
     /// The media type the document is displayed on (section 2.3).
     media_type: enum { screen, print } = .screen,
@@ -75,6 +75,12 @@ pub const MediaValues = struct {
     dynamic_range: enum { standard, high } = .standard,
     prefers_reduced_data: enum { no_preference, reduce } = .no_preference,
     scripting: enum { none, initial_only, enabled } = .enabled,
+    /// What the user has to point with (section 7): a mouse, which hovers and
+    /// is a fine pointer, or a touch screen, which does not and is a coarse one.
+    /// It is the only one, so that `any-hover` and `any-pointer` say the same.
+    pointing: enum { mouse, touch } = .mouse,
+    /// Whether the tab's page has the whole screen (section 4.9).
+    fullscreen: bool = false,
     /// The initial value of `font-size`: what `em`, `rem`, `ex` and `ch` are
     /// relative to in a query (section 1.3).
     font_size: f64 = 16,
@@ -173,6 +179,15 @@ pub const FeatureId = enum {
     dynamic_range,
     prefers_reduced_data,
     scripting,
+    hover,
+    any_hover,
+    pointer,
+    any_pointer,
+    display_mode,
+    update,
+    overflow_block,
+    overflow_inline,
+    grid,
     webkit_device_pixel_ratio,
 
     /// Section 2.4.1: a "range" feature (min-/max- prefixes, range context).
@@ -195,7 +210,7 @@ pub const FeatureId = enum {
         };
     }
 
-    const Category = enum { none, length, ratio, resolution, integer, number, keyword };
+    const Category = enum { none, length, ratio, resolution, integer, number, keyword, flag };
 
     fn category(id: FeatureId) Category {
         return switch (id) {
@@ -216,7 +231,16 @@ pub const FeatureId = enum {
             .dynamic_range,
             .prefers_reduced_data,
             .scripting,
+            .hover,
+            .any_hover,
+            .pointer,
+            .any_pointer,
+            .display_mode,
+            .update,
+            .overflow_block,
+            .overflow_inline,
             => .keyword,
+            .grid => .flag,
         };
     }
 };
@@ -423,8 +447,10 @@ fn evalBoolean(id: FeatureId, values: *const MediaValues) Tri {
         },
         .resolution, .number => return Tri.fromBool(values.resolution != 0),
         .integer => return Tri.fromBool(integerFact(id, values) != 0),
+        // Section 5.3: no screen of Crane's is a grid of letters.
+        .flag => return .f,
         .keyword => {
-            // `none` (forced-colors, scripting) and `no-preference`
+            // `none` (forced-colors, scripting, hover) and `no-preference`
             // (prefers-reduced-motion, prefers-contrast; sections 12.1, 12.3
             // "evaluates as false in the boolean context") are the false
             // values; orientation and prefers-color-scheme have none.
@@ -472,6 +498,14 @@ fn compare(id: FeatureId, op: Op, value: *const Value, values: *const MediaValue
                 else => return .u,
             };
             return Tri.fromBool(relation(op, integerFact(id, values), v));
+        },
+        .flag => {
+            // "The <mq-boolean> value type is an <integer> with the value 0 or
+            // 1. Any other integer value is invalid. Note that -0 is always
+            // equivalent to 0 in CSS" (section 1.3).
+            if (op != .eq or value.* != .number or !value.number.is_integer) return .u;
+            const given = value.number.value;
+            return if (given == 0) .t else if (given == 1) .f else .u;
         },
         .number => {
             // -webkit-device-pixel-ratio: a non-negative <number>.
@@ -590,6 +624,20 @@ fn keywordFact(id: FeatureId, values: *const MediaValues) []const u8 {
             .initial_only => "initial-only",
             .enabled => "enabled",
         },
+        .hover, .any_hover => switch (values.pointing) {
+            .mouse => "hover",
+            .touch => "none",
+        },
+        .pointer, .any_pointer => switch (values.pointing) {
+            .mouse => "fine",
+            .touch => "coarse",
+        },
+        .display_mode => if (values.fullscreen) "fullscreen" else "browser",
+        // Paper is written once, and has pages: Chrome says so of an emulated
+        // print medium too.
+        .update => if (values.media_type == .print) "none" else "fast",
+        .overflow_block => if (values.media_type == .print) "paged" else "scroll",
+        .overflow_inline => if (values.media_type == .print) "none" else "scroll",
         else => invariant.fail(@src(), "only keyword features reach this"),
     };
 }
@@ -613,7 +661,8 @@ fn keywordMatches(id: FeatureId, values: *const MediaValues, k: []const u8) bool
     };
 }
 
-/// The value syntax of a discrete feature (sections 4.4, 6.4-6.6, 9.1, 12).
+/// The value syntax of a discrete feature (sections 4.4-4.6, 4.9, 5.4, 6.4-6.6,
+/// 7, 9.1, 12).
 fn keywordValues(id: FeatureId) []const []const u8 {
     return switch (id) {
         .orientation => &.{ "portrait", "landscape" },
@@ -627,6 +676,14 @@ fn keywordValues(id: FeatureId) []const []const u8 {
         .dynamic_range => &.{ "standard", "high" },
         .prefers_reduced_data => &.{ "no-preference", "reduce" },
         .scripting => &.{ "none", "initial-only", "enabled" },
+        .hover, .any_hover => &.{ "none", "hover" },
+        .pointer, .any_pointer => &.{ "none", "coarse", "fine" },
+        // (`application`, of a page that is installed as a program, is in the
+        // text alone: no browser knows it.)
+        .display_mode => &.{ "fullscreen", "standalone", "minimal-ui", "browser", "picture-in-picture" },
+        .update => &.{ "none", "slow", "fast" },
+        .overflow_block => &.{ "none", "scroll", "paged" },
+        .overflow_inline => &.{ "none", "scroll" },
         else => invariant.fail(@src(), "only keyword features reach this"),
     };
 }
@@ -754,6 +811,15 @@ const feature_table = [_]struct { []const u8, FeatureId }{
     // unless CDP Emulation.setEmulatedMedia emulates it.
     .{ "prefers-reduced-data", .prefers_reduced_data },
     .{ "scripting", .scripting },
+    .{ "hover", .hover },
+    .{ "any-hover", .any_hover },
+    .{ "pointer", .pointer },
+    .{ "any-pointer", .any_pointer },
+    .{ "display-mode", .display_mode },
+    .{ "update", .update },
+    .{ "overflow-block", .overflow_block },
+    .{ "overflow-inline", .overflow_inline },
+    .{ "grid", .grid },
     .{ "-webkit-device-pixel-ratio", .webkit_device_pixel_ratio },
     // Range features MQ5 defines that the environment has no fact for:
     // known only so that `(min-...)` in the boolean form is a syntax error.
@@ -2029,13 +2095,74 @@ test "scripting (section 9.1)" {
     try expectT("(scripting: ENABLED)");
 }
 
+test "what the user points with (section 7): a mouse, or a touch screen alone" {
+    for ([_][2][]const u8{ .{ "hover", "none" }, .{ "any-hover", "none" } }) |names| {
+        var buf: [96]u8 = undefined;
+        try expectT(try std.fmt.bufPrint(&buf, "({s})", .{names[0]}));
+        try expectT(try std.fmt.bufPrint(&buf, "({s}: hover)", .{names[0]}));
+        try expectF(try std.fmt.bufPrint(&buf, "({s}: none)", .{names[0]}));
+        try expectMatch(try std.fmt.bufPrint(&buf, "({s})", .{names[0]}), .{ .pointing = .touch }, false);
+        try expectMatch(try std.fmt.bufPrint(&buf, "({s}: hover)", .{names[0]}), .{ .pointing = .touch }, false);
+        try expectMatch(try std.fmt.bufPrint(&buf, "({s}: none)", .{names[0]}), .{ .pointing = .touch }, true);
+    }
+    for ([_][]const u8{ "pointer", "any-pointer" }) |name| {
+        var buf: [96]u8 = undefined;
+        try expectT(try std.fmt.bufPrint(&buf, "({s})", .{name}));
+        try expectT(try std.fmt.bufPrint(&buf, "({s}: fine)", .{name}));
+        try expectF(try std.fmt.bufPrint(&buf, "({s}: coarse)", .{name}));
+        try expectT(try std.fmt.bufPrint(&buf, "not ({s}: none)", .{name}));
+        try expectMatch(try std.fmt.bufPrint(&buf, "({s})", .{name}), .{ .pointing = .touch }, true);
+        try expectMatch(try std.fmt.bufPrint(&buf, "({s}: coarse)", .{name}), .{ .pointing = .touch }, true);
+        try expectMatch(try std.fmt.bufPrint(&buf, "({s}: fine)", .{name}), .{ .pointing = .touch }, false);
+    }
+    // No value of theirs, and no range.
+    for ([_][]const u8{ "(hover: fine)", "(pointer: hover)", "(hover: 1)", "(min-hover: hover)", "(hover = hover)" }) |text| {
+        var buf: [96]u8 = undefined;
+        try expectF(text);
+        try expectF(try std.fmt.bufPrint(&buf, "not {s}", .{text}));
+    }
+}
+
+test "how the page is shown: display-mode (4.9), update (5.4), overflow-block and -inline (4.5, 4.6), grid (5.3)" {
+    try expectT("(display-mode)");
+    try expectT("(display-mode: browser)");
+    try expectF("(display-mode: standalone)");
+    try expectT("not (display-mode: standalone)");
+    try expectMatch("(display-mode: fullscreen)", .{ .fullscreen = true }, true);
+    try expectMatch("(display-mode: browser)", .{ .fullscreen = true }, false);
+    try expectF("not (display-mode: random)");
+    for ([_]struct { []const u8, bool, bool }{
+        // On a screen, and on paper.
+        .{ "(update)", true, false },
+        .{ "(update: fast)", true, false },
+        .{ "(update: none)", false, true },
+        .{ "(overflow-block)", true, true },
+        .{ "(overflow-block: scroll)", true, false },
+        .{ "(overflow-block: paged)", false, true },
+        .{ "(overflow-inline)", true, false },
+        .{ "(overflow-inline: scroll)", true, false },
+        .{ "(overflow-inline: none)", false, true },
+        .{ "(grid)", false, false },
+        .{ "(grid: 0)", true, true },
+        .{ "(grid: -0)", true, true },
+        .{ "(grid: 1)", false, false },
+        .{ "not (grid: 1)", true, true },
+        .{ "not (grid: 2)", false, false },
+        .{ "not (grid: 0.0)", false, false },
+        .{ "not (min-grid: 0)", false, false },
+        .{ "not (grid >= 0)", false, false },
+    }) |row| {
+        const text, const screen, const print = row;
+        try expectMatch(text, .{}, screen);
+        try expectMatch(text, .{ .media_type = .print }, print);
+    }
+}
+
 test "features the environment has no fact for are unknown (section 3.2)" {
     for ([_][]const u8{
-        "hover",             "any-hover",           "pointer",                      "any-pointer",
-        "display-mode",      "update",              "overflow-block",               "overflow-inline",
-        "grid",              "scan",                "environment-blending",         "nav-controls",
-        "video-color-gamut", "video-dynamic-range", "horizontal-viewport-segments", "vertical-viewport-segments",
-        "ua-color-scheme",   "device-posture",      "made-up-feature",
+        "scan",                "environment-blending",         "nav-controls",               "video-color-gamut",
+        "video-dynamic-range", "horizontal-viewport-segments", "vertical-viewport-segments", "ua-color-scheme",
+        "device-posture",      "made-up-feature",
     }) |name| {
         var buf: [96]u8 = undefined;
         // Boolean form: unknown, so false and its negation false.
@@ -2051,47 +2178,47 @@ test "features the environment has no fact for are unknown (section 3.2)" {
         const negated_valued = try std.fmt.bufPrint(&buf4, "not ({s}: hover)", .{name});
         try expectF(negated_valued);
     }
-    try expectSerialized("(hover: hover)", "(hover: hover)");
+    try expectSerialized("(scan: progressive)", "(scan: progressive)");
     // ... but Kleene logic lets a known term decide.
-    try expectT("(hover) or (color)");
-    try expectF("(hover) and (color)");
+    try expectT("(scan) or (color)");
+    try expectF("(scan) and (color)");
 }
 
 test "three-valued logic (section 3.1)" {
     // not (unknown) is unknown, which is false at the top.
-    try expectF("(hover)");
-    try expectF("not (hover)");
-    try expectF("not (not (hover))");
+    try expectF("(scan)");
+    try expectF("not (scan)");
+    try expectF("not (not (scan))");
     // unknown or true is true; unknown and false is false.
-    try expectT("(width) or (hover)");
-    try expectT("(hover) or (width)");
-    try expectF("(hover) or (width < 1px)");
-    try expectF("(hover) and (width)");
-    try expectF("(hover) and (width < 1px)");
-    try expectF("(width < 1px) and (hover)");
-    try expectF("(width < 1px) or (hover)");
+    try expectT("(width) or (scan)");
+    try expectT("(scan) or (width)");
+    try expectF("(scan) or (width < 1px)");
+    try expectF("(scan) and (width)");
+    try expectF("(scan) and (width < 1px)");
+    try expectF("(width < 1px) and (scan)");
+    try expectF("(width < 1px) or (scan)");
     // Negation of the Kleene results.
-    try expectT("not ((hover) and (width < 1px))"); // not false
-    try expectF("not ((hover) or (width))"); // not true
-    try expectF("not ((hover) or (width < 1px))"); // not unknown
-    try expectF("not ((hover) and (width))"); // not unknown
+    try expectT("not ((scan) and (width < 1px))"); // not false
+    try expectF("not ((scan) or (width))"); // not true
+    try expectF("not ((scan) or (width < 1px))"); // not unknown
+    try expectF("not ((scan) and (width))"); // not unknown
     try expectT("not ((width < 1px) or (height < 1px))");
     // Nested conditions.
     try expectT("not (not (width))");
-    try expectT("((width) and (height)) or (hover)");
-    try expectT("(hover) or ((width) and (height))");
-    try expectF("(hover) and ((width) and (height))");
+    try expectT("((width) and (height)) or (scan)");
+    try expectT("(scan) or ((width) and (height))");
+    try expectF("(scan) and ((width) and (height))");
     try expectT("(not (width < 1px))");
     try expectT("(not (width < 1px)) and (height)");
     try expectT("(width) and (height) and (color)");
     try expectF("(width) and (height) and (width < 1px)");
     try expectT("(width < 1px) or (height < 1px) or (color)");
-    try expectF("(width < 1px) or (height < 1px) or (hover)");
+    try expectF("(width < 1px) or (height < 1px) or (scan)");
     // The media type and an unknown condition: type decides when false.
-    try expectF("screen and (hover)");
-    try expectF("not screen and (hover)"); // not unknown
-    try expectT("not print and (hover)"); // not (false and unknown)
-    try expectF("print and (hover)");
+    try expectF("screen and (scan)");
+    try expectF("not screen and (scan)"); // not unknown
+    try expectT("not print and (scan)"); // not (false and unknown)
+    try expectF("print and (scan)");
     // General enclosed: unknown.
     try expectF("foo(bar)");
     try expectF("not foo(bar)");
