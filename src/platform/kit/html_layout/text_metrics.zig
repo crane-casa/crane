@@ -1,7 +1,8 @@
 //! T1 text metrics (tmp/plans/geo-design.md section 4): a run's advance is
 //! the sum of per-character advances from a table per font face, scaled by
-//! the font size, plus letter-spacing and word-spacing. No font data is read
-//! at run time and no shaping is done (no kerning, ligatures or combining):
+//! the font size, plus what the face has between two letters
+//! (font_kerning.zig), letter-spacing and word-spacing. No font data is read
+//! at run time and no other shaping is done (no ligatures or combining):
 //! T2 (geo5) reads the first available font's own advances instead.
 //!
 //! The faces are the ones Chrome for Testing on Linux lands on for its
@@ -14,7 +15,10 @@
 //! and its hhea ascender, descender and line gap, in units of 1/2048 em,
 //! read from the font files (Liberation fonts 2.x: SIL Open Font License
 //! 1.1; DejaVu fonts: the Bitstream Vera license) with a script kept in no
-//! commit (tmp/geo2/font_metrics.py) - numbers, not font data. `Ahem` is
+//! commit (tmp/geo2/font_metrics.py) - numbers, not font data. (The soft
+//! hyphen's is 0: `isZeroWidth`.) font_advances.zig has the same numbers for
+//! the letters past U+00FF, and for the punctuation and the signs that prose
+//! is written with (GitHub #1204). `Ahem` is
 //! exact: every glyph 1 em, ascent 0.8 em, descent 0.2 em (WPT's own test
 //! font), so a page set in it measures with no font error at all.
 //!
@@ -27,6 +31,8 @@
 
 const std = @import("std");
 const platform = @import("platform");
+const font_advances = @import("font_advances.zig");
+const font_kerning = @import("font_kerning.zig");
 
 pub const units_per_em: f64 = 2048;
 
@@ -42,6 +48,11 @@ pub const Face = struct {
     average: u16,
     widest: u16,
     advances: [224]u16,
+    /// Those of the characters past U+00FF, and of the face that has them where this one has not.
+    past: *const font_advances.Advances = &.{},
+    instead: *const font_advances.Advances = &.{},
+    /// What stands between two letters beside their advances.
+    kerning: *const font_kerning.Kerning = &.{},
     /// Every glyph is 1 em wide (Ahem).
     square: bool = false,
 };
@@ -102,22 +113,83 @@ pub const Font = struct {
         return @as(f64, @floatFromInt(unitsOf(self.face, cp))) * self.size / units_per_em;
     }
 
-    /// The width of `text` (UTF-8): its code points' advances, with
-    /// letter-spacing after each and word-spacing after each space (CSS Text
-    /// 3 8.1, 8.2). Bytes that are not UTF-8 count one replacement each.
+    /// What stands between `first` and `second` beside their advances, where they are next to one another.
+    pub fn between(self: Font, first: u21, second: u21) f64 {
+        return @as(f64, @floatFromInt(self.face.kerning.between(first, second))) * self.size / units_per_em;
+    }
+
+    /// The width of `text` (UTF-8): its code points' advances and what the face
+    /// has between two of them, with letter-spacing after each and word-spacing
+    /// after each space (CSS Text 3 8.1, 8.2). What has no width of its own is
+    /// no letter: it has no spacing, and does not come between two others.
+    /// Bytes that are not UTF-8 count one replacement each.
     pub fn width(self: Font, text: []const u8) f64 {
-        var total: f64 = 0;
+        return self.widthOf(text, true);
+    }
+
+    /// The width of `text` where a space is no letter of a pair: Blink measures
+    /// the options of a drop-down select word by word (CachingWordShaper), and
+    /// no other text of a layout.
+    pub fn widthInWords(self: Font, text: []const u8) f64 {
+        return self.widthOf(text, false);
+    }
+
+    fn widthOf(self: Font, text: []const u8, comptime spaces_pair: bool) f64 {
+        var units: i64 = 0;
+        var letters: usize = 0;
+        var spaces: usize = 0;
+        var before: u21 = 0;
         var i: usize = 0;
         while (i < text.len) {
-            const len = std.unicode.utf8ByteSequenceLength(text[i]) catch 1;
-            const cp: u21 = if (i + len <= text.len) (std.unicode.utf8Decode(text[i .. i + len]) catch 0xFFFD) else 0xFFFD;
-            i += if (i + len <= text.len) len else 1;
-            total += self.advance(cp) + self.letter_spacing;
-            if (cp == ' ' or cp == 0xA0) total += self.word_spacing;
+            const cp = decoded(text, &i);
+            const own = unitsOf(self.face, cp);
+            if (own == 0) continue;
+            units += own;
+            if (spaces_pair or cp != ' ') units += self.face.kerning.between(before, cp);
+            letters += 1;
+            if (cp == ' ' or cp == 0xA0) spaces += 1;
+            before = if (!spaces_pair and cp == ' ') 0 else cp;
         }
-        return total;
+        return @as(f64, @floatFromInt(units)) * self.size / units_per_em + @as(f64, @floatFromInt(letters)) * self.letter_spacing + @as(f64, @floatFromInt(spaces)) * self.word_spacing;
     }
 };
+
+/// The character of `text` at `at.*`, which goes on to the next one: U+FFFD for a byte that is no UTF-8.
+fn decoded(text: []const u8, at: *usize) u21 {
+    const first = text[at.*];
+    var len: usize = 1;
+    defer at.* += len;
+    if (first < 0x80) return first;
+    const said = std.unicode.utf8ByteSequenceLength(first) catch return 0xFFFD;
+    if (at.* + said > text.len) return 0xFFFD;
+    len = said;
+    return std.unicode.utf8Decode(text[at.*..][0..len]) catch 0xFFFD;
+}
+
+/// The first and the last letter of `text`, for what stands between it and its neighbours; 0 for none.
+pub fn ends(text: []const u8) [2]u21 {
+    if (text.len == 0) return .{ 0, 0 };
+    var at: usize = 0;
+    const first = decoded(text, &at);
+    var last = text.len - 1;
+    while (last != 0 and text[last] & 0xC0 == 0x80) last -= 1;
+    return .{ first, decoded(text, &last) };
+}
+
+/// The first letter of `text`, which has one, in bytes: a code point with the
+/// marks that stand on it, between which there is no place for a caret or a line
+/// break. (The grapheme clusters of Unicode Standard Annex 29 are more than that:
+/// an emoji of several people is one.)
+pub fn letterLength(text: []const u8) usize {
+    var at: usize = 0;
+    while (at < text.len) {
+        var next = at;
+        const cp = decoded(text, &next);
+        if (at > 0 and !isZeroWidth(cp)) break;
+        at = next;
+    }
+    return at;
+}
 
 /// CSS Text 3 2.1's text-transform, for ASCII letters (APPROXIMATION: the
 /// full Unicode mappings change few widths): `data` itself for none, else a
@@ -143,15 +215,26 @@ pub fn transformed(allocator: std.mem.Allocator, data: []const u8, transform: pl
 fn unitsOf(face: *const Face, cp: u21) u16 {
     if (face.square) return if (isZeroWidth(cp)) 0 else 2048;
     if (cp >= 0x20 and cp <= 0xFF) return face.advances[cp - 0x20];
+    if (font_advances.of(face.past, face.instead, cp)) |units| return units;
     if (isZeroWidth(cp)) return 0;
     if (isWide(cp)) return 2048;
     // Anything else: the face's lowercase 'n', a typical letter.
     return face.advances['n' - 0x20];
 }
 
-/// Combining marks and format characters advance nothing.
+/// Combining marks advance nothing: they stand over the letter before them. (Those of Latin, Greek and Cyrillic, Hebrew, Arabic, Thai and Hindi;
+/// the ones of other scripts are as wide as a letter, APPROXIMATION.) Nor does what nobody sees, Unicode's default ignorable characters:
+/// joiners, the marks of a direction, variation selectors, and a soft hyphen but where a line ends at it, which none does here.
 fn isZeroWidth(cp: u21) bool {
-    return (cp >= 0x0300 and cp <= 0x036F) or cp == 0x200B or cp == 0x200C or cp == 0x200D or cp == 0xFEFF or (cp >= 0xFE00 and cp <= 0xFE0F);
+    return switch (cp) {
+        0x0300...0x036F, 0x0483...0x0489, 0x1AB0...0x1AFF, 0x1DC0...0x1DFF, 0x20D0...0x20F0, 0xFE20...0xFE2F => true,
+        0x0591...0x05BD, 0x05BF, 0x05C1...0x05C2, 0x05C4...0x05C5, 0x05C7 => true,
+        0x0610...0x061A, 0x064B...0x065F, 0x0670, 0x06D6...0x06DC, 0x06DF...0x06E4, 0x06E7...0x06E8, 0x06EA...0x06ED => true,
+        0x0E31, 0x0E34...0x0E3A, 0x0E47...0x0E4E => true,
+        0x0900...0x0902, 0x093A, 0x093C, 0x0941...0x0948, 0x094D, 0x0951...0x0957, 0x0962...0x0963 => true,
+        0x00AD, 0x061C, 0x200B...0x200F, 0x202A...0x202E, 0x2060...0x206F, 0xFE00...0xFE0F, 0xFEFF, 0xFFF0...0xFFF8, 0xFFFC, 0xE0000...0xE0FFF => true,
+        else => false,
+    };
 }
 
 /// CJK and full-width forms (East Asian Wide/Fullwidth's main blocks): 1 em.
@@ -220,13 +303,16 @@ pub const liberation_serif: Face = .{
         1024, 1024, 682,  797,  569,  1024, 1024, 1479, 1024, 1024, 909,  983,  410,  983,  1108, 0,
         0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
         0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
-        512,  682,  1024, 1024, 1024, 1024, 410,  1024, 682,  1556, 565,  1024, 1155, 682,  1556, 1024,
+        512,  682,  1024, 1024, 1024, 1024, 410,  1024, 682,  1556, 565,  1024, 1155, 0,    1556, 1024,
         819,  1124, 614,  614,  682,  1180, 928,  682,  682,  614,  635,  1024, 1536, 1536, 1536, 909,
         1479, 1479, 1479, 1479, 1479, 1479, 1821, 1366, 1251, 1251, 1251, 1251, 682,  682,  682,  682,
         1479, 1479, 1479, 1479, 1479, 1479, 1479, 1155, 1479, 1479, 1479, 1479, 1479, 1479, 1139, 1024,
         909,  909,  909,  909,  909,  909,  1366, 909,  909,  909,  909,  909,  569,  569,  569,  569,
         1024, 1024, 1024, 1024, 1024, 1024, 1024, 1124, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024,
     },
+    .past = &font_advances.liberation_serif,
+    .instead = &font_advances.dejavu_sans,
+    .kerning = &font_kerning.liberation_serif,
 };
 
 pub const liberation_serif_bold: Face = .{
@@ -244,13 +330,16 @@ pub const liberation_serif_bold: Face = .{
         1139, 1139, 909,  797,  682,  1139, 1024, 1479, 1024, 1024, 909,  807,  451,  807,  1065, 0,
         0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
         0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
-        512,  682,  1024, 1024, 1024, 1024, 451,  1024, 682,  1530, 614,  1024, 1167, 682,  1530, 1024,
+        512,  682,  1024, 1024, 1024, 1024, 451,  1024, 682,  1530, 614,  1024, 1167, 0,    1530, 1024,
         819,  1124, 614,  614,  682,  1180, 1106, 683,  682,  614,  676,  1024, 1536, 1536, 1536, 1024,
         1479, 1479, 1479, 1479, 1479, 1479, 2048, 1479, 1366, 1366, 1366, 1366, 797,  797,  797,  797,
         1479, 1479, 1593, 1593, 1593, 1593, 1593, 1167, 1593, 1479, 1479, 1479, 1479, 1479, 1251, 1139,
         1024, 1024, 1024, 1024, 1024, 1024, 1479, 909,  909,  909,  909,  909,  569,  569,  569,  569,
         1024, 1139, 1024, 1024, 1024, 1024, 1024, 1124, 1024, 1139, 1139, 1139, 1139, 1024, 1139, 1024,
     },
+    .past = &font_advances.liberation_serif_bold,
+    .instead = &font_advances.dejavu_sans_bold,
+    .kerning = &font_kerning.liberation_serif_bold,
 };
 
 pub const liberation_sans: Face = .{
@@ -268,13 +357,16 @@ pub const liberation_sans: Face = .{
         1139, 1139, 682,  1024, 569,  1139, 1024, 1479, 1024, 1024, 1024, 684,  532,  684,  1196, 0,
         0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
         0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
-        569,  682,  1139, 1139, 1139, 1139, 532,  1139, 682,  1509, 758,  1139, 1196, 682,  1509, 1131,
+        569,  682,  1139, 1139, 1139, 1139, 532,  1139, 682,  1509, 758,  1139, 1196, 0,    1509, 1131,
         819,  1124, 682,  682,  682,  1180, 1100, 682,  682,  682,  748,  1139, 1708, 1708, 1708, 1251,
         1366, 1366, 1366, 1366, 1366, 1366, 2048, 1479, 1366, 1366, 1366, 1366, 569,  569,  569,  569,
         1479, 1479, 1593, 1593, 1593, 1593, 1593, 1196, 1593, 1479, 1479, 1479, 1479, 1366, 1366, 1251,
         1139, 1139, 1139, 1139, 1139, 1139, 1821, 1024, 1139, 1139, 1139, 1139, 569,  569,  569,  569,
         1139, 1139, 1139, 1139, 1139, 1139, 1139, 1124, 1251, 1139, 1139, 1139, 1139, 1024, 1139, 1024,
     },
+    .past = &font_advances.liberation_sans,
+    .instead = &font_advances.dejavu_sans,
+    .kerning = &font_kerning.liberation_sans,
 };
 
 pub const liberation_sans_bold: Face = .{
@@ -292,13 +384,16 @@ pub const liberation_sans_bold: Face = .{
         1251, 1251, 797,  1139, 682,  1251, 1139, 1593, 1139, 1139, 1024, 797,  573,  797,  1196, 0,
         0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
         0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
-        569,  682,  1139, 1139, 1139, 1139, 573,  1139, 682,  1509, 758,  1139, 1196, 682,  1509, 1131,
+        569,  682,  1139, 1139, 1139, 1139, 573,  1139, 682,  1509, 758,  1139, 1196, 0,    1509, 1131,
         819,  1124, 682,  682,  682,  1180, 1139, 682,  682,  682,  748,  1139, 1708, 1708, 1708, 1251,
         1479, 1479, 1479, 1479, 1479, 1479, 2048, 1479, 1366, 1366, 1366, 1366, 569,  569,  569,  569,
         1479, 1479, 1593, 1593, 1593, 1593, 1593, 1196, 1593, 1479, 1479, 1479, 1479, 1366, 1366, 1251,
         1139, 1139, 1139, 1139, 1139, 1139, 1821, 1139, 1139, 1139, 1139, 1139, 569,  569,  569,  569,
         1251, 1251, 1251, 1251, 1251, 1251, 1251, 1124, 1251, 1251, 1251, 1251, 1251, 1139, 1251, 1139,
     },
+    .past = &font_advances.liberation_sans_bold,
+    .instead = &font_advances.dejavu_sans_bold,
+    .kerning = &font_kerning.liberation_sans_bold,
 };
 
 pub const liberation_mono: Face = .{
@@ -316,13 +411,15 @@ pub const liberation_mono: Face = .{
         1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 0,
         0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
         0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
-        1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229,
+        1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 0,    1229, 1229,
         1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229,
         1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229,
         1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229,
         1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229,
         1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229,
     },
+    .past = &font_advances.liberation_mono,
+    .instead = &font_advances.dejavu_sans,
 };
 
 pub const dejavu_serif: Face = .{
@@ -340,13 +437,16 @@ pub const dejavu_serif: Face = .{
         1311, 1311, 979,  1051, 823,  1319, 1157, 1753, 1155, 1157, 1079, 1303, 690,  1303, 1716, 0,
         0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
         0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
-        651,  823,  1303, 1303, 1303, 1303, 690,  1024, 1024, 2048, 973,  1253, 1716, 692,  2048, 1024,
+        651,  823,  1303, 1303, 1303, 1303, 690,  1024, 1024, 2048, 973,  1253, 1716, 0,    2048, 1024,
         1024, 1716, 821,  821,  1024, 1331, 1303, 651,  1024, 821,  963,  1253, 1985, 1985, 1985, 1098,
         1479, 1479, 1479, 1479, 1479, 1479, 2050, 1567, 1495, 1495, 1495, 1495, 809,  809,  809,  809,
         1653, 1792, 1679, 1679, 1679, 1679, 1679, 1716, 1679, 1726, 1726, 1726, 1726, 1352, 1384, 1368,
         1221, 1221, 1221, 1221, 1221, 1221, 1925, 1147, 1212, 1212, 1212, 1212, 655,  655,  655,  655,
         1233, 1319, 1233, 1233, 1233, 1233, 1233, 1716, 1233, 1319, 1319, 1319, 1319, 1157, 1311, 1157,
     },
+    .past = &font_advances.dejavu_serif,
+    .instead = &font_advances.dejavu_sans,
+    .kerning = &font_kerning.dejavu_serif,
 };
 
 pub const dejavu_serif_bold: Face = .{
@@ -364,13 +464,16 @@ pub const dejavu_serif_bold: Face = .{
         1432, 1432, 1079, 1153, 946,  1489, 1190, 1763, 1221, 1190, 1163, 1317, 745,  1317, 1716, 0,
         0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
         0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
-        713,  899,  1425, 1425, 1303, 1425, 745,  1071, 1024, 2048, 997,  1280, 1716, 850,  2048, 1024,
+        713,  899,  1425, 1425, 1303, 1425, 745,  1071, 1024, 2048, 997,  1280, 1716, 0,    2048, 1024,
         1024, 1716, 897,  897,  1024, 1499, 1303, 713,  1024, 897,  1024, 1280, 2136, 2136, 2136, 1200,
         1589, 1589, 1589, 1589, 1589, 1589, 2118, 1630, 1561, 1561, 1561, 1561, 958,  958,  958,  958,
         1790, 1872, 1784, 1784, 1784, 1784, 1784, 1716, 1784, 1786, 1786, 1786, 1786, 1462, 1550, 1556,
         1327, 1327, 1327, 1327, 1327, 1327, 1997, 1247, 1303, 1303, 1303, 1303, 778,  778,  778,  778,
         1366, 1489, 1366, 1366, 1366, 1366, 1366, 1716, 1366, 1489, 1489, 1489, 1489, 1190, 1432, 1190,
     },
+    .past = &font_advances.dejavu_serif_bold,
+    .instead = &font_advances.dejavu_sans_bold,
+    .kerning = &font_kerning.dejavu_serif_bold,
 };
 
 pub const dejavu_sans: Face = .{
@@ -388,13 +491,16 @@ pub const dejavu_sans: Face = .{
         1300, 1300, 842,  1067, 803,  1298, 1212, 1675, 1212, 1212, 1075, 1303, 690,  1303, 1716, 0,
         0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
         0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
-        651,  821,  1303, 1303, 1303, 1303, 690,  1024, 1024, 2048, 965,  1253, 1716, 739,  2048, 1024,
+        651,  821,  1303, 1303, 1303, 1303, 690,  1024, 1024, 2048, 965,  1253, 1716, 0,    2048, 1024,
         1024, 1716, 821,  821,  1024, 1303, 1303, 651,  1024, 821,  965,  1253, 1985, 1985, 1985, 1087,
         1401, 1401, 1401, 1401, 1401, 1401, 1995, 1430, 1294, 1294, 1294, 1294, 604,  604,  604,  604,
         1587, 1532, 1612, 1612, 1612, 1612, 1612, 1716, 1612, 1499, 1499, 1499, 1499, 1251, 1239, 1290,
         1255, 1255, 1255, 1255, 1255, 1255, 2011, 1126, 1260, 1260, 1260, 1260, 569,  569,  569,  569,
         1253, 1298, 1253, 1253, 1253, 1253, 1253, 1716, 1253, 1298, 1298, 1298, 1298, 1212, 1300, 1212,
     },
+    .past = &font_advances.dejavu_sans,
+    .instead = &font_advances.dejavu_sans,
+    .kerning = &font_kerning.dejavu_sans,
 };
 
 pub const dejavu_sans_bold: Face = .{
@@ -412,13 +518,16 @@ pub const dejavu_sans_bold: Face = .{
         1466, 1466, 1010, 1219, 979,  1458, 1335, 1892, 1321, 1335, 1192, 1458, 748,  1458, 1716, 0,
         0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
         0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
-        713,  934,  1425, 1425, 1303, 1425, 748,  1024, 1024, 2048, 1155, 1323, 1716, 850,  2048, 1024,
+        713,  934,  1425, 1425, 1303, 1425, 748,  1024, 1024, 2048, 1155, 1323, 1716, 0,    2048, 1024,
         1024, 1716, 897,  897,  1024, 1507, 1303, 778,  1024, 897,  1155, 1323, 2120, 2120, 2120, 1188,
         1585, 1585, 1585, 1585, 1585, 1585, 2222, 1503, 1399, 1399, 1399, 1399, 762,  762,  762,  762,
         1716, 1714, 1741, 1741, 1741, 1741, 1741, 1716, 1741, 1663, 1663, 1663, 1663, 1483, 1511, 1473,
         1382, 1382, 1382, 1382, 1382, 1382, 2146, 1214, 1389, 1389, 1389, 1389, 702,  702,  702,  702,
         1407, 1458, 1407, 1407, 1407, 1407, 1407, 1716, 1407, 1458, 1458, 1458, 1458, 1335, 1466, 1335,
     },
+    .past = &font_advances.dejavu_sans_bold,
+    .instead = &font_advances.dejavu_sans_bold,
+    .kerning = &font_kerning.dejavu_sans_bold,
 };
 
 pub const dejavu_sans_mono: Face = .{
@@ -436,13 +545,15 @@ pub const dejavu_sans_mono: Face = .{
         1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 0,
         0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
         0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,
-        1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233,
+        1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 0,    1233, 1233,
         1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233,
         1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233,
         1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233,
         1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233,
         1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233,
     },
+    .past = &font_advances.dejavu_sans_mono,
+    .instead = &font_advances.dejavu_sans,
 };
 
 const testing = std.testing;
@@ -471,6 +582,87 @@ test "a run's width sums its advances, then letter- and word-spacing" {
     // CJK is 1 em; a combining mark advances nothing.
     try testing.expectEqual(@as(f64, 2048), font.width("\u{4E2D}"));
     try testing.expectEqual(@as(f64, 1139), font.width("a\u{0301}"));
+}
+
+test "a character past U+00FF is as wide as its own glyph, or as DejaVu Sans's where the face has none" {
+    // Chrome 160 on Linux, which lands on the same faces: measureText() at 2048 px.
+    const faces = [_]*const Face{ &liberation_serif, &liberation_serif_bold, &liberation_sans, &liberation_sans_bold, &dejavu_serif, &dejavu_sans, &dejavu_sans_bold, &liberation_mono, &dejavu_sans_mono };
+    const rows = [_]struct { u21, [faces.len]u16 }{
+        .{ 0x2010, .{ 682, 682, 682, 682, 692, 739, 850, 1229, 1233 } }, // hyphen
+        .{ 0x2011, .{ 682, 682, 682, 682, 692, 739, 850, 1229, 1233 } }, // the one that no line ends at
+        .{ 0x2013, .{ 1024, 1024, 1139, 1139, 1024, 1024, 1024, 1229, 1233 } }, // en dash
+        .{ 0x2014, .{ 2048, 2048, 2048, 2048, 2048, 2048, 2048, 1229, 1233 } }, // em dash
+        .{ 0x2019, .{ 682, 682, 455, 569, 651, 651, 778, 1229, 1233 } }, // apostrophe
+        .{ 0x201C, .{ 909, 1024, 682, 1024, 1047, 1061, 1346, 1229, 1233 } }, // opening quotation mark
+        .{ 0x2022, .{ 717, 717, 717, 717, 1208, 1208, 1309, 1229, 1233 } }, // bullet
+        .{ 0x2026, .{ 2048, 2048, 2048, 2048, 2048, 2048, 2048, 1229, 1233 } }, // ellipsis
+        .{ 0x2009, .{ 410, 410, 410, 410, 409, 409, 409, 410, 1233 } }, // thin space
+        .{ 0x202F, .{ 410, 410, 410, 410, 409, 409, 409, 615, 1233 } }, // narrow no-break space
+        .{ 0x20AC, .{ 1024, 1024, 1139, 1139, 1303, 1303, 1425, 1229, 1233 } }, // euro
+        .{ 0x2122, .{ 2007, 2048, 2048, 2048, 2048, 2048, 2048, 1229, 1233 } }, // trade mark
+        .{ 0x2192, .{ 2048, 2048, 2048, 2048, 1716, 1716, 1716, 1229, 1233 } }, // arrow
+        .{ 0x2212, .{ 1155, 1167, 1196, 1196, 1716, 1716, 1716, 1229, 1233 } }, // minus
+        .{ 0x2605, .{ 1836, 1836, 1836, 1836, 1836, 1836, 1836, 1836, 1233 } }, // star
+        .{ 0x0159, .{ 682, 909, 682, 797, 979, 842, 1010, 1229, 1233 } }, // r with a caron
+        .{ 0x03AF, .{ 551, 635, 455, 569, 803, 693, 798, 1229, 1233 } }, // iota with a tonos
+        .{ 0x044E, .{ 1530, 1565, 1536, 1749, 1783, 1724, 1991, 1229, 1233 } }, // yu
+        .{ 0x1EC3, .{ 909, 909, 1139, 1139, 1260, 1260, 1389, 1229, 1233 } }, // e with a circumflex and a hook
+        // What nobody sees: a soft hyphen where no line ends, joiners, the marks of a direction, points and accents over the letter before.
+        .{ 0x00AD, @splat(0) },
+        .{ 0x200B, @splat(0) },
+        .{ 0x200D, @splat(0) },
+        .{ 0x200E, @splat(0) },
+        .{ 0x202A, @splat(0) },
+        .{ 0x2060, @splat(0) },
+        .{ 0x2069, @splat(0) },
+        .{ 0xFEFF, @splat(0) },
+        .{ 0x0301, @splat(0) },
+        .{ 0x0483, @splat(0) },
+        .{ 0x05B0, @splat(0) },
+        .{ 0x064B, @splat(0) },
+        .{ 0x20D0, @splat(0) },
+    };
+    for (rows) |row| for (faces, row[1]) |face, want| {
+        const font: Font = .{ .face = face, .size = 2048 };
+        testing.expectEqual(@as(f64, @floatFromInt(want)), font.advance(row[0])) catch |failed| {
+            std.debug.print("U+{X:0>4}\n", .{row[0]});
+            return failed;
+        };
+    };
+}
+
+test "two letters beside one another stand as their face has them" {
+    // Chrome 160 on Linux: the width of an element with the text at 2048 px, to a unit.
+    const rows = [_]struct { []const u8, [4]f64 }{
+        .{ "AV", .{ 2694, 2580, 2671, 2458 } },
+        .{ "To", .{ 2132, 2163, 2156, 2458 } },
+        .{ "A V", .{ 3320, 3188, 3453, 3687 } },
+        .{ "a A", .{ 2787, 2961, 3307, 3687 } },
+        .{ "a b", .{ 2445, 2847, 3206, 3687 } },
+        .{ "1 1", .{ 2560, 2847, 3257, 3687 } },
+        .{ "r.", .{ 1081, 1138, 1305, 2458 } },
+        .{ "\u{2019}s", .{ 1366, 1442, 1718, 2458 } },
+        .{ "Yé", .{ 2388, 2505, 2239, 2458 } },
+        .{ "Ты", .{ 2525, 2633, 2868, 2458 } },
+        .{ "ΑΥ", .{ 2647, 2580, 2652, 2458 } },
+        // What nobody sees does not come between two letters.
+        .{ "T\u{AD}o", .{ 2132, 2163, 2156, 2458 } },
+        .{ "A\u{A0}V", .{ 3470, 3301, 3453, 3687 } },
+    };
+    for (rows) |row| for ([_]*const Face{ &liberation_serif, &liberation_sans, &dejavu_sans, &liberation_mono }, row[1]) |face, want| {
+        const font: Font = .{ .face = face, .size = 2048 };
+        testing.expectEqual(want, font.width(row[0])) catch |failed| {
+            std.debug.print("{s}\n", .{row[0]});
+            return failed;
+        };
+    };
+}
+
+test "the options of a drop-down select are measured word by word" {
+    const font: Font = .{ .face = &liberation_sans, .size = 2048 };
+    // Chrome 160 on Linux: a select with the option is as wide as this and its own 22 px.
+    try testing.expectEqual(@as(f64, 5 * (1366 + 1366) + 9 * 569), font.widthInWords("A V A V A V A V A V"));
+    try testing.expectEqual(@as(f64, 5 * (1366 + 1366) - 9 * 152), font.widthInWords("AVAVAVAVAV"));
 }
 
 test "the family list picks the first face a table knows, else the generic family" {
