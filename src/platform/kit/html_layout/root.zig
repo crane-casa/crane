@@ -1346,6 +1346,7 @@ fn layOut(doc: *DocumentLayout, allocator: Allocator, src: platform.LayoutSource
     var builder: box_tree.Builder = .{ .allocator = allocator, .reader = reader, .tree = &doc.tree, .quirks = quirks, .read = &read };
     try builder.build(document);
     reader.boxesMade(document);
+    doc.tree.passes +%= 1;
     var ctx: block.Context = .{ .tree = &doc.tree, .reader = reader, .allocator = allocator, .scratch = &doc.contexts, .viewport = viewport, .quirks = quirks };
     try block.layoutDocument(&ctx);
 }

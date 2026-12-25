@@ -2068,7 +2068,17 @@ fn widthsAs(ctx: *Context, known: Known) Allocator.Error!Intrinsic {
 /// on beside itself where that ends. It is the box's own, or one that is of what
 /// it is in - a percentage, an item that is stretched to the only line of a row -
 /// up to the box that is laid out now (`Context.known`). Null for none.
-pub noinline fn definiteHeight(ctx: *const Context, index: Index) ?f64 {
+pub fn definiteHeight(ctx: *const Context, index: Index) ?f64 {
+    return heightOf(ctx, index, false);
+}
+
+/// What a percentage of the height of what it is in is of, for something in `index`: the
+/// height of that box, or in quirks mode one further up (Quirks Mode 3.5).
+fn heightIn(ctx: *const Context, index: Index) ?f64 {
+    return heightOf(ctx, index, ctx.quirks == .quirks);
+}
+
+noinline fn heightOf(ctx: *const Context, index: Index, passes: bool) ?f64 {
     const tree = ctx.tree;
     // Those whose height is of what is around them, up to the first whose is not.
     var inside: [64]Index = undefined;
@@ -2076,7 +2086,7 @@ pub noinline fn definiteHeight(ctx: *const Context, index: Index) ?f64 {
     var at = index;
     var height: ?f64 = while (at != box_tree.none) : (at = tree.get(at).parent) {
         if (tree.itemOf(at)) |item| item.widths_by_height = true;
-        if (at == ctx.known.box) break if (count != 0 and ctx.quirks == .quirks) ctx.known.quirk_height else ctx.known.height;
+        if (at == ctx.known.box) break if ((passes or count != 0) and ctx.quirks == .quirks) ctx.known.quirk_height else ctx.known.height;
         const box = tree.get(at);
         const style = box.style;
         // CSS 2 9.2.1.1: a percentage is of what an anonymous block is in.
@@ -2085,7 +2095,7 @@ pub noinline fn definiteHeight(ctx: *const Context, index: Index) ?f64 {
             const frame = Frame.of(style, 0);
             const own = style_mod.contentSize(style, style.height, null, frame.extra) orelse {
                 // Quirks Mode 3.5: a percentage goes past a block with none.
-                if (count != 0 and ctx.quirks == .quirks and passesQuirkHeight(box)) continue;
+                if ((passes or count != 0) and ctx.quirks == .quirks and passesQuirkHeight(box)) continue;
                 break null;
             };
             // (Else what is around it says how low or how high that may be.)
@@ -2131,7 +2141,7 @@ const Frame = struct {
 /// around: block.Midway.)
 pub fn intrinsicContent(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
     var out: Intrinsic = .{};
-    if (try intrinsicOfItself(ctx, index, &out)) return remembered(ctx, index, out);
+    if (try intrinsicOfItself(ctx, index, &out)) return try remembered(ctx, index, out);
     if (ctx.tree.get(index).isFlexContainer()) {
         out = try flex.intrinsic(ctx, index);
     } else if (hasOnlyInlineChildren(ctx.tree, index)) {
@@ -2146,7 +2156,7 @@ pub fn intrinsicContent(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
             out.max = @max(out.max, beside.widthOf(ctx.tree, child, outer.max));
         }
     }
-    return remembered(ctx, index, out);
+    return try remembered(ctx, index, out);
 }
 
 /// How wide a block container is at the most whose block-level children have floats
@@ -2182,14 +2192,25 @@ const BesideFloats = struct {
 
 /// `widths` of item `index` are kept until something in it is another one.
 /// (Nobody needs them of one with a size of its own: `replaced.contentSize`.)
-fn remembered(ctx: *const Context, index: Index, widths: Intrinsic) Intrinsic {
-    if (ctx.tree.itemOf(index)) |item| if (ctx.tree.get(index).replaced == .no) {
+fn remembered(ctx: *const Context, index: Index, widths: Intrinsic) Allocator.Error!Intrinsic {
+    const tree = ctx.tree;
+    if (tree.itemOf(index)) |item| if (tree.get(index).replaced == .no) {
+        if (!item.widths_hold) if (tree.keptAnswers(index)) |kept| {
+            kept.widths.clearRetainingCapacity();
+        };
+        if (item.widths_by_height) {
+            const height = optional(heightIn(ctx, index));
+            // (What it said of another height is as good as it was.)
+            if (item.widths_hold and !box_tree.Item.same(item.widths_height, height)) {
+                try box_tree.Answers.keep(ctx.allocator, &(try tree.answersOf(ctx.allocator, index)).widths, .{ .height = item.widths_height, .least = item.least, .most = item.most });
+            }
+            item.widths_height = height;
+        }
         if (item.least != widths.min or item.most != widths.max) item.widths_moved = true;
         item.least = widths.min;
         item.most = widths.max;
         item.widths_hold = true;
-        if (item.widths_by_height) item.widths_height = optional(definiteHeight(ctx, index));
-        ctx.tree.get(index).flags.shrink = true;
+        tree.get(index).flags.shrink = true;
     };
     return widths;
 }
@@ -2199,8 +2220,11 @@ fn remembered(ctx: *const Context, index: Index, widths: Intrinsic) Intrinsic {
 noinline fn intrinsicOfItself(ctx: *Context, index: Index, out: *Intrinsic) Allocator.Error!bool {
     const box = ctx.tree.get(index);
     if (ctx.tree.itemOf(index)) |item| {
-        // (In quirks mode they may be of a height further up: asked again.)
-        if (item.widths_hold and (!item.widths_by_height or (ctx.quirks != .quirks and box_tree.Item.same(item.widths_height, optional(definiteHeight(ctx, index)))))) {
+        const is_known = item.widths_hold and (!item.widths_by_height or of_height: {
+            const height = optional(heightIn(ctx, index));
+            break :of_height box_tree.Item.same(item.widths_height, height) or ctx.tree.recallWidths(index, height);
+        });
+        if (is_known) {
             out.* = .{ .min = item.least, .max = item.most };
             return true;
         }
