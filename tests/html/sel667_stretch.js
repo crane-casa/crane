@@ -138,6 +138,10 @@ globalThis.stretchRows = [
   [`<div style="${W} position: relative"><div id=a style="position: relative; top: 5px; margin: 5px; height: stretch"></div></div>`, 'a 5 5 190 100'],
   [`<div style="${W} border: 5px solid; box-sizing: border-box"><div id=a style="margin: 5px; height: stretch"></div></div>`, 'a 10 10 180 80'],
   [`<div style="float: left; height: 100px"><i id=a style="display: inline-block; aspect-ratio: 1; height: stretch"></i></div>`, 'a 0 0 100 100'],
+  // A height that nobody knows does not hide that of a box in it.
+  [`<div id=a style="float: left"><div style="height: stretch"><div style="height: 84px; min-height: stretch; aspect-ratio: 2"></div></div></div>`, 'a 0 0 168 84'],
+  [`<div id=a style="float: left"><div style="height: 50%"><div style="height: 84px; min-height: 50%; aspect-ratio: 2"></div></div></div>`, 'a 0 0 168 84'],
+  [`<div id=a style="float: left"><div style="height: 50%"><div style="height: 84px; max-height: 50%; aspect-ratio: 2"></div></div></div>`, 'a 0 0 168 84'],
   [`<div style="float: left; height: 100px"><canvas id=a width=50 height=25 style="height: stretch"></canvas></div>`, 'a 0 0 200 100'],
   [`<div id=b style="float: left; height: 100px"><div style="height: stretch; padding: 5px"><canvas id=a width=50 height=25 style="height: 100%"></canvas></div></div>`, 'b 0 0 190 100, a 5 5 180 90'],
   [`<div style="${W}"><div id=a style="float: left; min-width: stretch">x</div></div>`, 'a 0 0 200 10'],
