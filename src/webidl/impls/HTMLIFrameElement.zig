@@ -4494,6 +4494,13 @@ fn commitPopulatedResponse(navigables: *Navigables, id: u64, mode: CommitMode) v
         // in Chrome 155, Firefox 158 and Safari 27).
         if (record.traversal_entry != 0 and record.traversal_entry != record.traversal_from) keepDisplayedEntry(integration, record.traversal_from);
         integration.ongoing_navigation = .none;
+        // The record ends first: the container's document may load now, and its
+        // script take the navigable away.
+        integration.busy += 1;
+        defer finishBusy(integration);
+        handed_over = true;
+        record.destroy();
+        endedLoadsAreOver(integration);
         endLoadDelay(integration);
         return;
     }
@@ -4686,6 +4693,23 @@ fn commitsSynchronously(record: *const Navigation) bool {
     const browsing_context = integration.browsing_context orelse return false;
     if (browsing_context.getTop().traversal_queue) |queue| return queue.isIdle();
     return true;
+}
+
+/// A navigation of `integration`'s navigable has made no document. The page
+/// that it was to leave stays, and with it the documents in it: the loads that
+/// the navigation ended as it started (`runBeforeUnload`) are over.
+fn endedLoadsAreOver(integration: *IFrameIntegration) void {
+    const document = activeDocumentOf(integration) orelse return;
+    const allocator = integration.allocator;
+    var documents = dom_module.navigables.inclusiveDescendantDocuments(document, allocator);
+    defer documents.deinit(allocator);
+    // The innermost first: a page's load waits for those of its frames.
+    var i = documents.items.len;
+    while (i != 0) {
+        i -= 1;
+        const entry = documents.items[i];
+        if (runtime.SlabAllocator.generationOf(entry.document) == entry.generation) document_lifecycle.endedLoadIsOver(entry.document);
+    }
 }
 
 /// HTML "attempt to populate the history entry's document" step 5.5 for
