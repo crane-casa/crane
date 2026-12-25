@@ -1973,6 +1973,10 @@ pub const EventLoop = struct {
             // Gecko's InputLow: an input event while a frame is armed waits
             // for the page's tasks.
             if (self.drain_read == end) {
+                // There may be none: the turn began for the page's scheduler
+                // alone, and what ran between tasks took the last of its
+                // tasks in front (a client closed the page).
+                if (self.input_read == input_end) break;
                 self.runInputTask(after);
                 progressed = true;
                 continue;
