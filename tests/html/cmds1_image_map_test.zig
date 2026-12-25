@@ -33,6 +33,8 @@ const cases = [_]Case{
     .{ .source = "at(88, 6)", .expected = "i i>body>html" },
     .{ .source = "at(170, 30)", .expected = "p i>body>html" },
     .{ .source = "at(142, 30)", .expected = "i i>body>html" },
+    // On an edge is in the shape.
+    .{ .source = "[at(60, 10), at(61, 10), at(155, 20), at(154, 20), at(185, 20), at(186, 20)].map(what => what[0]).join()", .expected = "r,i,p,i,p,i" },
     // The first of two at one place, and what the shapes leave, wherever the default stands (docs/deviations.md).
     .{ .source = "show('<area id=a coords=\"0,0,10,10\">' + shapes); at(5, 5) + ' ' + at(15, 5)", .expected = "a i>body>html r i>body>html" },
     .{ .source = "show(shapes + '<area id=d shape=default href=#d>'); at(88, 6) + ' ' + at(10, 10)", .expected = "d i>body>html r i>body>html" },

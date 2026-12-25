@@ -1071,7 +1071,9 @@ fn parseCoords(allocator: std.mem.Allocator, text: []const u8) error{OutOfMemory
     return numbers.toOwnedSlice(allocator);
 }
 
-/// Whether `area`'s shape, in an image `width` by `height`, contains `point`.
+/// Whether `area`'s shape, in an image `width` by `height`, contains `point`,
+/// which on the shape's edge it does, as in Chrome 160 and as WPT's
+/// the-area-element/support/hit-test.js has it.
 fn areaContains(area: *Instance, point: [2]f64, width: f64, height: f64) bool {
     const allocator = area.ctx.allocator;
     const kind = dom.image_maps.attribute(area, "shape") orelse "rect";
@@ -1098,6 +1100,8 @@ fn areaContains(area: *Instance, point: [2]f64, width: f64, height: f64) bool {
             const yi = coords[2 * i + 1];
             const xj = coords[2 * j];
             const yj = coords[2 * j + 1];
+            if ((xj - xi) * (py - yi) == (yj - yi) * (px - xi) and
+                px >= @min(xi, xj) and px <= @max(xi, xj) and py >= @min(yi, yj) and py <= @max(yi, yj)) return true;
             if ((yi > py) != (yj > py) and px < (xj - xi) * (py - yi) / (yj - yi) + xi) inside = !inside;
             j = i;
         }
@@ -1109,7 +1113,7 @@ fn areaContains(area: *Instance, point: [2]f64, width: f64, height: f64) bool {
     const right = @max(coords[0], coords[2]);
     const top = @min(coords[1], coords[3]);
     const bottom = @max(coords[1], coords[3]);
-    return px >= left and px < right and py >= top and py < bottom;
+    return px >= left and px <= right and py >= top and py <= bottom;
 }
 
 /// The button number's bit in `buttons` (UI Events: primary 1, auxiliary
