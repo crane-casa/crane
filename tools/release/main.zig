@@ -818,9 +818,9 @@ fn publishRun(c: *Context, what: Run, target_list: ?[]const u8, ref: []const u8,
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(c.arena, &.{ lib_staging, "SHA256SUMS.txt" }), .data = lib_sums.items });
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(c.arena, &.{ lib_staging, "NOTES.md" }), .data = try notes_text.libraryNotesWith(c.arena, lib_tag, short_sha, full_sha, lib_entries.items, built_at, if (since) |s| s.pointer else null) });
 
-    // The debug information goes to Sentry (a dry run uploads too: debug
-    // files are keyed by their IDs) and to linux-1's 90-day archive before
-    // anything is published; a failed upload publishes nothing (queue 268a).
+    // The debug information goes to Sentry (a dry run's does not:
+    // sentry.delivery) and to this host's 90-day archive before anything is
+    // published; a failed upload publishes nothing (queue 268a).
     // A dry run's assets never replace a nightly's (package.localDirs).
     const dirs = try package.localDirs(c.arena, c.paths.assets, tag, lib_tag, c.dry_run);
     for (dirs.replaced) |d| {
@@ -885,7 +885,9 @@ fn sentryCli(c: *Context) ![]const u8 {
 /// Every target's debug information (the symbols assets in `dir`) to
 /// Sentry: each file checked (`debug-files check`), then one `debug-files
 /// upload --wait`. The token reaches sentry-cli only through its
-/// environment: never a command line, never the log.
+/// environment: never a command line, never the log. A dry run needs the
+/// token and the project like a nightly, checks the same files, and says in
+/// its log what a nightly would have sent (sentry.delivery).
 fn uploadSymbols(c: *Context, dir: []const u8, tag: []const u8, chosen: []const targets.Target) !void {
     const a = c.arena;
     const io = c.io;
