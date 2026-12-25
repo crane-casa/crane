@@ -838,6 +838,10 @@ const Pass = struct {
             return self.recheckChildren(node);
         };
         if (self.tree.get(index).node_kind != .element) return;
+        // Nothing in it has a box where it is now. The boxes that its children had where it
+        // was stand until the report of its leaving is read, in a later round where that was
+        // a size container: what the source says of the children is not about those.
+        if (self.skipsContents(index)) return;
         // Which pseudo-elements a container has is read with what is in it
         // (`check`).
         if (self.tree.get(index).isSizeContainer()) {
@@ -1257,7 +1261,7 @@ const Pass = struct {
             if (self.reader.kind(at) != .element or try self.displayOf(at) != .contents) return false;
             const up = self.reader.parent(at);
             if (up.id == 0 or up.id == self.document.id) return false;
-            if (self.tree.of(up)) |boxed| return self.tree.get(boxed).node_kind == .element and !self.tree.get(boxed).isChildless();
+            if (self.tree.of(up)) |boxed| return self.tree.get(boxed).node_kind == .element and !self.skipsContents(boxed);
             at = up;
         }
     }

@@ -2515,7 +2515,7 @@ test "what left a size container for contents that are skipped has no box there:
         f.inserted(body, mover);
         f.restyled(mover);
         try f.expectWhole();
-        try testing.expectError(error.NoBox, f.rect(details));
+        try testing.expect(f.doc().tree.of(.{ .id = details }) == null);
         // Shown, it is as wide as the page: no container decides that any more.
         f.tree.at(skips).style.content_visibility_hidden = false;
         f.restyled(skips);
