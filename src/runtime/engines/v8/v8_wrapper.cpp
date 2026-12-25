@@ -215,9 +215,9 @@ struct PlatformStart {
     int64_t flag_writes = 0;
     /// How many streaming parses (engine.scriptStream*, lane orb1) hold one
     /// of the process's kScriptStreamSlots: claimed by v8_ScriptStream_New,
-    /// given back when the parse's thread is joined (v8_ScriptStream_Joined,
-    /// v8_ScriptStream_Delete) - so at most that many parse threads exist
-    /// ([ruling orb1-18]).
+    /// given back by the parse's own thread when the parse has stopped
+    /// (v8_ScriptStream_Run) - so at most that many parses run ([ruling
+    /// orb1-18]), beside threads that have only their end left.
     std::atomic<int> script_streams = 0;
     /// The bytes of text that these parses hold copies of, until each stops
     /// (kScriptStreamBytes).
@@ -33334,7 +33334,7 @@ static constexpr size_t kScriptStreamPiece = 64 * 1024;
 struct CraneScriptStream {
     /// Refused the text with which the copies would pass kScriptStreamBytes.
     bool bounded = false;
-    /// It holds one of the process's slots.
+    /// It holds one of the process's slots. Under `mutex`, or with nobody else there.
     bool holds_slot = true;
     /// Text was pushed: what comes is not the text's beginning. The agent's thread alone.
     bool begun = false;
@@ -33431,6 +33431,8 @@ void v8_ScriptStream_Run(CraneScriptStream* stream) {
     stream->task->Run();
     std::lock_guard<std::mutex> lock(stream->mutex);
     forgetText(stream);
+    // Another may begin: what this parse made of a script that waits for its turn holds nothing of the process's.
+    giveBackSlot(stream);
     stream->run_returned = true;
     stream->cv.notify_all();
 }
@@ -33526,11 +33528,6 @@ int v8_ScriptStream_Finish(Isolate* isolate, PatternMatcher* matcher, CraneScrip
     }
     try_catch.Reset();
     return 0;
-}
-
-/// The parse has stopped and its thread is joined: its slot is another's, while what it made waits here for its script to run.
-void v8_ScriptStream_Joined(CraneScriptStream* stream) {
-    giveBackSlot(stream);
 }
 
 /// Free `stream`, and its slot if it has one still: its parse has stopped and its thread is

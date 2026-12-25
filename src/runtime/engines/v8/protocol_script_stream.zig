@@ -23,11 +23,12 @@
 //!
 //! Bounds ([ruling orb1-18]):
 //! - Threads: a stream holds one of the process's four slots
-//!   (v8_wrapper.cpp kScriptStreamSlots) from its begin until its thread is
-//!   joined; a fifth begin is Busy, and Fetch's check waits for a slot or
+//!   (v8_wrapper.cpp kScriptStreamSlots) from its begin until its parse
+//!   stops; a fifth begin is Busy, and Fetch's check waits for a slot or
 //!   parses the whole body at its end. Never one thread per response. The
-//!   thread is joined on the agent's turn once the parse has stopped: what it
-//!   made of a script that waits for its place among others holds no slot.
+//!   thread is joined when the stream is freed, not when its parse is seen to
+//!   have stopped: a thread takes some tenths of a millisecond to end, in
+//!   which the page would wait for nothing.
 //! - Memory: V8 owns the text that it is handed, and frees it when the parse
 //!   stops. The parses that tell their owner (`Stream.ended`) hold 16 MB of
 //!   it together at most, in the process ([ruling bst598-92]).
@@ -67,8 +68,10 @@ pub const end_slice_ms: u32 = 5;
 pub const Stream = struct {
     /// V8's side; null once it was freed (a shell).
     native: ?*ffi.ScriptStream,
-    /// Null once it was joined: the parse has stopped, and holds no slot.
+    /// Null once it was joined, and for one that never ran.
     thread: ?platform.Thread = null,
+    /// The agent's turn has seen that the parse stopped.
+    settled: bool = false,
     allocator: std.mem.Allocator,
     /// The agent's list while V8's side lives; null for a shell.
     list: ?*Streams,
@@ -100,12 +103,10 @@ pub const Stream = struct {
         return ffi.v8_ScriptStream_WaitReturned(native, 0);
     }
 
-    /// The parse has stopped: its thread is joined, and its slot is free.
-    fn join(self: *Stream) void {
-        const thread = self.thread orelse return;
-        platform.joinThread(thread);
-        self.thread = null;
-        if (self.native) |native| ffi.v8_ScriptStream_Joined(native);
+    /// The agent's turn sees that the parse has stopped.
+    fn settle(self: *Stream) void {
+        if (self.settled) return;
+        self.settled = true;
         if (self.list) |list| list.running -= 1;
     }
 
@@ -126,7 +127,9 @@ pub const Stream = struct {
     /// V8's side freed, its thread joined (the parse has stopped): the
     /// stream leaves its agent's list.
     fn freeNative(self: *Stream) void {
-        self.join();
+        if (self.thread) |thread| platform.joinThread(thread);
+        self.thread = null;
+        self.settle();
         self.forgetOwner();
         if (self.sink) |sink| sink.release();
         self.sink = null;
@@ -165,7 +168,7 @@ pub const Probe = if (builtin.is_test) struct {
 pub const Streams = struct {
     head: ?*Stream = null,
     count: usize = 0,
-    /// Those whose thread is not joined.
+    /// Those whose parse nobody has seen stop (`Stream.settled`).
     running: usize = 0,
     /// Those whose owner waits to be told (`Stream.ended`).
     telling: usize = 0,
@@ -178,7 +181,7 @@ pub const Streams = struct {
         if (self.head) |head| head.prev = stream;
         self.head = stream;
         self.count += 1;
-        self.running += @intFromBool(stream.thread != null);
+        self.running += @intFromBool(!stream.settled);
         self.telling += @intFromBool(stream.ended != null);
     }
 
@@ -190,15 +193,15 @@ pub const Streams = struct {
         self.count -= 1;
     }
 
-    /// Every stream whose parse has stopped is joined, and freed where it was
-    /// released. Never blocks.
+    /// Every stream whose parse has stopped is seen to have, and freed where
+    /// it was released.
     pub fn reap(self: *Streams) void {
         if (self.running == 0) return;
         var at = self.head;
         while (at) |stream| {
             at = stream.next;
-            if (stream.thread == null or !stream.stopped()) continue;
-            stream.join();
+            if (stream.settled or !stream.stopped()) continue;
+            stream.settle();
             if (!stream.released) continue;
             stream.freeNative();
             stream.allocator.destroy(stream);
@@ -225,7 +228,7 @@ pub const Streams = struct {
         var oldest: ?*Stream = null;
         var at = self.head;
         while (at) |stream| : (at = stream.next) {
-            if (stream.ended != null and stream.thread == null) oldest = stream;
+            if (stream.ended != null and stream.settled) oldest = stream;
         }
         return oldest;
     }

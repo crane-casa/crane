@@ -6120,8 +6120,6 @@ pub extern fn v8_ScriptStream_WaitReturned(stream: *ScriptStream, ms: u32) bool;
 /// Once ended: 1 a Script; 0 a list of errors; -2 no context or string; -3
 /// the isolate is terminating. A native step.
 pub extern fn v8_ScriptStream_Finish(isolate: *Isolate, matcher: ?*PatternMatcher, stream: *ScriptStream, source: [*]const u8, source_len: c_int) c_int;
-/// Its thread is joined: its slot is free, and what it parsed is kept.
-pub extern fn v8_ScriptStream_Joined(stream: *ScriptStream) void;
 pub extern fn v8_ScriptStream_Delete(stream: *ScriptStream) void;
 /// The bytes of text that the process's parses hold copies of (tests).
 pub extern fn v8_ScriptStream_BytesHeld() usize;
