@@ -286,7 +286,7 @@ test "the callback of an agent's limit comes on the agent's own thread, whatever
     // V8 made the object of a function's compiled code on the thread that compiled it, on the agent's heap, and where that heap was
     // at its limit it called the limit's callback there (src/heap/heap-allocator.cc RetryCustomAllocateLight), inside a handle scope
     // of the agent's, whose own thread opens and closes such scopes meanwhile: the count of the open ones was wrong after that, and
-    // the process ended some time later ("Cannot create a handle without a HandleScope", GitHub #1231). One agent in eight, if the
+    // the process ended some time later ("Cannot create a handle without a HandleScope", GitHub #1231). One agent in nine, if the
     // loop that reaches the limit is what V8 compiles. The callback checks its thread (memory_limit.zig).
     for (0..40) |_| try expectKilledBy("const keep = []; for (;;) keep.push(new Array(8192).fill(0));");
 }
