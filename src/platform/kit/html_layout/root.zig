@@ -231,7 +231,7 @@ pub const DocumentLayout = struct {
                     // Its labels, once they were measured.
                     if (self.tree.naturals.get(@intCast(index))) |own| own.has_width else false
                 else
-                    !box.isChildless() and !box.more.waits and (!box.style.content_visibility_hidden or self.tree.lays_out_skipped),
+                    !box.isChildless() and !box.more.waits and !self.tree.skips(box.style),
                 else => continue,
             };
             if (reads and ask(src.context, box.node, is_select)) return box.node;

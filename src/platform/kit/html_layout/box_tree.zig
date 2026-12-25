@@ -941,6 +941,11 @@ pub const Tree = struct {
         box.fragment_start = 0;
     }
 
+    /// Whether nothing in an element of that style has a box, for the element skips its contents.
+    pub fn skips(self: *const Tree, style: *const LayoutStyle) bool {
+        return style.content_visibility_hidden and !self.lays_out_skipped;
+    }
+
     /// Whether `index` is in contents that a box around it skips.
     pub fn isSkipped(self: *const Tree, index: Index) bool {
         if (!self.lays_out_skipped) return false;
@@ -1992,7 +1997,7 @@ pub const Builder = struct {
         });
         try self.tree.by_node.put(self.allocator, node.id, index);
         if (style.position == .sticky) try self.tree.sticky.put(self.allocator, index, {});
-        if (style.size_container and node_kind == .element) try self.tree.keepContainer(self.allocator, index, self.tree.get(index).isChildless() or (style.content_visibility_hidden and !self.tree.lays_out_skipped));
+        if (style.size_container and node_kind == .element) try self.tree.keepContainer(self.allocator, index, self.tree.get(index).isChildless() or self.tree.skips(style));
         if (replaced != .no) {
             try self.tree.naturals.put(self.allocator, index, try self.naturalOf(node, replaced));
             if (replaced == .select) self.tree.selects += 1;
@@ -2000,11 +2005,11 @@ pub const Builder = struct {
         }
         if (replaced == .svg or role == .drawing) {
             try self.tree.drawings.put(self.allocator, index, {});
-            inside.* = .foreign;
+            if (!self.tree.skips(style)) inside.* = .foreign;
             return index;
         }
         if (self.tree.get(index).more.waits) return index;
-        if (style.content_visibility_hidden and !self.tree.lays_out_skipped) return index;
+        if (self.tree.skips(style)) return index;
         if (node_kind != .element or role == .input_button) {
             // A pseudo-element's generated text, or a button's label, read when
             // laid out.

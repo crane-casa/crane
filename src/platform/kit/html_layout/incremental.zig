@@ -237,7 +237,7 @@ const Pass = struct {
         if (tree.drawings.count() == 0 or !self.reader.hasForeignObjects(self.document)) return;
         for (try self.scratch.dupe(Index, tree.drawings.keys())) |index| {
             // (One that is in another's may be gone by now.)
-            if (!tree.drawings.contains(index) or tree.get(index).more.waits) continue;
+            if (!tree.drawings.contains(index) or tree.get(index).more.waits or tree.skips(tree.get(index).style)) continue;
             var state = try foreign.stateOf(tree, self.reader, index);
             // (One may be another box now, by a report of its own.)
             var it = tree.children(index);
@@ -1168,7 +1168,7 @@ const Pass = struct {
     /// or has none (`Box.isChildless`).
     fn skipsContents(self: *const Pass, index: Index) bool {
         const box = self.tree.get(index);
-        return box.isChildless() or box.more.waits or (box.style.content_visibility_hidden and !self.tree.lays_out_skipped);
+        return box.isChildless() or box.more.waits or self.tree.skips(box.style);
     }
 
     /// Whether the element box `index` has a box for its ::marker (slot 0),
@@ -1333,7 +1333,7 @@ const Pass = struct {
     /// Whether nothing that is in the node of box `index` has a box.
     fn skipsAll(self: *const Pass, index: Index) bool {
         const box = self.tree.get(index);
-        return box.isChildless() or box.node_kind != .element or (box.style.content_visibility_hidden and !self.tree.lays_out_skipped);
+        return box.isChildless() or box.node_kind != .element or self.tree.skips(box.style);
     }
 
     /// Whether `node` (with no box) is display: contents with boxes up to
@@ -1704,7 +1704,7 @@ const Pass = struct {
         builder.begin(index);
         builder.offered = if (can_reuse) &offered else null;
         if (box.node_kind == .element) {
-            if (style.content_visibility_hidden and !tree.lays_out_skipped) {
+            if (tree.skips(style)) {
                 // No children.
             } else if (style.base_select) {
                 try builder.selectChildren(index, node, style);
