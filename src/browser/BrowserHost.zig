@@ -1864,10 +1864,11 @@ pub const ScriptAbort = struct {
     /// The Browser's thread, inside the running script whose tab is `tab`
     /// (null: none), a microtask when `in_microtask`: what to do with it, at
     /// the Browser's clock's now. An abort leaves of its own request what the
-    /// script's microtasks may need (`served`). Outside a checkpoint it, or a
-    /// script that no request is for, settles every request that has met no
-    /// script: each was for one that is not running now. A wait keeps them
-    /// all.
+    /// script's microtasks may need (`served`). A request for another tab's
+    /// script stays until the settle task: that script may come in this very
+    /// task. The end of a popup runs what the page that opened it listens for
+    /// there, and then the popup's own handlers, one of which may never return
+    /// (GitHub #1264).
     pub fn decide(self: *ScriptAbort, agent: *engine.Agent, tab: ?u64, in_microtask: bool) Decision {
         self.acquire();
         defer self.release();
@@ -1889,17 +1890,11 @@ pub const ScriptAbort = struct {
         // In a checkpoint, another tab's microtask too: the asked tab's may
         // follow in it, before the thread is between tasks again.
         if (in_microtask and (asked_since == null or now_ns - asked_since.? < microtask_bound_ns)) return .wait;
-        i = 0;
-        while (i < self.count) {
-            if (asked_since != null and self.isFor(i, tab)) {
-                self.served[i] = task;
-            } else if (self.served[i] == null) {
-                self.remove(i);
-                continue;
-            }
-            i += 1;
-        }
-        return if (asked_since != null) .abort else .none;
+        if (asked_since == null) return .none;
+        for (0..self.count) |asked| if (self.isFor(asked, tab)) {
+            self.served[asked] = task;
+        };
+        return .abort;
     }
 
     /// Whether request `index` is for a script of `tab`'s. Under `lock`.
@@ -1957,10 +1952,10 @@ pub const ScriptAbort = struct {
         // The engine takes an interrupt in the host's own calls too: the end
         // of a closed tab's realm puts the wrappers that somebody keeps into a
         // Set, in that realm. No script of the tab runs there, and an abort
-        // would find none to end but the next, another tab's. The request
-        // stays for the settle task, which no script comes before. (A popup
-        // that a client closed ended the next script of the page that had
-        // opened it, tests/devtools/evt657_close_popup_test.zig.)
+        // would find none to end but the next, another tab's (a popup that a
+        // client closed ended the next script of the page that had opened it:
+        // GitHub #1264, tests/devtools/evt657_close_popup_test.zig). The
+        // request stays, as for another tab's script (`decide`).
         if (!engine.hasRunningScript(agent)) return;
         // Whose script this is - read before the lock (the order above).
         const entry = engine.entryRealm();
