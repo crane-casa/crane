@@ -29,6 +29,7 @@ const request_mod = @import("request.zig");
 const origins = @import("origins.zig");
 const structured_fields = @import("structured_fields.zig");
 const mixed_content = @import("../mixed_content.zig");
+const AddressSpace = @import("../network/address_space.zig").AddressSpace;
 const cross_origin_policies = @import("cross_origin_policies.zig");
 pub const EmbedderPolicy = cross_origin_policies.EmbedderPolicy;
 pub const OpenerPolicy = cross_origin_policies.OpenerPolicy;
@@ -79,6 +80,17 @@ pub const PolicyContainer = struct {
     /// container from a fetch response" leaves it empty when the response
     /// names none, and main fetch then falls back to the default.
     referrer_policy: ReferrerPolicy = .strict_origin_when_cross_origin,
+
+    /// The IP address space of the server that its document or its worker came
+    /// from, which says what of the network around this machine the page may
+    /// ask without a permission (Local Network Access 3.5; dom.local_network).
+    ///
+    /// Null for what no server sent and no page made: about:blank, a `data:`
+    /// address that a person or a client of the browser gave, a host's own
+    /// markup. "It is initially public" says the specification, and so does
+    /// Chrome; Crane takes such a document for this machine's own, as it is
+    /// (docs/deviations.md). One that a page makes has that page's container.
+    address_space: ?AddressSpace = null,
 
     /// The embedder policy ("an embedder policy, which is an embedder
     /// policy. It is initially a new embedder policy") and the document's
@@ -265,6 +277,7 @@ pub const PolicyContainer = struct {
         try copy.setEmbedderPolicy(try self.embedderPolicy().clone(allocator));
         // 4. Set clone's referrer policy to policyContainer's referrer policy.
         copy.referrer_policy = self.referrer_policy;
+        copy.address_space = self.address_space;
         copy.inherited_upgrade_insecure_requests = self.inherited_upgrade_insecure_requests;
         for (self.inherited_upgrade_insecure_navigations) |tuple| try copy.appendNavigationUpgrade(tuple);
         // 5. Copy the integrity policy. DEVIATION from HTML's clone step 5,
@@ -329,6 +342,10 @@ pub const PolicyContainer = struct {
         // `Referrer-Policy` header given response: the last token that is a
         // referrer policy, or the empty string when none is.
         result.referrer_policy = parseReferrerPolicyHeader(response.referrer_policy);
+        // "Set result's IP address space the result of running the determine
+        // the IP address space algorithm on response's IP address" (Local
+        // Network Access 3.5). One of nobody knows where is public.
+        result.address_space = response.address_space;
         // 6. SRI §3.8.1: parse each present Integrity-Policy header.
         if (response.integrity_policy) |header| result.integrity_policy = try IntegrityPolicy.fromHeader(allocator, header);
         if (response.integrity_policy_report_only) |header| result.integrity_policy_report_only = try IntegrityPolicy.fromHeader(allocator, header);
@@ -448,6 +465,10 @@ pub const ResponseHeaders = struct {
     /// stays "unsafe-none"), else whether it is a secure context - "obtain
     /// an embedder policy" step 2 returns a new policy for a non-secure one.
     environment_secure: ?bool = null,
+    /// The IP address space of the server it came from
+    /// (InternalResponse.address_space): public where nobody knows it, behind
+    /// a proxy. Null for a response from no server (`address_space` above).
+    address_space: ?AddressSpace = .public,
 };
 
 /// SRI §3.8's policy, projected onto the source and destination browsers

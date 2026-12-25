@@ -1356,6 +1356,13 @@ pub const WebSocketNetworkOptions = extern struct {
     /// parsed once for the Browser. BORROWED until releaseWebSocket. Null:
     /// the CA bundle above, or the system's, as curl's CA file.
     trust_store: ?*anyopaque = null,
+    /// Whether the handshake may go out on a connection to `address`, at
+    /// `port`: asked once there is one, before a byte of it (Local Network
+    /// Access 3.3). Not asked of a connection to a proxy, whose address is no
+    /// server's. Null: every one may. The context is BORROWED until
+    /// releaseWebSocket; the answer comes on the caller's thread.
+    may_reach: ?*const fn (context: ?*anyopaque, address: Bytes, port: u16) callconv(.c) bool = null,
+    may_reach_context: ?*anyopaque = null,
     proxy_has_credentials: bool = false,
     has_no_proxy: bool = false,
     has_proxy: bool = false,

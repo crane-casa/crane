@@ -15,6 +15,7 @@
 //! - Cookie handling (delegated to cookie store)
 
 const std = @import("std");
+const address_space = @import("address_space.zig");
 const Allocator = std.mem.Allocator;
 
 // =============================================================================
@@ -194,6 +195,11 @@ pub const NetworkRequest = struct {
     /// HTTP-network-or-cache fetch step 17's retry of a 421 (Misdirected
     /// Request), which a reused (coalesced) connection answered.
     force_new_connection: bool = false,
+    /// The IP address spaces that the request may connect to (Local Network
+    /// Access 3.1.1): one whose connection turns out to be in another ends
+    /// before a byte of it goes out (NetworkError.LocalNetworkAccess). Of the
+    /// address that the connection has, whatever the name resolved to before.
+    reach: address_space.Reach = .all,
     /// Emulated network conditions (CDP Network.emulateNetworkConditions*):
     /// minimum start latency in ms and download/upload throughput caps in
     /// bytes/second (0 = unthrottled).
@@ -253,6 +259,9 @@ pub const NetworkResponse = struct {
     remote_ip: ?[]const u8,
     /// Remote port
     remote_port: ?u16,
+    /// The IP address space of the server's address. Null through a proxy:
+    /// what is behind it only the proxy knows.
+    address_space: ?address_space.AddressSpace = null,
 
     // === Resource Timing API fields ===
     // All times are in milliseconds after the transfer started, with their
@@ -317,6 +326,9 @@ pub const NetworkResponse = struct {
 
 /// Network error types.
 pub const NetworkError = error{
+    /// The server's address is in an IP address space that the request may
+    /// not reach (NetworkRequest.reach).
+    LocalNetworkAccess,
     /// Failed to resolve hostname
     DnsResolutionFailed,
     /// Connection refused by server

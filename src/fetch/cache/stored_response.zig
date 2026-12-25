@@ -17,6 +17,7 @@ pub const Header = header_list.Header;
 const freshness = @import("freshness.zig");
 pub const Facts = freshness.Facts;
 const HeaderView = @import("header_view.zig").HeaderView;
+const AddressSpace = @import("../network/address_space.zig").AddressSpace;
 
 /// The body bytes, shared by a response and the responses a 304 freshened
 /// from it.
@@ -69,6 +70,10 @@ pub const StoredResponse = struct {
     partition: []u8,
     url: []u8,
     credentialed: bool,
+    /// Where the response came from: a page that may not reach the local
+    /// network does not get what another one kept of it either (Local
+    /// Network Access 4.3; http_fetch.zig).
+    address_space: ?AddressSpace,
     status: u16,
     status_message: []u8,
     /// RFC 9111 3.1: every field received, but Connection and the fields it
@@ -92,6 +97,7 @@ pub const StoredResponse = struct {
         /// The storing request's includeCredentials (HTTP-network-or-cache
         /// fetch steps 8.3-8.4).
         credentialed: bool = true,
+        address_space: ?AddressSpace = null,
         status: u16,
         status_message: []const u8 = "",
         headers: []const Header,
@@ -128,6 +134,7 @@ pub const StoredResponse = struct {
             .partition = partition,
             .url = url,
             .credentialed = init.credentialed,
+            .address_space = init.address_space,
             .status = init.status,
             .status_message = status_message,
             .headers = headers,
@@ -152,6 +159,7 @@ pub const StoredResponse = struct {
         partition: []const u8,
         url: []const u8,
         credentialed: bool,
+        address_space: ?AddressSpace,
         status: u16,
         status_message: []const u8,
         headers: []const Header,
@@ -188,6 +196,7 @@ pub const StoredResponse = struct {
             .partition = partition,
             .url = url,
             .credentialed = parts.credentialed,
+            .address_space = parts.address_space,
             .status = parts.status,
             .status_message = status_message,
             .headers = headers,
@@ -307,6 +316,7 @@ pub const StoredResponse = struct {
             .partition = partition,
             .url = url,
             .credentialed = self.credentialed,
+            .address_space = self.address_space,
             .status = self.status,
             .status_message = status_message,
             .headers = headers,
