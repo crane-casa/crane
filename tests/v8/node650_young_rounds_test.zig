@@ -140,16 +140,21 @@ test "node650: a young collection that found little dead has the next wait, for 
     var pace: v8.young_rounds.Pace = .{};
     // (Across the end of what counts them, too.)
     var collection: u32 = std.math.maxInt(u32) - 9;
+    const most = v8.young_rounds.most_grown;
     try testing.expect(pace.mayAsk(collection, 100));
+    try testing.expectEqual(most, pace.due());
     for ([_]u32{ 1, 3, 7, 7 }) |waits| {
         // 80 more since the last, of which it finds 20 of the nodes' dead and 10 of the others'.
         pace.ask(.{ .collection = collection, .nodes = 100, .grown = 80, .others_died = 10 });
         for (0..waits) |more| try testing.expect(!pace.mayAsk(collection +% @as(u32, @intCast(more)), 80));
         try testing.expect(pace.mayAsk(collection +% waits, 80));
+        // It is to say whether they are worth it again, for which a few are enough.
+        try testing.expectEqual(most / 4, pace.due());
         collection +%= waits + 1;
     }
     pace.ask(.{ .collection = collection, .nodes = 100, .grown = 80, .others_died = 20 });
     try testing.expect(pace.mayAsk(collection, 80));
+    try testing.expectEqual(most, pace.due());
     // The first of a row again.
     collection +%= 1;
     pace.ask(.{ .collection = collection, .nodes = 100, .grown = 80, .others_died = 0 });

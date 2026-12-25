@@ -39,8 +39,9 @@ pub const most_grown = 4 * 1024 * 1024;
 /// what it makes has as little of it.
 ///
 /// So after one that found less than half of what was made since the last dead, the next waits until V8 has had a collection of its own,
-/// after a second in a row until V8 has had three, and seven after more. The first that was worth it ends that. A page that kept its nodes and
-/// begins to drop them pays for no more than seven full collections before it has its young ones back.
+/// after a second in a row until V8 has had three, and seven after more. And it is asked for sooner then, at a quarter of the growth: it is
+/// to say whether they are worth it again, and in vain it moves a quarter as many. The first that was ends that. A page that kept its nodes
+/// and begins to drop them pays for no more than seven full collections before it has its young ones back.
 ///
 /// In Gecko the nursery grows by how much of it was promoted (js/src/gc/Nursery.cpp, Nursery::targetSize), and V8's own semispace when more
 /// than it holds has lived (src/heap/heap.cc, survived_since_last_expansion_); in JavaScriptCore the next collection is a full one when a young one leaves
@@ -68,6 +69,11 @@ pub const Pace = struct {
         grown: usize,
         others_died: usize,
     };
+
+    /// By how much the agent's objects have grown when the next is due.
+    pub inline fn due(self: *const Pace) usize {
+        return if (self.in_vain == 0) most_grown else most_grown / 4;
+    }
 
     pub fn ask(self: *Pace, asked: Asked) void {
         self.last = asked;
@@ -104,7 +110,7 @@ pub inline fn betweenTasks(isolate: *ffi.Isolate) void {
     if (storage.young_pace.state != .open and !storage.young_pace.mayAsk(ffi.v8_Isolate_CollectionSerial(isolate), if (memory) |m| m.after_collection else 0)) return;
     const held = if (memory) |m| m.live else 0;
     var others: ffi.YoungCollection = undefined;
-    if (!ffi.v8_Isolate_RunYoungCollection(isolate, nodes, most_grown, &others)) return;
+    if (!ffi.v8_Isolate_RunYoungCollection(isolate, nodes, storage.young_pace.due(), &others)) return;
     // Of a page whose nodes have no wrappers no collection finds any dead, and none says that it was here: the next is due when there are
     // as many more. So it is when V8 was marking for a full one, and this did nothing.
     if (memory) |m| m.countsFromHere();
