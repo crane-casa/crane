@@ -193,6 +193,27 @@ pub const Fixture = struct {
 
     /// Lay out what was reported (a read), then compare with a whole-
     /// document layout of the same tree, which reads every style itself.
+    fn sameNodes(kept: []const platform.LayoutNode, anew: []const platform.LayoutNode) bool {
+        if (kept.len != anew.len) return false;
+        for (kept, anew) |a, b| if (a.id != b.id) return false;
+        return true;
+    }
+
+    /// Whether the two layouts agree on what is at the four points beside `point`: it is on
+    /// the edge of a box then, which the last digit of a sum put on one side of it here
+    /// and on the other there (verify.zig has that for the same place).
+    fn isOnAnEdge(self: *Fixture, whole: *root.Layout, point: platform.Point) !bool {
+        for ([_]f64{ -1, 1 }) |x| for ([_]f64{ -1, 1 }) |y| {
+            const beside: platform.Point = .{ .x = point.x + x * 1e-5, .y = point.y + y * 1e-5 };
+            const kept = try self.layout.hitTest(TestTree.document, beside, .all, testing.allocator);
+            defer testing.allocator.free(kept);
+            const anew = try whole.hitTest(TestTree.document, beside, .all, testing.allocator);
+            defer testing.allocator.free(anew);
+            if (!sameNodes(kept, anew)) return false;
+        };
+        return true;
+    }
+
     pub fn expectWhole(self: *Fixture) !void {
         const laid_out = self.layout.ensure(TestTree.document) orelse return error.NoLayout;
         try self.expectStylesHeld();
@@ -242,9 +263,7 @@ pub const Fixture = struct {
             defer testing.allocator.free(kept);
             const anew = try whole.hitTest(TestTree.document, point, .all, testing.allocator);
             defer testing.allocator.free(anew);
-            if (kept.len == anew.len and for (kept, anew) |a, b| {
-                if (a.id != b.id) break false;
-            } else true) continue;
+            if (sameNodes(kept, anew) or try self.isOnAnEdge(&whole, point)) continue;
             std.debug.print("after: {s}\nat {d},{d} is another order of nodes: {any}, the whole layout {any}, the top layer {any}\n", .{ self.log.items, point.x, point.y, kept, anew, self.tree.top_layer.items });
             return error.TestUnexpectedResult;
         }
@@ -910,6 +929,39 @@ test "a node that went to another document and came back has the boxes of what i
         f.adopted(other);
         try testing.expectEqual(0, f.doc().reports.items.len);
     };
+}
+
+test "so it is in a size container whose children are read before what is in it, for one that is elsewhere by now (GitHub #1046, #1125)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    f.marks = true;
+    _, const body = try test_tree.page(&f.tree);
+    const container = try f.tree.element(body, "div", sizeContainer(200));
+    const away = try f.tree.element(container, "div", test_tree.block());
+    const text = try f.tree.text(away, "X");
+    const elsewhere = try f.tree.element(body, "div", test_tree.block());
+    var others: [4]u64 = undefined;
+    for (&others) |*other| other.* = try f.tree.element(body, "div", test_tree.block());
+    try f.start();
+    const guest = try f.tree.element(container, "p", sized(test_tree.block(), null, 5));
+    f.inserted(container, guest);
+    // So many changes lie between that and what follows, that they are not one report.
+    for (others) |other| f.restyled(other);
+    f.tree.remove(away);
+    f.removed(container, away);
+    f.adopted(away);
+    f.elsewhere = true;
+    f.tree.at(text).text = "XX XX";
+    f.mutated(text, .text);
+    f.elsewhere = false;
+    try f.tree.insertBefore(container, away, 0);
+    f.inserted(container, away);
+    f.tree.remove(guest);
+    f.removed(container, guest);
+    try f.tree.insertBefore(elsewhere, guest, 0);
+    f.inserted(elsewhere, guest);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 50), (try f.rect(text)).width);
 }
 
 test "a row that came into what went to another document, got a child there and came back alone, in one batch, has the box of that child" {
@@ -3856,6 +3908,52 @@ test "a measure leaves nothing behind it: what stands, is scrolled and is placed
     try testing.expectEqual(was[0], try f.rect(item));
     try testing.expectEqual(was[1], try f.rect(placed));
     try testing.expectEqual(was[2], f.layout.layoutBox(test_tree.TestTree.document, .{ .id = scroller }).?.scroll_height);
+}
+
+test "in quirks mode a percentage is of an item's height past a block between them, and the item is measured again when what has it changes (Quirks Mode 3.5; GitHub #512)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    f.tree.quirks = .quirks;
+    _, const body = try test_tree.page(&f.tree);
+    var style = flexbox(.column);
+    style.height = LayoutLength.fixed(100);
+    const column = try f.tree.element(body, "div", style);
+    const item = try f.tree.element(column, "div", itemStyle());
+    const between = try f.tree.element(item, "div", test_tree.block());
+    var half = test_tree.block();
+    half.height = LayoutLength.percentage(50);
+    half.width = LayoutLength.fixed(20);
+    const p = try f.tree.element(between, "p", half);
+    const text = try f.tree.text(p, "XX");
+    try f.start();
+    try f.expectWhole();
+    // (Chrome 160 and Firefox 162.)
+    try testing.expectEqual(@as(f64, 10), (try f.rect(item)).height);
+    try testing.expectEqual(@as(f64, 5), (try f.rect(p)).height);
+    f.tree.at(text).text = "XX XX";
+    f.mutated(text, .text);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 20), (try f.rect(item)).height);
+    try testing.expectEqual(@as(f64, 10), (try f.rect(p)).height);
+    // Another, which had none until now.
+    f.tree.at(p).style.height = .{};
+    f.restyled(p);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 20), (try f.rect(p)).height);
+    const late = try f.tree.element(between, "p", half);
+    _ = try f.tree.text(late, "XX XX XX");
+    f.inserted(between, late);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 50), (try f.rect(item)).height);
+    try testing.expectEqual(@as(f64, 25), (try f.rect(late)).height);
+}
+
+test "fuzz rounds that once differed (version 22): an item measured beside one that is collapsed, a percentage of an item's height that came with a change, one past a block in quirks mode, a node that went to another document in a size container, a point on a box's edge" {
+    try fuzzRoundWith(0x66507bf804c424ef, 22, .{ .changes = 1 });
+    try fuzzRoundWith(0x943666fdaebfe08e, 22, .{ .changes = 1 });
+    try fuzzRoundWith(0x6ed366b5efbf6cb5, 22, .{ .marks = true, .changes = 1 });
+    try fuzzRoundWith(0x41767bb4b77e0d80, 22, .{ .marks = true, .changes = 40 });
+    try fuzzRoundWith(0xa412f20d1eb5255c, 22, .{ .marks = true, .changes = 3 });
 }
 
 test "fuzz (version 22): flex containers in one another, rows and columns that wrap or not, whose items grow, shrink, are ordered, aligned and measured: every box is where the whole layout has it (GitHub #512)" {
