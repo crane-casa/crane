@@ -366,8 +366,11 @@ pub const Drawing = struct {
     reader: NodeReader,
     /// The outermost svg element.
     svg: *NodeBase,
-    /// Its content box on the page, in the coordinates of the page's viewport.
+    /// Its content box on the page, in the coordinates of the page's viewport - or, with `seen`, from the corner of its border box.
     place: Rect,
+    /// From there to the viewport, where transforms of it or of the boxes around it move the drawing (CSS Transforms 1): who begins a read says
+    /// so (html.layout_reads `drawingOf`).
+    seen: ?Matrix = null,
     /// Whether one of the languages of `svg`'s user is the language tag `tag`, or begins it with a hyphen after.
     prefersLanguage: *const fn (svg: *runtime.Instance, tag: []const u8) bool,
     /// The boxes that the transforms of elements turn around (`referenceBox`), where those are the elements' own: each is found once.
@@ -534,7 +537,8 @@ pub const Drawing = struct {
 
     /// `matrix` to the content box of the outermost svg element, as one to the page.
     fn onPage(self: *const Drawing, matrix: Matrix) Matrix {
-        return Matrix.identity.translate(self.place.x, self.place.y).multiply(matrix);
+        const placed = Matrix.identity.translate(self.place.x, self.place.y).multiply(matrix);
+        return if (self.seen) |seen| seen.multiply(placed) else placed;
     }
 
     /// getBBox(): the box of `parts` of `element`, in its own coordinates; null for one that has none, which is one of 0 by 0 at 0, 0.
@@ -582,7 +586,10 @@ pub const Drawing = struct {
         var out = box.rect();
         out.x += self.place.x;
         out.y += self.place.y;
-        return out;
+        const seen = self.seen orelse return out;
+        var around: Bounds = .{};
+        around.mapped(.ofRect(out), seen);
+        return if (around.box) |all| all.rect() else out;
     }
 
     /// Whether `element` is one of those that the drawing shows: each element up to the outermost svg element is displayed, and holds
@@ -668,13 +675,17 @@ pub const Drawing = struct {
     /// The elements at (`x`, `y`) of the page, topmost first, appended to `out`, a list of `allocator`'s. The outermost svg element is not among them: the layout
     /// answers for its box. What a `use` element shows is the `use` element itself, once.
     pub fn elementsAt(self: *Drawing, allocator: Allocator, x: f64, y: f64, targets: Targets, out: *std.ArrayList(*NodeBase)) Error!void {
-        const at: Point = .{ .x = x, .y = y };
+        // Where the drawing has what is seen there: it is looked for in the drawing, as if that stood where it was laid out.
+        const outside = self.seen;
+        self.seen = null;
+        defer self.seen = outside;
+        const at: Point = if (outside) |seen| (seen.invert() orelse return).apply(.{ .x = x, .y = y }) else .{ .x = x, .y = y };
         // An outermost svg element that clips does so at its content box. One that does not is asked where it has its box alone, which is
         // where the layout finds it (Chrome and Firefox find what is drawn outside of it too, Safari does not).
         if (try self.clipsItself(self.svg) and !Box.ofRect(self.place).has(at)) return;
         const first = out.items.len;
         if (self.memo != null) if (try self.itemsOf()) |items| {
-            const its: Point = .{ .x = x - self.place.x, .y = y - self.place.y };
+            const its: Point = .{ .x = at.x - self.place.x, .y = at.y - self.place.y };
             for (items) |item| {
                 if (!item.reach.has(its)) continue;
                 if (item.clipped and !try self.isSeenAt(item.node, at)) continue;

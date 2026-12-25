@@ -108,8 +108,11 @@ pub fn drawingOf(element: *runtime.Instance, allocator: std.mem.Allocator) std.m
     const data = dom.element_data.of(element) orelse return null;
     if (data.name.namespace != .svg) return null;
     const svg = dom.svg_geometry.outermostOf(node) orelse return null;
-    const place = (try placeOf(svg.registeredInstance() orelse return null, allocator)) orelse return null;
-    return .{ .drawing = (try dom.svg_geometry.Drawing.begin(allocator, svg, place, prefersLanguage)) orelse return null, .node = node };
+    const element_around = svg.registeredInstance() orelse return null;
+    const place, const seen = (try placeOf(element_around, allocator)) orelse return null;
+    const drawing = (try dom.svg_geometry.Drawing.begin(allocator, svg, place, prefersLanguage)) orelse return null;
+    drawing.seen = seen;
+    return .{ .drawing = drawing, .node = node };
 }
 
 /// `drawingOf`, and also of an SVG element that no renderer places, in no
@@ -121,8 +124,9 @@ pub fn shapeOf(element: *runtime.Instance, allocator: std.mem.Allocator) std.mem
     return .{ .drawing = (try dom.svg_geometry.Drawing.beginAlone(allocator, svg, prefersLanguage)) orelse return null, .node = node };
 }
 
-/// The content box of `svg` on the page, or null where it has no box.
-fn placeOf(svg: *runtime.Instance, allocator: std.mem.Allocator) std.mem.Allocator.Error!?dom.svg_geometry.Rect {
+/// The content box of `svg` on the page, or null where it has no box. Where it, or a box around it, is transformed, from the corner of its border
+/// box, and what takes that to the page: of a transform in space, how it is at that corner.
+fn placeOf(svg: *runtime.Instance, allocator: std.mem.Allocator) std.mem.Allocator.Error!?struct { dom.svg_geometry.Rect, ?dom.svg_geometry.Matrix } {
     const browser, const document = laidOut(svg, .place) orelse return null;
     const id = dom.layout_source.nodeId(svg);
     const box = platform.usedBox(browser, dom.layout_source.nodeId(document), id) orelse return null;
@@ -132,7 +136,17 @@ fn placeOf(svg: *runtime.Instance, allocator: std.mem.Allocator) std.mem.Allocat
     };
     defer allocator.free(rects);
     if (rects.len == 0) return null;
-    return .{ .x = rects[0].x + box.border[3] + box.padding[3], .y = rects[0].y + box.border[0] + box.padding[0], .width = box.content.width, .height = box.content.height };
+    var place: dom.svg_geometry.Rect = .{ .x = box.border[3] + box.padding[3], .y = box.border[0] + box.padding[0], .width = box.content.width, .height = box.content.height };
+    var seen: [3]platform.Rect = undefined;
+    for (&seen, [_]platform.Rect{ .{}, .{ .x = 1 }, .{ .y = 1 } }) |*at, point| at.* = platform.mapRect(browser, dom.layout_source.nodeId(document), id, point, .out_of) orelse return null;
+    const corner, const across, const down = seen;
+    const steps = [_]f64{ across.x - corner.x, across.y - corner.y, down.x - corner.x, down.y - corner.y };
+    for (steps, [_]f64{ 1, 0, 0, 1 }) |step, plain| {
+        if (@abs(step - plain) > 1e-9) return .{ place, .{ .a = steps[0], .b = steps[1], .c = steps[2], .d = steps[3], .e = corner.x, .f = corner.y } };
+    }
+    place.x += rects[0].x;
+    place.y += rects[0].y;
+    return .{ place, null };
 }
 
 /// SVG 2 5.6.5, "to evaluate the systemLanguage attribute", steps 4 to 6 for
@@ -503,6 +517,40 @@ pub fn textRects(text: *runtime.Instance, first: usize, last: usize, allocator: 
         const browser, const document = laidOut(text, .place) orelse return allocator.alloc(platform.Rect, 0);
         return platform.textRects(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(text), first, last, allocator);
     }
+}
+
+/// `rect` of the viewport of `element`'s document from the corner of the element's border box, or a part of that box in the viewport
+/// (protocol 6.9 mapRect): as if nothing were transformed. What an svg element draws is not laid out, and is where its rectangle is. Null where
+/// it has no box, and with no renderer.
+pub fn mapRect(element: *runtime.Instance, rect: platform.Rect, way: platform.BoxWay) ?platform.Rect {
+    if (platform.capabilities.layout == .unsupported) {
+        return null;
+    } else {
+        const browser, const document = laidOut(element, .place) orelse return null;
+        if (isDrawn(element)) {
+            const allocator = element.ctx.allocator;
+            const rects = clientRects(element, allocator) catch return null;
+            defer allocator.free(rects);
+            if (rects.len == 0) return null;
+            const sign: f64 = if (way == .into) -1 else 1;
+            return .{ .x = rect.x + sign * rects[0].x, .y = rect.y + sign * rects[0].y, .width = rect.width, .height = rect.height };
+        }
+        return platform.mapRect(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element), rect, way);
+    }
+}
+
+/// How many pixels of the viewport one of `element`'s box is long, across and down: 1 where nothing around it is transformed. (Of one that is
+/// turned, along its own edges.)
+pub fn stretchOf(element: *runtime.Instance) [2]f64 {
+    const from = mapRect(element, .{}, .out_of) orelse return .{ 1, 1 };
+    var out: [2]f64 = undefined;
+    for (&out, [_]platform.Rect{ .{ .x = 1 }, .{ .y = 1 } }) |*stretch, step| {
+        const to = mapRect(element, step, .out_of) orelse return .{ 1, 1 };
+        const length = std.math.hypot(to.x - from.x, to.y - from.y);
+        // (Nothing can be scrolled to in one that is scaled away.)
+        stretch.* = if (length > 1e-6) length else 1;
+    }
+    return out;
 }
 
 /// An element whose box shows only a part of what is in it (platform.Clip).
