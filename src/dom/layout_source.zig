@@ -1287,8 +1287,7 @@ fn naturalSize(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Natur
     // HTML 15.5.12: an image button whose image is there "is expected to be
     // treated as a replaced element", with that image's natural dimensions.
     if (std.mem.eql(u8, data.localName(), "input")) {
-        const picture = image_sources.buttonPictureSize(resolved.node) orelse return .{};
-        return .{ .has_width = true, .has_height = true, .width = @floatFromInt(picture[0]), .height = @floatFromInt(picture[1]) };
+        return (image_sources.buttonPictureSize(resolved.node) orelse return .{}).natural();
     }
     if (data.name.is(.svg, "svg")) return drawingsSize(resolved.node);
     // HTML 4.8.8: "The natural width of a video element's playback area is the natural width of the poster frame, if that is available and
@@ -1298,13 +1297,11 @@ fn naturalSize(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Natur
     if (std.mem.eql(u8, data.localName(), "video")) {
         const video = media_elements.videoSize(resolved.node);
         const has_video = video.width != 0 and video.height != 0;
-        const poster = if (has_video and !video.under_poster) null else image_sources.posterSize(resolved.node);
-        const size: [2]u32 = poster orelse if (has_video) .{ video.width, video.height } else return .{};
-        return .{ .has_width = true, .has_height = true, .width = @floatFromInt(size[0]), .height = @floatFromInt(size[1]) };
+        if (!has_video or video.under_poster) if (image_sources.posterSize(resolved.node)) |poster| return poster.natural();
+        return if (has_video) .{ .has_width = true, .has_height = true, .width = @floatFromInt(video.width), .height = @floatFromInt(video.height) } else .{};
     }
     if (!std.mem.eql(u8, data.localName(), "img")) return .{};
-    const width, const height = image_sources.imageSize(resolved.node) orelse return .{};
-    return .{ .has_width = true, .has_height = true, .width = @floatFromInt(width), .height = @floatFromInt(height) };
+    return (image_sources.imageSize(resolved.node) orelse return .{}).natural();
 }
 
 /// SVG 2 8.6, "Intrinsic sizing properties of SVG content", of the outermost svg element of a drawing: its `width` and `height` where they are

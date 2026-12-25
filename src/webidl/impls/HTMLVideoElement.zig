@@ -176,10 +176,9 @@ fn posterChanged(instance: *runtime.Instance) void {
 }
 
 /// How large the poster frame is (dom.image_sources), once there is one.
-fn posterSize(instance: *runtime.Instance) ?[2]u32 {
+fn posterSize(instance: *runtime.Instance) ?dom.image_sources.Picture {
     const internal = Registry.get(instance) orelse return null;
-    const image = (internal.poster orelse return null).image orelse return null;
-    return .{ image.width, image.height };
+    return .of((internal.poster orelse return null).image orelse return null);
 }
 
 fn discardRealm(realm: runtime.Context) void {
