@@ -17,9 +17,7 @@ src/dom/animations/model.zig Animation.setTimeline traceChild 1 | the timeline i
 src/dom/event_dispatch.zig EventState.keepRelatedTargetWith traceChild 1 | the related target is named by a generation KeptInstance (read as gone once it is freed), so a lost edge never reads a freed object
 src/dom/node_holds.zig keepMemberOf keepOpaqueRoot 1 | a member that is not a node is named with its slab generation (MemberHold.get answers null once it is freed), and a node member is held and walked, so a lost edge never reads a freed member
 src/dom/style/objects.zig keepFrom traceChild 1 | CSSOM and Typed OM objects are named by their models and by each other only through generation links (ObjectLink, InstanceLink), so a lost edge loses identity, never reads a freed object
-src/dom/style/objects.zig listRuleObject traceChild 1 | a rule's object is named by its rule only through a generation ObjectLink (the file comment), so a lost edge loses identity, never reads a freed object
 src/dom/style/objects.zig ruleList traceChild 1 | a rule list reads its rules through its model (RulesOf), never through its owner object, so a lost edge loses the owner's identity, never reads a freed object
-src/dom/style/objects.zig ruleObject traceChild 1 | CSSOM objects are named by their models only through generation ObjectLinks, for identity (the file comment), so a lost edge loses identity, never reads a freed object
 src/dom/style/typed_om.zig map_source_slot to_node 1 | an element keeps its style maps, each by an edge that is a strong hold while it has no wrapper: a count back is a cycle
 src/dom/view_transitions.zig Reaction.rejected traceValue 1 | the reason is a JavaScript value no native pointer names, so a lost edge leaves it unread (tracedValue answers null), never freed memory read
 src/dom/view_transitions.zig newSlot to_node 1 | drawn once for each element a view transition captures
@@ -38,7 +36,6 @@ src/webidl/impls/HTMLMediaElement.zig source_before_slot to_node 1 | a child of 
 src/webidl/impls/HTMLMediaElement.zig source_candidate_slot to_node 1 | a child of the media element, whose own tree holds it: a count of the element's on it is a cycle
 src/webidl/impls/IDBDatabase.zig setFactory traceChild 1 | the factory is read only when its slab generation is still factory_generation, so a lost edge never reads a freed factory
 src/webidl/impls/IDBRequest.zig setSource traceValue 1 | the source is read back only through the edge (tracedValue), never by a native pointer, so a lost edge reads as no source
-src/webidl/impls/Selection.zig InternalState.setRange traceChild 1 | the range is read only while its slab generation is range_generation, so a lost edge never reads a freed range
 src/webidl/impls/TextTrack.zig element_slot to_node 1 | a track element owns its text track, before script has asked for either: a count back is a cycle
 src/webidl/impls/TextTrack.zig keepRegion traceChild 1 | the track names its regions by generation Links, so a lost edge never reads a freed region; one never wrapped stays its maker's
 src/webidl/impls/TextTrack.zig linkElement traceChild 1 | the element is a generation Link (same_object.Link answers gone once freed), so a lost edge never reads a freed element

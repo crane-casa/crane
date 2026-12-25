@@ -89,7 +89,6 @@ src/webidl/impls/HTMLOutputElement.zig constraintFlags 1
 src/webidl/impls/HTMLOutputElement.zig get_defaultValue 1
 src/webidl/impls/HTMLOutputElement.zig resetAlgorithm 1
 src/webidl/impls/HTMLOutputElement.zig set_defaultValue 1
-src/webidl/impls/HTMLSelectElement.zig constraintFlags 1
 src/webidl/impls/HTMLSelectElement.zig hasSelectedOption 1
 src/webidl/impls/HTMLSelectElement.zig optionOwnerUnchanged 1
 src/webidl/impls/HTMLSelectElement.zig pickerOpen 1
@@ -143,7 +142,6 @@ src/webidl/impls/IDBRequest.zig get_readyState 1
 src/webidl/impls/IDBRequest.zig get_result 1
 src/webidl/impls/IDBRequest.zig get_source 1
 src/webidl/impls/IDBRequest.zig get_transaction 1
-src/webidl/impls/IDBRequest.zig setPending 1
 src/webidl/impls/IDBRequest.zig setSource 1
 src/webidl/impls/IDBRequest.zig setTransaction 1
 src/webidl/impls/IDBTransaction.zig associateUpgradeRequest 1
@@ -192,7 +190,6 @@ src/webidl/impls/TrustedScriptURL.zig dataOf 1
 src/webidl/impls/TrustedTypePolicy.zig create 1
 src/webidl/impls/TrustedTypePolicy.zig internalOf 1
 src/webidl/impls/TrustedTypePolicyFactory.zig internalOf 1
-src/webidl/impls/ValidityState.zig flagsOf 1
 src/webidl/impls/ValidityState.zig setControl 1
 src/webidl/impls/ValidityState.zig setInternals 1
 src/webidl/impls/WindowClient.zig internalOf 1
