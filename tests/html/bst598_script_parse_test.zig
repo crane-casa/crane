@@ -36,6 +36,26 @@ fn library(size: usize) ![]u8 {
     return text.toOwnedSlice(testing.allocator);
 }
 
+/// The same in functions, which nobody calls: to run it is to have them, and what it costs besides is its parse.
+fn functions(size: usize) ![]u8 {
+    var text: std.ArrayList(u8) = .empty;
+    errdefer text.deinit(testing.allocator);
+    var i: usize = 0;
+    while (text.items.len < size) : (i += 1) {
+        try text.print(testing.allocator,
+            \\function f{d}(x, y = {d}) {{
+            \\  if (x > y) {{ return x - y; }}
+            \\  const v = {{ a: [1, 2, {d}], b: `t${{x}}`, c: /x{d}+/g, d: (e) => e + v.a.length }};
+            \\  class C {{ #p = {d}; get p() {{ return this.#p; }} static s() {{ return new C().p; }} }}
+            \\  for (const k in v) {{ if (k !== 'b') {{ y += v[k].length ?? C.s(); }} }}
+            \\  return f{d}(x + 1, y);
+            \\}}
+            \\
+        , .{ i, i, i, i, i, i });
+    }
+    return text.toOwnedSlice(testing.allocator);
+}
+
 /// `library(size)` with `end` after it.
 fn libraryThen(size: usize, end: []const u8) ![]u8 {
     const text = try library(size);
@@ -103,7 +123,7 @@ fn parse(agent: *engine.Agent, text: []const u8) !void {
 
 test "the page's thread does not compile a large script" {
     // Alike but for what there is to parse: a comment of the same length is fetched, decoded and handed to the engine as the script is.
-    const code = try library(1 << 20);
+    const code = try functions(1 << 20);
     defer testing.allocator.free(code);
     const comment = try testing.allocator.dupe(u8, code);
     defer testing.allocator.free(comment);
@@ -121,7 +141,8 @@ test "the page's thread does not compile a large script" {
         count.* = try instruction_count.ofThisThread(loadAndSettle, .{ &routes, text });
     }
     std.debug.print("a page with 1 MB of script: {d} K instructions of its thread, with a comment as long {d} K; the parse alone {d} K\n", .{ counts[1] / 1000, counts[0] / 1000, parsed_here / 1000 });
-    try testing.expect(counts[1] -| counts[0] < parsed_here / 5);
+    // It makes some thousands of functions, and the engine takes over what the other thread has made of them.
+    try testing.expect(counts[1] -| counts[0] < parsed_here / 2);
 }
 
 test "large scripts run each in its place" {
