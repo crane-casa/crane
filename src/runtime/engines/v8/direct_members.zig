@@ -1915,6 +1915,11 @@ pub inline fn answerKept(comptime Interface: type, comptime checked: Receiver, c
     };
 }
 
+/// Whether `first`, `firstOf` an attribute, can say that the owner's wrapper has the object's already (`inOwner`).
+fn inReceiver(comptime first: type) bool {
+    return first != void and @hasDecl(first, "inOwner");
+}
+
 /// How the first read of `Interface`'s [SameObject] attribute `attribute` makes its object: codegen's `first_<attribute>`, or void.
 pub fn firstOf(comptime Interface: type, comptime attribute: []const u8) type {
     const name = "first_" ++ attribute;
@@ -1933,6 +1938,15 @@ inline fn tryAnswerKept(comptime Interface: type, comptime checked: Receiver, co
         }
         const object = try objectReceiver(Interface, checked, isolate, info, true);
         owner = object.instance;
+        // An owner that says that its wrapper has the child's in a field of its own, the receiver's: nothing of the child is read.
+        // hasdecl: codegen writes no such part, and the one impl that has it (AbortController's `first_signal`) declares it pub
+        if (comptime inReceiver(first)) if (first.inOwner(object.state)) {
+            if (comptime checks) if (wrapper_cache.mainRecordOf(kept(object.state) orelse return error.AskGeneric)) |record| {
+                invariant.assert(layout.objectOfHandle(record.handle()) == layout.receiverField(info, first.owner_field), @src());
+            };
+            if (!layout.returnFullReceiverField(isolate, info, first.owner_field)) return error.AskGeneric;
+            return protocol_agents.countReadPath(isolate, "direct_member_calls");
+        };
         break :child kept(object.state);
     } orelse return if (comptime first != void) answerFirst(first, isolate, info, @constCast(owner)) else error.AskGeneric;
     const record = wrapper_cache.mainRecordOf(child) orelse return error.AskGeneric;

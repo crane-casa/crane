@@ -55,6 +55,7 @@ pub const setReceiverField = reads.setReceiverField;
 pub const setReturnedField = reads.setReturnedField;
 pub const smallInteger = reads.smallInteger;
 pub const returnReceiverField = reads.returnReceiverField;
+pub const returnFullReceiverField = reads.returnFullReceiverField;
 pub const returnField = reads.returnField;
 pub const returnReceiver = reads.returnReceiver;
 pub const wrappedValue = reads.wrappedValue;

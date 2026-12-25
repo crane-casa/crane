@@ -1128,6 +1128,14 @@ pub fn Reads(comptime moved: ?Moved) type {
             setReturn(info, receiverField(info, index));
         }
 
+        /// The same, for a field that a wrapper has empty until something is kept there: false, and nothing set, where it has undefined.
+        pub inline fn returnFullReceiverField(isolate: *Isolate, info: *const FunctionCallbackInfo, comptime index: u32) bool {
+            const value = receiverField(info, index);
+            if (value == root(isolate, "undefined")) return false;
+            setReturn(info, value);
+            return true;
+        }
+
         /// `ReturnValue::Set` of what field `index` has of the object that `handle` holds, which its template gave it
         /// (`objectField`). False, and nothing set, for an empty handle.
         pub inline fn returnField(info: *const FunctionCallbackInfo, handle: *const anyopaque, comptime index: u32) bool {

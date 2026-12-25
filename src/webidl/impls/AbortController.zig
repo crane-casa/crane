@@ -202,6 +202,12 @@ pub const first_signal = struct {
     /// Where the signal's wrapper takes over what the controller's had in that field before it, when there was something.
     pub const passed_on = abort_algorithms.reason_place;
 
+    /// Whether the controller's wrapper has the signal's in that field, where every later read finds it. By way of the signal and the
+    /// record of its wrapper a read in a loop took 179 instructions, and Chrome's 161 (GitHub #928).
+    pub inline fn inOwner(state: *const State) bool {
+        return state._embedded.keeps_signal;
+    }
+
     pub inline fn make(instance: *runtime.Instance) anyerror!*runtime.Instance {
         return madeSignal(instance, Own.get(instance) orelse return error.InvalidState);
     }
