@@ -2147,6 +2147,16 @@ pub const StyleEngine = struct {
         self.askForUpdate(document);
     }
 
+    /// The pseudo-elements beside ::before and ::after to which a rule of the
+    /// document's sheets, a shadow tree's too, may give a picture.
+    pub fn picturedPseudos(self: *const StyleEngine) resource_loading.PicturedPseudos {
+        var out: resource_loading.PicturedPseudos = .empty;
+        const active = if (self.active) |*a| a else return out;
+        for (active.sheets.items) |*s| if (s.facts.pictured) out.setUnion(s.contents.pictured());
+        for (active.scopes.values()) |*scope| for (scope.sheets.items) |*s| if (s.facts.pictured) out.setUnion(s.contents.pictured());
+        return out;
+    }
+
     /// The images and fonts that the styles name may be others, whichever style:
     /// a sheet's @font-face rules came or went too.
     fn resourcesChanged(self: *StyleEngine) void {
@@ -5588,7 +5598,10 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             // rendering turn, unless it is the style that it was, to itself and
             // to what inherits from it. Contents that it skipped and shows now
             // are shown whatever their own styles are.
-            if (engine.resourceState()) |resources| if (resources.interested() and (serial != serial_before or if (state.cached) |*old| old.base_serial != base_serial else true)) {
+            // (Nobody makes the style of a ::first-line anew because another rule
+            // is for it: where a sheet gives such a pseudo-element a picture, its
+            // element's own style, made again, is all that says so.)
+            if (engine.resourceState()) |resources| if (resources.interested() and (resources.pictured.count() != 0 or serial != serial_before or if (state.cached) |*old| old.base_serial != base_serial else true)) {
                 const shown = resources.font_interested and if (state.cached) |*old| contentsSkipped(e, old.style) and !contentsSkipped(e, resolved.style) else false;
                 resources.touch(e, shown);
             };
@@ -7898,7 +7911,7 @@ fn pseudoGenerates(element: *runtime.Instance, comptime name: []const u8, compti
     return !(comptime std.mem.eql(u8, name, "marker")) or generated_text.Marker.of(style) != .nothing;
 }
 
-fn inTopLayerOf(element: *runtime.Instance) bool {
+pub fn inTopLayerOf(element: *runtime.Instance) bool {
     const layer = (top_layer_mod.ofElement(element, false) catch null) orelse return false;
     return layer.inTopLayer(element);
 }

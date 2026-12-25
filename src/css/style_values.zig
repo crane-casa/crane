@@ -690,6 +690,17 @@ pub const Display = struct {
         return self.box == .normal and self.outer == .block;
     }
 
+    /// Whether the box is a block container (Display 4 glossary): of flow or
+    /// flow-root layout inside, and no inline box; a table's cells and captions
+    /// too.
+    pub fn isBlockContainer(self: Display) bool {
+        return switch (self.box) {
+            .none, .contents => false,
+            .internal => self.internal == .table_cell or self.internal == .table_caption,
+            .normal => self.inner == .flow_root or self.inner == .flow and self.outer == .block,
+        };
+    }
+
     /// CSS Contain 2 section 3.1: size containment needs an eligible
     /// principal box. Replaced inline boxes are atomic (Display 4 section
     /// 2.1); a run-in is inline-level too. Table captions are independent

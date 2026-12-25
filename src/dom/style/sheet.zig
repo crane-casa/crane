@@ -56,6 +56,7 @@ const css = @import("css");
 const selector = @import("selector");
 const rules_mod = @import("rules.zig");
 const inspector_probes = @import("../inspector_probes.zig");
+const resource_loading = @import("resource_loading.zig");
 const KeptUrl = @import("../kept_url.zig").KeptUrl;
 
 const DeclarationBlock = css.declarations.DeclarationBlock;
@@ -1361,6 +1362,10 @@ pub const Contents = struct {
         self.buckets.filters = .of(&self.buckets);
         self.buckets.generated.filters = .of(&self.buckets.generated);
         self.filed = which;
+        // Some of them are of the rules that are filed.
+        if (self.known_facts == null) return;
+        self.known_facts = null;
+        _ = self.facts();
     }
 
     /// Have `names` say what the selectors of the rules name, whether or not the @media rules around them hold: read once, for as long
@@ -1447,7 +1452,7 @@ pub const Contents = struct {
     /// What a document's sheets are asked together. A sheet's answers are kept
     /// beside it in each tree that has it (engine.zig `ActiveSheet.facts`), where
     /// they are read when it has left, and its rules may be freed.
-    pub const Facts = packed struct(u8) {
+    pub const Facts = packed struct(u16) {
         /// A rule styles ::before, ::after or ::marker.
         generated: bool = false,
         /// Another size of the viewport may choose other rules.
@@ -1464,9 +1469,13 @@ pub const Contents = struct {
         /// @function), or is of a kind that no list is kept of
         /// (`other_global_rules`).
         named: bool = false,
+        /// A rule may give a pseudo-element beside ::before and ::after a
+        /// picture (`Contents.pictured`).
+        pictured: bool = false,
+        _: u7 = 0,
 
         pub fn both(a: Facts, b: Facts) Facts {
-            return @bitCast(@as(u8, @bitCast(a)) | @as(u8, @bitCast(b)));
+            return @bitCast(@as(u16, @bitCast(a)) | @as(u16, @bitCast(b)));
         }
     };
 
@@ -1484,6 +1493,7 @@ pub const Contents = struct {
             .fonts = self.font_rules.items.len != 0,
             .named = self.keyframes_rules.items.len != 0 or self.font_rules.items.len != 0 or self.property_rules.items.len != 0 or
                 self.function_rules.items.len != 0 or self.other_global_rules,
+            .pictured = self.pictured().count() != 0,
         };
         self.known_facts = known;
         return known;
@@ -1496,6 +1506,19 @@ pub const Contents = struct {
             if (std.ascii.eqlIgnoreCase(p, "before") or std.ascii.eqlIgnoreCase(p, "after") or std.ascii.eqlIgnoreCase(p, "marker")) return true;
         };
         return false;
+    }
+
+    /// The pseudo-elements beside ::before and ::after to which a rule here may
+    /// give a picture.
+    pub fn pictured(self: *const Contents) resource_loading.PicturedPseudos {
+        var out: resource_loading.PicturedPseudos = .empty;
+        const b = &self.buckets;
+        for ([_][]const u32{ b.pseudo.items, b.slotted.items, b.part.items }) |indices| for (indices) |index| {
+            const rule = &self.rules.items[index];
+            const which = std.meta.stringToEnum(resource_loading.PicturedPseudo, rule.pseudo orelse continue) orelse continue;
+            if (!out.contains(which) and resource_loading.mayBePictured(rule.block)) out.insert(which);
+        };
+        return out;
     }
 
     /// Whether the condition chain ending at `condition` has an @container

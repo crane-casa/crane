@@ -2580,7 +2580,7 @@ pub fn controlValueChanged(element: *runtime.Instance, has_style_state: bool) vo
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
     const style = hooks.engineOf(document) orelse return;
     const resources = style.resourceState() orelse return;
-    if (!resources.font_interested) return;
+    if (!resources.readsControls()) return;
     // The bridge lookup takes a mutex. An uninterested document needs no
     // connectedness query; keep that lookup on the active-font path only.
     const node = @import("../instance_bridge.zig").getNodeBase(element) orelse return;
