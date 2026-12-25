@@ -1023,10 +1023,10 @@ fn applySameDocumentEntry(window: *runtime.Instance, old_url: []const u8, entry:
     // entry" - the viewport goes back where the entry's scroll position
     // data says (JointHistory.saveScrollPosition saved it as a
     // same-document navigation left the entry; "has been scrolled by the
-    // user" never holds here). The popstate handlers may have navigated: the
+    // user" never holds here: nobody could since the navigation began). The popstate handlers may have navigated: the
     // entry's position was copied first.
     if (!scroll_restoration_manual and !@import("dom").navigation_api.suppressesNormalScrollRestoration(window)) {
-        if (scroll_position) |position| @import("dom").window_globals.performScroll(window, position[0], position[1]);
+        if (scroll_position) |position| @import("dom").window_globals.performScroll(window, position[0], position[1], .nobody);
     }
 
     // 6.4.5: hashchange, when the fragment changed.

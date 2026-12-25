@@ -24,10 +24,7 @@
 //! event (EventRecord): the navigation reads and settles it.
 //!
 //! Deviations, stated:
-//! - The event's formData carries a form's string entries only; the focus
-//!   reset runs the focusing steps on the body (or document element)
-//!   without an autofocus delegate; scroll behavior records only that
-//!   scrolling happened (no layout).
+//! - The event's formData carries a form's string entries only.
 //! - navigation.activation is made when it is first asked for, or when the
 //!   Navigation is made, from what the navigation that committed the
 //!   document recorded in the session history (joint_history.Activation)
@@ -175,6 +172,8 @@ const EventRecord = struct {
     /// The navigation observer has heard of it as an interception
     /// (SameDocumentKind.intercept), which goes on until `reportDone`.
     observed: bool = false,
+    /// How often the page was scrolled before it (`restoreScrollPositionData`).
+    scrolls: dom.window_globals.Scrolls,
 
     fn destroy(self: *EventRecord, allocator: Allocator) void {
         for (self.precommit_handlers.items) |h| h.release();
@@ -1710,6 +1709,7 @@ fn innerFire(instance: *runtime.Instance, internal: *InternalState, scope: navig
         .tracker = tracker,
         .user_involvement = firing.user_involvement,
         .same_document = firing.is_same_document,
+        .scrolls = dom.window_globals.scrolls(scope.window),
     };
     internal.next_record_id += 1;
     if (firing.classic_state) |state| record.classic_state = state.clone(allocator) catch null;
@@ -2326,14 +2326,27 @@ fn reportDone(instance: *runtime.Instance, internal: *InternalState, record: *Ev
 }
 
 /// HTML "restore scroll position data" given `entry`, for its document's
-/// `window`: step 2 ("has been scrolled by the user") never holds - Crane
-/// has no user to scroll; step 3 puts the viewport back where the entry's
+/// `window`, as `record`'s navigation ends or, `asked`, for the page's
+/// scroll(): step 3 puts the viewport back where the entry's
 /// scroll position data says (joint_history.Entry.scroll_position, saved as
 /// a same-document navigation left the entry). An entry that saved none
 /// has nothing to restore.
-fn restoreScrollPositionData(window: *runtime.Instance, entry: *const joint_history.Entry) void {
+///
+/// Step 2, "if document's has been scrolled by the user is true, then the user
+/// agent should return": a document keeps that flag until it is unloaded, so
+/// that by the text a page whose user scrolled once is never put back again.
+/// Here it says whether the user scrolled since this navigation began (WebKit's
+/// FrameLoader::loadSameDocumentItem begins with it anew, Gecko's
+/// NavigateEvent::InitNavigateEvent notes the generation; Blink has none). And
+/// a page that scrolled itself since then stays there too (Gecko's
+/// Document::HasBeenScrolledSince; WPT navigation-api/scroll-behavior/
+/// after-transition-skips-restore-when-scrolled.html; docs/deviations.md), but
+/// where it asks for the entry's place with scroll().
+fn restoreScrollPositionData(window: *runtime.Instance, entry: *const joint_history.Entry, record: *const EventRecord, asked: bool) void {
+    const now = dom.window_globals.scrolls(window);
+    if (now.user != record.scrolls.user or (!asked and now.script != record.scrolls.script)) return;
     const position = entry.scroll_position orelse return;
-    dom.window_globals.performScroll(window, position[0], position[1]);
+    dom.window_globals.performScroll(window, position[0], position[1], .nobody);
 }
 
 /// HTML "potentially process scroll behavior" given the event `record`.
@@ -2344,11 +2357,11 @@ fn potentiallyProcessScroll(instance: *runtime.Instance, internal: *InternalStat
     // treated as "after-transition".
     if (record.scroll_behavior == .manual) return;
     // 4.
-    processScrollBehavior(instance, internal, record);
+    processScrollBehavior(instance, internal, record, false);
 }
 
-/// HTML "process scroll behavior" given the event `record`.
-fn processScrollBehavior(instance: *runtime.Instance, internal: *InternalState, record: *EventRecord) void {
+/// HTML "process scroll behavior" given the event `record`; `asked`: for its scroll().
+fn processScrollBehavior(instance: *runtime.Instance, internal: *InternalState, record: *EventRecord, asked: bool) void {
     // 1. Assert: committed. 2.
     record.interception_state = .scrolled;
     // 3. "If event's navigationType was initialized to "traverse", then
@@ -2356,7 +2369,7 @@ fn processScrollBehavior(instance: *runtime.Instance, internal: *InternalState, 
     // navigable's active session history entry."
     if (record.navigation_type == .traverse) {
         const traversed = scopeOf(instance, internal) orelse return;
-        if (traversed.history.currentEntry(traversed.navigable.id)) |entry| restoreScrollPositionData(traversed.window, entry);
+        if (traversed.history.currentEntry(traversed.navigable.id)) |entry| restoreScrollPositionData(traversed.window, entry, record, asked);
         return;
     }
     // 4.1. "Let document be event's relevant global object's associated
@@ -2632,7 +2645,7 @@ fn scrollHook(event: *runtime.Instance) anyerror!void {
     // "InvalidStateError" DOMException."
     if (owner.record.interception_state != .committed) return error.InvalidStateError;
     // 3. "Process scroll behavior given this."
-    processScrollBehavior(owner.instance, owner.internal, owner.record);
+    processScrollBehavior(owner.instance, owner.internal, owner.record, true);
 }
 
 /// Shared checks for `event`, from its navigation: what the event's own

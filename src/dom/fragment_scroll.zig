@@ -43,7 +43,7 @@ pub fn scrollToTheFragment(document: *runtime.Instance) void {
             // Step 3.5: "Scroll target into view, with behavior set to "auto",
             // block set to "start", and inline set to "nearest"."
             const html = @import("html");
-            html.scrolling.intoView(target, .start, .nearest, false);
+            html.scrolling.intoView(target, .start, .nearest, false, .nobody);
             keepInView(document, live);
             // Step 3.6: "Run the focusing steps for target, with the Document's
             // viewport as the fallback target."
@@ -107,7 +107,7 @@ pub fn loaded(document: *runtime.Instance) void {
     const html = @import("html");
     const now = html.layout_reads.viewportScrollPosition(document) orelse return;
     if (!page.target.isLive() or now.x != page.x or now.y != page.y) return;
-    html.scrolling.intoView(page.target.instance, .start, .nearest, false);
+    html.scrolling.intoView(page.target.instance, .start, .nearest, false, .nobody);
 }
 
 /// CSSOM View "scroll to the beginning of the document" for `document`:
@@ -119,7 +119,7 @@ pub fn loaded(document: *runtime.Instance) void {
 /// browsing context (no Window) has no viewport.
 pub fn scrollToTheBeginningOfTheDocument(document: *runtime.Instance) void {
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
-    @import("window_globals.zig").performScroll(window, 0, 0);
+    @import("window_globals.zig").performScroll(window, 0, 0, .nobody);
 }
 
 /// "For an HTML document document, its indicated part is the result of
