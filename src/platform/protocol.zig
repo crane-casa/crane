@@ -2429,6 +2429,10 @@ pub const NaturalSize = extern struct {
     /// `LayoutSource.text` answers for it, and its `style` is that of an
     /// ordinary element too (GitHub #1505).
     nested_content: bool = false,
+    /// The size is that of a sign where a picture did not come (HTML 15.4.2):
+    /// its ratio counts only where the style gives none. So the box is as high
+    /// for its width as the picture's would have been (GitHub #1505).
+    stands_in: bool = false,
 };
 
 pub const QuirksMode = enum(u8) { no_quirks = 0, quirks = 1, limited_quirks = 2 };

@@ -33,7 +33,7 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, 
     const style = box.style;
     const natural = naturalOf(box, own);
     var ratio: ?f64 = if (natural.ratio > 0) natural.ratio else if (keepsRatio(box.replaced) and natural.has_width and natural.has_height and natural.width > 0 and natural.height > 0) natural.width / natural.height else null;
-    if (style.aspect_ratio > 0 and !(style.aspect_ratio_auto and ratio != null)) ratio = style.aspect_ratio;
+    if (style.aspect_ratio > 0 and !(style.aspect_ratio_auto and ratio != null and !natural.stands_in)) ratio = style.aspect_ratio;
     // What the ratio relates is the box that box-sizing names where the style says a
     // ratio alone, and else the content box "always" (CSS Sizing 4 4).
     const alone = style.aspect_ratio > 0 and !style.aspect_ratio_auto;
@@ -414,6 +414,17 @@ test "an image with only a natural size is that size; with a width, the ratio se
     style.width = .{};
     try testing.expectEqual(@as(f64, 300), contentSize(&box, natural, 800, null, 0, 0, null)[0]);
     try testing.expectEqual(@as(f64, 150), contentSize(&box, natural, 800, null, 0, 0, null)[1]);
+}
+
+test "a picture's own ratio counts before one with `auto`, that of a sign for a missing one after it (GitHub #1505)" {
+    var style: platform.LayoutStyle = .{ .aspect_ratio = 4, .aspect_ratio_auto = true, .width = .fixed(100) };
+    const box: Box = .{ .node = .none, .node_kind = .element, .kind = .atomic_inline, .style = &style, .replaced = .image };
+    var natural = sized(16, 16);
+    try testing.expectEqual(@as(f64, 100), contentSize(&box, natural, 800, null, 0, 0, null)[1]);
+    natural.stands_in = true;
+    try testing.expectEqual(@as(f64, 25), contentSize(&box, natural, 800, null, 0, 0, null)[1]);
+    style.aspect_ratio = 0;
+    try testing.expectEqual(@as(f64, 100), contentSize(&box, natural, 800, null, 0, 0, null)[1]);
 }
 
 test "each row of the table of CSS 2 10.4 for a picture of 300 by 150; a frame has no ratio to keep" {

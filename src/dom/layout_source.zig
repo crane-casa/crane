@@ -1713,11 +1713,13 @@ fn naturalSize(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Natur
     return (image_sources.imageSize(resolved.node) orelse return standsFor(image_sources.imageInstead(resolved.node))).natural();
 }
 
-/// What is said of the size of a picture that is not there. The sign for it is 16 by 16 px, as in Chrome and as the standard suggests.
+/// What is said of the size of a picture that is not there. The sign for it is 16 by 16 px, as in Chrome and as the standard suggests, and square
+/// only where the picture's `width` and `height`, or its style, say no other ratio: Chrome 160, and Firefox 162's nsImageFrame::
+/// ComputeIntrinsicRatioForImage.
 fn standsFor(instead: image_sources.Instead) platform.NaturalSize {
     return switch (instead) {
         .nothing => .{},
-        .sign => .{ .has_width = true, .has_height = true, .width = 16, .height = 16 },
+        .sign => .{ .has_width = true, .has_height = true, .width = 16, .height = 16, .stands_in = true },
         .text => .{ .nested_content = true },
     };
 }
