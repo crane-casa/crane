@@ -363,10 +363,11 @@ pub fn scrollsFrom(style: *const LayoutStyle) struct { right: bool, bottom: bool
 
 /// Whether `index` is an item whose measure may be another one where nothing in it
 /// has another size: what has a percentage of the item's height has that when it is
-/// laid out, and its contents' height when it is measured.
+/// laid out, and its contents' height when it is measured; and of one that was measured
+/// more than once only the last answer is of the sizes that the boxes in it have.
 pub fn isMeasuredOtherwise(tree: *const Tree, index: Index) bool {
     const item = tree.itemOf(index) orelse return false;
-    return item.reads_height and !std.math.isNan(item.measured.height);
+    return (item.reads_height or item.measured_before) and !std.math.isNan(item.measured.height);
 }
 
 /// Whether `index` is an item that is as high as the only line of a row, which has
@@ -869,12 +870,16 @@ const Flex = struct {
 
     /// The largest height of the container's content box, null for none. `basis`: what
     /// a percentage is of. (No less than its least one, which has the last word: CSS 2
-    /// 10.7.)
+    /// 10.7.) Of one that is asked how wide its contents are, the paddings in percent are
+    /// none, as they are for how wide it is itself (CSS Sizing 3 5.2.1); its box has those of
+    /// the layout before, if there was one.
     fn largestHeight(self: *const Flex, basis: ?f64) ?f64 {
         const box = self.ctx.tree.get(self.index);
-        const most = style_mod.resolve(box.style, box.style.max_height, basis) orelse return null;
-        const least = style_mod.resolve(box.style, box.style.min_height, basis) orelse 0;
-        return @max(0, @max(most, least) - style_mod.sizingExtra(box.style, box.padding, box.border(), false));
+        const style = box.style;
+        const most = style_mod.resolve(style, style.max_height, basis) orelse return null;
+        const least = style_mod.resolve(style, style.min_height, basis) orelse 0;
+        const pad = if (self.width == null) style_mod.paddings(style, 0) else box.padding;
+        return @max(0, @max(most, least) - style_mod.sizingExtra(style, pad, box.border(), false));
     }
 
     fn basisOf(self: *const Flex, style: *const LayoutStyle) LayoutLength {
