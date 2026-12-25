@@ -77,7 +77,19 @@ pub fn clipPathHas(allocator: Allocator, element: *NodeBase, value: Value, size:
     defer drawing.end();
     const units = svg_reflection.text(clip.instance(), "clipPathUnits", .animated) orelse "";
     const boxed: Matrix = if (std.mem.eql(u8, units, "objectBoundingBox")) .{ .a = size.width, .d = size.height } else .identity;
-    return drawing.clipHas(clip, try drawing.withOwnTransform(clip, boxed, .{ size.width, size.height }), p, 0);
+    const matrix = try drawing.withOwnTransform(clip, boxed, .{ size.width, size.height });
+    if (!try drawing.clipHas(clip, matrix, p, 0)) return false;
+    var around: Bounds = .{};
+    try drawing.boundsInClip(clip, matrix, &around, 0);
+    return around.isBeforeEnd(p);
+}
+
+/// Whether the outline `commands` of a CSS box's clip path leaves `p` to be seen. What is on the outline is, but where that ends, on the right and at the
+/// bottom, as a box has its own edges: the pixel there is outside (Chrome and Firefox; of an element of a drawing the last edges count too).
+pub fn outlineLeaves(allocator: Allocator, commands: []const canvas_path.Command, rule: canvas_path.FillRule, p: Point) Allocator.Error!bool {
+    var around: Bounds = .{};
+    around.path(commands);
+    return around.isBeforeEnd(p) and try canvas_path.contains(allocator, commands, p, rule);
 }
 
 /// Of a clip path alone: nobody measures its letters, and a text in it clips all away. APPROXIMATION.
@@ -128,6 +140,12 @@ pub const Box = struct {
 /// The smallest box around the points that came so far.
 const Bounds = struct {
     box: ?Box = null,
+
+    /// Whether `p` is before the right side and the bottom, whatever the last digits of those came to.
+    fn isBeforeEnd(self: *const Bounds, p: Point) bool {
+        const box = self.box orelse return false;
+        return p.x < box.right - 1e-6 and p.y < box.bottom - 1e-6;
+    }
 
     fn point(self: *Bounds, p: Point) void {
         if (!std.math.isFinite(p.x) or !std.math.isFinite(p.y)) return;
@@ -2007,7 +2025,12 @@ pub const Drawing = struct {
         }
         const clip = referenced(node, value, .clip_path) orelse return false;
         if (depth == clip_depth) return true;
-        const inner = matrix.multiply((try self.clipMatrix(node, clip)) orelse return true);
+        try self.boundsInClip(clip, matrix.multiply((try self.clipMatrix(node, clip)) orelse return true), out, depth);
+        return true;
+    }
+
+    /// The box around what the clipPath element `clip` leaves of anything, into `out`: `inner` takes what is in it to the coordinates of that.
+    fn boundsInClip(self: *Drawing, clip: *NodeBase, inner: Matrix, out: *Bounds, depth: u8) Error!void {
         var all: Bounds = .{};
         var child = clip.firstChild();
         while (child) |one| : (child = one.next_sibling) {
@@ -2025,14 +2048,13 @@ pub const Drawing = struct {
             };
             all.add(box);
         }
-        const clip_style = (try self.styleOf(clip)) orelse return true;
+        const clip_style = (try self.styleOf(clip)) orelse return;
         defer clip_style.release();
         var of_clip: Bounds = .{};
         if (try self.clipBounds(clip, clip_style.style, inner, &of_clip, depth + 1)) {
-            const box = all.box orelse return true;
-            out.add(box.within(of_clip.box orelse return true));
+            const box = all.box orelse return;
+            out.add(box.within(of_clip.box orelse return));
         } else out.add(all.box);
-        return true;
     }
 
     /// A basic shape of `clip-path` in the coordinates of `node`, into `path`, and its fill rule (CSS Shapes 1 3). Its reference box is the

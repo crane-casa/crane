@@ -218,12 +218,14 @@ pub fn layoutBox(element: *runtime.Instance) ?BoxMetrics {
 /// visibility: hidden`, a closed details - with the geometry it would have,
 /// for script that asks for it (CSS Contain 2 4); what Crane does by itself
 /// where an element is asks this first: nothing skipped is observed, loaded
-/// when it comes near, or captured.
+/// when it comes near, or captured. Nor is anything in the document of a frame
+/// that is skipped, or in one of those.
 pub fn isShown(element: *runtime.Instance) bool {
     if (platform.capabilities.layout == .unsupported) {
         return false;
     } else {
         const browser, const document = laidOut(element, .size) orelse return false;
+        if (!dom.style.documentIsShown(document)) return false;
         if (!isDrawn(element)) return platform.isRendered(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
         // Of what is inside an svg element that is shown.
         const found = (drawingOf(element, element.ctx.allocator) catch return false) orelse return false;
@@ -777,15 +779,20 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
         // Asked here and not of the layout: a dialog that opens makes the whole
         // page inert and moves no box.
         var inert: focus.InertWalk = .{};
+        // Those that a text of theirs was named for, before the box that it is in: that stands for their own boxes too.
+        var of_texts: std.ArrayList(*runtime.Instance) = .empty;
+        defer of_texts.deinit(allocator);
         for (nodes, 1..) |id, count| {
             const found = dom.layout_source.nodeOf(document, id) orelse continue;
             const is_text = if (dom.instance_bridge.getNodeBase(found)) |base| base.node_type == dom.NodeBase.TEXT_NODE else false;
             const node = if (is_text) text_target.of(found) orelse continue else found;
             if (out.items.len != 0 and out.items[out.items.len - 1] == node) continue;
+            if (std.mem.indexOfScalar(*runtime.Instance, of_texts.items, node) != null) continue;
             if (isDrawn(node)) continue;
             if (targets == .pointer and count != nodes.len and inert.isInert(node)) continue;
             const is_hit = try drawnAt(node, x, y, targets, allocator, &out);
             if (is_hit or count == nodes.len) try out.append(allocator, node);
+            if (is_text) try of_texts.append(allocator, node);
         }
         return out.toOwnedSlice(allocator);
     }

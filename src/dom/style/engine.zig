@@ -10967,6 +10967,13 @@ pub fn documentHasBoxes(document: *runtime.Instance) bool {
     return frameRendered(window, .boxed) catch true;
 }
 
+/// Whether anything in `document` may be seen, for all that the frames around it are:
+/// not in a frame without a box, nor in one that something skips.
+pub fn documentIsShown(document: *runtime.Instance) bool {
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
+    return frameRendered(window, .hidden) catch true;
+}
+
 /// Whether no flat-tree ancestor of `node`, whose lineage's cached styles
 /// are current, keeps it from being rendered.
 fn ancestorsRendered(selection: ?*ResourceSelection, node: *NodeBase, comptime skipped: Skipped) Error!bool {

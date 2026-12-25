@@ -54,6 +54,7 @@ pub const HeldStyle = engine.HeldStyle;
 pub const TextFacts = text_facts.TextFacts;
 pub const hasComputedStyle = engine.hasComputedStyle;
 pub const isBeingRendered = engine.isBeingRendered;
+pub const documentIsShown = engine.documentIsShown;
 pub const reportMediaQueryChanges = engine.reportMediaQueryChanges;
 pub const scopeSheets = engine.scopeSheets;
 pub const slotAssignmentChanged = engine.slotAssignmentChanged;

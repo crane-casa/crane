@@ -1307,7 +1307,7 @@ fn clipPathOf(source: *Source, id: LayoutNode, resolved: Resolved, boxes: *const
         var path: canvas_path.Path = .{};
         defer path.deinit(source.allocator);
         const rule = try clip_shapes.outline(source.allocator, shape, .{ .x = box.x, .y = box.y, .width = box.width, .height = box.height }, &path);
-        break :shown try canvas_path.contains(source.allocator, path.commands.items, point, rule);
+        break :shown try svg_geometry.outlineLeaves(source.allocator, path.commands.items, rule, point);
     };
     return if (is_shown) .shown else .cut_off;
 }
