@@ -193,6 +193,9 @@ pub const Tree = struct {
     /// for every later one - svg-aam/role/roles.html's 60 comment-separated
     /// runs took the tree past the harness timeout without this.
     whitespace_layout: address_map.AddressHashMapUnmanaged(*Instance, bool) = .empty,
+    /// What is in a canvas is being added: it has no box, and is there for who does not see the canvas (HTML 4.12.5), so all of it is
+    /// told that is not hidden (Blink: IsCanvasOrInCanvasSubtree).
+    in_canvas: bool = false,
 
     /// Build `document`'s tree (Blink: UpdateAXForAllDocuments, then the
     /// root's descendants walked). Its reader of style stays open until
@@ -265,6 +268,8 @@ pub const Tree = struct {
         used_for_label: bool = false,
         /// The parent is hidden: by style or aria-hidden.
         hidden: bool = false,
+        /// Why nothing that CSS writes in the parent is told: it is aria-hidden, or inert.
+        unsaid: ?IgnoredReason = null,
         /// Under an ignored <label> through ignored objects only.
         in_ignored_label: bool = false,
         /// How many nodes of the flat tree the parent is under (`max_depth`).
@@ -350,7 +355,7 @@ pub const Tree = struct {
     fn flatChildren(self: *Tree, dom: *Instance, out: *std.ArrayListUnmanaged(Child)) !void {
         const base = bridge.getNodeBase(dom) orelse return;
         const is_element = base.node_type == NodeBase.ELEMENT_NODE;
-        const pseudos: style.GeneratedPseudos = if (is_element) pseudosOf(dom) else .{};
+        const pseudos: style.GeneratedPseudos = if (is_element and !self.in_canvas) pseudosOf(dom) else .{};
         if (pseudos.marker) try out.append(self.arena, .{ .pseudo = .marker });
         if (pseudos.before) try out.append(self.arena, .{ .pseudo = .before });
         if (is_element) if (shadows.rootForHost(dom)) |shadow| {
@@ -396,7 +401,16 @@ pub const Tree = struct {
             .in_ignored_label = object.ignored and (object.role == .LabelText or inherited.in_ignored_label),
             .depth = inherited.depth + 1,
             .hidden = object.hidden_via_style or (object.ignored and object.reasons.len > 0 and (object.reasons[0].reason == .ariaHiddenElement or object.reasons[0].reason == .ariaHiddenSubtree)),
+            .unsaid = if (object.reasons.len == 0) null else switch (object.reasons[0].reason) {
+                .ariaHiddenElement => .{ .reason = .ariaHiddenSubtree, .related = dom },
+                .ariaHiddenSubtree => object.reasons[0],
+                .inertElement, .inertSubtree => .{ .reason = .inertElement },
+                else => null,
+            },
         };
+        const in_canvas = self.in_canvas;
+        defer self.in_canvas = in_canvas;
+        self.in_canvas = in_canvas or isCanvas(dom);
         if (!included) {
             // Kept for lookup only (Blink's cache has the object; the tree
             // does not).
@@ -414,15 +428,31 @@ pub const Tree = struct {
         try self.nodes.items[owner].children.append(self.arena, index);
         if (kind == NodeBase.ELEMENT_NODE) {
             try self.addChildren(index, dom, next);
-        } else if (!object.ignored) {
+            // A drawing that has nothing to read in it is an image, not a document of its own (ComputeFinalRoleForSerialization;
+            // w3c/svg-aam#12).
+            if (object.role == .SvgRoot and !self.hasSaidChild(index)) self.nodes.items[index].role = .Image;
+        } else if (!object.ignored and !self.in_canvas) {
             try self.addInlineTextBoxes(index);
         }
         if (object.role == .LineBreak and !object.ignored) try self.addInlineTextBoxes(index);
     }
 
+    /// Whether anything under object `index` is not ignored (UnignoredChildCountSlow).
+    fn hasSaidChild(self: *const Tree, index: Index) bool {
+        for (self.nodes.items[index].children.items) |child| {
+            if (!self.nodes.items[child].ignored or self.hasSaidChild(child)) return true;
+        }
+        return false;
+    }
+
     // ========================================================================
     // Which nodes get objects (DetermineAXObjectType)
     // ========================================================================
+
+    /// Whether `element` has a box in the part of the tree that is being added.
+    fn boxed(self: *const Tree, element: *Instance) !bool {
+        return !self.in_canvas and try hasBox(element);
+    }
 
     /// Whether `dom` and its subtree get no object at all.
     fn pruned(self: *Tree, dom: *Instance) !bool {
@@ -443,12 +473,13 @@ pub const Tree = struct {
                     if (!slot.hasAssignedNodes() and base.firstChild() == null) return true;
                 }
             }
-            if (try hasBox(dom)) return false;
+            if (try self.boxed(dom)) return false;
             // Not rendered: pruned inside head, style, script, noframes, a
             // frame's DOM children (IsInPrunableHiddenContainerInclusive).
             return inPrunableContainer(dom);
         }
-        // Text.
+        // Text. In a canvas even white space is relevant.
+        if (self.in_canvas) return inPrunableContainer(dom);
         if (try self.hasLayoutText(dom)) return !try self.layoutTextRelevant(dom);
         // IsHiddenTextNodeRelevantForAccessibility.
         const p = base.parent_node orelse return true;
@@ -511,11 +542,11 @@ pub const Tree = struct {
         const base = bridge.getNodeBase(dom).?;
         if (base.node_type != NodeBase.ELEMENT_NODE) return self.textObject(dom, inherited);
         var object: Node = .{ .source = .{ .node = dom }, .role = .Unknown };
-        object.has_layout = try hasBox(dom);
+        object.has_layout = try self.boxed(dom);
         object.native_role = try self.nativeRole(dom, object.has_layout);
         object.aria_role = try self.ariaRole(dom, object.native_role);
         const role = if (object.aria_role != .Unknown) object.aria_role else object.native_role;
-        object.hidden_via_style = try hiddenViaStyle(dom, object.has_layout);
+        object.hidden_via_style = if (self.in_canvas) try hiddenInCanvas(dom) else try hiddenViaStyle(dom, object.has_layout);
         object.role = role;
         var reasons: std.ArrayListUnmanaged(IgnoredReason) = .empty;
         object.ignored = try self.computeIgnored(dom, &object, &reasons);
@@ -526,7 +557,7 @@ pub const Tree = struct {
 
     fn textObject(self: *Tree, text: *Instance, inherited: Inherited) !Node {
         var object: Node = .{ .source = .{ .node = text }, .role = .StaticText, .native_role = .StaticText };
-        object.has_layout = try self.hasLayoutText(text);
+        object.has_layout = !self.in_canvas and try self.hasLayoutText(text);
         object.hidden_via_style = inherited.hidden_via_style;
         var reasons: std.ArrayListUnmanaged(IgnoredReason) = .empty;
         // ShouldIgnoreForHiddenOrInert, then ComputeIsIgnored for text.
@@ -539,6 +570,10 @@ pub const Tree = struct {
         } else if (object.hidden_via_style) {
             object.ignored = true;
             try reasons.append(self.arena, .{ .reason = if (object.has_layout) .notVisible else .notRendered });
+        } else if (self.in_canvas) {
+            // Told as it is written: it has no line, no case and no font.
+            object.text = try self.writtenText(text);
+            return object;
         } else if (!object.has_layout) {
             object.ignored = true;
             try reasons.append(self.arena, .{ .reason = .notRendered });
@@ -553,6 +588,13 @@ pub const Tree = struct {
         object.reasons = reasons.items;
         object.text = try self.renderedText(text);
         return object;
+    }
+
+    /// The characters of `text`, in the arena.
+    fn writtenText(self: *Tree, text: *Instance) ![]const u8 {
+        var value = try interfaces.CharacterData.get_data(text);
+        defer value.deinit(text.ctx.allocator);
+        return self.arena.dupe(u8, value.asSlice());
     }
 
     /// The aria-hidden reasons: the root names itself, its descendants it.
@@ -596,7 +638,7 @@ pub const Tree = struct {
             return true;
         }
         const display_contents = try isDisplayContents(dom);
-        if (!object.has_layout and !display_contents and !(isHtml(dom) and oneOf(localName(dom), .{ "area", "option" }))) {
+        if (!object.has_layout and !self.in_canvas and !display_contents and !(isHtml(dom) and oneOf(localName(dom), .{ "area", "option" }))) {
             try reasons.append(self.arena, .{ .reason = .notRendered });
             return true;
         }
@@ -606,9 +648,12 @@ pub const Tree = struct {
             .default => {},
         }
         if (!object.has_layout) {
+            if (self.in_canvas and !display_contents) return false;
             try reasons.append(self.arena, .{ .reason = .uninteresting });
             return true;
         }
+        // A canvas with something in it for who does not see it (CanvasHasFallbackContent).
+        if (isCanvas(dom) and bridge.getNodeBase(dom).?.firstChild() != null) return false;
         // An iframe or embedded object (LayoutEmbeddedContent).
         if (isFrame(dom) or (isHtml(dom) and oneOf(localName(dom), .{ "embed", "object" }))) return false;
         if (eq(localName(dom), "br") and isHtml(dom)) return false;
@@ -747,7 +792,7 @@ pub const Tree = struct {
         if (isHtml(dom_parent) and oneOf(localName(dom_parent), .{ "map", "rt" })) return true;
         if (base.node_type == NodeBase.ELEMENT_NODE) {
             // The parent of a ::before, ::after or ::marker.
-            const pseudos = pseudosOf(dom);
+            const pseudos: style.GeneratedPseudos = if (self.in_canvas) .{} else pseudosOf(dom);
             if (pseudos.before or pseudos.after or pseudos.marker) return true;
         }
         if (object.used_for_label) {
@@ -916,7 +961,7 @@ pub const Tree = struct {
         if (eq(tag, "object")) return .PluginObject;
         if (eq(tag, "hr")) return .Splitter;
         if (eq(tag, "fieldset")) return .Group;
-        if (eq(tag, "br")) return .LineBreak;
+        if (eq(tag, "br")) return if (self.in_canvas) .GenericContainer else .LineBreak;
         if (eq(tag, "canvas")) return .Canvas;
         return self.roleFromLayout(dom, has_layout);
     }
@@ -1040,8 +1085,7 @@ pub const Tree = struct {
     /// cells' borders and backgrounds and their laid-out sizes; Crane, with
     /// no boxes, answers a layout table there.
     fn isDataTable(self: *Tree, table: *Instance) !bool {
-        _ = self;
-        if (!try hasBox(table)) return true;
+        if (!try self.boxed(table)) return true;
         if (attribute(table, "role") != null) return true;
         if (isEditableRoot(table)) return true;
         if (attributeLength(table, "summary") > 0) return true;
@@ -1144,24 +1188,31 @@ pub const Tree = struct {
     /// - a list item's ::marker is a ListMarker named by its text, the text
     ///   itself ignored (presentational); a summary's, or one of a list item
     ///   whose list has another role (ShouldIgnoreListItem), is ignored
-    ///   presentational - its text ignored for a summary, kept otherwise.
+    ///   presentational - its text ignored for a summary, kept otherwise;
+    /// - one that is hidden, or in what is hidden or inert, is ignored with
+    ///   nothing in it (ShouldIgnoreForHiddenOrInert): the bullets of a menu
+    ///   that is not open are not told.
     fn addPseudoChild(self: *Tree, owner: Index, element: *Instance, kind: PseudoKind, inherited: Inherited) !void {
-        _ = inherited;
         const computed_hold = (try style.computedStyle(element, kind.name())) orelse return;
         defer computed_hold.release();
         const computed = computed_hold.style;
         if (computed.display().box == .none) return;
         const hidden = computed.keyword(.visibility) == .hidden or computed.keyword(.visibility) == .collapse;
         const source: Source = .{ .pseudo = .{ .element = element, .kind = kind } };
-        if (kind == .marker) return self.addMarker(owner, element, source, hidden);
         const value = computed.get(.content);
-        if (value != .content) return;
+        if (kind != .marker and value != .content) return;
+        if (inherited.unsaid orelse if (hidden) IgnoredReason{ .reason = .notVisible } else null) |reason| {
+            const role: Role = if (kind == .marker) .ListMarker else .GenericContainer;
+            _ = try self.appendNode(owner, .{ .source = source, .role = role, .native_role = role, .has_layout = true, .hidden_via_style = hidden, .ignored = true, .reasons = try self.arena.dupe(IgnoredReason, &.{reason}) });
+            return;
+        }
+        if (kind == .marker) return self.addMarker(owner, element, source);
         const content = value.content;
         if (content.alternate) |alternate| {
             var alt: std.ArrayListUnmanaged(u8) = .empty;
             for (content.items[alternate..]) |item| if (item.kind == .text) try alt.appendSlice(self.arena, item.text);
             if (alt.items.len == 0) return;
-            const index = try self.appendNode(owner, .{ .source = source, .role = .StaticText, .native_role = .StaticText, .has_layout = true, .text = alt.items, .hidden_via_style = hidden });
+            const index = try self.appendNode(owner, .{ .source = source, .role = .StaticText, .native_role = .StaticText, .has_layout = true, .text = alt.items });
             _ = index;
             return;
         }
@@ -1170,7 +1221,6 @@ pub const Tree = struct {
             .role = .GenericContainer,
             .native_role = .GenericContainer,
             .has_layout = true,
-            .hidden_via_style = hidden,
             .ignored = true,
             .reasons = try self.arena.dupe(IgnoredReason, &.{.{ .reason = .uninteresting }}),
         });
@@ -1181,13 +1231,13 @@ pub const Tree = struct {
             .text => try text.appendSlice(self.arena, item.text),
             .counter, .quote => {
                 if (text.items.len > 0) {
-                    try self.appendPseudoText(pseudo, &ordinal, text.items, hidden);
+                    try self.appendPseudoText(pseudo, &ordinal, text.items);
                     text = .empty;
                 }
                 const part = (texts orelse continue).partOf(layout_source.idOf(element, kind.inLayout()).id, i);
                 if (part.len == 0) continue;
                 if (item.kind == .counter) {
-                    try self.appendPseudoText(pseudo, &ordinal, part, hidden);
+                    try self.appendPseudoText(pseudo, &ordinal, part);
                     continue;
                 }
                 const wrapper = try self.appendNode(pseudo, .{
@@ -1200,20 +1250,20 @@ pub const Tree = struct {
                 });
                 ordinal += 1;
                 var inner: u32 = 0;
-                try self.appendPseudoText(wrapper, &inner, part, hidden);
+                try self.appendPseudoText(wrapper, &inner, part);
             },
             else => {},
         };
-        if (text.items.len > 0) try self.appendPseudoText(pseudo, &ordinal, text.items, hidden);
+        if (text.items.len > 0) try self.appendPseudoText(pseudo, &ordinal, text.items);
     }
 
-    fn appendPseudoText(self: *Tree, owner: Index, ordinal: *u32, text: []const u8, hidden: bool) !void {
-        const index = try self.appendNode(owner, .{ .source = .{ .nodeless = ordinal.* }, .role = .StaticText, .native_role = .StaticText, .has_layout = true, .text = text, .hidden_via_style = hidden });
+    fn appendPseudoText(self: *Tree, owner: Index, ordinal: *u32, text: []const u8) !void {
+        const index = try self.appendNode(owner, .{ .source = .{ .nodeless = ordinal.* }, .role = .StaticText, .native_role = .StaticText, .has_layout = true, .text = text });
         ordinal.* += 1;
         try self.addInlineTextBoxes(index);
     }
 
-    fn addMarker(self: *Tree, owner: Index, element: *Instance, source: Source, hidden: bool) !void {
+    fn addMarker(self: *Tree, owner: Index, element: *Instance, source: Source) !void {
         var text: std.ArrayListUnmanaged(u8) = .empty;
         try self.markerText(element, &text);
         const summary = isHtml(element) and eq(localName(element), "summary");
@@ -1224,7 +1274,6 @@ pub const Tree = struct {
             .role = if (presentational) .None else .ListMarker,
             .native_role = if (presentational) .None else .ListMarker,
             .has_layout = true,
-            .hidden_via_style = hidden,
             .ignored = presentational,
             .reasons = if (presentational) presentational_reason else &.{},
             .text = text.items,
@@ -1241,7 +1290,6 @@ pub const Tree = struct {
             .text = text.items,
             .ignored = text_ignored,
             .reasons = if (text_ignored) presentational_reason else &.{},
-            .hidden_via_style = hidden,
         });
         if (!text_ignored) try self.addInlineTextBoxes(index);
     }
@@ -1771,7 +1819,7 @@ pub fn nameSources(tree: *Tree, index: Index) !?[]const NameSource {
     const one_text_option = object.role == .MenuListOption and hasOneTextChild(dom);
     if (nameFromContents(tree, dom, object.role) and !one_text_option and !isTextField(dom, object) and !(isHtml(dom) and eq(localName(dom), "select"))) {
         const text = try contentsOf(tree, dom, hidden);
-        try list.add(.{ .type = .contents, .text = if (text.len > 0) text else null });
+        try list.add(.{ .type = .contents, .text = if (a11y.saysAnything(text)) text else null });
     }
     // 2I: the tooltip, unless the role prohibits a name, or an image's alt
     // is explicitly empty.
@@ -3177,6 +3225,14 @@ fn hiddenViaStyle(element: *Instance, has_layout: bool) !bool {
     return true;
 }
 
+/// hiddenViaStyle in a canvas, where nothing has a box: `display: none` on it or on what it is in, or another visibility than visible.
+fn hiddenInCanvas(element: *Instance) !bool {
+    const computed_hold = (try style.computedStyle(element, null)) orelse return true;
+    defer computed_hold.release();
+    if (computed_hold.style.keyword(.visibility) != .visible) return true;
+    return !try rendered(element);
+}
+
 /// A block flow whose children are inline-level (LayoutBlockFlow
 /// ChildrenInline() with a first child).
 fn parentsInlineChildren(element: *Instance) !bool {
@@ -3259,6 +3315,10 @@ fn isStructure(role: Role) bool {
 // ============================================================================
 // Role helpers
 // ============================================================================
+
+fn isCanvas(n: *Instance) bool {
+    return isHtml(n) and eq(localName(n), "canvas");
+}
 
 fn isFrame(n: *Instance) bool {
     return isHtml(n) and oneOf(localName(n), .{ "iframe", "frame", "fencedframe" });
@@ -3515,7 +3575,7 @@ fn hasAnyAria(dom: *Instance) bool {
 /// name-from-contents roles and Blink's own.
 fn supportsNameFromContents(role: Role) bool {
     return switch (role) {
-        .Button, .Cell, .CheckBox, .ColumnHeader, .DocBackLink, .DocBiblioRef, .DocGlossRef, .DocNoteRef, .DocSubtitle, .GraphicsObject, .GridCell, .Heading, .Link, .ListBoxOption, .MenuItem, .MenuItemCheckBox, .MenuItemRadio, .MenuListOption, .PopUpButton, .RadioButton, .RowHeader, .SectionHeader, .Switch, .Tab, .ToggleButton, .Tooltip, .TreeItem => true,
+        .Button, .Cell, .CheckBox, .ColumnHeader, .DocBackLink, .DocBiblioRef, .DocGlossRef, .DocNoteRef, .DocSubtitle, .GraphicsObject, .GridCell, .Heading, .Link, .ListBoxOption, .MenuItem, .MenuItemCheckBox, .MenuItemRadio, .MenuListOption, .PopUpButton, .RadioButton, .RowHeader, .Switch, .Tab, .ToggleButton, .Tooltip, .TreeItem => true,
         .DisclosureTriangle, .DisclosureTriangleGrouped, .LayoutTableCell, .LineBreak, .ListMarker, .StaticText, .Term, .Math => true,
         else => false,
     };
@@ -3566,8 +3626,10 @@ fn alwaysIncluded(role: Role) bool {
 /// AXObject::CanHaveChildren(Element).
 fn canHaveChildren(element: *Instance) bool {
     if (!isHtml(element)) return true;
+    // Its contents are in no tree of boxes: a user-agent shadow tree with no slot stands in their place.
+    if (a11y.hidesContents(element)) return false;
     const tag = localName(element);
-    if (oneOf(tag, .{ "map", "img", "hr", "progress" })) return false;
+    if (oneOf(tag, .{ "map", "img", "hr" })) return false;
     if (eq(tag, "br")) return bridge.getNodeBase(element).?.firstChild() == null;
     if (eq(tag, "input")) {
         var kind = interfaces.HTMLInputElement.get_type(element) catch return true;
