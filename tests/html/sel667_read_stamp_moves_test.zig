@@ -393,6 +393,7 @@ test "an animation moves the stamp: started, its time set, its keyframes and tar
         .{ .id = "r1", .property = "opacity", .before = "0.5", .write = "a.effect.setKeyframes([{ opacity: 0.2 }, { opacity: 0.4 }])", .after = "0.3", .moves = "values_revision" },
         .{ .id = "r2", .property = "opacity", .before = "1", .write = "a.effect.target = $('r2')", .after = "0.3", .moves = "values_revision" },
         .{ .id = "r2", .property = "opacity", .before = "0.3", .write = "a.cancel()", .after = "1", .moves = "values_revision" },
-        .{ .id = "r3", .property = "fill", .before = red, .write = "$('g3').setCurrentTime(6)", .after = blue, .moves = "generation" },
+        // A new value of an SVG animation is told to its target alone, as a state is (GitHub #1479).
+        .{ .id = "r3", .property = "fill", .before = red, .write = "$('g3').setCurrentTime(6)", .after = blue, .moves = "state_changes" },
     });
 }
