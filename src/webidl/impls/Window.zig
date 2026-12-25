@@ -3501,6 +3501,12 @@ fn performViewportScroll(window: *runtime.Instance, x: f64, y: f64, by: @import(
     if (setViewportScroll(internal, normalizeNonFinite(x), normalizeNonFinite(y))) scrolled(internal, by);
 }
 
+/// The least that a script makes a window wide or high, in px (CSSOM View, resizeTo() step 5:
+/// "Optionally, clamp width and height in a user-agent-defined manner so that the window does
+/// not get too small"): Chrome's (Blink's kMinimumWindowSize) and Firefox's
+/// (nsGlobalWindowOuter::CheckSecurityWidthAndHeight). GitHub #1405.
+const least_window_side = 100;
+
 /// Operation: resizeTo
 /// Per CSSOM View: Resizes the window to the specified dimensions.
 pub fn call_resizeTo(instance: *runtime.Instance, width: i32, height: i32) anyerror!void {
@@ -3513,8 +3519,8 @@ pub fn call_resizeTo(instance: *runtime.Instance, width: i32, height: i32) anyer
 
     // Update outer dimensions: the tab's window when it has a rect.
     var rect = currentWindowRect(internal);
-    rect.width = width;
-    rect.height = height;
+    rect.width = @max(width, least_window_side);
+    rect.height = @max(height, least_window_side);
     moveOrResize(instance, internal, rect);
 }
 
@@ -4378,8 +4384,8 @@ pub fn call_resizeBy(instance: *runtime.Instance, x: i32, y: i32) anyerror!void 
 
     // Apply delta to outer dimensions: the tab's window when it has a rect.
     var rect = currentWindowRect(internal);
-    rect.width +%= x;
-    rect.height +%= y;
+    rect.width = @max(rect.width +| x, least_window_side);
+    rect.height = @max(rect.height +| y, least_window_side);
     moveOrResize(instance, internal, rect);
 }
 

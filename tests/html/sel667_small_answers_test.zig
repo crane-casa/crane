@@ -188,3 +188,14 @@ fn clips() !void {
 test "a clipPath that another clips leaves the points of both, each by the box and in the coordinates of what is clipped" {
     try helpers.onFreshThread(clips);
 }
+
+fn window() !void {
+    try answers(
+        "(() => { const now = () => `${outerWidth} ${outerHeight}`, said = []; resizeTo(-1, -1); said.push(now()); resizeTo(300, 200); said.push(now()); resizeBy(-250, 40); said.push(now()); resizeBy(-2147483648, 0); said.push(now()); return said.join(', '); })()",
+        "100 100, 300 200, 100 240, 100 240",
+    );
+}
+
+test "a script makes a window no smaller than 100 px" {
+    try helpers.onFreshThread(window);
+}
