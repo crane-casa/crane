@@ -152,6 +152,21 @@
             .hash = "N-V-__8AAGqcjgCu10myuYd8sr3MnK_j6wKsBwJuRjBSAMbq",
             .lazy = true,
         },
+        // dav1d - the AV1 decoder of kit/image_codecs' AVIF, and NASM, which
+        // assembles its vector code for x86-64 on the machine that builds and
+        // ships in nothing (src/platform/kit/image_codecs/av1_build.zig, GitHub
+        // #171). Both are the projects' own release archives: SHA-256
+        // ca96b1d0 is the sum that videolan.org gives beside the first.
+        .dav1d = .{
+            .url = "https://downloads.videolan.org/pub/videolan/dav1d/1.5.5/dav1d-1.5.5.tar.xz",
+            .hash = "N-V-__8AACdEugDYP-nprbUw1sF1Wvj11svEAwMzrOtAGgXi",
+            .lazy = true,
+        },
+        .nasm = .{
+            .url = "https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/nasm-2.16.03.tar.xz",
+            .hash = "N-V-__8AAOdiwQAcuTPO3dqgQrt8BtvnkUYJ1Z5tP5qQOphI",
+            .lazy = true,
+        },
         // zlib - Fetch's gzip and deflate content codings (kit/inflate) and
         // WebSocket's permessage-deflate (kit/curl). Chromium's, at the commit
         // of its repository the package names: zlib 1.4 with the same API and

@@ -9,6 +9,8 @@ unmodified; this directory contains only Crane's adapters and licence texts.
 |---|---|---|
 | libjpeg-turbo | 3.1.3 / af9c1c268520a29adf98cad5138dafe612b3d318 | IJG and BSD-style; see licenses/libjpeg-turbo-LICENSE.md and licenses/README.ijg |
 | libwebp | 1.6.0 and later, c24a727bd26d5d02c9869eaf9d3683a2b5bceeb7 | BSD-3-Clause, and a patent grant; licenses/libwebp-COPYING.txt and licenses/libwebp-PATENTS.txt |
+| dav1d | 1.5.5, its release archive | BSD-2-Clause, and a patent licence; licenses/dav1d-COPYING.txt and licenses/dav1d-PATENTS.txt |
+| NASM, for the build alone | 2.16.03, its release archive | BSD-2-Clause; in no program that is shipped |
 | NanoSVG | 239e102ec2c691f2902e20ace2ed36ee4a35cfe6 | zlib; licenses/nanosvg-LICENSE.txt |
 | Expat | 2.9.0 / a76b1174c1ea52abb639a4c69d52b630a8a106a2 | MIT; licenses/expat-LICENSE.txt |
 
@@ -40,9 +42,24 @@ and a half old, and libwebp has repaired since what its decoders do with damaged
 pictures. Its pixels are Chrome's, byte for byte
 (tests/platform/img171_webp_test.zig).
 
-The library takes no allocator, so its malloc is Crane's (`codec_memory.h`,
-`codec_memory.zig`): each block comes from the allocator of the decode that runs
-on the thread, and says whose it is. A failed allocation is OutOfMemory.
+AVIF is read in Zig but for its AV1 data. `avif_file.zig` reads the boxes, by the
+rules that Chrome's parser has; `av1.c` gives the data of each coded picture to
+dav1d, one thread and one frame at a time; `avif.zig` puts a grid's tiles together,
+cuts, turns and mirrors; and `avif_colors.zig` makes RGBA of the planes with the
+arithmetic of libyuv, so that the pixels are Chrome's, sample for sample
+(tests/platform/img171_avif_test.zig). libavif and libyuv are not used: a parser of
+a stranger's boxes stands better in a language that checks its bounds, and of
+libyuv a dozen functions would do.
+
+dav1d's hot loops are assembly, `.S` for arm64 and NASM's for x86-64, so the
+checks for undefined behaviour, which stay on, cost its C alone. The build
+(`av1_build.zig`) makes NASM from its pinned source for the machine that builds
+and asks nothing of the host; NASM is in no program that is shipped.
+
+Neither libwebp nor dav1d takes an allocator, so their malloc is Crane's
+(`codec_memory.h`, `codec_memory.zig`): each block comes from the allocator of the
+decode that runs on the thread, and says whose it is. A failed allocation is
+OutOfMemory.
 
 SVG uses Expat's namespace-aware parser to feed NanoSVG's pinned private parser
 entry points, followed by its rasterizer. Malformed XML and a non-SVG root fail.
