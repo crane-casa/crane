@@ -29,6 +29,19 @@ pub fn onFreshThread(comptime exercise: fn () anyerror!void) !void {
     if (run.failure) |err| return err;
 }
 
+/// A loaded machine, as a test's turns of the event loop meet it (Browser.run_probe): it takes the thread for
+/// the whole time of a call, before the call's first turn, so that one turn is all the call runs. Holding the
+/// thread is its subject, not a wait for work.
+pub const held_for_its_time: browser_mod.Browser.RunHold = .{
+    .context = undefined,
+    .call = struct {
+        fn hold(_: *anyopaque, timeout_ms: u64) void {
+            // Two milliseconds more: the clock's whole milliseconds round the call's end down.
+            std.Io.sleep(testing.io, .fromMilliseconds(@intCast(timeout_ms + 2)), .awake) catch {};
+        }
+    }.hold,
+};
+
 pub const Page = struct {
     browser: *browser_mod.Browser,
 
