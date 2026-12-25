@@ -1794,8 +1794,6 @@ EXCLUDE = [
     ('dom/events/scrolling/wheel-event-transactions-basic.html', 'a wheel that keeps its first target from one action of the driver to the next, which only Firefox does in each case'),
     ('dom/events/scrolling/wheel-event-transactions-target-elements.html', 'a wheel that keeps its first target from one action of the driver to the next, which only Firefox does in each case'),
     ('dom/events/scrolling/wheel-event-transactions-target-resize.html', 'a wheel that keeps its first target from one action of the driver to the next, which only Firefox does in each case'),
-    ('dom/nodes/moveBefore/continue-css-transition-transform.html', 'the transforms of a box in its client rectangles (GitHub #513)'),
-    ('html/browsers/browsing-the-web/scroll-to-fragid/html-fragment-in-svg-foreign-object-scrolls-ancestors.html', 'the layout of HTML in a foreignObject (GitHub #1117)'),
     ('html/browsers/browsing-the-web/scroll-to-fragid/scroll-position-vertical-lr.html', 'the lines of a vertical writing mode, which the layout has not'),
     ('html/browsers/browsing-the-web/scroll-to-fragid/scroll-position-vertical-rl.html', 'the lines of a vertical writing mode, which the layout has not'),
     ('html/semantics/embedded-content/the-video-element/video-loading-lazy-load-when-visible.html', 'a decoder for WebM'),
