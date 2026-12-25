@@ -38,6 +38,9 @@ pub const echo = "the head of the request";
 /// The body of a page that there is none of: its answer is a 204.
 pub const nothing = "no document";
 
+/// The first header line of a page whose status is no 200: `status_line ++ "404 Not Found\r\n"`.
+pub const status_line = "X-Status: ";
+
 /// The value of `head`'s header `name`: a request's, as an `echo` page has it.
 pub fn header(head: []const u8, name: []const u8) ?[]const u8 {
     var lines = std.mem.splitScalar(u8, head, '\n');
@@ -135,7 +138,7 @@ pub const Site = struct {
                 return out.flush();
             }
             const body = if (std.mem.eql(u8, page[1], echo)) head else page[1];
-            const status = if (std.mem.startsWith(u8, page[2], "Location: ")) "302 Found" else "200 OK";
+            const status = if (std.mem.startsWith(u8, page[2], status_line)) page[2][status_line.len..std.mem.indexOfScalar(u8, page[2], '\r').?] else if (std.mem.startsWith(u8, page[2], "Location: ")) "302 Found" else "200 OK";
             const half = body.len / 2;
             try out.print("HTTP/1.1 {s}\r\n", .{status});
             if (!std.mem.startsWith(u8, page[2], "Content-Type: ")) try out.print("Content-Type: {s}\r\n", .{if (std.mem.endsWith(u8, path, ".js")) "text/javascript" else "text/html"});
