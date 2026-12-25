@@ -250,6 +250,11 @@ const Pass = struct {
                 };
                 continue;
             }
+            if (tree.drawings.get(index).?) {
+                tree.drawings.getPtr(index).?.* = false;
+                try self.regenerateLevel(index, false);
+                continue;
+            }
             // They inherit from elements that have no box either: a report that says so
             // of one of those reaches none of them (`inheritedChanged`).
             var it = tree.children(index);
@@ -265,9 +270,11 @@ const Pass = struct {
             while (it.next()) |child| if (self.remade.nodes.contains(tree.get(child).node.id)) {
                 state = .others;
             };
-            const is_old = tree.drawings.get(index).?;
-            if (is_old) tree.drawings.getPtr(index).?.* = false;
-            if (is_old or state == .others) try self.regenerateLevel(index, !is_old) else if (state == .resized) try self.markLayout(index);
+            switch (state) {
+                .same => {},
+                .resized => try self.markLayout(index),
+                .others => try self.regenerateLevel(index, true),
+            }
             it = tree.children(index);
             while (it.next()) |child| self.doc.moves.forget(child);
         }
