@@ -162,7 +162,7 @@ pub fn serve(s: *Session, gpa: Allocator, in: *Io.Reader, out: *Io.Writer, diag:
                 // A LAUNCHER-ERROR prints once for the run, not per test.
                 if (statusOf(verdict) == .fail) {
                     if (s.report_only) try diag.writeAll("report-only: ");
-                    try report.writeVerdictBlock(diag, s.names[t], &s.run.records[t], s.seed);
+                    try report.writeVerdictBlock(diag, s.names[t], &s.run.records[t], s.seed, null);
                     try diag.flush();
                     // The build runner reads stderr and the protocol as two
                     // streams and files what stderr holds when `test_results`

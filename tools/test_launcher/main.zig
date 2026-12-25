@@ -644,7 +644,7 @@ const Printer = struct {
     fn onVerdict(ctx: ?*anyopaque, t: u32, rec: *const sched.TestRecord) void {
         const p: *Printer = @ptrCast(@alignCast(ctx.?));
         if (rec.verdict.ok()) return;
-        report.writeVerdictBlock(p.out, p.names[t], rec, p.seed) catch {};
+        report.writeVerdictBlock(p.out, p.names[t], rec, p.seed, null) catch {};
         p.out.flush() catch {};
     }
 

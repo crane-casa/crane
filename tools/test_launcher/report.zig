@@ -107,7 +107,7 @@ test "the ten slowest tests are named, the slowest first, and how many more ther
 ///
 ///   LAUNCHER-ERROR x.test.it (not run: the launcher could not start its process, batch 0 position 4, seed 0x1f)
 ///   launcher: could not start the test process: could not spawn ...
-pub fn writeVerdictBlock(w: *std.Io.Writer, name: []const u8, rec: *const sched.TestRecord, seed: u64) std.Io.Writer.Error!void {
+pub fn writeVerdictBlock(w: *std.Io.Writer, name: []const u8, rec: *const sched.TestRecord, seed: u64, _: ?[]const u8) std.Io.Writer.Error!void {
     if (rec.first == .launcher_error) {
         try w.print("{s} {s} (not run: the launcher could not start its process, batch {d} position {d}, seed 0x{x})\n{s}\n", .{
             rec.verdict.label(), name, rec.batch, rec.position, seed, std.mem.trimEnd(u8, rec.cause, "\n"),
@@ -279,7 +279,7 @@ test "a verdict block names the verdict, the runs, the batch, the seed and the o
     rec.alone_len = 1;
     var output = "panic: here\n".*;
     rec.output = &output;
-    try writeVerdictBlock(&aw.writer, "x.test.boom", &rec, 0x2a);
+    try writeVerdictBlock(&aw.writer, "x.test.boom", &rec, 0x2a, null);
     try testing.expectEqualStrings("FAIL x.test.boom (first run: crash, batch 2 position 1, seed 0x2a; alone: crash)\npanic: here\n", aw.written());
 }
 
@@ -308,7 +308,7 @@ test "a crash whose trace is longer than the tail: its block keeps the panic and
     var rec: sched.TestRecord = .{ .batch = 0, .position = 1118, .first = .crash, .ran = true, .verdict = .flaky, .output = output[0 .. prefix.len + trace.len] };
     rec.alone[0] = .pass;
     rec.alone_len = 1;
-    try writeVerdictBlock(&aw.writer, "x.test.hooked", &rec, 0x171a);
+    try writeVerdictBlock(&aw.writer, "x.test.hooked", &rec, 0x171a, null);
     const block = aw.written();
     // The panic and the frame that raised it, then the rest of the trace -
     // every line of it once, none lost between the two.
@@ -316,8 +316,10 @@ test "a crash whose trace is longer than the tail: its block keeps the panic and
     try testing.expect(std.mem.indexOf(u8, block, "f14();\n    ^\n") != null);
     try testing.expectEqual(@as(usize, 1), std.mem.count(u8, block, "in f1 (t)"));
     try testing.expect(std.mem.indexOf(u8, block, "\n...\n") == null);
-    // What came before the crash is not the crash's.
+    // What came before the crash is not the crash's: only that there was some.
     try testing.expect(std.mem.indexOf(u8, block, "an earlier test's line") == null);
+    try testing.expect(std.mem.indexOf(u8, block, "alone: pass)\n... 1 line left out here;") != null);
+    try testing.expectEqual(1, std.mem.count(u8, block, "left out here"));
 }
 
 test "a crash far above the end of the output: its first lines, a gap, then the end" {
@@ -328,10 +330,11 @@ test "a crash far above the end of the output: its first lines, a gap, then the 
     var rec: sched.TestRecord = .{ .batch = 0, .position = 3, .first = .crash, .ran = true, .verdict = .fail, .output = @constCast(trace) };
     rec.alone[0] = .crash;
     rec.alone_len = 1;
-    try writeVerdictBlock(&aw.writer, "x.test.deep", &rec, 0x3);
+    try writeVerdictBlock(&aw.writer, "x.test.deep", &rec, 0x3, null);
     const block = aw.written();
     try testing.expect(std.mem.indexOf(u8, block, "thread 1 panic: attempt to use null value\n/src/f0.zig") != null);
-    try testing.expect(std.mem.indexOf(u8, block, "\n...\n") != null);
+    try testing.expect(std.mem.indexOf(u8, block, "\n... 121 lines left out here;") != null);
+    try testing.expectEqual(1, std.mem.count(u8, block, "left out here"));
     try testing.expect(std.mem.indexOf(u8, block, "in f30 (t)") == null);
     try testing.expect(std.mem.indexOf(u8, block, "f59();\n    ^\n") != null);
 }
@@ -350,7 +353,7 @@ test "the crash that ends the output is the one shown: a signal, or a sanitizer'
         var rec: sched.TestRecord = .{ .batch = 0, .position = 9, .first = .crash, .ran = true, .verdict = .fail, .output = w.buffered() };
         rec.alone[0] = .crash;
         rec.alone_len = 1;
-        try writeVerdictBlock(&aw.writer, "x.test.signal", &rec, 0x9);
+        try writeVerdictBlock(&aw.writer, "x.test.signal", &rec, 0x9, null);
         const block = aw.written();
         try testing.expect(std.mem.indexOf(u8, block, first ++ "\nframe 0\n") != null);
         try testing.expect(std.mem.indexOf(u8, block, "an expected one") == null);
@@ -358,15 +361,16 @@ test "the crash that ends the output is the one shown: a signal, or a sanitizer'
     }
 }
 
-test "output with no crash in it, or one inside the end: the end alone, as before" {
+test "output with no crash in it, or one inside the end: how much is above the end and where it is kept, then the end" {
     var aw: std.Io.Writer.Allocating = .init(testing.allocator);
     defer aw.deinit();
     var output: [4096]u8 = undefined;
     var w: std.Io.Writer = .fixed(&output);
     for (0..100) |i| try w.print("line {d}\n", .{i});
     var rec: sched.TestRecord = .{ .batch = 0, .position = 0, .first = .fail, .ran = true, .verdict = .fail, .output = w.buffered() };
-    try writeVerdictBlock(&aw.writer, "x.test.plain", &rec, 0x1);
-    const expected = try std.fmt.allocPrint(testing.allocator, "FAIL x.test.plain (first run: fail, batch 0 position 0, seed 0x1; alone:)\n{s}\n", .{lastLines(w.buffered(), 40)});
+    try writeVerdictBlock(&aw.writer, "x.test.plain", &rec, 0x1, "tmp/test-launch/tests-x.jsonl");
+    const name = "FAIL x.test.plain (first run: fail, batch 0 position 0, seed 0x1; alone:)\n";
+    const expected = try std.fmt.allocPrint(testing.allocator, name ++ "... 60 lines left out here; the whole output is in tmp/test-launch/tests-x.jsonl.log\n{s}\n", .{lastLines(w.buffered(), 40)});
     defer testing.allocator.free(expected);
     try testing.expectEqualStrings(expected, aw.written());
 
@@ -377,10 +381,20 @@ test "output with no crash in it, or one inside the end: the end alone, as befor
     try w.writeAll("thread 1 panic: near the end\n");
     for (0..10) |i| try w.print("frame {d}\n", .{i});
     rec.output = w.buffered();
-    try writeVerdictBlock(&aw.writer, "x.test.plain", &rec, 0x1);
-    const expected_near = try std.fmt.allocPrint(testing.allocator, "FAIL x.test.plain (first run: fail, batch 0 position 0, seed 0x1; alone:)\n{s}\n", .{lastLines(w.buffered(), 40)});
+    try writeVerdictBlock(&aw.writer, "x.test.plain", &rec, 0x1, null);
+    const expected_near = try std.fmt.allocPrint(testing.allocator, name ++ "... 71 lines left out here; --out=FILE keeps the whole output, in FILE.log\n{s}\n", .{lastLines(w.buffered(), 40)});
     defer testing.allocator.free(expected_near);
     try testing.expectEqualStrings(expected_near, aw.written());
+
+    // One that is shown whole says nothing.
+    aw.clearRetainingCapacity();
+    w = .fixed(&output);
+    for (0..40) |i| try w.print("line {d}\n", .{i});
+    rec.output = w.buffered();
+    try writeVerdictBlock(&aw.writer, "x.test.plain", &rec, 0x1, null);
+    const whole = try std.fmt.allocPrint(testing.allocator, name ++ "{s}", .{w.buffered()});
+    defer testing.allocator.free(whole);
+    try testing.expectEqualStrings(whole, aw.written());
 }
 
 test "a test the launcher could not start: its block says it did not run, and why" {
@@ -388,7 +402,7 @@ test "a test the launcher could not start: its block says it did not run, and wh
     defer aw.deinit();
     var cause = "launcher: could not start the test process: could not spawn /x/t: FileNotFound (ENOENT); it is not there now\n".*;
     const rec: sched.TestRecord = .{ .batch = 0, .position = 4, .first = .launcher_error, .ran = true, .verdict = .launcher_error, .cause = &cause };
-    try writeVerdictBlock(&aw.writer, "x.test.it", &rec, 0x1f);
+    try writeVerdictBlock(&aw.writer, "x.test.it", &rec, 0x1f, null);
     try testing.expectEqualStrings(
         "LAUNCHER-ERROR x.test.it (not run: the launcher could not start its process, batch 0 position 4, seed 0x1f)\n" ++
             "launcher: could not start the test process: could not spawn /x/t: FileNotFound (ENOENT); it is not there now\n",
@@ -404,7 +418,7 @@ test "a failure whose classification the launcher could not finish: its runs, th
     var rec: sched.TestRecord = .{ .batch = 1, .position = 2, .first = .fail, .ran = true, .verdict = .launcher_error, .cause = &cause, .output = &output };
     rec.alone[0] = .launcher_error;
     rec.alone_len = 1;
-    try writeVerdictBlock(&aw.writer, "x.test.it", &rec, 0x2);
+    try writeVerdictBlock(&aw.writer, "x.test.it", &rec, 0x2, null);
     try testing.expectEqualStrings(
         "LAUNCHER-ERROR x.test.it (first run: fail, batch 1 position 2, seed 0x2; alone: launcher_error)\n" ++
             "launcher: could not start the test process: no slot\nexpected 1, found 2\n",
