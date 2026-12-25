@@ -549,7 +549,7 @@ const Run = struct {
                 if (state.rule != @intFromPtr(w.rule) or state.built_generation != self.event.generation or
                     !std.mem.eql(u8, state.default_easing, easing_text) or state.default_composite != composite)
                 {
-                    var list = try buildKeyframes(self.allocator, w.rule, self.element, easing_text, composite);
+                    var list = try keyframesOn(self.element, self.allocator, w.rule, easing_text, composite);
                     errdefer list.deinit(self.allocator);
                     const owned_easing = try self.allocator.dupe(u8, easing_text);
                     e.keyframes.deinit(self.allocator);
@@ -600,7 +600,7 @@ const Run = struct {
         var easing_owned = true;
         defer if (easing_owned) allocator.free(easing_text);
         const composite = self.lists.composite(index);
-        var list = try buildKeyframes(allocator, w.rule, element, easing_text, composite);
+        var list = try keyframesOn(element, allocator, w.rule, easing_text, composite);
         var list_owned = true;
         defer if (list_owned) list.deinit(allocator);
 
@@ -881,11 +881,19 @@ fn blockTiming(allocator: Allocator, block: *const css.declarations.DeclarationB
     return .{ .easing = easing, .composite = composite };
 }
 
+/// `buildKeyframes` for an effect on `element`: the URLs in the values are those
+/// of the rule's style sheet. OWNED.
+fn keyframesOn(element: *runtime.Instance, allocator: Allocator, rule: *const Rule, default_easing: []const u8, default_composite: keyframes_mod.CompositeOrAuto) Allocator.Error!keyframes_mod.List {
+    var list = try buildKeyframes(allocator, rule, default_easing, default_composite);
+    errdefer list.deinit(allocator);
+    try list.resolve(allocator, .{ .node = element, .sheet = rule.sheet() });
+    return list;
+}
+
 /// CSS Animations 2 3.2 "processing keyframes" for the @keyframes rule
-/// `rule` on `element`, with the animation's `default_easing`
-/// (animation-timing-function, serialized) and `default_composite`
-/// (animation-composition). OWNED.
-fn buildKeyframes(allocator: Allocator, rule: *const Rule, element: *runtime.Instance, default_easing: []const u8, default_composite: keyframes_mod.CompositeOrAuto) Allocator.Error!keyframes_mod.List {
+/// `rule`, with the animation's `default_easing` (animation-timing-function,
+/// serialized) and `default_composite` (animation-composition). OWNED.
+pub fn buildKeyframes(allocator: Allocator, rule: *const Rule, default_easing: []const u8, default_composite: keyframes_mod.CompositeOrAuto) Allocator.Error!keyframes_mod.List {
     var groups: std.ArrayListUnmanaged(Group) = .empty;
     defer {
         for (groups.items) |*g| g.deinit(allocator);
@@ -981,7 +989,6 @@ fn buildKeyframes(allocator: Allocator, rule: *const Rule, element: *runtime.Ins
             return a.computed_offset < b.computed_offset;
         }
     }.lessThan);
-    try list.resolve(allocator, .{ .node = element, .sheet = rule.sheet() });
     return list;
 }
 

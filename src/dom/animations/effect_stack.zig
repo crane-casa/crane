@@ -14,7 +14,7 @@
 //! - `animatedBlock` evaluates the stack over the element's base style.
 //!
 //! Computed keyframe values come from THE cascade: the caller's `Cascader`
-//! cascades a keyframe's declaration block (keyframes.declarationBlock) above
+//! cascades a keyframe's declarations (keyframes.Keyframe.declarations) above
 //! every origin on this element, and each declared longhand's computed value
 //! is read back - "compute a property value" (5.3.2) with exactly the
 //! declarations' own var(), em, inherit, revert and logical mapping.
