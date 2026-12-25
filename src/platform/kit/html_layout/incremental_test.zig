@@ -916,6 +916,31 @@ test "a box that is in another one now has the baseline that this one asks for, 
     try f.expectWhole();
 }
 
+test "... and what is in a details element there, whose contents get a new box in the place of the old one, has the baseline that this one asks for (GitHub #1276, #512)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const line = try f.tree.element(body, "div", test_tree.block());
+    _ = try f.tree.element(line, "span", sized(test_tree.inlineBlock(), 10, 30));
+    const block = try f.tree.element(line, "span", sized(test_tree.inlineBlock(), 30, null));
+    const passes = try f.tree.element(block, "div", test_tree.contents());
+    const details = try f.tree.element(passes, "details", test_tree.block());
+    f.tree.at(details).style.details = true;
+    f.tree.at(details).style.details_open = true;
+    _ = try f.tree.element(details, "summary", test_tree.block());
+    _ = try f.tree.text(try f.tree.element(details, "p", test_tree.block()), "XX XX");
+    try f.start();
+    try testing.expectEqual(@as(f64, 20), (try f.rect(block)).height);
+    try testing.expectEqual(@as(f64, 32), (try f.rect(line)).height);
+    f.tree.at(passes).style = test_tree.block();
+    f.tree.at(passes).style.display.inner = .grid;
+    f.restyled(passes);
+    const more = try f.tree.element(details, "p", test_tree.block());
+    f.inserted(details, more);
+    try testing.expectEqual(@as(f64, 42), (try f.rect(line)).height);
+    try f.expectWhole();
+}
+
 test "a node that went to another document and came back has the boxes of what is in it then, which nobody told: where it was, elsewhere, or a child of it alone" {
     for ([_]enum { box, contents }{ .box, .contents }) |makes| for ([_]enum { back, last, new_parent, child }{ .back, .last, .new_parent, .child }) |place| {
         var f = try Fixture.init();
