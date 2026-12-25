@@ -19,6 +19,7 @@ const Allocator = std.mem.Allocator;
 
 // Fetch module for HTTP(S) requests - now available via html_core_mod.addImport("fetch")
 const fetch = @import("fetch");
+const document_type = @import("document_type.zig");
 
 /// The response `resultFromResponse` takes, as Fetch hands it over.
 pub const InternalResponse = fetch.internal.InternalResponse;
@@ -61,6 +62,10 @@ pub const NavigationFetchResult = struct {
     /// offline rule matches with net::ERR_INTERNET_DISCONNECTED (lane mcp4
     /// probe C2).
     net_error: fetch.internal.response.NetError = .failed,
+
+    /// The IP address space of the server that sent it
+    /// (InternalResponse.address_space).
+    address_space: ?fetch.network.address_space.AddressSpace = null,
 
     /// HTML "was created via cross-origin redirects": a hop of the fetch's
     /// redirect chain went to a URL whose origin was not the previous URL's.
@@ -594,6 +599,7 @@ pub fn navigationRequest(
 
     // The navigation this fetch is (the fetch observer's name for it).
     internal_request.navigation_id = options.navigation_id;
+    internal_request.makes_download = &makesDownload;
 
     // Set destination based on navigation options
     internal_request.destination = switch (options.destination) {
@@ -725,6 +731,7 @@ pub fn resultFromResponse(
     // Check if this is a network error response
     result.is_network_error = response.response_type == .@"error";
     if (result.is_network_error) result.net_error = response.net_error;
+    result.address_space = response.address_space;
 
     // Get final URL from response URL list
     if (response.url()) |final_url| {
@@ -810,6 +817,8 @@ pub fn resultFromResponse(
         // (dom.document_rare_data.robots_tag; GitHub #465's page record,
         // [ruling md1-9] G2).
         "x-robots-tag",
+        // HTML 3.2.6.2: the document's language, where nothing in it says one.
+        "content-language",
     };
     for (security_headers) |header_name| {
         // Each header's values combined (Fetch "get" a header list value), as
@@ -840,6 +849,21 @@ pub fn extractedContentType(allocator: Allocator, headers: *const fetch.internal
     defer extracted.deinit();
     const bytes = try mimesniff.serializeMimeTypeToBytes(allocator, extracted);
     return @constCast(bytes);
+}
+
+/// What `response` makes of the navigable that it is for
+/// (document_type.ofResponse).
+pub fn outcomeOf(response: *const InternalResponse) !document_type.Outcome {
+    const allocator = response.allocator;
+    const disposition = try response.header_list.get(allocator, "Content-Disposition");
+    defer if (disposition) |value| allocator.free(value);
+    const content_type = try extractedContentType(allocator, &response.header_list);
+    defer if (content_type) |value| allocator.free(value);
+    return document_type.ofResponse(allocator, response.status, disposition, content_type);
+}
+
+fn makesDownload(response: *const InternalResponse) bool {
+    return (outcomeOf(response) catch return false) == .download;
 }
 
 /// A network error, as a navigation sees one: no response to show.

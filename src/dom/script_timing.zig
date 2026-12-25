@@ -217,7 +217,7 @@ pub fn createScriptEntryPoint(settings: runtime.Context, invoker_type: InvokerTy
     // 11. Set scriptTimingInfo's window to settings (its global).
     pending.info.window = same_object.Link.to(window);
     // 12. Accumulate style and layout time given frameTimingInfo.
-    accumulateStyleAndLayoutTime(found.state.allocator, info, now);
+    accumulateStyleAndLayoutTime(found.state, info, now);
     // 13. Push "script" onto frameTimingInfo's style and layout stack.
     info.style_and_layout_stack.append(found.state.allocator, .script) catch {
         pending.info.deinit(found.state.allocator);
@@ -251,18 +251,25 @@ pub fn startRecordingTaskTimeIfNeeded(settings: runtime.Context) ?PseudoTask {
     return .{ .document = same_object.Link.to(document) };
 }
 
-/// An input event the user agent dispatched (src/html/user_input.zig), timed
-/// as the task it is: for its end, "record task end time" given its
-/// document.
-pub const InputTask = struct {
+/// A task that is given its document as it runs - an input event that the
+/// user agent dispatched (src/html/user_input.zig), a document that a
+/// navigation made - timed as the task it is: for its end, "record task end
+/// time" given its document.
+pub const DocumentTask = struct {
     document: same_object.Link,
     /// Long Tasks' part: null inside another task.
     timed: ?*long_tasks.Current,
 };
 
-/// HTML 8.1.7.3 step 2.4 for an input event: "record task start time" given
-/// the unsafe shared current time and `document`, the hit target's node
-/// document. The user agent queues each input event as a task of its own on
+/// HTML 8.1.7.3 step 2.4 for a task that the event loop does not know the
+/// document of: "record task start time" given the unsafe shared current
+/// time and `document`. Such a task is an input event's, whose document is
+/// the hit target's node document, and the one in which a navigation makes
+/// its document and parses what of it has come (html.scripted_parser
+/// `parseHTMLWithScripting`, HTMLIFrameElement `parseXmlForIframe`; GitHub
+/// #1212).
+///
+/// The user agent queues each input event as a task of its own on
 /// the user interaction task source, owned by the target's document, so the
 /// event's time is one of its frame's task durations - also while an
 /// earlier task's frame waits for its rendering update, when the
@@ -275,7 +282,7 @@ pub const InputTask = struct {
 /// time is being recorded already runs it (an embedder that dispatches
 /// input from inside a timed task): that task's time is the event's, and a
 /// second span would count it twice.
-pub fn beginInputTask(document: *Instance) ?InputTask {
+pub fn beginDocumentTask(document: *Instance) ?DocumentTask {
     if (frame_timing.relevantFrameTimingInfo(document)) |found| {
         if (found.info().task_open) return null;
     }
@@ -284,10 +291,10 @@ pub fn beginInputTask(document: *Instance) ?InputTask {
     return .{ .document = same_object.Link.to(document), .timed = long_tasks.inputBegins(document, now) };
 }
 
-/// HTML 8.1.7.3 step 4.4 for the input task `beginInputTask` began: "record
+/// HTML 8.1.7.3 step 4.4 for the task `beginDocumentTask` began: "record
 /// task end time" given the unsafe shared current time and its document.
-/// Nothing for null, or a document the event destroyed.
-pub fn endInputTask(task: ?InputTask) void {
+/// Nothing for null, or a document that went in the task.
+pub fn endDocumentTask(task: ?DocumentTask) void {
     const t = task orelse return;
     defer long_tasks.over(t.timed);
     if (!t.document.isLive()) return;
@@ -578,7 +585,7 @@ fn finishThePendingScript(found: frame_timing.Relevant, now: i64) void {
     // 2. Let scriptTimingInfo be frameTimingInfo's pending script.
     var pending = info.pending_script.?;
     // 3. Accumulate style and layout time given frameTimingInfo.
-    accumulateStyleAndLayoutTime(allocator, info, now);
+    accumulateStyleAndLayoutTime(found.state, info, now);
     // 4-5. Let popped be the result of popping from the style and layout
     //      stack; assert: popped is "script" - any style recalculation or
     //      layout the script forced has ended (every begin is matched by its
@@ -591,6 +598,7 @@ fn finishThePendingScript(found: frame_timing.Relevant, now: i64) void {
     info.pending_script = null;
     // 8. Set scriptTimingInfo's end time to endTime.
     pending.info.end_ns = now;
+    found.state.totals.add(.script, now - pending.info.start_ns - pending.forced_style_ns - pending.forced_layout_ns);
     pending.info.forced_style_duration_ms = frame_timing.msOf(pending.forced_style_ns);
     pending.info.forced_layout_duration_ms = frame_timing.msOf(pending.forced_layout_ns);
     // 9. If the duration between its start and end time is equal or greater
@@ -649,9 +657,10 @@ pub fn beginStyleOrLayoutWork(document: *Instance, kind: frame_timing.StyleOrLay
     const found = frame_timing.relevantFrameTimingInfo(document) orelse return null;
     const info = found.info();
     // 3. Accumulate style and layout time given timingInfo.
-    accumulateStyleAndLayoutTime(found.state.allocator, info, found.state.nowNs());
+    accumulateStyleAndLayoutTime(found.state, info, found.state.nowNs());
     // 4. Push type onto timingInfo's style and layout stack.
     info.style_and_layout_stack.append(found.state.allocator, stackItem(kind)) catch return null;
+    found.state.totals.count(kind);
     return .{ .root = same_object.Link.to(found.root), .kind = kind };
 }
 
@@ -674,12 +683,13 @@ pub fn beginForcedStyleRecalculation(document: *Instance) ?StyleWork {
 pub fn beginLayoutAfterStyle(document: *Instance, style: ?StyleWork) ?StyleWork {
     const found = (if (style) |work| frame_timing.currentFrameTimingInfoOf(work.root) else frame_timing.relevantFrameTimingInfo(document)) orelse return null;
     const info = found.info();
-    accumulateStyleAndLayoutTime(found.state.allocator, info, found.state.nowNs());
+    accumulateStyleAndLayoutTime(found.state, info, found.state.nowNs());
     if (style != null) {
         const popped = info.style_and_layout_stack.pop();
         invariant.assert(popped != null and popped.? == .style, @src());
     }
     info.style_and_layout_stack.append(found.state.allocator, .layout) catch return null;
+    found.state.totals.count(.layout);
     return .{ .root = same_object.Link.to(found.root), .kind = .layout };
 }
 
@@ -696,7 +706,7 @@ pub fn endStyleOrLayoutWork(work: ?StyleWork) void {
     const found = frame_timing.currentFrameTimingInfoOf(w.root) orelse return;
     const info = found.info();
     // 3. Accumulate style and layout time given timingInfo.
-    accumulateStyleAndLayoutTime(found.state.allocator, info, found.state.nowNs());
+    accumulateStyleAndLayoutTime(found.state, info, found.state.nowNs());
     // 4-5. Pop from the stack; assert: what it pops is `kind`.
     const popped = info.style_and_layout_stack.pop();
     invariant.assert(popped != null and popped.? == stackItem(w.kind), @src());
@@ -709,7 +719,7 @@ fn stackItem(kind: frame_timing.StyleOrLayoutKind) frame_timing.StackItem {
     };
 }
 
-fn accumulateStyleAndLayoutTime(allocator: Allocator, info: *FrameTimingInfo, now: i64) void {
+fn accumulateStyleAndLayoutTime(state: *frame_timing.State, info: *FrameTimingInfo, now: i64) void {
     // 2. If timingInfo's style and layout stack is not empty:
     if (info.style_and_layout_stack.getLastOrNull()) |top| {
         // 1. Let type be the result of peeking into the stack.
@@ -724,6 +734,7 @@ fn accumulateStyleAndLayoutTime(allocator: Allocator, info: *FrameTimingInfo, no
                 //    duration between the change time and now, both coarsened.
                 const start_ns = info.coarse(info.style_and_layout_stack_change_ns);
                 const end_ns = info.coarse(now);
+                state.totals.add(if (top == .style) .style else .layout, now - info.style_and_layout_stack_change_ns);
                 if (script) |s| {
                     // 4-5. Forced by the pending script.
                     const duration = @max(0, end_ns - start_ns);
@@ -735,7 +746,7 @@ fn accumulateStyleAndLayoutTime(allocator: Allocator, info: *FrameTimingInfo, no
                 } else {
                     // 6. A style and layout period, for "record rendering
                     //    time" to count when part of the rendering update.
-                    info.periods.append(allocator, .{
+                    info.periods.append(state.allocator, .{
                         .kind = if (top == .style) .style else .layout,
                         .start_ns = start_ns,
                         .end_ns = end_ns,

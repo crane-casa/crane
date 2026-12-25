@@ -71,13 +71,25 @@ pub fn combine(allocator: Allocator, a: Value, b: Value, p: f64, op: Op) Allocat
     // translate percentage) keeps its typed form here instead, where the
     // padding identities would show (`translateY(70%) scaleZ(1)` for
     // translateY(70%): WPT transform-interpolation-003 at 0, which Chrome,
-    // Firefox and Safari pass).
-    if (op == .interpolate and p == 0 and (box_transform_values.matrixOf(la) == null or box_transform_values.matrixOf(lb) == null)) {
+    // Firefox and Safari pass). A pair that needs a matrix has it at 0 too, as
+    // in all three: an animation above goes on from that, and not from the
+    // functions in it (WPT web-animations/animation-model/combining-effects/
+    // applying-interpolated-transform.html). And `none` has at 0 the identities that
+    // it is extended by, as in all three (the same file; Transforms 1 9).
+    if (op == .interpolate and p == 0 and la.len != 0 and !endsInMatrix(la, lb) and (box_transform_values.matrixOf(la) == null or box_transform_values.matrixOf(lb) == null)) {
         a.retain();
         return a;
     }
     const items = (try combineFunctions(allocator, la, lb, p, op)) orelse return null;
     return try listValue(allocator, items);
+}
+
+/// Whether the lists have two functions in one place that go together in no
+/// way but as matrices.
+fn endsInMatrix(a: []const Function, b: []const Function) bool {
+    const both = @min(a.len, b.len);
+    for (a[0..both], b[0..both]) |x, y| if (!sharePrimitive(x.kind, y.kind)) return true;
+    return false;
 }
 
 /// Transforms 2 section 15 addition: "Vresult is equal to Vb appended to

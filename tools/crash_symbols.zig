@@ -1,5 +1,6 @@
-//! A stack trace's names and lines in a program its linker optimized as one
-//! (link-time optimization, GitHub #746).
+//! A stack trace's names and lines where Zig std has none: in a program its
+//! linker optimized as one (link-time optimization, GitHub #746), and of a
+//! function that only the symbol table knows (GitHub #1103).
 //!
 //! Zig std reads the trace's symbols from the program's own DWARF
 //! (std/debug/SelfInfo/Elf.zig, std/debug/Dwarf.zig). To name an inlined
@@ -27,6 +28,12 @@
 //! at all (GitHub #1213). So `readAgain` looks at what std thinks of the
 //! file, and not at the answer.
 //!
+//! None of the engine's functions has debug information: a trace has their
+//! names from the symbol table (`functionAt`). std looks there only where the
+//! program has its table itself, which leaves out every program that ships,
+//! and it takes a symbol without a size for the function around it. An arm64
+//! program has such symbols, `$x` and `$d`, wherever code and data meet.
+//!
 //! A root installs it beside its handler:
 //!
 //!     pub const debug = struct {
@@ -46,6 +53,8 @@ const AT = DW.AT;
 const FORM = DW.FORM;
 
 const StdSelfInfo = std.debug.TargetInfo(builtin.os.tag, builtin.cpu.arch);
+const StdModule = std.meta.Elem(@FieldType(@FieldType(StdSelfInfo, "modules"), "items"));
+const Symbol = std.elf.Elf64_Sym;
 
 /// std's own reader, except where this file's comment says.
 pub const SelfInfo = if (StdSelfInfo != void and builtin.object_format == .elf) Elf else StdSelfInfo;
@@ -83,6 +92,26 @@ const Elf = struct {
         symbols: *std.ArrayList(std.debug.Symbol),
     ) std.debug.SelfInfoError!void {
         const before = symbols.items.len;
+        const answered = self.fromDebugInformation(io, symbol_allocator, text_arena, address, resolve_inline_callers, symbols);
+        if (symbols.items.len == before) {
+            const name = self.functionAt(io, address) orelse return answered;
+            try symbols.append(symbol_allocator, .{ .name = name, .compile_unit_name = null, .source_location = null });
+        } else if (symbols.items[before].name == null) symbols.items[before].name = self.functionAt(io, address);
+        return answered;
+    }
+
+    /// std's answer, and where std has refused the debug information, its
+    /// answer from what this file reads of it.
+    fn fromDebugInformation(
+        self: *Elf,
+        io: std.Io,
+        symbol_allocator: Allocator,
+        text_arena: Allocator,
+        address: usize,
+        resolve_inline_callers: bool,
+        symbols: *std.ArrayList(std.debug.Symbol),
+    ) std.debug.SelfInfoError!void {
+        const before = symbols.items.len;
         self.std_info.getSymbols(io, symbol_allocator, text_arena, address, resolve_inline_callers, symbols) catch |err| {
             if (!self.readAgain(io, address)) return err;
             // std may have answered from the symbol table; now it can do better.
@@ -91,15 +120,40 @@ const Elf = struct {
         };
     }
 
+    /// The module that `address` is in, once std has met it; the caller holds
+    /// the lock.
+    fn moduleAt(self: *Elf, address: usize) ?*StdModule {
+        for (self.std_info.ranges.items) |range| {
+            if (address >= range.start and address < range.start + range.len) return &self.std_info.modules.items[range.module_index];
+        }
+        return null;
+    }
+
+    /// The function that `address` is in, by a symbol table: the smallest that
+    /// has it, if one lies in another.
+    fn functionAt(self: *Elf, io: std.Io, address: usize) ?[]const u8 {
+        self.std_info.rwlock.lockSharedUncancelable(io);
+        defer self.std_info.rwlock.unlockShared(io);
+        const module = self.moduleAt(address) orelse return null;
+        const loaded = if (module.loaded_elf) |*result| (if (result.*) |*elf| elf else |_| return null) else return null;
+        const table = SymbolTable.of(&loaded.file) orelse return null;
+        const at = address - module.load_offset;
+        var found: ?*align(1) const Symbol = null;
+        for (table.symbols) |*symbol| {
+            if (symbol.st_info & 0xf != std.elf.STT_FUNC or at < symbol.st_value or at - symbol.st_value >= symbol.st_size) continue;
+            if (found == null or symbol.st_size < found.?.st_size) found = symbol;
+        }
+        const name = (found orelse return null).st_name;
+        return if (name < table.names.len) std.mem.sliceTo(table.names[name..], 0) else null;
+    }
+
     /// Reads the debug information of `address`'s module, which std refused.
     /// Whether std can answer from it now.
     fn readAgain(self: *Elf, io: std.Io, address: usize) bool {
         if (self.given_up) return false;
         self.std_info.rwlock.lockUncancelable(io);
         defer self.std_info.rwlock.unlock(io);
-        const module = for (self.std_info.ranges.items) |range| {
-            if (address >= range.start and address < range.start + range.len) break &self.std_info.modules.items[range.module_index];
-        } else return false;
+        const module = self.moduleAt(address) orelse return false;
         const loaded = if (module.loaded_elf) |*result| (if (result.*) |*elf| elf else |_| return false) else return false;
         if (loaded.dwarf != .invalid) return false;
         const dwarf = if (loaded.file.dwarf) |*d| d else return false;
@@ -109,6 +163,44 @@ const Elf = struct {
         };
         loaded.dwarf = .ok;
         return true;
+    }
+};
+
+/// A program's symbols: its own table, or that of the debug file beside it,
+/// which std has in memory and leaves alone.
+const SymbolTable = struct {
+    symbols: []align(1) const Symbol,
+    names: []const u8,
+
+    fn of(file: *const std.debug.ElfFile) ?SymbolTable {
+        if (!file.is_64 or file.endian != builtin.target.cpu.arch.endian()) return null;
+        if (file.symtab) |own| return .{ .symbols = std.mem.bytesAsSlice(Symbol, whole(own.bytes)), .names = file.strtab orelse return null };
+        const beside = file.mapped_debug_file orelse return null;
+        const table = section(beside, .{ .kind = std.elf.SHT_SYMTAB }) orelse return null;
+        const names = section(beside, .{ .index = table.sh_link }) orelse return null;
+        return .{ .symbols = std.mem.bytesAsSlice(Symbol, whole(bytes(beside, table) orelse return null)), .names = bytes(beside, names) orelse return null };
+    }
+
+    fn whole(table: []const u8) []const u8 {
+        return table[0 .. table.len - table.len % @sizeOf(Symbol)];
+    }
+
+    /// The first section of a kind, or the one of a number.
+    fn section(file: []const u8, wanted: union(enum) { kind: u32, index: usize }) ?std.elf.Elf64_Shdr {
+        var r: Reader = .fixed(file);
+        const header = std.elf.Header.read(&r) catch return null;
+        var sections = header.iterateSectionHeadersBuffer(file);
+        var index: usize = 0;
+        while (sections.next() catch return null) |found| : (index += 1) switch (wanted) {
+            .kind => |kind| if (found.sh_type == kind) return found,
+            .index => |number| if (index == number) return found,
+        };
+        return null;
+    }
+
+    fn bytes(file: []const u8, of_section: std.elf.Elf64_Shdr) ?[]const u8 {
+        const end = std.math.add(u64, of_section.sh_offset, of_section.sh_size) catch return null;
+        return if (end <= file.len) file[@intCast(of_section.sh_offset)..@intCast(end)] else null;
     }
 };
 

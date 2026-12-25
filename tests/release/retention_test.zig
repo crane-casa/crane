@@ -49,6 +49,28 @@ test "a per-target cache is deleted whole only past the cap" {
     try testing.expect(!retention.cacheOverCap(retention.cache_cap_bytes, retention.cache_cap_bytes));
 }
 
+test "a Zig cache over the cap is deleted whole before the build, whichever it is; one under it stays, and one that is not there is no fault" {
+    // The package check's had no cap: 124 GB on linux-1 after four weeks of
+    // nightlies, where a target's never passed 20.
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "package-check/o/0f");
+    try tmp.dir.createDirPath(io, "package-check/h");
+    try tmp.dir.writeFile(io, .{ .sub_path = "package-check/o/0f/test", .data = "0123456789" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "package-check/h/manifest", .data = "01234" });
+    const base = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(base);
+    const cache = try std.fs.path.join(testing.allocator, &.{ base, "package-check" });
+    defer testing.allocator.free(cache);
+
+    try testing.expectEqual(retention.Kept{ .size = 15, .emptied = false }, try retention.keepUnderCap(testing.allocator, io, cache, 15));
+    try tmp.dir.access(io, "package-check/o/0f/test", .{});
+    try testing.expectEqual(retention.Kept{ .size = 15, .emptied = true }, try retention.keepUnderCap(testing.allocator, io, cache, 14));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(io, "package-check", .{}));
+    try testing.expectEqual(retention.Kept{ .size = 0, .emptied = false }, try retention.keepUnderCap(testing.allocator, io, cache, 14));
+}
+
 test "tonight's tag is the Eastern date, zero-padded" {
     var buffer: [32]u8 = undefined;
     try testing.expectEqualStrings("nightly-2026-11-28", try retention.nightlyTag(&buffer, 2026, 11, 28));

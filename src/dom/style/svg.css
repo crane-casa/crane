@@ -20,7 +20,7 @@
  * - `*[xml|space=preserve]`: Blink and WebKit map xml:space as a
  *   presentational hint of a text content element (SVGTextContentElement
  *   CollectStyleForPresentationAttribute / collectPresentationalHintsForAttribute),
- *   not as a UA rule; it is a mechanism of its own.
+ *   not as a UA rule, and so does Crane (css.svg_presentation `xml_space`).
  * - One browser's rules alone: Gecko's script and style display:none and its
  *   foreignObject box resets, WebKit's title display:none, Blink's
  *   svg:not(:root) overflow-clip-margin.

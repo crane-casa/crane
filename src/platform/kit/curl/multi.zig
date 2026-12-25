@@ -67,6 +67,8 @@ const CURLOPT_PIPEWAIT: c_uint = 237;
 const CURLOPT_FORBID_REUSE: c_uint = 75;
 /// CURLINFO CURLINFO_CONN_ID (CURLINFO_OFF_T 0x600000 + 64; libcurl 8.2).
 const CURLINFO_CONN_ID: c_uint = 0x600000 + 64;
+/// CURLINFO CURLINFO_USED_PROXY (CURLINFO_LONG 0x200000 + 66; libcurl 8.7).
+const CURLINFO_USED_PROXY: c_uint = 0x200000 + 66;
 /// CURLINFO CURLINFO_POSTTRANSFER_TIME_T (CURLINFO_OFF_T + 67; libcurl 8.10).
 const CURLINFO_POSTTRANSFER_TIME_T: c_uint = 0x600000 + 67;
 
@@ -180,6 +182,13 @@ pub fn waitForMultiplexing(easy: *anyopaque) void {
 /// does not hold every request.
 pub fn stopWaitingForMultiplexing(easy: *anyopaque) void {
     _ = curl_easy_setopt(easy, CURLOPT_PIPEWAIT, @as(c_long, 0));
+}
+
+/// Whether `easy`'s transfer goes through a proxy: the address that its
+/// connection is to is the proxy's then.
+pub fn isProxied(easy: *CURL) bool {
+    var proxied: c_long = 0;
+    return curl_easy_getinfo(easy, CURLINFO_USED_PROXY, &proxied) == 0 and proxied != 0;
 }
 
 /// The id of the connection `easy`'s transfer is on now (CURLINFO_CONN_ID),

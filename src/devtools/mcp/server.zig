@@ -112,6 +112,9 @@ pub const Options = struct {
     /// restricted by (url_policy.zig). Borrowed for the server's life.
     blocked_url_patterns: ?[]const []const u8 = null,
     allowed_url_patterns: ?[]const []const u8 = null,
+    /// `--download-path`, `--max-downloads` and `--max-download-bytes`: where
+    /// the pages' downloads are saved, and how much of them.
+    downloads: @import("downloads.zig").Options = .{},
 };
 
 /// MAX_NAVIGATION_SAVED_LIMIT (src/config/mcp-options.ts).
@@ -180,6 +183,8 @@ pub const McpServer = struct {
         session.screenshot_format = options.screenshot_format;
         session.experimental_structured_content = options.experimental_structured_content;
         session.clock = options.clock;
+        session.downloads.options = options.downloads;
+        try session.saveDownloads(null);
         self.* = .{
             .allocator = allocator,
             .link = link,

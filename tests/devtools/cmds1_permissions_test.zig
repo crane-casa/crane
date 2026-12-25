@@ -208,3 +208,28 @@ test "a permission that nobody knows, or that cannot be granted, is refused with
     try browser.refused(set, .{ .permission = geolocation }, -32602, "Invalid parameters");
     try browser.refused(reset, .{ .browserContextId = "ABC" }, -32602, "Failed to find browser context for id ABC");
 }
+
+test "the local network and the device itself have a permission each, and the older name stands for both (GitHub #1168)" {
+    var fx: events.Fixture = .{};
+    try fx.start(.{}, &pages);
+    defer fx.stop();
+    const it: Asked = try .open(&fx);
+    const site = fx.origin;
+    const networks = "Promise.all(['local-network', 'loopback-network'].map(name => navigator.permissions.query({ name }))).then(all => all.map(status => status.state).join())";
+    try it.page.expect("prompt,prompt", networks);
+    try it.granted(site, &.{"localNetwork"});
+    try it.page.expect("granted,denied", networks);
+    try it.granted(site, &.{"loopbackNetwork"});
+    try it.page.expect("denied,granted", networks);
+    try it.granted(site, &.{"localNetworkAccess"});
+    try it.page.expect("granted,granted", networks);
+    try it.granted(site, &.{"geolocation"});
+    try it.page.expect("denied,denied", networks);
+    try it.cleared();
+    try it.setTo(.{ .name = "local-network-access" }, "denied", site);
+    try it.page.expect("denied,denied", networks);
+    try it.setTo(.{ .name = "loopback-network" }, "granted", site);
+    try it.page.expect("denied,granted", networks);
+    try it.setTo(.{ .name = "local-network" }, "prompt", site);
+    try it.page.expect("prompt,granted", networks);
+}

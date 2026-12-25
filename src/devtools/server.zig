@@ -42,6 +42,7 @@ const browser_target = @import("browser_target.zig");
 const memory_domain = @import("domains/memory.zig");
 const storage_domain = @import("domains/storage.zig");
 const permissions_domain = @import("domains/permissions.zig");
+const downloads_domain = @import("domains/downloads.zig");
 const protocol = @import("protocol/root.zig");
 const PageSession = @import("page_session.zig").PageSession;
 const fetch_interception = @import("fetch_interception.zig");
@@ -220,6 +221,8 @@ pub const Server = struct {
     /// the tab was made (GH #130): when made, the tab is closed and never
     /// reported (`addTab`, browser_target CreatedTab).
     cancelled_tabs: std.ArrayList(CancelledTab) = .empty,
+    /// The downloads of every context's pages (domains/downloads.zig).
+    downloads: downloads_domain.State = .{},
     /// Page.navigate's waits on its tab's running script (`watchNavigate`).
     navigate_watches: std.ArrayList(NavigateWatch) = .empty,
     /// Aborts asked for a tab, renewed while undecided (`watchAbort`).
@@ -382,6 +385,7 @@ pub const Server = struct {
         for (self.contexts.items) |c| self.freeContext(c);
         self.contexts.deinit(self.allocator);
         self.cancelled_tabs.deinit(self.allocator);
+        self.downloads.deinit(self.allocator);
         for (self.navigate_watches.items) |w| w.marker.release();
         self.navigate_watches.deinit(self.allocator);
         self.abort_watches.deinit(self.allocator);
@@ -871,6 +875,8 @@ pub const Server = struct {
         if (self.stopping.load(.acquire) or self.ending_pages.load(.acquire)) return;
         for (self.target_list.items) |t| if (t.context == context) return;
         for (self.cancelled_tabs.items) |c| if (c.context == context) return;
+        // A download goes on when its tab has closed; its end asks again.
+        if (downloads_domain.busy(self, context)) return;
         context.retired = true;
         self.dropNavigateWatches(context);
         // Its listener goes, then the Browser - with no page, at once.
@@ -945,6 +951,7 @@ pub const Server = struct {
     fn disposeRenderer(self: *Server, context: *targets.Context) void {
         if (context.disposed) return;
         context.disposed = true;
+        downloads_domain.rendererGone(self, context);
         // A shutdown's: nothing below waits on its page.
         self.endPagesIfEnding(context);
         // Its workers post nothing more, and none is held from now on
@@ -989,7 +996,6 @@ pub const Server = struct {
         context.side.release();
         context.door.release();
         if (context.crash_jar_owned) if (context.crash_jar) |jar| browser_side.CrashKeep.freeJar(self.allocator, jar);
-        if (context.download_path) |p| self.allocator.free(p);
         if (context.proxy_server) |p| self.allocator.free(p);
         if (context.proxy_bypass) |p| self.allocator.free(p);
         // The server's reference to a Profile it made: its renderers hold
@@ -1052,7 +1058,7 @@ pub const Server = struct {
     /// `pending`: made for Target.createTarget before its tab exists
     /// (targets.PendingTab); the tab's own tab_created then finds it and
     /// sends what waited (`tabArrived`).
-    pub fn addTab(self: *Server, context: *targets.Context, tab: host_bridge.TabId, opener_tab: ?host_bridge.TabId, opened_by_page: bool, pending: bool) void {
+    pub fn addTab(self: *Server, context: *targets.Context, tab: host_bridge.TabId, opened_by: ?host_bridge.OpenedBy, has_opener: bool, pending: bool) void {
         if (self.pageTargetOf(context, tab)) |existing| {
             if (existing.pending != null) self.tabArrived(existing);
             return;
@@ -1067,7 +1073,8 @@ pub const Server = struct {
         };
         const window_id = self.next_window_id;
         self.next_window_id += 1;
-        const opener: ?ids.Token = if (opener_tab) |o| ids.frameId(context.side.token, o) else null;
+        const opener: ?ids.Token = if (opened_by) |o| ids.frameId(context.side.token, o.tab) else null;
+        const opener_frame: ?ids.Token = if (opened_by) |o| ids.frameId(context.side.token, o.navigable) else null;
         page.* = .{
             .id = ids.frameId(context.side.token, tab),
             .type = .page,
@@ -1077,7 +1084,8 @@ pub const Server = struct {
             .title = &.{},
             .display_url = self.allocator.dupe(u8, "about:blank") catch return,
             .opener = opener,
-            .opened_by_page = opened_by_page,
+            .opener_frame = opener_frame,
+            .has_opener = has_opener,
             .partner = tab_target,
             .window_id = window_id,
             .held = self.wouldWait(context),
@@ -1095,7 +1103,8 @@ pub const Server = struct {
             .url = self.allocator.alloc(u8, 0) catch return,
             .title = &.{},
             .opener = opener,
-            .opened_by_page = opened_by_page,
+            .opener_frame = opener_frame,
+            .has_opener = has_opener,
             .partner = page,
             .window_id = window_id,
         };
@@ -1283,9 +1292,13 @@ pub const Server = struct {
             break;
         };
         if (target.partner) |p| p.partner = null;
-        for (self.target_list.items) |t| if (t.parent_target == target) {
-            t.parent_target = null;
-        };
+        for (self.target_list.items) |t| {
+            if (t.parent_target == target) t.parent_target = null;
+            // A page that is gone opened nobody any more (Chrome 160).
+            if (t.opener) |*opener| if (opener.eql(target.id.slice())) {
+                t.opener = null;
+            };
+        }
         const context = target.context;
         self.freeTarget(target);
         // Its renderer's last target gone: the renderer ends (GH #196).
@@ -1651,6 +1664,7 @@ pub const Server = struct {
     /// its target still stands (detach runs before removeTarget frees it).
     fn releaseSession(self: *Server, session: *targets.Session) void {
         permissions_domain.sessionEnded(self, session);
+        downloads_domain.sessionEnded(self, session);
         // A browser session's Fetch goes with it (F3c2c): its entry first,
         // then what it holds in every context's workers goes on as it was
         // (Chrome's interceptor Detach).
@@ -1942,6 +1956,7 @@ pub const Server = struct {
     fn makeBrowserSession(self: *Server, connection: *Connection) !void {
         const link = try outbound.SessionLink.create(self.allocator, connection.outbound, "");
         errdefer link.release();
+        link.is_local = connection.transport == .local;
         const session = try self.allocator.create(targets.Session);
         errdefer self.allocator.destroy(session);
         session.* = .{ .id = self.freshToken(), .implicit = true, .kind = .browser, .connection_id = connection.id, .link = link, .server = self };
@@ -2065,7 +2080,7 @@ pub const Server = struct {
         // default browser context (domains/storage.zig).
         const devtools_side = std.mem.eql(u8, domain, "Target") or std.mem.eql(u8, domain, "Browser") or
             session.kind == .browser or session.kind == .tab or
-            (session.kind == .page and (memory_domain.answeredOnDevtoolsThread(command.method) or storage_domain.answeredOnDevtoolsThread(command.method)));
+            (session.kind == .page and (std.mem.eql(u8, domain, "IO") or memory_domain.answeredOnDevtoolsThread(command.method) or storage_domain.answeredOnDevtoolsThread(command.method)));
         if (devtools_side) {
             // A command may end its own session (`running`).
             self.running = session;
@@ -2215,7 +2230,7 @@ pub const Server = struct {
         const context = self.contextOfSide(side) orelse return dropEvent(event);
         if (context.disposed) return dropEvent(event);
         switch (event) {
-            .tab_created => |e| self.addTab(context, e.tab, e.opener, e.opened_by_page, false),
+            .tab_created => |e| self.addTab(context, e.tab, e.opened_by, e.has_opener, false),
             .tab_destroyed => |e| if (self.pageTargetOf(context, e.tab)) |t| self.removeTarget(t, true),
             // A commit: the new document's URL, its title not known yet (the
             // URL stands for it, Chrome's fallback); a same-document
@@ -2256,6 +2271,7 @@ pub const Server = struct {
             .dialog_closed => |e| if (self.pageTargetOf(context, e.tab)) |t| {
                 t.dialog = null;
             },
+            .download => |change| downloads_domain.changed(self, context, change),
             .crashed => |keep| self.rendererCrashed(context, keep),
             .run_if_waiting => |e| if (self.pageTargetOf(context, e.tab)) |t| {
                 for (self.sessions.items) |s| {
@@ -2303,6 +2319,7 @@ pub const Server = struct {
         defer if (keep) |k| k.destroy();
         if (context.crashed) return;
         context.crashed = true;
+        downloads_domain.rendererGone(self, context);
         // What the browser keeps of the renderer (GH #420): the cookies on
         // the renderer's record, each tab's history and window on its target.
         if (keep) |k| {
@@ -3131,6 +3148,7 @@ const TargetEventTask = struct {
         switch (self.event) {
             .navigated => |e| allocator.free(e.url),
             .title_changed => |e| allocator.free(e.title),
+            .download => |change| change.destroy(),
             else => {},
         }
     }

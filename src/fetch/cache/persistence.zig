@@ -62,6 +62,7 @@ const stored_response = @import("stored_response.zig");
 const StoredResponse = stored_response.StoredResponse;
 const Header = stored_response.Header;
 const content_coding = @import("../content_coding/root.zig");
+const AddressSpace = @import("../network/address_space.zig").AddressSpace;
 
 const log = std.log.scoped(.http_cache_persistence);
 
@@ -675,7 +676,19 @@ fn splitKey(key: []const u8) ?struct { partition: []const u8, credentialed: bool
 
 // ---------------------------------------------------------------- records
 
-const record_version: u8 = 1;
+/// 2: the server's IP address space (GitHub #1168). A record of 1 does not
+/// say where its response came from, and is as if it were not there.
+const record_version: u8 = 2;
+
+/// No server's address, or an address space's number and one.
+fn spaceByte(space: ?AddressSpace) u8 {
+    return if (space) |known| @as(u8, @backingInt(known)) + 1 else 0;
+}
+
+fn spaceOfByte(byte: u8) error{Corrupt}!?AddressSpace {
+    if (byte == 0) return null;
+    return std.enums.fromInt(AddressSpace, byte - 1) orelse error.Corrupt;
+}
 
 fn appendBytes(list: *std.ArrayListUnmanaged(u8), allocator: Allocator, bytes: []const u8) Allocator.Error!void {
     var len: [4]u8 = undefined;
@@ -698,6 +711,7 @@ pub fn encode(allocator: Allocator, response: *const StoredResponse) Allocator.E
     try appendBytes(&list, allocator, response.partition);
     try appendBytes(&list, allocator, response.url);
     try list.append(allocator, @intFromBool(response.credentialed));
+    try list.append(allocator, spaceByte(response.address_space));
     try appendInt(&list, allocator, u16, response.status);
     try appendBytes(&list, allocator, response.status_message);
     try appendInt(&list, allocator, u32, @intCast(response.headers.len));
@@ -750,6 +764,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8) error{ OutOfMemory, Corru
     const partition = try reader.slice();
     const url = try reader.slice();
     const credentialed = try reader.flag();
+    const space = try spaceOfByte((try reader.take(1))[0]);
     const status = try reader.int(u16);
     const status_message = try reader.slice();
     const header_count = try reader.int(u32);
@@ -779,6 +794,7 @@ pub fn decode(allocator: Allocator, bytes: []const u8) error{ OutOfMemory, Corru
         .partition = partition,
         .url = url,
         .credentialed = credentialed,
+        .address_space = space,
         .status = status,
         .status_message = status_message,
         .headers = headers,
@@ -814,6 +830,7 @@ test "a stored response's record holds what the cache needs of it" {
         .partition = "https://top.test",
         .url = "https://a.test/x",
         .credentialed = false,
+        .address_space = .local,
         .status = 200,
         .status_message = "OK",
         .headers = &.{ .{ .name = "Content-Type", .value = "text/plain" }, .{ .name = "Vary", .value = "Accept" }, .{ .name = "Cache-Control", .value = "max-age=60" } },
@@ -830,6 +847,7 @@ test "a stored response's record holds what the cache needs of it" {
     try std.testing.expectEqualStrings(original.url, restored.url);
     try std.testing.expectEqualStrings("hello", restored.body.bytes);
     try std.testing.expectEqual(original.credentialed, restored.credentialed);
+    try std.testing.expectEqual(original.address_space, restored.address_space);
     try std.testing.expectEqual(original.headers.len, restored.headers.len);
     try std.testing.expectEqual(original.vary.len, restored.vary.len);
     try std.testing.expectEqual(original.lifetime(), restored.lifetime());

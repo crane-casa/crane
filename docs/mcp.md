@@ -100,10 +100,24 @@ bearer_token_env_var = "CRANE_MCP_TOKEN"
 
 ## Crane's own tools: page content as Markdown
 
-`get_page_markdown` and `list_page_links` are Crane additions (chrome-devtools-mcp has no tool that returns a page's content or its links). Both are in Crane's own `content` category, on by default; `--no-category-content` turns them off.
+`get_page_markdown` and `list_page_links` are Crane additions (chrome-devtools-mcp has no tool that returns a page's content or its links). Both are in Crane's own `content` category with [`list_downloads`](#what-a-page-downloads), on by default; `--no-category-content` turns them off.
 
 - **`get_page_markdown`:** the selected page, or `pageId`'s, as Markdown, read from the live DOM at the moment of the call - the same Markdown `--html-dump=markdown` prints for the page and mode ([the CLI](cli.md#the-markdown)). `mode` is `content` (default: the main content, as `--html-markdown-mode=fit`) or `full` (everything a reader sees, as `raw`); `uid` (from `take_snapshot`) or `selector` scope it to one element; `maxBytes` (default 100000) cuts it with a `[truncated]` line; `includeFrames` adds the page's iframes' documents. Its result carries `structuredContent` with `url`, `title`, `bytes`, `truncated` and `mode`.
 - **`list_page_links`:** every link of the page, navigation and footers included, as the same JSON lines `--html-dump=links` prints, with the page's signals and the links as `structuredContent`; it takes `includeFrames` and `maxBytes` too.
+
+## What a page downloads
+
+A page may download at any moment: a click on a link to an archive, a button that makes a report, a script of its own. Crane saves it without asking, and the next tool's answer says so in a line of its own:
+
+```
+Downloaded report.pdf to /tmp/crane-downloads-5b1f.../report.pdf (48210 bytes).
+```
+
+**`list_downloads`**, a Crane addition too, lists them all, those still on their way among them, with the path, the size and the URL of each; its result carries `structuredContent` with the same.
+
+- **Where:** a new folder in the temporary directory, which only you can read, one for each browser context (the default one, and each `isolatedContext` of `new_page`), or `--download-path=<dir>`. Crane keeps the files when it ends.
+- **Names:** the server's (`Content-Disposition`), else the link's `download` attribute, else the URL's, without what could leave the folder, hide the file or make it read as another type. A file that is there is never overwritten: the next one is `report (1).pdf`.
+- **How much:** 100 downloads and 1 GiB for each context, for a page can start downloads without end; `--max-downloads=<n>` and `--max-download-bytes=<n>` change that. One that does not fit is not saved, and the answer says why. Files that you take out of the folder make room again.
 
 ## Element input
 
