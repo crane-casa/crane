@@ -293,7 +293,7 @@ pub const LibcurlBackend = struct {
         url_z: ?[:0]u8 = null,
         method_z: ?[:0]u8 = null,
         header_list: ?*curl.curl_slist = null,
-        /// What the proxy alone is told (CURLOPT_PROXYHEADER).
+        /// What the proxy alone is told (kit_curl.options.setProxyHeaders).
         proxy_header_list: ?*curl.curl_slist = null,
 
         fn init(allocator: Allocator, aborted: *std.atomic.Value(bool)) CallbackContext {
@@ -515,7 +515,7 @@ pub const LibcurlBackend = struct {
         //
         // Proxy-Authorization (step 8.22) of a request that goes through a
         // tunnel is the proxy's to read, in the CONNECT, and never the site's
-        // (RFC 9110 11.7.2): CURLOPT_PROXYHEADER. For an http: URL the proxy
+        // (RFC 9110 11.7.2): `proxy_header_list`. For an http: URL the proxy
         // reads the request itself.
         const by_tunnel = std.ascii.startsWithIgnoreCase(request.url, "https:");
         var has_content_type = false;
@@ -556,10 +556,7 @@ pub const LibcurlBackend = struct {
         if (ctx.header_list != null) {
             _ = curl.easy_setopt(handle, curl.CURLOPT_HTTPHEADER, ctx.header_list);
         }
-        if (ctx.proxy_header_list != null) {
-            _ = curl.easy_setopt(handle, curl.CURLOPT_HEADEROPT, @as(c_long, curl.CURLHEADER_SEPARATE));
-            _ = curl.easy_setopt(handle, curl.CURLOPT_PROXYHEADER, ctx.proxy_header_list);
-        }
+        if (ctx.proxy_header_list) |list| kit_curl.options.setProxyHeaders(handle, list);
 
         // HTTP version. HTTP/2 is CURL_HTTP_VERSION_2TLS: h2 where ALPN
         // chooses it, HTTP/1.1 otherwise - CURL_HTTP_VERSION_2_0 would also
