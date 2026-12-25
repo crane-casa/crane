@@ -27,6 +27,10 @@ const fetch = @import("fetch");
 const dom = @import("dom");
 const platform = @import("platform");
 
+pub const file_name = @import("downloads/file_name.zig");
+pub const SavedFile = @import("downloads/saved_file.zig").SavedFile;
+pub const Store = @import("downloads/store.zig").Store;
+
 const AsyncFetch = fetch.algorithms.AsyncFetch;
 
 const log = std.log.scoped(.downloads);
