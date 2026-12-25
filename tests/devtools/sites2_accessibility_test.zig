@@ -1,0 +1,217 @@
+//! What a client reads in the accessibility tree of the pages of real sites, where it was told something else than the page has
+//! (GitHub #1387): a picture's text run together with the word before it, an icon's link without the name that its title gives,
+//! the text of a section's header given twice, the bullets and the generated text of what is hidden, a canvas that is not there though
+//! its contents are, and the words that a video, an audio, a progress or a meter has for a browser that does not know it.
+//!
+//! The trees are Chrome 160's. The names are what Chrome 160 and Firefox 162 have, but for two that are said beside them.
+const std = @import("std");
+const testing = std.testing;
+const Harness = @import("cdpd1_harness.zig").Harness;
+
+const head = "data:text/html;charset=utf-8,<!doctype html><title>T</title>";
+
+const Reader = struct {
+    nodes: std.StringHashMapUnmanaged(std.json.Value) = .empty,
+    out: std.ArrayList(u8) = .empty,
+
+    fn of(h: *Harness, page: []const u8) !Reader {
+        var self: Reader = .{};
+        try h.load(page);
+        const nodes = (try h.call("Accessibility.getFullAXTree", "{}")).object.get("nodes").?;
+        for (nodes.array.items) |node| try self.nodes.put(h.arena(), node.object.get("nodeId").?.string, node);
+        try self.show(h.arena(), nodes.array.items[0], 0);
+        return self;
+    }
+
+    /// The objects under `node` that a client is shown, one a line, under the ones that they are in.
+    fn show(self: *Reader, a: std.mem.Allocator, node: std.json.Value, depth: usize) !void {
+        for (node.object.get("childIds").?.array.items) |id| {
+            const child = self.nodes.get(id.string) orelse continue;
+            var inside = depth;
+            if (!child.object.get("ignored").?.bool) {
+                const role = child.object.get("role").?.object.get("value").?.string;
+                if (std.mem.eql(u8, role, "InlineTextBox")) continue;
+                const name = if (child.object.get("name")) |name| name.object.get("value").?.string else "";
+                try self.out.appendNTimes(a, ' ', depth);
+                try self.out.print(a, "{s} \"{s}\"\n", .{ role, name });
+                inside += 1;
+            }
+            try self.show(a, child, inside);
+        }
+    }
+
+    /// The names of the links, the buttons and the headings that are in nothing else, one after another.
+    fn names(self: *const Reader, a: std.mem.Allocator) ![]const []const u8 {
+        var out: std.ArrayList([]const u8) = .empty;
+        var lines = std.mem.splitScalar(u8, self.out.items, '\n');
+        while (lines.next()) |line| inline for (.{ "link ", "button ", "heading " }) |role| {
+            if (std.mem.startsWith(u8, line, role)) try out.append(a, line[role.len..]);
+        };
+        return out.items;
+    }
+};
+
+const Case = struct { html: []const u8, name: []const u8 };
+
+/// Each of `cases` is one link, button or heading of a page that begins with `before`, and has its name.
+fn expectNames(comptime before: []const u8, comptime cases: []const Case) !void {
+    var h: Harness = undefined;
+    try h.init(testing.allocator);
+    defer h.deinit();
+    const page = comptime page: {
+        var all: []const u8 = head ++ before;
+        for (cases) |case| all = all ++ case.html;
+        break :page all;
+    };
+    const names = try (try Reader.of(&h, page)).names(h.arena());
+    try testing.expectEqual(cases.len, names.len);
+    var want: std.ArrayList(u8) = .empty;
+    var found: std.ArrayList(u8) = .empty;
+    for (cases, names) |case, name| {
+        try want.print(h.arena(), "\"{s}\" {s}\n", .{ case.name, case.html });
+        try found.print(h.arena(), "{s} {s}\n", .{ name, case.html });
+    }
+    try testing.expectEqualStrings(want.items, found.items);
+}
+
+test "a picture's alternative text, a label, a title and a control are words of their own in a name" {
+    try expectNames("<b id=other hidden>two</b>", &.{
+        .{ .html = "<a href=%23>one<img alt=two src='data:,'></a>", .name = "one two" },
+        .{ .html = "<a href=%23><img alt=one src='data:,'>two</a>", .name = "one two" },
+        .{ .html = "<a href=%23><img alt=one src='data:,'><img alt=two src='data:,'></a>", .name = "one two" },
+        .{ .html = "<a href=%23>one<svg role=img aria-label=two width=9 height=9></svg></a>", .name = "one two" },
+        .{ .html = "<a href=%23>one<svg width=9 height=9><title>two</title></svg></a>", .name = "one two" },
+        .{ .html = "<a href=%23>one<span aria-label=two>x</span></a>", .name = "one two" },
+        .{ .html = "<a href=%23>one<span aria-labelledby=other>x</span></a>", .name = "one two" },
+        .{ .html = "<a href=%23>one<abbr title=two></abbr></a>", .name = "one two" },
+        .{ .html = "<a href=%23>one<b><img alt=two src='data:,'></b></a>", .name = "one two" },
+        .{ .html = "<button>one<canvas aria-label=two width=9 height=9></canvas></button>", .name = "one two" },
+        .{ .html = "<h2>one<a href=%23 aria-label=two>x</a>three</h2>", .name = "one two three" },
+        .{ .html = "<h2>one<button style='display: inline'>two</button></h2>", .name = "one two" },
+    });
+}
+
+test "a picture is a word of its own in an element that is told, too" {
+    // Firefox 162. (Chrome 160 has "one two" for a picture in a <b> and "onetwo" for one in an <em>.)
+    try expectNames("", &.{.{ .html = "<a href=%23>one<em><img alt=two src='data:,'></em></a>", .name = "one two" }});
+}
+
+test "the letters of one word stay together in a name" {
+    try expectNames("<style>.g::before { content: 'two' }</style>", &.{
+        .{ .html = "<a href=%23>one<span>two</span></a>", .name = "onetwo" },
+        .{ .html = "<a href=%23>one<b>two</b></a>", .name = "onetwo" },
+        .{ .html = "<a href=%23>one<sup>two</sup></a>", .name = "onetwo" },
+        .{ .html = "<a href=%23>one<x-y>two</x-y></a>", .name = "onetwo" },
+        .{ .html = "<a href=%23>one<i class=g></i></a>", .name = "onetwo" },
+        .{ .html = "<a href=%23>one<img alt='' src='data:,'>two</a>", .name = "onetwo" },
+        .{ .html = "<a href=%23>one<svg aria-hidden=true width=9 height=9><title>x</title></svg>two</a>", .name = "onetwo" },
+        .{ .html = "<a href=%23>one<span aria-label=''>two</span></a>", .name = "onetwo" },
+    });
+}
+
+test "a title names what has nothing in it but empty boxes" {
+    try expectNames("", &.{
+        .{ .html = "<a href=%23 title=two><i style='display: inline-block; width: 9px; height: 9px'></i></a>", .name = "two" },
+        .{ .html = "<button title=two><div></div></button>", .name = "two" },
+        // Firefox 162. (Chrome 160 names it with two spaces.)
+        .{ .html = "<a href=%23 title=two><br></a>", .name = "two" },
+    });
+}
+
+test "the header and the footer of a section have no name of what is in them" {
+    var h: Harness = undefined;
+    try h.init(testing.allocator);
+    defer h.deinit();
+    const read = try Reader.of(&h, head ++ "<section><header>text <a href=%23>and links</a> of a header</header><footer>foot</footer></section><article><header aria-label=named>x</header></article>");
+    try testing.expectEqualStrings(
+        \\sectionheader ""
+        \\ StaticText "text "
+        \\ link "and links"
+        \\  StaticText "and links"
+        \\ StaticText " of a header"
+        \\sectionfooter ""
+        \\ StaticText "foot"
+        \\article ""
+        \\ sectionheader "named"
+        \\  StaticText "x"
+        \\
+    , read.out.items);
+}
+
+test "the markers and the generated text of what is hidden are not told" {
+    var h: Harness = undefined;
+    try h.init(testing.allocator);
+    defer h.deinit();
+    const read = try Reader.of(&h, head ++ "<style>.g::before { content: 'gen' } .l { list-style-type: '- ' }</style>" ++
+        "<ul aria-hidden=true><li>one</ul><ul inert><li>two</ul><ul style='visibility: hidden'><li>three</ul><ul style='display: none'><li>four</ul><ul><li aria-hidden=true>five<li class=l>six</ul>" ++
+        "<p aria-hidden=true><b class=g>one</b></p><p inert><b class=g>two</b></p><p style='visibility: hidden'><b class=g>three</b></p><p><b class=g>four</b></p>");
+    try testing.expectEqualStrings(
+        \\list ""
+        \\ listitem ""
+        \\  ListMarker "- "
+        \\  StaticText "six"
+        \\paragraph ""
+        \\ StaticText "gen"
+        \\ StaticText "four"
+        \\
+    , read.out.items);
+}
+
+test "a canvas that has something in it is told, with the text in it" {
+    var h: Harness = undefined;
+    try h.init(testing.allocator);
+    defer h.deinit();
+    const read = try Reader.of(&h, head ++ "<canvas width=100 height=50></canvas><canvas width=100 height=50 aria-label=named></canvas><canvas width=1 height=1><p>in <b>it</b></p></canvas>" ++
+        "<canvas width=100 height=50> <button>press</button> text</canvas><canvas style='display: none'>no</canvas>");
+    try testing.expectEqualStrings(
+        \\Canvas "named"
+        \\Canvas ""
+        \\ paragraph ""
+        \\  StaticText "in "
+        \\  generic ""
+        \\   StaticText "it"
+        \\Canvas ""
+        \\ StaticText " "
+        \\ button "press"
+        \\  StaticText "press"
+        \\ StaticText " text"
+        \\
+    , read.out.items);
+}
+
+test "a drawing that has nothing to read in it is an image" {
+    var h: Harness = undefined;
+    try h.init(testing.allocator);
+    defer h.deinit();
+    const read = try Reader.of(&h, head ++ "<svg width=9 height=9><rect width=9 height=9 /></svg><svg width=9 height=9><title>titled</title><rect width=9 height=9 /></svg>" ++
+        "<svg width=9 height=9><a href=%23><rect width=9 height=9 /></a></svg><svg width=9 height=9></svg><svg width=9 height=9><g aria-label=group><rect width=9 height=9 /></g></svg>" ++
+        "<svg width=9 height=9 aria-hidden=true><rect width=9 height=9 /></svg>");
+    try testing.expectEqualStrings(
+        \\image ""
+        \\image "titled"
+        \\SvgRoot ""
+        \\ link ""
+        \\SvgRoot ""
+        \\ group "group"
+        \\
+    , read.out.items);
+}
+
+test "what a video, an audio, a progress and a meter have for a browser that does not know them is not told" {
+    var h: Harness = undefined;
+    try h.init(testing.allocator);
+    defer h.deinit();
+    const read = try Reader.of(&h, head ++ "<video><p>no video</p></video><audio controls><p>no audio</p></audio><progress value=1 max=2><b>no progress</b></progress><meter value=1><b>no meter</b></meter>" ++
+        "<button><video>no video</video>play</button>");
+    // (Chrome 160 tells the controls of the audio too.)
+    try testing.expectEqualStrings(
+        \\Video ""
+        \\Audio ""
+        \\progressbar ""
+        \\meter ""
+        \\button "play"
+        \\ Video ""
+        \\ StaticText "play"
+        \\
+    , read.out.items);
+}
