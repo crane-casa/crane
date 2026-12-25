@@ -14,6 +14,8 @@ const browser_mod = @import("browser");
 const html = @import("html");
 const dom = @import("dom");
 const platform = @import("platform");
+const give_up = @import("give_up");
+const LoopbackListener = @import("loopback_listener").LoopbackListener;
 const loop_settle = @import("loop_settle.zig");
 
 const Case = struct {
@@ -207,6 +209,134 @@ fn ofAnotherOrigin() !void {
     const blurs = try page.evaluateScriptToString("String(blurs)", testing.allocator);
     defer testing.allocator.free(blurs);
     try testing.expectEqualStrings("2", blurs);
+}
+
+/// Answers each request for a frame with the beginning of a document, and with its last bytes, the end of the body in the same packet,
+/// when the test lets them go: so they are there together, for a document that has its parser.
+const FrameServer = struct {
+    listener: LoopbackListener,
+    thread: std.Thread = undefined,
+    last: []const u8 = "",
+    let_go: std.atomic.Value(bool) = .init(false),
+    stopping: std.atomic.Value(bool) = .init(false),
+
+    const head = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+    /// (Past what a browser waits for before it decides on an encoding.)
+    const beginning = "<!doctype html><p id=begun><!--" ++ &@as([2048:0]u8, @splat('x')) ++ "-->";
+
+    fn serve(self: *FrameServer) void {
+        while (self.listener.accept()) |stream| {
+            self.answer(stream) catch {};
+            stream.close(testing.io);
+        }
+    }
+
+    fn answer(self: *FrameServer, stream: std.Io.net.Stream) !void {
+        var in: [4096]u8 = undefined;
+        var reader = stream.reader(testing.io, &in);
+        try reader.interface.fillMore();
+        var out: [4096]u8 = undefined;
+        var writer = stream.writer(testing.io, &out);
+        const w = &writer.interface;
+        if (!std.mem.startsWith(u8, reader.interface.buffered(), "GET /frame.html ")) {
+            try w.writeAll("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            return w.flush();
+        }
+        try w.print("{s}{x}\r\n{s}\r\n", .{ head, beginning.len, beginning });
+        try w.flush();
+        const waiting: give_up.Deadline = .default();
+        while (!self.let_go.swap(false, .acquire)) {
+            if (self.stopping.load(.acquire) or !waiting.on("the last bytes of the frame")) return;
+            testing.io.sleep(.fromMilliseconds(2), .awake) catch {};
+        }
+        try w.print("{x}\r\n{s}\r\n0\r\n\r\n", .{ self.last.len, self.last });
+        try w.flush();
+    }
+
+    fn stop(self: *FrameServer) void {
+        self.stopping.store(true, .release);
+        self.listener.stop();
+        self.thread.join();
+        self.listener.close();
+    }
+};
+
+/// The end of a document, all of whose bytes are there, is parsed, and hears that it has loaded, in one task of the event loop, and so does
+/// the page that it is a frame of. In the standard the load is a task of its own.
+fn aFrameThatLoads() !void {
+    var server: FrameServer = .{ .listener = try .open(.{}) };
+    server.thread = try std.Thread.spawn(.{}, FrameServer.serve, .{&server});
+    defer server.stop();
+    var advance: runtime.BuiltinFunction = .{ .steps = advanceSteps, .data = null };
+    const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "", .enable_test_utils = true, .platform = .{ .virtual_clock = true } });
+    defer browser.deinit();
+    const state = browser.scope.existing(html.platform_state.PlatformState) orelse return error.NoPlatformState;
+    advance.data = state.browser orelse return error.NoPlatformState;
+    const address = try std.fmt.allocPrint(testing.allocator, "http://127.0.0.1:{d}/page.html", .{server.listener.port()});
+    defer testing.allocator.free(address);
+    try browser.navigateWithOptions(address, .window, .{ .skip_load = true });
+    const page = browser.current_context orelse return error.NoPage;
+    try page.loadHTML("<!doctype html><link rel=icon href=data:,><body></body>", .{ .base_url = address });
+    try loop_settle.settle(browser);
+    try engine.defineBuiltinFunction(browser.getRealm() orelse return error.NoRealm, "advanceClock", 1, &advance);
+    try page.runScript(
+        \\globalThis.heard = [];
+        \\new PerformanceObserver((list) => { for (const { name, duration, attribution: [a] } of list.getEntries()) heard.push([name, duration, a.containerType, a.containerId].join(' ').trim()); }).observe({ entryTypes: ['longtask'] });
+        \\// A frame from the network, and what the page does when it hears of its load.
+        \\globalThis.load = (act) => {
+        \\  heard.length = 0;
+        \\  document.querySelector('iframe')?.remove();
+        \\  const frame = document.createElement('iframe'); frame.id = 'one'; frame.onload = act; frame.src = '/frame.html'; document.body.append(frame);
+        \\};
+    );
+    var failed = false;
+    const Step = struct { what: []const u8, last: []const u8, act: []const u8, heard: []const u8 };
+    for ([_]Step{
+        .{ .what = "a long script of the frame's is the frame's, though the page hears of its load behind it", .last = "<script>top.advanceClock(60)</script>", .act = "() => { advanceClock(1); }", .heard = "same-origin-descendant 60 iframe one" },
+        .{ .what = "what the page does then is the page's", .last = "<script>top.advanceClock(60)</script>", .act = "() => { advanceClock(70); }", .heard = "same-origin-descendant 60 iframe one and self 70 window" },
+        .{ .what = "what the frame does as it hears of its load is a task too", .last = "<script>top.advanceClock(60); onload = () => { top.advanceClock(80); };</script>", .act = "() => {}", .heard = "same-origin-descendant 60 iframe one and same-origin-descendant 80 iframe one" },
+    }) |step| {
+        const script = try std.fmt.allocPrint(testing.allocator, "load({s});", .{step.act});
+        defer testing.allocator.free(script);
+        try page.runScript(script);
+        const waiting: give_up.Deadline = .default();
+        while (true) {
+            const begun = try page.evaluateScriptToString("String(!!document.querySelector('iframe').contentDocument?.getElementById('begun'))", testing.allocator);
+            defer testing.allocator.free(begun);
+            if (std.mem.eql(u8, begun, "true")) break;
+            if (!waiting.on("the beginning of the frame")) return error.NoFrame;
+            _ = try browser.runEventLoopBlocking(5);
+        }
+        server.last = step.last;
+        server.let_go.store(true, .release);
+        try loop_settle.settle(browser);
+        const found = try page.evaluateScriptToString("heard.join(' and ')", testing.allocator);
+        defer testing.allocator.free(found);
+        testing.expectEqualStrings(step.heard, found) catch {
+            std.debug.print("{s}\n", .{step.what});
+            failed = true;
+        };
+    }
+    // A document that a script loads, with its close(), loads in the middle of the script's task.
+    try page.runScript(
+        \\heard.length = 0;
+        \\setTimeout(() => {
+        \\  const frame = document.body.appendChild(document.createElement('iframe'));
+        \\  advanceClock(60);
+        \\  frame.contentDocument.open(); frame.contentDocument.write('<p>'); frame.contentDocument.close();
+        \\  advanceClock(60);
+        \\});
+    );
+    try loop_settle.settle(browser);
+    const found = try page.evaluateScriptToString("heard.join(' and ')", testing.allocator);
+    defer testing.allocator.free(found);
+    try testing.expectEqualStrings("self 120 window", found);
+    try testing.expect(!failed);
+}
+
+test "evt657 s4: a frame that loads in one go is told of as the standard's tasks" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    try aFrameThatLoads();
 }
 
 test "evt657 s4: a task is told of once, whatever is timed by itself in the middle of it" {
