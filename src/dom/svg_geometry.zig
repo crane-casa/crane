@@ -774,17 +774,22 @@ pub const Drawing = struct {
     pub const Foreign = struct { node: *NodeBase, width: f64, height: f64, matrix: Matrix };
 
     /// Every foreignObject element that the drawing shows, in the order that it paints them in, which is that of the tree, to `out`, a list of `allocator`'s.
-    /// `met` is told of each one that is there, shown or not. (What a `use` element shows has none: 5.6.2.)
-    pub fn foreignObjects(self: *Drawing, allocator: Allocator, out: *std.ArrayList(Foreign), comptime met: fn (svg: *NodeBase, foreign: *NodeBase) void) Error!void {
+    /// `Heard.foreign` is told of each one that is there, shown or not, and `Heard.children` of each element whose children were looked through for one. (What a
+    /// `use` element shows has none: 5.6.2.)
+    pub fn foreignObjects(self: *Drawing, allocator: Allocator, out: *std.ArrayList(Foreign), comptime Heard: type) Error!void {
+        Heard.children(self.svg);
         var next = self.svg.firstChild();
         while (next) |node| {
             const kind = self.kindOf(node);
             if (kind == .foreign_object) {
-                met(self.svg, node);
+                Heard.foreign(self.svg, node);
                 if (try self.placedOf(node)) |placed| if (!placed.stripped) try out.append(allocator, try self.foreignOf(node, placed.matrix));
             }
             const into = switch (kind) {
-                .container, .@"switch", .svg => node.firstChild(),
+                .container, .@"switch", .svg => inside: {
+                    Heard.children(node);
+                    break :inside node.firstChild();
+                },
                 else => null,
             };
             next = into orelse beside: {

@@ -131,3 +131,17 @@ globalThis.foreignSteps = () => {
   then('scrolled', () => { at.style.height = '50px'; at.style.overflow = 'auto'; at.scrollTop = 10; });
   at.remove(); return said.join('\n');
 };
+// Elements come to a drawing between two reads, one or many, before it ever had a foreignObject and after: how wide what is in the newest one is.
+globalThis.foreignLate = () => {
+  const NS = 'http://www.w3.org/2000/svg', at = document.createElement('div'); document.body.prepend(at); at.innerHTML = '<svg width=200 height=100><g></g></svg>';
+  const g = at.querySelector('g'), said = [], shapes = (n) => { for (let i = 0; i < n; i++) g.append(document.createElementNS(NS, 'path')); };
+  const one = (into) => {
+    const f = document.createElementNS(NS, 'foreignObject'), b = document.createElement('b'); f.setAttribute('width', 50); f.setAttribute('height', 20);
+    b.style.cssText = 'display: block; height: 10px'; f.append(b); into.append(f); return b;
+  };
+  const read = (b) => said.push(b.getBoundingClientRect().width);
+  at.offsetWidth; shapes(3); at.offsetWidth; shapes(3);
+  const apart = document.createElementNS(NS, 'g'), first = one(apart); at.offsetWidth; g.append(apart); read(first);
+  shapes(3); read(first); read(one(g)); shapes(1); shapes(1); read(first); read(one(g)); g.lastChild.remove(); g.lastChild.remove(); read(first); read(one(g));
+  at.remove(); return said.join(' ');
+};

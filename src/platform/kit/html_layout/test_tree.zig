@@ -423,7 +423,8 @@ pub const TestTree = struct {
         return count;
     }
 
-    fn foreignIn(self: *TestTree, n: *const Node, size: platform.Size, out: []platform.ForeignBox, count: *u32) void {
+    fn foreignIn(self: *TestTree, n: *Node, size: platform.Size, out: []platform.ForeignBox, count: *u32) void {
+        if (!self.keeps_marks) n.marked = false;
         for (n.children.items) |id| {
             const child = self.nodeOf(.{ .id = id }) orelse continue;
             if (child.kind != .element) continue;

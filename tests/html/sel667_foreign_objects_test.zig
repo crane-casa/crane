@@ -62,3 +62,11 @@ fn steps() !void {
 test "what is in a foreignObject follows every change of the drawing" {
     try helpers.onFreshThread(steps);
 }
+
+fn late() !void {
+    try answers("foreignLate()", "50 50 50 50 50 50 50");
+}
+
+test "a foreignObject that comes to a drawing after other elements has what is in it laid out, whatever the layout was told of before" {
+    try helpers.onFreshThread(late);
+}

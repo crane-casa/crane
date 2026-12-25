@@ -26,13 +26,13 @@ pub const InternalState = struct {
     pub const node_steps: dom.node_steps.Steps = .{ .insertion = &inserted };
 };
 
-/// Its document's drawings may show one from here on (dom.layout_source `foreignObjects`; SVG 2 12.1, GitHub #1117).
+/// Its document's drawings may show one from here on (dom.layout_source `foreignObjectsBegin`; SVG 2 12.1, GitHub #1117).
 fn inserted(node: *dom.NodeBase) bool {
     const data = dom.element_data.ofNode(node) orelse return false;
     if (!data.name.is(.svg, "foreignObject")) return false;
     const document = node.documentBase() orelse return false;
     if (document.documentBits().foreign_objects_seen) return false;
-    document.documentBits().foreign_objects_seen = true;
+    dom.layout_source.foreignObjectsBegin(document);
     return true;
 }
 

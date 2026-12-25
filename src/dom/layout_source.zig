@@ -1301,20 +1301,35 @@ fn foreignObjects(context: ?*anyopaque, id: LayoutNode, size: platform.Size, out
 fn foreignIn(allocator: std.mem.Allocator, svg: *NodeBase, size: platform.Size, found: *std.ArrayList(svg_geometry.Drawing.Foreign)) std.mem.Allocator.Error!void {
     const drawing = (try svg_geometry.Drawing.beginInside(allocator, svg, .{ size.width, size.height })) orelse return;
     defer drawing.end();
-    try drawing.foreignObjects(allocator, found, hearsOf);
+    try drawing.foreignObjects(allocator, found, HeardOf);
 }
 
-/// The layout hears from here on of the style and the attributes of `foreign` and of each element that it is in, up to `svg`: they say whether it is shown,
-/// how large it is and where.
-fn hearsOf(svg: *NodeBase, foreign: *NodeBase) void {
-    const counts = refcount.countsOfDocumentNode(foreign.documentBase() orelse return) orelse return;
-    var at = foreign;
-    while (true) {
-        if (element_data.ofNode(at)) |data| counts.boxReads(data.name);
-        if (element_style.existingOfNode(at)) |state| state.layout.answered(.{});
-        if (at == svg) return;
-        at = at.parent_node orelse return;
+const HeardOf = struct {
+    /// The layout has the boxes that are made from the child list of `container`: it hears of the next change there (`tell`).
+    fn children(container: *NodeBase) void {
+        readNow(container);
     }
+
+    /// It hears from here on of the style and the attributes of `foreign_object` and of each element that this is in, up to `svg`: they say whether it is
+    /// shown, how large it is and where.
+    fn foreign(svg: *NodeBase, foreign_object: *NodeBase) void {
+        const counts = refcount.countsOfDocumentNode(foreign_object.documentBase() orelse return) orelse return;
+        var at = foreign_object;
+        while (true) {
+            if (element_data.ofNode(at)) |data| counts.boxReads(data.name);
+            if (element_style.existingOfNode(at)) |state| state.layout.answered(.{});
+            if (at == svg) return;
+            at = at.parent_node orelse return;
+        }
+    }
+};
+
+/// The first foreignObject came to a tree of `document`: its next layout asks every drawing what it shows (`foreignObjects`). It asked none before, and may have
+/// been told of no more changes in a list there, for it said that it reads that anyway (`tell`).
+pub fn foreignObjectsBegin(document: *NodeBase) void {
+    document.documentBits().foreign_objects_seen = true;
+    const engine = style_hooks.engineOf(document.registeredInstance() orelse return) orelse return;
+    engine.layoutReadsAll();
 }
 
 /// Whether `element` is a foreignObject, whose box is as the drawing has it, and not as its style says.
