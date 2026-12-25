@@ -227,6 +227,8 @@ test "a trace from below a page's script is whole when it goes through the engin
         // It stopped below the script, and never came to main or to what calls it.
         .{ linux_arm64[0..std.mem.indexOf(u8, linux_arm64, "/w/tools/crane.zig:956").?], .not_to_main },
         .{ macos_x86_64[0..std.mem.indexOf(u8, macos_x86_64, "/z/lib").?], .not_to_main },
+        // It came to what calls main, with frames of Crane's missing above that.
+        .{ comptime cutOut(macos_x86_64, "/w/src/browser/Context.zig", "/z/lib"), .not_to_main },
         // `main` above the engine is another trace's: the order counts.
         .{ "Crane crashed unexpectedly!\nStack trace:\nx in crashInConsole (crane)\nx in main (crane)\n/w/src/html/script_execution.zig:1:1: 0x1 in run (crane)\n", .not_to_main },
         // A panic of another kind, before any script ran.
