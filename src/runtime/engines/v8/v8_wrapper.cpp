@@ -12768,26 +12768,26 @@ static constexpr int kRealmRoom = 40;
 /// isolate first makes one (newPreparedSlot).
 enum RealmField : uint16_t {
     /// The realm's cross-origin functions, a Map (CrossOriginFunction).
-    kCrossOriginFunctions = 1,
+    kKeptCrossOriginFunctions = 1,
     /// %AsyncIteratorPrototype% (lane v8up b8).
-    kAsyncIteratorPrototypeKept,
+    kKeptAsyncIteratorPrototype,
     /// The realm's origin once it ended, for a function script still holds
     /// (v8_Context_KeepEndedOrigin): a String whose characters are the host's
     /// bytes, or true for every origin.
-    kEndedOrigin,
+    kKeptEndedOrigin,
     /// The realm's WebAssembly record, two Arrays the WebAssembly JS API
     /// adaptation reads and writes: what it is made from, until the realm first
     /// needs it, and the originals it keeps from then on.
-    kWasmPreparation,
-    kWasmIntrinsics,
+    kKeptWasmPreparation,
+    kKeptWasmIntrinsics,
     /// V8's own console object of the context (v8_Context_KeepEngineConsole).
-    kEngineConsole,
+    kKeptEngineConsole,
     /// %Uint8Array%, or undefined (keepUint8Array).
-    kUint8Array,
+    kKeptUint8Array,
     /// %Array.prototype% (keepArrayPrototype).
-    kArrayPrototype,
+    kKeptArrayPrototype,
     /// %Error% (v8_Realm_InstallErrorStack).
-    kErrorConstructor,
+    kKeptError,
     kPreparedFields,
 };
 
@@ -12887,7 +12887,7 @@ static void keepUint8Array(Isolate* isolate, IsolateData* record, Local<Context>
     if (!found->IsFunction() || found->IsProxy()) return;
     Local<Function> constructor = found.As<Function>();
     if (constructor->ScriptId() != UnboundScript::kNoScriptId || !constructor->GetBoundFunction()->IsUndefined()) return;
-    keepInRealm(isolate, record, context, kUint8Array, constructor);
+    keepInRealm(isolate, record, context, kKeptUint8Array, constructor);
 }
 
 /// Keep %Array.prototype% of `context`'s realm in its room, for the question
@@ -12895,13 +12895,13 @@ static void keepUint8Array(Isolate* isolate, IsolateData* record, Local<Context>
 /// prototype of the Arrays that the realm makes, which no script can replace.
 static void keepArrayPrototype(Isolate* isolate, IsolateData* record, Local<Context> context) {
     Context::Scope scope(context);
-    keepInRealm(isolate, record, context, kArrayPrototype, Array::New(isolate)->GetPrototype());
+    keepInRealm(isolate, record, context, kKeptArrayPrototype, Array::New(isolate)->GetPrototype());
 }
 
 /// It; of a context that no realm was registered for, which keeps none, too:
 /// `context` is the current one.
 static Local<Value> keptArrayPrototype(Isolate* isolate, Local<Context> context) {
-    Local<Value> prototype = keptByRealm(context, kArrayPrototype);
+    Local<Value> prototype = keptByRealm(context, kKeptArrayPrototype);
     return prototype->IsObject() ? prototype : Array::New(isolate)->GetPrototype();
 }
 
@@ -13203,7 +13203,7 @@ void v8_Context_KeepEndedOrigin(Global<Context>* context_handle, const uint8_t* 
         if (!String::NewFromOneByte(isolate, origin, NewStringType::kNormal, static_cast<int>(len)).ToLocal(&bytes)) return;
         kept = bytes;
     }
-    keepInRealm(isolate, isolateData(isolate), context_handle->Get(isolate), kEndedOrigin, kept);
+    keepInRealm(isolate, isolateData(isolate), context_handle->Get(isolate), kKeptEndedOrigin, kept);
 }
 
 void v8_Isolate_ThrowException(Isolate* isolate, Global<Value>* exception) {
@@ -13599,7 +13599,7 @@ void v8_Isolate_MemoryPressureNotificationOwing(Isolate* isolate, int level) {
 /// the realm's that script can replace is read.
 ///
 /// Asked once per context: the answer is kept in the realm's room
-/// (kAsyncIteratorPrototypeKept), a reference from a context to an object of
+/// (kKeptAsyncIteratorPrototype), a reference from a context to an object of
 /// its own that goes with it. A template per call would not do - V8 caches
 /// each template's instantiation in the context, by the template's serial
 /// number, for up to a million of them (15.7.112.43 src/api/api-natives.cc
@@ -13612,7 +13612,7 @@ Global<Value>* v8_Context_AsyncIteratorPrototype(Isolate* isolate, Global<Contex
     HandleScope handle_scope(isolate);
     Local<Context> realm = context->Get(isolate);
     if (realm.IsEmpty()) return nullptr;
-    Local<Value> kept = keptByRealm(realm, kAsyncIteratorPrototypeKept);
+    Local<Value> kept = keptByRealm(realm, kKeptAsyncIteratorPrototype);
     if (kept->IsObject()) return new Global<Value>(isolate, kept);
     Context::Scope entered(realm);
     // Nothing here runs script; an exception could only be V8's own (out of
@@ -13626,7 +13626,7 @@ Global<Value>* v8_Context_AsyncIteratorPrototype(Isolate* isolate, Global<Contex
     // An own data property of an object script has never seen.
     Local<Value> intrinsic;
     if (!instance->Get(realm, name).ToLocal(&intrinsic) || !intrinsic->IsObject()) return nullptr;
-    keepInRealm(isolate, isolateData(isolate), realm, kAsyncIteratorPrototypeKept, intrinsic);
+    keepInRealm(isolate, isolateData(isolate), realm, kKeptAsyncIteratorPrototype, intrinsic);
     return new Global<Value>(isolate, intrinsic);
 }
 
@@ -15084,7 +15084,7 @@ static uint8_t* bytesOnHeap(Local<Object> array, size_t length) {
 /// A new Uint8Array of a copy of `bytes`, `kMostOnHeap` at most, of the current realm. Empty where there is none to be had so.
 static Local<Object> newBytesOnHeap(Isolate* isolate, const uint8_t* bytes, size_t length) {
     Local<Context> context = isolate->GetCurrentContext();
-    Local<Value> constructor = keptByRealm(context, kUint8Array);
+    Local<Value> constructor = keptByRealm(context, kKeptUint8Array);
     if (!constructor->IsFunction()) return Local<Object>();
     NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
     // A full stack is all it can throw for: the array is made the other way then.
@@ -15099,7 +15099,7 @@ static Local<Object> newBytesOnHeap(Isolate* isolate, const uint8_t* bytes, size
     }
 #if CRANE_FOR_TESTS
     uint8_t copy[kMostOnHeap];
-    const MemorySpan<uint8_t> says = array.As<Uint8Array>()->GetContents(MemorySpan<uint8_t>(copy, sizeof copy));
+    const std::span<uint8_t> says = array.As<Uint8Array>()->GetContents(std::span<uint8_t>(copy, sizeof copy));
     if (says.size() != length || memcmp(says.data(), bytes, length) != 0) {
         fprintf(stderr, "v8_wrapper: an array on V8's heap has not the bytes that were written to it\n");
         abort();
@@ -30928,7 +30928,7 @@ static MaybeLocal<Value> wasmConstructorPrototype(Isolate* isolate, Local<Contex
     Local<Context> target_realm;
     if (!constructorFunctionRealm(isolate, new_target).ToLocal(&target_realm)) return {};
     if (!ensureWasmAdapters(target_realm)) return {};
-    Local<Value> intrinsics = keptByRealm(target_realm, kWasmIntrinsics);
+    Local<Value> intrinsics = keptByRealm(target_realm, kKeptWasmIntrinsics);
     if (!intrinsics->IsArray()) {
         isolate->ThrowException(Exception::TypeError(
             String::NewFromUtf8Literal(isolate, "WebAssembly constructor realm is not initialized")));
@@ -31098,7 +31098,7 @@ static bool initializeWasmAdapters(Local<Context> context, Local<Array> preparat
         Integer::New(isolate, fast_script->GetUnboundScript()->ScriptId()), replacements[0], replacements[2]};
     Local<Array> intrinsics = Array::New(isolate, intrinsic_values, 12);
     if (!intrinsics->SetIntegrityLevel(context, IntegrityLevel::kFrozen).FromMaybe(false)) return false;
-    if (!keepInRealm(isolate, isolateData(isolate), context, kWasmIntrinsics, intrinsics)) return false;
+    if (!keepInRealm(isolate, isolateData(isolate), context, kKeptWasmIntrinsics, intrinsics)) return false;
     for (uint32_t i = 0; i < kAdapted; ++i) {
         // A received Module/Memory can expose its prototype before namespace
         // access. Leave its lazy constructor alone: its getter returns the
@@ -31158,13 +31158,13 @@ static bool initializeWasmAdapters(Local<Context> context, Local<Array> preparat
 
 static bool ensureWasmAdapters(Local<Context> context) {
     Isolate* isolate = Isolate::GetCurrent();  // V8 >= 14: no Context::GetIsolate (98282b9b8fa); a callback runs on its isolate
-    if (keptByRealm(context, kWasmIntrinsics)->IsArray()) return true;
-    Local<Value> preparation = keptByRealm(context, kWasmPreparation);
+    if (keptByRealm(context, kKeptWasmIntrinsics)->IsArray()) return true;
+    Local<Value> preparation = keptByRealm(context, kKeptWasmPreparation);
     // Unprepared contexts retain the caller's existing missing-intrinsics
     // check. Do not recreate a deleted or overwritten public namespace.
     if (!preparation->IsArray()) return true;
     if (!initializeWasmAdapters(context, preparation.As<Array>())) return false;
-    keepInRealm(isolate, isolateData(isolate), context, kWasmPreparation, Undefined(isolate));
+    keepInRealm(isolate, isolateData(isolate), context, kKeptWasmPreparation, Undefined(isolate));
     return true;
 }
 
@@ -31188,7 +31188,7 @@ static void WasmPrototypeConstructorGet(const PropertyCallbackInfo<Value>& info,
     if (!preparation->GetCreationContext(isolate).ToLocal(&context)) return;
     Context::Scope context_scope(context);
     if (!ensureWasmAdapters(context)) return;
-    Local<Value> intrinsics = keptByRealm(context, kWasmIntrinsics), constructor;
+    Local<Value> intrinsics = keptByRealm(context, kKeptWasmIntrinsics), constructor;
     if (!intrinsics->IsArray()) return;
     if (intrinsics.As<Array>()->Get(context, intrinsic_index).ToLocal(&constructor)) info.GetReturnValue().Set(constructor);
 }
@@ -31205,7 +31205,7 @@ static void WasmMemoryConstructorGet(Local<Name>, const PropertyCallbackInfo<Val
 /// namespace does (for tests: nothing asks that must not make them).
 bool v8_Debug_WebAssemblyAdaptersMade(Isolate* isolate, Global<Context>* context) {
     HandleScope handle_scope(isolate);
-    return keptByRealm(context->Get(isolate), kWasmIntrinsics)->IsArray();
+    return keptByRealm(context->Get(isolate), kKeptWasmIntrinsics)->IsArray();
 }
 
 /// Prepare once before script in every Window, worker, worklet and ShadowRealm.
@@ -31254,7 +31254,7 @@ void v8_WebAssembly_InstallAddressDescriptors(Isolate* isolate, Global<Context>*
         !get(array_prototype, "slice", &values[kWasmSlice])) return;
     Local<Array> preparation = Array::New(isolate, values, kWasmPreparationSize);
     if (!preparation->SetIntegrityLevel(context, IntegrityLevel::kFrozen).FromMaybe(false)) return;
-    if (!keepInRealm(isolate, isolateData(isolate), context, kWasmPreparation, preparation)) return;
+    if (!keepInRealm(isolate, isolateData(isolate), context, kKeptWasmPreparation, preparation)) return;
     // A native Module or shared Memory can arrive by structured clone before
     // this realm reads WebAssembly (V8 13.1.203 value-serializer.cc:654-658).
     // These are the only cloneable native Wasm object types. Their constructor
@@ -31303,7 +31303,7 @@ bool v8_Isolate_RunningScriptLocation(Isolate* isolate, char** url, size_t* url_
     if (frame.IsEmpty()) return false;
     Local<Context> context = isolate->GetCurrentContext();
     Local<Value> intrinsics, script_id;
-    if (!context.IsEmpty()) intrinsics = keptByRealm(context, kWasmIntrinsics);
+    if (!context.IsEmpty()) intrinsics = keptByRealm(context, kKeptWasmIntrinsics);
     if (!intrinsics.IsEmpty() && intrinsics->IsArray() &&
         intrinsics.As<Array>()->Get(context, 9).ToLocal(&script_id) && script_id->IsInt32() &&
         frame->GetScriptId() == script_id.As<Int32>()->Value()) {
@@ -31605,7 +31605,7 @@ static void endScriptTraces(IsolateData* record) {
 /// where it is, and has no map when that is not to be known by its place.
 static int stackTraceLimit(Isolate* isolate, IsolateData* record, Local<Context> context, KeptMember* kept) {
     kept->map = 0;
-    Local<Value> error = keptByRealm(context, kErrorConstructor);
+    Local<Value> error = keptByRealm(context, kKeptError);
     if (!error->IsObject()) return -1;
     Local<Object> object = error.As<Object>();
     Local<String> name;
@@ -31808,7 +31808,7 @@ static void ErrorStackSet(const FunctionCallbackInfo<Value>& info) {
     Local<Context> context = isolate->GetCurrentContext();
     Local<Object> self = info.This();
     Local<String> name = String::NewFromUtf8Literal(isolate, "stack", NewStringType::kInternalized);
-    Local<Value> error = keptByRealm(context, kErrorConstructor);
+    Local<Value> error = keptByRealm(context, kKeptError);
     Local<Value> home;
     if (!error->IsObject() || !error.As<Object>()->Get(context, String::NewFromUtf8Literal(isolate, "prototype", NewStringType::kInternalized)).ToLocal(&home) || home == self) return;
     bool own = false;
@@ -31839,7 +31839,7 @@ extern "C" void v8_Realm_InstallErrorStack(Isolate* isolate, Global<Context>* co
     if (!global->Get(context, String::NewFromUtf8Literal(isolate, "Error", NewStringType::kInternalized)).ToLocal(&error) || !error->IsObject() ||
         !error.As<Object>()->Get(context, String::NewFromUtf8Literal(isolate, "prototype", NewStringType::kInternalized)).ToLocal(&prototype) || !prototype->IsObject() ||
         !memberFunction(isolate, context, &kGet, &name).ToLocal(&get) || !memberFunction(isolate, context, &kSet, &name).ToLocal(&set)) return;
-    if (!keepInRealm(isolate, isolateData(isolate), context, kErrorConstructor, error)) return;
+    if (!keepInRealm(isolate, isolateData(isolate), context, kKeptError, error)) return;
     prototype.As<Object>()->SetAccessorProperty(name, get, set, DontEnum);
 }
 // ---- end WHERE A SCRIPT MADE AN EXCEPTION ----
@@ -32160,17 +32160,16 @@ int v8_MatchesPatternAttribute(Isolate* isolate, PatternMatcher* matcher, const 
     Local<String> subject = String::Empty(isolate);
     if (value_len > 0 && !String::NewFromTwoByte(isolate, value, NewStringType::kNormal, value_len).ToLocal(&subject)) return -2;
     // "matches": ! RegExpBuiltinExec(regexp, input) is not null. Exec answers
-    // null as a Local<Object> holding Null (api.cc's own TODO), and so it
-    // does past kPatternAttributeBacktrackLimit. A throw the "!" rules out -
+    // null past kPatternAttributeBacktrackLimit too. A throw the "!" rules out -
     // an engine limit hit while matching - is no match, as in Blink
     // (ScriptRegexp::Match answers -1, which PatternMismatchPerValue reads as
     // not matched).
-    Local<Object> result;
+    Local<Value> result;
     if (!regexp->Exec(context, subject).ToLocal(&result)) {
         if (try_catch.HasTerminated()) try_catch.ReThrow();
         return 0;
     }
-    return result.As<Value>()->IsNull() ? 0 : 1;
+    return result->IsNull() ? 0 : 1;
 }
 
 } // extern "C"
@@ -32256,7 +32255,7 @@ constexpr int32_t kCrossOriginWindow = 0;
 constexpr int32_t kCrossOriginLocation = 1;
 
 /// A realm's cross-origin functions (a Map) are kept in its room, in the field
-/// kCrossOriginFunctions (RealmField, the one list of those fields).
+/// kKeptCrossOriginFunctions (RealmField, the one list of those fields).
 
 int32_t CrossOriginKindOf(Local<Value> data) {
     if (!data.IsEmpty() && data->IsInt32()) return data.As<Int32>()->Value();
@@ -32319,7 +32318,7 @@ constexpr int32_t kCrossOriginAnswerEnded = 2;
 /// with the platform object `object` of another realm, by the origin it kept
 /// (v8_Context_KeepEndedOrigin). False when it kept none.
 bool EndedRealmIsSameOrigin(Isolate* isolate, const CrossOriginDispatch* dispatch, Local<Context> accessing_context, void* object) {
-    Local<Value> kept = keptByRealm(accessing_context, kEndedOrigin);
+    Local<Value> kept = keptByRealm(accessing_context, kKeptEndedOrigin);
     if (kept->IsTrue()) return true;
     if (!kept->IsString() || !dispatch->ended_same_origin) return false;
     Local<String> text = kept.As<String>();
@@ -32456,11 +32455,11 @@ MaybeLocal<Function> CrossOriginFunction(
     if (!String::NewFromUtf8(isolate, key_text).ToLocal(&key)) return MaybeLocal<Function>();
 
     Local<Map> map;
-    if (Local<Value> kept = keptByRealm(current, kCrossOriginFunctions); kept->IsMap()) {
+    if (Local<Value> kept = keptByRealm(current, kKeptCrossOriginFunctions); kept->IsMap()) {
         map = kept.As<Map>();
     } else {
         map = Map::New(isolate);
-        if (!keepInRealm(isolate, isolateData(isolate), current, kCrossOriginFunctions, map)) return MaybeLocal<Function>();
+        if (!keepInRealm(isolate, isolateData(isolate), current, kKeptCrossOriginFunctions, map)) return MaybeLocal<Function>();
     }
     Local<Value> found;
     if (map->Get(current, key).ToLocal(&found) && found->IsFunction()) return found.As<Function>();
@@ -33158,7 +33157,7 @@ int v8_RegExpBuiltinExecCaptures(Isolate* isolate, PatternMatcher* matcher, cons
 
     Local<String> subject = String::Empty(isolate);
     if (input_len > 0 && !String::NewFromTwoByte(isolate, input, NewStringType::kNormal, input_len).ToLocal(&subject)) return -2;
-    Local<Object> result;
+    Local<Value> result;
     if (!regexp->Exec(context, subject).ToLocal(&result)) {
         if (try_catch.HasTerminated()) {
             try_catch.ReThrow();
@@ -34623,7 +34622,7 @@ void v8_InspectorSession_ReleaseObjectGroup(CraneInspectorSession* session, cons
 }
 
 /// V8's own console object of `context` (BORROWED): the one V8 puts on every
-/// context's global, kept in the realm's room (kEngineConsole) before the
+/// context's global, kept in the realm's room (kKeptEngineConsole) before the
 /// Console Standard's namespace replaces it - engine.inspectorConsoleMessage
 /// calls its methods, so V8's inspector itself reports
 /// Runtime.consoleAPICalled (its delegate, V8Console). One slot per realm: the
@@ -34640,7 +34639,7 @@ void v8_Context_KeepEngineConsole(Global<Context>* context) {
     Local<Object> global = local->Global();
     Local<Value> console;
     if (!global->Get(local, String::NewFromUtf8Literal(isolate, "console")).ToLocal(&console) || !console->IsObject()) return;
-    keepInRealm(isolate, isolateData(isolate), local, kEngineConsole, console);
+    keepInRealm(isolate, isolateData(isolate), local, kKeptEngineConsole, console);
 }
 
 /// engine.inspectorConsoleMessage: V8's own console[`method`](...args) in
@@ -34653,7 +34652,7 @@ void v8_Context_EngineConsoleCall(Global<Context>* context, const uint8_t* metho
     Local<Context> local = context->Get(isolate);
     Context::Scope context_scope(local);
     TryCatch try_catch(isolate);
-    Local<Value> console = keptByRealm(local, kEngineConsole);
+    Local<Value> console = keptByRealm(local, kKeptEngineConsole);
     if (!console->IsObject()) return;
     Local<String> name;
     if (!String::NewFromUtf8(isolate, reinterpret_cast<const char*>(method), NewStringType::kNormal, static_cast<int>(method_length)).ToLocal(&name)) return;
