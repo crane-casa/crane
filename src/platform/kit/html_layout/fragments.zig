@@ -633,7 +633,7 @@ pub fn extent(tree: *Tree, index: Index) Reach {
         const y = child_y + c.y;
         const moved = tree.relativeOffsetOf(child);
         if (!c.out_of_flow.isPositioned() or held.counts(c.out_of_flow)) {
-            const own_right, const own_bottom = if (c.isTransformed()) endOf(seenOn(tree, index, child)) else reach(tree, child, contents);
+            const own_right, const own_bottom = if (c.isTransformed()) endOf(seenOn(tree, index, child, .ends)) else reach(tree, child, contents);
             const flow_right, const flow_bottom = inFlowReach(tree, child, c, contents);
             max_right = @max(max_right, x + @max(moved.x + own_right, flow_right));
             max_bottom = @max(max_bottom, y + @max(moved.y + own_bottom, flow_bottom));
@@ -707,7 +707,7 @@ noinline fn leftReach(tree: *const Tree, index: Index, scrolls: bool, held: Held
         const moved = x + tree.relativeOffsetOf(child).x;
         if (held.counts(c.out_of_flow)) {
             const contents = tree.lefts.items[child];
-            const own_left = if (c.isTransformed()) seenOn(tree, index, child).x else ownLeft(tree, child, contents);
+            const own_left = if (c.isTransformed()) seenOn(tree, index, child, .left).x else ownLeft(tree, child, contents);
             min_left = @min(min_left, moved + own_left, x + inFlowLeft(tree, child, c, contents));
             if (ends_left) end_left = @min(end_left, x + flowEndLeft(tree, box, child));
         }
@@ -725,7 +725,7 @@ fn escapedLeft(tree: *const Tree, index: Index, up: Held) f64 {
     while (it.next()) |child| {
         const c = tree.get(child);
         const x = child_x + c.x + tree.relativeOffsetOf(child).x;
-        if (c.out_of_flow.isPositioned() and held.counts(c.out_of_flow)) min_left = @min(min_left, x + if (c.isTransformed()) seenOn(tree, index, child).x else ownLeft(tree, child, tree.lefts.items[child]));
+        if (c.out_of_flow.isPositioned() and held.counts(c.out_of_flow)) min_left = @min(min_left, x + if (c.isTransformed()) seenOn(tree, index, child, .left).x else ownLeft(tree, child, tree.lefts.items[child]));
         if (c.flags.escapes) min_left = @min(min_left, x + escapedLeft(tree, child, held));
     }
     return min_left;
@@ -884,7 +884,7 @@ fn escaped(tree: *Tree, index: Index, up: Held) Reach {
         const y = child_y + c.y + moved.y;
         if (c.out_of_flow.isPositioned() and held.counts(c.out_of_flow)) {
             const contents = extent(tree, child);
-            const own_right, const own_bottom = if (c.isTransformed()) endOf(seenOn(tree, index, child)) else reach(tree, child, contents);
+            const own_right, const own_bottom = if (c.isTransformed()) endOf(seenOn(tree, index, child, .ends)) else reach(tree, child, contents);
             max_right = @max(max_right, x + own_right);
             max_bottom = @max(max_bottom, y + own_bottom);
         }
@@ -922,15 +922,20 @@ noinline fn reachAroundBlocks(tree: *const Tree, index: Index, contents: Reach) 
     return .{ @max(own.x + own.width, contents[0]), @max(own.y + own.height, contents[1]) };
 }
 
-/// `reach` of transformed child `index` of `parent`'s box, whose extent is known,
-/// and `ownLeft` with it: where it is seen on that box, from the corner of its own
-/// border box where the layout has it. (Up is not kept of any box, and what
-/// reaches out there counts from the box's top.) Of no area, `unseen`.
-noinline fn seenOn(tree: *const Tree, parent: Index, index: Index) Rect {
+/// `reach` of transformed child `index` of `parent`'s box, whose extent is known, or
+/// `ownLeft` of it: where it is seen on that box, from the corner of its own border
+/// box where the layout has it. Of no area, `unseen`.
+///
+/// APPROXIMATION: what reaches out of the box itself to its left, or up, counts from
+/// the box's corner, so that a turned one may reach farther than this says. Up is
+/// kept of no box, and left of those alone that are in a tree with a right-to-left
+/// one (`Tree.lefts`), for what is scrolled there: read here it would have two
+/// layouts of one page say two things, after such a box was in one of them.
+noinline fn seenOn(tree: *const Tree, parent: Index, index: Index, side: enum { ends, left }) Rect {
     const c = tree.get(index);
     const own_right, const own_bottom = reach(tree, index, .{ c.extent_right, c.extent_bottom });
     if (own_right == nothing) return unseen;
-    const own_left = if (tree.has_rtl) @min(0, ownLeft(tree, index, tree.lefts.items[index])) else 0;
+    const own_left = if (side == .left) @min(0, ownLeft(tree, index, tree.lefts.items[index])) else 0;
     const child_x, const child_y = childOrigin(tree, parent);
     const moved = tree.relativeOffsetOf(index);
     const rect = moved_mod.reachOf(tree, index, child_x + c.x + moved.x, child_y + c.y + moved.y, .{ .x = own_left, .width = own_right - own_left, .height = own_bottom });

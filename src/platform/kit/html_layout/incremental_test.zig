@@ -3388,6 +3388,10 @@ test "fuzz (version 23): transformed boxes and boxes that hold and stack what is
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 23, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
 }
 
+test "a fuzz round that once differed (version 23): a turned box reaches as far as in a page that never had a right-to-left box, whose boxes keep how far left they reach (GitHub #513)" {
+    for ([_]bool{ true, false }) |marks| try fuzzRoundWith(0x2415c6652a4dc1a4, 23, .{ .marks = marks, .changes = 3 });
+}
+
 /// A relatively positioned box of `style` whose left and right insets are both
 /// set: the containing block's direction says which one moves it (CSS 2 9.4.3) -
 /// 10px to the right in an ltr one, 30px to the left in an rtl one.
