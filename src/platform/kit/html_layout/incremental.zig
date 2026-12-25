@@ -106,6 +106,8 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platfo
     reader.boxesMade(document);
     // The fragments of the boxes that went, before the new ones' are added.
     try pass.tree.compactFragments(allocator);
+    var fresh: block.Fresh = try .init(scratch, pass.tree);
+    pass.ctx.fresh = &fresh;
     try pass.layOutRoots();
     try block.layoutPositioned(&pass.ctx);
     rechecks.placed += pass.ctx.placed;
@@ -1676,9 +1678,12 @@ const Pass = struct {
         while (true) {
             const box = tree.get(x);
             box.flags.needs_layout = true;
-            // Positioned: laid out where it is placed (block.layoutPositioned,
-            // every pass); its size moves nothing in the flow.
-            if (box.out_of_flow.isPositioned()) return;
+            // Positioned: laid out where it is placed (block.layoutPositioned);
+            // its size moves nothing in the flow.
+            if (box.out_of_flow.isPositioned()) {
+                self.ctx.fresh.?.news = true;
+                return;
+            }
             if (x == tree.root) {
                 try block.layoutRoot(&self.ctx);
                 return;
