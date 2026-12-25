@@ -695,8 +695,11 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
     // Log.entryAdded "Failed to load resource: ..." for the tab's Log
     // sessions - not for a cancellation, nor for a request refused before it
     // went (lane cdph's domains/log.zig; Blink's
-    // FrameConsole::DidFailLoading, which hears of neither).
-    if (!canceled and !refused) @import("domains/log.zig").loadingFailed(side, who.tab, request.getUrl(), requestIdTextFor(side.token, request.request_id, &id_buffer), error_text);
+    // FrameConsole::DidFailLoading, which hears of neither) - nor for an answer
+    // that was blocked as opaque, which that function passes by: a page whose
+    // trackers answer pictures with pages would have an error in its log for
+    // each, and none in Chrome 160 (GitHub #1459).
+    if (!canceled and !refused and !std.mem.eql(u8, error_text, "net::ERR_BLOCKED_BY_ORB")) @import("domains/log.zig").loadingFailed(side, who.tab, request.getUrl(), requestIdTextFor(side.token, request.request_id, &id_buffer), error_text);
 }
 
 /// Network.setCacheDisabled: a tab whose session disabled the cache sends
