@@ -18,6 +18,7 @@ const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const style_mod = @import("style.zig");
 const text_metrics = @import("text_metrics.zig");
+const block = @import("block.zig");
 
 const Box = box_tree.Box;
 
@@ -34,11 +35,15 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, 
     var ratio: ?f64 = if (natural.ratio > 0) natural.ratio else if (keepsRatio(box.replaced) and natural.has_width and natural.has_height and natural.width > 0 and natural.height > 0) natural.width / natural.height else null;
     if (style.aspect_ratio > 0 and !(style.aspect_ratio_auto and ratio != null)) ratio = style.aspect_ratio;
     // CSS 2 10.4 and 10.7: the least and the largest of each, the least winning.
-    const least: [2]f64 = .{ style_mod.clamp(style, 0, style.min_width, .{ .kind = .none }, cb_width, extra_h), style_mod.clamp(style, 0, style.min_height, .{ .kind = .none }, cb_height, extra_v) };
-    const most: [2]f64 = .{
-        @max(least[0], style_mod.clamp(style, platform.max_layout_length, .{}, style.max_width, cb_width, extra_h)),
-        @max(least[1], style_mod.clamp(style, platform.max_layout_length, .{}, style.max_height, cb_height, extra_v)),
+    var least: [2]f64 = .{ style_mod.clamp(style, 0, style.min_width, .{ .kind = .none }, cb_width, extra_h), style_mod.clamp(style, 0, style.min_height, .{ .kind = .none }, cb_height, extra_v) };
+    var most: [2]f64 = .{
+        style_mod.clamp(style, platform.max_layout_length, .{}, style.max_width, cb_width, extra_h),
+        style_mod.clamp(style, platform.max_layout_length, .{}, style.max_height, cb_height, extra_v),
     };
+    for ([_]platform.LayoutLength{ style.min_width, style.min_height, style.max_width, style.max_height }, [_]*f64{ &least[0], &least[1], &most[0], &most[1] }, 0..) |limit, held, i| {
+        if (block.isNamed(limit)) held.* = ofItself(box, own, cb_width, cb_height, extra_h, extra_v, room, i % 2);
+    }
+    for (&most, least) |*held, low| held.* = @max(held.*, low);
     const held = struct {
         fn at(value: f64, low: f64, high: f64) f64 {
             return @max(low, @min(high, style_mod.bounded(value)));
@@ -69,6 +74,90 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, 
         break :around .{ all, all / r };
     };
     return withinLimits(style_mod.bounded(w), style_mod.bounded(h), least, most);
+}
+
+/// What `min-content`, `max-content` and `fit-content` say of the least or the largest
+/// width (`axis` 0) or height (1) of a replaced box: the size that it has there with
+/// nothing said of that, by its other one and the limits of that (CSS Sizing 3 5.1: "its
+/// natural size"; Chrome. Firefox takes no limit of the other one into account, and lets a
+/// height have none of these: WPT css-sizing/replaced-max-height-min-content.html).
+noinline fn ofItself(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, cb_height: ?f64, extra_h: f64, extra_v: f64, room: ?f64, axis: usize) f64 {
+    var style = box.style.*;
+    if (axis == 0) {
+        style.width = .{};
+        style.min_width = .{};
+        style.max_width = .{ .kind = .none };
+    } else {
+        style.height = .{};
+        style.min_height = .{};
+        style.max_height = .{ .kind = .none };
+    }
+    var other = box.*;
+    other.style = &style;
+    // (Once more at the most: that has one of the two axes left to ask for.)
+    const size = contentSize(&other, own, cb_width, cb_height, extra_h, extra_v, room);
+    return if (axis == 0) size[0] else size[1];
+}
+
+/// `contentSize` of an item whose container has made its width, its height, or
+/// both (`width` and `height`, of its content box): the other one is its own, or
+/// follows by its ratio.
+pub noinline fn sizeOfItem(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, cb_height: ?f64, extra_h: f64, extra_v: f64, width: ?f64, height: ?f64, room: ?f64) struct { f64, f64 } {
+    if (width == null and height == null) return contentSize(box, own, cb_width, cb_height, extra_h, extra_v, room);
+    var style = box.style.*;
+    if (width) |w| {
+        style.width = platform.LayoutLength.fixed(w + extra_h);
+        style.min_width = .{};
+        style.max_width = .{ .kind = .none };
+    }
+    if (height) |h| {
+        style.height = platform.LayoutLength.fixed(h + extra_v);
+        style.min_height = .{};
+        style.max_height = .{ .kind = .none };
+    }
+    var given = box.*;
+    given.style = &style;
+    const size = contentSize(&given, own, cb_width, cb_height, extra_h, extra_v, room);
+    return .{ size[0], size[1] };
+}
+
+/// How wide (`across`) or how high the content box of an item is by its other
+/// size, whatever its own properties say of this one (CSS Flexbox 1 9.2 step 3):
+/// what its contents take in the main axis. `cross`: the other size where its
+/// container makes it.
+pub noinline fn mainSizeOfItem(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, cb_height: ?f64, extra_h: f64, extra_v: f64, across: bool, cross: ?f64, room: ?f64) f64 {
+    var style = box.style.*;
+    if (across) {
+        style.width = .{};
+        style.min_width = .{};
+        style.max_width = .{ .kind = .none };
+        if (cross) |h| {
+            style.height = platform.LayoutLength.fixed(h + extra_v);
+            style.min_height = .{};
+            style.max_height = .{ .kind = .none };
+        }
+    } else {
+        style.height = .{};
+        style.min_height = .{};
+        style.max_height = .{ .kind = .none };
+        if (cross) |w| {
+            style.width = platform.LayoutLength.fixed(w + extra_h);
+            style.min_width = .{};
+            style.max_width = .{ .kind = .none };
+        }
+    }
+    var given = box.*;
+    given.style = &style;
+    const size = contentSize(&given, own, cb_width, cb_height, extra_h, extra_v, room);
+    return if (across) size[0] else size[1];
+}
+
+/// Whether it is a control of a form.
+pub fn isControl(kind: box_tree.Replaced) bool {
+    return switch (kind) {
+        .no, .image, .image_input, .svg, .video, .canvas, .iframe, .frame, .embed, .object, .audio => false,
+        .text_input, .date_input, .file, .textarea, .select, .checkbox, .radio, .range, .color, .meter, .progress => true,
+    };
 }
 
 /// Whether the ratio of its natural size is one that it has (HTML 15.4.1): a
@@ -106,7 +195,8 @@ fn withinLimits(w: f64, h: f64, least: [2]f64, most: [2]f64) struct { f64, f64 }
 /// one that stands on its bottom margin edge as an image does (CSS 2 10.8.1).
 ///
 /// A field and a drop-down box: their one line's, which is in the middle of the
-/// content box, higher than it or lower. A file's: its line's, at the top. A
+/// content box, higher than it or lower, but for a drop-down box's, which is
+/// never above its top. A file's: its line's, at the top. A
 /// colour's: the content box's bottom edge. A box to tick stands on its own edge,
 /// whatever its margins are, unless the page draws it (`appearance: none`). Chrome 159, Firefox 161 and Safari 27.3 have all of
 /// these, but for a pixel or two of a box to tick in the last two; a textarea
@@ -115,15 +205,63 @@ pub fn baseline(box: *const Box, own: ?platform.NaturalSize, content_height: f64
     const border = box.border();
     const start = border[style_mod.top] + box.padding[style_mod.top];
     const font = text_metrics.Font.of(box.style);
-    const in_the_middle = start + (content_height - font.ascent() - font.descent()) / 2 + font.ascent();
     return switch (box.replaced) {
-        .text_input, .date_input => in_the_middle,
-        .file => start + (naturalOf(box, own).height - font.ascent() - font.descent()) / 2 + font.ascent(),
-        .select => if (own != null and isListBox(own.?)) null else in_the_middle,
+        .text_input => start + inTheMiddle(content_height, textLine(box.style, content_height, font), font),
+        .date_input => start + inTheMiddle(content_height, fieldLine(box.style, font), font),
+        .file => start + fileLine(box.style, font)[0],
+        .select => if (own != null and isListBox(own.?)) null else start + inTheMiddle(@max(content_height, dropDownHeight(box.style, font)), labelHeight(box.style, font), font),
         .color => start + content_height,
         .checkbox, .radio => if (box.style.appearance_none) null else start + content_height + box.padding[style_mod.bottom] + border[style_mod.bottom],
         else => null,
     };
+}
+
+/// The baseline of a line `line` px high in the middle of `height` px.
+fn inTheMiddle(height: f64, line: f64, font: text_metrics.Font) f64 {
+    return (height - line) / 2 + style_mod.leadingAbove(line - font.ascent() - font.descent()) + font.ascent();
+}
+
+/// How high the line of a field is: "no smaller than what the used value would
+/// be for 'line-height: normal'" (HTML 15.5.3).
+fn fieldLine(style: *const platform.LayoutStyle, font: text_metrics.Font) f64 {
+    return @max(style_mod.lineHeight(style, font), font.normalLineHeight());
+}
+
+/// How high the line of a text field's text is, in a content box `height` px high.
+/// Where the page says that the field is higher than its line, the line is as high
+/// as its letters ask for, so that these are in the middle whatever its line height
+/// is, to half a pixel; where it is not, or only has a `min-height`, the line is in
+/// the middle and the letters on whole pixels of it, as anywhere
+/// (`style_mod.leadingAbove`). Blink's TextControlInnerEditorElement::
+/// CreateInnerEditorStyle, which asks the declared height, whatever it is a
+/// percentage of; Gecko and WebKit have the letters in the middle of both.
+pub fn textLine(style: *const platform.LayoutStyle, height: f64, font: text_metrics.Font) f64 {
+    const line = fieldLine(style, font);
+    const is_higher = style.height.kind == .length and if (style.height.has_percent) height != line else style.height.px > line;
+    return if (is_higher) font.normalLineHeight() else line;
+}
+
+/// How far the line of a file's control goes above its baseline and below it: its
+/// button's box and its letters are on it.
+fn fileLine(style: *const platform.LayoutStyle, font: text_metrics.Font) [2]f64 {
+    const letters = font.ascent() + font.descent();
+    var line: [2]f64 = .{ 0, 0 };
+    for ([_]f64{ font.normalLineHeight(), style_mod.lineHeight(style, font) }, [_]f64{ file_button_edge, 0 }) |height, edge| {
+        const over = style_mod.leadingAbove(height - letters) + font.ascent();
+        line = .{ @max(line[0], over + edge), @max(line[1], height - over + edge) };
+    }
+    return line;
+}
+
+/// How high what a drop-down box says is. (Without the font's line gap, which
+/// `line-height: normal` has.)
+fn labelHeight(style: *const platform.LayoutStyle, font: text_metrics.Font) f64 {
+    return if (style.line_height.kind == .normal) font.ascent() + font.descent() else style_mod.lineHeight(style, font);
+}
+
+/// How high a drop-down box is that nothing says the height of.
+fn dropDownHeight(style: *const platform.LayoutStyle, font: text_metrics.Font) f64 {
+    return labelHeight(style, font) + @as(f64, if (style.appearance_none) 0 else 2);
 }
 
 /// The natural size a replaced element is sized from: its own (an image's
@@ -132,9 +270,7 @@ pub fn baseline(box: *const Box, own: ?platform.NaturalSize, content_height: f64
 pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize {
     const font = text_metrics.Font.of(box.style);
     const line = style_mod.lineHeight(box.style, font);
-    // HTML 15.5.3: a field's line is "no smaller than what the used value would
-    // be for 'line-height: normal'".
-    const field_line = @max(line, font.normalLineHeight());
+    const field_line = fieldLine(box.style, font);
     const natural: platform.NaturalSize = own orelse .{};
     return switch (box.replaced) {
         .no => .{},
@@ -144,6 +280,8 @@ pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSi
         .video => if (natural.has_width and natural.has_height) natural else .{},
         .canvas => natural,
         .iframe, .embed, .object => sized(300, 150),
+        // Its set says how large it is (frames.zig).
+        .frame => sized(0, 0),
         .audio => sized(300, 54),
         // HTML 15.5.3, "converting a character width to pixels".
         .text_input => sized(natural.width * font.averageAdvance() + @max(0, font.widestAdvance() - font.averageAdvance()), field_line),
@@ -152,7 +290,10 @@ pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSi
             break :blk sized(field.characters * font.advance('0') + field.beside, @max(field_line + 2, field.least_height));
         },
         // Room for 34 characters, its button's among them (LayoutFileUploadControl).
-        .file => sized(@ceil(34 * font.advance('0')), @max(line, font.normalLineHeight() + 2 * file_button_edge)),
+        .file => blk: {
+            const over, const under = fileLine(box.style, font);
+            break :blk sized(@ceil(34 * font.advance('0')), over + under);
+        },
         .textarea => sized(@ceil(natural.width * font.advance('0')) + scrollbar, natural.height * line),
         // (`labels` has its width.)
         .select => if (isListBox(natural)) blk: {
@@ -160,11 +301,7 @@ pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSi
             // (An option's own line, whatever the select's is.)
             const least = 1.2 * box.style.font_size;
             break :blk sized(natural.width + scrollbar, natural.height * if (natural.width > 0) @max(font.normalLineHeight(), least) + 1 else least);
-        } else blk: {
-            // (Without the font's line gap, which `line-height: normal` has.)
-            const label = if (box.style.line_height.kind == .normal) font.ascent() + font.descent() else line;
-            break :blk if (box.style.appearance_none) sized(natural.width, label) else sized(natural.width + drop_down_start + drop_down_end, label + 2);
-        },
+        } else sized(natural.width + @as(f64, if (box.style.appearance_none) 0 else drop_down_start + drop_down_end), dropDownHeight(box.style, font)),
         .checkbox, .radio => sized(13, 13),
         .range => sized(129, 16),
         .color => sized(44, 23),

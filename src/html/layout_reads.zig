@@ -108,8 +108,11 @@ pub fn drawingOf(element: *runtime.Instance, allocator: std.mem.Allocator) std.m
     const data = dom.element_data.of(element) orelse return null;
     if (data.name.namespace != .svg) return null;
     const svg = dom.svg_geometry.outermostOf(node) orelse return null;
-    const place = (try placeOf(svg.registeredInstance() orelse return null, allocator)) orelse return null;
-    return .{ .drawing = (try dom.svg_geometry.Drawing.begin(allocator, svg, place, &drawing_host)) orelse return null, .node = node };
+    const element_around = svg.registeredInstance() orelse return null;
+    const place, const seen = (try placeOf(element_around, allocator)) orelse return null;
+    const drawing = (try dom.svg_geometry.Drawing.begin(allocator, svg, place, &drawing_host)) orelse return null;
+    drawing.seen = seen;
+    return .{ .drawing = drawing, .node = node };
 }
 
 /// `drawingOf`, and also of an SVG element that no renderer places, in no
@@ -143,8 +146,9 @@ pub fn lettersOf(element: *runtime.Instance, allocator: std.mem.Allocator) std.m
     return .{ .inside = inside, .letters = letters };
 }
 
-/// The content box of `svg` on the page, or null where it has no box.
-fn placeOf(svg: *runtime.Instance, allocator: std.mem.Allocator) std.mem.Allocator.Error!?dom.svg_geometry.Rect {
+/// The content box of `svg` on the page, or null where it has no box. Where it, or a box around it, is transformed, from the corner of its border
+/// box, and what takes that to the page: of a transform in space, how it is at that corner.
+fn placeOf(svg: *runtime.Instance, allocator: std.mem.Allocator) std.mem.Allocator.Error!?struct { dom.svg_geometry.Rect, ?dom.svg_geometry.Matrix } {
     const browser, const document = laidOut(svg, .place) orelse return null;
     const id = dom.layout_source.nodeId(svg);
     const box = platform.usedBox(browser, dom.layout_source.nodeId(document), id) orelse return null;
@@ -154,7 +158,17 @@ fn placeOf(svg: *runtime.Instance, allocator: std.mem.Allocator) std.mem.Allocat
     };
     defer allocator.free(rects);
     if (rects.len == 0) return null;
-    return .{ .x = rects[0].x + box.border[3] + box.padding[3], .y = rects[0].y + box.border[0] + box.padding[0], .width = box.content.width, .height = box.content.height };
+    var place: dom.svg_geometry.Rect = .{ .x = box.border[3] + box.padding[3], .y = box.border[0] + box.padding[0], .width = box.content.width, .height = box.content.height };
+    var seen: [3]platform.Rect = undefined;
+    for (&seen, [_]platform.Rect{ .{}, .{ .x = 1 }, .{ .y = 1 } }) |*at, point| at.* = platform.mapRect(browser, dom.layout_source.nodeId(document), id, point, .out_of) orelse return null;
+    const corner, const across, const down = seen;
+    const steps = [_]f64{ across.x - corner.x, across.y - corner.y, down.x - corner.x, down.y - corner.y };
+    for (steps, [_]f64{ 1, 0, 0, 1 }) |step, plain| {
+        if (@abs(step - plain) > 1e-9) return .{ place, .{ .a = steps[0], .b = steps[1], .c = steps[2], .d = steps[3], .e = corner.x, .f = corner.y } };
+    }
+    place.x += rects[0].x;
+    place.y += rects[0].y;
+    return .{ place, null };
 }
 
 const drawing_host: dom.svg_geometry.Host = .{ .prefersLanguage = &prefersLanguage, .measureText = &measureText };
@@ -204,12 +218,14 @@ pub fn layoutBox(element: *runtime.Instance) ?BoxMetrics {
 /// visibility: hidden`, a closed details - with the geometry it would have,
 /// for script that asks for it (CSS Contain 2 4); what Crane does by itself
 /// where an element is asks this first: nothing skipped is observed, loaded
-/// when it comes near, or captured.
+/// when it comes near, or captured. Nor is anything in the document of a frame
+/// that is skipped, or in one of those.
 pub fn isShown(element: *runtime.Instance) bool {
     if (platform.capabilities.layout == .unsupported) {
         return false;
     } else {
         const browser, const document = laidOut(element, .size) orelse return false;
+        if (!dom.style.documentIsShown(document)) return false;
         if (!isDrawn(element)) return platform.isRendered(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
         // Of what is inside an svg element that is shown.
         const found = (drawingOf(element, element.ctx.allocator) catch return false) orelse return false;
@@ -292,6 +308,12 @@ pub fn readLayoutBox(element: *runtime.Instance) BoxRead {
         const rendered = dom.style.isBeingRendered(element) catch return .unknown;
         return if (rendered) .unknown else .none;
     }
+}
+
+/// Whether `element`, which has no box (`readLayoutBox`), has none because no
+/// renderer lays it out: its style has it rendered.
+pub fn isUnplaced(element: *runtime.Instance) bool {
+    return dom.style.isBeingRendered(element) catch true;
 }
 
 /// Whether `element`'s document has been laid out: a geometry read laid it
@@ -573,22 +595,104 @@ pub fn textRects(text: *runtime.Instance, first: usize, last: usize, allocator: 
         return allocator.alloc(platform.Rect, 0);
     } else {
         const browser, const document = laidOut(text, .place) orelse return allocator.alloc(platform.Rect, 0);
-        if (dom.instance_bridge.getNodeBase(text)) |node| if (node.parent_node) |around| if (around.registeredInstance()) |holder| {
-            if (isDrawn(holder)) return rectsInDrawing(holder, node, first, last, allocator);
-        };
+        if (holderInDrawing(text)) |holder| return rectsInDrawing(holder, dom.instance_bridge.getNodeBase(text).?, first, last, allocator);
         return platform.textRects(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(text), first, last, allocator);
     }
+}
+
+/// The pieces on the lines of the Text node `node`, or, with a `pseudo`, of the text that this pseudo-element of the element `node` generates
+/// (protocol 6.9 textBoxes): owned by the caller. Empty where it has no box, and with no renderer.
+pub fn textBoxes(node: *runtime.Instance, pseudo: dom.layout_source.Pseudo, allocator: std.mem.Allocator) ![]platform.TextBox {
+    if (platform.capabilities.layout == .unsupported) {
+        return allocator.alloc(platform.TextBox, 0);
+    } else {
+        const browser, const document = laidOut(node, .place) orelse return allocator.alloc(platform.TextBox, 0);
+        if (pseudo == .none) if (holderInDrawing(node)) |holder| return boxesInDrawing(holder, dom.instance_bridge.getNodeBase(node).?, allocator);
+        return platform.textBoxes(browser, dom.layout_source.nodeId(document), dom.layout_source.idOf(node, pseudo), allocator);
+    }
+}
+
+/// What the pseudo-element of `element` has written in its box: until the next read of the layout.
+pub fn generatedText(element: *runtime.Instance, pseudo: dom.layout_source.Pseudo) []const u8 {
+    const source = platform_state.layoutSourceOf(element.ctx) orelse return "";
+    return dom.layout_source.generatedTextOf(source, element, pseudo);
+}
+
+/// What a pseudo-element's box has beside its text: `layoutBox` and `clientRects` of it, the second owned by the caller. Null where it has none.
+pub fn pseudoBox(element: *runtime.Instance, pseudo: dom.layout_source.Pseudo, allocator: std.mem.Allocator) !?struct { BoxMetrics, []const Rect } {
+    if (platform.capabilities.layout == .unsupported) {
+        return null;
+    } else {
+        const browser, const document = laidOut(element, .place) orelse return null;
+        const id = dom.layout_source.idOf(element, pseudo);
+        const metrics = platform.layoutBox(browser, dom.layout_source.nodeId(document), id) orelse return null;
+        return .{ metrics, try platform.clientRects(browser, dom.layout_source.nodeId(document), id, allocator) };
+    }
+}
+
+/// `rect` of the viewport of `element`'s document from the corner of the element's border box, or a part of that box in the viewport
+/// (protocol 6.9 mapRect): as if nothing were transformed. What an svg element draws is not laid out, and is where its rectangle is. Null where
+/// it has no box, and with no renderer.
+pub fn mapRect(element: *runtime.Instance, rect: platform.Rect, way: platform.BoxWay) ?platform.Rect {
+    if (platform.capabilities.layout == .unsupported) {
+        return null;
+    } else {
+        const browser, const document = laidOut(element, .place) orelse return null;
+        if (isDrawn(element)) {
+            const allocator = element.ctx.allocator;
+            const rects = clientRects(element, allocator) catch return null;
+            defer allocator.free(rects);
+            if (rects.len == 0) return null;
+            const sign: f64 = if (way == .into) -1 else 1;
+            return .{ .x = rect.x + sign * rects[0].x, .y = rect.y + sign * rects[0].y, .width = rect.width, .height = rect.height };
+        }
+        return platform.mapRect(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element), rect, way);
+    }
+}
+
+/// How many pixels of the viewport one of `element`'s box is long, across and down: 1 where nothing around it is transformed. (Of one that is
+/// turned, along its own edges.)
+pub fn stretchOf(element: *runtime.Instance) [2]f64 {
+    const from = mapRect(element, .{}, .out_of) orelse return .{ 1, 1 };
+    var out: [2]f64 = undefined;
+    for (&out, [_]platform.Rect{ .{ .x = 1 }, .{ .y = 1 } }) |*stretch, step| {
+        const to = mapRect(element, step, .out_of) orelse return .{ 1, 1 };
+        const length = std.math.hypot(to.x - from.x, to.y - from.y);
+        // (Nothing can be scrolled to in one that is scaled away.)
+        stretch.* = if (length > 1e-6) length else 1;
+    }
+    return out;
 }
 
 /// `textRects` of the Text node `text` in `holder`, an element of a drawing: the renderer has no box for it.
 fn rectsInDrawing(holder: *runtime.Instance, text: *dom.NodeBase, first: usize, last: usize, allocator: std.mem.Allocator) ![]platform.Rect {
     const inside = (try drawingOf(holder, allocator)) orelse return allocator.alloc(platform.Rect, 0);
     defer inside.deinit();
-    const rects = try inside.drawing.rectsIn(allocator, text, first, last);
-    defer allocator.free(rects);
-    const out = try allocator.alloc(platform.Rect, rects.len);
-    for (out, rects) |*rect, its| rect.* = .{ .x = its.x, .y = its.y, .width = its.width, .height = its.height };
+    const stretches = try inside.drawing.stretchesIn(allocator, text, first, last, false);
+    defer allocator.free(stretches);
+    const out = try allocator.alloc(platform.Rect, stretches.len);
+    for (out, stretches) |*rect, its| rect.* = .{ .x = its.rect.x, .y = its.rect.y, .width = its.rect.width, .height = its.rect.height };
     return out;
+}
+
+/// `textBoxes`, of the Text node `text` in an element of a drawing: its pieces are where its letters stand side by side.
+fn boxesInDrawing(holder: *runtime.Instance, text: *dom.NodeBase, allocator: std.mem.Allocator) ![]platform.TextBox {
+    const inside = (try drawingOf(holder, allocator)) orelse return allocator.alloc(platform.TextBox, 0);
+    defer inside.deinit();
+    const stretches = try inside.drawing.stretchesIn(allocator, text, 0, std.math.maxInt(usize), true);
+    defer allocator.free(stretches);
+    const out = try allocator.alloc(platform.TextBox, stretches.len);
+    for (out, stretches) |*box, its| {
+        box.* = .{ .rect = .{ .x = its.rect.x, .y = its.rect.y, .width = its.rect.width, .height = its.rect.height }, .first = @intCast(its.first), .last = @intCast(its.last) };
+    }
+    return out;
+}
+
+/// The element that the Text node `text` is in, where that is one of a drawing: the drawing has its text's place (protocol 6.9).
+fn holderInDrawing(text: *runtime.Instance) ?*runtime.Instance {
+    const node = dom.instance_bridge.getNodeBase(text) orelse return null;
+    const holder = (node.parent_node orelse return null).registeredInstance() orelse return null;
+    return if (isDrawn(holder)) holder else null;
 }
 
 /// An element whose box shows only a part of what is in it (platform.Clip).
@@ -656,7 +760,16 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
         return allocator.alloc(*runtime.Instance, 0);
     } else {
         const browser = shownDocument(document, .place) orelse return allocator.alloc(*runtime.Instance, 0);
-        const nodes = try platform.hitTest(browser, dom.layout_source.nodeId(document), .{ .x = x, .y = y }, targets, allocator);
+        const nodes = nodes: {
+            const id = dom.layout_source.nodeId(document);
+            // The layout asks for the round corners of each box at the point (GitHub #1199), which are in its element's style: one reader for all of them
+            // looks once at what the styles depend on. A layout that is to be made first has a reader of its own.
+            var reader: dom.style.engine.TreeStyleReader = .init(allocator);
+            defer reader.deinit();
+            const scope: ?dom.style.engine.ReadScope = if (platform.currentLayout(browser, id) != 0) reader.open(document) else null;
+            defer if (scope) |open| open.close();
+            break :nodes try platform.hitTest(browser, id, .{ .x = x, .y = y }, targets, allocator);
+        };
         defer allocator.free(nodes);
         var out: std.ArrayList(*runtime.Instance) = .empty;
         errdefer out.deinit(allocator);
@@ -666,15 +779,20 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
         // Asked here and not of the layout: a dialog that opens makes the whole
         // page inert and moves no box.
         var inert: focus.InertWalk = .{};
+        // Those that a text of theirs was named for, before the box that it is in: that stands for their own boxes too.
+        var of_texts: std.ArrayList(*runtime.Instance) = .empty;
+        defer of_texts.deinit(allocator);
         for (nodes, 1..) |id, count| {
             const found = dom.layout_source.nodeOf(document, id) orelse continue;
             const is_text = if (dom.instance_bridge.getNodeBase(found)) |base| base.node_type == dom.NodeBase.TEXT_NODE else false;
             const node = if (is_text) text_target.of(found) orelse continue else found;
-            if (std.mem.indexOfScalar(*runtime.Instance, out.items, node) != null) continue;
+            if (out.items.len != 0 and out.items[out.items.len - 1] == node) continue;
+            if (std.mem.indexOfScalar(*runtime.Instance, of_texts.items, node) != null) continue;
             if (isDrawn(node)) continue;
             if (targets == .pointer and count != nodes.len and inert.isInert(node)) continue;
             const is_hit = try drawnAt(node, x, y, targets, allocator, &out);
             if (is_hit or count == nodes.len) try out.append(allocator, node);
+            if (is_text) try of_texts.append(allocator, node);
         }
         return out.toOwnedSlice(allocator);
     }

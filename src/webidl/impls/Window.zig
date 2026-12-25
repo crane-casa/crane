@@ -2298,12 +2298,14 @@ fn checkTopLevelSize(instance: *runtime.Instance, internal: *InternalState, size
 /// renderer each time (html.layout_reads on the parent document), never
 /// kept: the parent's next layout moves it, and the child's layout input
 /// revision reads innerWidth and innerHeight, so the child is laid out again
-/// when its container resizes. The default size the Window was
-/// made with (1024x768) for a Window with no container (a top-level one
-/// whose viewport is not known) and for a container with no box - a
-/// display:none iframe, a parent laid out by no renderer: the browsers give
-/// such a frame a 0x0 viewport, which no layout here needs yet, and the
-/// ruling keeps the default.
+/// when its container resizes. 0 by 0 where that has no box - `display:
+/// none`, or so is the frame around it: "zero if there is no viewport" (GitHub
+/// #787). Firefox says so too, and Chrome and Safari of a frame that was never
+/// seen; of one that was they have the size that it had, which nobody may have
+/// asked for here, and an answer that is of who asked before is none. The
+/// default size the Window was made with (1024x768) for a Window with no
+/// container (a top-level one whose viewport is not known) and for a container
+/// that no renderer lays out.
 fn childViewport(instance: *runtime.Instance, internal: *InternalState) [2]i32 {
     const default: [2]i32 = .{ internal.inner_width, internal.inner_height };
     // A top-level context has no container (BrowsingContext.container):
@@ -2312,11 +2314,12 @@ fn childViewport(instance: *runtime.Instance, internal: *InternalState) [2]i32 {
     // #685): a geometry read asks them on every read.
     if (internal.browsing_context.parent == null) return default;
     const container = containerOf(instance) orelse return default;
-    const size = switch (containerRead(container)) {
+    const size = switch (containerRead(instance, container)) {
         .size => |size| size,
-        .none => default,
-        // Not known (out of memory part way): the default, as with no box,
-        // and nothing recorded for the resize steps.
+        .none => .{ 0, 0 },
+        .unplaced => default,
+        // Not known (out of memory part way): the default, as with no
+        // renderer, and nothing recorded for the resize steps.
         .unknown => return default,
     };
     // Every read of the child's viewport records the resize steps' baseline
@@ -2329,16 +2332,31 @@ fn childViewport(instance: *runtime.Instance, internal: *InternalState) [2]i32 {
     return size;
 }
 
-/// What a child navigable's container answers for its viewport: its
-/// content box's size; `.none` for a container with no box (the default
-/// size, above); `.unknown` when the box could not be read (html.layout_
-/// reads.BoxRead.unknown: its layout ran out of memory part way).
-const ContainerRead = union(enum) { size: [2]i32, none, unknown };
+/// What the container of `window`, a child navigable's, answers for its viewport:
+/// `.unplaced` is the default size, above, and `.unknown` a box that could not be
+/// read (html.layout_reads.BoxRead.unknown: its layout ran out of memory part way).
+///
+/// Once in a read, whoever asks in it: each of the questions here has the document
+/// of the container laid out for its own window, which asks the container of that
+/// (dom.frame_reads; GitHub #1373).
+fn containerRead(window: *runtime.Instance, container: *runtime.Instance) Viewport {
+    const read: @import("dom").frame_reads.Read = .begin(window);
+    defer read.end();
+    if (read.viewport()) |known| return known;
+    const found = readContainer(container);
+    read.keepViewport(found);
+    return found;
+}
 
-fn containerRead(container: *runtime.Instance) ContainerRead {
+const Viewport = @import("dom").frame_reads.Viewport;
+
+fn readContainer(container: *runtime.Instance) Viewport {
     const layout_reads = @import("html").layout_reads;
+    // In a document that has no boxes itself: no layout is made to say so.
+    const document = (interfaces.Node.get_ownerDocument(container) catch null) orelse return .none;
+    if (!@import("dom").style.documentHasBoxes(document)) return .none;
     const box = layout_reads.contentBox(container) orelse switch (layout_reads.readLayoutBox(container)) {
-        .none => return .none,
+        .none => return if (layout_reads.isUnplaced(container)) .unplaced else .none,
         .unknown => return .unknown,
         // The memory for it was there this time.
         .box => layout_reads.contentBox(container) orelse return .unknown,
@@ -2401,14 +2419,21 @@ fn resizeStep(document: *runtime.Instance, frame: @import("dom").update_the_rend
 /// what was seen: the viewport did not change, its read failed ([ruling
 /// lazy635-20]). Taken as "no box", the default size would fire a resize,
 /// and the next read a second one back.
+///
+/// One with no box keeps it too: a frame that is hidden hears of no size, nor when
+/// it is seen again as large as it was (Chrome, Firefox and Safari; HTML 8.1.7.3
+/// updates the rendering of what is on screen). One that is not seen yet has 0 by 0
+/// to begin with, and hears of the first size it gets (Chrome; Firefox does not
+/// say it).
 fn resizeViewport(window: *runtime.Instance, internal: *InternalState, heard: bool) ?[2]i32 {
     if (topLevelViewport(internal)) |viewport| return .{ viewport.width, viewport.height };
     const default: [2]i32 = .{ internal.inner_width, internal.inner_height };
     const container = containerOf(window) orelse return default;
     if (!heard and !@import("html").layout_reads.documentLaidOut(container)) return null;
-    return switch (containerRead(container)) {
+    return switch (containerRead(window, container)) {
         .size => |size| size,
-        .none => default,
+        .none => if (internal.resize_seen == null) .{ 0, 0 } else null,
+        .unplaced => default,
         .unknown => null,
     };
 }

@@ -248,6 +248,17 @@ fn buildMediaValues(instance: *runtime.Instance, window: *runtime.Instance, scri
     // (html.window.host_overrides: CDP Emulation.setEmulatedMedia, as
     // Blink's InspectorEmulationAgent overrides the page's media type and
     // features).
+    if (@import("dom").browser_state.browsingContextOf(window)) |bc| {
+        const top = bc.getTop();
+        // A client that emulates touch has a phone's or a tablet's screen, and
+        // no mouse beside it (Blink's InspectorEmulationAgent sets the page's
+        // available pointer and hover types to those of a touch screen; a
+        // device's size alone says nothing of it).
+        if (top.host_overrides.max_touch_points != null) values.pointing = .touch;
+        // The page that the tab shows has the whole screen while an element of
+        // it is fullscreen, and so has every frame of it.
+        if (top.active_document) |page| values.fullscreen = @import("html").fullscreen.fullscreenElementOf(@ptrCast(@alignCast(page))) != null;
+    }
     if (@import("dom").browser_state.browsingContextOf(window)) |bc| if (bc.getTop().host_overrides.media) |media| {
         if (media.media_type) |media_type| values.media_type = switch (media_type) {
             .screen => .screen,
@@ -3733,7 +3744,8 @@ pub fn call_getElementsByTagNameNS(instance: *runtime.Instance, namespace: ?runt
 /// and the last item in sequence is not the root element, append the root
 /// element to sequence. 5. Return sequence." Steps 2-4 are the renderer's
 /// (html.layout_reads.hitTestOf), each element retargeted against this
-/// document and kept once. Empty with no renderer.
+/// document, and said once for boxes that nothing is between (Chrome, Firefox).
+/// Empty with no renderer.
 /// Spec: https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint
 pub fn call_elementsFromPoint(instance: *runtime.Instance, x: f64, y: f64) anyerror!runtime.JSValue {
     const allocator = instance.ctx.allocator;
@@ -3742,7 +3754,7 @@ pub fn call_elementsFromPoint(instance: *runtime.Instance, x: f64, y: f64) anyer
     var count: usize = 0;
     for (hits) |hit| {
         const element = @import("dom").retarget.retargetAgainst(hit, instance) orelse continue;
-        if (std.mem.indexOfScalar(*runtime.Instance, hits[0..count], element) != null) continue;
+        if (count != 0 and hits[count - 1] == element) continue;
         hits[count] = element;
         count += 1;
     }

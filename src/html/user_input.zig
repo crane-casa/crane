@@ -303,7 +303,7 @@ pub const Coordinates = struct {
         const point = pointer.point orelse return .{};
         const document = nodeDocument(target) orelse return .{};
         return .{
-            .client = point.minus(pointer_point.viewportOrigin(document)).pixel(),
+            .client = pointer_point.fromPage(document, point).pixel(),
             .screen = point.plus(pointer_point.screenOrigin(document)).pixel(),
             .movement = pointer.movement,
         };
@@ -619,11 +619,9 @@ pub const Position = struct {
     /// The position in the page's viewport, or null when the origin has no box.
     pub fn point(self: Position) ?pointer_point.Point {
         const origin = self.origin.get() orelse return null;
-        const start = if (self.from_viewport)
-            pointer_point.viewportOrigin(nodeDocument(origin) orelse return null)
-        else
-            pointer_point.centreOf(origin) orelse return null;
-        return start.plus(.{ .x = self.x, .y = self.y });
+        const from: pointer_point.Point = .{ .x = self.x, .y = self.y };
+        if (self.from_viewport) return pointer_point.toPage(nodeDocument(origin) orelse return null, from);
+        return (pointer_point.centreOf(origin) orelse return null).plus(from);
     }
 };
 
@@ -975,7 +973,7 @@ pub fn hitTest(element: *Instance, x: f64, y: f64) *Instance {
     if (form_associated.isElementNamed(element, "iframe") or form_associated.isElementNamed(element, "frame") or form_associated.isElementNamed(element, "object")) {
         if (focus.contentDocumentOf(element)) |document| {
             if (pointer_point.centreOf(element)) |centre| {
-                const at = centre.plus(.{ .x = x, .y = y }).minus(pointer_point.viewportOrigin(document));
+                const at = pointer_point.fromPage(document, centre.plus(.{ .x = x, .y = y }));
                 if (pointer_point.elementAt(document, at)) |inner| return inner;
             }
             if (interfaces.Document.get_documentElement(document) catch null) |root| return root;
@@ -1013,7 +1011,7 @@ fn insideAt(element: *Instance, x: f64, y: f64) ?*Instance {
     if (form_associated.isSelect(element)) return null;
     const document = nodeDocument(element) orelse return null;
     const centre = pointer_point.centreOf(element) orelse return null;
-    const at = centre.plus(.{ .x = x, .y = y }).minus(pointer_point.viewportOrigin(document));
+    const at = pointer_point.fromPage(document, centre.plus(.{ .x = x, .y = y }));
     const hit = pointer_point.elementAt(document, at) orelse return null;
     var above: ?*Instance = hit;
     while (above) |one| {
@@ -1565,7 +1563,7 @@ fn askForMenuByKey(key_target: *Instance) void {
     if (isElement(focus.designatedFocusedArea(document))) {
         at.place(.{ .origin = Weak.of(target), .x = 0, .y = 0 });
     } else {
-        const corner = pointer_point.viewportOrigin(document).plus(.{ .x = 1, .y = 1 });
+        const corner = pointer_point.toPage(document, .{ .x = 1, .y = 1 });
         target = pointer_point.elementAt(focus.topLevelDocumentOf(document), corner) orelse key_target;
         at.place(.{ .origin = Weak.of(target), .x = corner.x, .y = corner.y, .from_viewport = true });
     }

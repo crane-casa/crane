@@ -43,16 +43,41 @@ fn toLong(value: f64) i32 {
 /// How deep frames go here, as in `focus.topLevelDocumentOf`.
 const frame_depth = 64;
 
-/// Where the viewport of `document` starts in the page's viewport: at the content box of its navigable's container, and so on outward.
-pub fn viewportOrigin(document: *Instance) Point {
-    var origin: Point = .{};
+/// `point` of the viewport of `document` in the page's viewport.
+pub fn toPage(document: *Instance, point: Point) Point {
+    const at = rectToPage(document, .{ .x = point.x, .y = point.y });
+    return .{ .x = at.x, .y = at.y };
+}
+
+/// `point` of the page's viewport in that of `document`.
+pub fn fromPage(document: *Instance, point: Point) Point {
+    const at = rectFromPage(document, .{ .x = point.x, .y = point.y });
+    return .{ .x = at.x, .y = at.y };
+}
+
+/// `rect` of the viewport of `document` in the page's: the viewport is the content box of its navigable's container, wherever the transforms of
+/// the page around have that, and so on outward.
+pub fn rectToPage(document: *Instance, rect: platform.Rect) platform.Rect {
+    var at = rect;
     var current = document;
     for (0..frame_depth) |_| {
         const container = focus.containerOf(current) orelse break;
-        origin = origin.plus(contentBoxOrigin(container) orelse break);
+        at = outOfContentBox(container, at) orelse break;
         current = ownerDocument(container) orelse break;
     }
-    return origin;
+    return at;
+}
+
+/// The other way.
+pub fn rectFromPage(document: *Instance, rect: platform.Rect) platform.Rect {
+    return fromPageIn(document, rect, frame_depth);
+}
+
+fn fromPageIn(document: *Instance, rect: platform.Rect, frames: usize) platform.Rect {
+    if (frames == 0) return rect;
+    const container = focus.containerOf(document) orelse return rect;
+    const around = fromPageIn(ownerDocument(container) orelse return rect, rect, frames - 1);
+    return intoContentBox(container, around) orelse around;
 }
 
 /// Where the page's viewport starts on the screen: its window's place, under what the window has above its viewport (as Chrome says it,
@@ -82,7 +107,7 @@ pub fn centreOf(element: *Instance) ?Point {
         }
     }
     const centre: Point = .{ .x = @floor((left + right) / 2), .y = @floor((top + bottom) / 2) };
-    return centre.plus(viewportOrigin(document));
+    return toPage(document, centre);
 }
 
 /// The topmost element at `point` of the page whose top-level document is `document`, going on into the frame that is there: null with no
@@ -106,7 +131,8 @@ pub fn elementOf(document: *Instance, point: Point, targets: platform.HitTargets
         found = hit;
         if (!isFrame(hit)) return inImageMap(hit, at);
         const inner = focus.contentDocumentOf(hit) orelse return hit;
-        at = at.minus(contentBoxOrigin(hit) orelse return hit);
+        const inside = intoContentBox(hit, .{ .x = at.x, .y = at.y }) orelse return hit;
+        at = .{ .x = inside.x, .y = inside.y };
         // On its border or in its padding.
         if (at.x < 0 or at.y < 0) return hit;
         if (layout_reads.contentBox(hit)) |box| if (at.x >= box.content.width or at.y >= box.content.height) return hit;
@@ -135,9 +161,9 @@ fn isFrame(element: *Instance) bool {
 /// Whether `point` of the page's viewport is outside the border box of `element`: false for one that has none.
 pub fn isOutside(element: *Instance, point: Point) bool {
     if (platform.capabilities.layout == .unsupported) return false;
-    const box = borderBox(element) orelse return false;
-    const at = point.minus(viewportOrigin(ownerDocument(element) orelse return false));
-    return at.x < box.x or at.y < box.y or at.x >= box.x + box.width or at.y >= box.y + box.height;
+    const at = into(element, fromPage(ownerDocument(element) orelse return false, point)) orelse return false;
+    const size = (layout_reads.boxSize(element) orelse return false).offset;
+    return at.x < 0 or at.y < 0 or at.x >= size.width or at.y >= size.height;
 }
 
 /// A point of its document's viewport as `target` sees it.
@@ -158,16 +184,16 @@ pub fn relativeTo(target: *Instance, client: Point) ?Relative {
     // CSSOM View: update style first, as browsers do.
     dom.style.engine.updateStyleForRead(target);
     const element = outermostSvg(target) orelse target;
-    const box = borderBox(element) orelse return null;
+    const own = into(element, client) orelse return null;
     const edge: Point = if (layout_reads.boxSize(element)) |size| .{ .x = size.client.x, .y = size.client.y } else .{};
     var layer: ?Point = null;
     var at: ?*Instance = target;
     while (at) |ancestor| : (at = dom.style.engine.flatTreeParentElement(ancestor)) {
         if (!isPositioned(ancestor)) continue;
-        if (borderBox(ancestor)) |positioned| layer = client.minus(.{ .x = positioned.x, .y = positioned.y });
+        layer = into(ancestor, client);
         break;
     }
-    return .{ .offset = client.minus(edge.plus(.{ .x = box.x, .y = box.y })), .layer = layer };
+    return .{ .offset = own.minus(edge), .layer = layer };
 }
 
 fn outermostSvg(element: *Instance) ?*Instance {
@@ -187,12 +213,33 @@ fn isPositioned(element: *Instance) bool {
     return held.style.keyword(.position) != .static;
 }
 
-/// Where the content box of `container` starts in its document's viewport.
-pub fn contentBoxOrigin(container: *Instance) ?Point {
-    const box = borderBox(container) orelse return null;
+/// Where the content box of `container` starts in its border box.
+fn contentStart(container: *Instance) ?Point {
     const size = layout_reads.boxSize(container) orelse return null;
     const inner = layout_reads.contentBox(container) orelse return null;
-    return .{ .x = box.x + size.client.x + inner.content.x, .y = box.y + size.client.y + inner.content.y };
+    return .{ .x = size.client.x + inner.content.x, .y = size.client.y + inner.content.y };
+}
+
+/// `rect` of the viewport of `container`'s document from the corner of its content box: what a frame's own page has there. Null where it has no
+/// box, and where nothing of it can be seen.
+pub fn intoContentBox(container: *Instance, rect: platform.Rect) ?platform.Rect {
+    const start = contentStart(container) orelse return null;
+    var at = layout_reads.mapRect(container, rect, .into) orelse return null;
+    at.x -= start.x;
+    at.y -= start.y;
+    return at;
+}
+
+/// The other way: `rect` of a frame's page in the page around it.
+pub fn outOfContentBox(container: *Instance, rect: platform.Rect) ?platform.Rect {
+    const start = contentStart(container) orelse return null;
+    return layout_reads.mapRect(container, .{ .x = start.x + rect.x, .y = start.y + rect.y, .width = rect.width, .height = rect.height }, .out_of);
+}
+
+/// `point` of the viewport of `element`'s document from the corner of its border box, as if nothing were transformed.
+fn into(element: *Instance, point: Point) ?Point {
+    const at = layout_reads.mapRect(element, .{ .x = point.x, .y = point.y }, .into) orelse return null;
+    return .{ .x = at.x, .y = at.y };
 }
 
 /// The first of the element's boxes in its document's viewport.

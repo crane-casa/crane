@@ -45,6 +45,12 @@ pub const Node = struct {
     /// How often `style` answered one that has another width than before.
     widths_given: u32 = 0,
     width_given: ?f64 = null,
+    /// What moves its box where it is seen (LayoutSource.transform), of a style that says so.
+    moves: platform.BoxTransforms = .{},
+    /// Its round corners (LayoutSource.corners), whatever its style.
+    corners: ?platform.BoxCorners = null,
+    /// What its clip path leaves (LayoutSource.clipPathAt), of a style that has one, from the corner of its border box.
+    clip: platform.Rect = .{},
 };
 
 /// Node 1 is the document; ids are indexes + 1.
@@ -104,6 +110,14 @@ pub const TestTree = struct {
     all_told: bool = false,
     /// What a select's text was made in last (`labelsOf`).
     labels: std.ArrayList(u8) = .empty,
+    /// How often a transform was asked for (LayoutSource.transform), and the corners
+    /// of a box (LayoutSource.corners).
+    transforms_asked: u64 = 0,
+    corners_asked: u64 = 0,
+    /// How often a clip path was (LayoutSource.clipPathAt), and what it was told the
+    /// last time.
+    clips_asked: u64 = 0,
+    clip_boxes: platform.ClipBoxes = undefined,
 
     pub const document: LayoutNode = .{ .id = 1 };
 
@@ -236,6 +250,9 @@ pub const TestTree = struct {
             .scrolled = scrolledOf,
             .heldBack = heldBackOf,
             .topLayer = topLayerOf,
+            .transform = transformOf,
+            .corners = cornersOf,
+            .clipPathAt = clipPathAt,
             .containerSized = containerSizedOf,
             .passEnds = passEndsOf,
         };
@@ -347,6 +364,28 @@ pub const TestTree = struct {
         const list = of(context).top_layer.items;
         for (list[0..@min(list.len, capacity)], 0..) |id, i| out[i] = .{ .id = id };
         return @intCast(list.len);
+    }
+
+    fn transformOf(context: ?*anyopaque, node: LayoutNode, _: *const platform.TransformBox, out: *platform.BoxTransforms) callconv(.c) bool {
+        const self = of(context);
+        self.transforms_asked += 1;
+        out.* = (self.nodeOf(node) orelse return false).moves;
+        return true;
+    }
+
+    fn cornersOf(context: ?*anyopaque, node: LayoutNode, _: f64, _: f64, out: *platform.BoxCorners) callconv(.c) bool {
+        const self = of(context);
+        self.corners_asked += 1;
+        out.* = (self.nodeOf(node) orelse return false).corners orelse return false;
+        return true;
+    }
+
+    fn clipPathAt(context: ?*anyopaque, node: LayoutNode, boxes: *const platform.ClipBoxes, x: f64, y: f64) callconv(.c) platform.ClipPathAt {
+        const self = of(context);
+        self.clips_asked += 1;
+        self.clip_boxes = boxes.*;
+        const left = (self.nodeOf(node) orelse return .shown).clip;
+        return if (x >= left.x and x < left.x + left.width and y >= left.y and y < left.y + left.height) .shown else .cut_off;
     }
 
     fn scrolledOf(context: ?*anyopaque, _: LayoutNode, _: LayoutNode) callconv(.c) void {
