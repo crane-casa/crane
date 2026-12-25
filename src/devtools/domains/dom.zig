@@ -2389,13 +2389,26 @@ fn resolveNodeLive(session: *PageSession, params: D.resolveNode.Params, reply: R
         const agent = browser.agent orelse return session.fail("Cannot find context with specified id");
         break :blk engine.inspectorRealmOfContextId(agent, context_id) orelse return session.fail("Cannot find context with specified id");
     } else node.ctx;
-    const json = engine.inspectorWrap(inspector, realm, .{ .instance = node }, params.objectGroup orelse "", session.allocator) catch
+    const value: engine.JSValue = if (mayTouch(realm, node)) .{ .instance = node } else .null;
+    const json = engine.inspectorWrap(inspector, realm, value, params.objectGroup orelse "", session.allocator) catch
         return session.fail("Node with given id does not belong to the document");
     defer session.allocator.free(json);
     var result: std.Io.Writer.Allocating = .init(session.allocator);
     defer result.deinit();
     try result.writer.print("{{\"object\":{s}}}", .{json});
     reply.okRaw(result.written());
+}
+
+/// Whether script of `realm` may touch `node`: its window is same origin-domain
+/// with the one of the node's document. (Blink's BindingSecurity::
+/// ShouldAllowAccessTo, in V8InspectorSession's NodeV8Value: the window's own
+/// origin, whatever a world of it may reach; GitHub #1348.)
+fn mayTouch(realm: runtime.Context, node: *runtime.Instance) bool {
+    const origin_domain = @import("html").origin_domain;
+    const asking = origin_domain.windowOfRealm(if (engine.worldInfoOf(realm)) |world| world.main else realm) orelse return true;
+    const document = nodeDocumentOf(node) orelse node;
+    const its = origin_domain.windowOfRealm(document.ctx) orelse return true;
+    return origin_domain.sameOriginDomain(asking, its);
 }
 
 /// The element that holds frame `frameId` (its container: an iframe).
