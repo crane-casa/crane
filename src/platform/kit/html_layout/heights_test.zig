@@ -314,11 +314,11 @@ test "and that is no more than its ratio makes of its width, or than its contain
     });
 }
 
-test "in a page with no doctype the height of a picture in percent is of the first box around it that has a height; a least and a largest one are of the box that it is in (Quirks Mode 3.5)" {
+test "in a page with no doctype the height of a picture in percent is of the first box around it that has a height, and a least or a largest one beside it is too (Quirks Mode 3.5)" {
     // Both browsers lay the picture out so, but for a least or a largest height beside one in
-    // percent, which in Firefox 162 is of the same box as that. How wide it makes a float that
-    // it is in only Chrome 160 knows: there the float is as wide as the picture is, in Firefox
-    // as wide as it would be with no height.
+    // percent: that is of the same box in Firefox 162, as a block's is in both, and of nothing
+    // in Chrome 160. How wide it makes a float that it is in only Chrome knows: there the float
+    // is as wide as the picture is, in Firefox as wide as it would be with no height.
     try test_page.expectBrowser(&.{
         .{
             .what = "of the box around the block that it is in",
@@ -385,20 +385,20 @@ test "in a page with no doctype the height of a picture in percent is of the fir
             .browser = "z=0,0,400,20 | x=0,0,84,20",
         },
         .{
-            .what = "and so beside a height in percent",
+            .what = "but beside a height in percent it is of the same as that, as a block's is",
             .page =
             \\<div style="height:100px"><div t=z><canvas t=x width=84 height=20 style="display:block;height:50%;max-height:30%"></canvas></div></div>
             ,
             .quirks = true,
-            .browser = "z=0,0,400,50 | x=0,0,210,50",
+            .browser = "z=0,0,400,30 | x=0,0,126,30",
         },
         .{
-            .what = "a least one beside it",
+            .what = "and a least one",
             .page =
             \\<div style="height:100px"><div t=z><canvas t=x width=84 height=20 style="display:block;height:20%;min-height:30%"></canvas></div></div>
             ,
             .quirks = true,
-            .browser = "z=0,0,400,20 | x=0,0,84,20",
+            .browser = "z=0,0,400,30 | x=0,0,126,30",
         },
         .{
             .what = "with a largest one in pixels",

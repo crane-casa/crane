@@ -1802,6 +1802,9 @@ const Pass = struct {
             // (It may have such a percentage since now.)
             if (has_items and tree.get(root).kind != .text) block.readsHeight(&self.ctx, root);
             var at = tree.get(root).parent;
+            // What the items around it answered is old, and not only once it is climbed from: a
+            // change that is deeper in the tree may have their container laid out before that.
+            if (at != none) tree.outdateAround(at);
             while (at != none) : (at = tree.get(at).parent) {
                 if (tree.get(at).flags.shrink or (has_items and flex.isMeasuredOtherwise(tree, at))) try self.markLayout(at);
             }

@@ -1019,7 +1019,7 @@ pub const Midway = struct {
             // them the other is by its ratio.
             const width: ?f64 = if (given_width) |w| @max(0, w - frame_h) else if (stretched != null) style_mod.clamp(style, fill, style.min_width, style.max_width, cb_width, extra_h) else null;
             // (In quirks mode a percentage of a height further up is one that is given.)
-            const further_up: ?f64 = if (available.height == null and height_basis != null and !given.by_contents) heightOfQuirk(style, height_basis.?, extra_v) else null;
+            const further_up: ?f64 = if (available.height == null and height_basis != null) known_height else null;
             const height: ?f64 = if (given_height) |h| @max(0, h - frame_v) else if (placed_height) |h| style_mod.clamp(style, h, style.min_height, style.max_height, available.height, extra_v) else further_up;
             const size = if (width == null and height == null)
                 replaced.contentSize(box, own, cb_width, available.height, extra_h, extra_v, fill)
@@ -1396,15 +1396,6 @@ fn percentHeightBasis(ctx: *const Context, box: *const Box, available: Available
     if (box.out_of_flow.isPositioned()) return null;
     if (box.style.display.box == .internal) return null;
     return available.quirk_height;
-}
-
-/// The height of the content box of a replaced box of `style`, whose percentage of `basis`
-/// goes past the box that it is in: a least or a largest height in percent is of nothing
-/// then (Chrome 160, as for those of a box with no height in percent; in Firefox 162 all
-/// three are of the same).
-fn heightOfQuirk(style: *const LayoutStyle, basis: f64, extra_v: f64) ?f64 {
-    const own = style_mod.contentSize(style, style.height, basis, extra_v) orelse return null;
-    return style_mod.clamp(style, own, style.min_height, style.max_height, null, extra_v);
 }
 
 /// Whether Quirks Mode 3.5's walk goes on past auto-height `box`: a block
@@ -2263,7 +2254,12 @@ noinline fn intrinsicOfItself(ctx: *Context, index: Index, out: *Intrinsic) Allo
         // (One that is stretched has its width of that, and in quirks mode one of a
         // percentage of a height further up has it of that.)
         const further_up = if (around == null and ctx.quirks == .quirks and style.height.has_percent) heightIn(ctx, box.parent) else null;
-        const given = if (flex.isStretched(ctx.tree, index)) definiteHeight(ctx, index) else if (further_up) |basis| heightOfQuirk(style, basis, extra_v) else null;
+        const given = if (flex.isStretched(ctx.tree, index))
+            definiteHeight(ctx, index)
+        else if (further_up) |basis|
+            style_mod.clamp(style, style_mod.contentSize(style, style.height, basis, extra_v).?, style.min_height, style.max_height, basis, extra_v)
+        else
+            null;
         out.* = .{
             .min = replaced.sizeOfItem(box, own, 0, around, extra_h, extra_v, null, given, null)[0],
             .max = replaced.sizeOfItem(box, own, null, around, extra_h, extra_v, null, given, null)[0],
