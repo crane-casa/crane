@@ -828,17 +828,9 @@ fn inFlowNear(comptime side: Near, tree: *const Tree, index: Index, box: *const 
         .text => if (hasArea(box)) 0 else no_near,
         .line_break => no_near,
         .atomic_inline => if (side == .up) 0 else if (box.margin[left] + box.width + box.margin[right] > 0) -box.margin[left] else no_near,
-        .inline_box => if (linesOf(tree, index, box)) |own| (if (side == .up) @min(own.y, contents) else @min(own.x, inlineStart(tree, box), contents)) else contents,
+        .inline_box => if (linesOf(tree, index, box)) |own| (if (side == .up) @min(own.y, contents) else @min(own.x, inlineSide(tree, box, false), contents)) else contents,
         .block, .anonymous_block => no_near,
     };
-}
-
-/// Where inline box `box` starts on its lines, from its own origin: its first
-/// fragment has its start margin.
-fn inlineStart(tree: *const Tree, box: *const Box) f64 {
-    const own = tree.fragmentsOf(box);
-    if (own.len == 0) return 0;
-    return own[0].x - box.x - box.margin[left];
 }
 
 /// Where the lines of inline box `box` are, from its origin: its rectangle, but
@@ -874,7 +866,7 @@ fn lineStart(tree: *const Tree, index: Index) f64 {
         .text => return if (hasArea(box)) 0 else no_near,
         .atomic_inline => return -box.margin[left],
         .inline_box => {
-            var start = if (linesOf(tree, index, box)) |own| @min(own.x, inlineStart(tree, box)) else no_near;
+            var start = if (linesOf(tree, index, box)) |own| @min(own.x, inlineSide(tree, box, false)) else no_near;
             var it = tree.children(index);
             while (it.next()) |child| {
                 const c = tree.get(child);
@@ -1109,19 +1101,25 @@ inline fn inFlowReach(tree: *const Tree, index: Index, box: *const Box, contents
         .inline_box => {
             const in_right, const in_bottom = contents;
             const own = linesOf(tree, index, box) orelse return contents;
-            return .{ @max(own.x + own.width, inlineEnd(tree, box), in_right), @max(own.y + own.height, in_bottom) };
+            return .{ @max(own.x + own.width, inlineSide(tree, box, true), in_right), @max(own.y + own.height, in_bottom) };
         },
         .block, .anonymous_block => return nowhere,
     }
 }
 
-/// Where inline box `box` ends on its lines, from its own origin: its last
-/// fragment has its end margin, which those before it have not.
-fn inlineEnd(tree: *const Tree, box: *const Box) f64 {
+/// How far inline box `box` goes to its right side, or to its left one, with the
+/// margin that it has there, from its own origin: on the last line that it is on, or
+/// on the first one if it begins at that side (line_order.zig `Placing.openRange`).
+fn inlineSide(tree: *const Tree, box: *const Box, comptime to_right: bool) f64 {
     const own = tree.fragmentsOf(box);
-    if (own.len == 0) return nothing;
-    const last = own[own.len - 1];
-    return last.x - box.x + last.width + box.margin[right];
+    if (own.len == 0) return if (to_right) nothing else 0;
+    const begins_there = (box.style.direction == .rtl) == to_right;
+    const its = own[if (begins_there) 0 else own.len - 1];
+    var side = if (to_right) its.x + its.width else its.x;
+    for (own) |part| if (part.y == its.y) {
+        side = if (to_right) @max(side, part.x + part.width) else @min(side, part.x);
+    };
+    return side - box.x + if (to_right) box.margin[right] else -box.margin[left];
 }
 
 /// Where `child` ends the content of `container`, a scroll container, from the
@@ -1159,7 +1157,7 @@ fn lineEnd(tree: *const Tree, index: Index) f64 {
         .text => return if (hasArea(box)) box.width else nothing,
         .atomic_inline => return box.width + box.margin[right],
         .inline_box => {
-            var end = if (linesOf(tree, index, box)) |own| @max(own.x + own.width, inlineEnd(tree, box)) else nothing;
+            var end = if (linesOf(tree, index, box)) |own| @max(own.x + own.width, inlineSide(tree, box, true)) else nothing;
             var it = tree.children(index);
             while (it.next()) |child| {
                 const c = tree.get(child);
