@@ -165,13 +165,14 @@ fn createSheet(element: *runtime.Instance, internal: *StyleBlock, document: *run
     const in_document_tree = if (root) |r| r.node_type == NodeBase.DOCUMENT_NODE else false;
     const title = if (in_document_tree) attributeValue(element, "title") else null;
     defer if (title) |t| allocator.free(t);
-    const base = interfaces.Node.get_baseURI(document) catch null;
-    defer if (base) |b| document.ctx.allocator.free(b);
+    const base = try dom_module.document_internals.keptBaseURL(document);
+    defer if (base) |url| url.unref();
     const record = try dom_module.style.SheetRecord.create(allocator, text, .{
         .owner_node = element,
         .title = title orelse "",
         .media = media orelse "",
-        .base_url = base orelse "",
+        .base_url = if (base) |url| url.text else "",
+        .document_url = base,
         .mode = .{ .quirks = dom_module.document_internals.getMode(document) == .quirks },
     });
     internal.sheet = record;
