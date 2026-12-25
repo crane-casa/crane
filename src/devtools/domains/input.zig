@@ -51,7 +51,7 @@ const I = protocol.Input;
 /// Per-session state of the domain: the session's keyboard and mouse.
 pub const State = struct {
     keyboard: user_input.Keyboard = .{},
-    pointer: user_input.Pointer = .{},
+    pointer: user_input.Pointer = .{ .stays = true },
     /// The contacts of the session's touch screen, each with the client's number
     /// for it (`Pointer.touch_identifier`), lowest first. OWNED.
     touches: std.ArrayListUnmanaged(*user_input.Pointer) = .empty,

@@ -3009,7 +3009,7 @@ pub fn heldOperation(info: *const v8.FunctionCallbackInfo, self: *const Operatio
 pub fn staticOperation(info: *const v8.FunctionCallbackInfo, self: *const Operation) void {
     const isolate = info.getIsolate();
     const receiver = context_manager.staticReceiver(isolate, info) orelse return conv.throwError(isolate, "Failed to get runtime context");
-    if (!self.returns_promise) return heldOperation(info, self, receiver);
+    if (!self.returns_promise) return staticSteps(info, self, receiver);
     const algorithm = dom_algorithm.enter(isolate);
     defer dom_algorithm.leaveToScript(algorithm);
     const Call = struct {
@@ -3018,11 +3018,19 @@ pub fn staticOperation(info: *const v8.FunctionCallbackInfo, self: *const Operat
         of: *runtime.Instance,
 
         fn steps(call: *@This()) void {
-            heldOperation(call.info, call.operation, call.of);
+            staticSteps(call.info, call.operation, call.of);
         }
     };
     var call: Call = .{ .info = info, .operation = self, .of = receiver };
     rejectOnThrow(info, &call, Call.steps);
+}
+
+/// Its steps: an overloaded one is installed as its first overload, and is the one that the arguments mean (`operationBody`).
+fn staticSteps(info: *const v8.FunctionCallbackInfo, self: *const Operation, of: *runtime.Instance) void {
+    var found: found_iterator.Found = .{};
+    defer if (self.forward_overload != null) found.end(info.getIsolate());
+    if (self.forward_overload) |forward| if (forward(info, &found)) return;
+    heldOperation(info, self, of);
 }
 
 /// The value is converted before the setter's steps run, whatever they do

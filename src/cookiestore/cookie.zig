@@ -61,14 +61,14 @@ pub const SourceScheme = enum { unset, non_secure, secure };
 /// own policy) ([ruling cookie1-2]).
 pub const Priority = enum { low, medium, high };
 
-/// Partition key for CHIPS (Cookies Having Independent Partitioned State)
-/// https://developer.mozilla.org/en-US/docs/Web/Privacy/Privacy_sandbox/Partitioned_cookies
+/// A partitioned cookie's partition (CHIPS, specs/rfc/draft-cutler-httpbis-partitioned-cookies-01.md 2.2: "the site of the top-document"):
+/// same_site.partitionOf makes a request's.
 pub const PartitionKey = struct {
-    /// Top-level site origin (scheme + eTLD+1)
+    /// The site of the document at the top, scheme and registrable domain ("https://example.com").
     top_level_site: []const u8,
 
-    /// Whether the cookie's frame had an ancestor cross-site to
-    /// `top_level_site` (Chromium's CookiePartitionKey ancestor chain bit,
+    /// Whether the use of the cookie was cross-site to `top_level_site`, by its
+    /// own URL or by a frame above it (Chromium's CookiePartitionKey ancestor chain bit,
     /// part of the key: two cookies whose keys differ only here are two
     /// cookies - net/cookies/cookie_partition_key.h operator==).
     has_cross_site_ancestor: bool = false,

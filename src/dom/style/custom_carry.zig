@@ -119,10 +119,15 @@ pub const Job = struct {
         self.carried += 1;
     }
 
-    /// What `style`'s custom properties over `old` are over `new`: retained.
-    fn recordOf(self: *const Job, style: *const ComputedStyle, old: ?*CustomProperties, new: ?*CustomProperties) Allocator.Error!?*CustomProperties {
+    /// What `style`'s custom properties over `old` are over `new`: retained. Most
+    /// elements have their parent's, and are done here.
+    inline fn recordOf(self: *const Job, style: *const ComputedStyle, old: ?*CustomProperties, new: ?*CustomProperties) Allocator.Error!?*CustomProperties {
+        return if (style.custom == old) retained(new) else self.ownRecordOf(style, old, new);
+    }
+
+    noinline fn ownRecordOf(self: *const Job, style: *const ComputedStyle, old: ?*CustomProperties, new: ?*CustomProperties) Allocator.Error!?*CustomProperties {
         const has = style.custom;
-        return if (has == old or CustomProperties.eql(has, old)) retained(new) else try self.over(new, has.?, old);
+        return if (CustomProperties.eql(has, old)) retained(new) else try self.over(new, has.?, old);
     }
 
     /// The walk is over: lets go of `given`.

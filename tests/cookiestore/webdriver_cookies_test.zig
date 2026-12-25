@@ -41,23 +41,23 @@ test "associated cookies: the HTTP API's selection - HttpOnly included, other ho
     var buffer: [128]u8 = undefined;
     // An https document at /cookies/: every cookie of its host whose path it
     // path-matches, HttpOnly and SameSite=Strict included (no same-site filter).
-    var https = try cookiestore.webdriverAssociatedCookies(&jar, "https://web-platform.test:8443/cookies/attributes/x.html", null);
+    var https = try cookiestore.webdriverAssociatedCookies(&jar, "https://web-platform.test:8443/cookies/attributes/x.html", null, null);
     defer freeAll(&https);
     try std.testing.expectEqualStrings("plain,hidden,safe,lax", names(https.items, &buffer));
 
     // An http document: no Secure cookie.
-    var http = try cookiestore.webdriverAssociatedCookies(&jar, "http://web-platform.test:8000/cookies/sub/page.html", null);
+    var http = try cookiestore.webdriverAssociatedCookies(&jar, "http://web-platform.test:8000/cookies/sub/page.html", null, null);
     defer freeAll(&http);
     try std.testing.expectEqualStrings("deep,plain,hidden,lax", names(http.items, &buffer));
 
     // By name.
-    var one = try cookiestore.webdriverAssociatedCookies(&jar, "https://web-platform.test/", "hidden");
+    var one = try cookiestore.webdriverAssociatedCookies(&jar, "https://web-platform.test/", "hidden", null);
     defer freeAll(&one);
     try std.testing.expectEqual(@as(usize, 1), one.items.len);
     try std.testing.expect(one.items[0].http_only);
 
     // A URL cookies are not kept for has none.
-    var none = try cookiestore.webdriverAssociatedCookies(&jar, "about:blank", null);
+    var none = try cookiestore.webdriverAssociatedCookies(&jar, "about:blank", null, null);
     defer freeAll(&none);
     try std.testing.expectEqual(@as(usize, 0), none.items.len);
 }
@@ -82,14 +82,14 @@ test "delete cookies: expires the document's associated cookies, by name or all,
     _ = try cookiestore.parseAndStoreCookie(std.testing.allocator, &jar, "d=4; Path=/", "/", .{ .is_secure = true, .host = "www1.web-platform.test", .http_only_allowed = true });
 
     const url = "https://web-platform.test/cookies/x.html";
-    try std.testing.expectEqual(@as(usize, 1), cookiestore.webdriverDeleteCookies(&jar, url, "b"));
+    try std.testing.expectEqual(@as(usize, 1), cookiestore.webdriverDeleteCookies(&jar, url, "b", null));
     try std.testing.expectEqual(@as(usize, 1), recorder.deleted);
 
     // All of them: only those associated with the document go.
-    try std.testing.expectEqual(@as(usize, 1), cookiestore.webdriverDeleteCookies(&jar, url, null));
+    try std.testing.expectEqual(@as(usize, 1), cookiestore.webdriverDeleteCookies(&jar, url, null, null));
     try std.testing.expectEqual(@as(usize, 2), recorder.deleted);
     var buffer: [64]u8 = undefined;
-    var left = try cookiestore.webdriverAssociatedCookies(&jar, "https://web-platform.test/elsewhere/", null);
+    var left = try cookiestore.webdriverAssociatedCookies(&jar, "https://web-platform.test/elsewhere/", null, null);
     defer freeAll(&left);
     try std.testing.expectEqualStrings("c", names(left.items, &buffer));
     try std.testing.expectEqual(@as(usize, 2), jar.count());

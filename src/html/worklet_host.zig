@@ -253,7 +253,7 @@ pub const GlobalScope = struct {
             self.allocator.free(entry.key_ptr.*);
         }
         self.module_map.deinit(self.allocator);
-        engine.destroyWorkletRealm(self.realm);
+        endRealm(self.realm);
         if (self.worklet) |worklet| worklet.forget(self);
         self.worklet = null;
     }
@@ -279,7 +279,9 @@ fn createGlobalScope(registry: *Registry, worklet: *Worklet, outside: runtime.Co
         // cross-origin isolation mode.
         .agent_cluster_cross_origin_isolated = @import("agent_clusters.zig").crossOriginIsolationMode(outside),
     });
-    errdefer engine.destroyWorkletRealm(made.realm);
+    errdefer endRealm(made.realm);
+    // It is of its owner's tab, whose time zone it has.
+    if (runtime.TabScope.ofRealm(outside)) |tab| made.realm.tab_scope = tab.retain();
     const scope = try registry.allocator.create(GlobalScope);
     errdefer registry.allocator.destroy(scope);
     scope.* = .{
@@ -295,6 +297,15 @@ fn createGlobalScope(registry: *Registry, worklet: *Worklet, outside: runtime.Co
     errdefer _ = registry.scopes.pop();
     try worklet.global_scopes.append(worklet.allocator, scope);
     return scope;
+}
+
+/// The engine ends the realm, which is of no tab then.
+fn endRealm(realm: runtime.Context) void {
+    if (realm.tab_scope) |tab| {
+        realm.tab_scope = null;
+        tab.release();
+    }
+    engine.destroyWorkletRealm(realm);
 }
 
 /// The realm exists and its global object does not yet: what the worklet's

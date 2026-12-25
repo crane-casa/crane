@@ -150,6 +150,11 @@ pub const DocumentRareData = struct {
     /// Empty for a document with no <use> tree.
     use_shadow: @import("svg_use_shadow.zig").DocumentState = .{},
 
+    /// The drawing whose boxes script asks for again and again, with what its
+    /// reads found (dom.svg_geometry `Drawing.begin`). None until an svg element
+    /// is read twice with nothing changed between the two.
+    drawing: @import("svg_geometry.zig").Kept = .{},
+
     /// Intersection Observer's IntersectionObserverTaskQueued flag ("Each
     /// document has an IntersectionObserverTaskQueued flag which is
     /// initialized to false"): a "notify intersection observers" task is
@@ -211,6 +216,7 @@ pub const DocumentRareData = struct {
         self.lazy_load_targets.deinit(allocator);
         self.smil.deinit(allocator);
         self.use_shadow.deinit(allocator);
+        self.drawing.deinit();
         if (self.counted_in) |memory| memory.sub(@sizeOf(DocumentRareData));
         allocator.destroy(self);
     }

@@ -3,8 +3,8 @@
 //!
 //! The rows are Chrome for Testing 160.0.8195.19's on Linux, asked over CDP for each
 //! key from each caret and selection (wpt-results/lanes/str652/995-evidence/
-//! chrome.txt, selects.txt). A line that a text area wraps is left out: Crane takes
-//! it for one line still.
+//! chrome.txt, selects.txt). The lines that a text area wraps are in
+//! str652_text_area_test.zig.
 
 const std = @import("std");
 const testing = std.testing;
@@ -40,7 +40,7 @@ fn press(page: helpers.Page, keyboard: *user_input.Keyboard, combination: []cons
 }
 
 const script =
-    \\document.body.innerHTML = '<input id=text><textarea id=area></textarea>';
+    \\document.body.innerHTML = '<input id=text><textarea id=area style="font-family: monospace"></textarea>';
     \\globalThis.put = (id, value, start, end, direction) => {
     \\  const field = document.getElementById(id);
     \\  field.value = value; field.focus(); field.setSelectionRange(start, end, direction);
@@ -126,6 +126,13 @@ fn column() !void {
     try page.run("document.getElementById('area').setSelectionRange(12, 12)");
     press(page, &keyboard, "ArrowDown");
     try harness.expectEval(page, "at('area')", "15-15 f");
+    // Also where that is the end of what the key had selected.
+    try page.run("put('area', 'a long line\\nab\\nanother one', 8, 8)");
+    press(page, &keyboard, "Shift+ArrowDown");
+    try harness.expectEval(page, "at('area')", "8-14 f");
+    try page.run("document.getElementById('area').setSelectionRange(14, 14)");
+    press(page, &keyboard, "ArrowDown");
+    try harness.expectEval(page, "at('area')", "17-17 f");
 }
 
 test "the up and down arrows keep the column that they came from, over a line that is shorter" {

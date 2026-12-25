@@ -1526,12 +1526,9 @@ fn roundedLength(value: f64) i32 {
     return @intFromFloat(std.math.clamp(@round(value), @as(f64, std.math.minInt(i32)), @as(f64, std.math.maxInt(i32))));
 }
 
-/// Getter for currentCSSZoom
-/// CSSOM View - Returns current CSS zoom level
-/// Returns 1.0 (no zoom) for non-rendered elements
+/// CSSOM View 7 currentCSSZoom: "the effective zoom of the element, or 1.0 if the element isn't being rendered".
 pub fn get_currentCSSZoom(instance: *runtime.Instance) anyerror!f64 {
-    _ = instance;
-    return 1.0;
+    return dom.zoom.of(instance);
 }
 
 /// Setter for id: `id` reflects "id".

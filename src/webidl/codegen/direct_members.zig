@@ -218,7 +218,7 @@ pub const of_namespaces = [_]Entry{
 /// The static operations that the binding answers of the realm the call runs in and its argument, a list of objects (engines/v8
 /// direct_members.zig `answerOfList`; GitHub #927). The interface's impl declares `direct_static_<operation>`:
 ///
-///     fn (realm: runtime.Context, objects: []const *runtime.Instance) error{AskGeneric}!*runtime.Instance
+///     fn (realm: runtime.Context, objects: []const dom.WithState(State)) error{AskGeneric}!*runtime.Instance
 ///
 /// of an operation with one argument, a `sequence` of an interface, that makes the object it answers. `error.AskGeneric` is the generic
 /// callback's to answer, with nothing made, and so is every argument but an Array that iterates by default and holds a few objects of that
@@ -410,13 +410,14 @@ pub const entries = [_]Entry{
     of("HTMLFieldSetElement", &.{"form"}) ++
     of("HTMLFormElement", &.{"action"}) ++
     of("Slottable", &.{"assignedSlot"}) ++
-    of("HTMLInputElement", &.{ "form", "selectionStart", "selectionEnd" }) ++
+    of("HTMLInputElement", &.{ "form", "selectionStart", "selectionEnd", "willValidate", "checkValidity", "validationMessage" }) ++
     of("HTMLObjectElement", &.{"form"}) ++
     of("HTMLOptionElement", &.{ "form", "label", "selected", "value", "text", "index" }) ++
     of("HTMLOutputElement", &.{"form"}) ++
     of("HTMLOptionsCollection", &.{"length"}) ++
-    of("HTMLSelectElement", &.{ "form", "type", "length", "selectedIndex", "value", "item" }) ++
-    of("HTMLTextAreaElement", &.{ "form", "type", "value", "textLength", "selectionStart", "selectionEnd" }) ++
+    of("HTMLSelectElement", &.{ "form", "type", "length", "selectedIndex", "value", "item", "willValidate", "checkValidity", "validationMessage" }) ++
+    of("HTMLTextAreaElement", &.{ "form", "type", "value", "textLength", "selectionStart", "selectionEnd", "willValidate", "checkValidity", "validationMessage" }) ++
+    of("ValidityState", &.{ "valueMissing", "typeMismatch", "patternMismatch", "tooLong", "tooShort", "rangeUnderflow", "rangeOverflow", "stepMismatch", "badInput", "customError", "valid" }) ++
     // What it reads of a node and of the parts of a tree beside its elements.
     of("Node", &.{ "baseURI", "isEqualNode" }) ++
     of("Attr", &.{ "namespaceURI", "prefix", "localName", "name", "value", "ownerElement" }) ++

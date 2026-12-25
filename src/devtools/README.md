@@ -161,6 +161,13 @@ answered: the session ended). It is a copyable value holding a reference to the 
 answer after the session ended is dropped. An async handler that returns an error must not have
 answered or kept its reply.
 
+## The caches (domains/network.zig)
+
+- Network.clearBrowserCache runs on a page session's Browser thread and empties the network context
+  of its browser context (`NetworkContext.clearCaches`): the HTTP cache, on a profile's disk too,
+  with the responses on their way doomed, and the preflights that are remembered. It is what Chrome
+  160 asks the server for again. The browser session does not know it, as in Chrome.
+
 ## PageSession (page_session.zig)
 
 On the Browser thread. `browser`, `tab` (the top-level BrowsingContext id), `target_id` (= the
