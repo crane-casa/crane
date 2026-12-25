@@ -251,18 +251,25 @@ pub fn startRecordingTaskTimeIfNeeded(settings: runtime.Context) ?PseudoTask {
     return .{ .document = same_object.Link.to(document) };
 }
 
-/// An input event the user agent dispatched (src/html/user_input.zig), timed
-/// as the task it is: for its end, "record task end time" given its
-/// document.
-pub const InputTask = struct {
+/// A task that is given its document as it runs - an input event that the
+/// user agent dispatched (src/html/user_input.zig), a document that a
+/// navigation made - timed as the task it is: for its end, "record task end
+/// time" given its document.
+pub const DocumentTask = struct {
     document: same_object.Link,
     /// Long Tasks' part: null inside another task.
     timed: ?*long_tasks.Current,
 };
 
-/// HTML 8.1.7.3 step 2.4 for an input event: "record task start time" given
-/// the unsafe shared current time and `document`, the hit target's node
-/// document. The user agent queues each input event as a task of its own on
+/// HTML 8.1.7.3 step 2.4 for a task that the event loop does not know the
+/// document of: "record task start time" given the unsafe shared current
+/// time and `document`. Such a task is an input event's, whose document is
+/// the hit target's node document, and the one in which a navigation makes
+/// its document and parses what of it has come (html.scripted_parser
+/// `parseHTMLWithScripting`, HTMLIFrameElement `parseXmlForIframe`; GitHub
+/// #1212).
+///
+/// The user agent queues each input event as a task of its own on
 /// the user interaction task source, owned by the target's document, so the
 /// event's time is one of its frame's task durations - also while an
 /// earlier task's frame waits for its rendering update, when the
@@ -275,7 +282,7 @@ pub const InputTask = struct {
 /// time is being recorded already runs it (an embedder that dispatches
 /// input from inside a timed task): that task's time is the event's, and a
 /// second span would count it twice.
-pub fn beginInputTask(document: *Instance) ?InputTask {
+pub fn beginDocumentTask(document: *Instance) ?DocumentTask {
     if (frame_timing.relevantFrameTimingInfo(document)) |found| {
         if (found.info().task_open) return null;
     }
@@ -284,10 +291,10 @@ pub fn beginInputTask(document: *Instance) ?InputTask {
     return .{ .document = same_object.Link.to(document), .timed = long_tasks.inputBegins(document, now) };
 }
 
-/// HTML 8.1.7.3 step 4.4 for the input task `beginInputTask` began: "record
+/// HTML 8.1.7.3 step 4.4 for the task `beginDocumentTask` began: "record
 /// task end time" given the unsafe shared current time and its document.
-/// Nothing for null, or a document the event destroyed.
-pub fn endInputTask(task: ?InputTask) void {
+/// Nothing for null, or a document that went in the task.
+pub fn endDocumentTask(task: ?DocumentTask) void {
     const t = task orelse return;
     defer long_tasks.over(t.timed);
     if (!t.document.isLive()) return;

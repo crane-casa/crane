@@ -549,7 +549,7 @@ const Run = struct {
                 if (state.rule != @intFromPtr(w.rule) or state.built_generation != self.event.generation or
                     !std.mem.eql(u8, state.default_easing, easing_text) or state.default_composite != composite)
                 {
-                    var list = try buildKeyframes(self.allocator, w.rule, easing_text, composite);
+                    var list = try buildKeyframes(self.allocator, w.rule, self.element, easing_text, composite);
                     errdefer list.deinit(self.allocator);
                     const owned_easing = try self.allocator.dupe(u8, easing_text);
                     e.keyframes.deinit(self.allocator);
@@ -600,7 +600,7 @@ const Run = struct {
         var easing_owned = true;
         defer if (easing_owned) allocator.free(easing_text);
         const composite = self.lists.composite(index);
-        var list = try buildKeyframes(allocator, w.rule, easing_text, composite);
+        var list = try buildKeyframes(allocator, w.rule, element, easing_text, composite);
         var list_owned = true;
         defer if (list_owned) list.deinit(allocator);
 
@@ -882,9 +882,10 @@ fn blockTiming(allocator: Allocator, block: *const css.declarations.DeclarationB
 }
 
 /// CSS Animations 2 3.2 "processing keyframes" for the @keyframes rule
-/// `rule`, with the animation's `default_easing` (animation-timing-function,
-/// serialized) and `default_composite` (animation-composition). OWNED.
-pub fn buildKeyframes(allocator: Allocator, rule: *const Rule, default_easing: []const u8, default_composite: keyframes_mod.CompositeOrAuto) Allocator.Error!keyframes_mod.List {
+/// `rule` on `element`, with the animation's `default_easing`
+/// (animation-timing-function, serialized) and `default_composite`
+/// (animation-composition). OWNED.
+fn buildKeyframes(allocator: Allocator, rule: *const Rule, element: *runtime.Instance, default_easing: []const u8, default_composite: keyframes_mod.CompositeOrAuto) Allocator.Error!keyframes_mod.List {
     var groups: std.ArrayListUnmanaged(Group) = .empty;
     defer {
         for (groups.items) |*g| g.deinit(allocator);
@@ -948,9 +949,9 @@ pub fn buildKeyframes(allocator: Allocator, rule: *const Rule, default_easing: [
     // effect stack samples the underlying value, getKeyframes() reports the
     // computed value. Both are found or made before the groups move.
     var initial = try generatedFrame(allocator, groups.items, animated.items, 0, default_easing, default_composite);
-    defer if (initial) |*f| deinitFrame(allocator, f);
+    defer if (initial) |*f| f.deinit(allocator);
     var final = try generatedFrame(allocator, groups.items, animated.items, 1, default_easing, default_composite);
-    defer if (final) |*f| deinitFrame(allocator, f);
+    defer if (final) |*f| f.deinit(allocator);
 
     try list.frames.ensureTotalCapacity(allocator, groups.items.len + 2);
     for (groups.items) |*g| {
@@ -980,16 +981,8 @@ pub fn buildKeyframes(allocator: Allocator, rule: *const Rule, default_easing: [
             return a.computed_offset < b.computed_offset;
         }
     }.lessThan);
+    try list.resolve(allocator, .{ .node = element, .sheet = rule.sheet() });
     return list;
-}
-
-fn deinitFrame(allocator: Allocator, frame: *keyframes_mod.Keyframe) void {
-    frame.easing.deinit(allocator);
-    for (frame.properties.items) |p| {
-        allocator.free(p.name);
-        allocator.free(p.value);
-    }
-    frame.properties.deinit(allocator);
 }
 
 /// The generated keyframe at `offset` (0 or 1): "find or create" one with
@@ -1016,7 +1009,7 @@ fn generatedFrame(allocator: Allocator, groups: []Group, animated: []const []con
     }
     // "Create" it.
     var frame: keyframes_mod.Keyframe = .{ .offset = offset, .computed_offset = offset, .composite = default_composite };
-    errdefer deinitFrame(allocator, &frame);
+    errdefer frame.deinit(allocator);
     frame.easing = try parseEasing(allocator, default_easing, "ease");
     for (missing.items) |name| {
         const owned_name = try allocator.dupe(u8, name);
@@ -1065,6 +1058,7 @@ pub fn keyframesForScript(effect: *const model.Effect) Allocator.Error!?keyframe
     defer if (base_hold) |held| held.release();
     const base = if (base_hold) |held| held.style else null;
     for (list.frames.items) |*frame| {
+        frame.changed();
         var i: usize = 0;
         while (i < frame.properties.items.len) {
             const p = &frame.properties.items[i];

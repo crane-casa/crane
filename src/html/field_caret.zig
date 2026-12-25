@@ -215,7 +215,7 @@ pub fn focused(field: *Instance) void {
     if (!has_layout) return;
     const selection = dom.form_controls.editorSelection(field) orelse return;
     // At the start of a text that is not scrolled, which it is in most fields.
-    if (selection.start == 0 and std.meta.eql(layout_reads.scrollPosition(field), .{})) return;
+    if (selection.start == 0 and layout_reads.isAtItsStart(field)) return;
     bringInto(field, .if_needed);
 }
 

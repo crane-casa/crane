@@ -61,6 +61,8 @@ pub const MockBackend = backend.MockBackend;
 pub const HttpVersion = backend.HttpVersion;
 pub const TlsVersion = backend.TlsVersion;
 pub const ProxyConfig = backend.ProxyConfig;
+/// NetworkContext.proxyPassword's.
+pub const ProxyPassword = @import("auth_entries.zig").Credentials;
 pub const CertVerifyOptions = backend.CertVerifyOptions;
 pub const ConnectionTimingInfo = backend.ConnectionTimingInfo;
 

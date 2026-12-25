@@ -294,6 +294,8 @@ pub const Site = struct {
             while (!self.stopping.load(.acquire)) std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake) catch {};
             return;
         }
+        // `/gone.js`: the connection ends with no answer.
+        if (std.mem.eql(u8, path, "/gone.js")) return;
         // `/redirect?<path>`: a 302 to that path.
         if (std.mem.eql(u8, path, "/redirect") and path.len < target.len) {
             var redirect_output: [1024]u8 = undefined;

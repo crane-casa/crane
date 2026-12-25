@@ -191,23 +191,26 @@ fn current(registry: *registry_mod.Registry) ?*TargetIndex {
     return index;
 }
 
-/// The elements that an effect applies to now, in every document of the tab whose realm `realm` is; null where there is none.
-pub fn targetsIn(realm: runtime.Context) ?Targets {
+/// Goes over the effects that apply now to an element, of any document of the tab whose realm `realm` is, and that `asks` says
+/// yes to; null where the tab has no animation. No index is made to know them, and between two of them a style may be resolved.
+pub fn applying(realm: runtime.Context, asks: *const fn (*model.Effect) bool) ?Applying {
     const registry = registry_mod.of(realm) orelse return null;
     if (registry.animations.items.len == 0) return null;
-    const index = current(registry) orelse return null;
-    return .{ .keys = index.map.keyIterator() };
+    return .{ .registry = registry, .asks = asks };
 }
 
-/// `targetsIn`'s: nothing may ask for a style that an animation has a part in between two of them but of the same frame's
-/// values.
-pub const Targets = struct {
-    keys: std.AutoHashMapUnmanaged(TargetIndex.Key, std.ArrayListUnmanaged(model.Link)).KeyIterator,
+pub const Applying = struct {
+    registry: *registry_mod.Registry,
+    asks: *const fn (*model.Effect) bool,
+    at: usize = 0,
 
-    pub fn next(self: *Targets) ?*runtime.Instance {
-        while (self.keys.next()) |key| {
-            const element: *runtime.Instance = @ptrFromInt(key.address);
-            if (runtime.SlabAllocator.generationOf(element) == key.generation) return element;
+    pub fn next(self: *Applying) ?*model.Effect {
+        while (self.at < self.registry.animations.items.len) {
+            const link = self.registry.animations.items[self.at];
+            self.at += 1;
+            const animation = hooks.animationOf(link.get() orelse continue) orelse continue;
+            const effect = animation.effectModel() orelse continue;
+            if (self.asks(effect) and applies(self.registry, animation, effect)) return effect;
         }
         return null;
     }
@@ -728,11 +731,10 @@ fn applyEffect(allocator: Allocator, effect: *model.Effect, base: *const Compute
     defer releaseCustoms(allocator, &computed_customs);
     for (effect.keyframes.frames.items, 0..) |*frame, frame_index| {
         if (frame.properties.items.len == 0) continue;
-        var block = try keyframes_mod.declarationBlock(allocator, frame);
-        defer block.deinit();
+        const block = try frame.declarations(effect.allocator);
         if (block.entries.items.len == 0) continue;
-        if (!roundDeclares(&block, round)) continue;
-        const style = try cascader.cascadeAbove(cascader.context, under, &block, effect.tree_scope);
+        if (!roundDeclares(block, round)) continue;
+        const style = try cascader.cascadeAbove(cascader.context, under, block, effect.tree_scope);
         defer style.destroy();
         for (block.entries.items) |*entry| {
             if (entry.* == .custom) {

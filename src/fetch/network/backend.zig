@@ -345,6 +345,10 @@ pub const NetworkError = error{
     /// CURLE_GOT_NOTHING; Chromium's ERR_EMPTY_RESPONSE). Retried, and
     /// failed over, exactly as ConnectionReset, which it was before.
     EmptyResponse,
+    /// The proxy answered CONNECT and opened no tunnel to the https: site
+    /// (Chromium's ERR_TUNNEL_CONNECTION_FAILED). Not sent again, and no
+    /// other proxy is asked: this one answered.
+    TunnelFailed,
     /// The connection closed before the body its Content-Length announced
     /// was in (libcurl's CURLE_PARTIAL_FILE; Chromium's
     /// ERR_CONTENT_LENGTH_MISMATCH).

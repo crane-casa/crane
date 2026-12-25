@@ -114,6 +114,9 @@ pub const WebSocketTransport = struct {
     /// The proxy the handshake goes through: the client's Browser's for the
     /// URL (BORROWED, as the user agent). Null: the system's.
     proxy: ?fetch.network.ProxyConfig = null,
+    /// The password that the proxy took from a request before (Fetch's
+    /// proxy-authentication entry). OWNED.
+    proxy_password: ?fetch.network.ProxyPassword = null,
 
     const Self = @This();
 
@@ -184,6 +187,7 @@ pub const WebSocketTransport = struct {
         errdefer if (origin_copy) |o| allocator.free(o);
         const site_copy: ?[]const u8 = if (options.client_top_level_site) |site| try allocator.dupe(u8, site) else null;
         errdefer if (site_copy) |site| allocator.free(site);
+        const proxy_password = if (options.network) |network| try network.proxyPassword(allocator, url) else null;
 
         self.* = .{
             .allocator = allocator,
@@ -196,6 +200,7 @@ pub const WebSocketTransport = struct {
             .client_top_level_site = site_copy,
             .user_agent = if (options.network) |network| network.userAgent() else null,
             .proxy = if (options.network) |network| network.proxyFor(url) else null,
+            .proxy_password = proxy_password,
         };
 
         return self;
@@ -219,6 +224,7 @@ pub const WebSocketTransport = struct {
             self.allocator.free(o);
         }
         if (self.client_top_level_site) |site| self.allocator.free(site);
+        if (self.proxy_password) |kept| kept.deinit(self.allocator);
 
         self.allocator.free(self.url);
         self.allocator.destroy(self);
@@ -293,6 +299,8 @@ pub const WebSocketTransport = struct {
             count += 1;
         }
         const proxy = self.proxy;
+        const username = if (self.proxy_password) |kept| kept.username else if (proxy) |p| p.username else null;
+        const password = if (self.proxy_password) |kept| kept.password else if (proxy) |p| p.password else null;
         self.handle = try platform.openWebSocket(self.allocator, &.{
             .url = .from(self.url),
             .headers = .from(headers[0..count]),
@@ -303,12 +311,12 @@ pub const WebSocketTransport = struct {
                 .ca_bundle_path = .from(self.cert_options.ca_bundle_path orelse ""),
                 .has_ca_bundle = self.cert_options.ca_bundle_path != null,
                 .trust_store = self.cert_options.trust,
-                .proxy_has_credentials = if (proxy) |p| p.username != null and p.password != null else false,
+                .proxy_has_credentials = username != null and password != null,
                 .has_no_proxy = if (proxy) |p| p.no_proxy != null else false,
                 .has_proxy = proxy != null,
                 .proxy_url = .from(if (proxy) |p| p.url else ""),
-                .proxy_username = .from(if (proxy) |p| p.username orelse "" else ""),
-                .proxy_password = .from(if (proxy) |p| p.password orelse "" else ""),
+                .proxy_username = .from(username orelse ""),
+                .proxy_password = .from(password orelse ""),
                 .no_proxy = .from(if (proxy) |p| p.no_proxy orelse "" else ""),
             },
         });

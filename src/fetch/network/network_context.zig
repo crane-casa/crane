@@ -65,6 +65,7 @@ const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const log = std.log.scoped(.network_context);
 const backend = @import("backend.zig");
+const auth = @import("auth_entries.zig");
 const proxy_rules = @import("proxy_rules.zig");
 const platform = @import("platform");
 const user_agent = @import("../internal/user_agent.zig");
@@ -158,7 +159,7 @@ pub const NetworkContext = struct {
     /// cache locks itself. Null: none (a context a test makes, or a cap of
     /// 0) - every request bypasses it.
     http_cache: ?*HttpCache = null,
-    auth_entries: @import("auth_entries.zig").AuthEntries,
+    auth_entries: auth.AuthEntries,
     /// What clears the Browser's site data for a response's
     /// `Clear-Site-Data` header (Clear Site Data 4.2; Chromium's
     /// NetworkContextClient::OnClearSiteData): set by the Browser before any
@@ -579,6 +580,39 @@ pub const NetworkContext = struct {
     /// HTML navigator.appVersion for this Browser's user agent string.
     pub fn appVersion(self: *const NetworkContext) []const u8 {
         return user_agent.appVersionOf(self.userAgent());
+    }
+
+    /// Where `auth_entries` keeps the proxies' passwords: a proxy is the whole
+    /// context's, whichever site's page goes through it (Chromium's
+    /// HttpAuthCache keeps an AUTH_PROXY entry with no partition and no path).
+    /// No site's partition starts so.
+    const proxy_partition = "\x00proxy";
+
+    /// The proxy of a request to `url` as `auth_entries` names it; null when it
+    /// goes to its site directly.
+    fn proxyName(self: *const NetworkContext, url: []const u8) ?[]const u8 {
+        const proxy = self.proxyFor(url) orelse return "the system's";
+        return if (proxy.url.len == 0) null else proxy.url;
+    }
+
+    /// The username and password that the proxy of a request to `url` took:
+    /// Fetch's proxy-authentication entry (HTTP-network-or-cache fetch steps
+    /// 8.22 and 16.4), which goes with every request to the proxy from then on,
+    /// a worker's too, for which nobody can be asked. OWNED; null without one.
+    pub fn proxyPassword(self: *NetworkContext, allocator: Allocator, url: []const u8) Allocator.Error!?auth.Credentials {
+        if (self.auth_entries.isEmpty()) return null;
+        return self.auth_entries.lookup(allocator, proxy_partition, self.proxyName(url) orelse return null, "/");
+    }
+
+    /// Whoever was asked for the password of `url`'s proxy gave this one.
+    pub fn keepProxyPassword(self: *NetworkContext, url: []const u8, username: []const u8, password: []const u8) void {
+        // Not kept for want of memory: it is asked for again.
+        self.auth_entries.put(proxy_partition, self.proxyName(url) orelse return, "", "/", username, password) catch {};
+    }
+
+    /// `url`'s proxy refused this one.
+    pub fn forgetProxyPassword(self: *NetworkContext, url: []const u8, username: []const u8, password: []const u8) void {
+        self.auth_entries.removeMatching(proxy_partition, self.proxyName(url) orelse return, "", username, password);
     }
 
     /// The proxy a request to `url` goes through: null for the system's

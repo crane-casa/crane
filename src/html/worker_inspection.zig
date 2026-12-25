@@ -35,7 +35,8 @@ const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 const WorkerLink = @import("worker_link.zig").WorkerLink;
 const HostOverrides = @import("html_core").window.host_overrides.HostOverrides;
-const AgentFetches = @import("fetch").algorithms.AgentFetches;
+const fetch = @import("fetch");
+const AgentFetches = fetch.algorithms.AgentFetches;
 
 /// The kinds of worker DevTools shows as targets.
 pub const Kind = enum { dedicated, shared, service };
@@ -56,9 +57,58 @@ pub const Overrides = struct {
     allocator: Allocator,
 };
 
+/// The id of a worker's target, which is its script's request's as well.
+pub const TargetId = [32]u8;
+
+/// A dedicated or a shared worker's script, as the thread that makes the
+/// worker asks for it: before the worker has a thread of its own, so what the
+/// owner's sessions hear of the request comes before anything that the
+/// worker's own sessions hear of its script. Chrome's browser process tells
+/// the owner in the same place (WorkerScriptFetcher,
+/// devtools_instrumentation::OnWorkerMainScriptRequestWillBeSent).
+pub const Asked = struct {
+    /// The owner Window's top-level traversable's id and its own navigable's.
+    tab: u64,
+    frame: u64,
+    /// The owner worker's relay id (`Relay.id`); 0 when the owner is a Window.
+    parent: u64,
+    /// The owner Window's Browser's network: where its DevTools is found.
+    network: ?*const fetch.network.NetworkContext,
+    url: []const u8,
+    /// Its request; null for a data: or a blob: URL, whose text comes with
+    /// the start.
+    request: ?*const fetch.internal.InternalRequest,
+};
+
+/// A worker's script as its thread has it, about to run it - or to end,
+/// because its response is none that a worker can run.
+pub const Script = struct {
+    /// The URL it runs at: its response's, after redirects.
+    url: []const u8,
+    /// Its text: a script's in UTF-8, or the bytes of a response that is no
+    /// script. BORROWED until the worker is let go (`Relay.holding`).
+    text: []const u8,
+    /// Its MIME type, for a script whose response no observer saw: one that
+    /// came with the start.
+    mime_type: []const u8 = "text/javascript",
+    /// Its response had a status that is no success: the worker never runs.
+    failed: bool = false,
+    /// Whether it was asked for on this start. An installed service worker
+    /// starts again with the script it has, and nobody is told of it.
+    fetched: bool = true,
+};
+
 /// What a worker tells DevTools as its thread starts.
 pub const Opening = struct {
     kind: Kind,
+    /// The id its target takes: what its script was asked for with (`Asked`).
+    /// Null for a service worker, and for a worker that started while no
+    /// DevTools was there: a new one.
+    target: ?TargetId = null,
+    /// A Window owner's Browser's network (`Asked.network`): where its DevTools
+    /// hears of a script that never came. Null for a nested and a service
+    /// worker. The Browser's memory, which only a task of its own loop reads.
+    network: ?*fetch.network.NetworkContext = null,
     /// The URL the worker was made with: its script request's URL. BORROWED
     /// for the call.
     script_url: []const u8,
@@ -109,6 +159,9 @@ pub const Door = struct {
     pub const VTable = struct {
         retain: *const fn (ptr: *anyopaque) void,
         release: *const fn (ptr: *anyopaque) void,
+        /// On the thread that makes a worker, before the worker's starts: its
+        /// script is asked for. The id that the worker opens with.
+        asked: *const fn (ptr: *anyopaque, asked: Asked) TargetId,
         /// On the worker's thread, as it starts: the worker's relay (the
         /// caller's reference), or null - DevTools has gone, or there was no
         /// memory: the worker runs as it would with no DevTools.
@@ -127,11 +180,16 @@ pub const Relay = struct {
         id: *const fn (ptr: *anyopaque) u64,
         /// The worker's inspector channel. BORROWED for the relay's life.
         channel: *const fn (ptr: *anyopaque) *runtime.TaskSink,
-        /// On the worker's thread: its script, at `url`, is about to run.
-        /// Whether the worker is held: a session asked to wait for the
-        /// debugger, and the worker runs only its inspector channel's tasks
-        /// until `holding` answers false or it is closing.
-        starting: *const fn (ptr: *anyopaque, url: []const u8) bool,
+        /// On the worker's thread: it has its realm, BORROWED until `ending`
+        /// as `name`, the worker's, and `url`, which its script runs at, are.
+        /// A session can run script in it from now on.
+        realm_made: *const fn (ptr: *anyopaque, realm: runtime.Context, name: []const u8, url: []const u8) void,
+        /// On the worker's thread: its script is about to run, or its
+        /// response is none that can. Whether the worker is held: a session
+        /// asked to wait for the debugger, and the worker runs only its
+        /// inspector channel's tasks until `holding` answers false or it is
+        /// closing.
+        starting: *const fn (ptr: *anyopaque, script: Script) bool,
         /// On the worker's thread: whether it still waits for the debugger.
         holding: *const fn (ptr: *anyopaque) bool,
         /// On the worker's thread: its main script has been evaluated
@@ -155,8 +213,12 @@ pub const Relay = struct {
         return self.vtable.channel(self.ptr);
     }
 
-    pub fn starting(self: Relay, url: []const u8) bool {
-        return self.vtable.starting(self.ptr, url);
+    pub fn realmMade(self: Relay, realm: runtime.Context, name: []const u8, url: []const u8) void {
+        self.vtable.realm_made(self.ptr, realm, name, url);
+    }
+
+    pub fn starting(self: Relay, script: Script) bool {
+        return self.vtable.starting(self.ptr, script);
     }
 
     pub fn holding(self: Relay) bool {
@@ -210,6 +272,18 @@ pub const Slot = struct {
         self.door = null;
         std.Io.Threaded.mutexUnlock(&self.mutex);
         if (old) |d| d.vtable.release(d.ptr);
+    }
+
+    /// On the thread that makes a worker which will open on `scope`: its
+    /// script is asked for. The id its target will have, or null with no
+    /// DevTools installed there.
+    pub fn askedFor(scope: ?*runtime.BrowserScope, asked: Asked) ?TargetId {
+        const s = scope orelse return null;
+        const self = s.existing(Slot) orelse return null;
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        const door = self.door orelse return null;
+        return door.vtable.asked(door.ptr, asked);
     }
 
     /// On a worker's thread, as it starts: its relay, if DevTools is

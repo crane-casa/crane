@@ -238,6 +238,8 @@ fn start(manager: *Manager, values: *const manager_mod.WorkerStart) anyerror!man
     const partition = html_core.web_storage.StorageKey.parse(values.storage_key);
     var thread_start: worker_host.ServiceWorkerStart = .{
         .source = values.source,
+        .source_type = values.source_type,
+        .script_is_new = values.script_is_new,
         .script_url = values.script_url,
         .worker_type = switch (values.worker_type) {
             .classic => .classic,

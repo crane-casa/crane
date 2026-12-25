@@ -151,8 +151,13 @@ pub const Target = struct {
     /// (`navigated`): before it, Chrome reports the title "" - and a new
     /// tab's tab target the URL "" (vue-e2e protocol log l.2-18, l.103).
     committed: bool = false,
+    /// The page target of the tab whose page opened this one, while it is
+    /// there, and the frame whose document did (GitHub #1257).
     opener: ?ids.Token = null,
-    opened_by_page: bool = false,
+    opener_frame: ?ids.Token = null,
+    /// It can reach who opened it, as `window.opener` in it: not from a link
+    /// with target=_blank, nor with noopener. As it was when it was opened.
+    has_opener: bool = false,
     /// The tab target of a page target, the page target of a tab target.
     partner: ?*Target = null,
     /// The window it is shown in (one per tab).
@@ -416,7 +421,8 @@ pub fn targetInfo(target: *const Target) protocol.Target.TargetInfo {
         .parentId = if (target.parent_id) |*p| p.slice() else null,
         .parentFrameId = if (target.parent_frame_id) |*p| p.slice() else null,
         .openerId = if (target.opener) |*o| o.slice() else null,
-        .canAccessOpener = target.opener != null and target.opened_by_page,
+        .openerFrameId = if (target.opener_frame) |*f| f.slice() else null,
+        .canAccessOpener = target.opener != null and target.has_opener,
         .browserContextId = target.context.id.slice(),
     };
 }
