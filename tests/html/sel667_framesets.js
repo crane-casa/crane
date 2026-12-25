@@ -153,7 +153,8 @@ globalThis.framesets = (rows = frameRows) => {
   for (const [, set, expected] of rows) { const frame = framesOf(set), said = framesAt(frame); frame.remove(); if (said !== expected) off.push(`${set}: ${said} for ${expected}`); }
   return off.length ? off.join('\n') : 'ok';
 };
-// What the frames' windows hear of when their set or the page changes, and how wide they are then.
+// What the frames' windows hear of when their set or the page changes, and how wide they are then. (In Chrome they hear at first of the size that they are made
+// with, and nothing where the rows are taken away, which leaves them as they were.)
 globalThis.frameSteps = async () => {
   const frame = framesOf('<frameset cols="100,*"><frame><frame></frameset>'), there = frame.contentDocument, set = there.querySelector('frameset'), steps = [];
   const windows = [...there.querySelectorAll('frame')].map((f) => f.contentWindow); let heard = [];
