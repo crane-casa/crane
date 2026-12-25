@@ -742,15 +742,8 @@ pub const StyleEngine = struct {
         /// others, or any tree's sheet other rules: what was read of their selectors
         /// is of that build (`mentionsEpoch`).
         own_epoch: u64 = 0,
-        /// The document's face set: each unconditional @font-face of the
-        /// active sheets by key (`faceKey`: family, src and every
-        /// descriptor, with the base URL its src resolves against), with how
-        /// many sheets carry it - so a shadow tree's sheet that adds or
-        /// removes a copy of a face the document keeps is a change of that
-        /// tree alone ([ruling load119-27]). Keys owned; counted again at
-        /// every build that moves the generation (`recountFaces`).
-        face_counts: std.StringHashMapUnmanaged(u32) = .empty,
-        face_counts_valid: bool = false,
+        /// Moves where the document's own sheets have other @font-face rules after a build that kept the generation (`faceRulesEpoch`).
+        face_rules_epoch: u64 = 0,
         /// What the styles of the document name for their animations.
         animation_names: AnimationNames = .{},
         /// CSSOM View 4.2: the MediaQueryList objects whose document this
@@ -1092,8 +1085,6 @@ pub const StyleEngine = struct {
             if (self.view_transition_sheet) |contents| contents.destroy();
             self.changed.trees.deinit(allocator);
             self.adopting.deinit(allocator);
-            clearFaceCounts(&self.face_counts, allocator);
-            self.face_counts.deinit(allocator);
             self.animation_names.clear(allocator);
             if (self.preferred_set_name) |name| allocator.free(name);
             if (self.inspector_sheet) |record| record.unref();
@@ -1393,6 +1384,11 @@ pub const StyleEngine = struct {
     pub fn rulesEpoch(self: *const StyleEngine) u64 {
         const epoch: u64 = if (self.rare) |rare| rare.blocks_epoch else 0;
         return self.generation +% epoch;
+    }
+
+    /// What the document's @font-face rules are kept by (font_loading.zig `Set.reconcile`): a build after which they may be others moves it.
+    fn faceRulesEpoch(self: *const StyleEngine) u64 {
+        return self.generation +% if (self.rare) |rare| rare.face_rules_epoch else 0;
     }
 
     /// What the names in the sheets are kept by (`Rare.mentions`), and the
@@ -2213,7 +2209,7 @@ pub const StyleEngine = struct {
     fn resourcesChanged(self: *StyleEngine) void {
         const resources = self.resourceState() orelse return;
         resources.touchAll();
-        resources.invalidate();
+        resources.faceRulesMoved();
     }
 
     /// Styles of `document`, whose engine this is, may be others from here on
@@ -2358,7 +2354,7 @@ pub const StyleEngine = struct {
         if (instance_bridge.getNodeBase(document)) |base| if (base.node_type == NodeBase.DOCUMENT_NODE) {
             base.documentBits().styles_read = true;
         };
-        if (!scoped) self.sheetsRebuilt(active);
+        if (!scoped) self.sheetsRebuilt();
         // The net for sheets that join without addOwner (adopted and
         // constructed sheets): an active sheet that declares a transition or
         // an animation opens the gate.
@@ -2456,7 +2452,7 @@ pub const StyleEngine = struct {
         active.sheets_version = self.sheets_version;
         changed.clear(allocator);
         if (rules_go) rare.blocks_epoch +%= 1;
-        if (!scoped) self.sheetsRebuilt(active);
+        if (!scoped) self.sheetsRebuilt();
         if (builtin.mode == .debug) self.checkAgainstWhole(document, active);
         return true;
     }
@@ -2506,13 +2502,12 @@ pub const StyleEngine = struct {
         if (active.own_reported != whole.own_reported or active.scopes.unreported() != whole.scopes.unreported()) invariant.fail(@src(), "whether the sheets report their changes is not what it was");
     }
 
-    /// `active`, the sheets that were just built, may give any element another style,
+    /// The active sheets that were just built may give any element another style,
     /// and any text another font.
-    fn sheetsRebuilt(self: *StyleEngine, active: *const Active) void {
+    fn sheetsRebuilt(self: *StyleEngine) void {
         self.moveGeneration(.sheets_rebuilt);
         // Each says anew what it names.
         if (self.rare) |rare| rare.animation_names.clear(self.allocator);
-        self.recountFaces(active);
         self.resourcesChanged();
     }
 
@@ -2577,37 +2572,24 @@ pub const StyleEngine = struct {
     /// False - the generation moves, every cached style is keyed again - for
     /// a sheet that is another in more than that, a change of the document's
     /// layer order, an added or removed sheet with a global rule (@property
-    /// and the rest:
-    /// `localRules`; @font-face in a shadow tree only when the document's face
-    /// set changes, [ruling load119-27]) or with rules a subject cannot name, or a
+    /// and the rest: `localRules`) or with rules a subject cannot name, or a
     /// mark that cannot be made ([ruling load119-26]).
     fn restyleChanged(self: *StyleEngine, document: *runtime.Instance, old: *const Active, sheets: []const ActiveSheet, trees: []const TreeChange, edited: *EditedRules) bool {
         const rare = self.ensureRare() catch return false;
         var changed: std.ArrayList(*const Contents) = .empty;
         defer changed.deinit(self.allocator);
         if (!sameSheets(old.sheets.items, sheets)) {
-            if (!self.sheetDiff(old.sheets.items, sheets, &changed, null, edited)) return false;
+            if (!self.sheetDiff(old.sheets.items, sheets, &changed, true, edited)) return false;
         }
         var scope_changes: std.ArrayList(*const Contents) = .empty;
         defer scope_changes.deinit(self.allocator);
-        var faces: FaceDelta = .{};
-        defer faces.deinit(self.allocator);
         // Where each tree's part of them ends.
         var ends: std.ArrayList(usize) = .empty;
         defer ends.deinit(self.allocator);
         for (trees) |*tree| {
-            if (!self.sheetDiff(tree.old, tree.new, &scope_changes, &faces, edited)) return false;
+            if (!self.sheetDiff(tree.old, tree.new, &scope_changes, false, edited)) return false;
             ends.append(self.allocator, scope_changes.items.len) catch return false;
         }
-        // A face the document gains or loses: every style (Blink's
-        // StyleEngine::FontsNeedUpdate marks every element for recalc when
-        // its fonts change, core/css/style_engine.cc).
-        var net = faces.net(self.allocator) catch return false;
-        defer net.deinit(self.allocator);
-        // Its texts are looked at again too, whatever their styles are then.
-        if (net.count() != 0) self.resourcesChanged();
-        if (net.count() != 0 and !rare.face_counts_valid) countActiveFaces(rare, self.allocator, old);
-        if (!faceSetStays(rare, &net)) return false;
         const document_node = instance_bridge.getNodeBase(document) orelse return false;
         if (changed.items.len != 0 and !invalidation.invalidateRuleSubjects(self.allocator, document_node, changed.items)) return false;
         // The document's @keyframes are found from every tree. Of a name that no style has had there is no element to look for (GitHub #1318).
@@ -2624,7 +2606,15 @@ pub const StyleEngine = struct {
             } else true;
             if (!(if (narrow) invalidation.invalidateScopeSubjects(self.allocator, root, rules) else invalidation.invalidateShadowScope(root))) return false;
         };
-        applyFaceNet(rare, &net);
+        // A face gives no element another style: a style has the names of its families, and the lengths that a font measures are half an em whatever the font
+        // is (css.math_values; GitHub #1207). What the page shows may need it, which the next frame finds (GitHub #1332). Blink styles every element again
+        // (StyleEngine::FontsNeedUpdate), whose computed styles hold the font itself. (No face of a shadow tree's is the document's: `Set.reconcile`. A layout that
+        // measures with the faces themselves, GitHub #514, will have to hear of each that has loaded.)
+        for (changed.items) |contents| if (contents.font_rules.items.len != 0) {
+            rare.face_rules_epoch +%= 1;
+            if (self.resourceState()) |resources| resources.faceRulesMoved();
+            break;
+        };
         rare.rules_epoch +%= 1;
         rare.invalidation.pending = true;
         self.stylesStand();
@@ -2649,8 +2639,7 @@ pub const StyleEngine = struct {
     /// changed, or an added or removed sheet with a global rule. A removed sheet's
     /// contents are read only while its record still has them (a sheet edited
     /// since was rebuilt).
-    fn sheetDiff(self: *StyleEngine, was: []const ActiveSheet, now: []const ActiveSheet, changed: *std.ArrayList(*const Contents), faces: ?*FaceDelta, edited: *EditedRules) bool {
-        const document_tree = faces == null;
+    fn sheetDiff(self: *StyleEngine, was: []const ActiveSheet, now: []const ActiveSheet, changed: *std.ArrayList(*const Contents), document_tree: bool, edited: *EditedRules) bool {
         // Nearly always one sheet came, went or was edited among many that are as
         // they were: those before it and behind it are not looked for in each other.
         // (One that is among them too, listed twice, is one more in what is left.)
@@ -2695,7 +2684,7 @@ pub const StyleEngine = struct {
                     if (before.record.contents_version != before.contents_version) return false;
                     // A sheet that left is the removed sheets' (below).
                     if (sheetIn(new, before.record) == null) continue;
-                    if (!self.localRules(before, null, .removed)) return false;
+                    if (!localRules(before.contents)) return false;
                     changed.append(self.allocator, before.contents) catch return false;
                 }
             }
@@ -2703,7 +2692,7 @@ pub const StyleEngine = struct {
         for (old) |*before| {
             const after = sheetIn(new, before.record) orelse {
                 if (before.record.contents_version != before.contents_version) return false;
-                if (!self.localRules(before, faces, .removed)) return false;
+                if (!localRules(before.contents)) return false;
                 changed.append(self.allocator, before.contents) catch return false;
                 continue;
             };
@@ -2715,18 +2704,16 @@ pub const StyleEngine = struct {
         }
         for (new) |*after| {
             if (sheetIn(old, after.record) != null) continue;
-            if (!self.localRules(after, faces, .added)) return false;
+            if (!localRules(after.contents)) return false;
             changed.append(self.allocator, after.contents) catch return false;
         }
         return true;
     }
 
     /// Whether an added or removed sheet's rules reach no style beyond what
-    /// its selectors name: no global rule but @keyframes - or, in a shadow
-    /// tree (`faces`), @font-face, its faces noted for the face set's check.
-    fn localRules(self: *StyleEngine, sheet: *const ActiveSheet, faces: ?*FaceDelta, side: FaceDelta.Side) bool {
-        const contents = sheet.contents;
-        // A shadow tree's @keyframes (`faces` is a shadow tree's) reach only
+    /// its selectors name: no global rule but @font-face and @keyframes.
+    fn localRules(contents: *const Contents) bool {
+        // A shadow tree's @keyframes reach only
         // the animation-names declared in that tree, in a tree inside it
         // and in its :host and ::slotted() rules - findKeyframes looks a
         // name up from the declaring tree outward through the hosts - which
@@ -2734,35 +2721,7 @@ pub const StyleEngine = struct {
         // is keyed on the rules epoch this rebuild moves (GitHub #427,
         // [ruling walk2-4]). The document's own reach every tree's, and
         // there the elements that name one of them (`restyleChanged`).
-        if (contents.property_rules.items.len != 0 or contents.other_global_rules) return false;
-        if (contents.font_rules.items.len == 0) return true;
-        const delta = faces orelse return false;
-        for (contents.font_rules.items) |entry| {
-            const key = (faceKey(self.allocator, sheet.record, entry) catch return false) orelse return false;
-            delta.add(self.allocator, side, key) catch {
-                self.allocator.free(key);
-                return false;
-            };
-        }
-        return true;
-    }
-
-    /// The document's face set counted again from `active` (Rare.face_counts),
-    /// after a build that moved the generation.
-    fn recountFaces(self: *StyleEngine, active: *const Active) void {
-        // Never made for it: a document whose style state stays small (the
-        // Rare state unmade) is counted when a scoped build first asks.
-        const rare = self.rare orelse return;
-        countActiveFaces(rare, self.allocator, active);
-    }
-
-    /// `active`'s faces counted into `rare.face_counts`, which they replace.
-    fn countActiveFaces(rare: *Rare, allocator: Allocator, active: *const Active) void {
-        clearFaceCounts(&rare.face_counts, allocator);
-        rare.face_counts_valid = false;
-        countFaces(&rare.face_counts, allocator, active.sheets.items) catch return;
-        for (active.scopes.values()) |*scope| countFaces(&rare.face_counts, allocator, scope.sheets.items) catch return;
-        rare.face_counts_valid = true;
+        return contents.property_rules.items.len == 0 and !contents.other_global_rules;
     }
 
     fn sheetIndex(sheets: []const ActiveSheet, record: *SheetRecord) ?usize {
@@ -3242,93 +3201,6 @@ fn isInFlatTree(node: *NodeBase) bool {
             .none => return false,
             .element => |parent| current = parent,
         }
-    }
-}
-
-/// A @font-face rule's identity in the document's face set: the base URL
-/// its src's relative URLs resolve against, and its CSSOM serialization -
-/// family, src and every descriptor. Null for one in a conditional rule,
-/// whose match follows the media environment ([ruling load119-27]).
-fn faceKey(allocator: Allocator, record: *const SheetRecord, entry: sheet_mod.FontRuleData) Error!?[]u8 {
-    if (entry.condition != null) return null;
-    const text = try entry.rule.serialize(allocator);
-    defer allocator.free(text);
-    return try std.mem.concat(allocator, u8, &.{ record.base_url, "\n", text });
-}
-
-fn clearFaceCounts(counts: *std.StringHashMapUnmanaged(u32), allocator: Allocator) void {
-    var keys = counts.keyIterator();
-    while (keys.next()) |key| allocator.free(key.*);
-    counts.clearRetainingCapacity();
-}
-
-/// Each unconditional face of `sheets` counted into `counts`.
-fn countFaces(counts: *std.StringHashMapUnmanaged(u32), allocator: Allocator, sheets: []const ActiveSheet) Error!void {
-    for (sheets) |*sheet| for (sheet.contents.font_rules.items) |entry| {
-        const key = (try faceKey(allocator, sheet.record, entry)) orelse continue;
-        const slot = counts.getOrPut(allocator, key) catch |err| {
-            allocator.free(key);
-            return err;
-        };
-        if (slot.found_existing) {
-            allocator.free(key);
-            slot.value_ptr.* += 1;
-        } else slot.value_ptr.* = 1;
-    };
-}
-
-/// The faces a scoped build's added and removed shadow-tree sheets carry
-/// (StyleEngine.scopedRebuild). Keys owned.
-const FaceDelta = struct {
-    added: std.ArrayList([]u8) = .empty,
-    removed: std.ArrayList([]u8) = .empty,
-
-    const Side = enum { added, removed };
-
-    fn add(self: *FaceDelta, allocator: Allocator, side: Side, key: []u8) Error!void {
-        try (if (side == .added) &self.added else &self.removed).append(allocator, key);
-    }
-
-    /// Each key's net change: +1 per added copy, -1 per removed one. Its
-    /// keys borrow this delta's.
-    fn net(self: *const FaceDelta, allocator: Allocator) Error!std.StringHashMapUnmanaged(i64) {
-        var out: std.StringHashMapUnmanaged(i64) = .empty;
-        errdefer out.deinit(allocator);
-        for (self.added.items) |key| (try out.getOrPutValue(allocator, key, 0)).value_ptr.* += 1;
-        for (self.removed.items) |key| (try out.getOrPutValue(allocator, key, 0)).value_ptr.* -= 1;
-        return out;
-    }
-
-    fn deinit(self: *FaceDelta, allocator: Allocator) void {
-        for (self.added.items) |key| allocator.free(key);
-        for (self.removed.items) |key| allocator.free(key);
-        self.added.deinit(allocator);
-        self.removed.deinit(allocator);
-    }
-};
-
-/// Whether the document's face set keeps every face after `net`: no key's
-/// count goes from none to some or from some to none.
-fn faceSetStays(rare: *const StyleEngine.Rare, net: *const std.StringHashMapUnmanaged(i64)) bool {
-    if (net.count() == 0) return true;
-    if (!rare.face_counts_valid) return false;
-    var it = net.iterator();
-    while (it.next()) |entry| {
-        const before: i64 = rare.face_counts.get(entry.key_ptr.*) orelse 0;
-        const after = before + entry.value_ptr.*;
-        if (after < 0) return false;
-        if ((before == 0) != (after == 0)) return false;
-    }
-    return true;
-}
-
-/// `net` applied to the face counts (faceSetStays held: no count reaches
-/// or leaves zero).
-fn applyFaceNet(rare: *StyleEngine.Rare, net: *const std.StringHashMapUnmanaged(i64)) void {
-    var it = net.iterator();
-    while (it.next()) |entry| {
-        const count = rare.face_counts.getPtr(entry.key_ptr.*) orelse continue;
-        count.* = @intCast(@as(i64, count.*) + entry.value_ptr.*);
     }
 }
 
@@ -11339,7 +11211,8 @@ pub fn fontStyleForText(selection: ?*ResourceSelection, node: *NodeBase) Error!?
         .element => |element| instanceOf(element) orelse return null,
         .root, .none => return null,
     };
-    if (!try isCssImageResourceOriginIn(selection, parent) or !try renderedInFlatTree(selection, parent, true, false)) return null;
+    // (What is rendered has nothing above it that is not: `isCssImageResourceOriginIn` holds for it too.)
+    if (!try renderedInFlatTree(selection, parent, true, false)) return null;
     ResourceSelection.noteRead(selection);
     const style = (try resolvedStyle(parent, null)) orelse return null;
     return if (contentsSkipped(parent, style)) null else held_style.hold(parent.ctx, style);
@@ -11349,7 +11222,7 @@ pub fn fontStyleForText(selection: ?*ResourceSelection, node: *NodeBase) Error!?
 /// first-available-font metrics request fonts, including empty controls.
 /// HELD, as `computedStyle` holds.
 pub fn fontStyleForControl(selection: ?*ResourceSelection, element: *runtime.Instance) Error!?HeldStyle {
-    if (!try isCssImageResourceOriginIn(selection, element) or !try renderedInFlatTree(selection, element, false, false)) return null;
+    if (!try renderedInFlatTree(selection, element, false, false)) return null;
     ResourceSelection.noteRead(selection);
     const style = (try resolvedStyle(element, null)) orelse return null;
     return if (contentsSkipped(element, style)) null else held_style.hold(element.ctx, style);
@@ -11360,7 +11233,7 @@ pub fn fontStyleForControl(selection: ?*ResourceSelection, element: *runtime.Ins
 /// eligibility, while font matching reads the pseudo-element's style (the
 /// caller's, held).
 pub fn generatedTextSelectsFonts(selection: ?*ResourceSelection, element: *runtime.Instance) Error!bool {
-    if (!try isCssImageResourceOriginIn(selection, element) or !try renderedInFlatTree(selection, element, true, false)) return false;
+    if (!try renderedInFlatTree(selection, element, true, false)) return false;
     ResourceSelection.noteRead(selection);
     const origin = (try resolvedStyle(element, null)) orelse return false;
     return !contentsSkipped(element, origin);
@@ -11403,6 +11276,11 @@ pub fn resourceEligibilityAgreesForTest(document: *runtime.Instance) !usize {
                 std.debug.print("{s} differs on <{s}>: shared {} fresh {}\n", .{ which, local, shared, fresh });
                 return error.EligibilityDiffers;
             }
+        }
+        // What the fonts' eligibility leaves out, since a rendered element has nothing above it that keeps an image from being asked for.
+        if (try eligibilityForTest("delegating", null, instance) and !try eligibilityForTest("origin", null, instance)) {
+            std.debug.print("<{s}> is rendered, and no image is asked for there\n", .{local});
+            return error.EligibilityDiffers;
         }
         const shared = try fontStyleForControl(&selection, instance);
         defer if (shared) |held| held.release();
@@ -11538,11 +11416,11 @@ pub fn visitFontRules(document: *runtime.Instance, callback: anytype) !void {
 }
 
 /// What `visitFontRules` visits is the same for as long as this is: every build of the active sheets, which are built here if
-/// they are not, moves it (`StyleEngine.rulesEpoch`).
+/// they are not, moves it after which they may be others (`StyleEngine.faceRulesEpoch`).
 pub fn fontRulesVersion(document: *runtime.Instance) Error!u64 {
     const engine = hooks.engineOf(document) orelse return 0;
     _ = try engine.ensureActive(document);
-    return engine.rulesEpoch();
+    return engine.faceRulesEpoch();
 }
 
 fn visitFontSheets(engine: *StyleEngine, document: *runtime.Instance, active: *Active, sheets: []const ActiveSheet, root: *runtime.Instance, callback: anytype) !void {
