@@ -126,7 +126,7 @@ fn Callback(comptime factory: Factory) type {
 
             // WebIDL: "If NewTarget is undefined, then throw a TypeError."
             if (!info.isConstructCall()) {
-                conv.throwTypeErrorFromContext(isolate, context, "Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+                conv.throwTypeErrorFromContext(isolate, context, comptime @import("conversion_texts.zig").withoutNew(factory.name));
                 return;
             }
 

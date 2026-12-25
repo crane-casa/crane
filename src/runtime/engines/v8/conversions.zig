@@ -36,6 +36,7 @@ const protocol_engine = @import("engine");
 const protocol_support = @import("protocol_support.zig");
 const protocol_conversions = @import("protocol_conversions.zig");
 const dom_algorithm = @import("dom_algorithm.zig");
+const conversion_texts = @import("conversion_texts.zig");
 
 /// Whether a converted value of type `T` can be a platform object - itself,
 /// or through a nullable, an optional or a union arm - whose wrapper the
@@ -1970,7 +1971,8 @@ pub fn fromArgumentRead(
     }
     if (comptime type_info == .@"enum") {
         if (read.kind != .string or !read.fits) return null;
-        return enumFromIdlValue(T, buffer[0..@intCast(read.length)]) orelse ConversionError.TypeError;
+        const text = buffer[0..@intCast(read.length)];
+        return enumFromIdlValue(T, text) orelse conversion_texts.notOf(comptime conversion_texts.lastName(T), text);
     }
     if (comptime type_info == .@"union") {
         // A String reaches the union's string step (3.2.24 step 14) - no
@@ -3190,34 +3192,54 @@ fn dictionaryFrom(
             // required member as the one kind of field with no default; every
             // other member is not present, which its default says (`?T =
             // null`, `webidl.Opt(?T) = .notPassed()`).
-            if (comptime isRequiredMember(field)) return ConversionError.TypeError;
+            if (comptime isRequiredMember(field)) return runtime.exception_text.fail(ConversionError.TypeError, "The member '" ++ field.name ++ "' of " ++ comptime conversion_texts.lastName(T) ++ " is required.");
             if (comptime !isRequiredMember(field)) @field(result, field.name) = comptime memberDefault(field);
             converted += 1;
         } else {
-            // A boolean or numeric member: the Get and the ECMAScript
-            // operation its type starts with (ToBoolean, ToNumber) were one
-            // step of the adapter's, with no handle; WebIDL's own rules are
-            // here.
-            if (comptime scalarMemberRead(T, field) != .none) {
-                @field(result, field.name) = try scalarMemberFrom(T, field, read);
-            } else {
-                try memberFrom(T, Interface, field, allocator, reader, read, &@field(result, field.name));
-            }
-            converted += 1;
-            // A restricted `double` or `float` member: NaN and the
-            // infinities are a TypeError, as part of this member's
-            // conversion - before the next member is read.
-            if (comptime isRestrictedMember(T, field.name)) try requireFinite(field.type, @field(result, field.name));
-            // A ByteString member (`byte_string_members`, RequestInit's
-            // method): a code unit above 0xFF is a TypeError, likewise.
-            // A sequence's elements were asked one by one (`memberElement`).
-            if (comptime isByteStringMember(T, field.name) and !elementsHaveChecks(field.type, memberChecks(T, field.name))) try encodeByteStringOwned(field.type, allocator, &@field(result, field.name));
-            // An `object` member (`object_members`, StructuredSerializeOptions'
-            // `transfer`): a value that is not an Object is a TypeError.
-            if (comptime isObjectMember(T, field.name) and !elementsHaveChecks(field.type, memberChecks(T, field.name))) try requireObject(field.type, @field(result, field.name));
+            presentMember(T, Interface, field, allocator, reader, read, &@field(result, field.name), &converted) catch |err| {
+                conversion_texts.ofMember(err, comptime conversion_texts.lastName(T), field.name, comptime conversion_texts.wanted(field.type, memberInterface(T, field.name)));
+                return err;
+            };
         }
     }
     return result;
+}
+
+/// Steps 4.1.4.2-3 for a member that is present: `read` converted into `out`,
+/// counted in `converted` once there is something to free, and then the checks
+/// that codegen's tables add to its type. In place, as the steps were before
+/// a failure had to be told with the member's name: nothing more is called.
+inline fn presentMember(
+    comptime T: type,
+    comptime Interface: ?type,
+    comptime field: Zig017Field,
+    allocator: std.mem.Allocator,
+    reader: *DictionaryReader,
+    read: v8.MemberRead,
+    out: *field.type,
+    converted: *usize,
+) ConversionError!void {
+    // A boolean or numeric member: the Get and the ECMAScript
+    // operation its type starts with (ToBoolean, ToNumber) were one
+    // step of the adapter's, with no handle; WebIDL's own rules are
+    // here.
+    if (comptime scalarMemberRead(T, field) != .none) {
+        out.* = try scalarMemberFrom(T, field, read);
+    } else {
+        try memberFrom(T, Interface, field, allocator, reader, read, out);
+    }
+    converted.* += 1;
+    // A restricted `double` or `float` member: NaN and the
+    // infinities are a TypeError, as part of this member's
+    // conversion - before the next member is read.
+    if (comptime isRestrictedMember(T, field.name)) try requireFinite(field.type, out.*);
+    // A ByteString member (`byte_string_members`, RequestInit's
+    // method): a code unit above 0xFF is a TypeError, likewise.
+    // A sequence's elements were asked one by one (`memberElement`).
+    if (comptime isByteStringMember(T, field.name) and !elementsHaveChecks(field.type, memberChecks(T, field.name))) try encodeByteStringOwned(field.type, allocator, out);
+    // An `object` member (`object_members`, StructuredSerializeOptions'
+    // `transfer`): a value that is not an Object is a TypeError.
+    if (comptime isObjectMember(T, field.name) and !elementsHaveChecks(field.type, memberChecks(T, field.name))) try requireObject(field.type, out.*);
 }
 
 /// Step 4.1.4.3 for a member that is no boolean or number: `read`, its value,
@@ -3720,7 +3742,7 @@ fn convertValueAs(
         var text: [longestIdlValue(T)]u8 = undefined;
         if (length > text.len) return ConversionError.TypeError;
         if (length != 0 and v8.v8_String_WriteUtf8(string, &text, length) != length) return ConversionError.StringError;
-        return enumFromIdlValue(T, text[0..@intCast(length)]) orelse ConversionError.TypeError;
+        return enumFromIdlValue(T, text[0..@intCast(length)]) orelse conversion_texts.notOf(comptime conversion_texts.lastName(T), text[0..@intCast(length)]);
     }
 
     // WebIDL 3.2.15, an interface type: "1. If V implements I, then return
@@ -5278,6 +5300,17 @@ pub fn throwTypeErrorFromContext(
     v8.v8_Isolate_ThrowException(isolate, exception);
 }
 
+/// Throw a RangeError of `context`'s realm.
+pub fn throwRangeErrorFromContext(isolate: *v8.Isolate, context: *v8.Context, message: []const u8) void {
+    v8.v8_Context_Enter(context);
+    defer v8.v8_Context_Exit(context);
+    const text = v8.v8_String_NewFromUtf8(isolate, message.ptr, @intCast(message.len)) orelse return;
+    defer v8.v8_String_Dispose(text);
+    const exception = v8.v8_Exception_RangeErrorInContext(context, text) orelse return throwRangeError(isolate, message);
+    defer v8.v8_Value_Dispose(exception);
+    v8.v8_Isolate_ThrowException(isolate, exception);
+}
+
 /// Throw a RangeError in V8
 pub fn throwRangeError(
     isolate: *v8.Isolate,
@@ -5590,6 +5623,7 @@ pub const dom_exception_names = [_][]const u8{
     "InvalidModificationError",
     "NamespaceError",
     "InvalidAccessError",
+    "TypeMismatchError",
     "SecurityError",
     "NetworkError",
     "AbortError",
@@ -5640,11 +5674,12 @@ pub fn throwWebIDLErrorFromContext(
 }
 
 /// `throwWebIDLErrorFromContext` for the error of the binding member
-/// `member`: a DOMException's message is the text the impl recorded with the
-/// error (runtime.exception_text: taken here, and the record cleared whatever
-/// the error), in Chrome's shape for the member ("Failed to execute 'op' on
-/// 'Interface': <text>"; exception_text.message says why Chrome's), or the
-/// text alone with no member; with no text, the error's name, as before.
+/// `member`: the message is the text that was recorded with the error
+/// (runtime.exception_text: taken here, and the record cleared whatever the
+/// error) - with none, the sentence that the error's name has - in Chrome's
+/// shape for the member ("Failed to execute 'op' on 'Interface': <text>";
+/// exception_text.message says why Chrome's), or the text alone with no
+/// member. It is never the error's name alone (GitHub #1359).
 ///
 /// Nothing is thrown while the isolate is terminating: the host's abort is
 /// ending the script (HTML 8.1.4.5; engine.Error.ScriptAborted), and V8's
@@ -5665,32 +5700,39 @@ pub fn throwWebIDLErrorFromContextFor(
     error_name: []const u8,
     member: ?runtime.exception_text.Member,
 ) void {
-    const text = runtime.exception_text.take(error_name);
+    const recorded = runtime.exception_text.take(error_name);
     if (v8.v8_Isolate_IsExecutionTerminating(isolate)) return;
-    if (isDOMExceptionName(error_name)) {
-        var buf: [512]u8 = undefined;
-        const message = if (text) |t| (if (member) |m| runtime.exception_text.message(&buf, m, t) else t) else error_name;
+    const Kind = enum { dom_exception, type_error, range_error, plain };
+    const Thrown = struct { kind: Kind, says: []const u8 };
+    const thrown: Thrown = if (isDOMExceptionName(error_name))
+        .{ .kind = .dom_exception, .says = runtime.exception_text.sentenceOf(error_name) }
+    else if (std.mem.eql(u8, error_name, "TypeError"))
+        .{ .kind = .type_error, .says = runtime.exception_text.sentenceOf(error_name) }
+    else if (std.mem.eql(u8, error_name, "NotEnoughArguments"))
+        // WebIDL overload resolution: fewer arguments than any overload
+        // requires is a TypeError (step "if S is empty, throw a TypeError").
+        .{ .kind = .type_error, .says = "Not enough arguments." }
+    else if (std.mem.eql(u8, error_name, "DecodingError"))
+        .{ .kind = .type_error, .says = "The encoded data was not valid." }
+    else if (std.mem.eql(u8, error_name, "RangeError"))
+        .{ .kind = .range_error, .says = runtime.exception_text.sentenceOf(error_name) }
+    else if (std.mem.eql(u8, error_name, "InvalidEncoding"))
+        .{ .kind = .range_error, .says = "The encoding label provided is invalid." }
+    else if (std.mem.eql(u8, error_name, "ReplacementEncoding"))
+        .{ .kind = .range_error, .says = "The encoding label provided is a replacement encoding." }
+    else
+        .{ .kind = .plain, .says = error_name };
+    var buf: [512]u8 = undefined;
+    const says = recorded orelse thrown.says;
+    const message = if (member) |m| runtime.exception_text.message(&buf, m, says) else says;
+    switch (thrown.kind) {
         // Use the specified context's DOMException constructor
         // This is critical for cross-origin errors: throwing in the caller's
         // context allows the caller's try/catch to catch the exception.
-        throwDOMExceptionFromContext(isolate, context, error_name, message);
-    } else if (std.mem.eql(u8, error_name, "TypeError")) {
-        throwTypeErrorFromContext(isolate, context, "TypeError");
-    } else if (std.mem.eql(u8, error_name, "NotEnoughArguments")) {
-        // WebIDL overload resolution: fewer arguments than any overload
-        // requires is a TypeError (step "if S is empty, throw a TypeError").
-        throwTypeErrorFromContext(isolate, context, "Not enough arguments");
-    } else if (std.mem.eql(u8, error_name, "RangeError")) {
-        // TODO: implement throwRangeErrorFromContext
-        throwRangeError(isolate, "RangeError");
-    } else if (std.mem.eql(u8, error_name, "InvalidEncoding")) {
-        throwRangeError(isolate, "The encoding label provided is invalid.");
-    } else if (std.mem.eql(u8, error_name, "ReplacementEncoding")) {
-        throwRangeError(isolate, "The encoding label provided is a replacement encoding.");
-    } else if (std.mem.eql(u8, error_name, "DecodingError")) {
-        throwTypeErrorFromContext(isolate, context, "The encoded data was not valid.");
-    } else {
-        throwError(isolate, error_name);
+        .dom_exception => throwDOMExceptionFromContext(isolate, context, error_name, message),
+        .type_error => throwTypeErrorFromContext(isolate, context, message),
+        .range_error => throwRangeErrorFromContext(isolate, context, message),
+        .plain => throwError(isolate, message),
     }
 }
 
