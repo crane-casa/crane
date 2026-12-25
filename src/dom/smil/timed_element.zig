@@ -26,6 +26,7 @@
 //! pointing at nothing. `deinit` frees only what the element owns, for the
 //! orphan sweep at a Browser's end, which detaches nothing.
 const std = @import("std");
+const invariant = @import("invariant");
 const sorting = @import("sorting");
 const time_mod = @import("time.zig");
 const parse = @import("parse.zig");
@@ -931,7 +932,7 @@ pub const TimedElement = struct {
         const happened = !base.interval.isResolved() or (condition.symbol == .begin and base.active_state == .active);
         if (happened) {
             times.settle(condition.id);
-        } else if (times.move(self.allocator, condition.id, null) catch unreachable) {
+        } else if (times.move(self.allocator, condition.id, null) catch |err| invariant.unexpected(err, @src())) {
             // (Nothing is inserted, so nothing can fail.)
             self.instance_lists_have_changed = true;
         }
