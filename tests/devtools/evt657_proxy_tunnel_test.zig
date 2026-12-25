@@ -309,6 +309,8 @@ test "a proxy that refuses the tunnel is not the site: the load fails and nothin
     try tab.open(gpa.allocator());
     defer tab.close();
 
+    // One that asks for a password and gets none refuses as well.
+    try tab.expectNavigate("https://asks.test/", "net::ERR_INVALID_AUTH_CREDENTIALS");
     try tab.expectNavigate("https://refuses.test/", "net::ERR_TUNNEL_CONNECTION_FAILED");
     for (tab.fx.client.?.queued.items) |text| {
         if (std.mem.indexOf(u8, text, "refuses.test") != null) try testing.expect(std.mem.indexOf(u8, text, "Network.responseReceived\"") == null);
@@ -327,9 +329,6 @@ test "a proxy that asks for a password has it in the CONNECT that follows, and n
     var tab: Tab = undefined;
     try tab.open(gpa.allocator());
     defer tab.close();
-
-    // Nobody answers.
-    try tab.expectNavigate("https://asks.test/", "net::ERR_INVALID_AUTH_CREDENTIALS");
 
     // As Puppeteer's page.authenticate() answers.
     try tab.fx.ok("Fetch.enable", "{\"handleAuthRequests\":true,\"patterns\":[{\"urlPattern\":\"*\"}]}", tab.session);
