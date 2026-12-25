@@ -368,6 +368,7 @@ pub const heading_offsets = @import("heading_offsets.zig");
 /// elements: the document's, retargeted against each scope (lane perf2 batch 8).
 pub const designated_elements = @import("designated_elements.zig");
 pub const document_internals = @import("document_internals.zig");
+pub const KeptUrl = @import("kept_url.zig").KeptUrl;
 pub const document_last_modified = @import("document_last_modified.zig");
 /// The CSSOM's model: what CSSStyleSheet, CSSRuleList and the CSSRule
 /// objects wrap.
@@ -436,6 +437,7 @@ pub const refcount = @import("refcount.zig");
 /// The walk the engine's collector runs to keep node wrappers (the wrapper
 /// redesign's P5): runtime.lifetime's traceTree hook.
 pub const wrapper_tracing = @import("wrapper_tracing.zig");
+pub const zoom = @import("zoom.zig");
 /// Tests: what one change of the tree asks and runs beside the change itself (lane ins653).
 pub const work_counts = @import("work_counts.zig");
 /// Refcount step 6, the zombie audit (CRANE_REFCOUNT_AUDIT; lane refcount7).

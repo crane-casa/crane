@@ -166,7 +166,8 @@ freed scope. It holds the tab's id (the TabId the host and the platform use), it
 (HTML 6.2) and system focus (HTML 6.6.2), and SLOTS for what a lower layer cannot name, ended in order
 when the tab closes: the session history's traversal queue, the session history (the record keeps
 borrowed aliases), the frame clock with its documents' animation frame bookkeeping (one frame timer per
-tab on the Browser's loop, its display's refresh interval), and the session storage shed (Storage 4.3).
+tab on the Browser's loop, its display's refresh interval), the session storage shed (Storage 4.3), and
+the time zone that a client gave it (engine.setSystemTimeZone).
 A tab's end touches only its own state: its Context's end no longer empties the loop's frames or the
 agent's pending mutation observers (`mutation_observer_algorithms.resetPage`). Each window's timer ids
 are its own, from 1 (HTML 8.6 step 2, all three browsers). System focus: every tab has it (headless

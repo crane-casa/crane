@@ -262,9 +262,10 @@ pub const ContextData = struct {
     /// browsing context's tab: set by the Window as its browsing context
     /// becomes final, and released and cleared at the Window's end, so a
     /// realm the engine keeps after its end names no tab. A COUNTED
-    /// reference (runtime.TabScope.retain). Null for any other realm - a
-    /// worker's has no tab; an isolated world's and a ShadowRealm's are read
-    /// through their main or principal realm (`TabScope.ofRealm`).
+    /// reference (runtime.TabScope.retain). A worklet's realm has its owner
+    /// Window's (html.worklet_host). Null for any other realm - a worker's has
+    /// no tab; an isolated world's and a ShadowRealm's are read through their
+    /// main or principal realm (`TabScope.ofRealm`).
     tab_scope: ?*TabScope = null,
 
     /// [window_agent_microtask_queues] The key of the similar-origin window

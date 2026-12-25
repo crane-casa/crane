@@ -56,6 +56,7 @@ const css = @import("css");
 const selector = @import("selector");
 const rules_mod = @import("rules.zig");
 const inspector_probes = @import("../inspector_probes.zig");
+const KeptUrl = @import("../kept_url.zig").KeptUrl;
 
 const DeclarationBlock = css.declarations.DeclarationBlock;
 const MediaQueryList = css.media_queries.MediaQueryList;
@@ -63,6 +64,17 @@ const MediaValues = css.media_queries.MediaValues;
 pub const Rule = rules_mod.Rule;
 pub const ObjectLink = rules_mod.ObjectLink;
 const objects = @import("objects.zig");
+const text_sheets = @import("text_sheets.zig");
+
+/// The style engine that has a set of rules among its document's active sheets', and in
+/// how many of the document's trees: a sheet of a component library is in each
+/// component's, and so is a text that each has a style element of (engine.zig `countUse`).
+/// Compared, never read. Not counted for a second document (a template's shadow root
+/// keeps its sheets there).
+pub const ActiveUses = struct {
+    engine: ?*const anyopaque = null,
+    count: u32 = 0,
+};
 
 /// What a sheet is parsed with, captured when it is created.
 pub const ParseMode = struct {
@@ -106,8 +118,10 @@ pub const SheetRecord = struct {
     /// sheet's "parent CSS style sheet".
     owner_rule: ?*Rule = null,
     /// The words the sheet was made with - `title`, `media_text`, `location`, `base_url` -, one after another in one
-    /// block of bytes: a page's own, so not in the record's block, which has pointers in it.
+    /// block of bytes: a page's own, so not in the record's block, which has pointers in it. But for the ones in `document_url`.
     words: []u8 = &.{},
+    /// Its document's base URL when it was made, which the document's other sheets have too; a reference of its own.
+    document_url: ?*KeptUrl = null,
     /// CSSOM "title", "alternate flag", "disabled flag".
     title: []const u8 = &.{},
     alternate: bool = false,
@@ -148,6 +162,13 @@ pub const SheetRecord = struct {
     mode: ParseMode = .{},
     /// The text, until it is parsed.
     text: ?[]u8 = null,
+    /// What the text means, while another sheet of the document has the same text: the index of the rules is that one's, and so are the rules
+    /// until script asks for them (text_sheets.zig).
+    same: ?*text_sheets.TextSheet = null,
+    /// Where the sheet is found by its text, by `text_key`, as long as its rules are what that says; null for one that is not looked for.
+    found_in: ?*text_sheets.TextSheets = null,
+    text_key: text_sheets.Key align(8) = 0,
+    text_length: u32 = 0,
     /// CSSOM "CSS rules", once parsed; each held.
     rules: ?std.ArrayList(*Rule) = null,
     /// Immutable namespace snapshot for subsequent CSSOM declarations.
@@ -164,12 +185,11 @@ pub const SheetRecord = struct {
     /// arriving, a CSSOM edit, its media or disabled flag): the engine
     /// compares it with what it built from.
     contents_version: u64 = 1,
-    /// The style engine that has the sheet among its document's active ones, and in
-    /// how many of the document's trees: a sheet of a component library is in each
-    /// component's (engine.zig `countUse`). Compared, never read. Not counted for a
-    /// second document (a template's shadow root keeps its sheets there).
-    active_in: ?*const anyopaque = null,
-    active_uses: u32 = 0,
+    /// Where it is active, as long as its rules are its own: where they are its text's, that has the count (`TextSheet.active`).
+    active: ActiveUses = .{},
+    /// Some rule changed since the sheet was made, or an import arrived: what
+    /// DevTools calls mutable (Blink's StyleSheetContents::IsMutable).
+    written: bool = false,
     /// What changed since a build of the active sheets read `compiled`, as long as
     /// it is known rule by rule (`Edits`).
     edits: ?*Edits = null,
@@ -233,7 +253,7 @@ pub const SheetRecord = struct {
         const version = self.contents_version;
         if (self.edits) |edits| if (edits.to != version or self.compiled_version == version) self.dropEdits();
         // Nobody read the sheet as it was before: there is nothing to compare with.
-        if (self.edits == null and (self.compiled == null or self.compiled_version != version)) return;
+        if (self.edits == null and !self.isIndexed()) return;
         var own = rule;
         while (own.parent_rule) |around| own = around;
         switch (own.kind()) {
@@ -258,6 +278,13 @@ pub const SheetRecord = struct {
         own.ref();
     }
 
+    /// Whether there is an index of the rules as they are, their own or the one of
+    /// their text: what a build of the active sheets read.
+    fn isIndexed(self: *const SheetRecord) bool {
+        const read = if (self.same) |same| same.read else self;
+        return read.compiled != null and read.compiled_version == read.contents_version;
+    }
+
     /// The rules that make the difference between the contents of `version` and
     /// those there are, or null where it is more than that.
     pub fn editsSince(self: *const SheetRecord, version: u64) ?*const Edits {
@@ -272,6 +299,9 @@ pub const SheetRecord = struct {
         media: []const u8 = "",
         location: ?[]const u8 = null,
         base_url: []const u8 = "",
+        /// The document's base URL (document_internals.keptBaseURL), where `location` or `base_url` is that very text: the sheet counts it,
+        /// and has no copy. BORROWED.
+        document_url: ?*KeptUrl = null,
         referrer_policy: @import("fetch").internal.ReferrerPolicy = .empty,
         encoding: ?*const css.rules.stylesheet_encoding.Encoding = null,
         origin_clean: bool = true,
@@ -288,13 +318,16 @@ pub const SheetRecord = struct {
         const location = options.location orelse "";
         // Where a sheet has a location it is most often its base too, and then the caller's one text for both.
         const one_url = options.location != null and options.base_url.ptr == location.ptr and options.base_url.len == location.len;
-        self.words = try allocator.alloc(u8, options.title.len + options.media.len + location.len + if (one_url) 0 else options.base_url.len);
+        const location_is_kept = if (options.document_url) |url| url.has(location) else false;
+        const base_is_kept = if (options.document_url) |url| url.has(options.base_url) else false;
+        if (location_is_kept or base_is_kept) self.document_url = options.document_url.?.ref();
+        self.words = try allocator.alloc(u8, options.title.len + options.media.len + (if (location_is_kept) 0 else location.len) + if (one_url or base_is_kept) 0 else options.base_url.len);
         var room = self.words;
         self.title = keep(&room, options.title);
         self.media_text = keep(&room, options.media);
-        const kept = keep(&room, location);
+        const kept = if (location_is_kept) location else keep(&room, location);
         if (options.location != null) self.location = kept;
-        self.base_url = if (one_url) kept else keep(&room, options.base_url);
+        self.base_url = if (one_url) kept else if (base_is_kept) options.base_url else keep(&room, options.base_url);
         self.text = try allocator.dupe(u8, text);
         return self;
     }
@@ -312,6 +345,8 @@ pub const SheetRecord = struct {
         self.media_is_own = false;
         self.allocator.free(self.words);
         self.words = &.{};
+        if (self.document_url) |url| url.unref();
+        self.document_url = null;
         if (self.text) |t| self.allocator.free(t);
         self.text = null;
     }
@@ -319,7 +354,8 @@ pub const SheetRecord = struct {
     /// Whether the sheet's one holder is all there is to it: nobody asked it for a rule, for its media or for what it means, so its end
     /// is that of its words (`endUnread`).
     pub fn isUnread(self: *const SheetRecord) bool {
-        return self.refs == 1 and self.rules == null and self.import_slots.capacity == 0 and self.compiled == null and self.media == null and self.namespaces == null;
+        return self.refs == 1 and self.rules == null and self.import_slots.capacity == 0 and self.compiled == null and self.media == null and self.namespaces == null and
+            self.same == null and self.found_in == null;
     }
 
     /// `unref` of a sheet that `isUnread`.
@@ -338,6 +374,8 @@ pub const SheetRecord = struct {
     pub fn unref(self: *SheetRecord) void {
         self.refs -= 1;
         if (self.refs > 0) return;
+        if (self.found_in) |places| if (places.keepRead(self)) return;
+        self.leaveSame();
         self.dropEdits();
         self.dropCompiled();
         // (Each object of the sheet's held it.)
@@ -462,15 +500,96 @@ pub const SheetRecord = struct {
         return false;
     }
 
-    fn tellOfChange(self: *SheetRecord) void {
+    /// The sheet applies elsewhere, or not at all, and its rules are what they
+    /// were: its media, its disabled flag.
+    pub fn flagsChanged(self: *SheetRecord) void {
+        self.dropEdits();
+        // (So the index of the rules is too.)
+        if (self.compiled_version == self.contents_version) self.compiled_version +%= 1;
         self.contents_version +%= 1;
+        self.tellDocument();
+    }
+
+    fn tellOfChange(self: *SheetRecord) void {
+        self.leaveSame();
+        self.written = true;
+        self.contents_version +%= 1;
+        self.tellDocument();
+    }
+
+    fn tellDocument(self: *SheetRecord) void {
         @import("resource_loading.zig").sheetChanged(self);
         @import("engine.zig").animationsSheetChanged(self);
+    }
+
+    /// The rules are the sheet's own from here, and need not be what its text
+    /// said.
+    fn leaveSame(self: *SheetRecord) void {
+        if (self.found_in) |places| {
+            self.found_in = null;
+            places.forget(self.text_key);
+        }
+        if (self.same) |same| {
+            self.same = null;
+            same.release();
+        }
+    }
+
+    /// Whether it is known that no @import stands in the text (text_sheets.mayShare).
+    pub fn importsNothing(self: *const SheetRecord) bool {
+        return self.same != null or self.found_in != null;
+    }
+
+    /// The sheet has its rules and their index for itself from here, and shares
+    /// them with none that comes, though nobody changed it (engine.zig
+    /// `sheetsStandAlone`). `instance` is an object of the realm url()s are
+    /// parsed in.
+    pub fn standAlone(self: *SheetRecord, instance: *runtime.Instance) Allocator.Error!void {
+        if (self.same != null) _ = try self.rulesOf(instance);
+        // (One that nobody shares them with any more took them, and their index.)
+        const other_index = self.same != null;
+        self.leaveSame();
+        if (!other_index) return;
+        self.contents_version +%= 1;
+        self.tellDocument();
+    }
+
+    /// Whether script has an object of one of the rules, beside the one that
+    /// lists them.
+    pub fn hasRuleObjects(self: *const SheetRecord) bool {
+        return self.views.items.len != @intFromBool(self.list != null);
+    }
+
+    /// The rules, their index and what is not read of the text yet are `to`'s,
+    /// a sheet of the same text that has none. No object of a rule is there.
+    pub fn giveRules(self: *SheetRecord, to: *SheetRecord) void {
+        invariant.assert(!self.hasRuleObjects() and to.rules == null and to.compiled == null and self.import_slots.items.len == 0 and self.edits == null, @src());
+        if (to.text) |old| to.allocator.free(old);
+        to.text = self.text;
+        self.text = null;
+        to.rules = self.rules;
+        self.rules = null;
+        if (to.rules) |list| for (list.items) |rule| {
+            rule.parent_sheet = to;
+        };
+        if (self.compiled_version == self.contents_version) {
+            to.compiled = self.compiled;
+            to.compiled_version = to.contents_version;
+            self.compiled = null;
+        }
+        self.dropCompiled();
+        to.loads_nothing = self.loads_nothing;
+        to.animates_nothing = self.animates_nothing;
+        to.no_scroll_sides = self.no_scroll_sides;
+        if (self.namespaces) |map| map.release();
+        self.namespaces = null;
+        self.namespaces_version = 0;
     }
 
     /// Whether a rule of the sheet may load a resource. All are asked, until it
     /// is known that none does.
     pub fn mayLoad(self: *SheetRecord) bool {
+        if (self.same) |same| return same.says(.mayLoad);
         if (self.loads_nothing) {
             if (builtin.mode == .debug and self.isSmall() and @import("resource_loading.zig").sheetMayHaveResources(self)) invariant.fail(@src(), "a sheet that is said to load nothing may");
             return false;
@@ -495,6 +614,7 @@ pub const SheetRecord = struct {
     /// Whether a rule of the sheet declares a transition or an animation, as
     /// `mayLoad`.
     pub fn mayAnimate(self: *SheetRecord) bool {
+        if (self.same) |same| return same.says(.mayAnimate);
         if (self.animates_nothing) {
             if (builtin.mode == .debug and self.isSmall() and @import("engine.zig").sheetDeclaresAnimations(self)) invariant.fail(@src(), "a sheet that is said to animate nothing does");
             return false;
@@ -507,6 +627,7 @@ pub const SheetRecord = struct {
     /// Whether a rule of the sheet sets a scroll-margin or a scroll-padding, as
     /// `mayLoad`.
     pub fn maySetScrollSides(self: *SheetRecord) bool {
+        if (self.same) |same| return same.says(.maySetScrollSides);
         if (self.no_scroll_sides) {
             if (builtin.mode == .debug and self.isSmall() and @import("engine.zig").sheetSetsScrollSides(self)) invariant.fail(@src(), "a sheet that is said to set no scroll margin does");
             return false;
@@ -525,7 +646,7 @@ pub const SheetRecord = struct {
         if (self.media) |*m| m.deinit();
         self.media = null;
         self.media_parsed = false;
-        self.changed();
+        self.flagsChanged();
     }
 
     /// The parsed media list (empty when the text is).
@@ -595,6 +716,10 @@ pub const SheetRecord = struct {
 
     pub fn rulesWith(self: *SheetRecord, options: css.properties.ParseOptions) Allocator.Error!*std.ArrayList(*Rule) {
         if (self.rules) |*list| return list;
+        if (self.same) |same| {
+            try same.giveTo(self);
+            if (self.rules) |*list| return list;
+        }
         const source = try self.resourceSource(self.text orelse "");
         defer if (source) |value| value.unref();
         var sourced = options;
@@ -666,6 +791,16 @@ pub const SheetRecord = struct {
         self.animates_nothing = certain and !asks.animates;
     }
 
+    /// How many CSS rules the sheet has. Those of a text that several sheets
+    /// have are counted where they are, and not made for this one.
+    pub fn ruleCount(self: *SheetRecord, instance: *runtime.Instance) Allocator.Error!usize {
+        if (self.rules == null) if (self.same) |same| {
+            var context = self.urlContext(instance);
+            return (try same.read.rulesWith(self.parseOptions(&context))).items.len;
+        };
+        return (try self.rulesOf(instance)).items.len;
+    }
+
     fn dropCompiled(self: *SheetRecord) void {
         if (self.compiled) |c| c.destroy();
         self.compiled = null;
@@ -674,6 +809,7 @@ pub const SheetRecord = struct {
     /// The sheet's rules, compiled for matching (and parsed first, if they
     /// are not yet), made again when the rules have changed.
     pub fn contentsOf(self: *SheetRecord, options: css.properties.ParseOptions) Allocator.Error!*Contents {
+        if (self.same) |same| return same.read.contentsOf(options);
         if (self.compiled) |c| if (self.compiled_version == self.contents_version) return c;
         self.dropCompiled();
         const list = try self.rulesWith(options);
@@ -961,6 +1097,10 @@ pub const Contents = struct {
     names_read: bool = false,
     /// Whether one of them names the style attribute.
     names_style: bool = false,
+    /// The last of its document's gatherings of names that came by
+    /// (`isNewTo`). An author's sheet's alone: every thread reads the user
+    /// agent's.
+    gathered: u32 = 0,
     conditions: std.ArrayList(Condition) = .empty,
     /// The sheet's layer names, as dotted paths (anonymous layers get a
     /// name no author can write), in order of first declaration.
@@ -1270,6 +1410,13 @@ pub const Contents = struct {
             tree.deinit(a);
         }
         a.destroy(self);
+    }
+
+    /// Whether this is the first time that `gathering`, which goes over every
+    /// sheet of a document, comes by.
+    pub fn isNewTo(self: *Contents, gathering: u32) bool {
+        defer self.gathered = gathering;
+        return self.gathered != gathering;
     }
 
     /// Whether the condition chain ending at `condition` holds, for a

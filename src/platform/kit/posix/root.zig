@@ -65,6 +65,12 @@ pub fn initializeBeforeThreadCreation() void {
     shareMallocArenas();
 }
 
+/// `_exit(2)`: exit(3) would run the destructors of V8's C++ library and what
+/// others left with atexit() beside threads that are at work.
+pub fn endProcess(code: u8) noreturn {
+    std.c._exit(code);
+}
+
 /// The process Io (host.zig) starts on first use, so initializing it here
 /// only moves that moment earlier. And the process's soft descriptor limit is
 /// raised (`raiseDescriptorLimit`).

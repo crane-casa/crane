@@ -131,6 +131,11 @@ pub const Host = struct {
     cpu: []const u8,
     cores: u32,
     memory_bytes: u64,
+    /// What else of the machine a figure rests on, where the host says it
+    /// (Linux: "microcode=0xb700037 smt=1 governor=powersave boost=1
+    /// nmi_watchdog=0 perf_event_paranoid=1").
+    /// Absent from rows written before it was recorded.
+    tuning: ?[]const u8 = null,
 };
 
 pub const Engine = struct {
@@ -168,6 +173,19 @@ pub const Engine = struct {
 /// a release, a cost pair, a smoke or a published number (GitHub #805), and
 /// what makes one of those refuses it by this name.
 pub const counting_console = "counting console";
+
+/// What the modes of a build end in whose optimizer was told how often each
+/// block of Crane runs (GitHub #790, tests/wpt_runner/build_mode.zig
+/// `counted_profile_name`). What ships has a counted profile, and so has what
+/// a published round times. A pair that times a change has none on either side:
+/// a function that the change touches has no counts any more, and the pair
+/// would charge the change for them.
+pub const counted_profile = "counted profile";
+
+/// Whether `modes`, a build's, say that it has one.
+pub fn hasCountedProfile(modes: []const u8) bool {
+    return std.mem.endsWith(u8, std.mem.trimEnd(u8, modes, "\n"), ", " ++ counted_profile);
+}
 
 /// Whether `text` - a build's modes, or a BUILD_INFO - is a counting console's.
 pub fn isCountingConsole(text: []const u8) bool {
@@ -321,6 +339,21 @@ pub const Record = struct {
     counters: []const Counter = &.{},
     /// From launch to the page's load mark.
     launch_ms: ?f64 = null,
+    /// The files that the launch's page was served, each by its bytes: what
+    /// the row rests on beside its engine and its host, so that a later round
+    /// can say whether it stands (standing.zig, GitHub #1162). Absent from
+    /// rows written before it was recorded, and from a page that the engine
+    /// was not launched on.
+    inputs: ?[]const Input = null,
+    /// The run's settings for the page (runner.zig `settingsOf`); absent as
+    /// `inputs` is.
+    settings: ?[]const u8 = null,
+};
+
+/// A file below tests/perf, and the first 16 hex digits of its SHA-256.
+pub const Input = struct {
+    file: []const u8,
+    sha: []const u8,
 };
 
 pub const Counter = struct {
@@ -346,6 +379,7 @@ pub const ValidationError = error{
     PeakBelowSample,
     HeldBelowFootprint,
     BadWarmup,
+    BadInput,
 };
 
 /// What the types alone cannot say about a record.
@@ -373,6 +407,9 @@ pub fn validate(r: Record) ValidationError!void {
         if (wu.runs < wu.min_runs or wu.ms < wu.min_ms) return error.BadWarmup;
     }
     if (r.launch_ms) |v| try nonNegative(v);
+    if (r.inputs) |inputs| for (inputs) |in| {
+        if (in.file.len == 0 or in.file[0] == '/' or std.mem.indexOf(u8, in.file, "..") != null or !isHex(in.sha, 16)) return error.BadInput;
+    };
     if (r.memory) |m| {
         if (m.footprint_peak < m.footprint_end or m.footprint_peak < m.footprint_start) return error.PeakBelowSample;
         if (m.held) |h| if (h.end < m.footprint_end or h.peak < h.end) return error.HeldBelowFootprint;
@@ -441,7 +478,12 @@ pub fn isWorkloadName(s: []const u8) bool {
 }
 
 pub fn isSha256(s: []const u8) bool {
-    if (s.len != 64) return false;
+    return isHex(s, 64);
+}
+
+/// `digits` lower-case hex digits.
+fn isHex(s: []const u8, digits: usize) bool {
+    if (s.len != digits) return false;
     for (s) |c| if (!std.ascii.isDigit(c) and !(c >= 'a' and c <= 'f')) return false;
     return true;
 }
@@ -555,6 +597,31 @@ test "a timed record is written as exactly the pinned line" {
     defer out.deinit();
     try writeLine(&out.writer, sampleTimed());
     try testing.expectEqualStrings(golden_timed, out.written());
+}
+
+test "a row says what it rests on, after all its figures; every other line is what it was (GitHub #1162)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const plain = try parseLine(a, std.mem.trimEnd(u8, golden_timed, "\n"));
+    try testing.expect(plain.inputs == null and plain.settings == null and plain.host.tuning == null);
+    var r = sampleTimed();
+    r.host.tuning = "smt=1 governor=powersave";
+    r.inputs = &.{ .{ .file = "workloads/attributes.html", .sha = "0123456789abcdef" }, .{ .file = "harness.js", .sha = "fedcba9876543210" } };
+    r.settings = "timed iterations=10";
+    var out: Io.Writer.Allocating = .init(a);
+    try writeLine(&out.writer, r);
+    try testing.expect(std.mem.indexOf(u8, out.written(), "\"memory_bytes\":68719476736,\"tuning\":\"smt=1 governor=powersave\"}") != null);
+    try testing.expect(std.mem.endsWith(u8, out.written(), "\"launch_ms\":310.5,\"inputs\":[{\"file\":\"workloads/attributes.html\",\"sha\":\"0123456789abcdef\"},{\"file\":\"harness.js\",\"sha\":\"fedcba9876543210\"}],\"settings\":\"timed iterations=10\"}\n"));
+    const back = try parseLine(a, std.mem.trimEnd(u8, out.written(), "\n"));
+    try testing.expectEqual(@as(usize, 2), back.inputs.?.len);
+    try testing.expectEqualStrings("harness.js", back.inputs.?[1].file);
+    try testing.expectEqualStrings("timed iterations=10", back.settings.?);
+    // A digest that is none, and a file that is not below the root.
+    for ([_]Input{ .{ .file = "harness.js", .sha = "0123" }, .{ .file = "harness.js", .sha = "0123456789ABCDEF" }, .{ .file = "/harness.js", .sha = "0123456789abcdef" }, .{ .file = "../harness.js", .sha = "0123456789abcdef" } }) |bad| {
+        r.inputs = &.{bad};
+        try testing.expectError(error.BadInput, validate(r));
+    }
 }
 
 test "a collected pass's row carries the footprint after a collection; every other line is what it was" {

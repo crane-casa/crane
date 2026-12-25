@@ -526,7 +526,7 @@ fn createsStyleSheetLink(element: *runtime.Instance) bool {
 /// document tree), the alternate flag for an alternative style sheet that
 /// is not explicitly enabled, the origin-clean flag for a CORS-same-origin
 /// response.
-fn sheetArrived(element: *runtime.Instance, text: []const u8, url: []const u8, origin_clean: bool) void {
+fn sheetArrived(element: *runtime.Instance, arrived: *const dom_module.style.hooks.Arrived) void {
     const internal = getInternal(element) orelse return;
     if (!createsStyleSheetLink(element)) return;
     removeSheet(internal);
@@ -534,23 +534,23 @@ fn sheetArrived(element: *runtime.Instance, text: []const u8, url: []const u8, o
     var root = instance_bridge.getNodeBase(element);
     while (root) |r| : (root = r.parent_node) if (r.parent_node == null) break;
     const in_document_tree = if (root) |r| r.node_type == NodeBase.DOCUMENT_NODE else false;
-    const record = dom_module.style.SheetRecord.create(element.ctx.allocator, text, .{
-        .owner_node = element,
-        .title = if (in_document_tree) attribute(element, "title") orelse "" else "",
-        .alternate = isAlternate(element, internal),
-        .media = attribute(element, "media") orelse "",
-        .location = url,
-        .base_url = url,
-        .origin_clean = origin_clean,
-        .mode = .{ .quirks = dom_module.document_internals.getMode(document) == .quirks },
-    }) catch |err| {
+    var options = arrived.options();
+    options.owner_node = element;
+    options.title = if (in_document_tree) attribute(element, "title") orelse "" else "";
+    options.alternate = isAlternate(element, internal);
+    options.media = attribute(element, "media") orelse "";
+    options.mode = .{ .quirks = dom_module.document_internals.getMode(document) == .quirks };
+    const engine = dom_module.style.engine.engineOf(document);
+    // (A sheet that another link of the document fetched as well is read once: GitHub #1129.)
+    const made = if (engine) |its| its.sheetOfText(element.ctx.allocator, arrived.text, options) else dom_module.style.SheetRecord.create(element.ctx.allocator, arrived.text, options);
+    const record = made catch |err| {
         log.warn("link style sheet not created: {}", .{err});
         return;
     };
     internal.sheet = record;
     internal.sheet_document = document;
     internal.sheet_document_generation = runtime.SlabAllocator.generationOf(document);
-    if (dom_module.style.engine.engineOf(document)) |engine| engine.addOwner(document, record) catch {};
+    if (engine) |its| its.addOwner(document, record) catch {};
 }
 
 /// CSSOM "remove a CSS style sheet" of the element's sheet, if it has one.

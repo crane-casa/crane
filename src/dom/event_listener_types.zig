@@ -47,6 +47,7 @@ pub const SnapshotListeners = *const fn (target: *runtime.Instance, allocator: s
 
 pub const Implementation = struct {
     has_listeners_of_type: HasListenersOfType,
+    has_capturing_listeners_of_type: HasListenersOfType,
     snapshot_listeners: SnapshotListeners,
 };
 
@@ -68,6 +69,13 @@ pub fn hasListenersOfType(target: *runtime.Instance, event_type: []const u8) boo
 pub inline fn hears(target: *runtime.Instance, event_type: *const Key) bool {
     const impl = implementation.get() orelse return false;
     return impl.has_listeners_of_type(target, event_type);
+}
+
+/// Whether one of `target`'s listeners of `event_type` captures: only those hear
+/// of an event that does not bubble and is fired at something in `target`.
+pub fn hasCapturingListenersOfType(target: *runtime.Instance, event_type: *const Key) bool {
+    const impl = implementation.get() orelse return false;
+    return impl.has_capturing_listeners_of_type(target, event_type);
 }
 
 /// `event_type`, looked up when Crane is compiled.

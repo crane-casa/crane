@@ -836,7 +836,7 @@ inline fn tryConstruct(comptime Interface: type, comptime make: anytype, info: *
         runtime.gc.releaseFailedConstruction(instance);
         return error.AskGeneric;
     };
-    if (comptime interface.instancesHaveAStack(Interface)) ffi.v8_FunctionCallbackInfo_CaptureStack(info);
+    if (comptime interface.instancesHaveAStack(Interface)) @import("exception_stacks.zig").keep(info, instance);
     protocol_agents.countReadPath(isolate, "direct_member_calls");
 }
 
@@ -1974,7 +1974,7 @@ noinline fn answerFirst(comptime first: type, isolate: *ffi.Isolate, info: *cons
     }
     ffi.v8_FunctionCallbackInfo_KeepInFields(info, first.owner_field, wrapper, if (first.object_field) |field| field else -1);
     const record = wrapper_cache.mainRecordOf(object) orelse invariant.fail(@src(), "the object was given its wrapper above");
-    young_objects.ground(record);
+    young_objects.settle(record);
     record.same_object_owner = owner;
     first.name(owner, object);
     invariant.assert(layout.returnNodeWrapper(info, wrapper), @src());

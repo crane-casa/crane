@@ -8,6 +8,7 @@
 const std = @import("std");
 const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
+const NetworkContext = @import("fetch").network.NetworkContext;
 const http = @import("hc1_http_server.zig");
 
 const routes = [_]http.Route{
@@ -59,6 +60,8 @@ const fetch_both =
 const Run = struct {
     server: *http.Server,
     profile: ?[]const u8,
+    /// Its caches are cleared before it ends.
+    clear: bool = false,
     failure: ?anyerror = null,
     answer: [32]u8 = undefined,
     answer_len: usize = 0,
@@ -80,11 +83,16 @@ const Run = struct {
         defer browser.allocator.free(got);
         @memcpy(self.answer[0..got.len], got);
         self.answer_len = got.len;
+        if (self.clear) browser.scope.existing(NetworkContext).?.clearCaches();
     }
 
     /// One Browser, start to end, on a thread of its own.
     fn once(server: *http.Server, profile: ?[]const u8) ![]const u8 {
-        var state: Run = .{ .server = server, .profile = profile };
+        return start(.{ .server = server, .profile = profile });
+    }
+
+    fn start(what: Run) ![]const u8 {
+        var state = what;
         const thread = try std.Thread.spawn(.{}, main, .{&state});
         thread.join();
         if (state.failure) |err| return err;
@@ -111,6 +119,27 @@ test "a response the HTTP cache stored in one Browser on a profile directory ans
     try std.testing.expectEqual(@as(u32, 1), server.count("/fresh.txt"));
     // The stale one: revalidated against what was stored - a 304.
     try std.testing.expectEqual(@as(u32, 2), server.count("/stale.txt"));
+    try std.testing.expectEqual(@as(u32, 1), server.notModified("/stale.txt"));
+}
+
+test "a cache that was cleared is empty on the profile's directory too: the next Browser on it asks for everything whole (GitHub #195)" {
+    const server = try http.Server.start(std.testing.allocator, &routes);
+    defer server.stop();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(base);
+    const profile = try std.fs.path.join(std.testing.allocator, &.{ base, "profile" });
+    defer std.testing.allocator.free(profile);
+
+    // What a Browser before it left there, and what it stored itself.
+    _ = try Run.once(server, profile);
+    _ = try Run.start(.{ .server = server, .profile = profile, .clear = true });
+    try std.testing.expectEqual(@as(u32, 1), server.count("/fresh.txt"));
+    try std.testing.expectEqual(@as(u32, 1), server.notModified("/stale.txt"));
+    _ = try Run.once(server, profile);
+    try std.testing.expectEqual(@as(u32, 2), server.count("/fresh.txt"));
+    // Nothing was left to ask about: no other 304.
     try std.testing.expectEqual(@as(u32, 1), server.notModified("/stale.txt"));
 }
 

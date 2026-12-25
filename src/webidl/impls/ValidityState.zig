@@ -64,8 +64,8 @@ fn setControl(instance: *runtime.Instance, control: *runtime.Instance) !void {
     }
 }
 
-fn flagsOf(instance: *runtime.Instance) !ce.ValidityFlags {
-    const state = instance.getState(State).own._internal orelse return error.InvalidStateError;
+fn flagsOf(of: *const State) !ce.ValidityFlags {
+    const state = of.own._internal orelse return error.InvalidStateError;
     const owner = state.owner orelse return error.InvalidStateError;
     const element = switch (owner) {
         inline else => |value| value,
@@ -108,57 +108,104 @@ pub fn deinit(instance: *runtime.Instance) void {
 
 /// Getter for valueMissing
 pub fn get_valueMissing(instance: *runtime.Instance) anyerror!bool {
-    return (try flagsOf(instance)).valueMissing orelse false;
+    return (try flagsOf(instance.getState(State))).valueMissing orelse false;
+}
+
+pub fn direct_valueMissing(state: *const State) error{AskGeneric}!bool {
+    return (flagsOf(state) catch return error.AskGeneric).valueMissing orelse false;
 }
 
 /// Getter for typeMismatch
 pub fn get_typeMismatch(instance: *runtime.Instance) anyerror!bool {
-    return (try flagsOf(instance)).typeMismatch orelse false;
+    return (try flagsOf(instance.getState(State))).typeMismatch orelse false;
+}
+
+pub fn direct_typeMismatch(state: *const State) error{AskGeneric}!bool {
+    return (flagsOf(state) catch return error.AskGeneric).typeMismatch orelse false;
 }
 
 /// Getter for patternMismatch
 pub fn get_patternMismatch(instance: *runtime.Instance) anyerror!bool {
-    return (try flagsOf(instance)).patternMismatch orelse false;
+    return (try flagsOf(instance.getState(State))).patternMismatch orelse false;
+}
+
+pub fn direct_patternMismatch(state: *const State) error{AskGeneric}!bool {
+    return (flagsOf(state) catch return error.AskGeneric).patternMismatch orelse false;
 }
 
 /// Getter for tooLong
 pub fn get_tooLong(instance: *runtime.Instance) anyerror!bool {
-    return (try flagsOf(instance)).tooLong orelse false;
+    return (try flagsOf(instance.getState(State))).tooLong orelse false;
+}
+
+pub fn direct_tooLong(state: *const State) error{AskGeneric}!bool {
+    return (flagsOf(state) catch return error.AskGeneric).tooLong orelse false;
 }
 
 /// Getter for tooShort
 pub fn get_tooShort(instance: *runtime.Instance) anyerror!bool {
-    return (try flagsOf(instance)).tooShort orelse false;
+    return (try flagsOf(instance.getState(State))).tooShort orelse false;
+}
+
+pub fn direct_tooShort(state: *const State) error{AskGeneric}!bool {
+    return (flagsOf(state) catch return error.AskGeneric).tooShort orelse false;
 }
 
 /// Getter for rangeUnderflow
 pub fn get_rangeUnderflow(instance: *runtime.Instance) anyerror!bool {
-    return (try flagsOf(instance)).rangeUnderflow orelse false;
+    return (try flagsOf(instance.getState(State))).rangeUnderflow orelse false;
+}
+
+pub fn direct_rangeUnderflow(state: *const State) error{AskGeneric}!bool {
+    return (flagsOf(state) catch return error.AskGeneric).rangeUnderflow orelse false;
 }
 
 /// Getter for rangeOverflow
 pub fn get_rangeOverflow(instance: *runtime.Instance) anyerror!bool {
-    return (try flagsOf(instance)).rangeOverflow orelse false;
+    return (try flagsOf(instance.getState(State))).rangeOverflow orelse false;
+}
+
+pub fn direct_rangeOverflow(state: *const State) error{AskGeneric}!bool {
+    return (flagsOf(state) catch return error.AskGeneric).rangeOverflow orelse false;
 }
 
 /// Getter for stepMismatch
 pub fn get_stepMismatch(instance: *runtime.Instance) anyerror!bool {
-    return (try flagsOf(instance)).stepMismatch orelse false;
+    return (try flagsOf(instance.getState(State))).stepMismatch orelse false;
+}
+
+pub fn direct_stepMismatch(state: *const State) error{AskGeneric}!bool {
+    return (flagsOf(state) catch return error.AskGeneric).stepMismatch orelse false;
 }
 
 /// Getter for badInput
 pub fn get_badInput(instance: *runtime.Instance) anyerror!bool {
-    return (try flagsOf(instance)).badInput orelse false;
+    return (try flagsOf(instance.getState(State))).badInput orelse false;
+}
+
+pub fn direct_badInput(state: *const State) error{AskGeneric}!bool {
+    return (flagsOf(state) catch return error.AskGeneric).badInput orelse false;
 }
 
 /// Getter for customError
 pub fn get_customError(instance: *runtime.Instance) anyerror!bool {
-    return (try flagsOf(instance)).customError orelse false;
+    return (try flagsOf(instance.getState(State))).customError orelse false;
+}
+
+pub fn direct_customError(state: *const State) error{AskGeneric}!bool {
+    return (flagsOf(state) catch return error.AskGeneric).customError orelse false;
 }
 
 /// Getter for valid
 pub fn get_valid(instance: *runtime.Instance) anyerror!bool {
-    const flags = try flagsOf(instance);
+    return isValid(try flagsOf(instance.getState(State)));
+}
+
+pub fn direct_valid(state: *const State) error{AskGeneric}!bool {
+    return isValid(flagsOf(state) catch return error.AskGeneric);
+}
+
+fn isValid(flags: ce.ValidityFlags) bool {
     inline for (comptime std.meta.fieldNames(ce.ValidityFlags)) |field_name| {
         if (@field(flags, field_name) orelse false) return false;
     }

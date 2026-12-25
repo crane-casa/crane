@@ -1,0 +1,12 @@
+# Testing: The program that ships is linked by itself, so one gate runs it to a collection
+
+**Date**: 2026-12-24
+**Lesson**: What a linker lays out is another thing in each program: how the thread-local variables lie, what a section begins with. Tests that pass prove their own programs. The one that ships has to be asked by itself, by its headers and by a page that comes to a collection.
+
+**Why**: dyld gives each thread one copy of a program's thread-local sections, from the start of the first, and each variable lies in it by its distance from that start. The linker has to put the start at the greatest alignment that any of them asks for. Zig's Mach-O linker aligns the first section, `__thread_data`, for what is in it alone. With an initialized thread-local of eight bytes in it that is right for everything; with one `int` it is right by chance.
+
+**What Happened**: V8's new archives brought no initialized thread-local of eight bytes any more. The macOS release of that day had one `int` in `__thread_data`, and every pointer and map in `__thread_bss` was four bytes off on every thread. An arm64 processor reads most of that. The C++ of the adapter is compiled with checks, and stopped the program at the first use of a `thread_local std::unordered_map`: when a collection ended the wrapper of a removed frame's window. Every gate had passed the program: the whole tests of two systems, both WPT runners, the comparison of 3,000 files, the smoke of the release. All of their programs have such an eight of their own. Of 1,265 Mac programs in the pool's caches, 34 were off, and each of them was a release. A measurement of memory found it, because it ran a page of frames in the release itself.
+
+**Fix**: An initialized thread-local of sixteen bytes' alignment in the macOS platform (src/platform/adapters/darwin/thread_locals.zig). Each program is asked where its block begins in its own build (tools/thread_local_size.zig `Misplaced`). And the page of the release's smoke makes and removes frames and prints its line when a collection has taken the window of one (tools/release/smoke.zig `page`): it stops the faulty program each time, and takes a fifth of a second in a whole one.
+
+**Takeaway**: **A gate that runs the shipped program for one line proves that it starts. Give it a page that makes, drops and collects, and read from the program's own headers what the linker had to get right.**

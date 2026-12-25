@@ -108,9 +108,16 @@ comptime {
 pub const iterator_target_field: u32 = constant("iterator_target_field");
 pub const iterator_place_field: u32 = constant("iterator_place_field");
 
-/// The fields of an observable array's handler that have its list and its Proxy (observable_array.zig).
-pub const observable_array_list_field: u32 = constant("observable_array_list_field");
-pub const observable_array_proxy_field: u32 = constant("observable_array_proxy_field");
+/// The fields of an observable array's handler (observable_array.zig): its list where it is an Array, its number, its Proxy, and the
+/// values of a list that there is room for, `room` of them.
+pub const observable_array_fields = struct {
+    pub const list: u32 = constant("observable_array_list_field");
+    pub const number: u32 = constant("observable_array_number_field");
+    pub const proxy: u32 = constant("observable_array_proxy_field");
+    pub const first_item: u32 = constant("observable_array_first_item_field");
+    pub const room: u32 = constant("observable_array_room");
+    pub const count: u32 = constant("observable_array_field_count");
+};
 
 /// How many pieces a text may be put together of, for `flatPieces`: `translate(${x}px, ${y}px)` has four or five.
 pub const most_pieces = 8;
@@ -385,6 +392,16 @@ pub fn Reads(comptime moved: ?Moved) type {
             return value;
         }
 
+        /// `receiverField` when that is a small integer and `this` an API object with `fields` internal fields, for a call that V8 asks no
+        /// question of; null for any other `this`. An object of another template may have as many fields, with a number in that one: the
+        /// caller finds out by what the number names.
+        pub inline fn receiverNumber(info: *const FunctionCallbackInfo, comptime index: u32, comptime fields: u32) ?i32 {
+            comptime std.debug.assert(index < fields);
+            const object = frameOf(info)[receiver_index];
+            if (!isHeapObject(object) or !isApiObject(object) or wordsOf(object) != comptime wordsWithFields(fields)) return null;
+            return smiOf(receiverField(info, index));
+        }
+
         /// `receiverField` of the object of a fast call (`objectOfLocal`), for whose map V8 compiled it.
         pub inline fn objectField(object: Tagged, comptime index: u32) Tagged {
             return taggedField(object, placed("internal_fields_offset") + index * placed("internal_field_size"));
@@ -395,13 +412,13 @@ pub fn Reads(comptime moved: ?Moved) type {
             return load(Tagged, load(usize, @intFromPtr(handle), 0), 0);
         }
 
-        /// The items of the value `array`, compressed, when it is an Array just like `like`, one that `v8::Array::New` made of
-        /// the items it was given: of the same map, so of the same realm, with that realm's Array.prototype as its
-        /// prototype, no property of its own but its items, and each of them there (V8's PACKED_ELEMENTS). Then `Array::Get` reads each
+        /// The items of the value `array`, compressed, when it is an Array of the map `map`, which is that of one that `v8::Array::New`
+        /// makes of the items it is given (v8_Isolate_PlainArrayMap; 0 for none): so of one realm, with that realm's Array.prototype as
+        /// its prototype, no property of its own but its items, and each of them there (V8's PACKED_ELEMENTS). Then `Array::Get` reads each
         /// from the one block they are in, and asks nobody. Null for any other value. In V8's heap: valid until the next
         /// thing that can collect.
-        pub inline fn packedItems(isolate: *Isolate, array: Tagged, like: Tagged) ?[]align(1) const u32 {
-            if (!isHeapObject(array) or mapOf(array) != mapOf(like)) return null;
+        pub inline fn packedItems(isolate: *Isolate, array: Tagged, map: u32) ?[]align(1) const u32 {
+            if (!isHeapObject(array) or map == 0 or mapOf(array) != map) return null;
             const items = itemsOf(array);
             if (comptime compared) for (0..@max(items.len, 1)) |i| {
                 var length: u32 = 0;
@@ -420,6 +437,14 @@ pub fn Reads(comptime moved: ?Moved) type {
         /// What the word `compressed` of an object in `object`'s cage names (`taggedField`).
         pub inline fn expand(object: Tagged, compressed: u32) Tagged {
             return (object & ~@as(usize, placed("cage_base_alignment") - 1)) +% compressed;
+        }
+
+        /// `ReturnValue::Set` of what field `first + index` of `this` has (`returnReceiverField`), one of `room` that begin with `first`.
+        pub inline fn returnReceiverItem(info: *const FunctionCallbackInfo, comptime first: u32, comptime room: u32, index: u32) void {
+            invariant.assert(index < room, @src());
+            const value = taggedField(frameOf(info)[receiver_index], placed("internal_fields_offset") + (first + index) * placed("internal_field_size"));
+            if (comptime compared) agree(ffi.v8_FunctionCallbackInfo_DebugReceiverField(info, first + index) == value, @src());
+            setReturn(info, value);
         }
 
         /// `ReturnValue::Set` of the item at `index` of the Array in field `field` of `this`, one of `packedItems`' kind whose items are
@@ -758,12 +783,12 @@ pub fn Reads(comptime moved: ?Moved) type {
             const tag = placed("node_anchor_tag");
             const wrapped: Wrapped = wrapped: {
                 if (!isApiObject(object)) break :wrapped .none;
-                const handle = anchorHandle(object);
-                if (comptime young_objects.enabled) if (handle == 0) {
-                    const link = youngLink(isolate, object);
+                const index = anchorIndex(object);
+                if (comptime young_objects.enabled) if (index == 0) {
+                    const link = namedLink(isolate, object);
                     break :wrapped if (link.word != 0) .{ .object = link } else .none;
                 };
-                const entry = entryAt(isolate, handle);
+                const entry = entryAt(isolate, index);
                 if (entryPointer(entry, tag, tag)) |node| break :wrapped .{ .node = load(?*NodeSlot, node, placed("node_anchor_slot_offset")) };
                 const anchor = entryPointer(entry, placed("platform_anchor_first_tag"), placed("platform_anchor_last_tag")) orelse break :wrapped .none;
                 break :wrapped .{ .object = .{ .word = load(usize, anchor, placed("platform_anchor_link_offset")) } };
@@ -878,16 +903,16 @@ pub fn Reads(comptime moved: ?Moved) type {
         /// `wrapperEntry` of an object that is known to have been made from an interface's template, so that its type is one of
         /// those two: a receiver V8 checked, an interceptor's holder, a wrapper the adapter keeps.
         inline fn ownEntry(isolate: *Isolate, object: Tagged) usize {
-            return entryAt(isolate, anchorHandle(object));
+            return entryAt(isolate, anchorIndex(object));
         }
 
-        /// The API object `object`'s handle of its anchor; 0 for one that has none.
-        inline fn anchorHandle(object: Tagged) u32 {
-            return load(u32, object, placed("object_cpp_heap_pointer_offset") - heap_object_tag);
+        /// Where the anchor of `object`, an API object, is in the isolate's table of pointers into the C++ heap: its handle there is
+        /// this, shifted. 0 for one that has none.
+        inline fn anchorIndex(object: Tagged) u32 {
+            return load(u32, object, placed("object_cpp_heap_pointer_offset") - heap_object_tag) >> placed("cpp_heap_pointer_index_shift");
         }
 
-        inline fn entryAt(isolate: *Isolate, handle: u32) usize {
-            const index: usize = handle >> placed("cpp_heap_pointer_index_shift");
+        inline fn entryAt(isolate: *Isolate, index: u32) usize {
             const table = load([*]const usize, @intFromPtr(isolate), placed("isolate_cpp_heap_pointer_table_offset"));
             return @atomicLoad(usize, &table[index], .monotonic);
         }
@@ -959,19 +984,25 @@ pub fn Reads(comptime moved: ?Moved) type {
 
         /// `signedReceiverPlatformLink` of the object itself.
         pub inline fn signedPlatformLink(isolate: *Isolate, object: Tagged) PlatformLink {
-            const handle = anchorHandle(object);
-            if (comptime young_objects.enabled) if (handle == 0) return youngLink(isolate, object);
-            return platformLinkOfEntry(isolate, object, entryAt(isolate, handle));
+            const index = anchorIndex(object);
+            if (comptime young_objects.enabled) if (index == 0) return namedLink(isolate, object);
+            return platformLinkOfEntry(isolate, object, entryAt(isolate, index));
         }
 
         /// What `object`, an API object with no anchor, names: a young object its record, by the name in its last field
-        /// (young_objects.zig), and any other nothing.
-        ///
-        /// Out of line: it is in every member of every interface whose objects are no nodes.
-        noinline fn youngLink(isolate: *Isolate, object: Tagged) PlatformLink {
-            const link: PlatformLink = .{ .word = if (young_objects.recordAsked(isolate, object)) |record| @intFromPtr(record) + PlatformLink.main_bit else 0 };
+        /// (young_objects.zig), and any other nothing. The object that was asked last - most reads are of a loop over one - is known
+        /// by its address, in half the instructions of an anchor.
+        inline fn namedLink(isolate: *Isolate, object: Tagged) PlatformLink {
+            const link: PlatformLink = .{ .word = young_objects.askedLast(isolate, object) orelse askedByName(isolate, object) };
             if (comptime compared) agree(ffi.v8_Debug_PlatformLink(isolate, object) == link.word, @src());
             return link;
+        }
+
+        /// Out of line: it is in every member of every interface whose objects are no nodes. A number, not a PlatformLink: that one
+        /// is given back in memory, and a member with a place on its stack for it has the compiler's guard of that place around it,
+        /// six instructions for every caller.
+        noinline fn askedByName(isolate: *Isolate, object: Tagged) usize {
+            return young_objects.askedByName(isolate, object, PlatformLink.main_bit);
         }
 
         /// What `object`, whose entry `entry` is, names.

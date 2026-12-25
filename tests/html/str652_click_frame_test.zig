@@ -224,6 +224,13 @@ const lone = [_]struct { who: []const u8, script: []const u8, over: []const u8, 
         .over = "height",
         .away = "height",
     },
+    // The rule only paints, so that the layout, which is there, is told of nothing.
+    .{
+        .who = "a transition of a colour",
+        .script = "document.head.insertAdjacentHTML('beforeend', '<style>.mark { transition: color 1ms } .row:hover > .mark { color: rgb(1, 2, 3) }</style>'); menu.className = 'mark'; menu.addEventListener('transitionrun', e => heard.push(e.propertyName)); document.body.offsetHeight;",
+        .over = "color",
+        .away = "color",
+    },
 };
 
 fn nobodyElseReads() !void {

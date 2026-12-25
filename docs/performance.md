@@ -51,16 +51,20 @@ These are the user's (2026-11-02 and 2026-11-04) and the runner enforces what it
   `engine_headers_checked`), libc's malloc, V8
   linked statically (the production graph, `tests/wpt_runner/build_mode.zig`; `crane.modes` beside
   the binary names them), and Crane's own code optimized once more at link time as one program
-  (GitHub #746, build_mode.zig `linkTimeOptimization`) - on x86_64 Linux only (kit_build.zig
-  `linkTimeOptimization` lists the targets): the pinned toolchain has no link-time optimization for
-  macOS's Mach-O files and refuses the setting ("LTO requires using LLD"), and for arm64 Linux its
-  LLVM stops on an assertion of its own in the loop vectorizer ("VPlan cost model and legacy cost
-  model disagreed"). That optimization is a build step of its own, which begins when the compile has
+  (GitHub #746, build_mode.zig `linkTimeOptimization`) with a count of how often each block of it
+  runs (GitHub #790, [docs/releasing.md](releasing.md), "The counted profile"), on every target of the
+  release (kit_build.zig `linkTimeOptimization` lists them). For macOS too it is the toolchain's ELF
+  linker that optimizes, although it links no Mach-O file: the machine code that it makes on the way is
+  Mach-O's, and Zig's own linker takes that (kit_build.zig `optimizeAtLink`). On arm64
+  the link leaves the loops as the compile vectorized them, because LLVM's loop vectorizer stops there
+  on an assertion of its own ("VPlan cost model and legacy cost model disagreed", kit_build.zig
+  `vectorizesAtLink`). That optimization is a build step of its own, which begins when the compile has
   ended and given its memory back (GitHub #970, build.zig `addProgram`) and makes the machine code in
   eight parts at once (GitHub #805, kit_build.zig `optimizeAtLink`): 886 s for the release build alone on
   linux-1 where one thread took 1,048, and the same program to run - the suite's instructions 1.0000, its
   cycles 1.003, no more than two links of one program differ by. BUILD_INFO's `link=whole-8` says
-  so (`perf_bench toolchain`), and `link=plain` where there is none. Such a program's own crash traces are read by tools/crash_symbols.zig, because Zig std's
+  so (`perf_bench toolchain`; `whole-1` for an Intel Mac's program, which is made in one part), and
+  `link=plain` where there is none. Such a program's own crash traces are read by tools/crash_symbols.zig, because Zig std's
   reader cannot follow a function inlined from another compile unit. Never the correctness runner, whose Crane modules are Debug. Every
   headline compares this build (journal engine `crane`). Until #549's batch 3b the suite timed
   the console (`repl <url>`, `zig build repl-exe -Dwpt-runner-release`), one source over the same
@@ -422,6 +426,8 @@ touched: both its sides run the harness of one tree.
 | `style.rules-read` | `selectorText` and `style.length` of each of the 1,000 rules, as a tool reads a page's styles (GitHub #621) | |
 | `style.sheet-text` | `new CSSStyleSheet()`, `replaceSync()` of a text of three rules and `cssRules.length`: the parser of every `<style>` and `<link>` (GitHub #1042) | |
 | `style.sheet-text-1000` | the same with 1,000 rules as three widely used sheets have them, two of five in an `@media`: the parse of 62 KB | |
+| `style.component-styles` | a component that comes into the page with a `<style>` of thirty rules in its shadow tree, the same text in each: 200 of them, then one style read, then their end (GitHub #1129) | |
+| `style.component-styles-own` | the same with one rule more in each that is its own: no two texts are the same | |
 | `style.adopted-set` | `document.adoptedStyleSheets =` one of two 4-sheet arrays, in turn: the observable array attribute's setter (the sequence conversion, then set the length to 0 and the set steps per sheet; lanes hleakcss1 and oarray2, 2026-11-29) | |
 | `style.adopted-push-pop` | `push` then `pop` of a sheet on a 4-sheet adoptedStyleSheets: the array's set, deleteProperty and get traps | |
 | `style.adopted-read` | `adoptedStyleSheets[i & 7]` and `.length` of an 8-sheet array: its get trap | |
@@ -1051,7 +1057,7 @@ its tests byte for byte; `perf_bench validate` reads journals the same way. The 
 |---|---|
 | `format` | `crane-perf/1` |
 | `round`, `time` | the perf round (0: the baseline), and the launch's UTC time |
-| `host` | name, OS, arch, CPU, cores, memory |
+| `host` | name, OS, arch, CPU, cores, memory; on Linux `tuning`, the CPU's microcode, SMT, governor and boost, and what the kernel lets be counted (`nmi_watchdog`, `perf_event_paranoid`) |
 | `engine` | name (`crane`, `crane_fast`, `crane_base`, `crane_control`, `chrome`, `firefox`, `safari`, `lightpanda`, `ladybird`), version, build; Crane's commit, optimize modes, CPU target (`target_cpu`, absent from round 0's rows) and V8; the binary, its SHA-256, the launch flags |
 | `page`, `workload`, `kind`, `run` | what ran: `timed`, `chain`, `idle`, `startup`, `instances`, `gc_bench`, `retained` |
 | `status`, `message` | `ok`, `error`, `timeout`, `crash` or `unsupported`, and why |
@@ -1062,6 +1068,7 @@ its tests byte for byte; `perf_bench validate` reads journals the same way. The 
 | `series` | a chain's footprint per step; instances' total with 1..k running |
 | `counters` | figures beyond the common ones: gc_bench rows' (Crane only), retained rows' collection, idle time and JS heap; on Linux a timed row's `main_thread_instructions` (the launched process's main thread alone; the rest of `instructions` is its other threads' and processes') |
 | `launch_ms` | launch to the page's load mark |
+| `inputs`, `settings` | what the row rests on beside its engine and its host: each file that the page was served, by the first 16 hex digits of its SHA-256, and the run's settings for the page. A later round reads from them whether the row stands ("What stands"). Absent from rows written before 2026-12-24, and from a page that the engine was not launched on |
 
 Journals are kept by round, outside git (`wpt-results/perf/rounds/<round>/...`, two levels below
 `wpt-results/` so the WPT progress report never reads them as WPT journals).
@@ -1306,7 +1313,7 @@ min, 404 min of wait) become about 13 copies of under half a minute each where t
 ## Counting a change of your own: the counting console
 
 A lane that makes something cheaper counts its change many times a day, and the release console is the
-most expensive program in the tree to build: on x86-64 Linux Crane's code is optimized twice, the second
+most expensive program in the tree to build: Crane's code is optimized twice, the second
 time as one program at link time (GitHub #746). `-Dcounting-console` (GitHub #805) builds the release
 crane's code in its modes, with every check in place, WITHOUT that second optimization and without debug
 information:
@@ -1341,8 +1348,6 @@ instructions as any launch of the other. All rows are in `<out>/count.tsv`. It n
 - **What it does not show**: a change that only the optimization across modules sees - a function that
   link-time inlining takes in, or no longer does - reads differently in the two builds. Read the change
   in the release console's pair before you believe a row that matters.
-- On macOS and arm64 Linux the release console has no link-time optimization, so there the option leaves
-  out the debug information alone.
 
 ## A lane's cost pair
 
@@ -1353,8 +1358,16 @@ instructions as any launch of the other. All rows are in `<out>/count.tsv`. It n
 A lane that changes how an object is built, a hot path or what Crane holds measures its cost as a
 **pair**: its tip (`crane`) against the main it is based on (`crane_base`), both consoles built in
 the lane's own mirror on the timing host, alternating in one window. The bar is 3% (AGENTS.md,
-"The 3% memory bar reads what Crane holds"). The pair is two passes of `perf_bench run`, and one
-command reads them:
+"The 3% memory bar reads what Crane holds").
+
+**Both consoles are built with `-Dcounted-profile=none`** (GitHub #790). What ships is optimized with a
+count of how often each block of Crane runs, and the counts of a function are for the function as it was
+when it was counted. A change to it takes them away, so with a profile on both sides a pair would charge
+the change for what the next recording gives back. `perf_bench window` refuses a side that has a profile,
+and the frozen stores (`costbase.sh`, `freeze-console.sh`) are built without one. The published rounds and
+the daily report time what ships, which has it.
+
+The pair is two passes of `perf_bench run`, and one command reads them:
 
 ```bash
 # the default pass: time, CPU, instructions; steady and peak memory; the warm-up's floor in time
@@ -1782,7 +1795,7 @@ by <who> ...` - and the last such line is the current pin. Nothing else records 
 **The stores.** macos-2's console is the daily run's own build (or a `costbase-c3` build). macos-1.local's is built
 when the first lane needs it, once, under a lock (`costbase.sh ensure macos-1.local`), in the mirror `costbase-c`.
 Each store mirror is pinned to its host for good. A store is built as lanes freeze consoles (`zig build
-crane-release perf-bench -Dwpt-runner-release -Dcpu=apple_m1`; for a main whose perf_bench times the
+crane-release perf-bench -Dcounted-profile=none -Dcpu=apple_m1`; for a main whose perf_bench times the
 retired console, `repl-exe` in place of `crane-release`: "The change of program"), on its timing host, and refuses to freeze anywhere
 else. `costbase.sh gc --keep=3` deletes older stores, never the pin, never one a queued or running window
 names, and never on a host closed for a timed window.
@@ -2386,7 +2399,7 @@ in the code (`Options.linux_verdicts`) for the tests and for a spot check.
 #    crane, crane.modes, perf_bench, SHA256SUMS (sha256sum), BUILD_INFO with host=$(hostname -s) built_on=$(hostname -s)
 #    commit=<sha40> v8=<ver> and the line `./zig-out/bin/perf_bench toolchain --v8-dir=jsengines/v8/<root>` prints;
 #    --copy-to=linux-1 copies it there when the job passes ("Built once per machine type")
-crane-remote.sh --os linux --copy=<bins>/tip-<sha> --copy-to=linux-1 <wN-l> 'zig build crane-release perf-bench -j2 -Dcpu=baseline --summary line && <freeze>'
+crane-remote.sh --os linux --copy=<bins>/tip-<sha> --copy-to=linux-1 <wN-l> 'zig build crane-release perf-bench -j2 -Dcpu=baseline -Dcounted-profile=none --summary line && <freeze>'
 # 2. the base: the cost base of the day's Linux store (built once on linux-2, copied to linux-1)
 tmp/remote/costbase.sh ensure linux-2        # and `ensure linux-1` when the job goes there
 # 3. the server a job starts on first: a job waits only for a running window; both servers take lane builds
@@ -2516,10 +2529,14 @@ both in the one drained window, at the quiet bars:
   disappears in a suite-wide mean, and in a trimmed one entirely (the research's replay: win456's cookie and
   storage rows read 1.037 in their group and 1.014 pooled);
 - the **host's fingerprint** (`fingerprint.txt`: kernel, CPU and microcode, SMT, governor, boost, watchdog,
-  paranoid, CPUs, memory) against the last round's. A changed host is a **bridge**: the last round's console is
-  timed in the same window, so the series goes on by ratios taken within one window, and the page marks the band;
+  paranoid, CPUs, memory) against the last round's, the memory to a hundredth (a kernel leaves a few MB more or less
+  for use after each start: round 26L was called another host for 6 MB, GitHub #1188). A changed host is a **bridge**:
+  the last round's console is timed in the same window, so the series goes on by ratios taken within one window, and
+  the page says on which day the machine changed ("Crane day by day");
 - a frozen **anchor** console (`~/crane-work/daily-linux-bins/anchor/`, timed as `crane_base` where it is there)
-  for the long view, judged by nothing.
+  for the long view, judged by nothing;
+- with `--series`, the **browsers beside themselves**: how the figures moved of those that ran again though nothing they
+  rest on had ("What stands"), which is every one of them once a week. Judged by nothing.
 Its last line, `DAILY CHECK: within` or `DAILY CHECK: ALERT - <what>`, goes into the round's events line; an alert is
 an ALERT event (the round is still published). Its out is `~/crane-perf/linux/<round>/daily-check.txt`.
 
@@ -2527,7 +2544,7 @@ an ALERT event (the round is still published). Its out is `~/crane-perf/linux/<r
 series", item 1): instructions summed over a multi-process browser's set charge it for parallel work a page never waits
 for (round 14L: Crane against Chrome read 1.96x in instructions, 1.62x in cycles and 2.07x in wall time). The page gives
 each browser's own numbers and no ratio (since 2026-12-23, GitHub #1057); a verdict's ratios are taken within one window,
-and a host change is a bridged band.
+and the page says on which day the machine changed.
 
 **Macs**: memory only. macos-3 (M2) times nothing. A drained Mac window stands in for the instruction gate only when
 both Linux servers are down.
@@ -2700,8 +2717,9 @@ important things people will give a fuck about"): one line over each chart, whic
      twelve days up to the latest round's, a blank slot for a day without a round. Chrome's and Firefox's latest values
      stand as lines across. All of it is over **the tests that every round has had** (107 for the time from 14L to 26L):
      Crane's in each round, and Chrome's and Firefox's in each round that timed them. While the first round's value is
-     higher than the chart, the caption names it; where the way of measuring changed between two days of the chart
-     (`report.zig` `ownTasksFrom`), it says so. Every round in numbers is behind a summary;
+     higher than the chart, the caption names it. Where the machine (`standing.zig` `sameMachine`) or the way of
+     measuring (`report.zig` `ownTasksFrom`) changed between two days of the chart, it says on which: that day's step is
+     not all Crane's. Every round in numbers is behind a summary, and there what of the machine changed before which;
    - **where Crane is behind Chrome**: how many tests of how many, and the eight widest gaps, the numbers of one call in
      one unit for both sides;
    - **every test**: a row each in one unit, a bar in each cell, and in words why a browser has no figure ("not run",
@@ -2713,15 +2731,39 @@ important things people will give a fuck about"): one line over each chart, whic
    overhead.empty) and that moved 1% or more. The numbers before are of the build that ran beside Crane, so they carry a
    round's name only where a round timed that build: round 26L's ran beside a build made two days after 25L's.
 4. **Safari's latest week**, on a Mac beside that day's Crane: the four totals over the tests both finished.
-5. **How it is measured**: how often each test ran, the machine (its CPU, cores, OS, never its name), what each figure
-   is; behind summaries, what each browser did not finish, and the engines with version, build and flags. Crane's runs
-   and the others' are two numbers where they differ (`runsText`): a daily round of Crane alone takes five runs, one
-   that times the other browsers too takes three, and their rows stand from there.
+5. **How it is measured**: how often each test ran, from which rounds the other browsers' figures are, the machine (its
+   CPU, cores, OS, never its name), what each figure is; behind summaries, what each browser did not finish, and the
+   engines with version, build and flags. Crane's runs and the others' are two numbers where they differ (`runsText`): a
+   round makes five runs, three on a day of many launches, and the others' figures stand from their own rounds.
 
-**A browser's rows stand until it is timed again.** A daily round times only Crane while a browser's version and the
-tests stay what they were ("The daily Linux report", below), so each browser's figures come from the latest round it ran
-in (`Rows.standing`, `report.zig` `Model.standing`), and the page says from when they are. A browser that finished
-nothing is left out of the charts, so that it does not empty them for the others, and is named behind the summary.
+**What stands** (`tools/perf_bench/standing.zig`, GitHub #1162). A daily round runs Crane on every page, and another
+browser only where something has moved that its figures rest on:
+- a **file** that the page was served, its script and the harness among them. The benchmark's server says which files a
+  page asked for, so a script that ten pages share brings back those ten;
+- the **settings** of the run and of the page, and the **code that measures**: what reads the counters and the memory and
+  what serves the page (`runner.zig` `settingsOf`, `measuring`), by its own bytes. A change of a comment there costs a
+  round of every browser; one that nobody thought of saying would cost a week of figures that mean two things;
+- the **browser**: its version, its binary, its flags;
+- the **machine**: its name, CPU, cores, kernel, microcode, SMT, governor and boost, what its kernel lets be counted, and
+  its memory to a hundredth (a kernel leaves a few MB more or less after each start);
+- and once in **seven days** all of it, for a machine that drifts moves none of the others. `daily-check --series` says how
+  each browser's figures moved where nothing they rest on had.
+
+A test that a browser failed stands too: it would fail again, and a timeout costs ten minutes. `perf_bench run
+--series=<the rounds so far>` makes that plan, says it in its log and in `plan.txt` beside the journal, and launches no
+browser on a page whose figures stand; the journal has no row of it. With `--max-launches` it makes fewer runs, `--least-runs`
+at least, on a day that would take too long.
+
+The page takes each browser's figure of a test from the newest round that ran it (`Rows.standing`), so a round of a few
+pages takes nothing away from the others. It looks for itself: a figure of another version than the browser's newest, of
+another machine, or of the test as it was before a change, does not stand beside Crane's, whatever the round left undone. And
+it says of each figure which round it is of where that is not the day's own: a column of "Every test" its most common one, a cell that differs its
+own, a bar to a pointer, and "How it is measured" how many tests are of which round. A browser that finished nothing is left
+out of the charts, so that it does not empty them for the others, and is named behind the summary.
+
+Without it one new test brought every browser back on every page: round 26L held its machine for 4 hours 51 minutes. And a
+browser's own figures move by up to 4% from one day to the next with nothing changed (geometric means over 100 to 230 tests,
+rounds 20L to 26L): figures that stand keep that off the page.
 
 **Every test has plain words**, `tools/perf_bench/words.zig`: they head it in the lists of 2 and 3 and stand behind its
 name in the table. The lists change with each round, so words for the tests of one day's lists are no answer: on the
@@ -2826,17 +2868,15 @@ and Safari's section every week from a Mac. The scripts are pool tooling (`tmp/r
 
 | When (US Eastern) | Where | What |
 |---|---|---|
-| 2:30 AM daily | linux-2, systemd user timer `crane-daily-linux-build` | `daily-linux.sh build`: ONE job on linux-2's keeper - main from GitHub into its own clone, the release console for `-Dcpu=baseline` with perf_bench, frozen (SHA256SUMS, BUILD_INFO `host=linux-2`), the pages (`tests/perf`) and the first-parent merges since the last round beside it, copied byte for byte to linux-1 and checked there - never into a window: while linux-1 is closed (`~/crane-pool-closed`) the copy waits, up to 90 min, then ALERTs and no round runs that day. Main that has not moved builds nothing |
-| 4:00 AM daily | linux-1, systemd user timer `crane-daily-linux` | `daily-linux.sh enqueue`: ONE short window on linux-1 (est 170 min), drained like any window, after the nightly's hold; another window there, or a job, goes first and the round starts after it |
-| in the window | linux-1 | `daily-linux.sh run`: today's console (`crane`; a newest console over 20 h old is the day before's: no round, never a stale one) against the console built before it (`crane_control`), Chrome, Firefox, Lightpanda and Ladybird from `~/crane-browsers` (each checked against its sha256 first), 5 runs, Lightpanda skipping `frames.html`, `storage.html` and `observers-mutation-deliver.html` (`perf_bench run --skip=lightpanda:<page>`: it hangs to the page's timeout there); the journal into `~/crane-perf/linux/<round>/` with its `note.txt` (the merges, for the record: the page does not show them); the report rendered (`perf_bench report --journals=~/crane-perf/linux --archive=~/crane-perf/macos --safari=~/crane-perf/safari`); one events line |
+| 2:30 AM daily | the Linux server that is free (`crane-pick.sh`; systemd user timer `crane-daily-linux-build` on each) | `daily-linux.sh build`: ONE job on that server's keeper - main from GitHub into its own clone, the release crane for `-Dcpu=baseline` with perf_bench, frozen (SHA256SUMS, BUILD_INFO), the pages (`tests/perf`) and the first-parent merges since the last round beside it, copied byte for byte to linux-1 and checked there - never into a window: while linux-1 is closed (`~/crane-pool-closed`) the copy waits, up to 90 min, then ALERTs and no round runs that day. Main that has not moved builds nothing |
+| 4:00 AM daily | linux-1, systemd user timer `crane-daily-linux` | `daily-linux.sh enqueue`: ONE short window on linux-1 (est 80 min; about 170 on the day of the week when every browser runs on every page), drained like any window, after the nightly's hold; another window there, or a job, goes first and the round starts after it |
+| in the window | linux-1 | `daily-linux.sh run`: today's crane (`crane`; a newest one over 20 h old is the day before's: no round, never a stale one) and the last round's (`crane_control`) on every page; Chrome, Firefox, Lightpanda and Ladybird from `~/crane-browsers` (each checked against its sha256 first) where their figures no longer stand ("What stands"), Lightpanda never on `frames.html`, `storage.html`, `observers-mutation-deliver.html` and `native-loops.html` (`--skip=lightpanda:<page>`: it hangs to the page's timeout there); 5 runs, 3 at least on a day of more than 1,000 launches; the journal into `~/crane-perf/linux/<round>/` with its `note.txt` (the merges, for the record: the page does not show them) and `plan.txt`; the report rendered (`perf_bench report --journals=~/crane-perf/linux --archive=~/crane-perf/macos --safari=~/crane-perf/safari`); one events line. A round that is stopped by hand after three whole runs keeps them (`daily-linux.sh finish <its dir>`) |
 | 5:00 AM Sundays | macos-1.local, LaunchAgent `com.crane.safari-weekly` | `safari-weekly.sh enqueue`: ONE short window on macos-1.local (est 100): main's apple_m1 console, built in the window, and Safari, 5 runs, the suite but `blob.html` (Safari hangs there); the journal into `~/crane-work/safari-weekly-bins/week-<date>/` |
-| 7:00 to 10:00 AM daily, hourly | this Mac, LaunchAgent `com.crane.perf-publish` | `perf-publish.sh run`, which does nothing while linux-1 is closed for a window (the daily round's own included; the next hour publishes): Safari's newest week carried to linux-1's store, the report rendered again there, `performance/` fetched into the dedicated worktree `.claude/worktrees/gh-pages-perf` (detached at origin/gh-pages), committed ("performance: round <n>L (<date>)") and pushed (a rejected push: fetch, rebase, three tries), and the Pages build checked (`gh api .../pages/builds/latest`, a build asked for when it lags) |
+| 7:00 AM to 10:00 PM daily, hourly | this Mac, LaunchAgent `com.crane.perf-publish` | `perf-publish.sh run`, which does nothing while linux-1 is closed for a window (the daily round's own included; the next hour publishes): Safari's newest week carried to linux-1's store, the report rendered again there, `performance/` fetched into the dedicated worktree `.claude/worktrees/gh-pages-perf` (detached at origin/gh-pages), committed ("performance: round <n>L (<date>)") and pushed (a rejected push: fetch, rebase, three tries), and the Pages build checked (`gh api .../pages/builds/latest`, a build asked for when it lags) |
 
 **Only Crane is timed every day** (since 2026-12-22; the user, 2026-11-06: "I don't want you to remeasure other browsers,
-just Crane as that is the only one changing"). A browser stays out of the window while a round of the last seven days
-timed this very version over the pages of today's suite, `harness.js` among them; `pages.sha256` beside a round's journal
-says which pages it ran, and `DAILY_LINUX_BROWSERS=all` times them all. A round's journal then has Crane and
-`crane_control` alone, and the report takes each browser's rows from the latest round that has them ("The page", above).
+just Crane as that is the only one changing"), and since GitHub #1162 a changed page brings the other browsers back on that
+page alone ("What stands"). `DAILY_LINUX_BROWSERS=all` times them all on every page.
 
 Each step's end is one events line through its host's keeper (the relay copies it into held-files.md): a note with
 the round's headline, or an ALERT naming what failed. The rounds are numbered on from 14L: a daily round is the last

@@ -117,38 +117,63 @@ fn setUserValidity(instance: *runtime.Instance, value: bool) !void {
 }
 
 fn constraintFlags(instance: *runtime.Instance) forms.ValidityFlags {
-    const internal = instance.getState(State).own._internal;
-    var flags = forms.ValidityFlags{ .customError = if (internal) |state| !state.validation.custom_error.isEmpty() else false };
-    if (!form_associated.hasAttribute(instance, "required")) return flags;
-    var options = optionList(instance) catch return flags;
-    defer options.deinit(instance.ctx.allocator);
+    return problemsOf(nodeOf(instance)).flags();
+}
+
+fn nodeOf(instance: *const runtime.Instance) *dom.NodeBase {
+    return dom.node_base.ofState(instance.state);
+}
+
+/// What the select suffers from (HTML 4.10.21.1, 4.10.7).
+fn problemsOf(select: *const dom.NodeBase) forms.Problems {
+    const instance = select.instance();
+    const internal = (instance.stateAs(State) orelse return .{}).own._internal;
+    const given: forms.Given = .of(element_data.ofElement(select));
+    return .{
+        .custom_error = if (internal) |state| !state.validation.custom_error.isEmpty() else false,
+        .value_missing = given.required and nothingIsChosen(select, given),
+    };
+}
+
+/// Its custom validity error message (HTML 4.10.21.1).
+fn customError(instance: *runtime.Instance) []const u8 {
+    const internal = (instance.stateAs(State) orelse return "").own._internal orelse return "";
+    return internal.validation.custom_error.asSlice();
+}
+
+/// HTML 4.10.7 constraint validation: "If the element has its required attribute specified, and either none of the option elements in the
+/// select element's list of options have their selectedness set to true, or only the placeholder label option is".
+///
+/// A list of countries has 250 options, and its choice may be the last: the options keep a word of whether one of them is selected.
+fn nothingIsChosen(select: *const dom.NodeBase, given: forms.Given) bool {
+    var options: forms.options.Options = .of(select);
+    const first = options.next() orelse return true;
     // Unlike cached HTML 4.10.7's paragraph, multiple never has a placeholder,
     // even at size=1. Blink HTMLSelectElement::HasPlaceholderLabelOption,
     // WebKit HTMLSelectElement::hasPlaceholderLabelOption and Gecko
     // HTMLSelectElement::IsValueMissing agree. wpt.fyi aligned stable
     // cc74d2669f (2026-10-06), the-select-element/select-validity.html:
     // Chrome 6/6, Firefox 6/6, Safari 6/6, all harness OK.
-    const multiple = form_associated.hasAttribute(instance, "multiple");
-    const single = !multiple and
-        (interfaces.HTMLSelectElement.get_size(instance) catch 0) <= 1;
-    const selected_index = if (!multiple) controls.selectedIndex(instance) catch null else null;
-    flags.valueMissing = true;
-    for (options.items, 0..) |option, index| {
-        // Single-select selectedness walks the list: resolve it once.
-        if (multiple) {
-            if (!(interfaces.HTMLOptionElement.get_selected(option) catch false)) continue;
-        } else if (selected_index == null or selected_index.? != index) continue;
-        // HTML 4.10.7: wrappers are permitted; an intervening optgroup
-        // prevents the first empty option from being the placeholder.
-        if (single and index == 0 and !forms.options.hasOptgroupAncestor(option, instance)) {
-            var value = interfaces.HTMLOptionElement.get_value(option) catch continue;
-            defer value.deinit(instance.ctx.allocator);
-            if (value.isEmpty()) continue;
-        }
-        flags.valueMissing = false;
-        break;
-    }
-    return flags;
+    if (!given.multiple and interfaces.HTMLOptionElement.direct_selected(first) and isPlaceholder(select, first, given)) return true;
+    const some = hasSelectedOption(select.instance());
+    if (@import("builtin").mode == .debug) @import("invariant").assert(some == (selectedOption(select) != null), @src());
+    return !some;
+}
+
+/// "If a select element has a required attribute specified, does not have a multiple attribute specified, and has a display size of 1; and if
+/// the value of the first option element in the select element's list of options (if any) is the empty string, and that option element's parent
+/// node is the select element (and not an optgroup element), then that option is the select element's placeholder label option."
+fn isPlaceholder(select: *const dom.NodeBase, first: *const dom.NodeBase, given: forms.Given) bool {
+    if (given.size and (interfaces.HTMLSelectElement.get_size(select.instance()) catch 0) > 1) return false;
+    // HTML 4.10.7: wrappers are permitted; an intervening optgroup
+    // prevents the first empty option from being the placeholder.
+    if (first.parent_node != select and forms.options.hasOptgroupAncestor(first.instance(), select.instance())) return false;
+    const text = interfaces.HTMLOptionElement.direct_value(first) catch {
+        var value = interfaces.HTMLOptionElement.get_value(first.instance()) catch return false;
+        defer value.deinit(select.instance().ctx.allocator);
+        return value.isEmpty();
+    };
+    return text.len == 0;
 }
 
 pub fn installHooks() void {
@@ -431,7 +456,15 @@ fn selectedOption(select: *const dom.NodeBase) ?*const dom.NodeBase {
 
 /// Getter for willValidate
 pub fn get_willValidate(instance: *runtime.Instance) anyerror!bool {
-    return !forms.isBarred(instance);
+    return isCandidate(nodeOf(instance));
+}
+
+pub fn direct_willValidate(element: *const dom.NodeBase) bool {
+    return isCandidate(element);
+}
+
+fn isCandidate(select: *const dom.NodeBase) bool {
+    return element_data.ofElement(select).indexOfLocal("disabled") == null and !forms.validity.isBarredFromAround(select);
 }
 
 /// Getter for validity
@@ -453,7 +486,14 @@ pub fn get_validity(instance: *runtime.Instance) anyerror!*runtime.Instance {
 
 /// Getter for validationMessage
 pub fn get_validationMessage(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    return forms.validationMessage(instance.ctx.allocator, try get_willValidate(instance), constraintFlags(instance), (try validationState(instance)).custom_error);
+    return runtime.DOMString.initDupe(instance.ctx.allocator, direct_validationMessage(nodeOf(instance)));
+}
+
+/// HTML 4.10.21.3: "Return the empty string if this element is not a candidate for constraint validation or if this element satisfies its
+/// constraints", else the words for what is wrong with it.
+pub fn direct_validationMessage(element: *const dom.NodeBase) []const u8 {
+    const found = problemsOf(element);
+    return if (found.any() and isCandidate(element)) found.message(customError(element.instance())) else "";
 }
 
 /// The list of `labels` that has an instance, while it lives: a page's has none (codegen held_results.zig, "Kept objects").
@@ -565,7 +605,14 @@ pub fn call_setCustomValidity(instance: *runtime.Instance, @"error": runtime.DOM
 
 /// Operation: checkValidity
 pub fn call_checkValidity(instance: *runtime.Instance) anyerror!bool {
-    return forms.checkValidity(instance, try get_willValidate(instance), constraintFlags(instance));
+    const element = nodeOf(instance);
+    const found = problemsOf(element);
+    return !found.any() or try forms.checkValidity(instance, isCandidate(element), found.flags());
+}
+
+/// One with nothing wrong has no event to fire, and what is around it does not matter.
+pub fn direct_checkValidity(element: *const dom.NodeBase) error{AskGeneric}!bool {
+    return if (problemsOf(element).any() and isCandidate(element)) error.AskGeneric else true;
 }
 
 /// Operation: showPicker
@@ -584,5 +631,7 @@ pub fn call_showPicker(instance: *runtime.Instance) anyerror!void {
 
 /// Operation: reportValidity
 pub fn call_reportValidity(instance: *runtime.Instance) anyerror!bool {
-    return forms.reportValidity(instance, try get_willValidate(instance), constraintFlags(instance));
+    const element = nodeOf(instance);
+    const found = problemsOf(element);
+    return !found.any() or try forms.reportValidity(instance, isCandidate(element), found.flags());
 }

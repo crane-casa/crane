@@ -9,4 +9,6 @@
 
 **Fix**: The reader takes the symbol table from `<program>.debug` where the program has none. The unit test makes such a pair from its own program: a copy whose `.symtab` section is turned into one without bytes, and the whole program beside it under the release's name.
 
+**Status** (2026-12-24, GitHub #1213): seen again the same day, in the crash banner of the program itself. The reader that names functions in a program optimized at link time had been proved on the program that the build leaves. In the packed one it never began: std has no symbol table there and gives another error for the same refusal. The nightlies of December 23 and 24 for x86-64 Linux named no function in a trace. The release tool now has each program crash as it is packed, and reads the names (GitHub #1102); that check found it on its first run there.
+
 **Takeaway**: **Before you say that a release can be read, read a release: run its own strip and pack steps on a program and give the result to the tool.**

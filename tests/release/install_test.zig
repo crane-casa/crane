@@ -1,5 +1,5 @@
 //! `install` (the repository's root), the one-line nightly installer:
-//! `curl -fsSL https://raw.githubusercontent.com/crane-casa/crane/main/install | bash`.
+//! `curl -fsSL https://crane.casa/install | bash`.
 //! Each test runs the script itself under sh (or bash, read from stdin as
 //! `curl | bash` hands it over) against fixture releases: a GitHub API
 //! answer, the releases Atom feed and assets written with the release
@@ -867,9 +867,12 @@ test "install: --help says what it does and touches nothing" {
     const r = try f.run(.{ .s = "Linux", .m = "x86_64" }, .file, &.{"--help"}, &.{});
     try expectOk(r);
     for ([_][]const u8{ "crane-nightly", "--version", "--uninstall", "--list", "--rollback", "--bin-dir", "--modify-path", "CRANE_INSTALL_DIR", "--components=<list>", crash_flag_note }) |word| try expectContains(r.stdout, word);
-    // The one-line installer it names is the organization's (crane-casa since
-    // 2026-12-17: github.com/zig-whatwg only redirects there).
-    try expectContains(r.stdout, "curl -fsSL https://raw.githubusercontent.com/crane-casa/crane/main/install | bash\n");
+    // The lines it names are the website's, which run this file as main has it
+    // (GitHub #579): one for the release, one for the nightly.
+    try expectContains(r.stdout, "  curl -fsSL https://crane.casa/install | bash\n");
+    try expectContains(r.stdout, "  curl -fsSL https://crane.casa/install | bash -s -- [options]\n");
+    try expectContains(r.stdout, "  curl -fsSL https://crane.casa/install-nightly | bash\n");
+    try testing.expect(std.mem.indexOf(u8, r.stdout, "raw.githubusercontent.com") == null);
     try testing.expect(!f.exists("home/.crane"));
     const unknown = try f.run(.{ .s = "Linux", .m = "x86_64" }, .file, &.{"--frobnicate"}, &.{});
     try testing.expect(unknown.code != 0);
