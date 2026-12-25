@@ -162,6 +162,19 @@ fn nameOf(comptime i: usize) []const u8 {
     return comptime std.fmt.comptimePrint("object{d}", .{i});
 }
 
+/// `row`'s member of `object`, read by a script of the isolated world `world`.
+fn lookFrom(world: runtime.Context, comptime row: Row, object: *runtime.Instance) !void {
+    try Place.give(world, "given", .{ .instance = object });
+    if (comptime row.of_the_page) {
+        // (What it is there is the world's business; that it does not take it from the page's field is this one's.)
+        try ok(world, "given." ++ row.member ++ "; given." ++ row.member ++ "; 'ok'");
+    } else {
+        try tellTruth(row, object, world);
+        try ok(world, "(() => { for (let i = 0; i < 3; i++) if (!Object.is(given." ++ row.member ++ ", truth)) return 'the world has another, read ' + i + ': ' + String(given." ++ row.member ++ "); return 'ok'; })()");
+    }
+    try ok(world, "delete globalThis.given; delete globalThis.truth; 'ok'");
+}
+
 /// The page reads each member three times, and each time it is the object's own. So it is for the world's script.
 fn look(place: *const Place) !void {
     inline for (rows, 0..) |row, i| {
@@ -170,17 +183,10 @@ fn look(place: *const Place) !void {
         try tellTruth(row, object, place.realm);
         const read = "(() => { const o = " ++ comptime nameOf(i) ++ "; for (let i = 0; i < 3; i++) if (!Object.is(o." ++ row.member ++ ", truth)) return 'the page has another, read ' + i + ': ' + String(o." ++ row.member ++ "); return 'ok'; })()";
         try ok(place.realm, read);
-        const world = place.world orelse continue;
-        try Place.give(world, "given", .{ .instance = object });
-        if (comptime row.of_the_page) {
-            // (What it is there is the world's business; that it does not take it from the page's field is this one's.)
-            try ok(world, "given." ++ row.member ++ "; given." ++ row.member ++ "; 'ok'");
-        } else {
-            try tellTruth(row, object, world);
-            try ok(world, "(() => { for (let i = 0; i < 3; i++) if (!Object.is(given." ++ row.member ++ ", truth)) return 'the world has another, read ' + i + ': ' + String(given." ++ row.member ++ "); return 'ok'; })()");
+        if (place.world) |world| {
+            try lookFrom(world, row, object);
+            try ok(place.realm, read);
         }
-        try ok(world, "delete globalThis.given; delete globalThis.truth; 'ok'");
-        try ok(place.realm, read);
     }
     try ok(place.realm, "delete globalThis.truth; 'ok'");
 }
@@ -258,11 +264,12 @@ fn eachNumberIn(page: *Page, place: *Place, world_is: WorldIs) !void {
             errdefer std.debug.print("{s} of {s}\n", .{ row.interface, row.make });
             const read = "(() => { const o = " ++ comptime nameOf(i) ++ ", are = " ++ row.are ++ "; for (let i = 0; i < 3; i++) for (const name in are) if (!Object.is(o[name], are[name])) return name + ' is ' + o[name]; return 'ok'; })()";
             try ok(place.realm, read);
-            const world = place.world orelse continue;
-            // (From here it has an instance, which its fields say no more of.)
-            try Place.give(world, "given", .{ .instance = try page_mod.platformObject(place.realm, nameOf(i)) });
-            try ok(world, "(() => { const are = " ++ row.are ++ "; for (let i = 0; i < 3; i++) for (const name in are) if (!Object.is(given[name], are[name])) return name + ' is ' + given[name]; delete globalThis.given; return 'ok'; })()");
-            try ok(place.realm, read);
+            if (place.world) |world| {
+                // (From here it has an instance, which its fields say no more of.)
+                try Place.give(world, "given", .{ .instance = try page_mod.platformObject(place.realm, nameOf(i)) });
+                try ok(world, "(() => { const are = " ++ row.are ++ "; for (let i = 0; i < 3; i++) for (const name in are) if (!Object.is(given[name], are[name])) return name + ' is ' + given[name]; delete globalThis.given; return 'ok'; })()");
+                try ok(place.realm, read);
+            }
         }
         inline for (.{ "shadow", "document" }) |root| {
             for ([_]usize{ 0, 1, 3, 13, 2 }) |n| {
