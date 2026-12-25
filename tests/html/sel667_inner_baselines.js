@@ -55,3 +55,12 @@ globalThis.scrollerBaselines = () => {
   document.getElementById('s').after('z'); is('107 of 115'); document.getElementById('s').nextSibling.remove(); is('85 of 85'); s.cssFloat = 'left'; is('22 of 55'); s.cssFloat = ''; is('85 of 85'); s.overflow = ''; is('52 of 85');
   at.remove(); return wrong.join('\n') || 'ok';
 };
+// And of a box on a line that scrolls itself: a block container stands on its bottom margin edge, any other kind of box on its line, unless it is contained.
+globalThis.ownBaselines = () => {
+  const at = baselinePlace(), wrong = [], top = (id) => document.getElementById(id).getBoundingClientRect().top;
+  for (const display of ['inline-block', 'inline-flex', 'inline-grid', 'inline-table']) for (const overflow of ['visible', 'auto', 'hidden', 'clip']) for (const contain of ['none', 'layout']) {
+    at.innerHTML = `<i id=o style="display: ${display}; overflow: ${overflow}; contain: ${contain}; height: 40px; margin: 3px 0 4px">x</i><i id=m style="display: inline-block; width: 1px; height: 1px"></i>`;
+    const want = contain === 'layout' || display === 'inline-block' && (overflow === 'auto' || overflow === 'hidden') ? 44 : 22, got = Math.round(top('m') + 1 - top('o')); if (got !== want) wrong.push(`${display}, ${overflow}, ${contain}: ${got}, not ${want}`);
+  }
+  at.remove(); return wrong.join('\n') || 'ok';
+};

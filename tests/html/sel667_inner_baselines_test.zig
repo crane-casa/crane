@@ -33,3 +33,11 @@ fn scrollers() !void {
 test "what scrolls at the end of an inline-block puts its baseline on its own bottom margin edge, whatever changes in it" {
     try helpers.onFreshThread(scrollers);
 }
+
+fn own() !void {
+    try answers("ownBaselines()");
+}
+
+test "a flex or a grid container and a table that scroll stand on their line, and a block container that does on its bottom margin edge" {
+    try helpers.onFreshThread(own);
+}

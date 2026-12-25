@@ -1303,13 +1303,13 @@ pub const Midway = struct {
         // in a box of their own, and nothing of where that is: in the middle of the
         // button where it leaves them room, in Chrome, Firefox and Safari, all of
         // them together. A <button> that is a flex or a grid container puts them
-        // where that says. One with no line in it stands on its content box's bottom
-        // edge.
+        // where that says. One with no line in it has no baseline (on a line:
+        // inline.zig `atomicBaseline`).
         var shift: f64 = 0;
         if (box.html_role.isButton()) {
             const places_them = box.html_role == .button and (style.display.inner == .flex or style.display.inner == .grid);
             if (!places_them) shift = @max(0, (content_height - contents_height) / 2);
-            box.baseline = if (std.math.isNan(box.baseline)) border[top] + box.padding[top] + content_height else box.baseline + shift;
+            box.baseline += shift;
         } else if (level.contents == .blocks or level.contents == .inline_level) {
             shift = belowTop(style, content_height - contents_height);
             box.baseline += shift;
@@ -1678,12 +1678,40 @@ pub const Stack = struct {
 
     /// `child`, which has its place, gives the box its baseline: the first that
     /// has one, or the last.
-    fn takeBaseline(self: *Stack, child: *const Box, asked: box_tree.AskedBaseline) void {
+    fn takeBaseline(self: *Stack, tree: *const Tree, child: Index, asked: box_tree.AskedBaseline) void {
         if (self.baseline != null and asked == .first) return;
-        if (asked == .last_line and isOfTable(child.style)) return;
-        if (child.baselineOrNull()) |b| self.baseline = child.y + b;
+        if (baselineGiven(tree, child, asked)) |b| self.baseline = tree.get(child).y + b;
     }
 };
+
+/// The baseline that `child`, which is in the flow of a box that is asked for `asked`,
+/// has for that box, from its own top. For an inline-block, whose baseline is its last
+/// line's, a table has none; and what scrolls has its bottom margin edge: "for legacy
+/// reasons if its baseline-source is auto ... a block container that is a block-axis
+/// scroll container always has a last baseline set, whose baselines all correspond to its
+/// block-end margin edge" (CSS Align 3 9.1), contained or not. The text says so of any
+/// box that asks for the last one, but the last baselines of flex items go by the line in
+/// the scroller, in Chrome and in Firefox.
+pub fn baselineGiven(tree: *const Tree, child: Index, asked: box_tree.AskedBaseline) ?f64 {
+    const box = tree.get(child);
+    if (asked == .last_line) {
+        if (isOfTable(box.style)) return null;
+        if (endsOnEdge(tree, child)) return box.height + box.margin[bottom];
+    }
+    return box.baselineOrNull();
+}
+
+/// Whether box `index` stands on its bottom margin edge where a line, or the last line of
+/// an inline-block, asks for its baseline: a block container that scrolls, unless its
+/// `baseline-source` says otherwise, and a control that shows several lines of its own.
+/// A button and a field have their text's whatever their overflow is, as in the three
+/// browsers, and so has a flex or a grid container.
+pub fn endsOnEdge(tree: *const Tree, index: Index) bool {
+    const b = tree.get(index);
+    if (b.replaced != .no) return replaced.hasRows(b, tree.naturals.get(index));
+    if (b.html_role.isButton() or b.style.baseline_source != .auto or !style_mod.isScrollContainer(b.style)) return false;
+    return b.style.display.inner == .flow or b.style.display.inner == .flow_root;
+}
 
 /// Lay out the block-level children of `index` (CSS 2 9.4.1): stacked
 /// from the content box's top, their adjoining margins collapsed. When the
@@ -2045,7 +2073,7 @@ fn settle(tree: *Tree, child: Index, result: Result, shift: f64, clears: ?f64, a
     // clears; the margins above it then do not collapse with it.
     if (clears) |bottom_edge| {
         cb.y = bottom_edge - available.bfc_y;
-        stack.takeBaseline(cb, available.baseline);
+        stack.takeBaseline(tree, child, available.baseline);
         stack.at_top = false;
         stack.collapses_through = false;
         stack.cursor = cb.y + cb.height;
@@ -2071,7 +2099,7 @@ fn settle(tree: *Tree, child: Index, result: Result, shift: f64, clears: ?f64, a
     } else {
         cb.y = stack.cursor + stack.pending.join(r.top).sum();
     }
-    stack.takeBaseline(cb, available.baseline);
+    stack.takeBaseline(tree, child, available.baseline);
     stack.at_top = false;
     stack.collapses_through = false;
     stack.cursor = cb.y + cb.height;

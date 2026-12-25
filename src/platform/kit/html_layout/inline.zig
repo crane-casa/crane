@@ -827,16 +827,19 @@ fn baselineOn(line: *const Line, alignment: Align) f64 {
 }
 
 /// An atomic inline's baseline from its top margin edge: its own
-/// (`Box.baseline`) where it has one and is no block container that scrolls (CSS
-/// 2 10.8.1; one with `overflow: clip` keeps it, as in Chrome and Firefox, and one
-/// whose `baseline-source` names it), else its bottom margin edge. A form control has
-/// its text's whatever its overflow is, as in the three browsers, and so has a flex
-/// container.
-fn atomicBaseline(a: *const Box) f64 {
+/// (`Box.baseline`) where it has one and is not one that scrolls (CSS 2 10.8.1; one
+/// with `overflow: clip` keeps it, as in Chrome and Firefox, and one whose
+/// `baseline-source` names it: `block.endsOnEdge`), else its bottom margin edge. A
+/// button with no line in it stands on its content box's bottom edge, and a box to
+/// tick that the page does not draw on its own, whatever its margins are.
+fn atomicBaseline(tree: *const Tree, index: Index) f64 {
+    const a = tree.get(index);
     const outer = a.height + a.margin[top] + a.margin[bottom];
-    const b = a.baselineOrNull() orelse return outer;
-    if (a.replaced == .no and !a.html_role.isButton() and !a.isFlexContainer() and a.style.baseline_source == .auto and style_mod.isScrollContainer(a.style)) return outer;
-    return a.margin[top] + b;
+    if (block.endsOnEdge(tree, index)) return outer;
+    if (a.baselineOrNull()) |b| return a.margin[top] + b;
+    if (a.html_role.isButton() and a.replaced == .no) return a.margin[top] + a.height - a.border()[bottom] - a.padding[bottom];
+    if (a.replaced == .checkbox or a.replaced == .radio) if (!a.style.appearance_none) return a.margin[top] + a.height;
+    return outer;
 }
 
 /// Line breaking (CSS Text 3 5) into the bands beside the floats, a line at a
@@ -1278,7 +1281,7 @@ const Breaker = struct {
     noinline fn blockPlaced(self: *Breaker, child: Index, at: usize) Allocator.Error!void {
         const c = self.ctx.tree.get(child);
         const asked = self.available.baseline;
-        if (self.cut == null and (self.result.baseline == null or asked != .first) and !(asked == .last_line and block.isOfTable(c.style))) if (c.baselineOrNull()) |b| {
+        if (self.cut == null and (self.result.baseline == null or asked != .first)) if (block.baselineGiven(self.ctx.tree, child, asked)) |b| {
             self.result.baseline = c.y + b;
         };
         try self.lines.append(self.allocator, .{ .start = at, .end = at + 1, .width = self.width, .room = self.width, .top = c.y, .height = c.height, .visible = true, .block = true });
@@ -1425,7 +1428,7 @@ const Breaker = struct {
                 .atomic => {
                     const a = tree.get(p.box);
                     const outer_height = a.height + a.margin[top] + a.margin[bottom];
-                    const base = atomicBaseline(a);
+                    const base = atomicBaseline(tree, p.box);
                     extent.add(alignOf(tree, p.box, base, outer_height - base), base, outer_height - base);
                 },
                 .word, .space, .forced_break, .close, .out_of_flow, .block, .word_break => {},
@@ -1566,7 +1569,7 @@ fn place(ctx: *block.Context, index: Index, width: f64, pieces: []Piece, line: *
 pub fn placeAtomic(tree: *Tree, line: *const Line, p: *const Piece) void {
     const a = tree.get(p.box);
     a.x = p.x + a.margin[left];
-    const base = atomicBaseline(a);
+    const base = atomicBaseline(tree, p.box);
     const outer_height = a.height + a.margin[top] + a.margin[bottom];
     a.y = baselineOn(line, alignOf(tree, p.box, base, outer_height - base)) - base + a.margin[top];
 }
