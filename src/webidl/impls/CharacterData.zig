@@ -200,7 +200,7 @@ pub fn call_substringData(instance: *runtime.Instance, offset: u32, count: u32) 
 
     // Step 2: Check bounds
     if (offset > length) {
-        return error.IndexSizeError;
+        return dom.character_data.beyond(offset, length);
     }
 
     // IMPORTANT: Use instance.ctx.allocator for returned DOMStrings
@@ -277,7 +277,7 @@ fn replaceDataInternal(instance: *runtime.Instance, internal: Data, offset: u32,
 
     // Step 2: Check bounds
     if (offset > length) {
-        return error.IndexSizeError;
+        return dom.character_data.beyond(offset, length);
     }
 
     // Step 3: "If offset + count is greater than length, then set count to

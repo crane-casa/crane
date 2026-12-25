@@ -324,7 +324,7 @@ pub fn call_abort(instance: *runtime.Instance) anyerror!void {
 fn readOperation(instance: *runtime.Instance, blob: *runtime.Instance, read_type: ReadType, encoding_name: ?[]const u8) anyerror!void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     // 1. If fr's state is "loading", throw an InvalidStateError DOMException.
-    if (internal.state == .loading) return error.InvalidStateError;
+    if (internal.state == .loading) return runtime.exception_text.fail(error.InvalidStateError, "This reader is reading already.");
     // Where its global's teardown finds the read (`endReadsIn`), until it
     // ends (`readEnded`) - listed before the read starts, so a reader that
     // could not be listed reads nothing; a read that fails to start leaves

@@ -479,7 +479,7 @@ pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance, opti
 
     // Get the options value, using defaults if not passed
     const opts = if (options.was_passed) options.value else dictionaries.MutationObserverInit{};
-    var reg_options = optionsOf(&opts) orelse return error.TypeError;
+    var reg_options = try optionsOf(&opts);
 
     // Get the target node's NodeBase via instance_bridge for registering the
     // observer. Not a node with a tree position: there is nothing to register
@@ -507,7 +507,7 @@ pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance, opti
 pub fn direct_observe(object: dom_module.ToWrite(State), target: *NodeBase, options: *const dictionaries.MutationObserverInit) error{AskGeneric}!void {
     if (Registry.ofState(object.state) == null or options.attributeFilter != null) return error.AskGeneric;
     const internal = &object.state._embedded;
-    const reg_options = optionsOf(options) orelse return error.AskGeneric;
+    const reg_options = optionsOf(options) catch return error.AskGeneric;
     const weak_target = WeakNode.of(target) orelse return error.AskGeneric;
     const observing = ensureObserving(object.instance, internal) catch return error.AskGeneric;
     register(object.instance, observing, weak_target, reg_options) catch {
@@ -518,8 +518,14 @@ pub fn direct_observe(object: dom_module.ToWrite(State), target: *NodeBase, opti
 }
 
 /// Steps 1 to 6 of observe(): what a registration has of `opts`, but for the
-/// filter's names. Null for options that a step throws a TypeError for.
-fn optionsOf(opts: *const dictionaries.MutationObserverInit) ?RegisteredObserver.Options {
+/// filter's names. A TypeError for options that a step throws one for, with
+/// what is wrong with them.
+fn optionsOf(opts: *const dictionaries.MutationObserverInit) error{TypeError}!RegisteredObserver.Options {
+    const refused = struct {
+        inline fn refused(comptime why: []const u8) error{TypeError} {
+            return runtime.exception_text.fail(error.TypeError, why);
+        }
+    }.refused;
     // Step 1: If either options["attributeOldValue"] or options["attributeFilter"]
     // exists, and options["attributes"] does not exist, then set
     // options["attributes"] to true.
@@ -544,19 +550,19 @@ fn optionsOf(opts: *const dictionaries.MutationObserverInit) ?RegisteredObserver
     const attributes = normalized_attributes orelse false;
     const characterData = normalized_characterData orelse false;
 
-    if (!childList and !attributes and !characterData) return null;
+    if (!childList and !attributes and !characterData) return refused("The options must set 'attributes', 'characterData' or 'childList' to true.");
 
     // Step 4: If options["attributeOldValue"] is true and options["attributes"]
     // is false, then throw a TypeError.
-    if ((opts.attributeOldValue orelse false) and !attributes) return null;
+    if ((opts.attributeOldValue orelse false) and !attributes) return refused("The options ask for the old values of attributes, and set 'attributes' to false.");
 
     // Step 5: If options["attributeFilter"] is present and options["attributes"]
     // is false, then throw a TypeError.
-    if (opts.attributeFilter != null and !attributes) return null;
+    if (opts.attributeFilter != null and !attributes) return refused("The options have an 'attributeFilter', and set 'attributes' to false.");
 
     // Step 6: If options["characterDataOldValue"] is true and
     // options["characterData"] is false, then throw a TypeError.
-    if ((opts.characterDataOldValue orelse false) and !characterData) return null;
+    if ((opts.characterDataOldValue orelse false) and !characterData) return refused("The options ask for the old values of character data, and set 'characterData' to false.");
 
     return .{
         .child_list = childList,
@@ -1041,4 +1047,3 @@ fn freeUnwrapped(records: []const *runtime.Instance) void {
         if (!engine.hasWrapper(record)) runtime.Instance.deinit(record);
     }
 }
-

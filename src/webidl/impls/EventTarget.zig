@@ -2032,7 +2032,8 @@ fn dispatchEventWithTrust(instance: *runtime.Instance, event: *runtime.Instance,
     // hands back an event with the flag UNSET, and dispatching it must throw
     // until `initEvent` runs. Skipping the check made 8 subtests of
     // EventTarget-dispatchEvent.html report "did not throw".
-    if (state.dispatch_flag or !state.initialized_flag) return error.InvalidStateError;
+    if (state.dispatch_flag or !state.initialized_flag)
+        return if (state.dispatch_flag) runtime.exception_text.fail(error.InvalidStateError, "This event is being dispatched already.") else runtime.exception_text.fail(error.InvalidStateError, "This event is not initialized.");
 
     // Step 2: Initialize event's isTrusted attribute to false - or, for an
     // event the user agent fires, true.

@@ -723,24 +723,28 @@ pub fn call_hidePopover(instance: *runtime.Instance) anyerror!void {
     try @import("html").popover.hideMethod(instance);
 }
 
+fn noInternals() error{NotSupportedError} {
+    return runtime.exception_text.fail(error.NotSupportedError, "Only an autonomous custom element has internals.");
+}
+
 /// Operation: attachInternals
 /// Spec: https://html.spec.whatwg.org/multipage/custom-elements.html#dom-attachinternals
 pub fn call_attachInternals(instance: *runtime.Instance) anyerror!*runtime.Instance {
     _ = getInternalState(instance) orelse return error.InvalidStateError;
     const ce = @import("dom").custom_elements;
-    const data = ce.get(instance) orelse return error.NotSupportedError;
+    const data = ce.get(instance) orelse return noInternals();
     // HTML 4.13.7 steps 1–4: an autonomous definition must enable internals.
-    if (data.is_value != null) return error.NotSupportedError;
+    if (data.is_value != null) return noInternals();
     var namespace = try interfaces.Element.get_namespaceURI(instance);
     defer if (namespace) |*value| value.deinit(instance.ctx.allocator);
     var name = try interfaces.Element.get_localName(instance);
     defer name.deinit(instance.ctx.allocator);
     const registry = try interfaces.Element.get_customElementRegistry(instance);
-    const definition = ce.lookup(registry, if (namespace) |value| value.asSlice() else null, name.asSlice(), null) orelse return error.NotSupportedError;
-    if (definition.disable_internals) return error.NotSupportedError;
+    const definition = ce.lookup(registry, if (namespace) |value| value.asSlice() else null, name.asSlice(), null) orelse return noInternals();
+    if (definition.disable_internals) return runtime.exception_text.fail(error.NotSupportedError, "The definition of this element has 'internals' in its disabledFeatures.");
     // Steps 5–6: reject repeat calls and elements whose upgrade has failed.
-    if (rare_data.flag(rare_data.of(instance), .internals_attached)) return error.NotSupportedError;
-    if (data.state != .precustomized and data.state != .custom) return error.NotSupportedError;
+    if (rare_data.flag(rare_data.of(instance), .internals_attached)) return runtime.exception_text.fail(error.NotSupportedError, "The internals of this element were attached before.");
+    if (data.state != .precustomized and data.state != .custom) return noInternals();
     const internals = try ensureInternals(instance);
     // ensureInternals made the field, so the block is there.
     rare_data.setFlag((accessOf(instance) orelse return error.InvalidStateError).holder, .internals_attached, true);

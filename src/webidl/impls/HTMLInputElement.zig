@@ -1444,7 +1444,7 @@ pub fn set_value(instance: *runtime.Instance, value: runtime.DOMString) anyerror
         // "filename": the empty string empties the list of selected files;
         // anything else throws.
         .filename => {
-            if (value.asSlice().len != 0) return error.InvalidStateError;
+            if (value.asSlice().len != 0) return runtime.exception_text.fail(error.InvalidStateError, "The value of a file input can be set to the empty string only.");
             emptySelectedFiles(instance);
             dom.style.dynamicStateChanged(instance);
         },
@@ -2833,13 +2833,17 @@ pub fn get_selectionDirection(instance: *runtime.Instance) anyerror!?runtime.DOM
     return runtime.DOMString.initInterned(currentSelection(instance).direction.keyword());
 }
 
+fn noSelection(instance: *runtime.Instance) error{InvalidStateError} {
+    return runtime.exception_text.failWith(error.InvalidStateError, "An input element of the type '{s}' has no selection.", .{typeOf(instance).keyword()});
+}
+
 /// Setter for selectionStart: "1. ... throw InvalidStateError where it does
 /// not apply. 2. Let end be the value of this element's selectionEnd
 /// attribute. 3. If end is less than the given value, set end to the given
 /// value. 4. Set the selection range with the given value, end, and the
 /// value of this element's selectionDirection attribute." A null start is 0.
 pub fn set_selectionStart(instance: *runtime.Instance, value: ?u32) anyerror!void {
-    if (!typeOf(instance).selectionApplies()) return error.InvalidStateError;
+    if (!typeOf(instance).selectionApplies()) return noSelection(instance);
     const current = currentSelection(instance);
     const start = value orelse 0;
     const end = @max(current.end, start);
@@ -2850,7 +2854,7 @@ pub fn set_selectionStart(instance: *runtime.Instance, value: ?u32) anyerror!voi
 /// element's selectionStart attribute, the given value, and the value of
 /// this element's selectionDirection attribute."
 pub fn set_selectionEnd(instance: *runtime.Instance, value: ?u32) anyerror!void {
-    if (!typeOf(instance).selectionApplies()) return error.InvalidStateError;
+    if (!typeOf(instance).selectionApplies()) return noSelection(instance);
     const current = currentSelection(instance);
     setSelectionRange(instance, current.start, value, current.direction.keyword());
 }
@@ -2859,7 +2863,7 @@ pub fn set_selectionEnd(instance: *runtime.Instance, value: ?u32) anyerror!void 
 /// this element's selectionStart attribute, the value of this element's
 /// selectionEnd attribute, and the given value."
 pub fn set_selectionDirection(instance: *runtime.Instance, value: ?runtime.DOMString) anyerror!void {
-    if (!typeOf(instance).selectionApplies()) return error.InvalidStateError;
+    if (!typeOf(instance).selectionApplies()) return noSelection(instance);
     const current = currentSelection(instance);
     setSelectionRange(instance, current.start, current.end, if (value) |v| v.asSlice() else null);
 }
@@ -2879,14 +2883,14 @@ pub fn call_select(instance: *runtime.Instance) anyerror!void {
 
 /// Operation: setSelectionRange
 pub fn call_setSelectionRange(instance: *runtime.Instance, start: u32, end: u32, direction: webidl.Opt(runtime.DOMString)) anyerror!void {
-    if (!typeOf(instance).selectionApplies()) return error.InvalidStateError;
+    if (!typeOf(instance).selectionApplies()) return noSelection(instance);
     setSelectionRange(instance, start, end, if (direction.was_passed) direction.value.asSlice() else null);
 }
 
 /// setRangeText() steps 1-14 for both overloads.
 fn setRangeText(instance: *runtime.Instance, replacement: []const u8, range: ?[2]u32, mode: ?form_associated.SelectionMode) !void {
     // 1. Where it does not apply: InvalidStateError.
-    if (!typeOf(instance).selectionApplies()) return error.InvalidStateError;
+    if (!typeOf(instance).selectionApplies()) return noSelection(instance);
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const current = try currentValue(instance);
     defer internal.allocator.free(current);

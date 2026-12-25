@@ -140,19 +140,6 @@ pub fn delete(list: *HeaderList, guard: HeadersGuard, name: []const u8) !void {
     if (guard == .request_no_cors) removePrivilegedNoCorsRequestHeaders(list);
 }
 
-/// Fetch "fill" a Headers object from a sequence of name-value pairs: each
-/// must be exactly a pair, or TypeError.
-///
-/// Spec: https://fetch.spec.whatwg.org/#concept-headers-fill
-pub fn fillFromSequence(allocator: Allocator, list: *HeaderList, guard: HeadersGuard, pairs: []const []const []const u8) !void {
-    for (pairs) |header| {
-        // 1.1. If header's size is not 2, then throw a TypeError.
-        if (header.len != 2) return error.TypeError;
-        // 1.2. Append (header[0], header[1]) to headers.
-        try append(allocator, list, guard, header[0], header[1]);
-    }
-}
-
 /// Fetch "remove privileged no-CORS request-headers" from a header list.
 pub fn removePrivilegedNoCorsRequestHeaders(list: *HeaderList) void {
     // 1. For each headerName of privileged no-CORS request-header names:
@@ -561,15 +548,4 @@ test "Headers set and delete follow the same guards" {
     try list.append("X-Other", "1");
     try delete(&list, .request_no_cors, "X-Other");
     try std.testing.expect(list.contains("X-Other"));
-}
-
-test "Headers fill from a sequence: every item a pair" {
-    const allocator = std.testing.allocator;
-    var list = HeaderList.init(allocator);
-    defer list.deinit();
-    const good = [_][]const []const u8{ &.{ "a", "1" }, &.{ "b", "2" } };
-    try fillFromSequence(allocator, &list, .none, &good);
-    try std.testing.expect(list.contains("a") and list.contains("b"));
-    const bad = [_][]const []const u8{&.{"a"}};
-    try std.testing.expectError(error.TypeError, fillFromSequence(allocator, &list, .none, &bad));
 }

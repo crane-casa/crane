@@ -579,12 +579,16 @@ pub fn get_direction(instance: *runtime.Instance) anyerror!runtime.DOMString {
 /// Throws IndexSizeError if index is out of range.
 pub fn call_getRangeAt(instance: *runtime.Instance, index: u32) anyerror!*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const ends = pageBoundaries(internal) orelse return error.IndexSizeError;
-    if (index != 0) return error.IndexSizeError;
+    const ends = pageBoundaries(internal) orelse return noRange(index);
+    if (index != 0) return noRange(index);
     // An element that was put before the host does not move a range that stands there, and the host is one place further.
     if (endsWithin(internal) != null and !std.meta.eql(dom.range_boundaries.of(liveRange(internal).?), ends))
         internal.takeRange(instance, try newRange(instance, ends.start_container, ends.start_offset, ends.end_container, ends.end_offset));
     return liveRange(internal).?;
+}
+
+fn noRange(index: u32) error{IndexSizeError} {
+    return runtime.exception_text.failWith(error.IndexSizeError, "There is no range {d} in the selection.", .{index});
 }
 
 /// Selection API - addRange(range)
@@ -618,7 +622,7 @@ fn addRangeAs(instance: *runtime.Instance, range: *runtime.Instance, who: Whose)
 pub fn call_removeRange(instance: *runtime.Instance, range: *runtime.Instance) anyerror!void {
     if (range.stateAs(interfaces.Range.State) == null) return error.TypeError;
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    if (liveRange(internal) != range) return error.NotFoundError;
+    if (liveRange(internal) != range) return runtime.exception_text.fail(error.NotFoundError, "This range is not the selection's.");
     try call_removeAllRanges(instance);
 }
 
@@ -727,7 +731,8 @@ pub fn call_setBaseAndExtent(instance: *runtime.Instance, anchorNode: *runtime.I
 fn setEndsAs(instance: *runtime.Instance, anchorNode: *runtime.Instance, anchorOffset: u32, focusNode: *runtime.Instance, focusOffset: u32, who: Whose) !void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     // Steps 1-2: offset validation precedes the associated-document check.
-    if (anchorOffset > try nodeLength(anchorNode) or focusOffset > try nodeLength(focusNode)) return error.IndexSizeError;
+    if (anchorOffset > try nodeLength(anchorNode)) return dom.range_boundaries.noPlace(anchorOffset);
+    if (focusOffset > try nodeLength(focusNode)) return dom.range_boundaries.noPlace(focusOffset);
     if (!isInDocument(internal, anchorNode) or !isInDocument(internal, focusNode)) return;
     try validateBoundary(anchorNode, anchorOffset);
     try validateBoundary(focusNode, focusOffset);
@@ -759,7 +764,7 @@ fn selectChildrenAs(instance: *runtime.Instance, node: *runtime.Instance, who: W
     // Browser deviation from the cached ordinary-root check: Chrome/Firefox
     // selection-at-nodes-not-part-of-flattened-tree.html 24/24, Safari 13/24
     // at cc74d2669f. Blink DomSelection::selectAllChildren calls setBaseAndExtent.
-    if (try interfaces.Node.get_nodeType(node) == interfaces.Node.get_DOCUMENT_TYPE_NODE()) return error.InvalidNodeTypeError;
+    if (try interfaces.Node.get_nodeType(node) == interfaces.Node.get_DOCUMENT_TYPE_NODE()) return dom.range_boundaries.doctypeHasNone();
     if (!isInDocument(internal, node)) return;
     // Steps 3-7: child count, including zero for CharacterData, not node length.
     const range = try newRange(instance, node, 0, node, countChildren(node));
@@ -1219,8 +1224,8 @@ fn nodeLength(node: *runtime.Instance) !u32 {
 /// DOM set-the-start-or-end steps 1-2, in their exception order.
 fn validateBoundary(node: *runtime.Instance, offset: u32) !void {
     if (try interfaces.Node.get_nodeType(node) == interfaces.Node.get_DOCUMENT_TYPE_NODE())
-        return error.InvalidNodeTypeError;
-    if (offset > try nodeLength(node)) return error.IndexSizeError;
+        return dom.range_boundaries.doctypeHasNone();
+    if (offset > try nodeLength(node)) return dom.range_boundaries.noPlace(offset);
 }
 
 fn firstChild(node: *runtime.Instance) ?*runtime.Instance {

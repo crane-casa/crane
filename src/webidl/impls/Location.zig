@@ -847,11 +847,11 @@ fn parseRelativeToEntry(instance: *runtime.Instance, internal: *InternalState, u
         // HTML encoding-parse a URL: entry document base and encoding.
         // The helper's result belongs to that document's allocator, whereas
         // our callers free with the Location's. Copy across that boundary.
-        const serialized = (try dom.encoding_parse.encodingParseAndSerialize(document, url)) orelse return error.SyntaxError;
+        const serialized = (try dom.encoding_parse.encodingParseAndSerialize(document, url)) orelse return runtime.exception_text.invalidURL(error.SyntaxError, url);
         defer document.ctx.allocator.free(serialized);
         return allocator.dupe(u8, serialized);
     }
-    var parsed = basic_parser.parse(allocator, url, getURL(instance)) catch return error.SyntaxError;
+    var parsed = basic_parser.parse(allocator, url, getURL(instance)) catch return runtime.exception_text.invalidURL(error.SyntaxError, url);
     defer parsed.deinit();
     return @constCast(try url_serializer.serialize(allocator, &parsed, false));
 }

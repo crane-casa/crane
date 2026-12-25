@@ -898,6 +898,27 @@ pub fn ensureReplaceChildrenValidity(node: anytype, parent: anytype) DOMExceptio
     return ensurePreInsertValidityExcluding(node, parent, @as(?*NodeBase, null), .parent_children);
 }
 
+/// Why a node cannot stand where it is to stand.
+const Refusal = enum { childless_parent, ancestor, no_child_kind, not_of_a_document, doctype, many_for_a_document, second_element, second_doctype, documents_order, another_tree, unmovable };
+
+noinline fn refuse(why: Refusal) error{HierarchyRequestError} {
+    return switch (why) {
+        inline else => |refusal| runtime.exception_text.fail(error.HierarchyRequestError, switch (refusal) {
+            .childless_parent => "This node has no children: an element, a document or a fragment has.",
+            .ancestor => "The new child is the parent or one of its ancestors.",
+            .no_child_kind => "A node of this kind cannot be a child.",
+            .not_of_a_document => "A node of this kind cannot be a child of a document.",
+            .doctype => "A doctype can be a child of a document only.",
+            .many_for_a_document => "The fragment has text or more than one element in it, and a document has neither.",
+            .second_element => "A document has one element at most, and this one has it.",
+            .second_doctype => "A document has one doctype at most, and this one has it.",
+            .documents_order => "A document's doctype comes before its element.",
+            .another_tree => "A node is moved within its own tree, and the new parent is in another one.",
+            .unmovable => "A node of this kind cannot be moved.",
+        }),
+    };
+}
+
 const ExcludedChildren = enum { none, parent_children };
 
 /// A comptime choice: ordinary pre-insert retains its existing checks and
@@ -905,18 +926,18 @@ const ExcludedChildren = enum { none, parent_children };
 fn ensurePreInsertValidityExcluding(node: anytype, parent: anytype, child: anytype, comptime excluded: ExcludedChildren) DOMException!void {
     // Step 1: Check parent is Document, DocumentFragment, or Element
     if (!isDocument(parent) and !isDocumentFragment(parent) and !isElement(parent)) {
-        return error.HierarchyRequestError;
+        return refuse(.childless_parent);
     }
 
     // Step 2: Check node is not host-including inclusive ancestor of parent
     if (isHostIncludingInclusiveAncestor(node, parent)) {
-        return error.HierarchyRequestError;
+        return refuse(.ancestor);
     }
 
     // Step 3: If child is non-null, check child's parent is parent
     if (child) |c| {
         if (c.parent_node != parent) {
-            return error.NotFoundError;
+            return runtime.exception_text.fail(error.NotFoundError, "The node before which the new one is to be inserted is not a child of this node.");
         }
     }
 
@@ -924,15 +945,15 @@ fn ensurePreInsertValidityExcluding(node: anytype, parent: anytype, child: anyty
     if (!isDocumentFragment(node) and !isDocumentType(node) and
         !isElement(node) and !isCharacterData(node))
     {
-        return error.HierarchyRequestError;
+        return refuse(.no_child_kind);
     }
 
     // Steps 5-7: doctype only under Document; Text (including CDATA) never under it.
     if (isText(node) and isDocument(parent)) {
-        return error.HierarchyRequestError;
+        return refuse(.not_of_a_document);
     }
     if (isDocumentType(node) and !isDocument(parent)) {
-        return error.HierarchyRequestError;
+        return refuse(.doctype);
     }
 
     // Steps 8-11: Document-specific checks.
@@ -942,33 +963,21 @@ fn ensurePreInsertValidityExcluding(node: anytype, parent: anytype, child: anyty
             const element_count = countElementChildren(node);
 
             if (element_count > 1 or hasTextChild(node)) {
-                return error.HierarchyRequestError;
+                return refuse(.many_for_a_document);
             }
 
             if (element_count == 1) {
-                if ((excluded == .none and hasElementChild(parent, null)) or
-                    isDoctypeFollowing(parent, child) or
-                    (excluded == .none and child != null and isDocumentType(child.?)))
-                {
-                    return error.HierarchyRequestError;
-                }
+                if (excluded == .none and hasElementChild(parent, null)) return refuse(.second_element);
+                if (isDoctypeFollowing(parent, child) or (excluded == .none and child != null and isDocumentType(child.?))) return refuse(.documents_order);
             }
         } else if (isElement(node)) {
             // Step 9: no other element or following doctype.
-            if ((excluded == .none and hasElementChild(parent, null)) or
-                isDoctypeFollowing(parent, child) or
-                (excluded == .none and child != null and isDocumentType(child.?)))
-            {
-                return error.HierarchyRequestError;
-            }
+            if (excluded == .none and hasElementChild(parent, null)) return refuse(.second_element);
+            if (isDoctypeFollowing(parent, child) or (excluded == .none and child != null and isDocumentType(child.?))) return refuse(.documents_order);
         } else if (isDocumentType(node)) {
             // Steps 10-11: no other doctype or preceding element.
-            if ((excluded == .none and hasDoctypeChild(parent)) or
-                (excluded == .none and isElementPreceding(parent, child)) or
-                (excluded == .none and child == null and hasElementChild(parent, null)))
-            {
-                return error.HierarchyRequestError;
-            }
+            if (excluded == .none and hasDoctypeChild(parent)) return refuse(.second_doctype);
+            if (excluded == .none and (isElementPreceding(parent, child) or (child == null and hasElementChild(parent, null)))) return refuse(.documents_order);
         }
     }
 }
@@ -1579,32 +1588,32 @@ fn replaceChildWith(
 ) DOMException!@TypeOf(child) {
     // Step 1: If parent is not Document, DocumentFragment, or Element, throw HierarchyRequestError
     if (!isDocument(parent) and !isDocumentFragment(parent) and !isElement(parent)) {
-        return error.HierarchyRequestError;
+        return refuse(.childless_parent);
     }
 
     // Step 2: If node is host-including inclusive ancestor of parent, throw HierarchyRequestError
     if (isHostIncludingInclusiveAncestor(node, parent)) {
-        return error.HierarchyRequestError;
+        return refuse(.ancestor);
     }
 
     // Step 3: If child's parent is not parent, throw NotFoundError
     if (child.parent_node != parent) {
-        return error.NotFoundError;
+        return runtime.exception_text.fail(error.NotFoundError, "The node to be replaced is not a child of this node.");
     }
 
     // Step 4: Check node is valid type
     if (!isDocumentFragment(node) and !isDocumentType(node) and
         !isElement(node) and !isCharacterData(node))
     {
-        return error.HierarchyRequestError;
+        return refuse(.no_child_kind);
     }
 
     // Step 5: Check Text/doctype constraints
     if (isText(node) and isDocument(parent)) {
-        return error.HierarchyRequestError;
+        return refuse(.not_of_a_document);
     }
     if (isDocumentType(node) and !isDocument(parent)) {
-        return error.HierarchyRequestError;
+        return refuse(.doctype);
     }
 
     // Step 6: If parent is document, check additional constraints
@@ -1613,18 +1622,16 @@ fn replaceChildWith(
             const element_count = countElementChildren(node);
 
             if (element_count > 1 or hasTextChild(node)) {
-                return error.HierarchyRequestError;
+                return refuse(.many_for_a_document);
             }
 
             if (element_count == 1) {
-                if (hasElementChild(parent, child) or isDoctypeFollowing(parent, child)) {
-                    return error.HierarchyRequestError;
-                }
+                if (hasElementChild(parent, child)) return refuse(.second_element);
+                if (isDoctypeFollowing(parent, child)) return refuse(.documents_order);
             }
         } else if (isElement(node)) {
-            if (hasElementChild(parent, child) or isDoctypeFollowing(parent, child)) {
-                return error.HierarchyRequestError;
-            }
+            if (hasElementChild(parent, child)) return refuse(.second_element);
+            if (isDoctypeFollowing(parent, child)) return refuse(.documents_order);
         } else if (isDocumentType(node)) {
             // "parent has a doctype child that is not child, or an element
             // is preceding child." Any doctype child counted, child
@@ -1632,9 +1639,8 @@ fn replaceChildWith(
             // threw (dom/nodes/Node-replaceChild.html "inserting a new
             // doctype should work"; Chrome 157, Firefox 160 and Safari 27.2
             // pass).
-            if (hasDoctypeChildOtherThan(parent, child) or isElementPreceding(parent, child)) {
-                return error.HierarchyRequestError;
-            }
+            if (hasDoctypeChildOtherThan(parent, child)) return refuse(.second_doctype);
+            if (isElementPreceding(parent, child)) return refuse(.documents_order);
         }
     }
 
@@ -3908,26 +3914,26 @@ pub fn move(node: *NodeBase, new_parent: *NodeBase, child: ?*NodeBase) DOMExcept
     // A template's contents is a fragment with a host too, but no shadow root,
     // so it is a root here. Gecko's MoveBefore step 1 compares
     // GetRootNode({composed: true}).
-    if (retarget.shadowIncludingRootOf(new_parent) != retarget.shadowIncludingRootOf(node)) return error.HierarchyRequestError;
+    if (retarget.shadowIncludingRootOf(new_parent) != retarget.shadowIncludingRootOf(node)) return refuse(.another_tree);
     // 2. "If node is a host-including inclusive ancestor of newParent, then
     // throw a HierarchyRequestError DOMException."
-    if (isHostIncludingInclusiveAncestor(node, new_parent)) return error.HierarchyRequestError;
+    if (isHostIncludingInclusiveAncestor(node, new_parent)) return refuse(.ancestor);
     // 3. "If child is non-null and its parent is not newParent, then throw a
     // NotFoundError DOMException."
-    if (child) |c| if (c.parent_node != new_parent) return error.NotFoundError;
+    if (child) |c| if (c.parent_node != new_parent) return runtime.exception_text.fail(error.NotFoundError, "The node before which this one is to be moved is not a child of the new parent.");
     // 4. "If node is not an Element or a CharacterData node, then throw a
     // HierarchyRequestError DOMException."
-    if (!isElement(node) and !isCharacterData(node)) return error.HierarchyRequestError;
+    if (!isElement(node) and !isCharacterData(node)) return refuse(.unmovable);
     // 5. "If node is a Text node and newParent is a document, then throw a
     // HierarchyRequestError DOMException."
-    if (isText(node) and isDocument(new_parent)) return error.HierarchyRequestError;
+    if (isText(node) and isDocument(new_parent)) return refuse(.not_of_a_document);
     // 6. "If newParent is a document, node is an Element node, and either
     // newParent has an element child, child is a doctype, or child is
     // non-null and a doctype is following child then throw a
     // HierarchyRequestError DOMException."
     if (isDocument(new_parent) and isElement(node)) {
-        if (hasElementChild(new_parent, null)) return error.HierarchyRequestError;
-        if (child) |c| if (isDocumentType(c) or isDoctypeFollowing(new_parent, c)) return error.HierarchyRequestError;
+        if (hasElementChild(new_parent, null)) return refuse(.second_element);
+        if (child) |c| if (isDocumentType(c) or isDoctypeFollowing(new_parent, c)) return refuse(.documents_order);
     }
     // 7. "Let oldParent be node's parent." 8. "Assert: oldParent is
     // non-null." Step 1 holds it: a parentless node is its own

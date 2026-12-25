@@ -264,7 +264,8 @@ pub fn kept_call_setter(element: *runtime.Instance, name: runtime.DOMString, val
     // Blink DatasetDOMStringMap::SetItem checks IsValidPropertyName first.
     const property = name.asSlice();
     for (property, 0..) |character, index| {
-        if (character == '-' and index + 1 < property.len and std.ascii.isLower(property[index + 1])) return error.SyntaxError;
+        if (character == '-' and index + 1 < property.len and std.ascii.isLower(property[index + 1]))
+            return runtime.exception_text.failWith(error.SyntaxError, "{f} has a hyphen before a lowercase letter, which stands for the uppercase one.", .{runtime.exception_text.quoted(property)});
     }
 
     // Steps 2–3: ASCII uppercase becomes hyphen + lowercase; prefix data-.
@@ -273,7 +274,7 @@ pub fn kept_call_setter(element: *runtime.Instance, name: runtime.DOMString, val
     defer allocator.free(attr_name);
 
     // Step 4 uses DOM's attribute-local-name grammar, not the XML Name grammar.
-    if (!dom.names.isValidAttributeLocalName(attr_name)) return error.InvalidCharacterError;
+    try dom.names.checkAttributeLocalName(attr_name);
 
     // Step 5: DOM's "set an attribute value" defaults to a null namespace.
     // HTML 177b8a506931 (2016-05-19) made this explicit; Firefox passes

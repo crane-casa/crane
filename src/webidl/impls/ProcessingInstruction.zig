@@ -362,8 +362,7 @@ pub fn call_constructor(ctx: runtime.Context, target: runtime.DOMString, data: w
     // feature family, though no browser ships its constructor yet.
     // Initialization steps 1-2: XML Name, and no ?> in initial data.
     const value = if (data.was_passed) data.value.asSlice() else "";
-    if (!dom.pi_attributes.isXmlName(target.asSlice()) or std.mem.indexOf(u8, value, "?>") != null)
-        return error.InvalidCharacterError;
+    try dom.pi_attributes.check(target.asSlice(), value);
     const realm = ctx.realm orelse return error.InvalidStateError;
     const global: *runtime.Instance = @ptrCast(@alignCast(realm.global_object orelse return error.InvalidStateError));
     const document = try interfaces.Window.get_document(global);
@@ -428,7 +427,7 @@ pub fn call_hasAttributes(instance: *runtime.Instance) anyerror!bool {
 
 pub fn call_toggleAttribute(instance: *runtime.Instance, name: runtime.DOMString, force: webidl.Opt(bool)) anyerror!bool {
     // Step 1: validate the DOM local name (not XML's Name production).
-    if (!dom.names.isValidAttributeLocalName(name.asSlice())) return error.InvalidCharacterError;
+    try dom.names.checkAttributeLocalName(name.asSlice());
     // Steps 2-3: add an absent name unless force is explicitly false.
     const attributes = try ensureAttributes(instance);
     if (attributes.get(name.asSlice()) == null) {
@@ -474,7 +473,7 @@ pub fn call_removeAttribute(instance: *runtime.Instance, name: runtime.DOMString
 /// Operation: setAttribute
 pub fn call_setAttribute(instance: *runtime.Instance, name: runtime.DOMString, value: runtime.DOMString) anyerror!void {
     // Steps 1-3: validate, set the ordered map entry, update data.
-    if (!dom.names.isValidAttributeLocalName(name.asSlice())) return error.InvalidCharacterError;
+    try dom.names.checkAttributeLocalName(name.asSlice());
     const attributes = try ensureAttributes(instance);
     try attributes.set(name.asSlice(), value.asSlice());
     try updateDataFromAttributes(instance, attributes);

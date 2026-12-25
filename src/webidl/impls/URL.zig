@@ -161,6 +161,12 @@ pub fn deinit(instance: *runtime.Instance) void {
 /// Constructor implementation
 /// Spec: https://url.spec.whatwg.org/#dom-url-url (lines 1794-1800)
 pub fn call_constructor(instance: *runtime.Instance, url: runtime.USVString, base: webidl.Opt(runtime.USVString)) !void {
+    // Step 2: "If parsedURL is failure, then throw a TypeError."
+    initialize(instance, url, given(base)) catch return notAURL(instance.ctx.allocator, url, given(base));
+}
+
+/// The constructor's steps 1 and 3, which `URL.parse()` has too.
+inline fn initialize(instance: *runtime.Instance, url: []const u8, base: ?[]const u8) !void {
     // Step 1: "Let parsedURL be the result of running the API URL parser on url with base, if given." Step 3: "Initialize this with
     // parsedURL": the parser writes the record where it stays, for it is large and each function that handed it on copied it.
     //
@@ -172,8 +178,17 @@ pub fn call_constructor(instance: *runtime.Instance, url: runtime.USVString, bas
     const internal = Own.createFor(State, instance);
     errdefer Own.remove(instance);
     internal.query_params_instance = null;
-    // Step 2: "If parsedURL is failure, then throw a TypeError."
-    basic_parser.parseAgainst(&internal.url_record, .{ .allocator = instance.ctx.allocator, .room = &internal.room }, url, given(base)) catch return error.TypeError;
+    try basic_parser.parseAgainst(&internal.url_record, .{ .allocator = instance.ctx.allocator, .room = &internal.room }, url, base);
+}
+
+/// The TypeError says which of the two is no URL: with a base that is none, nothing is one.
+fn notAURL(allocator: std.mem.Allocator, url: []const u8, base: ?[]const u8) error{TypeError} {
+    const bad = if (base) |text| blk: {
+        var parsed = api_parser.parseURL(allocator, text, null) catch break :blk text;
+        parsed.deinit();
+        break :blk url;
+    } else url;
+    return runtime.exception_text.invalidURL(error.TypeError, bad);
 }
 
 /// A base URL that script gave, or null.
@@ -318,9 +333,7 @@ pub fn set_href(instance: *runtime.Instance, value: runtime.USVString) anyerror!
     const internal = try internalOf(instance);
 
     // Parse the new URL
-    const parsed = api_parser.parseURL(internal.url_record.allocator, value, null) catch {
-        return error.TypeError;
-    };
+    const parsed = api_parser.parseURL(internal.url_record.allocator, value, null) catch return runtime.exception_text.invalidURL(error.TypeError, value);
 
     // Replace current URL record
     internal.url_record.deinit();
@@ -524,7 +537,12 @@ pub fn call_static_parse(instance: *runtime.Instance, url: runtime.USVString, ba
     // 1. "Let parsedURL be the result of running the API URL parser on url with base, if given." 2. "If parsedURL is failure, then return
     // null." 3. "Let url be a new URL object." 4. "Initialize url with parsedURL." 5. "Return url." They are the constructor's steps, but for
     // what a failure is, and no script can tell that the object was made before it: its record is written where it stays.
-    return URL.call_constructor(instance.ctx, url, base) catch |err| if (err == error.TypeError) null else err;
+    const made = try URL.init(instance.ctx.allocator, instance.ctx);
+    initialize(made, url, given(base)) catch {
+        runtime.gc.releaseFailedConstruction(made);
+        return null;
+    };
+    return made;
 }
 
 /// canParse static method

@@ -240,6 +240,7 @@ pub const text_stream = @import("text_stream.zig");
 pub const character_data = @import("character_data.zig");
 pub const geometry_storage = @import("geometry_storage.zig");
 pub const names = @import("names.zig");
+pub const script_headers = @import("script_headers.zig");
 pub const pi_attributes = @import("pi_attributes.zig");
 /// HTML's document-relative URL parsing with its character encoding.
 pub const encoding_parse = @import("encoding_parse.zig");

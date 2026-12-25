@@ -21,6 +21,7 @@
 
 const std = @import("std");
 const runtime = @import("runtime");
+const exception_text = runtime.exception_text;
 const html_core = @import("html_core");
 const document_activity = @import("document_activity.zig");
 
@@ -140,6 +141,14 @@ pub fn wouldBePrimary(pointers: *ActivePointers, id: i32, kind: Kind) bool {
 
 pub const SetError = error{ NotFoundError, InvalidStateError };
 
+pub fn noPointer(id: i32) error{NotFoundError} {
+    return exception_text.failWith(error.NotFoundError, "There is no active pointer with the id {d}.", .{id});
+}
+
+pub fn notConnected() error{InvalidStateError} {
+    return exception_text.fail(error.InvalidStateError, "This element is not in a document.");
+}
+
 /// 8.2 "Setting pointer capture", `element.setPointerCapture(id)`, after
 /// the caller found `element`'s traversable's `pointers`: whether it is
 /// connected, its node document, and whether that document has a pointer
@@ -147,11 +156,11 @@ pub const SetError = error{ NotFoundError, InvalidStateError };
 pub fn setPointerCapture(pointers: *ActivePointers, id: i32, element: *runtime.Instance, connected: bool, document: ?*runtime.Instance, locked: bool) SetError!void {
     // Steps 1-2: "If the pointerId provided as the method's argument does
     // not match any of the active pointers, then throw a NotFoundError".
-    const pointer = find(pointers, id) orelse return error.NotFoundError;
+    const pointer = find(pointers, id) orelse return noPointer(id);
     // Step 3: "If the element is not connected, throw an InvalidStateError".
-    if (!connected) return error.InvalidStateError;
+    if (!connected) return notConnected();
     // Step 4: a locked element in its node document.
-    if (locked) return error.InvalidStateError;
+    if (locked) return exception_text.fail(error.InvalidStateError, "The pointer is locked.");
     // Step 5: "If the pointer is not in the active buttons state or the
     // element's node document is not the active document of the pointer,
     // then terminate these steps."
@@ -167,7 +176,7 @@ pub fn setPointerCapture(pointers: *ActivePointers, id: i32, element: *runtime.I
 /// 8.3 "Releasing pointer capture", `element.releasePointerCapture(id)`.
 pub fn releasePointerCapture(pointers: *ActivePointers, id: i32, element: *runtime.Instance) error{NotFoundError}!void {
     // Step 1: no active pointer with that pointerId: NotFoundError.
-    const pointer = find(pointers, id) orelse return error.NotFoundError;
+    const pointer = find(pointers, id) orelse return noPointer(id);
     // Step 2: "If hasPointerCapture is false for the Element with the
     // specified pointerId, then terminate these steps."
     if (!names(pointer.pending, element)) return;

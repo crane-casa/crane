@@ -2641,6 +2641,11 @@ pub fn get_portalHost(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     return null;
 }
 
+/// "Obtain a storage key" fails for a document of an opaque origin.
+fn noStorage() error{SecurityError} {
+    return runtime.exception_text.fail(error.SecurityError, "A document of an opaque origin has no storage.");
+}
+
 /// Getter for sessionStorage
 /// HTML Standard § 12.2.2
 /// Returns the Storage object for this browsing context's session storage area.
@@ -2665,7 +2670,7 @@ fn sessionStorageOf(instance: *runtime.Instance) anyerror!*runtime.Instance {
     // with the environment - failure, a SecurityError, for an opaque origin;
     // a file: document's key is the browsers' (dom.global_settings
     // storageKeyOf).
-    const key = (try @import("dom").global_settings.storageKeyOf(instance)) orelse return error.SecurityError;
+    const key = (try @import("dom").global_settings.storageKeyOf(instance)) orelse return noStorage();
 
     // The traversable's shed is its tab's (Storage 4.3: "A traversable
     // navigable holds a storage shed"; runtime.TabScope), which the
@@ -2736,7 +2741,7 @@ fn localStorageOf(instance: *runtime.Instance) anyerror!*runtime.Instance {
     // the environment - failure, a SecurityError, for an opaque origin; a
     // file: document's key is the browsers' (dom.global_settings
     // storageKeyOf).
-    const key = (try @import("dom").global_settings.storageKeyOf(instance)) orelse return error.SecurityError;
+    const key = (try @import("dom").global_settings.storageKeyOf(instance)) orelse return noStorage();
 
     // Create the backend storage for this storage key
     const backend = internal.allocator.create(WebStorage) catch return error.OutOfMemory;
@@ -3029,6 +3034,10 @@ pub fn call_postMessage__1(instance: *runtime.Instance, message: runtime.JSValue
     return windowPostMessageSteps(instance, message, target_origin, transfer);
 }
 
+fn notAnOrigin(text: []const u8) error{SyntaxError} {
+    return runtime.exception_text.failWith(error.SyntaxError, "{f} is not the origin of a target: it must be '*', '/' or a URL.", .{runtime.exception_text.quoted(text)});
+}
+
 /// What `targetOrigin` names: steps 3-5 of the window post message steps.
 const TargetOrigin = union(enum) {
     /// "*": any origin.
@@ -3057,7 +3066,7 @@ const TargetOrigin = union(enum) {
         // Step 5: parse it as a URL and keep only its origin. Failure is a
         // SyntaxError - thrown, where a mismatch below is silent.
         const url = (interfaces.URL.call_static_parse(target_window, target_origin, webidl.Opt(runtime.USVString).notPassed()) catch
-            return error.SyntaxError) orelse return error.SyntaxError;
+            return notAnOrigin(target_origin)) orelse return notAnOrigin(target_origin);
         defer runtime.Instance.deinit(url);
         // The getter clones into the URL's context allocator; this frees it.
         const serialized = try interfaces.URL.get_origin(url);
@@ -4395,7 +4404,7 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
     // query-encoding/windows-1252.html?include=window-open (wpt.fyi
     // 2358bd4835).
     const url_str: []const u8 = if (url.wasPassed()) url.getValue() else "";
-    const url_record: ?[]const u8 = if (url_str.len == 0) null else (try @import("dom").encoding_parse.encodingParseAndSerializeWithAllocator(allocator, source_document, url_str)) orelse return error.SyntaxError;
+    const url_record: ?[]const u8 = if (url_str.len == 0) null else (try @import("dom").encoding_parse.encodingParseAndSerializeWithAllocator(allocator, source_document, url_str)) orelse return runtime.exception_text.invalidURL(error.SyntaxError, url_str);
     defer if (url_record) |u| allocator.free(u);
 
     // Step 5: "If target is the empty string, then set target to "_blank"."

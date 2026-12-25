@@ -127,7 +127,7 @@ pub fn call_createDocumentType(instance: *runtime.Instance, name: runtime.DOMStr
     // Step 1: Validate doctype name
     const name_slice = name.asSlice();
     if (!dom.names.isValidDoctypeName(name_slice)) {
-        return error.InvalidCharacterError;
+        return runtime.exception_text.failWith(error.InvalidCharacterError, "{f} is not a valid name of a doctype.", .{runtime.exception_text.quoted(name_slice)});
     }
 
     const public_id_slice = publicId.asSlice();

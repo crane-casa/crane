@@ -8,6 +8,7 @@
 //! Spec: https://drafts.csswg.org/web-animations-1/#the-effecttiming-dictionaries
 const std = @import("std");
 const runtime = @import("runtime");
+const exception_text = runtime.exception_text;
 const engine = @import("engine");
 const enums = @import("enums");
 const interfaces = @import("interfaces");
@@ -35,23 +36,27 @@ pub const OptionalTiming = struct {
 /// The `duration` member: a number, or a string that must be "auto".
 pub const Duration = union(enum) { number: f64, auto, invalid };
 
+fn notADuration() error{TypeError} {
+    return exception_text.fail(error.TypeError, "A duration must be 'auto' or a number that is not negative.");
+}
+
 /// 6.5.4 "update the timing properties of an animation effect" from
 /// `input`.
 pub fn updateTiming(effect: *model.Effect, input: OptionalTiming) error{ TypeError, OutOfMemory }!void {
     // 1. "If the iterationStart member of input exists and is less than
     // zero, throw a TypeError."
-    if (input.iteration_start) |value| if (value < 0) return error.TypeError;
+    if (input.iteration_start) |value| if (value < 0) return exception_text.fail(error.TypeError, "'iterationStart' must not be negative.");
     // 2.
-    if (input.iterations) |value| if (value < 0 or std.math.isNan(value)) return error.TypeError;
+    if (input.iterations) |value| if (value < 0 or std.math.isNan(value)) return exception_text.fail(error.TypeError, "'iterations' must be a number that is not negative.");
     // 3.
     if (input.duration) |duration| switch (duration) {
-        .number => |value| if (value < 0 or std.math.isNan(value)) return error.TypeError,
+        .number => |value| if (value < 0 or std.math.isNan(value)) return notADuration(),
         .auto => {},
-        .invalid => return error.TypeError,
+        .invalid => return notADuration(),
     };
     // 4.
     var parsed: ?easing_mod.Easing = null;
-    if (input.easing) |text| parsed = (try easing_mod.parse(effect.allocator, text)) orelse return error.TypeError;
+    if (input.easing) |text| parsed = (try easing_mod.parse(effect.allocator, text)) orelse return exception_text.failWith(error.TypeError, "{f} is not a valid easing.", .{exception_text.quoted(text)});
     // 5.
     const t = &effect.timing;
     if (input.delay) |value| t.delay = value;
@@ -354,7 +359,7 @@ pub fn parsePseudoElement(allocator: Allocator, value: ?[]const u8) error{ Synta
     // and Safari answer [] for them, Firefox their animations - none throws
     // a SyntaxError). Kept as written, lowercased name.
     if (try viewTransitionPseudoElement(allocator, text)) |canonical| return canonical;
-    return error.SyntaxError;
+    return exception_text.failWith(error.SyntaxError, "{f} is not a pseudo-element that can be animated.", .{exception_text.quoted(text)});
 }
 
 /// `text` as a view transition pseudo-element selector -

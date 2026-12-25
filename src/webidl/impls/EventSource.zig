@@ -456,7 +456,7 @@ pub fn deinit(instance: *runtime.Instance) void {
 pub fn call_constructor(instance: *runtime.Instance, url: runtime.USVString, eventSourceInitDict: webidl.Opt(dictionaries.EventSourceInit)) !void {
     const ctx = instance.ctx;
     // 9.2.2 steps 2–5: encoding-parse against this realm's settings.
-    const parsed = (try parseUrl(ctx, url)) orelse return error.SyntaxError;
+    const parsed = (try parseUrl(ctx, url)) orelse return runtime.exception_text.invalidURL(error.SyntaxError, url);
     var url_taken = false;
     defer if (!url_taken) ctx.allocator.free(parsed);
     // Stated deviation until workers 1B supplies their realm event loop:

@@ -19,6 +19,7 @@ const std = @import("std");
 const log = std.log.scoped(.document_impl);
 const refcount_log = std.log.scoped(.refcount);
 const runtime = @import("runtime");
+const exception_text = runtime.exception_text;
 const infra = @import("infra");
 const engine = @import("engine");
 const dom_creation = @import("dom").node_creation;
@@ -1494,7 +1495,7 @@ fn cookieTarget(document: *runtime.Instance) !?CookieTarget {
         allocator.free(url);
         return null;
     }
-    const origin = (try serializedOrigin(document, internal, allocator)) orelse return error.SecurityError;
+    const origin = (try serializedOrigin(document, internal, allocator)) orelse return exception_text.fail(error.SecurityError, "A document of an opaque origin has no cookies.");
     allocator.free(origin);
     const jar = @import("dom").global_settings.cookieJarOf(window) orelse {
         allocator.free(url);
@@ -2952,7 +2953,7 @@ pub fn call_createElement(instance: *runtime.Instance, localName: runtime.DOMStr
 
     // DOM 4.5 createElement step 1: "If localName is not a valid element local
     // name, then throw an "InvalidCharacterError" DOMException."
-    if (!names.isValidElementLocalName(localName.asSlice())) return error.InvalidCharacterError;
+    try names.checkElementLocalName(localName.asSlice());
 
     // Step 2: "If this is an HTML document, then set localName to localName in
     // ASCII lowercase."
@@ -3630,7 +3631,7 @@ pub fn call_createAttribute(instance: *runtime.Instance, localName: runtime.DOMS
 
     // Step 1: "If localName is not a valid attribute local name, then throw
     // an "InvalidCharacterError" DOMException."
-    if (!names.isValidAttributeLocalName(localName.asSlice())) return error.InvalidCharacterError;
+    try names.checkAttributeLocalName(localName.asSlice());
 
     // Step 2: "If this is an HTML document, then set localName to localName
     // in ASCII lowercase."
@@ -3757,8 +3758,7 @@ pub fn call_createProcessingInstruction(instance: *runtime.Instance, target: run
 
     // Create/initialize a processing instruction, steps 1-2: validate XML
     // Name and forbid ?> in data (the constructor shares these conditions).
-    if (!@import("dom").pi_attributes.isXmlName(target.asSlice()) or std.mem.indexOf(u8, data.asSlice(), "?>") != null)
-        return error.InvalidCharacterError;
+    try @import("dom").pi_attributes.check(target.asSlice(), data.asSlice());
     const pi = try interfaces.ProcessingInstruction.initWith(internal.allocator, instance.ctx, .{
         .target = target.asSlice(),
         .data = data.asSlice(),
@@ -3988,8 +3988,8 @@ pub fn call_importNode(instance: *runtime.Instance, node: *runtime.Instance, opt
     // call_createElement's guard.
     if (instance.ctx.engineGone()) return error.InvalidStateError;
     // Step 1: neither documents nor shadow roots can be imported.
-    if (try interfaces.Node.get_nodeType(node) == interfaces.Node.get_DOCUMENT_NODE() or
-        node.stateAs(interfaces.ShadowRoot.State) != null) return error.NotSupportedError;
+    if (try interfaces.Node.get_nodeType(node) == interfaces.Node.get_DOCUMENT_NODE()) return exception_text.fail(error.NotSupportedError, "A document cannot be imported.");
+    if (node.stateAs(interfaces.ShadowRoot.State) != null) return exception_text.fail(error.NotSupportedError, "A shadow root cannot be imported.");
 
     // Steps 2–5.1: `optional (boolean or ImportNodeOptions) options = false`,
     // converted by the binding (WebIDL 3.2.25: null and any Object are the
@@ -4030,11 +4030,11 @@ pub fn call_createCDATASection(instance: *runtime.Instance, data: runtime.DOMStr
 
     // Per spec: If this is an HTML document, throw NotSupportedError
     if (internal.doc_type == .html) {
-        return error.NotSupportedError;
+        return exception_text.fail(error.NotSupportedError, "An HTML document has no CDATA sections.");
     }
 
     // DOM createCDATASection step 2 follows the HTML-document check.
-    if (std.mem.indexOf(u8, data.asSlice(), "]]>") != null) return error.InvalidCharacterError;
+    if (std.mem.indexOf(u8, data.asSlice(), "]]>") != null) return exception_text.fail(error.InvalidCharacterError, "The data has ']]>' in it, which ends a CDATA section.");
 
     // Step 3: create the node with this as its node document.
     const cdata = try interfaces.CDATASection.init(internal.allocator, instance.ctx);
@@ -4234,11 +4234,11 @@ pub fn call_exitFullscreen(instance: *runtime.Instance) anyerror!runtime.JSValue
 pub fn call_adoptNode(instance: *runtime.Instance, node: *runtime.Instance) anyerror!*runtime.Instance {
     // Step 1: Document nodes cannot be adopted
     if (try interfaces.Node.get_nodeType(node) == interfaces.Node.get_DOCUMENT_NODE()) {
-        return error.NotSupportedError;
+        return exception_text.fail(error.NotSupportedError, "A document cannot be adopted.");
     }
 
     // Step 2: Shadow roots cannot be adopted
-    if (node.stateAs(interfaces.ShadowRoot.State) != null) return error.HierarchyRequestError;
+    if (node.stateAs(interfaces.ShadowRoot.State) != null) return exception_text.fail(error.HierarchyRequestError, "A shadow root cannot be adopted: its host can.");
 
     // Step 3: the shared adoption algorithm removes the old parent, updates
     // shadow-including descendants and live ranges, and enqueues reactions.

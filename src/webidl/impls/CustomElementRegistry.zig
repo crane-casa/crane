@@ -20,6 +20,7 @@ const dom_names = @import("dom").names;
 const dom = @import("dom");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
+const exception_text = runtime.exception_text;
 const engine = @import("engine");
 const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
@@ -259,23 +260,23 @@ pub fn call_define(instance: *runtime.Instance, name: runtime.DOMString, constru
 
     // Step 1: "If IsConstructor(constructor) is false, then throw a
     // TypeError." The binding checked only that it is callable.
-    if (!engine.isConstructor(realm, constructor_value)) return error.TypeError;
+    if (!engine.isConstructor(realm, constructor_value)) return exception_text.fail(error.TypeError, "parameter 2 is not a constructor.");
 
     // Step 2: If name is not a valid custom element name, throw SyntaxError
     if (!dom_names.isValidCustomElementName(name_str)) {
-        return error.SyntaxError;
+        return exception_text.failWith(error.SyntaxError, "{f} is not a valid custom element name.", .{exception_text.quoted(name_str)});
     }
 
     // Step 3: If registry already has a definition with this name, throw NotSupportedError
     if (internal.hasDefinition(name_str)) {
-        return error.NotSupportedError;
+        return exception_text.failWith(error.NotSupportedError, "The name {f} is defined in this registry already.", .{exception_text.quoted(name_str)});
     }
 
     // Step 4: "If this's custom element definition set contains an item with
     // constructor constructor, then throw a "NotSupportedError"
     // DOMException." SameValue: each call converts the argument afresh.
     if (internal.getDefinitionByConstructor(realm, constructor_value) != null) {
-        return error.NotSupportedError;
+        return exception_text.fail(error.NotSupportedError, "The constructor has a definition in this registry already.");
     }
 
     // Step 5: Let localName be name

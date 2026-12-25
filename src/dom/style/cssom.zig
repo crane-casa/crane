@@ -14,6 +14,7 @@
 
 const std = @import("std");
 const runtime = @import("runtime");
+const exception_text = runtime.exception_text;
 const engine = @import("engine");
 const css = @import("css");
 const sheet_mod = @import("sheet.zig");
@@ -49,6 +50,18 @@ fn sheetOf(of: RulesOf) ?*SheetRecord {
     };
 }
 
+fn notARule(text: []const u8) error{SyntaxError} {
+    return exception_text.failWith(error.SyntaxError, "{f} is not a rule that can stand here.", .{exception_text.quoted(text)});
+}
+
+fn misplaced() error{HierarchyRequestError} {
+    return exception_text.fail(error.HierarchyRequestError, "A rule of this kind cannot stand there. In a style sheet the @import rules come first, then the @namespace rules, then all others.");
+}
+
+fn beyondRules(index: u32, count: usize) error{IndexSizeError} {
+    return exception_text.failWith(error.IndexSizeError, "The index {d} is beyond the end of the list, which has {d} rules.", .{ index, count });
+}
+
 /// CSSOM "insert a CSS rule" `text` in the rule list `of` at `index`, the
 /// parse first (CSSStyleSheet.insertRule() steps 3-5 parse before "insert a
 /// CSS rule" checks the index; CSSGroupingRule.insertRule() goes to "insert
@@ -60,7 +73,7 @@ pub fn insertRule(object: *runtime.Instance, of: RulesOf, text: []const u8, inde
     const record = sheetOf(of);
     const nested = of == .rule;
     // CSSGroupingRule: "insert a CSS rule" step 2 before its parse.
-    if (nested and index > list.items.len) return error.IndexSizeError;
+    if (nested and index > list.items.len) return beyondRules(index, list.items.len);
     // "Parse a CSS rule": parse a rule, then by the CSS specifications -
     // where it would stand, so that its own validity is all that decides
     // (its position is step 6's).
@@ -87,12 +100,12 @@ pub fn insertRule(object: *runtime.Instance, of: RulesOf, text: []const u8, inde
         if (in_page) {
             // Q53: valid non-margin rules reach the placement check below.
             var parsed = (try css.rules.parsePageMarginRule(allocator, text)) orelse
-                (try css.rules.parseRule(allocator, text)) orelse return error.SyntaxError;
+                (try css.rules.parseRule(allocator, text)) orelse return notARule(text);
             defer parsed.deinitOwned(allocator);
             break :rule (if (css.rules.isPageMarginRule(parsed.name))
                 try rules_mod.buildPageMargin(build_options, &parsed)
             else
-                try rules_mod.build(build_options, &parsed, .imports_allowed)) orelse return error.SyntaxError;
+                try rules_mod.build(build_options, &parsed, .imports_allowed)) orelse return notARule(text);
         }
         if (!in_function) if (try sheet_text.one(build_options, text)) |built| break :rule built;
         if (try css.rules.parseRule(allocator, text)) |value| {
@@ -100,7 +113,7 @@ pub fn insertRule(object: *runtime.Instance, of: RulesOf, text: []const u8, inde
             defer parsed.deinitOwned(allocator);
             // A rule CSS parses but a function body does not take is step
             // 6's HierarchyRequestError, not step 4's declarations.
-            if (in_function and !functionBodyRule(&parsed)) return error.HierarchyRequestError;
+            if (in_function and !functionBodyRule(&parsed)) return misplaced();
             if (try rules_mod.build(build_options, &parsed, .imports_allowed)) |built| break :rule built;
         }
         // Step 4 in a function body: the declarations are a
@@ -109,7 +122,7 @@ pub fn insertRule(object: *runtime.Instance, of: RulesOf, text: []const u8, inde
         if (in_function) {
             const declarations = try css.rules.parseDeclarationList(allocator, text);
             defer css.rules.freeDeclarationList(allocator, declarations);
-            break :rule (try rules_mod.buildFunctionDeclarations(build_options, declarations)) orelse return error.SyntaxError;
+            break :rule (try rules_mod.buildFunctionDeclarations(build_options, declarations)) orelse return notARule(text);
         }
         // CSSOM section 6.4, step 4. Browser-backed deviation: the nested
         // flag does NOT enable declaration fallback in a top-level media,
@@ -118,28 +131,28 @@ pub fn insertRule(object: *runtime.Instance, of: RulesOf, text: []const u8, inde
         // Chrome drops parsed declarations under scope: 2026-10-27 probes
         // Q36/Q38, Chrome 156, Firefox 158, Safari 27).
         const declarations_allowed = build_options.nesting != null;
-        if (!declarations_allowed) return error.SyntaxError;
+        if (!declarations_allowed) return notARule(text);
         const declarations = try css.rules.parseDeclarationList(allocator, text);
         defer css.rules.freeDeclarationList(allocator, declarations);
-        break :rule (try rules_mod.buildNestedDeclarations(build_options, declarations)) orelse return error.SyntaxError;
+        break :rule (try rules_mod.buildNestedDeclarations(build_options, declarations)) orelse return notARule(text);
     };
     var inserted = false;
     defer if (!inserted) new_rule.unref();
     const kind = new_rule.kind();
     // CSSStyleSheet.insertRule() step 5.
-    if (kind == .import and options.forbid_import) return error.SyntaxError;
+    if (kind == .import and options.forbid_import) return exception_text.fail(error.SyntaxError, "A style sheet that a constructor made has no @import rules.");
     // 1-2. "If index is greater than length, then throw an IndexSizeError."
-    if (index > list.items.len) return error.IndexSizeError;
+    if (index > list.items.len) return beyondRules(index, list.items.len);
     // 6. "If new rule cannot be inserted into list at the zero-indexed
     // position index due to constraints specified by CSS, then throw a
     // HierarchyRequestError": an @import or @namespace only at a sheet's
     // top level, @imports (and @layer statements) before everything else,
     // @namespace after them and before every other rule.
-    if (in_page and kind != .margin) return error.HierarchyRequestError;
+    if (in_page and kind != .margin) return misplaced();
     try checkPosition(list.items, index, kind, nested);
     // Nesting 1 section 3.3. This restriction persists through @scope;
     // its nearest-selector context does not erase a style ancestor.
-    if (in_style and !rules_mod.allowedNestedKind(kind)) return error.HierarchyRequestError;
+    if (in_style and !rules_mod.allowedNestedKind(kind)) return misplaced();
     // 7. "If new rule is an @namespace at-rule, and list contains anything
     // other than @import at-rules, and @namespace at-rules, throw an
     // InvalidStateError exception."
@@ -173,7 +186,7 @@ fn insertPlain(record: *SheetRecord, list: *std.ArrayList(*Rule), text: []const 
     const rule = try sheet_text.one(.{ .parse = .{ .allocator = record.allocator, .quirks = record.mode.quirks } }, text) orelse return false;
     errdefer rule.unref();
     // "Insert a CSS rule" 1-2 and 6.
-    if (index > list.items.len) return error.IndexSizeError;
+    if (index > list.items.len) return beyondRules(index, list.items.len);
     try checkPosition(list.items, index, .style, false);
     // 8.
     try list.insert(record.allocator, index, rule);
@@ -215,7 +228,7 @@ fn functionBodyRule(parsed: *const css.rules.Rule) bool {
 
 fn checkPosition(items: []const *Rule, index: usize, kind: rules_mod.Kind, nested: bool) !void {
     if (nested) {
-        if (kind == .import or kind == .namespace) return error.HierarchyRequestError;
+        if (kind == .import or kind == .namespace) return misplaced();
         return;
     }
     switch (kind) {
@@ -224,24 +237,24 @@ fn checkPosition(items: []const *Rule, index: usize, kind: rules_mod.Kind, neste
         .import => {
             for (items[0..index]) |r| switch (r.kind()) {
                 .import, .layer_statement => {},
-                else => return error.HierarchyRequestError,
+                else => return misplaced(),
             };
         },
         .namespace => {
             for (items[0..index]) |r| switch (r.kind()) {
                 .import, .namespace, .layer_statement => {},
-                else => return error.HierarchyRequestError,
+                else => return misplaced(),
             };
-            for (items[index..]) |r| if (r.kind() == .import) return error.HierarchyRequestError;
+            for (items[index..]) |r| if (r.kind() == .import) return misplaced();
         },
         // A @layer statement may stand among the imports.
         .layer_statement => {
-            for (items[index..]) |r| if (r.kind() == .namespace) return error.HierarchyRequestError;
+            for (items[index..]) |r| if (r.kind() == .namespace) return misplaced();
         },
         // They stand before all others, but for @layer statements.
         else => {
             for (items[index..]) |r| switch (r.kind()) {
-                .import, .namespace => return error.HierarchyRequestError,
+                .import, .namespace => return misplaced(),
                 .layer_statement => {},
                 else => break,
             };
@@ -254,7 +267,7 @@ pub fn removeRule(object: *runtime.Instance, of: RulesOf, index: u32) !void {
     const list = try listOf(of, object);
     // 1-2. "If index is greater than or equal to length, then throw an
     // IndexSizeError exception."
-    if (index >= list.items.len) return error.IndexSizeError;
+    if (index >= list.items.len) return beyondRules(index, list.items.len);
     // 3. "Set old rule to the indexth item in list."
     const old = list.items[index];
     // 4. "If old rule is an @namespace at-rule, and list contains anything

@@ -50,13 +50,14 @@ pub fn call_constructor(instance: *runtime.Instance, markName: runtime.DOMString
     const ctx = instance.ctx;
     const name = markName.asSlice();
     // 1. On a Window, a PerformanceTiming attribute's name is a SyntaxError.
-    if (ctx.isWindow() and performance_timeline.isPerformanceTimingAttribute(name)) return error.SyntaxError;
+    if (ctx.isWindow() and performance_timeline.isPerformanceTimingAttribute(name))
+        return runtime.exception_text.failWith(error.SyntaxError, "{f} is an attribute of PerformanceTiming, and no name of a mark.", .{runtime.exception_text.quoted(name)});
     const options: dictionaries.PerformanceMarkOptions = if (markOptions.was_passed) markOptions.value else .{};
 
     // 5. startTime: the option (never negative), else now() of the current
     // global's Performance.
     const start_time: f64 = if (options.startTime) |start| blk: {
-        if (start < 0) return error.TypeError;
+        if (start < 0) return runtime.exception_text.fail(error.TypeError, "A time must not be negative.");
         break :blk start;
     } else performance_timeline.now(ctx) orelse 0;
 

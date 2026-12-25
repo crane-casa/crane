@@ -15,7 +15,7 @@ const webidl = @import("webidl");
 const HeaderList = fetch.internal.HeaderList;
 const HeaderGuard = fetch.internal.HeaderGuard;
 const validation = fetch.internal.validation;
-const headers_class = fetch.webidl.headers;
+const script_headers = dom.script_headers;
 const engine = @import("engine");
 
 const Headers = interfaces.Headers;
@@ -170,20 +170,10 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 pub fn call_constructor(instance: *runtime.Instance, init_data: webidl.Opt(typedefs.HeadersInit)) !void {
     // Handle init_data based on its variant
     if (init_data.wasPassed()) {
-        const headers_init = init_data.getValue();
         // 2. Fill this with init: every sequence item a pair, then Headers'
         //    "append" - under this object's guard, "none".
         const internal = internalOf(instance);
-        switch (headers_init) {
-            .sequence_byte_string_sequence => |outer_seq| {
-                try headers_class.fillFromSequence(internal.allocator, internal.list, internal.guard, outer_seq);
-            },
-            .byte_string_byte_string_record => |entries| {
-                for (entries) |entry| {
-                    try headers_class.append(internal.allocator, internal.list, internal.guard, entry.key, entry.value);
-                }
-            },
-        }
+        try script_headers.fill(internal.allocator, internal.list, internal.guard, init_data.getValue());
     }
 }
 
@@ -192,7 +182,7 @@ pub fn call_constructor(instance: *runtime.Instance, init_data: webidl.Opt(typed
 /// Spec: https://fetch.spec.whatwg.org/#dom-headers-append
 pub fn call_append(instance: *runtime.Instance, name: runtime.ByteString, value: runtime.ByteString) anyerror!void {
     const internal = internalOf(instance);
-    try headers_class.append(internal.allocator, internal.list, internal.guard, name, value);
+    try script_headers.append(internal.allocator, internal.list, internal.guard, name, value);
 }
 
 /// delete(name)
@@ -200,7 +190,7 @@ pub fn call_append(instance: *runtime.Instance, name: runtime.ByteString, value:
 /// Spec: https://fetch.spec.whatwg.org/#dom-headers-delete
 pub fn call_delete(instance: *runtime.Instance, name: runtime.ByteString) anyerror!void {
     const internal = internalOf(instance);
-    try headers_class.delete(internal.list, internal.guard, name);
+    try script_headers.delete(internal.list, internal.guard, name);
 }
 
 /// get(name) -> ByteString?
@@ -210,9 +200,7 @@ pub fn call_get(instance: *runtime.Instance, name: runtime.ByteString) anyerror!
     const internal = internalOf(instance);
 
     // 1. If name is not a header name, then throw a TypeError.
-    if (!validation.isValidHeaderName(name)) {
-        return error.TypeError;
-    }
+    try script_headers.checkName(name);
 
     // 2. Return the result of getting name from this's header list.
     return internal.list.get(internal.allocator, name) catch |err| {
@@ -295,9 +283,7 @@ pub fn call_has(instance: *runtime.Instance, name: runtime.ByteString) anyerror!
     const internal = internalOf(instance);
 
     // Validate name
-    if (!validation.isValidHeaderName(name)) {
-        return error.TypeError;
-    }
+    try script_headers.checkName(name);
 
     return internal.list.contains(name);
 }
@@ -307,7 +293,7 @@ pub fn call_has(instance: *runtime.Instance, name: runtime.ByteString) anyerror!
 /// Spec: https://fetch.spec.whatwg.org/#dom-headers-set
 pub fn call_set(instance: *runtime.Instance, name: runtime.ByteString, value: runtime.ByteString) anyerror!void {
     const internal = internalOf(instance);
-    try headers_class.set(internal.list, internal.guard, name, value);
+    try script_headers.set(internal.list, internal.guard, name, value);
 }
 
 /// The value pairs to iterate over: "the return value of running sort and
