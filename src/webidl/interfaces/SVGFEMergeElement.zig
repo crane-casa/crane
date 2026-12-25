@@ -205,6 +205,7 @@ pub const SVGFEMergeElement = struct {
             "releasePointerCapture",
             "hasPointerCapture",
             "requestPointerLock",
+            "scrollIntoViewIfNeeded",
             "getRegionFlowRanges",
             "getBoxQuads",
             "convertQuadFromNode",
