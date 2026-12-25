@@ -13,6 +13,10 @@
 //! thread pool for a script arriving over the network
 //! (bindings/core/v8/script_streamer.cc).
 //!
+//! The parse's end wakes the agent's loop (`parseStopped`), which may sleep:
+//! nothing else tells it that `scriptStreamState` has a new answer, or that
+//! a released stream can be reaped and its slot is free.
+//!
 //! Bounds ([ruling orb1-18]):
 //! - Threads: a stream holds one of the process's four slots
 //!   (v8_wrapper.cpp kScriptStreamSlots) from its begin until its thread is
@@ -62,6 +66,9 @@ pub const Stream = struct {
     released: bool = false,
     prev: ?*Stream = null,
     next: ?*Stream = null,
+    /// What the agent's loop sleeps on (AgentOptions.engine_task_sink), this stream's own reference: the parse's thread uses it last of
+    /// all, when the agent may be ending.
+    sink: ?*runtime.TaskSink = null,
     probe: Probe = .{},
 
     fn of(stream: *engine.ScriptStream) *Stream {
@@ -84,6 +91,8 @@ pub const Stream = struct {
     fn freeNative(self: *Stream) void {
         if (self.thread) |thread| platform.joinThread(thread);
         self.thread = null;
+        if (self.sink) |sink| sink.release();
+        self.sink = null;
         if (self.native) |native| ffi.v8_ScriptStream_Delete(native);
         self.native = null;
         if (self.list) |list| list.remove(self);
@@ -96,6 +105,13 @@ fn runThread(context: ?*anyopaque) callconv(.c) void {
     const stream: *Stream = @ptrCast(@alignCast(context.?));
     if (comptime builtin.is_test) if (stream.probe.before_run) |hold| hold.call(hold.context);
     ffi.v8_ScriptStream_Run(stream.native.?);
+    parseStopped(stream);
+}
+
+/// `scriptStreamState` says from now on that the parse has stopped, so the agent's loop looks again. On the parse's thread: one wake, as
+/// for a task that the engine posts from another thread (protocol_agents.wakeEngineLoop), which allocates nothing.
+fn parseStopped(stream: *Stream) void {
+    if (stream.sink) |sink| sink.notify();
 }
 
 /// What a test build holds: a parse's thread before the parse, so that a test chooses what comes first, the parse's end or the sleep of
@@ -211,7 +227,8 @@ pub fn scriptStreamBegin(agent: *engine.Agent) error{ NotSupported, Busy, OutOfM
         else => error.OutOfMemory,
     };
     // Whole before its thread runs, which reads it.
-    stream.* = .{ .native = native, .allocator = allocator, .list = list, .probe = list.probe };
+    stream.* = .{ .native = native, .allocator = allocator, .list = list, .sink = if (record.engine_task_sink) |sink| sink.retain() else null, .probe = list.probe };
+    errdefer if (stream.sink) |sink| sink.release();
     stream.thread = platform.spawnThread(.{ .name = .from("crane-script-stream"), .stack_size = thread_stack_size, .qos = .user_initiated }, runThread, stream) catch {
         ffi.v8_ScriptStream_Delete(native);
         // A thread the platform would not make now: the caller waits, as for
