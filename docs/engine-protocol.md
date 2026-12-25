@@ -1134,6 +1134,14 @@ each before (arm64) and takes 1,253 and 304; with 32 MB semispaces 1,514 and
 503 before, and 1,193 and 281. The larger young generation alone did nothing
 for it: every collection was a full one at either size.
 
+After a young collection that found little dead, the next waits until V8 has had
+one, three and then seven collections of its own, and is then asked for at 1 MB
+more (`Pace`, the same file). A page that keeps what it makes has nothing for a
+young collection to free. Nor has one that makes elements of its own classes, or
+of a framework that puts a property on each: V8 frees such a wrapper in a full
+collection alone (JSObject::IsUnmodifiedApiObject). A young one moves them all
+for nothing.
+
 How it is applied: the adapter sets the isolate's ResourceConstraints
 (`set_max_young_generation_size_in_bytes`, include/v8-isolate.h) on its
 CreateParams before the isolate initializes, at both isolate-creation sites
