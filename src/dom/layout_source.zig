@@ -1237,22 +1237,40 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     out.hides_back = effects.hides_back;
     out.clip_path = effects.clips;
     if (out.content_visibility_hidden and resolved.pseudo == .none and !content_visibility.applies(resolved.node, held.style.display())) skipsNothing(out);
-    if (resolved.pseudo == .none and isForeignObject(resolved.node)) asForeign(out);
-    if (resolved.pseudo == .none and showsItsText(resolved.node)) asItsText(resolved.node, out);
-    if (resolved.pseudo == .none and out.size_containment == .none and isOnALine(out)) containAtomic(held.style, resolved.node, out);
+    if (resolved.pseudo != .none) return true;
+    switch (ownDisplay(resolved.node)) {
+        .its_styles => {},
+        .foreign => asForeign(out),
+        .fieldset => asFieldset(out),
+    }
+    if (showsItsText(resolved.node)) asItsText(resolved.node, out);
+    if (out.size_containment == .none and isOnALine(out.display)) containAtomic(held.style, resolved.node, out);
     return true;
 }
 
-/// Whether its box is an inline box, or that of a replaced element on a line.
-fn isOnALine(out: *const LayoutStyle) bool {
-    return out.display.box == .normal and out.display.outer == .inline_ and out.display.inner == .flow;
+/// Whether a box of `display` is an inline box, or that of a replaced element on a line.
+fn isOnALine(display: platform.LayoutDisplay) bool {
+    return display.box == .normal and display.outer == .inline_ and display.inner == .flow;
 }
 
-/// The containments of a replaced element on a line, whose box is an atomic one: CSS Contain 2 2 has them do nothing to "non-atomic inline-level boxes" alone.
+/// Whether it takes the element to say which containments a box of the style `values` has: `skipsNothing`, `containAtomic`.
+fn containmentAsksWhose(values: *const ComputedStyle) bool {
+    const computed: Read = .{ .style = values };
+    if (computed.keyword(.content_visibility) == .hidden) return true;
+    const display = displayOf(computed.display());
+    return isOnALine(display) and atomicContainment(computed, display).any;
+}
+
+/// What the containments of `computed` do to a box that is on a line as one: CSS Contain 2 2 has them do nothing to "non-atomic inline-level boxes" alone.
+fn atomicContainment(computed: Read, display: platform.LayoutDisplay) Containment {
+    var atomic = display;
+    atomic.inner = .flow_root;
+    return .of(computed, atomic);
+}
+
+/// The containments of a replaced element on a line, whose box is an atomic one.
 fn containAtomic(values: *const ComputedStyle, element: *Instance, out: *LayoutStyle) void {
-    var display = out.display;
-    display.inner = .flow_root;
-    const containment: Containment = .of(.{ .style = values }, display);
+    const containment = atomicContainment(.{ .style = values }, out.display);
     if (!containment.any or showsItsText(element)) return;
     if (!content_visibility.isReplaced(element)) {
         const data = element_data.of(element) orelse return;
@@ -1373,8 +1391,24 @@ pub fn foreignObjectsBegin(document: *NodeBase) void {
 
 /// Whether `element` is a foreignObject, whose box is as the drawing has it, and not as its style says.
 fn isForeignObject(element: *Instance) bool {
-    const data = element_data.of(element) orelse return false;
-    return data.name.is(.svg, "foreignObject");
+    return ownDisplay(element) == .foreign;
+}
+
+/// Whose `display` the box of `element` has: what its style says, or another one by what the element is.
+fn ownDisplay(element: *Instance) enum { its_styles, foreign, fieldset } {
+    const data = element_data.of(element) orelse return .its_styles;
+    if (data.name.is(.svg, "foreignObject")) return .foreign;
+    return if (data.name.is(.html, "fieldset")) .fieldset else .its_styles;
+}
+
+/// HTML 15.3.12: the `display` of a fieldset acts as `inline-block` where it is an inline one, and as `flow-root` else, a part of a table too; what
+/// is in it is in a flex or a grid container where it says so (the "anonymous fieldset content box").
+fn asFieldset(out: *LayoutStyle) void {
+    const display = &out.display;
+    if (display.box == .none or display.box == .contents) return;
+    if (display.box == .normal and (display.inner == .flex or display.inner == .grid)) return;
+    const on_a_line = display.box == .normal and display.outer == .inline_;
+    display.* = .{ .outer = if (on_a_line) .inline_ else .block, .inner = .flow_root, .list_item = display.list_item, .was_inline = display.was_inline };
 }
 
 /// `out`, the style of a foreignObject, as its box has it: a block, "implicitly absolutely-positioned for the purposes of CSS layout" (12.1), which holds and
@@ -1459,8 +1493,8 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
     const now = source.stateOf(id, element, held.style);
     // A filter of the document element holds nothing, and that of any other one what is in it (`Effects.of`).
     if (Effects.isFiltered(held.style) and isDocumentElement(element)) return 0;
-    // (Nor has one whose style is not its own alone: `asForeign`, `asItsText`.)
-    if (isForeignObject(element) or showsItsText(element)) return 0;
+    // (Nor has one that is laid out by more than its style: `ownDisplay`, `asItsText`, `skipsNothing`, `containAtomic`.)
+    if (ownDisplay(element) != .its_styles or showsItsText(element) or containmentAsksWhose(held.style)) return 0;
     const entry = pass.numbered.getOrPutAdapted(source.allocator, NumberedStyle.Asked{ .style = held.style, .state = now }, NumberedStyle.Adapted{}) catch return 0;
     if (!entry.found_existing) {
         entry.key_ptr.* = .{ .held = held_style.hold(element.ctx, held.style), .state = now };
