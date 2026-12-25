@@ -5053,6 +5053,9 @@ fn lifecycleFinishLoading(document: *runtime.Instance) void {
     // that its parser has finished (Blink Document::SetParsingState ->
     // FormController::ScheduleRestore, after DOMContentLoaded's dispatch).
     @import("html").forms.form_state.scheduleRestore(document);
+    // The page's styles, unless a sheet that holds its first picture back is
+    // still to come: what that sheet says would be a change to them.
+    if (!@import("dom").document_rendering.isBlocked(document)) styleAsItLoads(document);
     // Step 7 - the scripts that execute as soon as possible, or in order as
     // soon as possible - run as their results arrive (script_execution); a
     // script-inserted script still fetching keeps them non-empty, which
@@ -6468,6 +6471,13 @@ fn isShownByItsWindow(document: *runtime.Instance) bool {
     return shown == document;
 }
 
+/// The styles of `document` as it loads, where a window shows it
+/// (dom.update_the_rendering.styleAsItLoads).
+fn styleAsItLoads(document: *runtime.Instance) void {
+    if ((get_defaultView(document) catch null) == null or !isShownByItsWindow(document)) return;
+    @import("dom").update_the_rendering.styleAsItLoads(document);
+}
+
 /// `container`'s load event steps have run: its navigable no longer delays
 /// its node document. If that document's "the end" has queued step 9's task
 /// already - nothing else delays it - complete its load now, in this task,
@@ -6543,6 +6553,9 @@ fn completeLoading(document: *runtime.Instance) void {
         return;
     };
     traceLoadDelay(document, "load (step 9)");
+    // What was loaded since the parser ended has its part in the page's styles
+    // before the page hears of it.
+    styleAsItLoads(document);
     @import("dom").long_tasks.another(document);
     // Step 9.1: "Update the current document readiness to "complete"."
     updateReadiness(document, ._complete_);
