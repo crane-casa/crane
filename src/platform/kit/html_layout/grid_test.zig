@@ -2931,3 +2931,23 @@ test "a drawing that has a ratio and no size is as wide as its area, and one tha
         },
     });
 }
+
+test "a grid that is a size container is no wider for what is in it, though a limit in percent says how many columns it has (CSS Contain 2 3.2, CSS Grid 2 7.2.3.2)" {
+    // (Chrome 160 and Firefox 162.)
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "its width alone",
+            .page =
+            \\<div t=g style="display:grid;contain:inline-size;grid-template-columns:repeat(auto-fill,minmax(50px,auto));min-width:max-content;max-width:50%"><div t=a style="width:300px;height:10px"></div></div>
+            ,
+            .browser = "g=0,0,200,10 | a=0,0,300,10",
+        },
+        .{
+            .what = "both of its sizes",
+            .page =
+            \\<div t=g style="display:grid;contain:size;grid-template-columns:repeat(auto-fill,minmax(50px,auto));min-width:max-content;max-width:50%"><div t=a style="width:300px;height:10px"></div></div>
+            ,
+            .browser = "g=0,0,200,0 | a=0,0,300,10",
+        },
+    });
+}
