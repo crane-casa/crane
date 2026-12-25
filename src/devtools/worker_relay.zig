@@ -45,7 +45,8 @@ const worker_fetch_observer = @import("worker_fetch_observer.zig");
 const fetch_interception = @import("fetch_interception.zig");
 const fetch_domain = @import("domains/fetch.zig");
 const ids = @import("ids.zig");
-const AgentFetches = @import("fetch").algorithms.AgentFetches;
+const fetch = @import("fetch");
+const AgentFetches = fetch.algorithms.AgentFetches;
 
 const log = std.log.scoped(.devtools);
 
@@ -345,6 +346,7 @@ pub const WorkerDoor = struct {
     const door_vtable: inspection.Door.VTable = .{
         .retain = doorRetain,
         .release = doorRelease,
+        .asked = doorAsked,
         .open = doorOpen,
     };
 
@@ -375,11 +377,13 @@ pub const WorkerDoor = struct {
         }
         relay.id = self.next_id;
         self.next_id += 1;
-        // Its target's id, made here on its own thread: its first request can
+        // Its target's id: the one its script was asked for with (`doorAsked`),
+        // or one made here on its own thread. Its first request can
         // pause before the devtools thread has made the target (lesson
         // architecture-a-workers-first-request-can-come-before-its-devtools-
         // target-exists), and addWorker adopts it.
-        relay.target_id = self.browser_fetch.freshToken();
+        relay.target_id = if (opening.target) |text| .{ .text = text } else self.browser_fetch.freshToken();
+        relay.net.script.asked = opening.target != null;
         // Chrome's factory rule: the browser sessions whose Fetch was enabled
         // before this opened reach its requests (fetch_interception.
         // BrowserFetch); noted under the list's lock (the door's, then the
@@ -406,6 +410,25 @@ pub const WorkerDoor = struct {
         // The event's reference, which the target keeps.
         _ = self.postLocked(.{ .created = relay.retain() });
         return relay.htmlRelay();
+    }
+
+    /// The thread that makes a worker, before the worker has one: its script
+    /// is asked for, which its owner's sessions hear, and its target's id is
+    /// drawn (inspection.Asked).
+    fn doorAsked(ptr: *anyopaque, asked: inspection.Asked) inspection.TargetId {
+        const self: *WorkerDoor = @ptrCast(@alignCast(ptr));
+        const target = self.browser_fetch.freshToken();
+        worker_fetch_observer.scriptAsked(self, target, asked);
+        return target.text;
+    }
+
+    /// The relay `id`, retained for the caller, while its worker runs. Any
+    /// thread.
+    pub fn relayOf(self: *WorkerDoor, id: u64) ?*WorkerRelay {
+        self.lock();
+        defer self.unlock();
+        for (self.relays.items) |relay| if (relay.id == id) return relay.retain();
+        return null;
     }
 };
 
@@ -440,6 +463,10 @@ pub const WorkerRelay = struct {
     /// link. A sink is host memory, counted: it outlives its loop, closed,
     /// and a post to it then is dropped. The worker's thread only.
     report_sink: ?*runtime.TaskSink = null,
+    /// The owner Window's Browser's network (inspection.Opening.network):
+    /// where its DevTools hears of a script that never came. The Browser's
+    /// memory, read on its own loop alone. The worker's thread only.
+    owner_network: ?*fetch.network.NetworkContext = null,
     /// Target.closeTarget ended the worker: the devtools thread tells its
     /// sessions Inspector.targetCrashed when it hears of the end
     /// (Server.handleWorkerEvent's `destroyed`), as Chrome's browser side
@@ -513,6 +540,7 @@ pub const WorkerRelay = struct {
             .script_url = url,
             .link = opening.link.retain(),
             .report_sink = if (opening.report_sink) |sink| sink.retain() else null,
+            .owner_network = opening.network,
             .channel = channel,
             .attached_changed = opening.attached_changed,
             .overrides = opening.overrides,
@@ -594,6 +622,7 @@ pub const WorkerRelay = struct {
     fn runRelease(data: ?*anyopaque) void {
         const self: *WorkerRelay = @ptrCast(@alignCast(data.?));
         self.held = false;
+        worker_fetch_observer.tellScript(self);
     }
 
     /// The worker's thread: post `event` to the devtools thread, unless the
@@ -648,12 +677,16 @@ pub const WorkerRelay = struct {
         return of(ptr).channel;
     }
 
-    /// The worker's thread: its script is about to run at `url`. Held when
+    /// The worker's thread: its script is about to run. Held when
     /// a session will wait for it - decided under the door's lock, with the
     /// post that tells the devtools thread (ruling cdpworker1-5, option a).
-    fn relayStarting(ptr: *anyopaque, url: []const u8) bool {
+    /// The sessions there are then hear of the script: once the worker is let
+    /// go, or now.
+    fn relayStarting(ptr: *anyopaque, script: inspection.Script) bool {
         const self = of(ptr);
-        const owned = self.allocator.dupe(u8, url) catch return false;
+        self.net.script.ready = script;
+        defer if (!self.held) worker_fetch_observer.tellScript(self);
+        const owned = self.allocator.dupe(u8, script.url) catch return false;
         self.door.lock();
         const held = self.door.wouldHold(self.kind, self.tab, self.origin());
         const posted = self.door.postLocked(.{ .started = .{ .relay = self.retain(), .url = owned, .held = held } });
@@ -665,6 +698,14 @@ pub const WorkerRelay = struct {
         }
         self.held = held;
         return held;
+    }
+
+    /// The worker's thread, its script not in yet: whether a session waits
+    /// for it as things stand, and so will hear of the script.
+    pub fn willBeHeld(self: *WorkerRelay) bool {
+        self.door.lock();
+        defer self.door.unlock();
+        return self.door.wouldHold(self.kind, self.tab, self.origin());
     }
 
     fn relayHolding(ptr: *anyopaque) bool {
@@ -697,6 +738,8 @@ pub const WorkerRelay = struct {
         // channel.
         self.runPending();
         self.ended = true;
+        // Whoever heard that its script was asked for hears that it is over.
+        worker_fetch_observer.scriptGone(self);
         // The worker's requests report to no one from here on: its agent's
         // fetches end after this (their own end and the realm's), and none of
         // their hooks may reach the relay's sessions or state (#114's rule:
@@ -789,7 +832,7 @@ test "a door that is closed opens no relay and holds nothing" {
     const opened = door.htmlDoor().vtable.open(door, .{ .kind = .dedicated, .script_url = "https://a.test/w.js", .tab = 7, .parent = 0, .link = link }).?;
     try std.testing.expectEqual(@as(usize, 1), sink.posts);
     // Held: a session of tab 7 waits.
-    try std.testing.expect(opened.starting("https://a.test/w.js"));
+    try std.testing.expect(opened.starting(.{ .url = "https://a.test/w.js", .text = "" }));
     try std.testing.expectEqual(@as(usize, 2), sink.posts);
     // Registered while it runs (F3c2b): found by its tab, by no other.
     const found = try door.tabRelays(7);

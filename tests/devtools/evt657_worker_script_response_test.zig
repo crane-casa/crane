@@ -17,12 +17,17 @@
 //!   request too, and there is no ExtraInfo;
 //! - a nested worker's: its owner worker's session hears of the request;
 //! - a service worker's: its own session hears of the request as well.
+//! And two that Chrome has by its own shape, or has not: the request comes
+//! before the end however busy the page is, since Playwright forgets an end
+//! whose request it has not heard of; and a worker that is terminated before
+//! its script runs leaves no request without an end.
 
 const std = @import("std");
 const testing = std.testing;
 const cdp = @import("cdp_client.zig");
 const fixture = @import("f3_worker_fixture.zig");
 const site = @import("f3_worker_site.zig");
+const give_up = @import("give_up");
 
 const Fixture = fixture.Fixture;
 const LeakChecked = fixture.LeakChecked;
@@ -238,9 +243,11 @@ test "a script the network never answers: the page's session hears that it faile
     try fx.expectLog(1, "error");
     const sent = try fx.awaitEvent("Network.requestWillBeSent", fx.page_session, null);
     defer sent.deinit();
-    const version = try fx.call("Browser.getVersion", "{}", "");
-    version.deinit();
-    try expectEvents(&fx, fx.page_session, cdp.stringAt(sent.value, "params.requestId").?, "Network.requestWillBeSentExtraInfo,Network.loadingFailed");
+    const failed = try fx.awaitEvent("Network.loadingFailed", fx.page_session, null);
+    defer failed.deinit();
+    try testing.expectEqualStrings(cdp.stringAt(sent.value, "params.requestId").?, cdp.stringAt(failed.value, "params.requestId").?);
+    try testing.expectEqualStrings("net::ERR_EMPTY_RESPONSE", cdp.stringAt(failed.value, "params.errorText").?);
+    try testing.expect(!cdp.at(failed.value, "params.canceled").?.bool);
     for (fx.client.?.queued.items) |text| try testing.expect(std.mem.indexOf(u8, text, "Target.attachedToTarget") == null);
 }
 
@@ -264,6 +271,58 @@ test "a script from a blob: URL and one from a data: URL: the page's session hea
     try expectWhole(&fx, &data, "postMessage('data')", "postMessage('data')");
     try fx.expectLog(2, "blob,data");
     try expectRequest(&fx, fx.page_session, &data, "data:", "", true);
+}
+
+test "a page that goes on computing once it made a worker: its session has heard of the script's request before the worker's session hears of the end" {
+    var gpa: LeakChecked = .init;
+    defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
+    var fx = try Fixture.open(gpa.allocator(), .{ .page_auto_attach = true });
+    defer fx.close();
+    try fx.ok("Network.enable", "{}", fx.page_session);
+
+    const computing = try fx.sendOnly("Runtime.evaluate", "{\"expression\":\"window.w = new Worker('/dw.js'); for (;;) {}\"}", fx.page_session);
+    const worker = try attach(&fx, fx.page_session, "worker");
+    try release(&fx, &worker);
+    const ended = try fx.awaitEvent("Network.loadingFinished", worker.session(), null);
+    ended.deinit();
+    try testing.expect(!try fx.answered(computing));
+    try expectRequest(&fx, fx.page_session, &worker, "http:", "/dw.js", true);
+
+    const stop = try fx.sendOnly("Runtime.terminateExecution", "{}", fx.page_session);
+    const deadline = give_up.Deadline.default();
+    while (!(try fx.answered(stop) and try fx.answered(computing))) if (deadline.expired()) return error.PageNeverStopped;
+}
+
+test "a worker that is terminated while its script is on its way, and one that is while it waits for the debugger: the page's session hears that the script failed" {
+    var gpa: LeakChecked = .init;
+    defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
+    var fx = try Fixture.open(gpa.allocator(), .{ .page_auto_attach = true });
+    defer fx.close();
+    try fx.ok("Network.enable", "{}", fx.page_session);
+
+    try run(&fx, "window.w = new Worker('/hang?worker'); 0");
+    try expectCanceled(&fx, "/hang?worker", "w.terminate(); 0");
+    try run(&fx, "window.held = new Worker('/dw.js'); 0");
+    const worker = try attach(&fx, fx.page_session, "worker");
+    try expectCanceled(&fx, "/dw.js", "held.terminate(); 0");
+    try expectEvents(&fx, worker.session(), worker.id(), "");
+}
+
+/// The page's session heard of the request for the script `suffix`; `source`,
+/// which ends its worker, runs on the page, and the session hears that the
+/// request was canceled.
+fn expectCanceled(fx: *Fixture, suffix: []const u8, source: []const u8) !void {
+    const sent = while (true) {
+        const event = try fx.awaitEvent("Network.requestWillBeSent", fx.page_session, null);
+        if (std.mem.endsWith(u8, cdp.stringAt(event.value, "params.request.url").?, suffix)) break event;
+        event.deinit();
+    };
+    defer sent.deinit();
+    try run(fx, source);
+    const failed = try fx.awaitEvent("Network.loadingFailed", fx.page_session, null);
+    defer failed.deinit();
+    try testing.expectEqualStrings(cdp.stringAt(sent.value, "params.requestId").?, cdp.stringAt(failed.value, "params.requestId").?);
+    try testing.expect(cdp.at(failed.value, "params.canceled").?.bool);
 }
 
 test "a nested worker's script: its owner worker's session hears of the request, and its own of the rest" {
