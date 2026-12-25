@@ -473,6 +473,8 @@ pub const NetError = enum(u8) {
     blocked_by_orb,
     /// The host refused the request (Observer.refuses_request).
     blocked_by_client,
+    /// A policy refused a navigation (main fetch step 7).
+    blocked_by_csp,
     /// A client that held the request failed it (Observer.FailReason) for what
     /// the network never says itself.
     blocked_by_response,
@@ -542,6 +544,7 @@ pub const NetError = enum(u8) {
             .invalid_auth_credentials => "net::ERR_INVALID_AUTH_CREDENTIALS",
             .blocked_by_orb => "net::ERR_BLOCKED_BY_ORB",
             .blocked_by_client => "net::ERR_BLOCKED_BY_CLIENT",
+            .blocked_by_csp => "net::ERR_BLOCKED_BY_CSP",
             .blocked_by_response => "net::ERR_BLOCKED_BY_RESPONSE",
             .access_denied => "net::ERR_ACCESS_DENIED",
             .connection_closed => "net::ERR_CONNECTION_CLOSED",

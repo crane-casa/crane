@@ -741,7 +741,8 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
     // went (lane cdph's domains/log.zig; Blink's
     // FrameConsole::DidFailLoading, which hears of neither, nor of a CORS
     // preflight).
-    if (!canceled and blocked == null and request.preflight_of == null) log_domain.loadingFailed(side, who.tab, request.currentUrl(), requestIdTextFor(side.token, request.request_id, &id_buffer), error_text, if (refusal) |told| told.cors != null else false);
+    const names_itself = if (refusal) |told| told.names_itself else false;
+    if (!canceled and blocked == null and !names_itself and request.preflight_of == null) log_domain.loadingFailed(side, who.tab, request.currentUrl(), requestIdTextFor(side.token, request.request_id, &id_buffer), error_text, if (refusal) |told| told.cors != null else false);
 }
 
 /// The URL of the document that navigable `frame` shows, in `arena`; "" for
