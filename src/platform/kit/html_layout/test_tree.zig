@@ -600,7 +600,7 @@ pub const TestTree = struct {
     /// Whether `n` has a pseudo-element that has no style yet (`isEarly`): nobody knows
     /// whether that is another one, so Crane answers that something is.
     fn hasEarlyPseudo(self: *TestTree, n: *const Node) bool {
-        if (n.kind != .element or n.style.size_container) return false;
+        if (n.kind != .element or self.isContainer(n)) return false;
         for (n.children.items) |child| {
             const c = self.nodeOf(.{ .id = child }) orelse continue;
             switch (c.kind) {
