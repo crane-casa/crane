@@ -710,9 +710,9 @@ fn deliverLoopError(document: *runtime.Instance) void {
         .lineno = 0,
         .colno = 0,
         .error_value = null,
-        .muted = false, // the user agent's own; no script threw
+        .muted = false,
     };
-    _ = @import("html").report_exception.reportErrorInfo(global, &info, .{});
+    _ = @import("html").report_exception.reportErrorInfo(global, &info, .{ .no_script = true });
 }
 
 // ============================================================================
