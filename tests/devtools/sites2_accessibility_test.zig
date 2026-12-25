@@ -1,7 +1,8 @@
 //! What a client reads in the accessibility tree of the pages of real sites, where it was told something else than the page has
 //! (GitHub #1387): a picture's text run together with the word before it, an icon's link without the name that its title gives,
 //! the text of a section's header given twice, the bullets and the generated text of what is hidden, a canvas that is not there though
-//! its contents are, and the words that a video, an audio, a progress or a meter has for a browser that does not know it.
+//! its contents are, the words that a video, an audio, a progress or a meter has for a browser that does not know it, and the text that a
+//! closed details keeps from view (GitHub #1462).
 //!
 //! The trees are Chrome 160's. The names are what Chrome 160 and Firefox 162 have, but where it is said.
 const std = @import("std");
@@ -279,6 +280,47 @@ test "a box with the display of a cell or a row, and no row or table around it, 
         \\  LayoutTableRow ""
         \\   LayoutTableCell "five"
         \\    StaticText "five"
+        \\
+    , read.out.items);
+}
+
+test "the text that a closed details or a hidden box keeps from view is not told, and is in no name" {
+    // The elements in there were left out, and the text that stands in it directly was told. (HTML 15.5.5 gives the contents of a closed
+    // details `content-visibility: hidden`; CSS Containment 2, 4.6: skipped contents are left out of the accessibility tree.) A label names what
+    // refers to it wherever it is hidden (AccName 2A; Chrome 160 does not find one that is hidden in this way).
+    var h: Harness = undefined;
+    try h.init(testing.allocator);
+    defer h.deinit();
+    const read = try Reader.of(&h, head ++ "<details><summary>s1</summary>text1<p>para1</p> tail1</details>" ++
+        "<details open><summary>s2</summary>text2<details><summary>s3</summary>text3</details></details>" ++
+        "<div hidden=until-found>text<p>para</p></div><div style='content-visibility: hidden'>text<p>para</p></div>" ++
+        "<button><details><summary>s4</summary>text4<b>bold4</b></details></button>" ++
+        "<div id=host>light5</div><script>host.attachShadow({ mode: 'open' }).innerHTML = '<details><summary>s5</summary>text5<slot></slot></details>'</script>" ++
+        "<a href=/ aria-labelledby=label6>x</a><details><summary>s6</summary><b id=label6>label6</b></details>");
+    try testing.expectEqualStrings(
+        \\group ""
+        \\ DisclosureTriangle "s1"
+        \\  StaticText "s1"
+        \\group ""
+        \\ DisclosureTriangle "s2"
+        \\  StaticText "s2"
+        \\ StaticText "text2"
+        \\ group ""
+        \\  DisclosureTriangle "s3"
+        \\   StaticText "s3"
+        \\button "s4"
+        \\ group ""
+        \\  DisclosureTriangle "s4"
+        \\   StaticText "s4"
+        \\generic ""
+        \\ group ""
+        \\  DisclosureTriangle "s5"
+        \\   StaticText "s5"
+        \\link "label6"
+        \\ StaticText "x"
+        \\group ""
+        \\ DisclosureTriangle "s6"
+        \\  StaticText "s6"
         \\
     , read.out.items);
 }
