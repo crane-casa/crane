@@ -63,6 +63,15 @@
 # libc++. This is how Chrome links V8, and how rusty_v8 (Deno) does - V8, its glue and Chromium's
 # libc++ in one library. The other way, v8_enable_sandbox = false, departs from Chrome.
 #
+# THE C++ RUNTIME ON A MAC. Below its libc++ Chromium has a libc++abi of its own too, but not on a Mac any more:
+# since 16.0 it is the system's libc++abi.dylib there, so that types, casts and exceptions are one with the
+# system's frameworks (buildtools/third_party/libc++/BUILD.gn; the target of its own asserts !is_apple). So a
+# Mac's libc++_chromium.a holds the libc++ alone, and d8's link names -lc++abi. system-libs.txt says -lc++.1 for
+# it: Zig takes the name c++abi for a library that it compiles itself, a second C++ runtime in the program
+# (std.zig.target.isLibCxxLibName), and the SDK has the system's under no other name. libc++.1.dylib is the
+# system's libc++, which every process has loaded and which gives on each name of libc++abi's. Nothing else of it
+# comes in: its own names are std::__1's, and `smoke` counts those.
+#
 # ELF RELOCATIONS (Linux; lane v8up b3d, 2026-11-11). Chromium compiles every object with
 # `-Wa,--crel,--allow-experimental-crel` when it targets Linux with lld (build/config/compiler/BUILD.gn:673-679
 # at this tag; crbug.com/357878242): relocations in SHT_CREL sections (.crel.text, .crel.data, ...), which lld
@@ -177,12 +186,13 @@
 #    __start_gc_info_section, which the FINAL link (Zig's, for Crane) must define for V8's objects and
 #    v8_wrapper.cpp's together - unproven for Zig's Mach-O and ELF linkers. Off: GCInfo indices are
 #    registered at run time, as at 13.1.
-#  - v8_embedder_data_array_size = 13: the slots of a context that an embedder has. They stand in the context
-#    itself since 16.0 and are as many as V8 is built with, where they were an array that grew with the highest
-#    one set; V8's own number, and Chrome's, is 5. Crane keeps twelve things of a realm there, one of them an
-#    object for all that can be any number (v8_wrapper.cpp, CraneContextSlot, which checks this number). Each
-#    slot is 8 bytes a realm. V8's profile of its builtins fits all the same: it goes by a builtin's shape, not
-#    by the offsets in it.
+#  - v8_embedder_data_array_size, the slots of a context that an embedder has, is NOT set: 5, V8's own number and
+#    Chrome's. Since 16.0 they stand in the context itself, where they were an array that grew with the highest one
+#    set, so another number moves whatever follows them in every context. V8's profile of its builtins is of a
+#    builtin's operations with their offsets, and does not fit those that read there any more: with 13 slots
+#    mksnapshot refused 23 (LoadGlobalIC, KeyedLoadIC_Megamorphic, RunMicrotasks and SetProperty among them), and
+#    the build stops at the first. Crane needs three, one of them for all that a realm keeps
+#    (v8_wrapper.cpp, CraneContextSlot, which checks the number).
 #  - v8_enable_promise_hooks = true: V8's own setting in 16.0, which is to be false from 16.4 on. The adapter has
 #    V8 say which realm a promise's job is of, where two pages with one queue have two time zones.
 #  - v8_use_openssl = false: V8 has a SHA-256 of its own (src/utils/sha-256.cc), and since 16.0 takes BoringSSL's in its
@@ -380,7 +390,6 @@ v8_enable_temporal_support = true
 cppgc_enable_object_names = false
 cppgc_enable_object_section_gcinfo = false
 icu_use_data_file = false
-v8_embedder_data_array_size = 13
 v8_enable_promise_hooks = true
 v8_use_openssl = false
 ARGS
@@ -455,7 +464,6 @@ v8_enable_temporal_support = true
 cppgc_enable_object_names = false
 cppgc_enable_object_section_gcinfo = false
 icu_use_data_file = false
-v8_embedder_data_array_size = 13
 v8_enable_promise_hooks = true
 v8_use_openssl = false
 ARGS
@@ -605,10 +613,16 @@ step_profile() {
 }
 
 # The ninja names of Chromium's libc++ and libc++abi targets (source sets GN reaches through
-# //build/config:common_deps, so a static library such as the monolith does not carry them).
+# //build/config:common_deps, so a static library such as the monolith does not carry them), and where their
+# objects are. A Mac has no libc++abi of its own there ("THE C++ RUNTIME ON A MAC").
 libcxx_targets() {
   "$V8/third_party/ninja/ninja" -C "$V8/$OUT" -t targets all \
     | sed -n 's#^\(buildtools/third_party/libc++\(abi\)\{0,1\}:libc++\(abi\)\{0,1\}\): phony$#\1#p' | LC_ALL=C sort -u
+}
+libcxx_parts() { if [ "$HOST_OS" = mac ]; then echo libc++; else echo libc++ libc++abi; fi; }
+libcxx_objects() {
+  local part
+  for part in $(libcxx_parts); do find "$1/buildtools/third_party/$part" -name '*.o'; done | LC_ALL=C sort
 }
 
 archives() { echo libv8_monolith.a libv8_libplatform_fat.a libv8_libbase_fat.a libc++_chromium.a librust_v8.a; }
@@ -746,7 +760,7 @@ thinlto_archives() {
   for lib in libplatform libbase; do "$LLVM/bin/llvm-ar" rcs "obj/libv8_${lib}_fat.a"; done
   # libc++ and libc++abi, which the program's own C++ links: machine code made from their LLVM code, each by itself.
   mkdir -p "$w/libcxx"
-  find obj/buildtools/third_party/libc++ obj/buildtools/third_party/libc++abi -name '*.o' | LC_ALL=C sort > "$w/libcxx.members"
+  libcxx_objects obj > "$w/libcxx.members"
   "$V8/third_party/ninja/ninja" -C "$out" -t commands $(libcxx_targets) > "$w/libcxx.commands"
   while IFS= read -r m; do
     machine_code "$w/libcxx.commands" "$m" "$w/libcxx/$(echo "$m" | sed -e 's#^obj/buildtools/third_party/##' -e 's#/#__#g')"
@@ -887,7 +901,7 @@ step_build() {
   defines_header
   local cxx
   cxx=$(libcxx_targets | tr '\n' ' ')
-  [ "$(echo "$cxx" | wc -w)" -eq 2 ] || die "expected the libc++ and libc++abi targets, found: '$cxx'"
+  [ "$(echo "$cxx" | wc -w)" -eq "$(libcxx_parts | wc -w)" ] || die "expected the targets of $(libcxx_parts), found: '$cxx'"
   check_stop "ninja"
   log "ninja -C $OUT -j $JOBS v8_monolith v8_libplatform v8_libbase $cxx (log: $V8/$OUT/ninja.log.txt)"
   local start; start=$(date +%s)
@@ -916,9 +930,9 @@ step_build() {
     "$LLVM/bin/llvm-ar" rcs libv8_monolith.a $("$LLVM/bin/llvm-ar" t libv8_monolith_thin.a)
     rm libv8_monolith_thin.a
   fi
-  # Chromium's libc++ and libc++abi objects, one archive.
+  # Chromium's libc++ and, but for a Mac's, libc++abi: one archive.
   rm -f libc++_chromium.a
-  "$LLVM/bin/llvm-ar" rcs libc++_chromium.a $(find buildtools/third_party/libc++ buildtools/third_party/libc++abi -name '*.o' | LC_ALL=C sort)
+  "$LLVM/bin/llvm-ar" rcs libc++_chromium.a $(libcxx_objects .)
   if [ "$V8_PROFILE" = published ]; then
     archived_objects obj/libv8_monolith.a > "$V8/$OUT/checked-objects"
     checks_table "$V8/$OUT/checked-objects"
@@ -1184,9 +1198,10 @@ PYIN
   rm -rf "$w"
   fi
   # The system libraries and frameworks, as link flags.
-  # (grep finding nothing is no failure here: Linux names no framework, macOS no -l library.)
+  # (grep finding nothing is no failure here: Linux names no framework.)
   { { grep '^framework ' "$OUT/d8-link-inputs.txt" || true; } | while read -r _ f; do echo "-framework $f"; done
-    { grep '^lib ' "$OUT/d8-link-inputs.txt" || true; } | while read -r _ f; do echo "-l$f"; done
+    # (A Mac's C++ ABI library: "THE C++ RUNTIME ON A MAC".)
+    { grep '^lib ' "$OUT/d8-link-inputs.txt" || true; } | while read -r _ f; do case "$f" in c++abi) echo "-lc++.1" ;; *) echo "-l$f" ;; esac; done
     # Linux: the unwinder. Chromium's libc++abi and Rust's std call _Unwind_*; d8's clang++ link
     # gets libgcc_s from the clang driver itself (Linux toolchain AddRunTimeLibs: -lgcc_s, which
     # -nostdlib++ leaves in; use_custom_libunwind is off on Linux), so the response file does not
@@ -1503,7 +1518,11 @@ step_smoke() {
 # args.gn files LICENSE_ARGS names (the published targets' archives each carry theirs), with the link inputs
 # LICENSE_LINK_INPUTS names (default $OUT's or the install's d8-link-inputs.txt), and the list is their union.
 # LICENSES_OUT names the file it writes (default $OUT/LICENSES.txt).
-license_roots() { echo //:v8_monolith //:v8_libbase //:v8_libplatform //buildtools/third_party/libc++:libc++ //buildtools/third_party/libc++abi:libc++abi; }
+license_roots() {
+  local part
+  echo //:v8_monolith //:v8_libbase //:v8_libplatform
+  for part in $(libcxx_parts); do echo "//buildtools/third_party/$part:$part"; done
+}
 
 # One "<component> <how>" line per component GN's graph in out dir $1 puts in the archives' targets, Rust aside
 # (Rust comes from the link: license_linked): "gn-dep" for the directory of a label they depend on (header-only

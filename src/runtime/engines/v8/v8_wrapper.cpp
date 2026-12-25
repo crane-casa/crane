@@ -6377,9 +6377,10 @@ struct IsolateData {
     /// the interfaces this isolate wraps, not for those it registers.
     /// The isolate's thread only.
     std::vector<uint16_t> prepared_slots;
-    /// The template of the objects that a realm keeps those in (`prepareIn`).
-    /// Reset by v8_Isolate_Dispose while the isolate lives.
-    Global<FunctionTemplate> prepared_rooms;
+    /// The template of the objects that a realm keeps those in, with all else
+    /// that is its own (`realmRooms`). Reset by v8_Isolate_Dispose while the
+    /// isolate lives.
+    Global<FunctionTemplate> realm_rooms;
     /// The getter of `length`, by the template of the interface whose attribute
     /// it is: what the interface's heirs give their prototype template too
     /// (v8_FunctionTemplate_TakeLength). One for each interface that has one
@@ -11990,7 +11991,7 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             record->dictionary_shapes = {};
             record->iterator_result.Reset();
             record->continuation_template.Reset();
-            record->prepared_rooms.Reset();
+            record->realm_rooms.Reset();
             for (PropertyKey& kept : record->property_keys) kept.key.Reset();
             endScriptTraces(record);
         }
@@ -12732,61 +12733,113 @@ size_t v8_Isolate_GetGlobalHandleCapacityBytes(Isolate* isolate) {
 /// Object.prototype's properties for traps). 0 is V8's own
 /// (Context::kDebugIdIndex).
 ///
-/// HOW MANY THERE ARE is fixed when V8 is built: since 16.0 they stand in the
-/// context itself (16.0.141.32 src/objects/contexts.h) and no longer in an array
-/// that grows with the highest that is set. scripts/build-v8.sh asks for as many
-/// as this list has (v8_embedder_data_array_size; V8's own number is 5), and what
-/// can be any number is one object in one slot (`preparedIn`).
+/// THERE ARE FEW. V8 fixes how many when it is built: since 16.0 they stand in
+/// the context itself (16.0.141.32 src/objects/contexts.h), where they were an
+/// array that grew with the highest that was set. Another number than V8's own
+/// moves whatever follows them in every context, and V8's profile of its builtins
+/// then does not fit those that read there (scripts/build-v8.sh,
+/// v8_embedder_data_array_size). So these are what is read with every call into a
+/// realm, and the rest of what a realm keeps is in its rooms (RealmField).
 enum CraneContextSlot : int {
     /// The context's Crane id (CraneContextIdOf), an aligned pointer.
     kCraneContextIdIndex = 1,
-    /// The context's cross-origin functions, a Map (CrossOriginFunction).
-    kCrossOriginFunctionsIndex,
-    /// %AsyncIteratorPrototype% of the context's realm (lane v8up b8).
-    kAsyncIteratorPrototypeIndex,
     /// The context's realm in Crane's realm registry (v8_Context_SetRealmEntry,
     /// lane bind621), an aligned pointer.
     kRealmEntryIndex,
-    /// The origin of the context's realm once that ended, for a function
-    /// script still holds (v8_Context_KeepEndedOrigin): a String whose
-    /// characters are the host's bytes, or true for every origin.
-    kEndedOriginIndex,
+    /// The first of the realm's rooms (keptByRealm).
+    kRealmRoomIndex,
+    kCraneContextSlots,
+};
+static_assert(kRealmEntryIndex == 2 && kRealmRoomIndex == 3, "a context's embedder-data slots are 1..3, one user each");
+static_assert(kCraneContextSlots <= V8_EMBEDDER_DATA_ARRAY_SIZE, "V8 gives an embedder fewer slots of a context than Crane has users for: see THERE ARE FEW");
+
+/// WHERE A REALM KEEPS WHAT IS ITS OWN: in the internal fields of an object of
+/// the adapter's, a ROOM, which its context has in one of its slots
+/// (kRealmRoomIndex). A room has this many fields, and in its last one the next
+/// room, once the realm has more to keep. Most realms need one. It goes with the
+/// context. A property of Context::Global() does not: that object is the
+/// WindowProxy, and a property set or read through it is the global object's of
+/// the document shown now (LookupIterator::GetStoreTarget,
+/// src/objects/lookup-inl.h:395 at 15.7.112.43).
+static constexpr int kRealmRoom = 40;
+
+/// The fields of a realm's rooms, from 1, each with one user, as the slots above.
+/// Behind these come the realm's prepared objects, in the order in which this
+/// isolate first makes one (newPreparedSlot).
+enum RealmField : uint16_t {
+    /// The realm's cross-origin functions, a Map (CrossOriginFunction).
+    kCrossOriginFunctions = 1,
+    /// %AsyncIteratorPrototype% (lane v8up b8).
+    kAsyncIteratorPrototypeKept,
+    /// The realm's origin once it ended, for a function script still holds
+    /// (v8_Context_KeepEndedOrigin): a String whose characters are the host's
+    /// bytes, or true for every origin.
+    kEndedOrigin,
     /// The realm's WebAssembly record, two Arrays the WebAssembly JS API
     /// adaptation reads and writes: what it is made from, until the realm first
     /// needs it, and the originals it keeps from then on.
-    kWasmPreparationIndex,
-    kWasmIntrinsicsIndex,
+    kWasmPreparation,
+    kWasmIntrinsics,
     /// V8's own console object of the context (v8_Context_KeepEngineConsole).
-    kEngineConsoleIndex,
-    /// %Uint8Array% of the context's realm, or undefined (keepUint8Array).
-    kUint8ArrayIndex,
-    /// %Array.prototype% of the context's realm (keepArrayPrototype).
-    kArrayPrototypeIndex,
-    /// %Error% of the context's realm (v8_Realm_InstallErrorStack).
-    kErrorIndex,
-    /// The realm's prepared objects, in an object of the adapter's
-    /// (`preparedIn`; v8_FunctionTemplate_NewWrapper).
-    kPreparedObjectsIndex,
-    kCraneContextSlots,
+    kEngineConsole,
+    /// %Uint8Array%, or undefined (keepUint8Array).
+    kUint8Array,
+    /// %Array.prototype% (keepArrayPrototype).
+    kArrayPrototype,
+    /// %Error% (v8_Realm_InstallErrorStack).
+    kErrorConstructor,
+    kPreparedFields,
 };
-static_assert(kCrossOriginFunctionsIndex == 2 && kAsyncIteratorPrototypeIndex == 3 &&
-                  kRealmEntryIndex == 4 && kEndedOriginIndex == 5 && kWasmPreparationIndex == 6 &&
-                  kWasmIntrinsicsIndex == 7 && kEngineConsoleIndex == 8 && kUint8ArrayIndex == 9 &&
-                  kArrayPrototypeIndex == 10 && kErrorIndex == 11 && kPreparedObjectsIndex == 12,
-              "a context's embedder-data slots are 1..12, one user each");
-static_assert(kCraneContextSlots == V8_EMBEDDER_DATA_ARRAY_SIZE,
-              "V8 is built with another number of slots: v8_embedder_data_array_size in scripts/build-v8.sh");
 
-/// The value `context` keeps in `slot`, undefined before one is set.
-///
-/// THIS IS WHERE A REALM KEEPS WHAT IS ITS OWN: the context's embedder data
-/// goes with the context. A property of Context::Global() does not: that object
-/// is the WindowProxy, and a property set or read through it is the global
-/// object's of the document shown now (LookupIterator::GetStoreTarget,
-/// src/objects/lookup-inl.h:395 at 15.7.112.43).
-static Local<Value> valueInSlot(Isolate* isolate, Local<Context> context, CraneContextSlot slot) {
-    if (context->GetNumberOfEmbedderDataFields() <= static_cast<uint32_t>(slot)) return Undefined(isolate);
-    return context->GetEmbedderDataV2(slot).As<Value>();
+/// The template of those rooms. A snapshot's generator has no record to keep it
+/// in, and no realm of its own.
+static Local<FunctionTemplate> realmRooms(Isolate* isolate, IsolateData* record) {
+    if (record && !record->realm_rooms.IsEmpty()) return record->realm_rooms.Get(isolate);
+    Local<FunctionTemplate> rooms = FunctionTemplate::New(isolate);
+    rooms->InstanceTemplate()->SetInternalFieldCount(kRealmRoom + 1);
+    if (record) record->realm_rooms.Reset(isolate, rooms);
+    return rooms;
+}
+
+/// What the realm of `context` keeps in `field`; undefined for nothing.
+static Local<Value> keptByRealm(Local<Context> context, uint16_t field) {
+    Local<Value> room = context->GetEmbedderDataV2(kRealmRoomIndex).As<Value>();
+    int at = field - 1;
+    for (; at >= kRealmRoom && !room->IsUndefined(); at -= kRealmRoom) room = room.As<Object>()->GetInternalField(kRealmRoom).As<Value>();
+    return room->IsUndefined() ? room : room.As<Object>()->GetInternalField(at).As<Value>();
+}
+
+/// Keep `value` there. False where V8 cannot make a room for it: then it is kept
+/// nowhere, and whoever asks makes it again or does without. A realm that was
+/// registered has its first room (v8_Context_SetRealmEntry).
+static bool keepInRealm(Isolate* isolate, IsolateData* record, Local<Context> context, uint16_t field, Local<Value> value) {
+    Local<Object> room;
+    for (int at = field - 1;; at -= kRealmRoom) {
+        Local<Value> next = (room.IsEmpty() ? context->GetEmbedderDataV2(kRealmRoomIndex) : room->GetInternalField(kRealmRoom)).As<Value>();
+        if (next->IsUndefined()) {
+            Local<Object> built;
+            if (!realmRooms(isolate, record)->InstanceTemplate()->NewInstance(context).ToLocal(&built)) return false;
+            if (room.IsEmpty()) {
+                context->SetEmbedderDataV3(kRealmRoomIndex, built);
+            } else {
+                room->SetInternalField(kRealmRoom, built);
+            }
+            next = built;
+        }
+        room = next.As<Object>();
+        if (at < kRealmRoom) {
+            room->SetInternalField(at, value);
+            return true;
+        }
+    }
+}
+
+/// Whether `object` is one of those rooms, which no script is given.
+/// (Asked inside V8's heap walk too: it allocates nothing on V8's heap.)
+static bool isRealmRoom(Isolate* isolate, IsolateData* record, Local<Object> object) {
+    if (record->realm_rooms.IsEmpty()) return false;
+    HandleScope scope(isolate);
+    return record->realm_rooms.Get(isolate)->HasInstance(object);
 }
 
 // Get the raw internal address of a context (for stable identity)
@@ -12807,11 +12860,7 @@ static std::atomic<uintptr_t> g_next_context_id{1};
 /// `ctx`'s Crane id (v8_Context_GetRawAddress), given it on first use.
 static void* CraneContextIdOf(Local<Context> ctx) {
     if (g_snapshot_mode) return *reinterpret_cast<void**>(*ctx);
-    // Only Crane writes embedder data at this index, so a slot within the
-    // array's length is ours.
-    if (ctx->GetNumberOfEmbedderDataFields() > static_cast<uint32_t>(kCraneContextIdIndex)) {
-        if (void* id = ctx->GetAlignedPointerFromEmbedderData(kCraneContextIdIndex, kCraneEmbedderDataTag)) return id;
-    }
+    if (void* id = ctx->GetAlignedPointerFromEmbedderData(kCraneContextIdIndex, kCraneEmbedderDataTag)) return id;
     // Shifted so the value is an aligned pointer, as the embedder-data API
     // requires; never zero.
     void* id = reinterpret_cast<void*>(g_next_context_id.fetch_add(1, std::memory_order_relaxed) << 3);
@@ -12825,12 +12874,12 @@ void* v8_Context_GetRawAddress(Global<Context>* context_handle) {
     return CraneContextIdOf(context_handle->Get(isolate));
 }
 
-/// Keep %Uint8Array% of `context`'s realm in its slot, for the arrays of a few
+/// Keep %Uint8Array% of `context`'s realm in its room, for the arrays of a few
 /// bytes that the binding makes (newBytesOnHeap): V8 has no call that gives it,
 /// and the realm's global object has it until script writes another there. A
 /// realm is registered before its first script; one that was not has script's
 /// own function refused here, which has a script, a target or a handler.
-static void keepUint8Array(Isolate* isolate, Local<Context> context) {
+static void keepUint8Array(Isolate* isolate, IsolateData* record, Local<Context> context) {
     TryCatch failure(isolate);
     Local<Value> found;
     // realm-global: the realm is being registered, before its first script: its WindowProxy is its own
@@ -12838,21 +12887,21 @@ static void keepUint8Array(Isolate* isolate, Local<Context> context) {
     if (!found->IsFunction() || found->IsProxy()) return;
     Local<Function> constructor = found.As<Function>();
     if (constructor->ScriptId() != UnboundScript::kNoScriptId || !constructor->GetBoundFunction()->IsUndefined()) return;
-    context->SetEmbedderDataV3(kUint8ArrayIndex, constructor);
+    keepInRealm(isolate, record, context, kUint8Array, constructor);
 }
 
-/// Keep %Array.prototype% of `context`'s realm in its slot, for the question
+/// Keep %Array.prototype% of `context`'s realm in its room, for the question
 /// whether an Array iterates by default (v8_Sequence_IteratesByDefault): the
 /// prototype of the Arrays that the realm makes, which no script can replace.
-static void keepArrayPrototype(Isolate* isolate, Local<Context> context) {
+static void keepArrayPrototype(Isolate* isolate, IsolateData* record, Local<Context> context) {
     Context::Scope scope(context);
-    context->SetEmbedderDataV3(kArrayPrototypeIndex, Array::New(isolate)->GetPrototype());
+    keepInRealm(isolate, record, context, kArrayPrototype, Array::New(isolate)->GetPrototype());
 }
 
 /// It; of a context that no realm was registered for, which keeps none, too:
 /// `context` is the current one.
 static Local<Value> keptArrayPrototype(Isolate* isolate, Local<Context> context) {
-    Local<Value> prototype = valueInSlot(isolate, context, kArrayPrototypeIndex);
+    Local<Value> prototype = keptByRealm(context, kArrayPrototype);
     return prototype->IsObject() ? prototype : Array::New(isolate)->GetPrototype();
 }
 
@@ -12868,8 +12917,9 @@ void v8_Context_SetRealmEntry(Global<Context>* context_handle, void* entry) {
     HandleScope handle_scope(isolate);
     Local<Context> context = context_handle->Get(isolate);
     context->SetAlignedPointerInEmbedderDataV2(kRealmEntryIndex, entry, kCraneEmbedderDataTag);
-    keepUint8Array(isolate, context);
-    keepArrayPrototype(isolate, context);
+    IsolateData* record = isolateData(isolate);
+    keepUint8Array(isolate, record, context);
+    keepArrayPrototype(isolate, record, context);
     forgetLastCall(isolate);
 }
 
@@ -12882,7 +12932,6 @@ static void* realmEntryOf(Isolate* isolate, Local<Context> context) {
     const bool known = record && record->last_context.context == at;
     // (A test asks V8 as well.)
     if (known && !CRANE_FOR_TESTS) return record->last_context.entry;
-    if (context->GetNumberOfEmbedderDataFields() <= static_cast<uint32_t>(kRealmEntryIndex)) return nullptr;
     void* entry = context->GetAlignedPointerFromEmbedderData(isolate, kRealmEntryIndex, kCraneEmbedderDataTag);
     assert(!known || record->last_context.entry == entry);
     if (record) record->last_context = {at, entry};
@@ -13154,7 +13203,7 @@ void v8_Context_KeepEndedOrigin(Global<Context>* context_handle, const uint8_t* 
         if (!String::NewFromOneByte(isolate, origin, NewStringType::kNormal, static_cast<int>(len)).ToLocal(&bytes)) return;
         kept = bytes;
     }
-    context_handle->Get(isolate)->SetEmbedderDataV3(kEndedOriginIndex, kept);
+    keepInRealm(isolate, isolateData(isolate), context_handle->Get(isolate), kEndedOrigin, kept);
 }
 
 void v8_Isolate_ThrowException(Isolate* isolate, Global<Value>* exception) {
@@ -13549,24 +13598,22 @@ void v8_Isolate_MemoryPressureNotificationOwing(Isolate* isolate, int level) {
 /// `stream.values()` - so no microtask checkpoint can follow and nothing of
 /// the realm's that script can replace is read.
 ///
-/// Asked once per context: the answer is kept in the context's embedder data
-/// (kAsyncIteratorPrototypeIndex), a reference from a context to an object of
+/// Asked once per context: the answer is kept in the realm's room
+/// (kAsyncIteratorPrototypeKept), a reference from a context to an object of
 /// its own that goes with it. A template per call would not do - V8 caches
 /// each template's instantiation in the context, by the template's serial
 /// number, for up to a million of them (15.7.112.43 src/api/api-natives.cc
 /// InstantiateObject, src/objects/templates.h
 /// kMaxTemplateInstantiationsCacheSize). A context restored from the snapshot
-/// has the slot empty: the generator makes no realm record and runs no script
+/// has no room yet: the generator makes no realm record and runs no script
 /// that makes an iterator. OWNED by the caller; null on failure.
 Global<Value>* v8_Context_AsyncIteratorPrototype(Isolate* isolate, Global<Context>* context) {
     if (!isolate || !context || context->IsEmpty()) return nullptr;
     HandleScope handle_scope(isolate);
     Local<Context> realm = context->Get(isolate);
     if (realm.IsEmpty()) return nullptr;
-    if (realm->GetNumberOfEmbedderDataFields() > static_cast<uint32_t>(kAsyncIteratorPrototypeIndex)) {
-        Local<Value> kept = realm->GetEmbedderDataV2(kAsyncIteratorPrototypeIndex).As<Value>();
-        if (!kept.IsEmpty() && kept->IsObject()) return new Global<Value>(isolate, kept);
-    }
+    Local<Value> kept = keptByRealm(realm, kAsyncIteratorPrototypeKept);
+    if (kept->IsObject()) return new Global<Value>(isolate, kept);
     Context::Scope entered(realm);
     // Nothing here runs script; an exception could only be V8's own (out of
     // memory), and it does not outlive this call.
@@ -13579,7 +13626,7 @@ Global<Value>* v8_Context_AsyncIteratorPrototype(Isolate* isolate, Global<Contex
     // An own data property of an object script has never seen.
     Local<Value> intrinsic;
     if (!instance->Get(realm, name).ToLocal(&intrinsic) || !intrinsic->IsObject()) return nullptr;
-    realm->SetEmbedderDataV3(kAsyncIteratorPrototypeIndex, intrinsic);
+    keepInRealm(isolate, isolateData(isolate), realm, kAsyncIteratorPrototypeKept, intrinsic);
     return new Global<Value>(isolate, intrinsic);
 }
 
@@ -15037,7 +15084,7 @@ static uint8_t* bytesOnHeap(Local<Object> array, size_t length) {
 /// A new Uint8Array of a copy of `bytes`, `kMostOnHeap` at most, of the current realm. Empty where there is none to be had so.
 static Local<Object> newBytesOnHeap(Isolate* isolate, const uint8_t* bytes, size_t length) {
     Local<Context> context = isolate->GetCurrentContext();
-    Local<Value> constructor = valueInSlot(isolate, context, kUint8ArrayIndex);
+    Local<Value> constructor = keptByRealm(context, kUint8Array);
     if (!constructor->IsFunction()) return Local<Object>();
     NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
     // A full stack is all it can throw for: the array is made the other way then.
@@ -18372,66 +18419,25 @@ void v8_FunctionTemplate_ReadOnlyPrototype(Global<FunctionTemplate>* tpl) {
     local_tpl->ReadOnlyPrototype();
 }
 
-/// WHERE A REALM KEEPS ITS PREPARED OBJECTS: in the internal fields of an object
-/// of the adapter's, a ROOM, which the context has in one of its slots
-/// (kPreparedObjectsIndex). It has so many, and in its last field the next room,
-/// once the realm has more to keep. Most pages need one: the slots are given out
-/// in the order in which this isolate first makes something.
-static constexpr int kPreparedRoom = 31;
-
-/// The next of the slots a realm keeps its prepared objects in, from 1.
+/// The next of the fields that a realm keeps its prepared objects in (RealmField).
+/// Most pages have one room: the fields are given out in the order in which this
+/// isolate first makes something.
 static uint16_t newPreparedSlot(IsolateData* record) {
-    return ++record->prepared_slots_given;
+    return kPreparedFields + record->prepared_slots_given++;
 }
 
 /// What `ctx` has prepared in `slot`; empty for nothing, and for slot 0, which
 /// is no prepared object's.
 static Local<Object> preparedIn(Local<Context> ctx, uint16_t slot) {
     if (slot == 0) return Local<Object>();
-    Local<Value> room = ctx->GetEmbedderDataV2(kPreparedObjectsIndex).As<Value>();
-    int at = slot - 1;
-    for (; at >= kPreparedRoom && !room->IsUndefined(); at -= kPreparedRoom) room = room.As<Object>()->GetInternalField(kPreparedRoom).As<Value>();
-    if (room->IsUndefined()) return Local<Object>();
-    Local<Value> kept = room.As<Object>()->GetInternalField(at).As<Value>();
+    Local<Value> kept = keptByRealm(ctx, slot);
     return kept->IsUndefined() ? Local<Object>() : kept.As<Object>();
 }
 
-/// Keep `made` in `slot` of `ctx`. Where V8 cannot make a room for it, it is kept
-/// nowhere, and the next that is asked for is made again.
+/// Keep `made` in `slot` of `ctx`; without a room for it the next that is asked
+/// for is made again.
 static void prepareIn(Isolate* isolate, IsolateData* record, Local<Context> ctx, uint16_t slot, Local<Object> made) {
-    if (record->prepared_rooms.IsEmpty()) {
-        Local<FunctionTemplate> rooms = FunctionTemplate::New(isolate);
-        rooms->InstanceTemplate()->SetInternalFieldCount(kPreparedRoom + 1);
-        record->prepared_rooms.Reset(isolate, rooms);
-    }
-    Local<Object> room;
-    for (int at = slot - 1;; at -= kPreparedRoom) {
-        Local<Value> next = (room.IsEmpty() ? ctx->GetEmbedderDataV2(kPreparedObjectsIndex) : room->GetInternalField(kPreparedRoom)).As<Value>();
-        if (next->IsUndefined()) {
-            Local<Object> built;
-            if (!record->prepared_rooms.Get(isolate)->InstanceTemplate()->NewInstance(ctx).ToLocal(&built)) return;
-            if (room.IsEmpty()) {
-                ctx->SetEmbedderDataV3(kPreparedObjectsIndex, built);
-            } else {
-                room->SetInternalField(kPreparedRoom, built);
-            }
-            next = built;
-        }
-        room = next.As<Object>();
-        if (at < kPreparedRoom) {
-            room->SetInternalField(at, made);
-            break;
-        }
-    }
-    record->prepared_objects_made++;
-}
-
-/// Whether `object` is one of those rooms, which no script is given.
-/// (Asked inside V8's heap walk too: it allocates nothing on V8's heap.)
-static bool isPreparedRoom(Isolate* isolate, IsolateData* record, Local<Object> object) {
-    if (record->prepared_rooms.IsEmpty()) return false;
-    HandleScope scope(isolate);
-    return record->prepared_rooms.Get(isolate)->HasInstance(object);
+    if (keepInRealm(isolate, record, ctx, slot, made)) record->prepared_objects_made++;
 }
 
 /// A new wrapper object for an instance of the interface whose constructor
@@ -18518,8 +18524,8 @@ static bool isPreparedRoom(Isolate* isolate, IsolateData* record, Local<Object> 
 ///   `prototype` is not writable, and the prototype's own prototype and
 ///   properties are read through the map's prototype when they are used.
 /// - What it costs a realm that makes one object of an interface: that
-///   object once more (16 bytes for most, plus the slot's 8) and one copy; and
-///   the first that a realm makes at all the room for thirty more, 272 bytes.
+///   object once more (16 bytes for most, plus the 8 of a field in the realm's
+///   room) and one copy.
 /// - A realm in the snapshot generator keeps none: a snapshot carries no
 ///   embedder data of ours.
 ///
@@ -30922,7 +30928,7 @@ static MaybeLocal<Value> wasmConstructorPrototype(Isolate* isolate, Local<Contex
     Local<Context> target_realm;
     if (!constructorFunctionRealm(isolate, new_target).ToLocal(&target_realm)) return {};
     if (!ensureWasmAdapters(target_realm)) return {};
-    Local<Value> intrinsics = valueInSlot(isolate, target_realm, kWasmIntrinsicsIndex);
+    Local<Value> intrinsics = keptByRealm(target_realm, kWasmIntrinsics);
     if (!intrinsics->IsArray()) {
         isolate->ThrowException(Exception::TypeError(
             String::NewFromUtf8Literal(isolate, "WebAssembly constructor realm is not initialized")));
@@ -31092,7 +31098,7 @@ static bool initializeWasmAdapters(Local<Context> context, Local<Array> preparat
         Integer::New(isolate, fast_script->GetUnboundScript()->ScriptId()), replacements[0], replacements[2]};
     Local<Array> intrinsics = Array::New(isolate, intrinsic_values, 12);
     if (!intrinsics->SetIntegrityLevel(context, IntegrityLevel::kFrozen).FromMaybe(false)) return false;
-    context->SetEmbedderDataV3(kWasmIntrinsicsIndex, intrinsics);
+    if (!keepInRealm(isolate, isolateData(isolate), context, kWasmIntrinsics, intrinsics)) return false;
     for (uint32_t i = 0; i < kAdapted; ++i) {
         // A received Module/Memory can expose its prototype before namespace
         // access. Leave its lazy constructor alone: its getter returns the
@@ -31152,13 +31158,13 @@ static bool initializeWasmAdapters(Local<Context> context, Local<Array> preparat
 
 static bool ensureWasmAdapters(Local<Context> context) {
     Isolate* isolate = Isolate::GetCurrent();  // V8 >= 14: no Context::GetIsolate (98282b9b8fa); a callback runs on its isolate
-    if (valueInSlot(isolate, context, kWasmIntrinsicsIndex)->IsArray()) return true;
-    Local<Value> preparation = valueInSlot(isolate, context, kWasmPreparationIndex);
+    if (keptByRealm(context, kWasmIntrinsics)->IsArray()) return true;
+    Local<Value> preparation = keptByRealm(context, kWasmPreparation);
     // Unprepared contexts retain the caller's existing missing-intrinsics
     // check. Do not recreate a deleted or overwritten public namespace.
     if (!preparation->IsArray()) return true;
     if (!initializeWasmAdapters(context, preparation.As<Array>())) return false;
-    context->SetEmbedderDataV3(kWasmPreparationIndex, Undefined(isolate));
+    keepInRealm(isolate, isolateData(isolate), context, kWasmPreparation, Undefined(isolate));
     return true;
 }
 
@@ -31182,7 +31188,7 @@ static void WasmPrototypeConstructorGet(const PropertyCallbackInfo<Value>& info,
     if (!preparation->GetCreationContext(isolate).ToLocal(&context)) return;
     Context::Scope context_scope(context);
     if (!ensureWasmAdapters(context)) return;
-    Local<Value> intrinsics = valueInSlot(isolate, context, kWasmIntrinsicsIndex), constructor;
+    Local<Value> intrinsics = keptByRealm(context, kWasmIntrinsics), constructor;
     if (!intrinsics->IsArray()) return;
     if (intrinsics.As<Array>()->Get(context, intrinsic_index).ToLocal(&constructor)) info.GetReturnValue().Set(constructor);
 }
@@ -31199,7 +31205,7 @@ static void WasmMemoryConstructorGet(Local<Name>, const PropertyCallbackInfo<Val
 /// namespace does (for tests: nothing asks that must not make them).
 bool v8_Debug_WebAssemblyAdaptersMade(Isolate* isolate, Global<Context>* context) {
     HandleScope handle_scope(isolate);
-    return valueInSlot(isolate, context->Get(isolate), kWasmIntrinsicsIndex)->IsArray();
+    return keptByRealm(context->Get(isolate), kWasmIntrinsics)->IsArray();
 }
 
 /// Prepare once before script in every Window, worker, worklet and ShadowRealm.
@@ -31248,7 +31254,7 @@ void v8_WebAssembly_InstallAddressDescriptors(Isolate* isolate, Global<Context>*
         !get(array_prototype, "slice", &values[kWasmSlice])) return;
     Local<Array> preparation = Array::New(isolate, values, kWasmPreparationSize);
     if (!preparation->SetIntegrityLevel(context, IntegrityLevel::kFrozen).FromMaybe(false)) return;
-    context->SetEmbedderDataV3(kWasmPreparationIndex, preparation);
+    if (!keepInRealm(isolate, isolateData(isolate), context, kWasmPreparation, preparation)) return;
     // A native Module or shared Memory can arrive by structured clone before
     // this realm reads WebAssembly (V8 13.1.203 value-serializer.cc:654-658).
     // These are the only cloneable native Wasm object types. Their constructor
@@ -31297,7 +31303,7 @@ bool v8_Isolate_RunningScriptLocation(Isolate* isolate, char** url, size_t* url_
     if (frame.IsEmpty()) return false;
     Local<Context> context = isolate->GetCurrentContext();
     Local<Value> intrinsics, script_id;
-    if (!context.IsEmpty()) intrinsics = valueInSlot(isolate, context, kWasmIntrinsicsIndex);
+    if (!context.IsEmpty()) intrinsics = keptByRealm(context, kWasmIntrinsics);
     if (!intrinsics.IsEmpty() && intrinsics->IsArray() &&
         intrinsics.As<Array>()->Get(context, 9).ToLocal(&script_id) && script_id->IsInt32() &&
         frame->GetScriptId() == script_id.As<Int32>()->Value()) {
@@ -31599,7 +31605,7 @@ static void endScriptTraces(IsolateData* record) {
 /// where it is, and has no map when that is not to be known by its place.
 static int stackTraceLimit(Isolate* isolate, IsolateData* record, Local<Context> context, KeptMember* kept) {
     kept->map = 0;
-    Local<Value> error = valueInSlot(isolate, context, kErrorIndex);
+    Local<Value> error = keptByRealm(context, kErrorConstructor);
     if (!error->IsObject()) return -1;
     Local<Object> object = error.As<Object>();
     Local<String> name;
@@ -31802,7 +31808,7 @@ static void ErrorStackSet(const FunctionCallbackInfo<Value>& info) {
     Local<Context> context = isolate->GetCurrentContext();
     Local<Object> self = info.This();
     Local<String> name = String::NewFromUtf8Literal(isolate, "stack", NewStringType::kInternalized);
-    Local<Value> error = valueInSlot(isolate, context, kErrorIndex);
+    Local<Value> error = keptByRealm(context, kErrorConstructor);
     Local<Value> home;
     if (!error->IsObject() || !error.As<Object>()->Get(context, String::NewFromUtf8Literal(isolate, "prototype", NewStringType::kInternalized)).ToLocal(&home) || home == self) return;
     bool own = false;
@@ -31833,7 +31839,7 @@ extern "C" void v8_Realm_InstallErrorStack(Isolate* isolate, Global<Context>* co
     if (!global->Get(context, String::NewFromUtf8Literal(isolate, "Error", NewStringType::kInternalized)).ToLocal(&error) || !error->IsObject() ||
         !error.As<Object>()->Get(context, String::NewFromUtf8Literal(isolate, "prototype", NewStringType::kInternalized)).ToLocal(&prototype) || !prototype->IsObject() ||
         !memberFunction(isolate, context, &kGet, &name).ToLocal(&get) || !memberFunction(isolate, context, &kSet, &name).ToLocal(&set)) return;
-    context->SetEmbedderDataV3(kErrorIndex, error);
+    if (!keepInRealm(isolate, isolateData(isolate), context, kErrorConstructor, error)) return;
     prototype.As<Object>()->SetAccessorProperty(name, get, set, DontEnum);
 }
 // ---- end WHERE A SCRIPT MADE AN EXCEPTION ----
@@ -32249,9 +32255,8 @@ std::atomic<const CrossOriginDispatch*> g_cross_origin{nullptr};
 constexpr int32_t kCrossOriginWindow = 0;
 constexpr int32_t kCrossOriginLocation = 1;
 
-/// A context's cross-origin functions (a Map) are kept in its embedder-data
-/// slot kCrossOriginFunctionsIndex (CraneContextSlot, the one list of those
-/// slots).
+/// A realm's cross-origin functions (a Map) are kept in its room, in the field
+/// kCrossOriginFunctions (RealmField, the one list of those fields).
 
 int32_t CrossOriginKindOf(Local<Value> data) {
     if (!data.IsEmpty() && data->IsInt32()) return data.As<Int32>()->Value();
@@ -32314,9 +32319,7 @@ constexpr int32_t kCrossOriginAnswerEnded = 2;
 /// with the platform object `object` of another realm, by the origin it kept
 /// (v8_Context_KeepEndedOrigin). False when it kept none.
 bool EndedRealmIsSameOrigin(Isolate* isolate, const CrossOriginDispatch* dispatch, Local<Context> accessing_context, void* object) {
-    if (accessing_context->GetNumberOfEmbedderDataFields() <= static_cast<uint32_t>(kEndedOriginIndex)) return false;
-    Local<Value> kept = accessing_context->GetEmbedderDataV2(kEndedOriginIndex).As<Value>();
-    if (kept.IsEmpty()) return false;
+    Local<Value> kept = keptByRealm(accessing_context, kEndedOrigin);
     if (kept->IsTrue()) return true;
     if (!kept->IsString() || !dispatch->ended_same_origin) return false;
     Local<String> text = kept.As<String>();
@@ -32453,13 +32456,11 @@ MaybeLocal<Function> CrossOriginFunction(
     if (!String::NewFromUtf8(isolate, key_text).ToLocal(&key)) return MaybeLocal<Function>();
 
     Local<Map> map;
-    if (current->GetNumberOfEmbedderDataFields() > static_cast<uint32_t>(kCrossOriginFunctionsIndex)) {
-        Local<Value> slot = current->GetEmbedderDataV2(kCrossOriginFunctionsIndex).As<Value>();
-        if (!slot.IsEmpty() && slot->IsMap()) map = slot.As<Map>();
-    }
-    if (map.IsEmpty()) {
+    if (Local<Value> kept = keptByRealm(current, kCrossOriginFunctions); kept->IsMap()) {
+        map = kept.As<Map>();
+    } else {
         map = Map::New(isolate);
-        current->SetEmbedderDataV3(kCrossOriginFunctionsIndex, map);
+        if (!keepInRealm(isolate, isolateData(isolate), current, kCrossOriginFunctions, map)) return MaybeLocal<Function>();
     }
     Local<Value> found;
     if (map->Get(current, key).ToLocal(&found) && found->IsFunction()) return found.As<Function>();
@@ -33884,8 +33885,8 @@ public:
             if (statelessNumberOf(record, object) != 0 || numberObjectKindOf(record, object) != 0) return true;
             // What a task handed on (continuationState), and the one that it is a copy of.
             if (isContinuationState(isolate_, record, object)) return false;
-            // What has the prepared objects themselves.
-            if (isPreparedRoom(isolate_, record, object)) return false;
+            // What has a realm's prepared objects, and all else that is its own.
+            if (isRealmRoom(isolate_, record, object)) return false;
         }
         // A held object (held_objects.zig) has none; the prepared one's field
         // is empty.
@@ -34622,7 +34623,7 @@ void v8_InspectorSession_ReleaseObjectGroup(CraneInspectorSession* session, cons
 }
 
 /// V8's own console object of `context` (BORROWED): the one V8 puts on every
-/// context's global, kept in the context (kEngineConsoleIndex) before the
+/// context's global, kept in the realm's room (kEngineConsole) before the
 /// Console Standard's namespace replaces it - engine.inspectorConsoleMessage
 /// calls its methods, so V8's inspector itself reports
 /// Runtime.consoleAPICalled (its delegate, V8Console). One slot per realm: the
@@ -34639,7 +34640,7 @@ void v8_Context_KeepEngineConsole(Global<Context>* context) {
     Local<Object> global = local->Global();
     Local<Value> console;
     if (!global->Get(local, String::NewFromUtf8Literal(isolate, "console")).ToLocal(&console) || !console->IsObject()) return;
-    local->SetEmbedderDataV3(kEngineConsoleIndex, console);
+    keepInRealm(isolate, isolateData(isolate), local, kEngineConsole, console);
 }
 
 /// engine.inspectorConsoleMessage: V8's own console[`method`](...args) in
@@ -34652,7 +34653,7 @@ void v8_Context_EngineConsoleCall(Global<Context>* context, const uint8_t* metho
     Local<Context> local = context->Get(isolate);
     Context::Scope context_scope(local);
     TryCatch try_catch(isolate);
-    Local<Value> console = valueInSlot(isolate, local, kEngineConsoleIndex);
+    Local<Value> console = keptByRealm(local, kEngineConsole);
     if (!console->IsObject()) return;
     Local<String> name;
     if (!String::NewFromUtf8(isolate, reinterpret_cast<const char*>(method), NewStringType::kNormal, static_cast<int>(method_length)).ToLocal(&name)) return;
