@@ -219,7 +219,7 @@ pub const FrameTimingInfo = struct {
     /// A task's time is being recorded: "record task start time" set its
     /// current task start time and "record task end time" has not yet
     /// appended its duration. An input task begun inside such a task is
-    /// that task's time already (script_timing.beginInputTask).
+    /// that task's time already (script_timing.beginDocumentTask).
     task_open: bool = false,
     update_the_rendering_start_time_ns: i64 = 0,
     style_and_layout_start_time_ns: i64 = 0,
@@ -809,7 +809,7 @@ fn queueLongAnimationFrameEntry(state: *State, document: *Instance, info: *Frame
     //    runTask: the task, `after` - the checkpoint - then record task end
     //    time), at a pseudo-task's end, after "finish the pending script"
     //    popped its script (dom.script_timing), at an input task's end, after
-    //    its listeners' checkpoints (dom.script_timing.endInputTask), or at
+    //    its listeners' checkpoints (dom.script_timing.endDocumentTask), or at
     //    the rendering update's
     //    steps 20-21, after the checkpoint that follows the animation frame
     //    callbacks and the style step's matched end (browser/rendering.zig).

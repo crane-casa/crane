@@ -571,6 +571,13 @@ fn parseHtmlForIframe(
     // The scripted parser builds the tree incrementally through the
     // DomTreeAdapter, so scripts can reach nodes already parsed.
     log.debug("[parseHtmlForIframe] time={d}ns calling parseHTMLWithScripting", .{clock.monotonicNanos()});
+    // The task that this runs in names no document, for the one that it is
+    // of when it is queued goes in it (apply_history_step.zig `JobTask`).
+    // From here it is the new one's, whose scripts run in it: its time is
+    // taken as any other task's is (HTML 8.1.7.3 steps 2.4 and 4.4; GitHub
+    // #1212). Nothing, inside a task whose time is taken.
+    const task = dom_module.script_timing.beginDocumentTask(document_instance);
+    defer dom_module.script_timing.endDocumentTask(task);
     var parser_canceled = false;
     _ = scripted_parser.parseHTMLWithScripting(
         allocator,
