@@ -515,6 +515,8 @@ pub const Session = struct {
     /// #initialAttachDone false): a target whose URL the policy refuses is
     /// detached, not made a page.
     initial_attach: bool = false,
+    /// A client has said something (`clientCame`).
+    client_came: bool = false,
 
     /// Attach to the browser behind `link` as Puppeteer's connect does.
     pub fn create(allocator: Allocator, link: *LocalLink) !*Session {
@@ -709,7 +711,8 @@ pub const Session = struct {
             // (the main frame's id), then Runtime (whose replayed contexts
             // name their frames), Network and Log.
             for ([_][]const u8{ "Page.enable", "Page.getFrameTree", "Runtime.enable", "Network.enable", "Log.enable" }) |method| {
-                var r = self.client.call(method, "{}", session_id, command_timeout_ms) catch |err| {
+                const params = if (std.mem.eql(u8, method, "Network.enable") and !self.client_came) keep_no_bodies else "{}";
+                var r = self.client.call(method, params, session_id, command_timeout_ms) catch |err| {
                     if (err != error.PageClosed) log.warn("mcp: {s} on page {d}: {t}", .{ method, p.id, err });
                     continue;
                 };
@@ -722,6 +725,30 @@ pub const Session = struct {
                     p.main_frame_id = id;
                 };
             }
+        }
+    }
+
+    /// Network.enable for a session whose requests are told and whose bodies are
+    /// not kept.
+    const keep_no_bodies = "{\"maxTotalBufferSize\":0,\"maxResourceBufferSize\":0}";
+
+    /// A client has said something (protocol.Handler.heard): from the first time
+    /// on the pages' sessions keep what their requests bring, as Puppeteer's do.
+    ///
+    /// Until then they keep none of it. A browser that a person starts has this
+    /// server with it, and a page may read hundreds of megabytes while it is open;
+    /// the bodies would be there for a client that never comes (GitHub #1473). Its
+    /// requests are listed for one that does, and of a body from before it is said
+    /// that it is not available, as of one past Chrome's own limits. A server for
+    /// Chrome has nothing at all from before it connects.
+    pub fn clientCame(context: *anyopaque) void {
+        const self: *Session = @ptrCast(@alignCast(context));
+        if (self.client_came) return;
+        self.client_came = true;
+        // One that has crashed as well: its session goes on with its next page.
+        for (self.pages.items) |page| {
+            if (page.closed or !page.initialized) continue;
+            self.client.post("Network.enable", "{}", page.session_id) catch |err| log.warn("mcp: Network.enable on page {d}: {t}", .{ page.id, err });
         }
     }
 
@@ -755,7 +782,8 @@ pub const Session = struct {
             try self.client.post("Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true}", worker_session);
         }
         if (rules) |params| {
-            try self.client.post("Network.enable", "{}", worker_session);
+            // For the rules alone: no tool asks a worker's session for a body.
+            try self.client.post("Network.enable", keep_no_bodies, worker_session);
             try self.client.post("Network.emulateNetworkConditionsByRule", params, worker_session);
         }
         try self.client.post("Runtime.runIfWaitingForDebugger", "{}", worker_session);
