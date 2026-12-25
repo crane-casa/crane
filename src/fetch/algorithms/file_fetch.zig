@@ -145,6 +145,7 @@ pub fn contentTypeFromPath(path: []const u8) []const u8 {
         .{ .ext = ".jpeg", .mime = "image/jpeg" },
         .{ .ext = ".bmp", .mime = "image/bmp" },
         .{ .ext = ".webp", .mime = "image/webp" },
+        .{ .ext = ".avif", .mime = "image/avif" },
         .{ .ext = ".ico", .mime = "image/vnd.microsoft.icon" },
         .{ .ext = ".wasm", .mime = "application/wasm" },
         .{ .ext = ".mp4", .mime = "video/mp4" },
