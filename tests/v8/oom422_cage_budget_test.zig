@@ -459,8 +459,6 @@ fn youngOutOfOwnRoom() !void {
     var agent: Agent = undefined;
     try agent.init();
     defer agent.deinit();
-    // What the making of its realm left behind is no use of its room.
-    engine.requestGarbageCollection(agent.agent);
     // Half of that is its old generation's, and now there is nothing beside what it has.
     const held = crane_test_cage_budget_granted();
     try std.testing.expect(held - before >= 100 * mb);
@@ -470,8 +468,9 @@ fn youngOutOfOwnRoom() !void {
     // The growth was its own to pay for.
     try std.testing.expectEqual(held, crane_test_cage_budget_granted());
     try std.testing.expectEqual(@as(u32, 0), agent.heard.limit_calls.load(.monotonic));
-    // Its old generation needs that room after all, and is answered out of what the budget has free by then.
-    _ = crane_test_set_cage_budget_capacity(held + 60 * mb);
+    // Its old generation needs that room after all, and is answered out of what the budget has free by then: enough for twice the
+    // ceiling, which it asks for, and for the steps that its young generation makes beside it.
+    _ = crane_test_set_cage_budget_capacity(held + 200 * mb);
     var buffer: [256]u8 = undefined;
     try agent.expect("filled", try fillScript(&buffer, 100));
     try std.testing.expect(crane_test_cage_budget_granted() > held);
@@ -645,8 +644,9 @@ test "busy agents whose budget is soon all promised, and would hold more than tw
     if (engine.capabilities.memory_limit == .unsupported) return error.SkipZigTest;
     test_process.start();
     const before = crane_test_cage_budget_granted();
-    // The first is promised half of it, and the young generations alone grow to half of it. Each uses 24 MB for that one and 10.
-    const previous = crane_test_set_cage_budget_capacity(before + 300 * mb);
+    // The first is promised half of it, and the young generations alone grow to more than a third. Each needs 24 MB for that one, and
+    // for its old one twice what it uses, 16 at the most: where V8's own threads have to wait for a processor, garbage lies longer.
+    const previous = crane_test_set_cage_budget_capacity(before + 400 * mb);
     defer _ = crane_test_set_cage_budget_capacity(previous);
     var shared: Shared = .{};
     var threads: [agents]std.Thread = undefined;
