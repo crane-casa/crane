@@ -63,7 +63,7 @@ test "V8's C++ calls the toJSON of what a script writes, and compiled code what 
         const source, const native = case;
         errdefer std.debug.print("{s}: called from 0x{x}\n", .{ source, called_from });
         called_from = 0;
-        const text = ffi.v8_String_NewFromUtf8(isolate, source.ptr, source.len) orelse return error.NoString;
+        const text = ffi.v8_String_NewFromUtf8(isolate, source.ptr, @intCast(source.len)) orelse return error.NoString;
         defer ffi.v8_String_Dispose(text);
         const script = ffi.v8_Script_Compile(context, text) orelse return error.NoScript;
         defer ffi.v8_Script_Dispose(script);
