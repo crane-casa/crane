@@ -834,14 +834,17 @@ pub const Features = struct {
     pub fn addContents(self: *Features, contents: *const sheet_mod.Contents) Allocator.Error!void {
         for (contents.rules.items) |*rule| {
             if (!contents.mayApply(rule)) continue;
-            self.subject = try self.subjectOf(&rule.complex.compound);
+            // A part is in the shadow tree of the element that its rule's subject compound names: that one stands to it as an ancestor does
+            // (`x-card.big::part(title)`), and what the rule is for are elements with the attribute.
+            const of_part = hasPseudoElement(&rule.complex.compound, "part");
+            self.subject = if (of_part and !hasPseudoElement(&rule.complex.compound, "slotted")) try self.keysOf(.attribute, "part") else try self.subjectOf(&rule.complex.compound);
             self.rule = .of(contents, rule);
             if (self.collect_rule_subjects) switch (ofScope(&rule.complex.compound)) {
                 .element => try self.addSubject(&self.rule_subjects),
                 .host => self.host_subject = true,
                 .slotted => self.slotted_subject = true,
             };
-            try self.addComplex(rule.complex, .self, .plain);
+            try self.addComplex(rule.complex, if (of_part) .ancestor else .self, .plain);
         }
         self.subject = .whole;
         self.rule = null;
@@ -852,6 +855,21 @@ pub const Features = struct {
             if (scope.start) |list| try self.addList(list, .self, .scope);
             if (scope.end) |list| try self.addList(list, .self, .scope);
         }
+    }
+
+    /// Whether `compound` has the pseudo-element `name`.
+    fn hasPseudoElement(compound: *const selector.CompoundSelector, comptime name: []const u8) bool {
+        for (compound.simple_selectors) |*simple| switch (simple.*) {
+            .PseudoElement => |pseudo| if (std.mem.eql(u8, pseudo.name, name)) return true,
+            else => {},
+        };
+        return false;
+    }
+
+    /// The elements that carry `kind`:`name` as a rule's subject.
+    fn keysOf(self: *Features, kind: Kind, name: []const u8) Allocator.Error!Subject {
+        var keys: SubjectKeys = .{};
+        return if (keys.add(try self.internSubjectKey(kind, name) orelse return .whole)) .{ .keys = keys } else .whole;
     }
 
     /// What a subject compound names: an element of the sheet's tree, or the tree's
@@ -1172,7 +1190,8 @@ pub const Features = struct {
                         if (relation == .ancestor) try self.addList(list, .ancestor, ctx);
                     }
                 },
-                // A :host() argument: the host's shadow tree matches on it.
+                // A :host() argument, of the compound that the rule is for (`:host(.open)`) or of an ancestor's
+                // (`:host(.open) > p`): the host, or what the rule names in its shadow tree.
                 .Host => |maybe| if (maybe) |list| {
                     const around = self.around;
                     const host = self.host;
@@ -1182,7 +1201,7 @@ pub const Features = struct {
                     }
                     self.around = .host;
                     self.host = relation;
-                    try self.addList(list, .ancestor, ctx);
+                    try self.addList(list, if (relation == .self) .self else .ancestor, ctx);
                 },
                 else => {},
             },
@@ -1825,8 +1844,9 @@ fn readersOf(element: *runtime.Instance, local_name: []const u8, namespace: ?[]c
     if (is(local_name, "exportparts")) return .{ .subtree = true };
     // A dialog's or details' openness; a popover's (Blink
     // HTMLDetailsElement / HTMLDialogElement ParseAttribute ->
-    // PseudoStateChanged(kPseudoOpen); HTMLElement popover).
-    if (is(local_name, "open")) return .{ .pseudo = .{ .open = true }, .subtree = true };
+    // PseudoStateChanged(kPseudoOpen); HTMLElement popover). On any other
+    // element it is a name like another: `x-card[open]`.
+    if (is(local_name, "open")) return if (is(tag, "details") or is(tag, "dialog")) .{ .pseudo = .{ .open = true }, .subtree = true } else .{};
     if (is(local_name, "popover")) return .{ .pseudo = .{ .popover = true } };
     // disabled: the element's and, for a fieldset, an optgroup or a select,
     // their descendants' :disabled / :enabled (Blink
@@ -1836,8 +1856,12 @@ fn readersOf(element: *runtime.Instance, local_name: []const u8, namespace: ?[]c
     // A disabled control is barred from constraint validation, so it
     // matches neither :in-range nor :out-of-range (HTML's :in-range is for
     // candidates for constraint validation; Crane's range() reads
-    // willValidate).
-    if (is(local_name, "disabled")) return .{
+    // willValidate). An element that is no control has none of these
+    // states: `x-button[disabled]`, unless it is form-associated.
+    const form_control = is(tag, "input") or is(tag, "button") or is(tag, "select") or is(tag, "textarea") or is(tag, "option") or
+        is(tag, "optgroup") or is(tag, "output") or is(tag, "fieldset") or is(tag, "form") or is(tag, "progress") or is(tag, "meter") or
+        is(tag, "object") or @import("../custom_elements.zig").isFormAssociated(element);
+    if (form_control and is(local_name, "disabled")) return .{
         .pseudo = .{ .disabled = true, .read_write = true, .validity = true, .default = true, .range = true },
         .subtree = is(tag, "fieldset") or is(tag, "optgroup") or is(tag, "select") or is(tag, "option"),
         .form = true,
@@ -1846,9 +1870,6 @@ fn readersOf(element: *runtime.Instance, local_name: []const u8, namespace: ?[]c
     // its InputType, HTMLOptionElement, HTMLTextAreaElement,
     // HTMLSelectElement: PseudoStateChanged for each), and the form owner's
     // and radio group's when the sheets read them.
-    const form_control = is(tag, "input") or is(tag, "button") or is(tag, "select") or is(tag, "textarea") or is(tag, "option") or
-        is(tag, "optgroup") or is(tag, "output") or is(tag, "fieldset") or is(tag, "form") or is(tag, "progress") or is(tag, "meter") or
-        is(tag, "object") or @import("../custom_elements.zig").isFormAssociated(element);
     if (form_control) {
         if (is(local_name, "type")) return .{ .pseudo = all_form_states, .subtree = true, .form = true };
         if (is(local_name, "checked") or is(local_name, "selected")) return .{ .pseudo = .{ .checked = true, .default = true, .indeterminate = true, .validity = true }, .subtree = is(tag, "option"), .form = true };
@@ -2328,7 +2349,7 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
         } else if (hasNoStyle(node) or features.isUnread(&of, which)) {
             engine.domChangesUnread(1);
             return false;
-        } else if (invalidateIn(node, document_base, !node.is_shadow_host)) handled(engine);
+        } else if (invalidateIn(node, document_base, !isReadBelow(node))) handled(engine);
         return true;
     };
     // The serial this change's walk memos stand under (WalkMemo).
@@ -2378,11 +2399,9 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
     // equal, and those descendants are invalidated one by one (Blink's
     // StyleInvalidator::Invalidate over the descendant invalidation sets;
     // WebKit's Invalidator::invalidateStyleForDescendants). A set some
-    // subject names nothing in is the whole subtree, as before. A shadow
-    // host's shadow tree may read its attributes beyond selectors (a ::part
-    // rule's attr() reads the host: engine.attributeOrigin), so its
-    // descendants never keep their caches across its change.
-    const by_sets = relation.ancestor and !node.is_shadow_host and !change.whole;
+    // subject names nothing in is the whole subtree, as before.
+    const kept = !isReadBelow(node);
+    const by_sets = relation.ancestor and kept and !change.whole;
     var own = relation;
     if (by_sets) own.ancestor = false;
     // Its style attribute's change reaches no other element through a selector:
@@ -2391,7 +2410,7 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
     // (engine.styleAttributeNamed).
     const state = if (which == .style and relation == Relation{}) element_style.existingOf(element) else null;
     const rules_moved = if (state) |its| its.known.rules_moved else true;
-    if (!invalidate(node, keepsSubtree(own) and !node.is_shadow_host)) return true;
+    if (!invalidate(node, keepsSubtree(own) and kept)) return true;
     if (state) |its| its.known.rules_moved = rules_moved;
     if (by_sets and !invalidateDescendantsOnce(features, node, &change.sets)) return true;
     if (!invalidateSiblings(node, relation)) return true;
@@ -2499,7 +2518,7 @@ fn stateReaches(features: *Features, node: *NodeBase, groups: PseudoGroups) bool
         const parent = node.parent_node orelse return false;
         if (!walkHasAnchors(features, parent, elementSibling(node, false))) return false;
     }
-    if (!invalidate(node, keepsSubtree(relation) and !node.is_shadow_host)) return false;
+    if (!invalidate(node, keepsSubtree(relation))) return false;
     return invalidateSiblings(node, relation);
 }
 
@@ -2576,8 +2595,6 @@ const Reports = struct {
     /// `element`, whose own style may be another. What inherits from it hears of that when
     /// the style is made again (engine.resolvedStyle).
     fn own(self: Reports, element: *NodeBase) void {
-        // `host:hover::part(name)` is a rule of the host's for an element in its shadow tree.
-        if (element.is_shadow_host and self.features.uses_part) return self.all(element);
         layoutIsTold(element, self.document);
     }
 
@@ -2588,10 +2605,10 @@ const Reports = struct {
     }
 
     /// `element`, and what `relation` reaches from it: of what is in it, the elements that
-    /// carry a key of `subjects` - all of them, in a shadow host's, where a rule may name a
-    /// slot and style what is slotted.
+    /// carry a key of `subjects` - all of them, where a rule's subject names nothing, as one
+    /// for what is in a slot does.
     fn from(self: Reports, element: *NodeBase, relation: Relation, subjects: *const Subjects) void {
-        if (relation.ancestor and (subjects.whole or element.is_shadow_host)) {
+        if (relation.ancestor and subjects.whole) {
             self.all(element);
         } else {
             self.own(element);
@@ -2740,7 +2757,7 @@ inline fn invalidateOwn(node: *NodeBase, document_base: *NodeBase, engine: *engi
     const its = state orelse return true;
     const rules_moved = its.known.rules_moved;
     defer its.known.rules_moved = rules_moved;
-    return invalidateState(node, its, !node.is_shadow_host, null);
+    return invalidateState(node, its, !isReadBelow(node), null);
 }
 
 /// A change handled (StyleEngine.domChangeHandled).
@@ -2800,7 +2817,7 @@ fn invalidateDescendants(features: *Features, root: *NodeBase, sets: []const *co
     while (at) |node| : (at = nextInSubtree(node, root, true)) {
         if (node.node_type != NodeBase.ELEMENT_NODE) continue;
         if (!probe.carriedBy(node)) continue;
-        if (!invalidate(node, !node.is_shadow_host)) return false;
+        if (!invalidate(node, true)) return false;
     }
     return true;
 }
@@ -2909,13 +2926,13 @@ fn invalidateSiblings(element: *NodeBase, relation: Relation) bool {
     const keep = !relation.sibling_subtree;
     if (relation.any_siblings) {
         var at = elementSibling(element, false);
-        while (at) |sibling| : (at = elementSibling(sibling, false)) if (!invalidate(sibling, keep and !sibling.is_shadow_host)) return false;
+        while (at) |sibling| : (at = elementSibling(sibling, false)) if (!invalidate(sibling, keep)) return false;
     }
     if (relation.any_siblings or relation.following_siblings) {
         var at = elementSibling(element, true);
-        while (at) |sibling| : (at = elementSibling(sibling, true)) if (!invalidate(sibling, keep and !sibling.is_shadow_host)) return false;
+        while (at) |sibling| : (at = elementSibling(sibling, true)) if (!invalidate(sibling, keep)) return false;
     } else if (relation.next_sibling) {
-        if (elementSibling(element, true)) |sibling| if (!invalidate(sibling, keep and !sibling.is_shadow_host)) return false;
+        if (elementSibling(element, true)) |sibling| if (!invalidate(sibling, keep)) return false;
     }
     return true;
 }
@@ -2997,6 +3014,14 @@ fn detachedChangeHandled(document_base: *NodeBase) void {
     engine.domChangesUnread(1);
 }
 
+/// Whether an element in the shadow tree of `node` may have a value of `node`'s
+/// attributes: attr() in a rule for a part reads those of the host that the rule names
+/// (engine.attributeOrigin), and no selector says so. The whole tree is made anew then,
+/// through the host's serial.
+inline fn isReadBelow(node: *NodeBase) bool {
+    return node.is_shadow_host and readsAttributes(node);
+}
+
 /// Whether attr() was asked for an attribute of `node`'s, for a style that is made
 /// (`ElementStyle.Structure.reads_attributes`).
 inline fn readsAttributes(node: *NodeBase) bool {
@@ -3066,7 +3091,7 @@ pub fn invalidateRuleSubjects(allocator: Allocator, document: *NodeBase, sheets:
             if (@import("../svg_use_shadow.zig").ruleSourceOf(shadow) != null and !invalidateTree(shadow)) return false;
         };
         if (!probe.carriedBy(node)) continue;
-        if (!invalidate(node, !node.is_shadow_host)) return false;
+        if (!invalidate(node, true)) return false;
     }
     return true;
 }
@@ -3128,7 +3153,7 @@ pub fn invalidateScopeSubjects(allocator: Allocator, root: *NodeBase, sheets: []
     at = root.firstChild();
     while (at) |node| : (at = nextInLightTree(node, root)) {
         if (node.node_type != NodeBase.ELEMENT_NODE or !probe.carriedBy(node)) continue;
-        if (!invalidate(node, !node.is_shadow_host)) return false;
+        if (!invalidate(node, true)) return false;
     }
     return true;
 }
@@ -3140,7 +3165,7 @@ fn invalidateSlotted(host: *NodeBase, hops: usize) bool {
     var child = host.firstChild();
     while (child) |c| : (child = c.next_sibling) {
         if (c.node_type != NodeBase.ELEMENT_NODE) continue;
-        if (!invalidate(c, !c.is_shadow_host)) return false;
+        if (!invalidate(c, true)) return false;
         if (slot_helpers.isSlot(c) and !invalidateAssigned(c, hops + 1)) return false;
     }
     return true;
@@ -3157,7 +3182,7 @@ fn invalidateAssigned(slot: *NodeBase, hops: usize) bool {
         if (c.node_type != NodeBase.ELEMENT_NODE) continue;
         const assigned = (slot_helpers.slottable(c) orelse continue).state.assignedSlot() orelse continue;
         if (assigned != slot) continue;
-        if (!invalidate(c, !c.is_shadow_host)) return false;
+        if (!invalidate(c, true)) return false;
         if (slot_helpers.isSlot(c) and !invalidateAssigned(c, hops + 1)) return false;
     }
     return true;
@@ -3241,13 +3266,13 @@ pub fn slotAssignmentChanged(slot: *NodeBase, old: []const slot_helpers.NodeRef,
     // generates its boxes again (GitHub #547).
     layout_source.changedNode(slot, .tree);
     _ = styledDocument(slot.getNodeDocument() orelse return false) orelse return false;
-    if (!invalidate(slot, !slot.is_shadow_host) or !fallbackMoved(slot, slot.getNodeDocument())) return false;
+    if (!invalidate(slot, true) or !fallbackMoved(slot, slot.getNodeDocument())) return false;
     for ([_][]const slot_helpers.NodeRef{ old, new }, [_][]const slot_helpers.NodeRef{ new, old }) |list, other| {
         for (list) |ref| {
             const node = ref.get() orelse continue;
             if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) continue;
             if (listHolds(other, node)) continue;
-            if (!invalidate(node, !node.is_shadow_host)) return false;
+            if (!invalidate(node, true)) return false;
         }
     }
     return true;
@@ -3257,7 +3282,7 @@ pub fn slotAssignmentChanged(slot: *NodeBase, old: []const slot_helpers.NodeRef,
 pub fn slotChanged(slot: *NodeBase, document: *NodeBase) bool {
     if (refcount.countsOfDocumentNode(document)) |counts| if (counts.version.layout_watch) layout_source.changedNode(slot, .tree);
     _ = styledDocument(document) orelse return false;
-    return invalidateIn(slot, document, !slot.is_shadow_host) and fallbackMoved(slot, document);
+    return invalidateIn(slot, document, true) and fallbackMoved(slot, document);
 }
 
 /// The slot's own children, which are in the flat tree while no node is assigned to the slot: they come into it with the last one that
@@ -3265,7 +3290,7 @@ pub fn slotChanged(slot: *NodeBase, document: *NodeBase) bool {
 fn fallbackMoved(slot: *NodeBase, document: ?*NodeBase) bool {
     var child = slot.firstChild();
     while (child) |node| : (child = node.next_sibling) {
-        if (node.node_type == NodeBase.ELEMENT_NODE and !invalidateIn(node, document, !node.is_shadow_host)) return false;
+        if (node.node_type == NodeBase.ELEMENT_NODE and !invalidateIn(node, document, true)) return false;
     }
     return true;
 }
@@ -3273,7 +3298,7 @@ fn fallbackMoved(slot: *NodeBase, document: ?*NodeBase) bool {
 /// ... and this the part of `node`, which came to the slot or went from it.
 pub fn slottedMoved(node: *NodeBase, document: *NodeBase) bool {
     if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return true;
-    return invalidateIn(node, document, !node.is_shadow_host);
+    return invalidateIn(node, document, true);
 }
 
 fn listHolds(list: []const slot_helpers.NodeRef, node: *NodeBase) bool {
@@ -3566,7 +3591,7 @@ fn elementAtOrAfter(node: ?*NodeBase) ?*NodeBase {
 /// sibling compound reads it. False to leave the change to the document.
 fn invalidateStructural(element: *NodeBase, relation: Relation) bool {
     if (relation.document) return false;
-    if (!invalidate(element, keepsSubtree(relation) and !element.is_shadow_host)) return false;
+    if (!invalidate(element, keepsSubtree(relation))) return false;
     return invalidateSiblings(element, relation);
 }
 
@@ -3577,10 +3602,10 @@ fn invalidateStructural(element: *NodeBase, relation: Relation) bool {
 /// kPseudoLastChild with its descendant features, scheduled by
 /// Element::PseudoStateChanged from ContainerNode::
 /// CheckForSiblingStyleChanges) - the subtree when one of those subjects
-/// names nothing, or the element is a shadow host.
+/// names nothing.
 fn invalidatePositional(features: *Features, element: *NodeBase, relation: Relation, set: *Subjects) bool {
     if (relation.document) return false;
-    if (!relation.ancestor or set.whole or element.is_shadow_host) return invalidateStructural(element, relation);
+    if (!relation.ancestor or set.whole) return invalidateStructural(element, relation);
     var own = relation;
     own.ancestor = false;
     if (!invalidate(element, keepsSubtree(own))) return false;
@@ -3819,13 +3844,15 @@ fn invalidateHasAnchor(features: *Features, anchor: *NodeBase, structure: elemen
     // has_outer is what matches on a non-subject anchor.
     if (!structure.has_non_subject_anchor) {
         if (!structure.has_anchor) return true;
-        return invalidate(anchor, !anchor.is_shadow_host);
+        // (Of a rule for a part the match sees the host's compound as its last
+        // one, `x-card:has(.a)::part(title)`: what the rule is for is in the host's tree.)
+        if (!anchor.is_shadow_host or !features.uses_part) return invalidate(anchor, true);
     }
     const outer = features.has_outer;
     // A :has() in an ancestor position: the anchor as a subject, and the
     // descendants its rules' subjects can match (queue 233), unless one of
     // those subjects names nothing.
-    if (outer.ancestor and !features.has_subjects.whole and !anchor.is_shadow_host) {
+    if (outer.ancestor and !features.has_subjects.whole) {
         var own = outer;
         own.ancestor = false;
         if (!invalidate(anchor, keepsSubtree(own))) return false;
@@ -4020,14 +4047,14 @@ fn childListInvalidation(features: *Features, parent: *NodeBase, of_parent: OfPa
         // ancestor position reach, under each child, the elements their
         // rules' subjects name (`positional_subjects`, Blink's
         // sibling-descendant set) - or, when some subject names nothing, the
-        // child's subtree. A shadow host's subtree resolves with it.
+        // child's subtree.
         const narrowed = !relation.ancestor or !features.positional_subjects.whole;
         const keep = narrowed and !relation.sibling_subtree;
         var child = parent.firstChild();
         while (child) |c| : (child = c.next_sibling) {
             if (c == node or c.node_type != NodeBase.ELEMENT_NODE) continue;
-            if (!invalidate(c, keep and !c.is_shadow_host)) return false;
-            if (!keep or c.is_shadow_host or !relation.ancestor or c.firstChild() == null) continue;
+            if (!invalidate(c, keep)) return false;
+            if (!keep or !relation.ancestor or (c.firstChild() == null and !c.is_shadow_host)) continue;
             var sets: SetList = .{};
             _ = sets.add(&features.positional_subjects);
             if (!invalidateDescendantsOnce(features, c, &sets)) return false;
@@ -4051,7 +4078,7 @@ fn childListInvalidation(features: *Features, parent: *NodeBase, of_parent: OfPa
         if (relation.document) return false;
         var at = after;
         while (at) |sibling| : (at = elementSibling(sibling, true)) {
-            if (!invalidate(sibling, relation.subjectOnly() and !sibling.is_shadow_host)) return false;
+            if (!invalidate(sibling, relation.subjectOnly())) return false;
         }
     } else if (flags.direct_adjacent) if (after) |next_element| {
         if (!invalidateStructural(next_element, features.structural.adjacent)) return false;
