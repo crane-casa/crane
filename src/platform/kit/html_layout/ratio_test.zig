@@ -1,0 +1,352 @@
+//! Boxes with an aspect ratio, held to a browser as flex_test.zig's are: where
+//! Chrome 160 and Firefox 162 both have them.
+
+const test_page = @import("test_page.zig");
+
+test "the least and the largest size of a box with an aspect ratio count on its other axis, where that has no size of its own (CSS Sizing 4 4.4)" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "block, max-height",
+            .page =
+            \\<div t=a style="aspect-ratio:1;max-height:50px">AA</div>
+            ,
+            .browser = "a=0,0,50,50",
+        },
+        .{
+            .what = "block, min-height",
+            .page =
+            \\<div t=a style="aspect-ratio:1;min-height:500px">AA</div>
+            ,
+            .browser = "a=0,0,500,500",
+        },
+        .{
+            .what = "block, max-height, width",
+            .page =
+            \\<div t=a style="aspect-ratio:1;max-height:50px;width:100px">AA</div>
+            ,
+            .browser = "a=0,0,100,50",
+        },
+        .{
+            .what = "float, max-height",
+            .page =
+            \\<div t=a style="float:left;aspect-ratio:1;max-height:50px">AAAAAAAA</div>
+            ,
+            .browser = "a=0,0,50,50",
+        },
+        .{
+            .what = "float, max-height, words",
+            .page =
+            \\<div t=a style="float:left;aspect-ratio:1;max-height:50px">AAAA BBBB CCCC</div>
+            ,
+            .browser = "a=0,0,50,50",
+        },
+        .{
+            .what = "float, min-height",
+            .page =
+            \\<div t=a style="float:left;aspect-ratio:1;min-height:50px">AA</div>
+            ,
+            .browser = "a=0,0,50,50",
+        },
+        .{
+            .what = "float, min-height, max-width",
+            .page =
+            \\<div t=a style="float:left;aspect-ratio:1;min-height:50px;max-width:30px">AA</div>
+            ,
+            .browser = "a=0,0,30,50",
+        },
+        .{
+            .what = "float, max-height, min-width",
+            .page =
+            \\<div t=a style="float:left;aspect-ratio:1;max-height:50px;min-width:70px">AAAAAAAA</div>
+            ,
+            .browser = "a=0,0,70,50",
+        },
+        .{
+            .what = "float, min over max",
+            .page =
+            \\<div t=a style="float:left;aspect-ratio:1/2;min-height:50px;max-height:0px">AAAAAAAA</div>
+            ,
+            .browser = "a=0,0,25,50",
+        },
+        .{
+            .what = "float, width max-content, max-height",
+            .page =
+            \\<div t=a style="float:left;aspect-ratio:1;max-height:50px;width:max-content">AAAA BBBB CCCC</div>
+            ,
+            .browser = "a=0,0,50,50",
+        },
+        .{
+            .what = "block, width max-content, max-height",
+            .page =
+            \\<div t=a style="aspect-ratio:1;max-height:50px;width:max-content">AAAA BBBB CCCC</div>
+            ,
+            .browser = "a=0,0,50,50",
+        },
+        .{
+            .what = "abs, max-height",
+            .page =
+            \\<div t=a style="position:absolute;aspect-ratio:1;max-height:50px">AAAA BBBB CCCC</div>
+            ,
+            .browser = "a=0,0,50,50",
+        },
+        .{
+            .what = "abs, left right, max-height",
+            .page =
+            \\<div t=a style="position:absolute;left:0;right:0;aspect-ratio:1;max-height:50px">AAAA BBBB CCCC</div>
+            ,
+            .browser = "a=0,0,50,50",
+        },
+        .{
+            .what = "abs, top bottom",
+            .page =
+            \\<div t=a style="position:absolute;top:0;bottom:0;aspect-ratio:1">AA</div>
+            ,
+            .in = "height:100px",
+            .browser = "a=0,0,100,100",
+        },
+        .{
+            .what = "abs, top bottom, min-height",
+            .page =
+            \\<div t=a style="position:absolute;top:20%;bottom:10px;aspect-ratio:1;min-height:75%">AAAA BBBB</div>
+            ,
+            .in = "height:100px",
+            .browser = "a=0,20,75,75",
+        },
+        .{
+            .what = "float, height min-content",
+            .page =
+            \\<div t=a style="float:left;aspect-ratio:1;height:min-content">AAAAA</div>
+            ,
+            .browser = "a=0,0,50,50",
+        },
+        .{
+            .what = "block, height max-content",
+            .page =
+            \\<div t=a style="aspect-ratio:1;height:max-content;width:60px">AAAAA</div>
+            ,
+            .browser = "a=0,0,60,60",
+        },
+        .{
+            .what = "block, height fit-content",
+            .page =
+            \\<div t=a style="aspect-ratio:1;height:fit-content;width:60px">AAAAA</div>
+            ,
+            .browser = "a=0,0,60,60",
+        },
+        .{
+            .what = "float around, max-height",
+            .page =
+            \\<div t=o style="float:left"><div t=a style="aspect-ratio:1;max-height:50px">AAAA BBBB CCCC</div></div>
+            ,
+            .browser = "o=0,0,50,50 | a=0,0,50,50",
+        },
+        .{
+            .what = "float around, min-height",
+            .page =
+            \\<div t=o style="float:left"><div t=a style="aspect-ratio:1;min-height:50px">AA</div></div>
+            ,
+            .browser = "o=0,0,50,50 | a=0,0,50,50",
+        },
+        .{
+            .what = "box-sizing, float, max-height",
+            .page =
+            \\<div t=a style="float:left;aspect-ratio:1;max-height:50px;padding:5px;box-sizing:border-box">AAAA BBBB CCCC</div>
+            ,
+            .browser = "a=0,0,50,50",
+        },
+        .{
+            .what = "content box, float, max-height",
+            .page =
+            \\<div t=a style="float:left;aspect-ratio:1;max-height:50px;padding:5px">AAAA BBBB CCCC</div>
+            ,
+            .browser = "a=0,0,60,60",
+        },
+        .{
+            .what = "scroll, float, max-height",
+            .page =
+            \\<div t=a style="float:left;aspect-ratio:1;max-height:50px;overflow:hidden">AAAAAAAA</div>
+            ,
+            .browser = "a=0,0,50,50",
+        },
+    });
+}
+
+test "so do those of an item of a flex container: on what it takes along its line, and across it as large as it came out (CSS Sizing 4 4.4, CSS Flexbox 1 4.5, 9.2, 9.4)" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "row, max-height",
+            .page =
+            \\<div t=c style="display:flex"><div t=a style="aspect-ratio:1;max-height:50px">AAAA BBBB CCCC</div></div>
+            ,
+            .browser = "c=0,0,400,50 | a=0,0,50,50",
+        },
+        .{
+            .what = "row, max-height, long word",
+            .page =
+            \\<div t=c style="display:flex"><div t=a style="aspect-ratio:1;max-height:50px">AAAAAAAA</div></div>
+            ,
+            .browser = "c=0,0,400,50 | a=0,0,50,50",
+        },
+        .{
+            .what = "row, min-height",
+            .page =
+            \\<div t=c style="display:flex"><div t=a style="aspect-ratio:1;min-height:50px">AA</div></div>
+            ,
+            .browser = "c=0,0,400,50 | a=0,0,50,50",
+        },
+        .{
+            .what = "row, max-height, stretched",
+            .page =
+            \\<div t=c style="display:flex;height:80px"><div t=a style="aspect-ratio:1;max-height:50px">AAAA BBBB CCCC</div></div>
+            ,
+            .browser = "c=0,0,400,80 | a=0,0,50,50",
+        },
+        .{
+            .what = "row, min over max",
+            .page =
+            \\<div t=c style="display:flex"><div t=a style="aspect-ratio:1/2;min-height:50px;max-height:0px">AAAA BBBB CCCC</div><div t=b>B</div></div>
+            ,
+            .browser = "c=0,0,400,50 | a=0,0,25,50 | b=25,0,10,50",
+        },
+        .{
+            .what = "row, basis min-content, min-height",
+            .page =
+            \\<div t=c style="display:flex"><div t=a style="flex-basis:min-content;aspect-ratio:1;min-height:10px">AAAA BBBB CCCC</div></div>
+            ,
+            .browser = "c=0,0,400,40 | a=0,0,40,40",
+        },
+        .{
+            .what = "row, basis content, max-height",
+            .page =
+            \\<div t=c style="display:flex"><div t=a style="flex-basis:content;aspect-ratio:1;max-height:30px;width:80px">AAAA BBBB CCCC</div></div>
+            ,
+            .browser = "c=0,0,400,30 | a=0,0,30,30",
+        },
+        .{
+            .what = "row, width, height min-content",
+            .page =
+            \\<div t=c style="display:flex"><div t=a style="aspect-ratio:1;width:40px;height:min-content">A</div></div>
+            ,
+            .browser = "c=0,0,400,40 | a=0,0,40,40",
+        },
+        .{
+            .what = "row, grow, max-height",
+            .page =
+            \\<div t=c style="display:flex"><div t=a style="flex:1;aspect-ratio:1;max-height:50px">AAAA BBBB CCCC</div></div>
+            ,
+            .browser = "c=0,0,400,50 | a=0,0,400,50",
+        },
+        .{
+            .what = "row, shrinks, max-height",
+            .page =
+            \\<div t=c style="display:flex;width:30px"><div t=a style="aspect-ratio:1;max-height:50px">AAAA BBBB CCCC</div><div t=b>BB</div></div>
+            ,
+            .browser = "c=0,0,30,40 | a=0,0,40,40 | b=40,0,20,40",
+        },
+        .{
+            .what = "row, height, shrinks",
+            .page =
+            \\<div t=c style="display:flex;width:30px"><div t=a style="aspect-ratio:1;height:50px">A</div></div>
+            ,
+            .browser = "c=0,0,30,50 | a=0,0,50,50",
+        },
+        .{
+            .what = "row, height, max-height",
+            .page =
+            \\<div t=c style="display:flex"><div t=a style="aspect-ratio:1;height:50px;max-height:20px">A</div></div>
+            ,
+            .browser = "c=0,0,400,20 | a=0,0,20,20",
+        },
+        .{
+            .what = "row, float around, max-height",
+            .page =
+            \\<div t=c style="display:flex;float:left"><div t=a style="aspect-ratio:1;max-height:50px">AAAA BBBB CCCC</div></div>
+            ,
+            .browser = "c=0,0,50,50 | a=0,0,50,50",
+        },
+        .{
+            .what = "column, max-width",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column"><div t=a style="aspect-ratio:1/2;max-width:10px">AAAA BBBB CCCC DDDD</div></div>
+            ,
+            .browser = "c=0,0,400,20 | a=0,0,10,20",
+        },
+        .{
+            .what = "column, max-width, wrap",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;flex-wrap:wrap"><div t=a style="aspect-ratio:1/2;max-width:10px">AAAA BBBB CCCC DDDD</div></div>
+            ,
+            .browser = "c=0,0,400,20 | a=0,0,10,20",
+        },
+        .{
+            .what = "column, min-width",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;align-items:flex-start"><div t=a style="aspect-ratio:1/2;min-width:50px">A</div></div>
+            ,
+            .browser = "c=0,0,400,100 | a=0,0,50,100",
+        },
+        .{
+            .what = "column, grow",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;height:100px;align-items:flex-start"><div t=a style="aspect-ratio:2/1;flex-grow:0.5">AAAA BBBB</div></div>
+            ,
+            .browser = "c=0,0,400,100 | a=0,0,145,72.5",
+        },
+        .{
+            .what = "column, grow, wrap",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;height:100px;flex-wrap:wrap;align-content:flex-start"><div t=a style="aspect-ratio:2/1;flex-grow:0.5">AAAA BBBB</div></div>
+            ,
+            .browser = "c=0,0,400,100 | a=0,0,145,72.5",
+        },
+        .{
+            .what = "column, stretched",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;width:100px"><div t=a style="aspect-ratio:2/1">AAAA BBBB</div></div>
+            ,
+            .browser = "c=0,0,100,50 | a=0,0,100,50",
+        },
+        .{
+            .what = "column, stretched, shrinks",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;width:100px;height:30px"><div t=a style="aspect-ratio:2/1">AAAA BBBB</div></div>
+            ,
+            .browser = "c=0,0,100,30 | a=0,0,100,50",
+        },
+        .{
+            .what = "column, start",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;width:100px;align-items:flex-start"><div t=a style="aspect-ratio:2/1">AAAA BBBB CCCC</div></div>
+            ,
+            .browser = "c=0,0,100,50 | a=0,0,100,50",
+        },
+        .{
+            .what = "column, start, max-height",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;width:100px;align-items:flex-start"><div t=a style="aspect-ratio:2/1;max-height:20px">AAAA BBBB CCCC</div></div>
+            ,
+            .browser = "c=0,0,100,20 | a=0,0,40,20",
+        },
+        .{
+            .what = "column, max-content width, stretch",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;width:200px"><div t=a style="aspect-ratio:1;max-width:max-content;flex:auto;border:5px solid">AA BB</div></div>
+            ,
+            .browser = "c=0,0,200,60 | a=0,0,60,60",
+        },
+        .{
+            .what = "column, height, stretch",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;width:200px"><div t=a style="aspect-ratio:2/1;height:80px;margin-left:auto">AA</div></div>
+            ,
+            .browser = "c=0,0,200,80 | a=40,0,160,80",
+        },
+        .{
+            .what = "column, basis, shrinks",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;height:40px"><div t=a style="aspect-ratio:2/1;flex:0 1 100px;align-self:center">AA</div></div>
+            ,
+            .browser = "c=0,0,400,40 | a=160,0,80,40",
+        },
+    });
+}
