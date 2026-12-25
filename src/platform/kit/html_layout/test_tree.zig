@@ -511,7 +511,21 @@ pub const TestTree = struct {
         // The pseudo-elements of a size container are in it.
         if (n.kind == .element and n.style.size_container) if (self.reports) |to| to.tell(to.context, node, .inherited);
         const answered = n.answered orelse return true;
-        return self.isEarly(n) or self.fingerprint(n) != answered;
+        return self.isEarly(n) or self.hasEarlyPseudo(n) or self.fingerprint(n) != answered;
+    }
+
+    /// Whether `n` has a pseudo-element that has no style yet (`isEarly`): nobody knows
+    /// whether that is another one, so Crane answers that something is.
+    fn hasEarlyPseudo(self: *TestTree, n: *const Node) bool {
+        if (n.kind != .element or n.style.size_container) return false;
+        for (n.children.items) |child| {
+            const c = self.nodeOf(.{ .id = child }) orelse continue;
+            switch (c.kind) {
+                .backdrop, .before, .after, .marker => if (self.isEarly(c)) return true,
+                else => {},
+            }
+        }
+        return false;
     }
 
     fn gives(self: *TestTree, n: *Node) void {
