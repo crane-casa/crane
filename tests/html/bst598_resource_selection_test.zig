@@ -50,7 +50,9 @@ const changes = [_]struct { what: []const u8, script: []const u8, most: usize }{
     // The texts may need it: each with what it is in and what that is in, three styles a text, and no element for its images.
     .{ .what = "one that every text names, in other letters", .script = "document.fonts.add(new FontFace('OTHER', 'url(data:font/ttf;base64,AAAC)', { unicodeRange: 'U+500-5FF' }));", .most = 11_000 },
     .{ .what = "an element names a family of its own", .script = "document.querySelector('.pic').style.fontFamily = 'Late, serif';", .most = 20 },
-    .{ .what = "whose face comes", .script = "put('@font-face { font-family: Late; src: url(data:font/ttf;base64,AAAD) }')", .most = 11_000 },
+    .{ .what = "whose face comes", .script = "put('@font-face { font-family: Late; src: url(data:font/ttf;base64,' + ahem + ') }')", .most = 11_000 },
+    // The texts are looked at when it comes, and for another one when it could not be had.
+    .{ .what = "a face that is none, for the same family", .script = "put('@font-face { font-family: Late; src: url(data:font/ttf;base64,AAAD) }')", .most = 22_000 },
 };
 
 /// `ahem`: a font that is one, for a data: address.
