@@ -701,13 +701,13 @@ fn expectDecodes(essence: []const u8, bytes: []const u8, width: u32, height: u32
     try testing.expectEqual(height, header.height);
 }
 
-test "image decoding: PNG, JPEG, GIF, BMP and SVG decode through the bound platform, which says which types it takes" {
+test "image decoding: PNG, JPEG, GIF, BMP, WebP and SVG decode through the bound platform, which says which types it takes" {
     if (platform.capabilities.image_decoding == .unsupported) {
         // Only compiled out may a built-in platform lack it (pinned above).
         try testing.expect(comptime compiledOut("image_decoding"));
     } else {
         const allocator = testing.allocator;
-        for ([_][]const u8{ "image/png", "image/apng", "image/jpeg", "image/gif", "image/bmp", "image/x-bmp", "image/x-ms-bmp", "image/svg+xml" }) |essence| {
+        for ([_][]const u8{ "image/png", "image/apng", "image/jpeg", "image/gif", "image/bmp", "image/x-bmp", "image/x-ms-bmp", "image/webp", "image/svg+xml" }) |essence| {
             try testing.expect(platform.imageMimeTypeSupported(platform.Str.from(essence)));
         }
         try testing.expect(!platform.imageMimeTypeSupported(platform.Str.from("image/x-unknown")));
@@ -720,6 +720,7 @@ test "image decoding: PNG, JPEG, GIF, BMP and SVG decode through the bound platf
             .{ .essence = "image/jpeg", .path = "tests/wpt/html/semantics/embedded-content/the-img-element/3.jpg", .width = 650, .height = 470 },
             .{ .essence = "image/gif", .path = "tests/wpt/images/anim-gr.gif", .width = 100, .height = 50 },
             .{ .essence = "image/bmp", .path = "tests/platform/fixtures/image-py-28.bmp", .width = 28, .height = 28 },
+            .{ .essence = "image/webp", .path = "tests/platform/fixtures/webp/lossy-alpha.webp", .width = 37, .height = 23 },
         };
         for (cases) |case| {
             const bytes = try platform.readFile(allocator, platform.Str.from(case.path), 1 << 22);
