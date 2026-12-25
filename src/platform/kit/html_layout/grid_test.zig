@@ -2951,3 +2951,65 @@ test "a grid that is a size container is no wider for what is in it, though a li
         },
     });
 }
+
+test "an item whose size is `stretch` fills its area, and one in an area whose size nobody knows yet is as large as if nothing were said (CSS Sizing 4 4.2, CSS Grid 2 6.2)" {
+    // (Chrome 160; Firefox 162 knows no `stretch`.)
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "both sizes, in an area of a size",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><div t=a style="width:stretch;height:stretch">AA BB</div><div t=b>B</div></div>
+            ,
+            .browser = "g=0,0,400,90 | a=0,0,200,80 | b=0,80,200,10",
+        },
+        .{
+            .what = "... less its margins, its border and its padding",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><div t=a style="height:stretch;margin:5px 10px;padding:3px;border:1px solid">AA BB</div><div t=b>B</div></div>
+            ,
+            .browser = "g=0,0,400,90 | a=10,5,180,70 | b=0,80,200,10",
+        },
+        .{
+            .what = "... whatever `align-self` says",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><div t=a style="align-self:start;height:stretch">AA BB</div><div t=b>B</div></div>
+            ,
+            .browser = "g=0,0,400,90 | a=0,0,200,80 | b=0,80,200,10",
+        },
+        .{
+            .what = "no wider than the area",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><div t=a style="width:300px;max-width:stretch">AA BB</div><div t=b>B</div></div>
+            ,
+            .browser = "g=0,0,400,90 | a=0,0,200,80 | b=0,80,200,10",
+        },
+        .{
+            .what = "a picture that is as wide as the area, less its margins, and as high as its ratio says",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><canvas t=a width=40 height=20 style="width:stretch;margin:5px 10px"></canvas><div t=b>B</div></div>
+            ,
+            .browser = "g=0,0,400,90 | a=10,5,180,90 | b=0,80,200,10",
+        },
+        .{
+            .what = "a row that has its height from the item",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:1fr 1fr"><div t=a style="height:stretch;margin:5px 10px;padding:3px;border:1px solid">AA BB</div><div t=b>B</div></div>
+            ,
+            .browser = "g=0,0,400,28 | a=10,5,180,18 | b=200,0,200,28",
+        },
+        .{
+            .what = "where nothing says how high the area is there is no largest height",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:auto;justify-content:start"><div t=a style="height:200px;max-height:stretch">AA BB</div><div t=b>B</div></div>
+            ,
+            .browser = "g=0,0,400,210 | a=0,0,50,200 | b=0,200,50,10",
+        },
+        .{
+            .what = "at the top of a row that has its height from what is in it",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto 1fr;height:120px"><div t=a style="align-self:start;height:stretch">AA BB</div><div t=b>B</div></div>
+            ,
+            .browser = "g=0,0,400,120 | a=0,0,390,10 | b=390,0,10,10",
+        },
+    });
+}
