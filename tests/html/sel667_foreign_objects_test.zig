@@ -76,9 +76,9 @@ test "a foreignObject that comes to a drawing after other elements has what is i
 }
 
 fn seen() !void {
-    try answers("foreignSeen()", "svg false, g true, foreignObject true, div false, span true");
+    try answers("foreignSeen()", "svg false, g true, foreignObject true, div false, span true 10, table true 10, contents true, flex false");
 }
 
-test "an svg element with `content-visibility: hidden` skips what is in its foreignObjects; nothing in a drawing skips anything" {
+test "an svg element with `content-visibility: hidden` skips what is in it; nothing in a drawing skips anything, nor does an inline box or a table" {
     try helpers.onFreshThread(seen);
 }

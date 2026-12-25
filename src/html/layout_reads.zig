@@ -890,13 +890,15 @@ const Drawings = struct {
         if (inside.node != inside.drawing.svg) return null;
         const one = try self.asked.addOne(self.allocator);
         one.* = .{ .svg = element };
+        const held = (try dom.style.engine.computedStyle(element, null)) orelse return one;
+        defer held.release();
+        one.is_hit = held.style.keyword(.visibility) == .visible and (self.targets == .all or held.style.keyword(.pointer_events) != .none);
+        // (What it skips is not seen: CSS Contain 2 4.)
+        if (dom.style.content_visibility.contentsSkipped(element, held.style)) return one;
         try inside.drawing.elementsAt(self.allocator, self.x, self.y, switch (self.targets) {
             .pointer => .pointer,
             .all => .all,
         }, &one.found);
-        const held = (try dom.style.engine.computedStyle(element, null)) orelse return one;
-        defer held.release();
-        one.is_hit = held.style.keyword(.visibility) == .visible and (self.targets == .all or held.style.keyword(.pointer_events) != .none);
         return one;
     }
 };

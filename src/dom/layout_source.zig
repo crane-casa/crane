@@ -46,6 +46,7 @@ const slots = @import("slot_helpers.zig");
 const retarget = @import("retarget.zig");
 const style_engine = @import("style/engine.zig");
 const style_hooks = @import("style/hooks.zig");
+const content_visibility = @import("style/content_visibility.zig");
 const element_style = @import("style/element_style.zig");
 const held_style = @import("style/held_style.zig");
 const script_timing = @import("script_timing.zig");
@@ -928,10 +929,9 @@ fn kind(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutNodeKi
 /// children: dom.details_contents.)
 pub fn skipsContents(element: *Instance, node: *const NodeBase, computed: *const ComputedStyle) bool {
     const read: Read = .{ .style = computed };
-    const data = element_data.ofNode(node) orelse return read.keyword(.content_visibility) == .hidden;
-    // (Nothing in a drawing skips its contents: content_visibility.applies.)
+    if (content_visibility.contentsSkipped(element, computed)) return true;
+    const data = element_data.ofNode(node) orelse return false;
     if (data.name.namespace == .svg) return data.name.is(.svg, "svg");
-    if (read.keyword(.content_visibility) == .hidden) return true;
     if (data.name.is(.html, "select")) return read.keyword(.appearance) != .base_select;
     if (data.name.is(.html, "object")) return !embedded_rendering.representsNestedContent(element);
     inline for (.{ "video", "audio", "canvas", "iframe", "embed", "textarea", "meter", "progress" }) |replaced| if (data.name.is(.html, replaced)) return true;
@@ -1223,6 +1223,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     out.preserves_3d = effects.preserves_3d and out.overflow_x == .visible and out.overflow_y == .visible and !out.paint_containment;
     out.hides_back = effects.hides_back;
     out.clip_path = effects.clips;
+    if (out.content_visibility_hidden and resolved.pseudo == .none and !content_visibility.applies(resolved.node, held.style.display())) skipsNothing(out);
     if (resolved.pseudo == .none and isForeignObject(resolved.node)) asForeign(out);
     return true;
 }
@@ -1351,9 +1352,13 @@ fn asForeign(out: *LayoutStyle) void {
     out.preserves_3d = false;
     out.hides_back = false;
     out.clip_path = false;
-    // It is no size container, skips nothing (content_visibility.applies), and has no containment by that.
+    // (It is no size container.)
     out.size_container = false;
-    if (!out.content_visibility_hidden) return;
+}
+
+/// `out`, of an element on which `content-visibility: hidden` has no effect
+/// (content_visibility.applies): it skips nothing, and has no containment by that.
+fn skipsNothing(out: *LayoutStyle) void {
     out.content_visibility_hidden = false;
     out.size_containment = .none;
     out.paint_containment = false;

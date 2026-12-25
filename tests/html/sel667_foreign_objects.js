@@ -99,6 +99,8 @@ globalThis.foreignRows = [
     'f 0 0 0 0, d 0 0 0 0 (0 0 0 0 null); s'],
   ['', `<svg id=s width=200 height=100 style="content-visibility: hidden"><foreignObject id=f x=10 y=20 width=100 height=50>${D('')}</foreignObject></svg>`, [[15, 25]],
     'f 10 20 100 50, d 10 20 100 20 (0 0 100 20 f); s'],
+  ['', `<svg id=s width=200 height=100 style="content-visibility: hidden"><rect id=r width=50 height=50 /></svg>`, [[15, 25]],
+    'r 0 0 50 50; s'],
   ['', `<svg id=s width=200 height=100><g style="content-visibility: hidden"><foreignObject id=f x=10 y=20 width=100 height=50 style="content-visibility: hidden">${D('')}</foreignObject></g></svg>`, [[15, 25]],
     'f 10 20 100 50, d 10 20 100 20 (0 0 100 20 f); d>f>s'],
   ['', `<svg id=s width=200 height=100><foreignObject id=f x=10 y=20 width=100 height=50 style="display: inline">${D('')}</foreignObject></svg>`, [[15, 25]],
@@ -154,12 +156,14 @@ globalThis.foreignLate = () => {
   shapes(3); read(first); read(one(g)); shapes(1); shapes(1); read(first); read(one(g)); g.lastChild.remove(); g.lastChild.remove(); read(first); read(one(g));
   at.remove(); return said.join(' ');
 };
-// Whether what is in an element is seen, by checkVisibility(), where it has `content-visibility: hidden`: an svg element skips its contents, and nothing in a drawing does, nor an inline box.
+// Whether what is in an element is seen, by checkVisibility(), and how wide it is there, where it has `content-visibility: hidden`: an svg element skips its
+// contents, and nothing in a drawing does, nor an inline box, a table or an element with no box of its own.
 globalThis.foreignSeen = () => {
   const at = document.createElement('div'); document.body.prepend(at); const H = 'style="content-visibility: hidden"', said = [];
   for (const [name, html] of [['svg', `<svg ${H}><foreignObject width=50 height=20><b>x</b></foreignObject></svg>`], ['g', `<svg><g ${H}><foreignObject width=50 height=20><b>x</b></foreignObject></g></svg>`],
-    ['foreignObject', `<svg><foreignObject width=50 height=20 ${H}><b>x</b></foreignObject></svg>`], ['div', `<div ${H}><b>x</b></div>`], ['span', `<span ${H}><b>x</b></span>`]]) {
-    at.innerHTML = html; said.push(`${name} ${at.querySelector('b').checkVisibility()}`);
+    ['foreignObject', `<svg><foreignObject width=50 height=20 ${H}><b>x</b></foreignObject></svg>`], ['div', `<div ${H}><b>x</b></div>`], ['span', `<span ${H}><b>x</b></span>`], ['table', `<div style="display: table; content-visibility: hidden"><b>x</b></div>`], ['contents', `<div style="display: contents; content-visibility: hidden"><b>x</b></div>`], ['flex', `<div style="display: flex; content-visibility: hidden"><b>x</b></div>`]]) {
+    at.innerHTML = html; const b = at.querySelector('b'); b.style.cssText = 'display: inline-block; width: 10px; height: 10px'; const wide = at.firstChild.getClientRects().length ? at.firstChild.getBoundingClientRect().width : 0;
+    said.push(`${name} ${b.checkVisibility()}${['span', 'table'].includes(name) ? ' ' + wide : ''}`);
   }
   at.remove(); return said.join(', ');
 };
