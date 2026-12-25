@@ -19,7 +19,11 @@ const page = "<!doctype html><script src=/asks.js></script><body>";
 const web = [_]http.Route{
     .{ .path = "/page", .content_type = "text/html", .body = page },
     .{ .path = "/asks.js", .content_type = "text/javascript", .body = asks },
+    .{ .path = "/shared.js", .content_type = "text/javascript", .body = "onconnect = event => { const port = event.ports[0]; port.onmessage = asked => fetches(asked.data).then(said => port.postMessage(said)); };" ++ fetches },
+    .{ .path = "/service.js", .content_type = "text/javascript", .body = "onmessage = asked => asked.waitUntil(fetches(asked.data).then(said => asked.source.postMessage(said)));" ++ fetches },
 };
+/// What a worker answers for a url: whether it got it, and what it is told of the permission.
+const fetches = "const fetches = async url => { const query = navigator.permissions.query({name: 'loopback-network'}); return await fetch(url).then(() => 'yes', () => 'no') + ' ' + (await query).state; };";
 const here = [_]http.Route{
     .{ .path = "/data", .body = "a secret", .cache_control = "no-store", .headers = cors },
     .{ .path = "/image", .content_type = "image/svg+xml", .body = "<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/>", .cache_control = "no-store" },
@@ -59,6 +63,11 @@ const asks =
     \\  addEventListener('message', event => { if (event.source === f.contentWindow) done(event.data); }, {once: true});
     \\  document.body.append(f);
     \\});
+    \\const ofShared = base => new Promise((done, no) => { const w = new SharedWorker('/shared.js'); w.onerror = no; w.port.onmessage = event => done(event.data); w.port.postMessage(base + '/data'); });
+    \\const ofService = async base => {
+    \\  await navigator.serviceWorker.register('/service.js'); const { active } = await navigator.serviceWorker.ready;
+    \\  return new Promise(done => { navigator.serviceWorker.onmessage = event => done(event.data); active.postMessage(base + '/data'); });
+    \\};
     \\if (self !== top) addEventListener('message', async event => parent.postMessage(await eval(event.data), '*'));
 ;
 const refused = "fetch TypeError, opaque TypeError, xhr no, worker no, image no, script no";
@@ -95,9 +104,13 @@ const Web = struct {
     }
 
     fn say(self: *Web, name: []const u8, state: permissions.PermissionState) !void {
+        return self.sayOf("http://shop.localhost", name, state);
+    }
+
+    fn sayOf(self: *Web, origin: []const u8, name: []const u8, state: permissions.PermissionState) !void {
         const store = try self.browser.getRealm().?.browser_scope.?.of(permissions.BrowserStore);
         const named = permissions.PermissionName.fromString(name) orelse return error.NoSuchPermission;
-        const changed = try store.set("http://shop.localhost", .simple(named), state);
+        const changed = try store.set(origin, .simple(named), state);
         changed.release();
     }
 
@@ -195,6 +208,26 @@ fn ofFrames() !void {
 
 test "a frame of another site has the page's permission only where the page allows it" {
     try helpers.onFreshThread(ofFrames);
+}
+
+fn ofItsWorkers() !void {
+    var it: Web = undefined;
+    try it.open("http://shop.localhost/page");
+    defer it.close();
+    const both = "return await ofShared(base) + ', ' + await ofService(base);";
+    try it.expect(both, "no prompt, no prompt");
+    try it.expectHeard("");
+    try it.say("loopback-network", .granted);
+    try it.expect(both, "yes granted, yes granted");
+    try it.expectHeard("/data 2");
+    // The site of a frame has it as a site of its own, and not in here.
+    try it.sayOf("http://ads.localhost", "loopback-network", .granted);
+    try it.expect("return inFrame('http://ads.localhost/page', 'loopback-network', \"ofShared('\" + base + \"')\");", "no prompt");
+    try it.expectHeard("");
+}
+
+test "a shared and a service worker have the permission of their site" {
+    try helpers.onFreshThread(ofItsWorkers);
 }
 
 fn notOfThePublicWeb() !void {
