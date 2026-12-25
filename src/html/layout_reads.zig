@@ -157,7 +157,7 @@ fn placeOf(svg: *runtime.Instance, allocator: std.mem.Allocator) std.mem.Allocat
     return .{ .x = rects[0].x + box.border[3] + box.padding[3], .y = rects[0].y + box.border[0] + box.padding[0], .width = box.content.width, .height = box.content.height };
 }
 
-const drawing_host: dom.svg_geometry.Host = .{ .prefersLanguage = &prefersLanguage, .measureText = &measureText };
+const drawing_host: dom.svg_geometry.Host = .{ .measureText = &measureText };
 
 /// How far the letters of a style go (protocol 6.9 measureText), in the Browser of `svg`. Null with no renderer.
 fn measureText(svg: *runtime.Instance, style: *const platform.LayoutStyle, text: []const u8, advances: []f64) ?platform.TextMeasure {
@@ -169,13 +169,13 @@ fn measureText(svg: *runtime.Instance, style: *const platform.LayoutStyle, text:
 }
 
 /// SVG 2 5.6.5, "to evaluate the systemLanguage attribute", steps 4 to 6 for
-/// one of its tags: "if tag is an ASCII case-insensitive match for user-lang",
+/// one of its tags (dom.svg_conditions): "if tag is an ASCII case-insensitive match for user-lang",
 /// or "if user-lang is an ASCII case-insensitive prefix of tag and the code
 /// point in tag immediately following the prefix is U+002D HYPHEN-MINUS".
-fn prefersLanguage(svg: *runtime.Instance, tag: []const u8) bool {
-    const allocator = svg.ctx.allocator;
+pub fn prefersLanguage(element: *runtime.Instance, tag: []const u8) bool {
+    const allocator = element.ctx.allocator;
     var list = languages: {
-        if (navigator_reports.tabOverrides(svg.ctx)) |overrides| {
+        if (navigator_reports.tabOverrides(element.ctx)) |overrides| {
             if (overrides.languages(allocator) catch null) |list| break :languages list;
         }
         break :languages host_overrides.platformLanguages(allocator) catch return false;
