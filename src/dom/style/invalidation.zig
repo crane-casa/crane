@@ -599,6 +599,10 @@ pub const Features = struct {
     /// (`invalidateRuleSubjects`, Blink's StyleEngine::
     /// InvalidateForRuleSetChanges).
     rule_subjects: Subjects = .{},
+    /// For a rule whose subject names nothing, as in `#banner *`, a name of the
+    /// nearest compound that the subject is in (`nearestAround`): it is for what is
+    /// in those elements. Whole where no such compound names anything.
+    rule_roots: Subjects = .{},
     collect_rule_subjects: bool = false,
     /// Some selector has a ::part(): it styles elements of a shadow tree
     /// that carry none of its subject compound's names.
@@ -797,6 +801,7 @@ pub const Features = struct {
         self.descendant_sets.deinit(self.allocator);
         self.has_subjects.keys.deinit(self.allocator);
         self.rule_subjects.keys.deinit(self.allocator);
+        self.rule_roots.keys.deinit(self.allocator);
         self.positional_subjects.keys.deinit(self.allocator);
         self.first_child_subjects.keys.deinit(self.allocator);
         self.last_child_subjects.keys.deinit(self.allocator);
@@ -840,7 +845,7 @@ pub const Features = struct {
             self.subject = if (of_part and !hasPseudoElement(&rule.complex.compound, "slotted")) try self.keysOf(.attribute, "part") else try self.subjectOf(&rule.complex.compound);
             self.rule = .of(contents, rule);
             if (self.collect_rule_subjects) switch (ofScope(&rule.complex.compound)) {
-                .element => try self.addSubject(&self.rule_subjects),
+                .element => if (self.subject == .whole) try self.addSubjectTo(&self.rule_roots, try self.nearestAround(rule.complex)) else try self.addSubject(&self.rule_subjects),
                 .host => self.host_subject = true,
                 .slotted => self.slotted_subject = true,
             };
@@ -1306,6 +1311,22 @@ pub const Features = struct {
                 set.kinds.include(key);
             },
         }
+    }
+
+    /// The subject feature of the nearest compound of `complex` that names something
+    /// and that an element of its subject is in: one before a descendant or a child
+    /// combinator. (One before a sibling combinator is beside it, and what that one is
+    /// in the subject is in as well.) Blink has the subtree of a name for these
+    /// (InvalidationSet::SetWholeSubtreeInvalid).
+    fn nearestAround(self: *Features, complex: *const selector.ComplexSelector) Allocator.Error!Subject {
+        for (complex.combinators) |*pair| switch (pair.combinator) {
+            .Descendant, .Child => {
+                const names = try self.subjectOf(&pair.compound);
+                if (names != .whole) return names;
+            },
+            .NextSibling, .SubsequentSibling => {},
+        };
+        return .whole;
     }
 
     /// The subject feature of a rule whose subject compound is `compound`
@@ -3061,13 +3082,14 @@ pub fn adoptionHandled(node: *NodeBase, document: *runtime.Instance) void {
 /// `sheets` the added and the removed ones, no global rule among them):
 /// the elements of the document tree that carry one of those rules'
 /// subject features, each as a subject - its pseudo-elements with it, its
-/// children following through its serial - as Blink's StyleEngine::
+/// children following through its serial - and all that is in an element that
+/// carries a name of the rule's where its subject names nothing, as Blink's StyleEngine::
 /// InvalidateForRuleSetChanges schedules the changed rule sets' invalidation
 /// sets on the document (core/css/style_engine.cc; read for the design).
 /// The document tree only: its sheets' selectors match nothing in a shadow
 /// tree but through ::part(), which reaches elements that carry none of the
-/// subject's names. False when the rules reach what a subject cannot name -
-/// a subject that names nothing (`*`, a pseudo-class alone), ::part(), an
+/// subject's names. False when the rules reach what no name of theirs says -
+/// one that names nothing (`*`, a pseudo-class alone), ::part(), an
 /// unresolved `&`, an @scope - or a mark cannot be made: every cached style
 /// is keyed again.
 pub fn invalidateRuleSubjects(allocator: Allocator, document: *NodeBase, sheets: []const *const sheet_mod.Contents) bool {
@@ -3077,28 +3099,72 @@ pub fn invalidateRuleSubjects(allocator: Allocator, document: *NodeBase, sheets:
         if (contents.scopes.items.len != 0) return false;
         features.addContents(contents) catch return false;
     }
-    if (features.opaque_selector or features.uses_part or features.rule_subjects.whole) return false;
-    if (features.rule_subjects.keys.count() == 0) return true;
-    const sets = [_]*const Subjects{&features.rule_subjects};
-    const probe: Probe = .of(&sets);
-    const uses = document.documentBitsConst().use_trees_seen;
-    var at: ?*NodeBase = document.firstChild();
-    while (at) |node| : (at = nextInLightTree(node, document)) {
+    if (features.opaque_selector or features.uses_part or features.rule_subjects.whole or features.rule_roots.whole) return false;
+    return invalidateCarriers(&features, document, document.documentBitsConst().use_trees_seen);
+}
+
+/// Of the light tree of `top`, a document or a shadow root: the elements that carry a
+/// name of `features.rule_subjects`, and all in one that carries a name of
+/// `features.rule_roots`. `uses`: the document may have use elements. False when a mark
+/// cannot be made.
+fn invalidateCarriers(features: *const Features, top: *NodeBase, uses: bool) bool {
+    if (features.rule_subjects.keys.count() == 0 and features.rule_roots.keys.count() == 0) return true;
+    const subjects: Probe = .of(&.{&features.rule_subjects});
+    const roots: Probe = .of(&.{&features.rule_roots});
+    // The node behind the element that the walk is in, whose names say all that is in it.
+    var in_root = false;
+    var behind: ?*NodeBase = null;
+    var at: ?*NodeBase = top.firstChild();
+    while (at) |node| : (at = nextInLightTree(node, top)) {
+        if (in_root and node == behind) in_root = false;
         if (node.node_type != NodeBase.ELEMENT_NODE) continue;
         // The instances that a use element shows are in a shadow tree of its own,
         // and matched by the sheets of the tree that their originals are in.
         if (uses and node.is_shadow_host) if (@import("../tree_helpers.zig").shadowRootForHost(node)) |shadow| {
             if (@import("../svg_use_shadow.zig").ruleSourceOf(shadow) != null and !invalidateTree(shadow)) return false;
         };
-        if (!probe.carriedBy(node)) continue;
-        if (!invalidate(node, true)) return false;
+        if ((in_root or subjects.carriedBy(node)) and !invalidate(node, true)) return false;
+        if (!in_root and features.rule_roots.keys.count() != 0 and roots.carriedBy(node)) {
+            in_root = true;
+            behind = nextBehind(node, top);
+        }
     }
     return true;
 }
 
+/// The elements of the document whose own node is `document`, and of its shadow trees, whose animations, or those of their pseudo-elements, have a name of the
+/// @keyframes in `sheets`: which rule a name finds is another now. False when a mark cannot be made. (An element that has no style yet finds it when it gets one.)
+pub fn invalidateNaming(document: *NodeBase, sheets: []const *const sheet_mod.Contents) bool {
+    var walk: @import("../tree_helpers.zig").ShadowIncludingWalk = .init(document);
+    while (walk.next()) |node| {
+        if (node.node_type != NodeBase.ELEMENT_NODE or !node.child_facts.styled) continue;
+        const state = element_style.existingOfNode(node) orelse continue;
+        const own = if (state.cached) |*cached| cached else continue;
+        const names = namesKeyframesOf(own, sheets) or for (state.pseudo.items) |*pseudo| {
+            if (namesKeyframesOf(&pseudo.cached, sheets)) break true;
+        } else false;
+        if (names and !invalidate(node, true)) return false;
+    }
+    return true;
+}
+
+fn namesKeyframesOf(cached: *const element_style.Cached, sheets: []const *const sheet_mod.Contents) bool {
+    // (What an effect puts on the element has no part in it: CSS Animations 1 4.2.)
+    const names = (cached.base orelse cached.style).get(.animation_name);
+    if (names != .animation_list) return false;
+    for (names.animation_list.items.items) |item| if (item == .name) {
+        for (sheets) |contents| for (contents.keyframes_rules.items) |entry| if (std.mem.eql(u8, entry.rule.prelude, item.name)) return true;
+    };
+    return false;
+}
+
 /// The node after `node` in `root`'s light subtree, in tree order.
 fn nextInLightTree(node: *NodeBase, root: *NodeBase) ?*NodeBase {
-    if (node.firstChild()) |child| return child;
+    return node.firstChild() orelse nextBehind(node, root);
+}
+
+/// The first node after `node` in `root`'s light subtree that is not in `node`.
+fn nextBehind(node: *NodeBase, root: *NodeBase) ?*NodeBase {
     var up: *NodeBase = node;
     while (up != root) {
         if (up.next_sibling) |next| return next;
@@ -3144,18 +3210,10 @@ pub fn invalidateScopeSubjects(allocator: Allocator, root: *NodeBase, sheets: []
         if (contents.scopes.items.len != 0) return invalidateShadowScope(root);
         features.addContents(contents) catch return invalidateShadowScope(root);
     }
-    if (features.opaque_selector or features.uses_part or features.rule_subjects.whole) return invalidateShadowScope(root);
+    if (features.opaque_selector or features.uses_part or features.rule_subjects.whole or features.rule_roots.whole) return invalidateShadowScope(root);
     if (features.host_subject and !invalidate(host, false)) return false;
     if (features.slotted_subject and !invalidateSlotted(host, 0)) return false;
-    if (features.rule_subjects.keys.count() == 0) return true;
-    const sets = [_]*const Subjects{&features.rule_subjects};
-    const probe: Probe = .of(&sets);
-    at = root.firstChild();
-    while (at) |node| : (at = nextInLightTree(node, root)) {
-        if (node.node_type != NodeBase.ELEMENT_NODE or !probe.carriedBy(node)) continue;
-        if (!invalidate(node, true)) return false;
-    }
-    return true;
+    return invalidateCarriers(&features, root, false);
 }
 
 /// What ::slotted() of the tree of `host` names: the host's children, and where one

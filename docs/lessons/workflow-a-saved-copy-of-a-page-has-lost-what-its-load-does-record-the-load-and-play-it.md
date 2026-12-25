@@ -10,8 +10,9 @@
 **Fix**:
 
 1. Load the page once in Chrome over the DevTools pipe with `Fetch.enable` at the response stage, in every frame and worker (`Target.setAutoAttach`), and save each answer's status, headers and body. Once, since sites answer a second load with another page or a wall.
-2. Serve the record from a small proxy with a certificate made for the run. Chrome takes `--proxy-server` and `--ignore-certificate-errors`, Crane `--proxy-server` and `--accept-insecure-certs`. The same address asked again gets its answers in their order; what is not in the record gets 404 and a line in a log, which has to stay short.
+2. Serve the record from a small proxy with a certificate made for the run, by SOCKS5: the answer to an HTTP proxy's CONNECT is HTTP too, and Crane took it for the site's own (GitHub #1288). Chrome takes `--proxy-server` and `--ignore-certificate-errors`, Crane `--proxy-server` and `--accept-insecure-certs`. The same address asked again gets its answers in their order; what is not in the record gets 404 and a line in a log, which has to stay short.
 3. Send `Runtime.evaluate` of `1 + 1` every 20 ms from the navigation on. Keep the longest waits and when each began, beside `load` and `DOMContentLoaded`, for both browsers.
-4. Record cycles, not instructions, of the page's thread meanwhile: a walk over memory that is not in the cache is worse than its instructions say. Then ask who calls the function at the top.
+4. Before any figure, compare what both browsers asked the proxy for, and how many elements each has at the end. A script that never came makes a load fast: behind the HTTP proxy Crane asked for 83 addresses where Chrome asked for 187, and its `load` came as early as Chrome's.
+5. Record cycles, not instructions, of the page's thread meanwhile: a walk over memory that is not in the cache is worse than its instructions say. Then ask who calls the function at the top.
 
 **Takeaway**: **When a real page is slow and its copy is not, what is left is in what the page does, not in what it is. Record one load, play it back, and profile the thread while a client waits.**
