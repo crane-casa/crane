@@ -104,7 +104,7 @@ const Trial = struct {
         if (self.scenario == .failed or self.scenario == .absent) {
             try std.testing.expect(timer.entry == null);
             try std.testing.expect(!timeline.resource.full_event_pending);
-            try std.testing.expectEqual(@as(usize, 1), timeline.resource.secondary_buffer.items.len);
+            try std.testing.expectEqual(@as(usize, 1), timeline.resource.secondary_buffer.len());
             return;
         }
         try std.testing.expectEqual(@as(usize, 1), timer.arms);
@@ -113,7 +113,7 @@ const Trial = struct {
         try engine.runInRealm(realm, Fixture.add, &fixture);
         try fixture.result;
         try std.testing.expectEqual(@as(usize, 1), timer.arms);
-        try std.testing.expectEqual(@as(usize, 2), timeline.resource.secondary_buffer.items.len);
+        try std.testing.expectEqual(@as(usize, 2), timeline.resource.secondary_buffer.len());
         if (self.scenario == .drop) {
             timer.drop();
             try std.testing.expect(!timeline.resource.full_event_pending);
@@ -122,7 +122,7 @@ const Trial = struct {
             timer.run();
             try std.testing.expect(!timeline.resource.full_event_pending);
             try std.testing.expectEqual(@as(usize, 2), timeline.resource.current_size);
-            try std.testing.expectEqual(@as(usize, 0), timeline.resource.secondary_buffer.items.len);
+            try std.testing.expectEqual(@as(usize, 0), timeline.resource.secondary_buffer.len());
             try page.runScript("if (bufferEvents !== 1) throw Error('wrong event count')");
         }
         timing.setResourceTimingBufferSize(timeline, 0);
@@ -245,14 +245,14 @@ const CacheTrial = struct {
         };
         realm.timer = timer.interface();
         // Native reports can arrive while a page is kept. No script is run
-        // in the cached realm: only entry creation and its traced edges.
+        // in the cached realm: only entry creation and its holds.
         var fixture: Fixture = .{ .realm = realm, .timeline = timeline };
         for (0..2) |_| {
             try engine.runInRealm(realm, Fixture.add, &fixture);
             try fixture.result;
         }
         try std.testing.expectEqual(@as(usize, 1), timer.arms);
-        try std.testing.expectEqual(@as(usize, 2), timeline.resource.secondary_buffer.items.len);
+        try std.testing.expectEqual(@as(usize, 2), timeline.resource.secondary_buffer.len());
         if (self.scenario == .gone) {
             dom.bfcache.evict(window, null);
             _ = try browser.runEventLoopBlocking(10);
