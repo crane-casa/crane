@@ -244,6 +244,7 @@ test "an inline classic script block is a classic-script script at character 0, 
     try browser.navigateWithOptions(page_url, .window, .{ .skip_load = true });
     const context = browser.current_context orelse return error.NoPage;
     // One block alone: a machine that does not run the test for 5 ms lists any other too (GitHub #1451).
+    // wall-clock: lower bound: a frame is reported when it took 50 ms (Long Animation Frames 3.2.1), so this one takes them.
     try context.loadHTML("<!doctype html><script>for (const t = performance.now(); performance.now() - t < 60;) {} globalThis.done = true;</script>", .{ .base_url = page_url });
     while (!try truthy(browser, "globalThis.done")) try loop_settle.settle(browser);
     try loop_settle.settle(browser);
