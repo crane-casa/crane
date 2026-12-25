@@ -19,8 +19,8 @@ const disable = "Emulation.setScriptExecutionDisabled";
 /// A page that counts how often each kind of its callbacks runs (`n`): what a click, a
 /// timer, a frame, a message, a mutation and the rest call. `poke()` gives cause for each
 /// that needs one, and `went(before, kinds)` says which ran since `before`, once `kinds`
-/// have. The idle callback has a timeout: a slow machine has no idle moment between the
-/// page's timers, and nobody promises one (GitHub #1365).
+/// have. The idle callback has a timeout: with timers of 5 ms a page is never idle in a
+/// thread-checked build on a machine at work (GitHub #1365).
 const live =
     \\<!doctype html><title>live</title><body><button id=b onclick="n.attribute++">b</button><div id=box style="width: 10px; height: 10px">x</div><noscript><p id=n>no</p></noscript><iframe src=/frame></iframe>
     \\<style>@media (scripting: none) { #box { color: rgb(1, 1, 1) } } @media (scripting: enabled) { #box { color: rgb(2, 2, 2) } }</style>
