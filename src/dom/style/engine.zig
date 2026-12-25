@@ -233,6 +233,10 @@ const Scope = struct {
     /// None, where it has some and all are disabled or for other media.
     sheets: std.ArrayList(ActiveSheet) = .empty,
     watched: Watches = .{},
+    /// The path that its elements' are below, of the memo's `run`
+    /// (`treePath`); `unknown` before one was asked for.
+    path: match_sharing.Path = match_sharing.unknown,
+    path_run: u32 = 0,
 
     fn deinit(self: *Scope, allocator: Allocator) void {
         freeSheets(allocator, &self.sheets);
@@ -696,8 +700,8 @@ pub const StyleEngine = struct {
         /// others have too does not.
         blocks_epoch: u64 = 0,
         /// Moves at every build of the active sheets that gave the document's own tree
-        /// others, or other rules: what was read of its selectors is of that build
-        /// (`mentionsEpoch`).
+        /// others, or any tree's sheet other rules: what was read of their selectors
+        /// is of that build (`mentionsEpoch`).
         own_epoch: u64 = 0,
         /// The document's face set: each unconditional @font-face of the
         /// active sheets by key (`faceKey`: family, src and every
@@ -1333,7 +1337,8 @@ pub const StyleEngine = struct {
         return self.generation +% epoch;
     }
 
-    /// What the names in the document's own sheets are kept by (`Rare.mentions`).
+    /// What the names in the sheets are kept by (`Rare.mentions`), and the
+    /// answers of their rules (`Rare.paths`).
     fn mentionsEpoch(self: *const StyleEngine) u64 {
         return self.rulesEpoch() +% if (self.rare) |rare| rare.own_epoch else 0;
     }
@@ -2318,7 +2323,9 @@ pub const StyleEngine = struct {
             self.stylesStand();
             break :stands true;
         };
-        if (own_moved) rare.own_epoch +%= 1;
+        // (A sheet whose rules were edited has another index of them, where its
+        // rules are only more: what was read of the old one is not of that.)
+        if (own_moved or edited.list.items.len != 0) rare.own_epoch +%= 1;
         var rules_go = edited.blocks_go;
         for ([_][]const TreeChange{ trees.items, own[0..@intFromBool(own_moved)] }) |changes| {
             for (changes) |*tree| {
@@ -3389,6 +3396,8 @@ const Sharing = struct {
     /// What the paths are made by.
     mentions: *match_sharing.Mentions,
     path: match_sharing.Path,
+    /// The root of the element's tree: the document, or a shadow root.
+    root: *NodeBase,
     mode: match_sharing.Mode,
 };
 
@@ -4871,8 +4880,9 @@ const LineageState = struct {
     /// what is in it with it (`told_alone`).
     came: bool = false,
     /// The entry's path in the reader's memo, once an element below it asked
-    /// (`memoPath`).
+    /// (`memoPath`), and the root of its tree.
     path: match_sharing.Path = match_sharing.unknown,
+    root: ?*NodeBase = null,
 };
 
 /// The root element's metrics root-relative lengths read (Values 4 6.1.1).
@@ -5389,6 +5399,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
         const animated = animation_reader.component(e, null);
         const is_focused_now = res.isFocused(e, entry.node);
         var path: match_sharing.Path = match_sharing.unknown;
+        var tree_root: ?*NodeBase = null;
         var came = false;
         const must_resolve = parent_volatile or blk: {
             const cached = if (state.cached) |*c| c else break :blk true;
@@ -5430,11 +5441,11 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
                 false;
             // The walk's repeated elements take an earlier one's match
             // (match_sharing): not an element whose own state a rule bucket
-            // reads: the focused one, a shadow host. Nor one that has its own of
+            // reads, the focused one. Nor one that has its own of
             // before (`takeKept`), and needs no path.
             if (reader) |r| if (engine.rare) |rare| if (!res.same_rules or !keepsMatchOf(rare, entry.node, engine.rulesEpoch())) {
-                const looks = rare.paths.looks() and !is_focused_now and !entry.node.is_shadow_host;
-                res.sharing = if (looks) try sharingOf(r, &res, entry.node, &path) else null;
+                const looks = rare.paths.looks() and !is_focused_now;
+                res.sharing = if (looks) try sharingOf(r, &res, entry.node, &path, &tree_root) else null;
                 // What is kept is what a match finds that has the filter of what
                 // is above: a rule that it rejects is not among it, and leaves no
                 // mark. (Above the element that a walk is at there is none.)
@@ -5610,6 +5621,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
                 .in_container = in_container or is_container,
                 .came = came,
                 .path = path,
+                .root = tree_root,
             });
         }
     }
@@ -5669,11 +5681,12 @@ fn hasInlineDeclarations(state: *const ElementStyle) bool {
 }
 
 /// The memo's part in the match of `node`, the element below the reader's
-/// last lineage entry; its path to `path_out`, for the entry it becomes.
+/// last lineage entry; its path to `path_out`, and the root of its tree to
+/// `root_out`, for the entry it becomes.
 /// Null while the walk is too short for what the sheets name (`Rare.mentions`)
 /// to be worth reading: an element for each thirty-two rules that were not read
 /// yet, of which one costs less than a hundredth of an element's match.
-fn sharingOf(reader: *TreeStyleReader, res: *const Resolution, node: *NodeBase, path_out: *match_sharing.Path) Error!?Sharing {
+fn sharingOf(reader: *TreeStyleReader, res: *const Resolution, node: *NodeBase, path_out: *match_sharing.Path, root_out: *?*NodeBase) Error!?Sharing {
     const rare = res.engine.rare orelse return null;
     if (rare.mentions == null or rare.mentions.?.epoch != res.engine.mentionsEpoch()) {
         const least = match_sharing.start_after + unreadRules(res) / 32;
@@ -5690,54 +5703,90 @@ fn sharingOf(reader: *TreeStyleReader, res: *const Resolution, node: *NodeBase, 
         for (reader.lineage.items) |*entry| entry.path = match_sharing.unknown;
         reader.run = memo.run;
     }
-    const above: ?usize = if (reader.lineage.items.len == 0) null else reader.lineage.items.len - 1;
     const known = memo.entries.items.len;
-    const path = try memoPath(reader, res, memo, &rare.mentions.?, above, node);
+    const place = try memoPath(reader.lineage.items, res, memo, &rare.mentions.?, node);
     if (builtin.mode == .debug) rare.made_paths += memo.entries.items.len - known;
-    path_out.* = path;
-    const mode = memo.modeOf(path) orelse return null;
-    return .{ .memo = memo, .allocator = res.engine.allocator, .mentions = &rare.mentions.?, .path = path, .mode = mode };
+    path_out.* = place.path;
+    root_out.* = place.root;
+    const mode = memo.modeOf(place.path) orelse return null;
+    return .{ .memo = memo, .allocator = res.engine.allocator, .mentions = &rare.mentions.?, .path = place.path, .root = place.root.?, .mode = mode };
 }
 
-/// `node`'s path below the reader's lineage entry `above` (null: `node` is
-/// the root element's), its ancestors' paths made on the way. An element
-/// whose flat parent is not its parent - in or under a shadow tree - has
-/// none, and nothing below it does.
-fn memoPath(reader: *TreeStyleReader, res: *const Resolution, memo: *match_sharing.Memo, mentions: *match_sharing.Mentions, above: ?usize, node: *NodeBase) Error!match_sharing.Path {
-    // The nearest ancestor whose path is known, and down from it.
-    var parent_path = match_sharing.document_path;
-    var from: usize = 0;
-    if (above) |last| {
-        var k = last + 1;
-        while (k > 0) {
-            k -= 1;
-            const known = reader.lineage.items[k].path;
-            if (known == match_sharing.unknown) continue;
-            parent_path = known;
-            from = k + 1;
-            break;
-        }
-        for (from..last + 1) |i| {
-            const entry = &reader.lineage.items[i];
-            parent_path = try pathBelow(res, memo, mentions, parent_path, if (i == 0) null else reader.lineage.items[i - 1].node, entry.node);
-            entry.path = parent_path;
-        }
+/// Where an element is as far as its rules can tell.
+const Place = struct {
+    path: match_sharing.Path,
+    /// The root of its tree: null where it has no path.
+    root: ?*NodeBase,
+
+    const nowhere: Place = .{ .path = match_sharing.untracked, .root = null };
+};
+
+/// The path of `node`, above whom the lineage is that of its flat tree, and
+/// the paths of those that have none yet, which are the last of them.
+fn memoPath(lineage: []LineageState, res: *const Resolution, memo: *match_sharing.Memo, mentions: *match_sharing.Mentions, node: *NodeBase) Error!Place {
+    var from = lineage.len;
+    while (from > 0 and lineage[from - 1].path == match_sharing.unknown) from -= 1;
+    for (lineage[from..], from..) |*entry, i| {
+        const place = try pathBelow(lineage[0..i], res, memo, mentions, entry.node);
+        entry.path = place.path;
+        entry.root = place.root;
     }
-    return pathBelow(res, memo, mentions, parent_path, if (above) |last| reader.lineage.items[last].node else null, node);
+    return pathBelow(lineage, res, memo, mentions, node);
 }
 
-/// The path of `node` below `flat_parent` (null: the document), whose path is
-/// `parent_path`.
-fn pathBelow(res: *const Resolution, memo: *match_sharing.Memo, mentions: *match_sharing.Mentions, parent_path: match_sharing.Path, flat_parent: ?*NodeBase, node: *NodeBase) Error!match_sharing.Path {
-    if (parent_path == match_sharing.untracked) return match_sharing.untracked;
-    const parent = node.parent_node orelse return match_sharing.untracked;
-    if (if (flat_parent) |expected| parent != expected else parent.node_type != NodeBase.DOCUMENT_NODE) return match_sharing.untracked;
-    const data = element_data.ofNode(node) orelse return match_sharing.untracked;
-    return memo.pathOf(res.engine.allocator, parent_path, data, mentions, res.active.quirks);
+/// The path of `node`: below its parent's, which is that of one of `above`, or
+/// the document's, or its shadow tree's (`treePath`). Its parent is the last of
+/// `above` but for an element in a slot, which the flat tree has below the slot:
+/// that one's is the host, further up. A selector goes from an element to its
+/// parent, not to its slot.
+fn pathBelow(above: []const LineageState, res: *const Resolution, memo: *match_sharing.Memo, mentions: *match_sharing.Mentions, node: *NodeBase) Error!Place {
+    const parent = node.parent_node orelse return .nowhere;
+    const below: Place = switch (parent.node_type) {
+        NodeBase.DOCUMENT_NODE => .{ .path = match_sharing.document_path, .root = parent },
+        NodeBase.ELEMENT_NODE => found: {
+            var i = above.len;
+            while (i > 0) {
+                i -= 1;
+                if (above[i].node == parent) break :found .{ .path = above[i].path, .root = above[i].root };
+            }
+            return .nowhere;
+        },
+        else => .{ .path = try treePath(res, memo, mentions, parent), .root = parent },
+    };
+    if (below.path == match_sharing.untracked) return .nowhere;
+    const data = element_data.ofNode(node) orelse return .nowhere;
+    const path = try memo.pathOf(res.engine.allocator, below.path, data, mentions, res.active.quirks);
+    return if (path == match_sharing.untracked) .nowhere else .{ .path = path, .root = below.root };
+}
+
+/// The path that the elements at the top of the shadow tree of `root` are
+/// below: that of its sheets, whichever tree has them. `untracked` for what is
+/// no shadow root, and for the instance of a use element, whose rules are another
+/// tree's (`collectMatchedWith`).
+fn treePath(res: *const Resolution, memo: *match_sharing.Memo, mentions: *match_sharing.Mentions, root: *NodeBase) Error!match_sharing.Path {
+    const allocator = res.engine.allocator;
+    const scope = res.active.scopeOf(root) orelse {
+        if (!isShadowRoot(root) or svg_use_shadow.ruleSourceOf(root) != null) return match_sharing.untracked;
+        return memo.treePath(allocator, mentions, &.{});
+    };
+    if (scope.path == match_sharing.unknown or scope.path_run != memo.run) {
+        var sheets: std.ArrayList(match_sharing.Memo.TreeSheet) = .empty;
+        defer sheets.deinit(allocator);
+        try sheets.ensureTotalCapacityPrecise(allocator, scope.sheets.items.len);
+        for (scope.sheets.items) |*sheet| {
+            var layers = std.hash.Wyhash.init(if (sheet.import_layer) |layer| @as(u64, layer) + 1 else 0);
+            layers.update(std.mem.sliceAsBytes(sheet.layer_order));
+            sheets.appendAssumeCapacity(.{ .contents = sheet.contents, .version = sheet.contents_version, .order = sheet.order_base, .layers = layers.final() });
+        }
+        scope.path = try memo.treePath(allocator, mentions, sheets.items);
+        scope.path_run = memo.run;
+    }
+    return scope.path;
 }
 
 /// The sheets an element of the document's own tree can be matched against:
-/// the user agent's, then the active ones.
+/// the user agent's, then the active ones. (A shadow tree's own are among the
+/// names once an element of such a tree has a path: `treePath`.)
 const ElementSheets = struct {
     res: *const Resolution,
     next_index: usize = 0,
@@ -8294,36 +8343,48 @@ noinline fn recordMatched(scratch: *KeyScratch, sharing: Sharing, res: *Resoluti
 /// collectMatched of an element whose path's answers are recorded: the
 /// declarations of the rules that matched on the path alone, and the others
 /// matched again, in the order a full match finds them, with its own hints
-/// between the user agent's rules and the author's; then those of its own
-/// style attribute.
+/// between the user agent's rules and the author's; then what other trees' rules
+/// say of it, and its own style attribute. The answers may be those of an element
+/// of another tree with the same sheets: they come from this one's here.
 noinline fn replayMatched(res: *Resolution, sharing: Sharing, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, reads: *selector_matching.StateReads) Error!void {
     const answers = sharing.memo.recorded(sharing.path);
     res.query_subject = .{ .node = node, .pseudo = false };
     res.smil_entry = null;
     res.smil_computed = false;
-    // An element with a path is in the document's own tree (`pathBelow`).
     const data = element_data.ofNode(node) orelse return;
-    const document = instance_bridge.getNodeBase(res.document) orelse return;
-    var replay: Replay = .{ .res = res, .answers = &answers, .document = document, .node = node, .reads = reads };
+    const root = sharing.root;
+    const own_scope = scopeSerial(root);
+    const depth: u16 = if (root.node_type == NodeBase.DOCUMENT_NODE) 0 else if (res.active.scopeOf(root)) |scope| scope.depth else shadowDepth(root);
+    var replay: Replay = .{ .res = res, .answers = &answers, .root = root, .node = node, .reads = reads };
+    const begin = res.matched.items.len;
     if (answers.hints.any()) {
         try replay.takeUpTo(answers.hints_at);
-        try appendHints(res, element, node, state, data, answers.hints, &.of(data, answers.hints), scopeSerial(document));
+        try appendHints(res, element, node, state, data, answers.hints, &.of(data, answers.hints), own_scope);
     }
     try replay.takeUpTo(answers.matched.len);
-    var generated: element_style.Generated = .{};
-    for (answers.generated) |step| {
-        const name = step.rule.pseudo.?;
-        if (generated.has(name)) continue;
-        if (step.retest) {
-            replay.noteRetest();
-            const matcher = replay.matcherOf() orelse return;
-            if (!matcher.isIn(node, step.rule.own_states) or !matcher.matchesCandidate(node, step.rule.complex, name)) continue;
+    if (depth != 0) for (res.matched.items[begin..]) |*declared| {
+        declared.source.tree_scope = .{ .serial = own_scope };
+        if (declared.source.origin == .author) declared.source.tree_depth = depth;
+    };
+    if (hasOtherTrees(node, root, data)) try matchFromOtherTrees(res, element, node, root, data, null, reads);
+    if (othersMayGenerate(node, root)) {
+        res.generated = .all;
+    } else {
+        var generated: element_style.Generated = .{};
+        for (answers.generated) |step| {
+            const name = step.rule.pseudo.?;
+            if (generated.has(name)) continue;
+            if (step.retest) {
+                replay.noteRetest();
+                const matcher = replay.matcherOf() orelse return;
+                if (!matcher.isIn(node, step.rule.own_states) or !matcher.matchesCandidate(node, step.rule.complex, name)) continue;
+            }
+            noteGenerated(&generated, name);
         }
-        noteGenerated(&generated, name);
+        res.generated = generated;
     }
-    res.generated = generated;
-    try appendStyleAttribute(res, element, data, state, res.active.quirks, 0, scopeSerial(document));
-    if (answers.hints.svg) try appendAnimated(res, element, 0, scopeSerial(document));
+    try appendStyleAttribute(res, element, data, state, res.active.quirks, depth, own_scope);
+    if (answers.hints.svg) try appendAnimated(res, element, depth, own_scope);
     if (builtin.mode == .debug) {
         if (res.engine.rare) |rare| rare.shared_matches += 1;
         try checkReplayed(res, element, node, state, reads);
@@ -8334,7 +8395,8 @@ noinline fn replayMatched(res: *Resolution, sharing: Sharing, element: *runtime.
 const Replay = struct {
     res: *Resolution,
     answers: *const match_sharing.Memo.Recorded,
-    document: *NodeBase,
+    /// The root of its tree.
+    root: *NodeBase,
     node: *NodeBase,
     reads: *selector_matching.StateReads,
     /// Made for the first rule to match again.
@@ -8352,7 +8414,7 @@ const Replay = struct {
     }
 
     fn matcherOf(self: *Replay) ?*selector_matching.StyleMatcher {
-        if (self.matcher == null) self.matcher = selector_matching.StyleMatcher.in(self.document, self.reads, self.res.has_cache) orelse return null;
+        if (self.matcher == null) self.matcher = selector_matching.StyleMatcher.in(self.root, self.reads, self.res.has_cache) orelse return null;
         return &self.matcher.?;
     }
 
@@ -8642,13 +8704,37 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
             .none => {},
         };
     }
+    if (hasOtherTrees(node, root, data)) try matchFromOtherTrees(res, element, node, root, data, pseudo, reads);
+
+    if (pseudo == null) try appendStyleAttribute(res, element, data, state, quirks, own_depth, own_scope);
+    res.smil_entry = null;
+    res.smil_computed = false;
+    if (hint_kinds.svg) try appendAnimated(res, element, own_depth, own_scope);
+    // The pseudo-elements with a box of their own a rule can match: the
+    // ones the step-16 update resolves without a read (Cached.generated).
+    if (pseudo == null) res.generated = try pseudoRulesFor(recording, res, &matcher, element, node, root, &keys, quirks);
+}
+
+/// Whether the rules of a tree beside `node`'s own may say something of it:
+/// those of its shadow tree, of a slot's that it is assigned to, or of one that
+/// it is a part in.
+inline fn hasOtherTrees(node: *const NodeBase, root: *NodeBase, data: element_data.View) bool {
+    if (node.is_shadow_host) return true;
+    if (node.parent_node) |parent| if (parent.is_shadow_host) return true;
+    return isShadowRoot(root) and data.findAttribute(null, "part") != null;
+}
+
+/// What those rules declare for it, after the rules of its own tree and before its
+/// style attribute. Nothing of it is its path's (match_sharing): each element
+/// is matched, whether its own tree's rules were or were taken.
+noinline fn matchFromOtherTrees(res: *Resolution, element: *runtime.Instance, node: *NodeBase, root: *NodeBase, data: element_data.View, pseudo: ?[]const u8, reads: *selector_matching.StateReads) Error!void {
     // A shadow host: its shadow tree's :host rules, the host featureless
     // there (3.1.1), in the shadow tree's - innermost - context.
     if (node.is_shadow_host) if (custom_elements.shadowRootOf(element)) |shadow| if (instance_bridge.getNodeBase(shadow)) |shadow_node| {
         if (res.active.scopeOf(shadow_node)) |scope| if (selector_matching.StyleMatcher.initForHost(element, shadow, reads, res.has_cache)) |host_matcher| {
             var m = host_matcher;
             for (scope.sheets.items) |*s| {
-                try matchHostRules(res, &m, element, s.contents, pseudo, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = innermost, .tree_scope = .{ .serial = scopeSerial(scope.ref.node) } }, s);
+                try matchHostRules(res, &m, element, s.contents, pseudo, .{ .origin = .author, .order = s.order_base, .tree_depth = innermost, .tree_scope = .{ .serial = scopeSerial(scope.ref.node) } }, s);
             }
         };
     };
@@ -8716,14 +8802,6 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
             part_root = host_root;
         }
     };
-
-    if (pseudo == null) try appendStyleAttribute(res, element, data, state, quirks, own_depth, own_scope);
-    res.smil_entry = null;
-    res.smil_computed = false;
-    if (hint_kinds.svg) try appendAnimated(res, element, own_depth, own_scope);
-    // The pseudo-elements with a box of their own a rule can match: the
-    // ones the step-16 update resolves without a read (Cached.generated).
-    if (pseudo == null) res.generated = try pseudoRulesFor(recording, res, &matcher, element, node, root, &keys, quirks);
 }
 
 /// The kinds of presentational hints that are no rules which `data`'s
@@ -8835,12 +8913,9 @@ fn appendStyleAttribute(res: *Resolution, element: *runtime.Instance, data: elem
 /// ::slotted(x)::before, ::part(x)::before, another document's sheets): all
 /// three taken as possible.
 fn pseudoRulesFor(comptime recording: bool, res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, root: *NodeBase, keys: *const sheet_mod.ElementKeys, quirks: bool) Error!element_style.Generated {
-    if (node.is_shadow_host) return .all;
-    if (slot_helpers.slottable(node)) |slottable| if (slottable.state.assignedSlot() != null) return .all;
-    if (isShadowRoot(root)) {
-        if (svg_use_shadow.ruleSourceOf(root) != null) return .all;
-        if (element_data.of(element)) |data| if (data.findAttribute(null, "part") != null) return .all;
-    }
+    const all = othersMayGenerate(node, root);
+    // (The steps are the path's: another element of it may be in no other tree's rules.)
+    if (all and !recording) return .all;
     var found: element_style.Generated = .{};
     if (ua_sheet.get()) |ua| {
         try generatedIn(recording, res, matcher, element, node, keys, ua.rules, quirks, &found);
@@ -8852,7 +8927,18 @@ fn pseudoRulesFor(comptime recording: bool, res: *Resolution, matcher: *selector
     } else if (res.active.scopeOf(root)) |scope| {
         for (scope.sheets.items) |*s| try generatedIn(recording, res, matcher, element, node, keys, s.contents, quirks, &found);
     }
-    return found;
+    return if (all) .all else found;
+}
+
+/// Whether a rule of another tree than its own may make a ::before, an ::after or
+/// a ::marker of `node`.
+fn othersMayGenerate(node: *NodeBase, root: *NodeBase) bool {
+    if (node.is_shadow_host) return true;
+    if (slot_helpers.slottable(node)) |slottable| if (slottable.state.assignedSlot() != null) return true;
+    if (!isShadowRoot(root)) return false;
+    if (svg_use_shadow.ruleSourceOf(root) != null) return true;
+    const data = element_data.ofNode(node) orelse return false;
+    return data.findAttribute(null, "part") != null;
 }
 
 fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, keys: *const sheet_mod.ElementKeys, contents: *const Contents, quirks: bool, found: *element_style.Generated) Error!void {
@@ -8938,8 +9024,7 @@ const SpecificityOverride = enum { zero };
 
 /// A shadow tree's rules that can match its host: those filed with no key
 /// (a featureless host has no id, class or type to file them under).
-fn matchHostRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, host: *runtime.Instance, contents: *const Contents, pseudo: ?[]const u8, quirks: bool, base: css.cascade.Source, active_sheet: *const ActiveSheet) Error!void {
-    _ = quirks;
+fn matchHostRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, host: *runtime.Instance, contents: *const Contents, pseudo: ?[]const u8, base: css.cascade.Source, active_sheet: *const ActiveSheet) Error!void {
     const candidates = if (pseudo != null) contents.buckets.pseudo.items else contents.buckets.universal.items;
     // The sheet applies to the host's shadow tree: its implicit scope is
     // found there (the host, featureless), not in the host's own tree.

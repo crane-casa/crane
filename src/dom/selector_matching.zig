@@ -3152,7 +3152,8 @@ noinline fn recordPseudoClassRead(reads: *StateReads, node: *NodeBase, kind: Pse
         // element is the one whose parent is the document; a link is an
         // element whose name and attributes make it one; a language is what
         // the `lang` attributes of the element and of those above it say, or
-        // the document's; the logical combinations record what their
+        // the document's (in a shadow tree it may be the host's: `matchesLang`);
+        // the logical combinations record what their
         // arguments read. Nothing here leaves a mark.
         .Root, .Is, .Where, .Not, .Link, .AnyLink, .Lang => return,
         // Matches nothing, but where DevTools forces it on an element.
@@ -3219,9 +3220,8 @@ noinline fn recordHas(reads: *StateReads, node: *NodeBase, list: *const Selector
 
 /// A featureless shadow host's :host:has() (matchesHostHas), whose
 /// arguments read the host's shadow tree: the host is its anchor - taken as
-/// both kinds, as the compound's position is not followed here. No read
-/// beyond the path to note: a host, and an element of a shadow tree, takes
-/// no recorded match (style/match_sharing.zig).
+/// both kinds, as the compound's position is not followed here. (That it is a
+/// read beyond the path, `matchesFeaturelessCompound` noted.)
 noinline fn recordHostHas(reads: *StateReads, host: *NodeBase) void {
     if (host.node_type != ELEMENT_NODE) return;
     const element = instanceOf(host) orelse return;
@@ -4807,6 +4807,19 @@ const Matcher = struct {
                 .PseudoClass => |pseudo| pseudo.kind,
                 else => return false,
             };
+            // What a host is beside the host of the tree is not in the paths of
+            // the tree's elements, which other trees' have too
+            // (style/match_sharing.zig): a match that asks for it is each
+            // element's own. (A list's parts say it for themselves.)
+            switch (kind) {
+                .Host => |argument| if (argument != null) if (self.state_reads) |reads| {
+                    reads.beyond_path = true;
+                },
+                .Has, .Scope => if (self.state_reads) |reads| {
+                    reads.beyond_path = true;
+                },
+                else => {},
+            }
             const ok = switch (kind) {
                 // A featureless document (a scoping root, parentElement) is
                 // no shadow host.
@@ -5439,6 +5452,10 @@ const Matcher = struct {
     /// of the ranges by extended filtering (RFC 4647 3.3.2), ASCII
     /// case-insensitively.
     fn matchesLang(self: *const Matcher, node: *NodeBase, ranges: []const []const u8) bool {
+        // An element of a shadow tree may have its language from above the host.
+        if (self.shadow_root != null) if (self.state_reads) |reads| {
+            reads.beyond_path = true;
+        };
         const language = self.languageFor(node);
         for (ranges) |range| {
             if (languageRangeMatches(language, range)) return true;
