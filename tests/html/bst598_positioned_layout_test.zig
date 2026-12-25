@@ -148,3 +148,16 @@ test "a positioned box follows whatever moves or sizes it" {
         try expectAnswer(browser, try std.fmt.bufPrint(&script, "run('{s}')", .{case[0]}), case[1]);
     }
 }
+
+// The popover stands where it stood on the page, and so elsewhere in the box around its element, which moved: it is placed, and laid out no
+// more. What holds a fixed box in it may be that box (which is another question, and the browsers have an answer: the viewport). Debug builds
+// compare what the layout says of it with a whole one.
+test "a box of the top layer that is placed elsewhere in what is around its element takes the fixed ones in it along" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const browser = try open(
+        \\<!doctype html><style>body { margin: 0 } #p { inset: auto; margin: 0; border: 0; padding: 0; width: 50px; height: 50px; position: absolute; left: 7px; top: 8px } i { position: fixed; left: 1px; top: 2px; width: 5px; height: 5px }</style>
+        \\<body><div id="x" style="height: 10px"></div><div style="contain: layout; margin: 20px"><div id="p" popover="manual"><i></i></div></div>
+    );
+    defer browser.deinit();
+    try expectAnswer(browser, "(() => { const at = () => { const r = p.getBoundingClientRect(); return r.x + ' ' + r.y; }; p.showPopover(); const was = at(); x.style.height = '30px'; return was + ' | ' + at(); })()", "7 8 | 7 8");
+}
