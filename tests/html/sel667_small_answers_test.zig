@@ -55,12 +55,37 @@ test "scrollIntoView() brings a box to the edge of a scroller that is exactly as
 
 fn texts() !void {
     try answers("smallTexts()",
-        \\a "" "" 4, b "" "" 3, c "" "" 1, d "zw" "zw" 2, e "w" "w" 1, f "before  after" "before  after" 15
+        \\a "" "" 4, b "" "" 3, c "" "" 1, d "zw" "zw" 2, e "w" "w" 1, f "before  after" "before  after" 15, g "s" "s" 5, h "" "" 4
     );
 }
 
-test "innerText of an element in what content-visibility: hidden skips is empty" {
+test "innerText of an element in what content-visibility: hidden or a closed details skips is empty" {
     try helpers.onFreshThread(texts);
+}
+
+fn observed() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(@embedFile("sel667_small_answers.js"));
+    try page.run("smallObserved.begin();");
+    try page.settle();
+    const first = try page.evaluate("smallObserved.said()");
+    defer testing.allocator.free(first);
+    try testing.expectEqualStrings("p 50x20, q 50x20", first);
+    for ([_][]const u8{ "nothing", "nothing", "p 70x20", "nothing", "nothing", "nothing", "nothing", "q 80x20", "q 0x0", "q 80x20" }, 0..) |expected, i| {
+        var buffer: [80]u8 = undefined;
+        try page.run(try std.fmt.bufPrint(&buffer, "smallObserved.steps[{d}][1](smallObserved);", .{i}));
+        try page.settle();
+        const got = try page.evaluate("smallObserved.said()");
+        defer testing.allocator.free(got);
+        errdefer std.debug.print("step {d}\n", .{i});
+        try testing.expectEqualStrings(expected, got);
+    }
+}
+
+test "a ResizeObserver hears of no other size of what is skipped, and of the new one once it is seen again" {
+    try helpers.onFreshThread(observed);
 }
 
 fn lines() !void {
@@ -145,13 +170,21 @@ test "the computed transform and its origin of what is in a drawing are by its r
 
 fn clips() !void {
     try answers("smallClips()",
-        \\objectBoundingBox objectBoundingBox: .##...../####..../####..../.##...../......../......../......../......../
-        \\userSpaceOnUse objectBoundingBox: .##...../####..../####..../.##...../......../......../......../......../
-        \\objectBoundingBox userSpaceOnUse: .##...../####..../####..../.##...../......../......../......../......../
-        \\userSpaceOnUse userSpaceOnUse: .##...../####..../####..../.##...../......../......../......../......../
+        \\div, two: .##...../####..../####..../.##...../
+        \\div, the outer moved: ..#...../..##..../..##..../..#...../
+        \\div, the outer larger: .##...../####..../####..../.##...../
+        \\div, the inner moved: ...#..../..##..../..##..../...#..../
+        \\div, three: .##...../####..../
+        \\div, a shape: .##...../####..../####..../.##...../
+        \\rect, two: .##...../####..../####..../.##...../
+        \\rect, the outer moved: ..#...../..##..../..##..../..#...../
+        \\rect, the outer larger: .##...../####..../####..../.##...../
+        \\rect, the inner moved: ...#..../..##..../..##..../...#..../
+        \\rect, three: .##...../####..../
+        \\rect, a shape: .##...../####..../####..../.##...../
     );
 }
 
-test "a clipPath that another clips leaves the points of both in a box of the page" {
+test "a clipPath that another clips leaves the points of both, each by the box and in the coordinates of what is clipped" {
     try helpers.onFreshThread(clips);
 }

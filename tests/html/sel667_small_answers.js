@@ -21,9 +21,21 @@ globalThis.smallScrolls = () => {
 };
 // `innerText` of what is skipped, and in what is not there.
 globalThis.smallTexts = () => {
-  const at = smallAt('<div id=a style="content-visibility: hidden">x<p id=b>y <i id=c>z</i></p></div><div id=d style="display: none">z<p id=e>w</p></div><p id=f>before <span style="content-visibility: hidden; display: inline-block">in</span> after</p>');
-  const said = ['a', 'b', 'c', 'd', 'e', 'f'].map((i) => { const e = at.querySelector('#' + i); return `${i} ${JSON.stringify(e.innerText)} ${JSON.stringify(e.outerText)} ${JSON.stringify(e.textContent.length)}`; }).join(', ');
+  const at = smallAt('<div id=a style="content-visibility: hidden">x<p id=b>y <i id=c>z</i></p></div><div id=d style="display: none">z<p id=e>w</p></div><p id=f>before <span style="content-visibility: hidden; display: inline-block">in</span> after</p><details id=g><summary>s</summary><p id=h>text</p></details>');
+  const said = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map((i) => { const e = at.querySelector('#' + i); return `${i} ${JSON.stringify(e.innerText)} ${JSON.stringify(e.outerText)} ${JSON.stringify(e.textContent.length)}`; }).join(', ');
   at.remove(); return said;
+};
+// What a ResizeObserver hears of a box while something skips it, and after: each step is a change, and what it hears by the end of the frame after it.
+globalThis.smallObserved = {
+  begin() {
+    this.at = smallAt('<details open><summary>s</summary><p id=p style="margin: 0; width: 50px; height: 20px"></p></details><div><p id=q style="margin: 0; width: 50px; height: 20px"></p></div>');
+    this.d = this.at.firstChild; this.p = this.at.querySelector('#p'); this.q = this.at.querySelector('#q'); this.w = this.q.parentNode; this.heard = [];
+    this.ro = new ResizeObserver((entries) => this.heard.push(...entries.map((e) => `${e.target.id} ${e.contentRect.width}x${e.contentRect.height}`))); this.ro.observe(this.p); this.ro.observe(this.q);
+  },
+  said() { return this.heard.splice(0).join(', ') || 'nothing'; },
+  steps: [['closed', (o) => { o.d.open = false; }], ['wider', (o) => { o.p.style.width = '70px'; }], ['open', (o) => { o.d.open = true; }], ['closed again', (o) => { o.d.open = false; }], ['open as it was', (o) => { o.d.open = true; }],
+    ['hidden', (o) => { o.w.style.contentVisibility = 'hidden'; }], ['wider in it', (o) => { o.q.style.width = '80px'; o.q.getBoundingClientRect(); }], ['seen', (o) => { o.w.style.contentVisibility = ''; }], ['none', (o) => { o.w.style.display = 'none'; }], ['back', (o) => { o.w.style.display = ''; }]],
+  async all() { const lines = [], frame = async (name) => { let done = false; requestAnimationFrame(() => setTimeout(() => { done = true; }, 0)); for (let i = 0; i < 50 && !done; i++) await new Promise((r) => setTimeout(r, 20)); lines.push(`${name}: ${this.said()}`); }; this.begin(); await frame('first'); for (const [name, step] of this.steps) { step(this); await frame(name); } this.ro.disconnect(); this.at.remove(); return lines.join('\n'); },
 };
 // A box of 10lh beside ten lines, where the line's height is the font's.
 globalThis.smallLines = () => ['font: 20px serif', 'font: 16px monospace', 'font: 13.3333px Arial', 'font: 40px sans-serif', 'font: 20px/1.5 serif', 'font: 20px/30px serif', 'font: 0px serif'].map((css) => {
@@ -62,9 +74,19 @@ globalThis.smallTransforms = () => {
   }
   return said.join('\n');
 };
-// The points of a box 200 px wide and high, 25 px apart, that a clipPath leaves whose own clip is another one, in units of the box or of the page.
-globalThis.smallClips = () => [['objectBoundingBox', 'objectBoundingBox'], ['userSpaceOnUse', 'objectBoundingBox'], ['objectBoundingBox', 'userSpaceOnUse'], ['userSpaceOnUse', 'userSpaceOnUse']].map(([outer, inner]) => {
-  const unit = (kind, box, page) => (kind === 'objectBoundingBox' ? box : page);
-  const at = smallAt(`<div style="position: absolute; left: 0; top: 0; width: 200px; height: 200px; clip-path: url(#smallOuter)"></div><svg height=0><clipPath id=smallInner clipPathUnits=${inner}><circle ${unit(inner, 'cx=0.25 cy=0.25 r=0.25', 'cx=50 cy=50 r=50')} /></clipPath><clipPath id=smallOuter clipPathUnits=${outer} clip-path="url(#smallInner)"><rect ${unit(outer, 'width=0.5 height=0.5', 'width=100 height=100')} /></clipPath></svg>`);
-  let rows = ''; for (let y = 12; y < 200; y += 25) { for (let x = 12; x < 200; x += 25) rows += document.elementFromPoint(x, y) === at.firstChild ? '#' : '.'; rows += '/'; } at.remove(); return `${outer} ${inner}: ${rows}`;
-}).join('\n');
+// The points of a box 200 px wide and high, 25 px apart, that a clipPath leaves whose own clip is another one: of the page and of a drawing, and one line for both units of both clip paths,
+// which make no difference. (A shape on a clipPath counts in Chrome, and not in Firefox.)
+globalThis.smallClips = () => {
+  const said = [], unit = (kind, box, page) => (kind === 'objectBoundingBox' ? box : page), units = ['objectBoundingBox', 'userSpaceOnUse'];
+  for (const target of ['div', 'rect']) for (const [name, outerIs, innerIs] of [['two', '', ''], ['the outer moved', 'transform="translate(50 0)"', ''], ['the outer larger', 'transform="scale(2)"', ''], ['the inner moved', '', 'transform="translate(50 0)"'], ['three', '', 'clip-path="url(#smallThird)"'], ['a shape', '', 'shape']]) {
+    const all = new Set();
+    for (const outer of units) for (const inner of units) {
+      const defs = `<clipPath id=smallThird clipPathUnits=${inner}><rect ${unit(inner, 'width=1 height=0.25', 'width=200 height=50')} /></clipPath><clipPath id=smallInner clipPathUnits=${inner} ${innerIs === 'shape' ? '' : innerIs}><circle ${unit(inner, 'cx=0.25 cy=0.25 r=0.25', 'cx=50 cy=50 r=50')} /></clipPath><clipPath id=smallOuter clipPathUnits=${outer} ${outerIs} clip-path="${innerIs === 'shape' ? 'circle(50px at 50px 50px)' : 'url(#smallInner)'}"><rect ${unit(outer, 'width=0.5 height=0.5', 'width=100 height=100')} /></clipPath>`;
+      const at = smallAt(target === 'div' ? `<div style="position: absolute; left: 0; top: 0; width: 200px; height: 200px; clip-path: url(#smallOuter)"></div><svg height=0>${defs}</svg>` : `<svg width=200 height=200 style="position: absolute; left: 0; top: 0">${defs}<rect id=smallTarget width=200 height=200 clip-path="url(#smallOuter)" /></svg>`);
+      const e = target === 'div' ? at.firstChild : at.querySelector('#smallTarget');
+      let rows = ''; for (let y = 12; y < 200; y += 25) { for (let x = 12; x < 200; x += 25) rows += document.elementFromPoint(x, y) === e ? '#' : '.'; rows += '/'; } all.add(rows.replace(/(\.{8}\/)+$/, '')); at.remove();
+    }
+    said.push(`${target}, ${name}: ${[...all].join(' or ')}`);
+  }
+  return said.join('\n');
+};
