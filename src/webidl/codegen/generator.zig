@@ -3831,6 +3831,13 @@ fn writeNamespaceOperation(
     try w.writeAll("    }\n\n");
 }
 
+/// The unshipped_members.zig entry of `name`'s member, when its family is off
+/// the objects (GitHub #145).
+fn hiddenMember(model: ?*const ir_mod.IR, name: []const u8, member: []const u8) ?*const @import("unshipped_members.zig").Member {
+    const m = model orelse return null;
+    return m.unshipped.hidden(name, member);
+}
+
 /// Whether namespace `name`'s impl declares `function` as a whole-body
 /// NotImplemented stub (GH #216, stubs.zig): not implemented.
 fn namespaceStub(model: ?*const ir_mod.IR, name: []const u8, function: []const u8) !bool {
@@ -3972,7 +3979,9 @@ pub fn generateNamespace(
             // GH #216: a whole-body NotImplemented stub is not implemented.
             const getter = try std.fmt.allocPrint(allocator, "get_{s}", .{attr.name});
             defer allocator.free(getter);
-            if (try namespaceStub(model, namespace.name, getter)) {
+            if (hiddenMember(model, namespace.name, attr.name)) |entry| {
+                try w.print("            .{{ \"{s}\", \"get_{s}\", false }}, // off the objects (GitHub #145): {s}\n", .{ attr.name, attr.name, @tagName(entry.family) });
+            } else if (try namespaceStub(model, namespace.name, getter)) {
                 try w.print("            .{{ \"{s}\", \"get_{s}\", false }}, // {s}_impl.get_{s} is a NotImplemented stub\n", .{ attr.name, attr.name, namespace.name, attr.name });
             } else {
                 try w.print("            .{{ \"{s}\", \"get_{s}\", @hasDecl({s}_impl, \"get_{s}\") }},\n", .{ attr.name, attr.name, namespace.name, attr.name });
@@ -3993,7 +4002,9 @@ pub fn generateNamespace(
     } else {
         try w.writeAll("    pub const implemented = .{\n");
         for (overload_sets) |set| {
-            if (set.isOverloaded()) {
+            if (hiddenMember(model, namespace.name, set.name)) |entry| {
+                try w.print("        .call_{s} = false, // off the objects (GitHub #145): {s}\n", .{ set.name, @tagName(entry.family) });
+            } else if (set.isOverloaded()) {
                 try w.print("        .call_{s} = webidl.exposure.overloadSet(\"{s}\", \"{s}\", .{{ ", .{ set.name, namespace.name, set.name });
                 for (0..set.operations.len) |k| {
                     const function = if (k == 0) try std.fmt.allocPrint(allocator, "call_{s}", .{set.name}) else try std.fmt.allocPrint(allocator, "call_{s}__{d}", .{ set.name, k });

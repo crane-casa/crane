@@ -16,6 +16,7 @@ const held_results = @import("held_results.zig");
 const field_attributes = @import("field_attributes.zig");
 const same_object_children = @import("same_object_children.zig");
 const stubs_mod = @import("stubs.zig");
+const unshipped_members = @import("unshipped_members.zig");
 
 /// Whether `union_types` is a (TrustedType or DOMString/USVString) pattern -
 /// a Trusted Types sink's type. Its arguments and attribute setters take a
@@ -6259,6 +6260,9 @@ const ImplementedTable = struct {
     /// (stubs.zig): not implemented. Null when the model was built without
     /// the impls.
     stubs: ?*stubs_mod.Index = null,
+    /// The members that no browser shows, and the families of them that are
+    /// off the objects (GitHub #145). Null as `stubs`.
+    unshipped: ?*const unshipped_members.Choice = null,
     entries: std.ArrayList(Entry) = .empty,
 
     const Entry = struct { function: []const u8, expression: []const u8, comment: ?[]const u8 = null };
@@ -6299,6 +6303,21 @@ const ImplementedTable = struct {
         return index.isStub(self.impl_name, function);
     }
 
+    /// Whether the member `<name>` that this module declares is off the
+    /// objects, its function `<prefix><name>` put into the table as not
+    /// implemented (GitHub #145, unshipped_members.zig).
+    fn addHidden(self: *ImplementedTable, prefix: []const u8, name: []const u8) !bool {
+        const choice = self.unshipped orelse return false;
+        const entry = choice.hidden(self.interfaceName(), name) orelse return false;
+        const allocator = std.heap.page_allocator;
+        try self.entries.append(allocator, .{
+            .function = try std.fmt.allocPrint(allocator, "{s}{s}", .{ prefix, name }),
+            .expression = try allocator.dupe(u8, "false"),
+            .comment = try std.fmt.allocPrint(allocator, "off the objects (GitHub #145): {s}", .{@tagName(entry.family)}),
+        });
+        return true;
+    }
+
     /// The function `<prefix><name>`, not implemented: the impl's function
     /// is a whole-body NotImplemented stub - or, when `hidden_by` names the
     /// other half of a writable attribute, that half is (a writable
@@ -6315,6 +6334,7 @@ const ImplementedTable = struct {
 
     /// The function `<prefix><name>`, whose steps are `steps`.
     fn add(self: *ImplementedTable, prefix: []const u8, name: []const u8, steps: Steps) !void {
+        if (try self.addHidden(prefix, name)) return;
         const allocator = std.heap.page_allocator;
         const function = try std.fmt.allocPrint(allocator, "{s}{s}", .{ prefix, name });
         const expression = switch (steps) {
@@ -6330,6 +6350,7 @@ const ImplementedTable = struct {
     /// [PutForwards], [Replaceable] or [LegacyLenientSetter] setter is there
     /// with its getter): its answer is the getter's.
     fn addLike(self: *ImplementedTable, prefix: []const u8, name: []const u8, like_prefix: []const u8, like: Steps) !void {
+        if (try self.addHidden(prefix, name)) return;
         const allocator = std.heap.page_allocator;
         const function = try std.fmt.allocPrint(allocator, "{s}{s}", .{ prefix, name });
         const like_function = try std.fmt.allocPrint(allocator, "{s}{s}", .{ like_prefix, name });
@@ -6356,6 +6377,7 @@ const ImplementedTable = struct {
         const allocator = std.heap.page_allocator;
         const name = op.name orelse return;
         const prefix = if (op.static) "call_static_" else "call_";
+        if (try self.addHidden(prefix, name)) return;
         if (std.mem.eql(u8, name, "toJSON") and types.hasDefaultExtAttr(op)) return self.add(prefix, name, .written);
         const single = if (all) |set| !isResolvableOverloadSet(set) else true;
         if (single) {
@@ -6493,7 +6515,7 @@ pub fn writeDelegateFunctions(
 
     // GH #216: whether each member function written below has steps, for
     // the `implemented` table at the end (writeImplementedTable).
-    var implemented: ImplementedTable = .{ .impl_name = impl_name, .stubs = if (options.model) |m| m.stubs else null };
+    var implemented: ImplementedTable = .{ .impl_name = impl_name, .stubs = if (options.model) |m| m.stubs else null, .unshipped = if (options.model) |m| &m.unshipped else null };
     defer implemented.deinit();
 
     // Write attribute getters - ONLY for own attributes (not inherited)
@@ -7091,6 +7113,25 @@ pub fn writeDelegateFunctions(
         }
     }
     try implemented.write(writer);
+    if (options.model) |model| try writeTouchProperties(writer, &model.unshipped, options.definer, own_attributes);
+}
+
+/// What a page whose tab has touch has on the object beside `Meta`'s rows: the touch events' handlers, while they are off every other page's
+/// (GitHub #145, unshipped_members.zig). Rows as `Meta.properties`' - JS name, getter, setter - which the binding puts on such a page's own objects.
+fn writeTouchProperties(writer: anytype, choice: *const unshipped_members.Choice, definer: []const u8, attributes: []const types.Attribute) !void {
+    var any = false;
+    for (attributes) |attr| {
+        const entry = choice.hidden(attr.mixin orelse definer, attr.name) orelse continue;
+        if (entry.family != .touch) continue;
+        if (!any) {
+            try writer.writeAll("    /// GitHub #145: on the object of a page whose tab has touch alone (codegen\n");
+            try writer.writeAll("    /// unshipped_members.zig). Rows as Meta.properties'.\n");
+            try writer.writeAll("    pub const touch_properties = .{");
+        }
+        try writer.print("{s}.{{ \"{s}\", \"get_{s}\", \"set_{s}\" }}", .{ if (any) ", " else " ", attr.name, attr.name, attr.name });
+        any = true;
+    }
+    if (any) try writer.writeAll(" };\n\n");
 }
 
 /// A pair iterable's value pairs, as its impl keeps them: one by its index,

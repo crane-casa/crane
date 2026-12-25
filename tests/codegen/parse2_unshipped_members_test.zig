@@ -96,7 +96,7 @@ test "a touch handler that is off is in the table of what a page with touch has"
     try out.expect("interfaces/Gadget.zig", &.{
         ".get_onping = false, // off the objects (GitHub #145): touch",
         ".set_onping = false, // off the objects (GitHub #145): touch",
-        "pub const touch_properties = .{ .{ \"onping\", \"get_onping\", \"set_onping\" } };",
+        "pub const touch_properties = .{.{ \"onping\", \"get_onping\", \"set_onping\" }};",
         // Its steps are written all the same: the page with touch runs them.
         "pub fn get_onping(instance: *runtime.Instance)",
         ".get_label = @hasDecl(GadgetImpl, \"get_label\"),",
@@ -117,7 +117,15 @@ test "with no family off the generated files are what they are without the table
     }
 }
 
-test "an entry whose member the IDL no longer declares stops codegen" {
+test "an entry whose member the IDL no longer declares is stale" {
+    const parsed = try codegen.parser.parseIDLFile(testing.allocator, "tests/codegen/fixtures/expose1_implemented_members/members.idl");
+    defer parsed.deinit();
+    var model = try codegen.ir.IR.init(testing.allocator);
+    defer model.deinit();
+    for (parsed.value.interfaces) |interface| try model.addInterface(interface, "members.idl");
+    for (parsed.value.namespaces) |namespace| try model.addNamespace(namespace, "members.idl");
+    model.unshipped = .{ .table = &table, .off = .empty };
+    try model.checkUnshippedMembers();
     for ([_]Member{
         .{ .interface = "Gadget", .member = "lable", .family = .paper, .why = why },
         .{ .interface = "Pocket", .member = "width", .family = .paper, .why = why },
@@ -125,9 +133,12 @@ test "an entry whose member the IDL no longer declares stops codegen" {
         // The mixin declares it, not its includer.
         .{ .interface = "Gadget", .member = "depth", .family = .paper, .why = why },
     }) |stale| {
-        try testing.expectError(error.StaleUnshippedMember, Generated.init(.{ .table = &.{stale}, .off = .empty }));
+        model.unshipped = .{ .table = &.{stale}, .off = .empty };
+        try testing.expectError(error.StaleUnshippedMember, model.checkUnshippedMembers());
     }
-    // A source without the interface says nothing.
-    var out = try Generated.init(.{ .table = &.{.{ .interface = "Widget", .member = "saw", .family = .paper, .why = why }}, .off = .full });
+    // An interface that the sources have not says nothing. Nor does a run over a part of them, which has not every partial (pipeline.zig).
+    model.unshipped = .{ .table = &.{.{ .interface = "Widget", .member = "saw", .family = .paper, .why = why }}, .off = .full };
+    try model.checkUnshippedMembers();
+    var out = try Generated.init(.{ .table = &.{.{ .interface = "Gadget", .member = "lable", .family = .paper, .why = why }}, .off = .full });
     out.deinit();
 }

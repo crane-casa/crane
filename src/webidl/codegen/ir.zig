@@ -13,6 +13,7 @@ const include_removals = @import("include_removals.zig");
 const alias_removals = @import("alias_removals.zig");
 const interface_object_removals = @import("interface_object_removals.zig");
 const testing_specs = @import("testing_specs.zig");
+const unshipped_members = @import("unshipped_members.zig");
 const type_registry_mod = @import("type_registry.zig");
 
 // Re-export TypeRegistry and TypeKind from type_registry module for backward compatibility
@@ -147,6 +148,8 @@ pub const IR = struct {
     /// The files whose definitions are testing APIs (testing_specs.zig,
     /// GitHub #601): the live table, unless a test gives its own.
     testing_files: []const testing_specs.Entry = &testing_specs.table,
+    /// The members that no browser shows, and the families of them that are off the objects (unshipped_members.zig, GitHub #145).
+    unshipped: unshipped_members.Choice = .{},
 
     allocator: std.mem.Allocator,
 
@@ -468,18 +471,33 @@ pub const IR = struct {
         }
     }
 
-    /// Whether some definition or partial of interface `interface` declares
-    /// the attribute or named operation `member`.
+    /// Whether some definition or partial of the interface or namespace
+    /// `interface` declares the attribute or named operation `member`.
     fn declares(self: *const IR, interface: []const u8, member: []const u8) bool {
         const list = self.occurrences.get(interface) orelse return false;
         for (list.items) |occurrence| {
-            if (occurrence.definition != .interface) continue;
-            for (occurrence.definition.interface.members) |candidate| {
+            const members = switch (occurrence.definition) {
+                .interface => |one| one.members,
+                .namespace => |one| one.members,
+                else => continue,
+            };
+            for (members) |candidate| {
                 const candidate_name = replaceableName(candidate) orelse continue;
                 if (std.mem.eql(u8, candidate_name, member)) return true;
             }
         }
         return false;
+    }
+
+    /// After `finish`: an unshipped_members.zig entry whose member its interface, mixin or namespace does not declare any more is stale - the
+    /// snapshot update that dropped the member drops the entry. Sources without the definition (a test's own IDL) say nothing.
+    pub fn checkUnshippedMembers(self: *const IR) !void {
+        for (self.unshipped.table) |entry| {
+            if (!self.occurrences.contains(entry.interface) or self.declares(entry.interface, entry.member)) continue;
+            // Printed, not logged: the caller reports the error.
+            std.debug.print("  error: unshipped_members.zig lists {s}.{s}, which the IDL does not declare there: delete the entry, or name the mixin\n", .{ entry.interface, entry.member });
+            return error.StaleUnshippedMember;
+        }
     }
 
     /// The name member_overrides.zig and the duplicate rule know `member`
