@@ -103,6 +103,7 @@ test {
     _ = @import("capi.zig");
     _ = @import("RendererPool.zig");
     _ = @import("host_events.zig");
+    _ = @import("fetch_dispatch.zig");
     _ = @import("remote_value.zig");
     _ = @import("process.zig");
     _ = @import("Context.zig");

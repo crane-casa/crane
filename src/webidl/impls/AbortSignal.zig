@@ -53,15 +53,18 @@ pub const InternalState = struct {
     /// Kept by value in this interface's own State (runtime.OwnState): a
     /// signal is one block.
     pub const embedded_in_state = true;
+    /// Every signal's wrapper has a place for its reason
+    /// (runtime.lifetime.tracedFieldsOf; `reason_in_wrapper`).
+    pub const traced_fields: u8 = 1;
 
-    /// The abort reason: a traced hold, no root - the signal's wrapper names
-    /// it to the collector (`traceHeldNodes`), and until the signal has one
-    /// its realm's list of unwrapped owners does (engine.keepValueTracedFor).
-    /// Held as a root (an engine.Owned), a reason of another realm, or one
-    /// reaching the signal, kept them alive for as long as the signal's
-    /// instance lived; kept by an edge from the wrapper (engine.traceValue), it
-    /// was a private property to find and to add (GitHub #927). Blink:
-    /// AbortSignal::abort_reason_ is a TraceWrapperV8Reference.
+    /// The abort reason, where the signal's wrapper has it not
+    /// (`reason_in_wrapper`): one that needs no handle, or a traced hold of a
+    /// signal that has no wrapper yet, for which its realm's list of unwrapped
+    /// owners names it to the collector (engine.keepValueTracedFor), and its
+    /// wrapper after that (`traceHeldNodes`). No root: a reason of another
+    /// realm, or one reaching the signal, kept them alive for as long as the
+    /// signal's instance lived. Blink: AbortSignal::abort_reason_ is a
+    /// TraceWrapperV8Reference.
     reason: engine.TracedValueHold = .undefined,
 
     /// DOM § 3.3 "abort algorithms": run, in order, when the signal is aborted.
@@ -82,6 +85,13 @@ pub const InternalState = struct {
     /// How many of its dependent signals are kept so.
     kept_dependents: u32 = 0,
 
+    /// Whether the signal's wrapper has the reason, in its place
+    /// `reason_place`, and `reason` nothing: a signal that has a wrapper when
+    /// it is aborted, as most have, a page's. V8 takes a traced hold for a root
+    /// in a young collection: the reasons of the requests that a page had done
+    /// with, each with its stack, all lived through one, and died in the next
+    /// (GitHub #928).
+    reason_in_wrapper: bool = false,
     /// Whether the signal is aborted: "abort reason is not undefined". Kept
     /// as its own flag because a reason can itself be the value undefined
     /// only in a signal made before any reason existed.
@@ -138,7 +148,7 @@ pub const InternalState = struct {
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{});
-            runtime.endKnowsFields(InternalState, &.{ "reason", "abort_algorithms", "linked", "kept", "kept_dependents", "aborted", "dependent", "timeout", "kept_by_timer", "timeout_at" });
+            runtime.endKnowsFields(InternalState, &.{ "reason", "abort_algorithms", "linked", "kept", "kept_dependents", "reason_in_wrapper", "aborted", "dependent", "timeout", "kept_by_timer", "timeout_at" });
         }
         const self: *const InternalState = &state._embedded;
         return self.abort_algorithms.isUntouched() and self.kept == null and
@@ -161,11 +171,32 @@ pub const InternalState = struct {
 
 const Registry = runtime.OwnState(State, InternalState);
 
+const reason_place = abort_algorithms.reason_place;
+
 /// Set `signal`'s abort reason, which it has not got yet, to `reason`
 /// (borrowed). One the engine cannot keep leaves it undefined.
 fn keepReason(signal: *runtime.Instance, internal: *InternalState, reason: runtime.JSValue) void {
-    invariant.assert(internal.reason == .undefined, @src());
-    internal.reason = engine.keepValueTracedFor(signal, signal.ctx, reason) catch .undefined;
+    invariant.assert(internal.reason == .undefined and !internal.reason_in_wrapper, @src());
+    if (engine.TracedValueHold.byValue(reason)) |kept| {
+        internal.reason = kept;
+        return;
+    }
+    internal.reason_in_wrapper = engine.keepValueInPlace(signal, reason_place, reason);
+    if (!internal.reason_in_wrapper) internal.reason = engine.keepValueTracedFor(signal, signal.ctx, reason) catch .undefined;
+}
+
+/// `signal`'s abort reason, a hold of the caller's own.
+fn reasonOf(signal: *runtime.Instance, internal: *const InternalState) !engine.Owned {
+    if (!internal.reason_in_wrapper) return engine.retainValue(signal.ctx, internal.reason.value());
+    return engine.valueInPlace(signal, reason_place) orelse .{ .value = .undefined };
+}
+
+/// `dom.abort_algorithms.signalAbortInPlace`: of a new signal, "signal abort" is step 2 alone, which the binding has done.
+fn signalAbortInPlace(signal: *runtime.Instance) void {
+    const internal = getInternal(signal) orelse return;
+    invariant.assert(!internal.aborted and internal.reason == .undefined, @src());
+    internal.aborted = true;
+    internal.reason_in_wrapper = true;
 }
 
 /// An abort algorithm (DOM § 3.3): `run(ctx)` once, when the signal aborts.
@@ -292,7 +323,7 @@ fn listenersChanged(target: *runtime.Instance) void {
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
     // Nobody can hold a signal to add an algorithm to before one exists.
-    abort_algorithms.install(.{ .add = addAlgorithm, .remove = removeAlgorithm, .remove_listed = removeListedAlgorithm, .create_dependent = createDependentAbortSignal, .make_dependent = makeDependent, .signal_abort = signalAbort });
+    abort_algorithms.install(.{ .add = addAlgorithm, .remove = removeAlgorithm, .remove_listed = removeListedAlgorithm, .create_dependent = createDependentAbortSignal, .make_dependent = makeDependent, .signal_abort = signalAbort, .signal_abort_in_place = signalAbortInPlace });
     event_listener_changes.installStep(&listenersChanged);
 }
 
@@ -361,7 +392,14 @@ pub fn direct_aborted(state: *const State) bool {
 pub fn get_reason(instance: *runtime.Instance) anyerror!runtime.JSValue {
     const internal = getInternal(instance) orelse return error.InvalidState;
     // The signal keeps its reason; the binding gets a hold of its own.
-    return (try engine.retainValue(instance.ctx, internal.reason.value())).take();
+    return (try reasonOf(instance, internal)).take();
+}
+
+/// `signal.reason`, a direct member (codegen direct_members.zig): a page's signals have it in their wrappers, where V8 has only to read a
+/// field; the getter's two handles, made and let go of, were 1,200 of a read's 1,500 instructions (GitHub #928).
+pub fn direct_reason(state: *const State) error{AskGeneric}!engine.KeptValue {
+    const internal = Registry.ofState(state) orelse return error.AskGeneric;
+    return if (internal.reason_in_wrapper) .{ .in_place = reason_place } else .{ .value = internal.reason.value() };
 }
 
 /// Static operation: any(signals)
@@ -566,7 +604,9 @@ fn cancelTimeout(signal: *runtime.Instance, internal: *InternalState) void {
 pub fn call_throwIfAborted(instance: *runtime.Instance) anyerror!void {
     const internal = getInternal(instance) orelse return error.InvalidState;
     if (!internal.aborted) return;
-    try engine.throwValue(instance.ctx, internal.reason.value());
+    const reason = try reasonOf(instance, internal);
+    defer reason.release();
+    try engine.throwValue(instance.ctx, reason.value);
     // In flight: the binding leaves it for the calling script.
     return error.ExceptionPending;
 }
@@ -733,8 +773,10 @@ inline fn makeDependentOf(result: *runtime.Instance, result_internal: *InternalS
     for (signals) |signal| {
         const internal = Given.internal(signal) orelse continue;
         if (!internal.aborted) continue;
+        const reason = try reasonOf(Given.instance(signal), internal);
+        defer reason.release();
         result_internal.aborted = true;
-        keepReason(result, result_internal, internal.reason.value());
+        keepReason(result, result_internal, reason.value);
         return;
     }
 

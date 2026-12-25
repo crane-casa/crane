@@ -62,6 +62,9 @@ pub const Tool = struct {
     /// Crane's own (schemas/crane.json), listed after the copied ones
     /// (GitHub #465: get_page_markdown).
     crane: bool = false,
+    /// The answer says which downloads began and ended since the last one
+    /// (downloads.zig): not where the answer is a document of its own.
+    tells_downloads: bool = true,
     run: Run,
 };
 
@@ -289,11 +292,12 @@ const third_party_tools = @import("tools/third_party.zig");
 const webauthn_tools = @import("tools/webauthn.zig");
 const slim_tools = @import("tools/slim.zig");
 const content_tools = @import("tools/content.zig");
+const download_tools = @import("tools/downloads.zig");
 const logpoints = @import("logpoints.zig");
 
 /// Every tool Crane offers (tools/list orders them as the copied
 /// definitions do).
-pub const all: []const Tool = &(pages.list ++ console_tools.list ++ script.list ++ network_tools.list ++ input_tools.list ++ snapshot_tools.list ++ emulation_tools.list ++ logpoint_tools.list ++ memory_tools.list ++ css_tools.list ++ renderer_tools.list ++ third_party_tools.list ++ webauthn_tools.list ++ slim_tools.list ++ content_tools.list);
+pub const all: []const Tool = &(pages.list ++ console_tools.list ++ script.list ++ network_tools.list ++ input_tools.list ++ snapshot_tools.list ++ emulation_tools.list ++ logpoint_tools.list ++ memory_tools.list ++ css_tools.list ++ renderer_tools.list ++ third_party_tools.list ++ webauthn_tools.list ++ slim_tools.list ++ content_tools.list ++ download_tools.list);
 
 /// The tools/list JSON array for `all` with default flags (memoryDebugging off).
 pub fn listJson(allocator: Allocator) ![]u8 {
@@ -441,6 +445,7 @@ test {
     _ = webauthn_tools;
     _ = slim_tools;
     _ = content_tools;
+    _ = download_tools;
     _ = input_tools;
     _ = @import("heap_snapshot.zig");
     _ = @import("heap_formatter.zig");
@@ -591,6 +596,7 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
     // structuredContent's snapshot: the tree of the call's last capture.
     if (response.snapshot != null) response.snapshot_json = ctx.snapshot_json;
     try session.initPages();
+    if (tool.tells_downloads) response.downloads = try session.downloads.news(arena, offered(find("list_downloads").?, session.listOptions()));
     return try response.finish(session);
 }
 

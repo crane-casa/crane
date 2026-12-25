@@ -441,6 +441,7 @@ pub fn call_constructor(instance: *runtime.Instance, scriptURL: typedefs.Trusted
         // request's same-site mode (Fetch "determine the same-site mode"
         // step 4).
         .client_has_cross_site_ancestor = worker_host.creatorHasCrossSiteAncestor(ctx),
+        .client_reach = try dom.local_network.reachOfRealm(ctx),
         // The outside settings' policy container: its CSP decides whether
         // the script may be fetched at all.
         .policy_container = worker_host.creatorPolicyContainer(ctx),
@@ -502,6 +503,7 @@ pub fn call_constructor(instance: *runtime.Instance, scriptURL: typedefs.Trusted
             return;
         };
         start.source = fetched.?.source;
+        start.source_type = fetched.?.content_type;
         start.script_url = fetched.?.final_url;
         start.module_fetch_options.response_referrer_policy = if (fetched.?.policy_container) |policy| policy.referrer_policy else .empty;
         // "Initialize a worker global scope's policy container" - this

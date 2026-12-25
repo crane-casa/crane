@@ -15,6 +15,8 @@ const custom = @import("custom_elements.zig");
 const shadows = @import("shadow_hosts.zig");
 const slots = @import("slot_helpers.zig");
 const style = @import("style/engine.zig");
+const generated_text = @import("style/generated_text.zig");
+const layout_source = @import("layout_source.zig");
 const Instance = runtime.Instance;
 const Allocator = std.mem.Allocator;
 const NodeBase = @import("node_base.zig").NodeBase;
@@ -461,6 +463,9 @@ const Name = struct {
     /// caller decides it by its own role (the accessibility tree, by
     /// Chromium's roles); null: by the computed role (WebDriver's).
     root_from_contents: ?bool = null,
+    /// The texts that CSS counts in the document, made when a name or the tree
+    /// comes to the first of them (`countedTexts`).
+    counted: ?*generated_text.GeneratedText = null,
     fn accessibilityParent(self: *const Name, node: *Instance) ?*Instance {
         return self.owners.get(node) orelse parent(node);
     }
@@ -679,7 +684,23 @@ const Name = struct {
         const computed = computed_hold.style;
         if (computed.display().box == .none or computed.keyword(.visibility) == .hidden or computed.keyword(.visibility) == .collapse) return;
         const value = computed.get(.content);
-        if (value == .content) try value.content.appendAccessible(out, self.allocator);
+        if (value != .content) return;
+        // An alternative text (CSS Content 3 1.2) has no counter in it. (Chrome 159
+        // leaves the counters out of a name that it has in its tree; 2F.2 takes
+        // the text as it is, and "Part 2: Methods" is what the heading says.)
+        if (value.content.alternate == null and generated_text.isCounted(value)) {
+            const texts = (try self.countedTexts(node)) orelse return;
+            return out.appendSlice(self.allocator, texts.textOf(layout_source.idOf(node, std.meta.stringToEnum(layout_source.Pseudo, pseudo).?).id));
+        }
+        try value.content.appendAccessible(out, self.allocator);
+    }
+
+    /// The document of `node`'s, as they are now: no script runs while names are computed.
+    fn countedTexts(self: *Name, node: *Instance) !?*generated_text.GeneratedText {
+        if (self.counted) |texts| return texts;
+        const document = (bridge.getNodeBase(node) orelse return null).getNodeDocument() orelse return null;
+        self.counted = try generated_text.read(self.allocator, document.registeredInstance() orelse return null);
+        return self.counted;
     }
 
     fn children(self: *Name, out: *std.ArrayList(u8), base: *NodeBase, walk: Walk) !void {
@@ -1022,6 +1043,11 @@ pub const Names = struct {
         var names: Names = .{ .computation = .{ .allocator = arena, .root = scope, .options = options } };
         try names.computation.collectOwners(scope);
         return names;
+    }
+
+    /// The texts that CSS counts in the document of `node`, in the arena.
+    pub fn countedTexts(self: *Names, node: *Instance) !?*generated_text.GeneratedText {
+        return self.computation.countedTexts(node);
     }
 
     /// `node`'s text alternative before flattening, in the arena.

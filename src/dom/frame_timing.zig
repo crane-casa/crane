@@ -219,7 +219,7 @@ pub const FrameTimingInfo = struct {
     /// A task's time is being recorded: "record task start time" set its
     /// current task start time and "record task end time" has not yet
     /// appended its duration. An input task begun inside such a task is
-    /// that task's time already (script_timing.beginInputTask).
+    /// that task's time already (script_timing.beginDocumentTask).
     task_open: bool = false,
     update_the_rendering_start_time_ns: i64 = 0,
     style_and_layout_start_time_ns: i64 = 0,
@@ -369,6 +369,51 @@ const ActiveEntry = struct {
     }
 };
 
+/// How long the tasks, the scripts, the style recalculations and the layouts of a
+/// Browser's documents took, and how many of the last two there were: what a client that
+/// measures a page reads at two moments (CDP Performance.getMetrics). A script's time is
+/// without the style and the layout that it forced, and a client's command's without all
+/// three, as Blink counts them (inspector_performance_agent.cc).
+pub const Totals = struct {
+    pub const Kind = enum { task, script, style, layout, command };
+
+    ns: std.EnumArray(Kind, u64) = .initFill(0),
+    styles: u64 = 0,
+    layouts: u64 = 0,
+
+    pub fn add(self: *Totals, kind: Kind, duration_ns: i64) void {
+        self.ns.getPtr(kind).* += @intCast(@max(duration_ns, 0));
+    }
+
+    pub fn count(self: *Totals, kind: StyleOrLayoutKind) void {
+        switch (kind) {
+            .style => self.styles += 1,
+            .layout => self.layouts += 1,
+        }
+    }
+};
+
+/// The totals of the Browser of `scope` now.
+pub fn totalsOf(scope: *runtime.BrowserScope) Totals {
+    return (scope.existingTable(.frame_timing, State) orelse return .{}).totals;
+}
+
+/// A client's command took `duration_ns`, and `before` it the totals of the Browser of
+/// `scope` were these.
+pub fn recordCommandTime(scope: *runtime.BrowserScope, before: *const Totals, duration_ns: i64) void {
+    const state = scope.existingTable(.frame_timing, State) orelse return;
+    var own = duration_ns;
+    inline for (.{ .task, .script, .style, .layout }) |kind| own -= @intCast(state.totals.ns.get(kind) - before.ns.get(kind));
+    state.totals.add(.command, own);
+}
+
+/// A rendering update of `document`'s tab took `duration_ns`: a task that names no
+/// document.
+pub fn recordUpdateTime(document: *Instance, duration_ns: i64) void {
+    const state = runtime.BrowserScope.ofInstance(document).existingTable(.frame_timing, State) orelse return;
+    state.totals.add(.task, duration_ns);
+}
+
 /// Per-Browser supplement holding active `current frame timing info` per
 /// nearest same-origin root document and completed frame records. Created
 /// lazily only when `recordTaskStartTime` is called.
@@ -392,6 +437,8 @@ pub const State = struct {
     /// it is the process clock.
     clock: platform.BrowserClock = .real,
     clock_taken: bool = false,
+    /// What the Browser's documents have run since the first of them.
+    totals: Totals = .{},
 
     const max_completed: usize = 64;
 
@@ -604,6 +651,7 @@ inline fn recordEndTime(document: *Instance, unsafe_task_end_ns: i64, rendering_
     // moments, measured when read (FrameTimingInfo.taskDurationMs).
     info.task_durations.append(state.allocator, .{ .start_ns = info.current_task_start_time_ns, .end_ns = unsafe_task_end_ns }) catch {};
     info.task_open = false;
+    state.totals.add(.task, unsafe_task_end_ns - info.current_task_start_time_ns);
     // 7. Set timingInfo's script initiated to false.
     info.script_initiated = false;
     // 8. No visible effect from updating the rendering: the frame ends here.
@@ -809,7 +857,7 @@ fn queueLongAnimationFrameEntry(state: *State, document: *Instance, info: *Frame
     //    runTask: the task, `after` - the checkpoint - then record task end
     //    time), at a pseudo-task's end, after "finish the pending script"
     //    popped its script (dom.script_timing), at an input task's end, after
-    //    its listeners' checkpoints (dom.script_timing.endInputTask), or at
+    //    its listeners' checkpoints (dom.script_timing.endDocumentTask), or at
     //    the rendering update's
     //    steps 20-21, after the checkpoint that follows the animation frame
     //    callbacks and the style step's matched end (browser/rendering.zig).

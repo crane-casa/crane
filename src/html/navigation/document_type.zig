@@ -97,7 +97,7 @@ pub const MediaHostElement = enum {
 /// Caller owns the returned slice.
 ///
 /// Spec: https://mimesniff.spec.whatwg.org/#mime-type-essence
-pub fn essence(allocator: std.mem.Allocator, content_type: []const u8) ![]u8 {
+pub fn essence(allocator: std.mem.Allocator, content_type: []const u8) std.mem.Allocator.Error![]u8 {
     const before_params = if (std.mem.indexOfScalar(u8, content_type, ';')) |i|
         content_type[0..i]
     else
@@ -249,6 +249,37 @@ pub fn classifyWith(mime_essence: []const u8, options: Options) DocumentClass {
     // and nothing new runs - this is text/plain's path, no script, no markup.
     if (hasType(mime_essence, "text") and mime_essence.len > "text/".len and !isHandedOffTextType(mime_essence)) return .text;
     return .external;
+}
+
+/// What a navigation's response makes of its navigable (HTML "attempt to
+/// populate the history entry's document" steps 5.5-5.6 and "load a
+/// document").
+pub const Outcome = union(enum) {
+    document: DocumentClass,
+    /// No document, and nothing of it is kept: a 204 or a 205, and a
+    /// multipart/x-mixed-replace, which Crane does not show.
+    nothing,
+    /// "Handle as a download": an attachment, or a type that is handed to
+    /// external software.
+    download,
+};
+
+/// The outcome of a response that is no network error: its status, and its
+/// Content-Disposition and Content-Type, null for none.
+pub fn ofResponse(allocator: std.mem.Allocator, status: u16, content_disposition: ?[]const u8, content_type: ?[]const u8) std.mem.Allocator.Error!Outcome {
+    if (status == 204 or status == 205) return .nothing;
+    if (content_disposition) |field| {
+        var disposition = try @import("fetch").algorithms.content_disposition.parse(allocator, field);
+        defer disposition.deinit(allocator);
+        if (disposition.attachment) return .download;
+    }
+    const computed = try essence(allocator, content_type orelse "text/html");
+    defer allocator.free(computed);
+    return switch (classify(computed)) {
+        .external => .download,
+        .multipart => .nothing,
+        else => |class| .{ .document = class },
+    };
 }
 
 /// The text/* types handed off to external software rather than shown as a
