@@ -1415,7 +1415,8 @@ pub const EventLoop = struct {
     /// as long as the fetches in flight say, for the few things that they
     /// have to ask for (AgentFetches.sleepBoundMs); otherwise no cap: every
     /// other source of work posts to the sink or is a deadline step 3
-    /// counted.
+    /// counted. docs/event-loop-wake-ups.md lists each thing that a turn
+    /// looks at with what wakes the loop for it: a new one needs its row.
     fn waitCapMs(self: *Self) u64 {
         if (self.runnableQueued() or self.sink.hasPosted() or self.deferredPending()) return 0;
         var cap: u64 = std.math.maxInt(u64);

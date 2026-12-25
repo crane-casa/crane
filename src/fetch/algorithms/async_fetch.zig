@@ -1922,12 +1922,15 @@ pub const AgentFetches = struct {
     /// as long as it likes. All that a fetch waits for ends the sleep by
     /// itself: the network's news (`NetworkScheduler.setWake`), a service
     /// worker's answer and what crosses threads of a body (`scheduler.
-    /// waker`). What does not is asked for: a step that the agent took itself
-    /// after the turn's pump, or in it, which another fetch may have waited
-    /// for, and the HTTP cache's store of a response that another fetch
-    /// brings, after a millisecond; news that there was no memory to take,
-    /// once a frame, as the loop tries again to draw one (GitHub #574); and
-    /// the end of a kept fetch's time, when it comes.
+    /// waker`), and the end of the parse of an opaque answer, of which the
+    /// engine tells (engine.ScriptStream). What does not is asked for: a step
+    /// that the agent took itself after the turn's pump, or in it, which
+    /// another fetch may have waited for, and the HTTP cache's store of a
+    /// response that another fetch brings, after a millisecond; news that
+    /// there was no memory to take, and a place among the parses that the
+    /// process runs at a time, once a frame, as the loop tries again to draw
+    /// one (GitHub #574); and the end of a kept fetch's time, when it comes.
+    /// docs/event-loop-wake-ups.md has them all, with the loops' other news.
     ///
     /// Until GitHub #1285 a loop looked once a millisecond while any fetch was
     /// open: 800 turns a second for a page that holds one, as every chat and
@@ -1935,9 +1938,10 @@ pub const AgentFetches = struct {
     /// the system's call for all sockets, and post what comes.
     pub fn sleepBoundMs(self: *const AgentFetches) ?u64 {
         if (self.stirred) return 1;
-        var bound: ?u64 = if (self.scheduler.leftNewsBehind()) left_news_ms else null;
+        var bound: ?u64 = if (self.scheduler.leftNewsBehind()) ask_again_ms else null;
         for (self.live.items) |f| {
             if (f.awaiting_http_cache or f.deliverable() or f.over()) return 1;
+            if (f.awaiting_opaque_response and f.job.waitsForParsePlace()) bound = @min(bound orelse ask_again_ms, ask_again_ms);
             const since = f.kept_since_ms orelse continue;
             const left: u64 = @intCast(@max(since +| self.kept_limit_ms -| platform.monotonicMillis(), 0));
             bound = @min(bound orelse left, left);
@@ -1946,5 +1950,5 @@ pub const AgentFetches = struct {
     }
 
     /// A frame at 60 Hz.
-    const left_news_ms = 16;
+    const ask_again_ms = 16;
 };

@@ -4050,9 +4050,13 @@ pub inline fn parseTextAsScript(agent: *Agent, source_text: []const u8) error{ N
 /// on a thread of the adapter's own (V8: ScriptStreamingTask::Run on a
 /// platform thread, which waits for text inside V8's parked region, so a
 /// parse waiting for text never holds up a collection), and at most four run
-/// in the process: a fifth `scriptStreamBegin` is Busy until one has stopped
-/// and its agent's turn has come (`runEngineTasks`), or it is released. No
-/// stream outlives its agent: the agent's end ends every parse
+/// in the process: a fifth `scriptStreamBegin` is Busy until one is
+/// released, or has stopped and its agent's turn has come (`runEngineTasks`):
+/// that may be another agent's, and tells nobody. The end of a
+/// parse, whatever it is, wakes the agent's loop from that thread
+/// (AgentOptions.engine_task_sink), as a task of the engine's does: who waits
+/// for it is told (`ScriptStreamEnded`), or asks `scriptStreamState` at each
+/// turn. No stream outlives its agent: the agent's end ends every parse
 /// still running and waits for it, a bounded wait; a stream its owner holds
 /// past that is a shell, rejected, that only `scriptStreamRelease` frees.
 pub const ScriptStream = opaque {};
