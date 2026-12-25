@@ -7378,6 +7378,15 @@ pub fn treeCounts(context: *anyopaque) css.math_values.TreeCounts {
     return counts;
 }
 
+/// `treeCounts` of a container for what is in it.
+fn countsForContents(context: *anyopaque) css.math_values.TreeCounts {
+    const node: *NodeBase = @ptrCast(@alignCast(context));
+    if (instanceOf(node)) |element| if (element_style.of(element)) |state| {
+        state.structure.contents_count = true;
+    };
+    return treeCounts(context);
+}
+
 /// Values 5 §9.4: borrowed only while the cascade computes this element.
 /// The key owns its names; neither the hash nor the computed value retains
 /// this stack context, an element pointer, or the pseudo name.
@@ -8048,7 +8057,7 @@ const ContainerEvaluation = struct {
     fn mathContextWith(self: *const ContainerEvaluation, of: *Units) css.math_values.Context {
         var context = self.mathContext();
         context.container = .{ .context = &of.context, .get = containerEligibility, .note = &of.note };
-        context.tree_count_provider = .{ .context = of.context.node, .get = treeCounts };
+        context.tree_count_provider = .{ .context = of.context.node, .get = countsForContents };
         return context;
     }
 
