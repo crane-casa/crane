@@ -644,6 +644,8 @@ INCLUDE = [
 
     # --- Editing and syntax quirks, without caret/box geometry. ------------
     ('editing/',              'editing commands, DOM mutations and input events'),
+    # GitHub #1342: what the user puts in, as React hears it. The rest of uievents/ presses keys and a mouse at places of a page.
+    ('uievents/textInput/',   'the textInput event, before the text that the user puts in'),
     ('quirks/classname-query-after-sibling-adoption.html', 'quirks-mode class-name matching after adoption'),
     ('quirks/hashless-hex-color/', 'quirks-mode CSS color parsing'),
     ('quirks/unitless-length/', 'quirks-mode CSS length parsing'),
