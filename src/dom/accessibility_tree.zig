@@ -350,7 +350,7 @@ pub const Tree = struct {
     fn flatChildren(self: *Tree, dom: *Instance, out: *std.ArrayListUnmanaged(Child)) !void {
         const base = bridge.getNodeBase(dom) orelse return;
         const is_element = base.node_type == NodeBase.ELEMENT_NODE;
-        const pseudos: style.GeneratedPseudos = if (is_element) style.generatedPseudos(dom) else .{};
+        const pseudos: style.GeneratedPseudos = if (is_element) pseudosOf(dom) else .{};
         if (pseudos.marker) try out.append(self.arena, .{ .pseudo = .marker });
         if (pseudos.before) try out.append(self.arena, .{ .pseudo = .before });
         if (is_element) if (shadows.rootForHost(dom)) |shadow| {
@@ -747,7 +747,7 @@ pub const Tree = struct {
         if (isHtml(dom_parent) and oneOf(localName(dom_parent), .{ "map", "rt" })) return true;
         if (base.node_type == NodeBase.ELEMENT_NODE) {
             // The parent of a ::before, ::after or ::marker.
-            const pseudos = style.generatedPseudos(dom);
+            const pseudos = pseudosOf(dom);
             if (pseudos.before or pseudos.after or pseudos.marker) return true;
         }
         if (object.used_for_label) {
@@ -2906,6 +2906,14 @@ fn svgTakesText(element: *Instance) bool {
         if (eq(localName(n), "text")) return true;
     }
     return false;
+}
+
+/// The pseudo-elements of `element` that have a box: none of what a closed
+/// details element holds, which has a style and is not rendered.
+fn pseudosOf(element: *Instance) style.GeneratedPseudos {
+    const pseudos = style.generatedPseudos(element);
+    if (!pseudos.before and !pseudos.after and !pseudos.marker) return .{};
+    return if (rendered(element) catch false) pseudos else .{};
 }
 
 /// Whether `element` is rendered or delegates its rendering to children.
