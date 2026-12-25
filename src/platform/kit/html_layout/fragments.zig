@@ -6,6 +6,7 @@ const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
 const flex = @import("flex.zig");
+const grid = @import("grid.zig");
 const style_mod = @import("style.zig");
 const scroll_mod = @import("scroll.zig");
 const control_text = @import("control_text.zig");
@@ -535,7 +536,8 @@ noinline fn pageSize(tree: *Tree, client: Rect) struct { f64, f64 } {
 ///
 /// A flex container is, where its main axis or its cross axis begins there: its
 /// scroll origin is "the main-start cross-start corner" (CSS Overflow 3 2.3; Chrome
-/// and Firefox). The root element's axes say nothing of the viewport.
+/// and Firefox), and that of a grid container is where its first column and its first
+/// row are. The root element's axes say nothing of the viewport.
 ///
 /// Any other box is scrolled to the left where its own direction is right-to-left,
 /// or - for the root element, whose scrolling is the viewport's (CSS Overflow 3
@@ -547,7 +549,7 @@ noinline fn pageSize(tree: *Tree, client: Rect) struct { f64, f64 } {
 /// nowhere, and the tree is not told of one's direction (`Tree.keepNear`).
 ///
 /// A direction is along the lines, so it says left and right of horizontal ones
-/// alone. (A vertical box that is no flex container is scrolled to the right:
+/// alone. (A vertical box that is neither is scrolled to the right:
 /// `vertical-rl` goes to the left, but vertical writing modes are not laid out yet.)
 pub fn scrollsTo(side: Near, tree: *const Tree, index: Index) bool {
     const box = tree.get(index);
@@ -561,6 +563,9 @@ pub fn scrollsTo(side: Near, tree: *const Tree, index: Index) bool {
         }
     } else if (box.isFlexContainer()) {
         const from = flex.scrollsFrom(box.style);
+        return if (side == .left) from.right else from.bottom;
+    } else if (box.isGridContainer()) {
+        const from = grid.scrollsFrom(box.style);
         return if (side == .left) from.right else from.bottom;
     }
     return side == .left and isRightToLeft(box.style) and takesOverflow(box);
@@ -706,6 +711,8 @@ pub fn extent(tree: *Tree, index: Index) Reach {
         end_bottom = @max(end_bottom, child_y + below.all);
     };
     if (scrolls) {
+        if (tracksOf(tree, index, .left)) |ends| end_right = @max(end_right, child_x + ends[1]);
+        if (tracksOf(tree, index, .up)) |ends| end_bottom = @max(end_bottom, child_y + ends[1]);
         max_right = @max(max_right, end_right + box.padding[right]);
         max_bottom = @max(max_bottom, end_bottom + box.padding[bottom]);
     }
@@ -837,7 +844,19 @@ noinline fn nearReach(comptime side: Near, tree: *const Tree, index: Index, scro
         }
         if (held.absolute and c.flags.escapes) nearest = @min(nearest, moved + escapedNear(side, tree, child, held, if (begins) |from| from.within(child_x + c.x + offset.x, child_y + c.y + offset.y) else null));
     }
+    if (ends_there) if (tracksOf(tree, index, side)) |ends| {
+        end = @min(end, side.of(child_x, child_y) + ends[0]);
+    };
     return @min(nearest, end - box.padding[side.edge()]);
+}
+
+/// Where the tracks of `index`'s box end across or down, which is a grid container that
+/// scrolls, from its content box: "the grid container's scrollable overflow area includes"
+/// them (CSS Grid 2 5.3).
+fn tracksOf(tree: *const Tree, index: Index, side: Near) ?[2]f64 {
+    if (tree.grid_lines.count() == 0) return null;
+    const kept = tree.grid_lines.getPtr(index) orelse return null;
+    return kept.sides[if (side == .left) 0 else 1].ends();
 }
 
 /// How far child `child` of `parent`'s box reaches, whose extent is known.

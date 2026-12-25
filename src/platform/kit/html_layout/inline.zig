@@ -831,7 +831,7 @@ fn baselineOn(line: *const Line, alignment: Align) f64 {
 fn atomicBaseline(a: *const Box) f64 {
     const outer = a.height + a.margin[top] + a.margin[bottom];
     const b = a.baselineOrNull() orelse return outer;
-    if (a.replaced == .no and !a.html_role.isButton() and !a.isFlexContainer() and a.style.baseline_source == .auto and style_mod.isScrollContainer(a.style)) return outer;
+    if (a.replaced == .no and !a.html_role.isButton() and !a.isItemContainer() and a.style.baseline_source == .auto and style_mod.isScrollContainer(a.style)) return outer;
     return a.margin[top] + b;
 }
 

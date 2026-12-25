@@ -54,6 +54,7 @@ const std = @import("std");
 const platform = @import("platform");
 const source_mod = @import("source.zig");
 const replaced_mod = @import("replaced.zig");
+const grid_mod = @import("grid.zig");
 const date_fields = replaced_mod.date_fields;
 const style_mod = @import("style.zig");
 const moved_mod = @import("moved.zig");
@@ -427,7 +428,21 @@ pub const Box = struct {
     /// Whether its children are flex items (CSS Flexbox 1 3), and not blocks or
     /// lines.
     pub fn isFlexContainer(self: *const Box) bool {
-        return self.style.display.inner == .flex and self.isFrame() and self.html_role != .input_button and self.replaced == .no;
+        return self.style.display.inner == .flex and self.holdsItems();
+    }
+
+    /// Whether it lays out its children as a grid.
+    pub fn isGridContainer(self: *const Box) bool {
+        return self.style.display.inner == .grid and self.holdsItems();
+    }
+
+    /// Whether its children are items: it is one of the two.
+    pub fn isItemContainer(self: *const Box) bool {
+        return (self.style.display.inner == .flex or self.style.display.inner == .grid) and self.holdsItems();
+    }
+
+    fn holdsItems(self: *const Box) bool {
+        return self.isFrame() and self.html_role != .input_button and self.replaced == .no;
     }
 
     /// Whether its children are laid out in its own content box (a block
@@ -635,6 +650,9 @@ pub const Tree = struct {
     /// context begins, by its block container: what is on one line is not in the
     /// order of the page there (page_text.zig).
     line_tops: std.AutoArrayHashMapUnmanaged(Index, []f64) = .empty,
+    /// Where the lines of each grid container are that is the containing block of positioned
+    /// boxes: such a box may name some (grid.zig `narrow`).
+    grid_lines: std.AutoArrayHashMapUnmanaged(Index, grid_mod.Kept) = .empty,
     /// The garbage below which the list is never compacted: a copy is not
     /// worth it for less. The incremental fuzz lowers it, so its short runs
     /// compact as a long-lived page does.
@@ -784,6 +802,8 @@ pub const Tree = struct {
         self.runs.deinit(allocator);
         for (self.line_tops.values()) |tops| allocator.free(tops);
         self.line_tops.deinit(allocator);
+        for (self.grid_lines.values()) |*lines| lines.deinit(allocator);
+        self.grid_lines.deinit(allocator);
         self.by_node.deinit(allocator);
         self.contents.deinit(allocator);
         self.positioned.deinit(allocator);
@@ -832,6 +852,8 @@ pub const Tree = struct {
         self.has_runs = false;
         for (self.line_tops.values()) |tops| allocator.free(tops);
         self.line_tops.clearRetainingCapacity();
+        for (self.grid_lines.values()) |*lines| lines.deinit(allocator);
+        self.grid_lines.clearRetainingCapacity();
         self.fragment_garbage = 0;
         self.by_node.clearRetainingCapacity();
         self.contents.clearRetainingCapacity();
@@ -1107,6 +1129,7 @@ pub const Tree = struct {
         self.dropContentEnd(index);
         self.showAll(index);
         self.dropLineTops(allocator, index);
+        self.dropGridLines(allocator, index);
         if (box.isSizeContainer()) {
             self.noteSized(index);
             self.containers -= 1;
@@ -1207,6 +1230,17 @@ pub const Tree = struct {
 
     pub inline fn dropLineTops(self: *Tree, allocator: Allocator, index: Index) void {
         if (self.line_tops.count() != 0) if (self.line_tops.fetchSwapRemove(index)) |entry| allocator.free(entry.value);
+    }
+
+    /// `grid_lines` of `index`, which the tree has from here on.
+    pub fn keepGridLines(self: *Tree, allocator: Allocator, index: Index, lines: grid_mod.Kept) Allocator.Error!void {
+        const entry = try self.grid_lines.getOrPut(allocator, index);
+        if (entry.found_existing) entry.value_ptr.deinit(allocator);
+        entry.value_ptr.* = lines;
+    }
+
+    pub fn dropGridLines(self: *Tree, allocator: Allocator, index: Index) void {
+        if (self.grid_lines.count() != 0) if (self.grid_lines.fetchSwapRemove(index)) |entry| entry.value.deinit(allocator);
     }
 
     /// Drop the fragment slots no box uses once they are more than half
@@ -1957,7 +1991,7 @@ pub const Builder = struct {
         const framed = role != .frameset and parent != none and self.tree.get(parent).html_role == .frameset;
         const replaced: Replaced = if (base_select) .no else if (framed) .frame else if (html) try self.replacedKind(node, local) else if (foreign_svg) .svg else .no;
         if (is_input and replaced == .no and role == .other) role = .input_button;
-        const floats = parent == none or !self.tree.get(parent).isFlexContainer();
+        const floats = parent == none or !self.tree.get(parent).isItemContainer();
         const kind, var out_of_flow = kindOf(style, replaced, if (is_br) .line_break else if (role.isButton()) .button else .other, floats);
         if (style.top_layer) self.tree.has_top_layer = true;
         if (style.clip_path) self.tree.has_clip_paths = true;
@@ -2295,7 +2329,7 @@ pub const Builder = struct {
         const at = (try offered.find(self.reader.scratch, self.tree, child)) orelse return null;
         // One that floats is none in a flex container, and was none where that was.
         const kept = self.tree.get(offered.entries.items[at].box);
-        if (kept.style.float != .none and !kept.out_of_flow.isPositioned() and kept.out_of_flow.isFloat() == self.tree.get(parent).isFlexContainer()) return null;
+        if (kept.style.float != .none and !kept.out_of_flow.isPositioned() and kept.out_of_flow.isFloat() == self.tree.get(parent).isItemContainer()) return null;
         // Deeper in the tree than it was: an element around it that had
         // display: contents makes a box now.
         if (self.depth != self.level_depth + offered.entries.items[at].deeper and !self.standsHere(offered.entries.items[at].box)) return null;
@@ -2451,7 +2485,7 @@ pub const Builder = struct {
             if (c.isBlockLevel()) has_block = true else has_inline = true;
         }
         if (box.kind == .atomic_inline or box.kind == .block or box.kind == .anonymous_block) {
-            if (has_inline and (has_block or box.isFlexContainer())) try self.wrapInlineRuns(index);
+            if (has_inline and (has_block or box.isItemContainer())) try self.wrapInlineRuns(index);
         }
         setLevelShape(tree, index);
     }
@@ -2487,7 +2521,7 @@ pub const Builder = struct {
     /// alone has no box whatever `white-space` says (CSS Flexbox 1 4).
     fn wrapInlineRuns(self: *Builder, index: Index) Allocator.Error!void {
         const tree = self.tree;
-        const items = tree.get(index).isFlexContainer();
+        const items = tree.get(index).isItemContainer();
         var kids: std.ArrayList(Index) = .empty;
         var it = tree.children(index);
         while (it.next()) |child| try kids.append(self.reader.scratch, child);

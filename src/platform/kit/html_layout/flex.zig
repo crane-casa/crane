@@ -117,13 +117,13 @@ fn opposite(side: usize) usize {
 
 /// Whether the inline axis of a box of `style` begins at its far side: the right
 /// one of horizontal lines, the bottom of vertical ones.
-fn inlineStartFar(style: *const LayoutStyle) bool {
+pub fn inlineStartFar(style: *const LayoutStyle) bool {
     return (style.direction == .rtl) != (style.writing_mode == .sideways_lr);
 }
 
 /// Where something stands in a room, from the start of the axis: `flex-start` is
 /// the start.
-const Place = enum { start, middle, end, first_baseline, last_baseline };
+pub const Place = enum { start, middle, end, first_baseline, last_baseline };
 
 const Item = struct {
     box: Index,
@@ -247,7 +247,7 @@ pub noinline fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!blo
 /// The items of `index` are as they were measured for the widths of its contents:
 /// it is laid out again, and what is between it and the box that asks for those with
 /// that box itself, whatever they answered before.
-fn layOutAfter(ctx: *block.Context, index: Index) void {
+pub fn layOutAfter(ctx: *block.Context, index: Index) void {
     var at = index;
     while (at != box_tree.none) : (at = ctx.tree.get(at).parent) {
         ctx.tree.get(at).flags.needs_layout = true;
@@ -256,7 +256,7 @@ fn layOutAfter(ctx: *block.Context, index: Index) void {
 }
 
 /// Item `index`, just laid out in `offer` with no height given, is so high.
-fn keepMeasure(tree: *Tree, index: Index, offer: *const block.Available, width: f64) void {
+pub fn keepMeasure(tree: *Tree, index: Index, offer: *const block.Available, width: f64) void {
     const box = tree.get(index);
     const record = tree.itemOf(index).?;
     record.measure_holds = true;
@@ -302,7 +302,8 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
         if (tree.itemOf(index).?.widths_by_height or now.min != before.least or now.max != before.most) return false;
     }
     const measured = &before.measured;
-    const across = Axes.of(tree.get(box.parent).style).across;
+    const container = tree.get(box.parent);
+    const across = !container.isFlexContainer() or Axes.of(container.style).across;
     var offer: block.Available = .{ .width = box.cache.width, .height = null, .baseline = box.more.asked };
     if (!std.math.isNan(measured.height)) {
         offer.width = measured.available_width;
@@ -1459,14 +1460,6 @@ const Flex = struct {
         return start + if (axes.cross_far) box.height - own else own;
     }
 
-    /// Where `box` has the baseline that a line of a page's direction asks it for: one
-    /// that is written down has none that goes that way, but the edge that `none` is
-    /// (CSS Align 3 9.1).
-    fn alongLine(box: *const Box, none: f64) f64 {
-        if (box.style.writing_mode != .horizontal_tb) return none;
-        return box.baselineOrNull() orelse none;
-    }
-
     // ------------------------------------------------------------------
     // 9.4 step 11, 9.5, 9.6: each item laid out, and its place
     // ------------------------------------------------------------------
@@ -1676,35 +1669,19 @@ const Flex = struct {
             });
         }
     }
-
-    fn edgeOf(place_of: Place, far: bool) box_tree.Static.Edge {
-        return switch (place_of) {
-            .start => if (far) .last else .first,
-            .middle, .first_baseline, .last_baseline => .middle,
-            .end => if (far) .first else .last,
-        };
-    }
-
-    fn atEdge(edge: box_tree.Static.Edge, size: f64) f64 {
-        return switch (edge) {
-            .first => 0,
-            .middle => size / 2,
-            .last => size,
-        };
-    }
 };
 
 /// How `justify-content` or `align-content` shares what is free on an axis (CSS
 /// Align 3 5.3, 4.5): where the first thing begins, from the start of the axis,
 /// and what comes between two.
-const Shared = struct {
+pub const Shared = struct {
     first: f64 = 0,
     between: f64 = 0,
 
     /// `reversed`: the axis begins at the end of the writing mode's. What has no room
     /// and is `safe`, or is placed so by its fallback, stands at the writing mode's
     /// start.
-    fn of(alignment: platform.LayoutAlign, free: f64, things: usize, reversed: bool) Shared {
+    pub fn of(alignment: platform.LayoutAlign, free: f64, things: usize, reversed: bool) Shared {
         const count: f64 = @floatFromInt(things);
         const at_start = if (reversed) free else 0;
         const position: platform.LayoutAlign.Position = switch (alignment.position) {
@@ -1723,3 +1700,29 @@ const Shared = struct {
         } };
     }
 };
+
+/// Where `box` has the baseline that a line of a page's direction asks it for: one
+/// that is written down has none that goes that way, but the edge that `none` is
+/// (CSS Align 3 9.1).
+pub fn alongLine(box: *const Box, none: f64) f64 {
+    if (box.style.writing_mode != .horizontal_tb) return none;
+    return box.baselineOrNull() orelse none;
+}
+
+/// The edge of a box that a static position is of, for one that stands there.
+pub fn edgeOf(place_of: Place, far: bool) box_tree.Static.Edge {
+    return switch (place_of) {
+        .start => if (far) .last else .first,
+        .middle, .first_baseline, .last_baseline => .middle,
+        .end => if (far) .first else .last,
+    };
+}
+
+/// Where that edge of a room `size` large is.
+pub fn atEdge(edge: box_tree.Static.Edge, size: f64) f64 {
+    return switch (edge) {
+        .first => 0,
+        .middle => size / 2,
+        .last => size,
+    };
+}

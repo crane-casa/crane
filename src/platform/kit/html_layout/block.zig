@@ -39,6 +39,7 @@ const replaced = @import("replaced.zig");
 const inline_layout = @import("inline.zig");
 const flex = @import("flex.zig");
 const frames = @import("frames.zig");
+const grid = @import("grid.zig");
 const text_metrics = @import("text_metrics.zig");
 
 const Box = box_tree.Box;
@@ -828,7 +829,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
         .none => {},
         .inline_level => try level.layoutLines(ctx, index),
         .blocks => level.flow = try layoutBlockChildren(ctx, index, &level.child_available, level.top_separated, &level.result.top),
-        .items => try flex.layout(ctx, index, &level, &available),
+        .items => if (ctx.tree.get(index).isFlexContainer()) try flex.layout(ctx, index, &level, &available) else try grid.layout(ctx, index, &level, &available),
         .frames => {
             level.content_height = level.child_available.height orelse 0;
             try frames.layout(ctx, index, level.child_available.width, level.content_height);
@@ -847,8 +848,18 @@ noinline fn isCurrent(ctx: *Context, index: Index, available: *const Available, 
     // cache compares changed - an inline-block in an inline box of an element
     // whose direction changed, a float under an element that is a block now.
     if (tree.get(index).style.position == .relative) try tree.setOffset(ctx.allocator, index, relativeOffset(tree, index, available.width, available.height));
-    if (cacheHit(ctx, index, available.*, mode)) return true;
-    return tree.itemOf(index) != null and try takesHeight(ctx, index, available, mode);
+    if (tree.itemOf(index) == null) return cacheHit(ctx, index, available.*, mode);
+    // An item of a grid is measured before the height of its area is known, and laid out in
+    // that: another one is nothing to an item that has no size of it.
+    if (ctx.quirks != .quirks and !isOfHeight(tree.get(index))) tree.get(index).cache.height = optional(available.height);
+    return cacheHit(ctx, index, available.*, mode) or try takesHeight(ctx, index, available, mode);
+}
+
+/// Whether a size of `box`, or of something in it that ignores it, is a part of the height
+/// that it is offered.
+fn isOfHeight(box: *const Box) bool {
+    const style = box.style;
+    return style.height.has_percent or style.height.kind == .stretch or style.min_height.has_percent or style.max_height.has_percent or box.kind == .anonymous_block;
 }
 
 /// Item `index` is given another height than in its last layout, and nothing else:
@@ -903,12 +914,13 @@ pub fn readsHeight(ctx: *const Context, index: Index) void {
     var at = tree.get(index).parent;
     while (at != box_tree.none) : (at = tree.get(at).parent) {
         const around = tree.get(at);
-        // An anonymous block and an inline box are ignored by a percentage in them.
-        if (around.kind == .anonymous_block or around.kind == .inline_box) continue;
         if (tree.itemOf(at)) |item| if (!item.reads_height) {
             item.reads_height = true;
             tree.heights_read +%= 1;
         };
+        // An anonymous block and an inline box are ignored by a percentage in them. (It is of
+        // what such an item is offered: the height of an area is known after it was measured.)
+        if (around.kind == .anonymous_block or around.kind == .inline_box) continue;
         // Quirks Mode 3.5: a `height` goes past a block that has none of its own.
         if (ctx.quirks != .quirks or !style.height.has_percent or !passesQuirkHeight(around)) return;
         if (around.style.height.kind == .length and !around.style.height.has_percent) return;
@@ -1033,7 +1045,8 @@ pub const Midway = struct {
             // CSS Sizing 4 aspect-ratio: an auto width from a definite height
             // through the preferred aspect ratio (the box-sizing box's).
             content_width = ratioWidth(style, known_height.?, extra_h, extra_v);
-            if (hasRatioMinimum(style)) {
+            // (Not of one that a grid makes as high as its area: Chrome.)
+            if (hasRatioMinimum(style) and (given_height == null or !tree.get(box.parent).isGridContainer())) {
                 content_width = @max(content_width, (try widthsAs(ctx, known)).min);
                 box.flags.shrink = true;
             }
@@ -1119,7 +1132,7 @@ pub const Midway = struct {
         const may_collapse_through = !top_separated and zero_height and frame_v == 0;
         box.baseline = std.math.nan(f64);
 
-        level.contents = if (box.replaced != .no) .none else if (box.isFlexContainer()) .items else if (box.html_role == .frameset) .frames else if (hasOnlyInlineChildren(tree, index)) .inline_level else .blocks;
+        level.contents = if (box.replaced != .no) .none else if (box.isItemContainer()) .items else if (box.html_role == .frameset) .frames else if (hasOnlyInlineChildren(tree, index)) .inline_level else .blocks;
         level.content_height = replaced_height orelse 0;
         if (box.replaced != .no) box.baseline = replaced.baseline(box, tree.naturals.get(index), replaced_height.?) orelse std.math.nan(f64);
         level.lines_end = null;
@@ -1915,15 +1928,12 @@ fn settle(tree: *Tree, child: Index, result: Result, shift: f64, clears: ?f64, a
 pub fn meetPositioned(ctx: *Context, child: Index, parent: Index, available: *const Available, static_y: f64) Allocator.Error!void {
     const tree = ctx.tree;
     const box = tree.get(parent);
-    const in_grid = box.style.display.inner == .grid;
-    // An inline box's place is the one of a line with nothing else on it, but
-    // that a grid container has none.
-    if (tree.get(child).style.display.was_inline and !in_grid) {
+    // An inline box's place is the one of a line with nothing else on it.
+    if (tree.get(child).style.display.was_inline) {
         const x = inline_layout.aloneOnLine(tree, parent, child, available.*, static_y);
         return recordStatic(ctx, child, .{ .origin_box = parent, .x = x, .y = static_y, .x_edge = if (box.style.direction == .rtl) .last else .first });
     }
-    // (How high a grid container is, it is asked when the box is placed: `standsIn`.)
-    try recordStatic(ctx, child, .{ .origin_box = parent, .x = 0, .y = if (in_grid) 0 else static_y, .aligns = true, .width = available.width });
+    try recordStatic(ctx, child, .{ .origin_box = parent, .x = 0, .y = static_y, .aligns = true, .width = available.width });
 }
 
 /// The side that the blocks and the lines of a block container of `style`
@@ -2081,7 +2091,7 @@ pub noinline fn definiteHeight(ctx: *const Context, index: Index) ?f64 {
         const style = box.style;
         // CSS 2 9.2.1.1: a percentage is of what an anonymous block is in.
         if (box.kind == .anonymous_block or box.kind == .inline_box) continue;
-        if (!style.height.has_percent and !flex.isStretched(tree, at)) {
+        if (!style.height.has_percent and !isStretched(tree, at)) {
             const frame = Frame.of(style, 0);
             const own = style_mod.contentSize(style, style.height, null, frame.extra) orelse {
                 // Quirks Mode 3.5: a percentage goes past a block with none.
@@ -2113,6 +2123,12 @@ pub noinline fn definiteHeight(ctx: *const Context, index: Index) ?f64 {
     return height;
 }
 
+/// Whether `index` is an item that is as high as the line, or the area, that it is in,
+/// where that is known before the items are laid out.
+fn isStretched(tree: *const Tree, index: Index) bool {
+    return flex.isStretched(tree, index) or grid.isStretched(tree, index);
+}
+
 /// What is above and below the content box of a box of `style`, and how much of
 /// it is in its height (`box-sizing`); percentages of `basis`.
 const Frame = struct {
@@ -2134,6 +2150,8 @@ pub fn intrinsicContent(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
     if (try intrinsicOfItself(ctx, index, &out)) return remembered(ctx, index, out);
     if (ctx.tree.get(index).isFlexContainer()) {
         out = try flex.intrinsic(ctx, index);
+    } else if (ctx.tree.get(index).isGridContainer()) {
+        out = try grid.intrinsic(ctx, index);
     } else if (hasOnlyInlineChildren(ctx.tree, index)) {
         out = try inline_layout.intrinsic(ctx, index);
     } else {
@@ -2217,7 +2235,7 @@ noinline fn intrinsicOfItself(ctx: *Context, index: Index, out: *Intrinsic) Allo
         const extra_v = style_mod.sizingExtra(style, pad, style.border, false);
         const around = if (style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent) definiteHeight(ctx, box.parent) else null;
         // (One that is stretched has its width of that.)
-        const given = if (flex.isStretched(ctx.tree, index)) definiteHeight(ctx, index) else null;
+        const given = if (isStretched(ctx.tree, index)) definiteHeight(ctx, index) else null;
         out.* = .{
             .min = replaced.sizeOfItem(box, own, 0, around, extra_h, extra_v, null, given)[0],
             .max = replaced.sizeOfItem(box, own, null, around, extra_h, extra_v, null, given)[0],
@@ -2414,7 +2432,7 @@ pub fn roomOf(tree: *const Tree, viewport: platform.Size, index: Index) Room {
             if (a.kind == .inline_box) return roomOfInline(tree, at);
             const x, const y = tree.absolute(at);
             const border = a.border();
-            return .{
+            var room: Room = .{
                 .x = x + border[left],
                 .y = y + border[top],
                 .width = a.width - border[left] - border[right],
@@ -2422,6 +2440,8 @@ pub fn roomOf(tree: *const Tree, viewport: platform.Size, index: Index) Room {
                 .direction = a.style.direction,
                 .writing_mode = a.style.writing_mode,
             };
+            if (a.isGridContainer()) grid.narrow(tree, at, index, &room);
+            return room;
         }
     }
     const root = tree.get(tree.root).style;
@@ -2587,7 +2607,7 @@ fn standsIn(tree: *const Tree, index: Index, static: box_tree.Static) box_tree.S
     if (style.display.inner == .grid) {
         // "By default, the static-position rectangle of the child of a grid container corresponds to the content edges of the grid container. However, if
         // that grid container also establishes the box's actual containing block, then the grid area specified by the grid-placement properties" (3.5.3):
-        // its padding box, where those say nothing (CSS Grid 1 9). APPROXIMATION: that whatever they say.
+        // its padding box, where those say nothing (CSS Grid 1 9).
         const border = container.border();
         const is_held = holderOf(tree, index) == static.origin_box;
         const pad: [4]f64 = if (is_held) container.padding else @splat(0);
@@ -2599,6 +2619,7 @@ fn standsIn(tree: *const Tree, index: Index, static: box_tree.Static) box_tree.S
             .direction = style.direction,
             .writing_mode = style.writing_mode,
         };
+        if (is_held) grid.narrow(tree, static.origin_box, index, &room);
         if (down.position == .auto) down = style.align_items;
     }
     var across = box.style.justify_self;
