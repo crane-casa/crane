@@ -105,6 +105,8 @@ pub const NavigateRequest = struct {
     /// for it, to the element's own resource: to the entry that the frame is
     /// restored to instead, if it is (`IFrameIntegration.restoredEntry`).
     from_container: bool = false,
+    /// What in a document asks for it, told to the navigation observer.
+    reason: @import("../navigation/observer.zig").Reason = .script,
 };
 
 /// An engine context this integration made for a content navigable it no
@@ -397,6 +399,11 @@ pub const IFrameIntegration = struct {
     /// ShouldDoInitialAboutBlankSyncLoad), WebKit's
     /// !committedFirstRealDocumentLoad (PolicyChecker::checkNavigationPolicy).
     first_navigation_pending: bool = true,
+
+    /// A tab that a page opened, was given no address other than about:blank and
+    /// is held by a host: the load of its document waits until the host lets it
+    /// go (HTMLIFrameElement's stayAtInitialAboutBlank; GitHub #1245).
+    stays_when_let_go: bool = false,
 
     /// HTML "is delaying load events": set by "navigate" step 15 and held
     /// until the container's load event steps have run for a navigation (or

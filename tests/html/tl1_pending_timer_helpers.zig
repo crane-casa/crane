@@ -10,6 +10,7 @@ const std = @import("std");
 const testing = std.testing;
 const give_up = @import("give_up");
 const browser_mod = @import("browser");
+const dom = @import("dom");
 const runtime = @import("runtime");
 
 /// A fresh thread has none of the per-thread state other tests of this executable left.
@@ -28,6 +29,19 @@ pub fn onFreshThread(comptime exercise: fn () anyerror!void) !void {
     thread.join();
     if (run.failure) |err| return err;
 }
+
+/// A loaded machine, as a test's turns of the event loop meet it (Browser.run_probe): it takes the thread for
+/// the whole time of a call, before the call's first turn, so that one turn is all the call runs. Holding the
+/// thread is its subject, not a wait for work.
+pub const held_for_its_time: browser_mod.Browser.RunHold = .{
+    .context = undefined,
+    .call = struct {
+        fn hold(_: *anyopaque, timeout_ms: u64) void {
+            // Two milliseconds more: the clock's whole milliseconds round the call's end down.
+            std.Io.sleep(testing.io, .fromMilliseconds(@intCast(timeout_ms + 2)), .awake) catch {};
+        }
+    }.hold,
+};
 
 pub const Page = struct {
     browser: *browser_mod.Browser,
@@ -62,9 +76,22 @@ pub const Page = struct {
         return page.realm orelse error.NoRealm;
     }
 
-    /// Turn the event loop for about `ms` milliseconds of real time.
+    /// Turn the event loop for about `ms` milliseconds of real time: one turn at least, and on a loaded machine no
+    /// more. What a test needs to have happened it waits for (`waitForLoad`, `waitForState`).
     pub fn turn(self: Page, ms: u64) !void {
         _ = try self.browser.runEventLoopBlocking(ms);
+    }
+
+    /// Turn the event loop until the page's document has completely loaded, and the frames of its markup with it: a
+    /// document's load waits for theirs.
+    pub fn waitForLoad(self: Page) !void {
+        const page = self.browser.current_context orelse return error.NoPage;
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("the page's load")) {
+            if (dom.document_lifecycle.isCompletelyLoaded(page.document_instance orelse return error.NoDocument)) return;
+            _ = try self.browser.runEventLoopBlocking(10);
+        }
+        return error.PageNotLoaded;
     }
 
     /// Turn the event loop until the page's global `state` is no longer 'pending', and expect `want`.

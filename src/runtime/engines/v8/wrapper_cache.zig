@@ -1630,8 +1630,8 @@ fn finalizeCollected(data: ?*anyopaque, _: usize) callconv(.c) void {
 ///
 /// `innermost` is not 0 where a binding returned into the script of a callback
 /// that began then (`freshStampOf`): the run goes as far as the objects that
-/// were made since.
-fn endPlainRun(data: ?*anyopaque, words: [*]const usize, n: usize, collection: u32, waiting: usize, innermost: u32) callconv(.c) usize {
+/// were made since. It may put the words in another order (`Run.sort`).
+fn endPlainRun(data: ?*anyopaque, words: [*]usize, n: usize, collection: u32, waiting: usize, innermost: u32) callconv(.c) usize {
     const caches: *Caches = @ptrCast(@alignCast(data orelse return 0));
     const record = recordOfCaches(caches);
     const holds = &record.teardown_holds;
@@ -1673,6 +1673,12 @@ const Run = struct {
     before: usize = 0,
     /// Those that a look at a row has read of (`row`).
     objects: [row_most]*runtime.Instance = undefined,
+    /// The rest of the run is in order (`sort`), and a bit for each word of it where another interface's begin.
+    sorted: bool = false,
+    begins: u64 = 0,
+    /// How often an object was of another interface than the one before it, and whether the last one was the first of its own.
+    turns: u8 = 0,
+    another: bool = false,
 
     const Row = struct {
         /// What the row's objects have in common.
@@ -1690,7 +1696,7 @@ const Run = struct {
     /// End the first of `words`, as far as each has nothing to end and - for
     /// `fresh` ones, `freshStampOf`'s rule - was made since the innermost
     /// callback began: how many.
-    fn end(self: *Run, words: []const usize, comptime which: Which, innermost: u32) usize {
+    fn end(self: *Run, words: []usize, comptime which: Which, innermost: u32) usize {
         const ended = self.endSome(words, which, innermost);
         self.enter(null, ended);
         // The nodes that these were the last to have (`takeLastHold`), before anything else runs.
@@ -1698,23 +1704,24 @@ const Run = struct {
         return ended;
     }
 
-    inline fn endSome(self: *Run, words: []const usize, comptime which: Which, innermost: u32) usize {
+    inline fn endSome(self: *Run, words: []usize, comptime which: Which, innermost: u32) usize {
         if (words.len == 0 or !self.one(words, 0, which, innermost)) return 0;
         if (words.len == 1) return 1;
         // (One that has something to end is looked at by itself, and the next run begins behind it.)
         const first = &self.rows[self.now];
         if (first.kind.ends_row == null) askAhead(words[1..], &first.kind) else {
-            askForRecords(words[1..]);
             // A row asks for its objects itself.
-            if (!first.isLike(words[1])) askForEach(words[1..]);
+            askForRecords(words[1..]);
+            if (!isWeakArm(words[1]) and !first.isLike(words[1])) self.sort(words, 1);
         }
+        self.another = false;
         var ended: usize = 1;
         while (ended < words.len) {
             const under_way = &self.rows[self.now];
             // The next one is asked before a look at the rest: up to 64 records before the first of the objects.
             if (under_way.left.room != 0) if (under_way.kind.ends_row) |ends_row| if (under_way.isLike(words[ended])) {
                 const reach = &self.torn_down.reach;
-                const looked_at = @min(words.len - ended, under_way.left.room, reach.*);
+                const looked_at = @min(self.ofOneKind(words, ended), under_way.left.room, reach.*);
                 const took = self.row(under_way, ends_row, words[ended..][0..looked_at], which, innermost);
                 ended += took;
                 if (took != looked_at) {
@@ -1727,8 +1734,69 @@ const Run = struct {
             };
             if (!self.one(words, ended, which, innermost)) break;
             ended += 1;
+            if (!self.another) continue;
+            self.another = false;
+            if (self.turns == 2 and !self.sorted) self.sort(words, ended);
+            if (self.rows[self.now].kind.ends_row == null and ended < words.len) askAhead(words[ended..][0..self.ofOneKind(words, ended)], &self.rows[self.now].kind);
         }
         return ended;
+    }
+
+    /// How many of `words` from the `at`th on are of one interface at the most, as far as they are in order.
+    inline fn ofOneKind(self: *const Run, words: []const usize, at: usize) usize {
+        const behind = self.begins >> @intCast(at) >> 1;
+        return @min(words.len - at, if (behind == 0) words.len else @ctz(behind) + 1);
+    }
+
+    /// How many interfaces `sort` tells apart.
+    const sorted_most = 8;
+
+    /// `words` from the `at`th on in rows: those of the row under way first, and each other interface's behind them, each in the
+    /// order that they had. A page drops several kinds in turn, a controller with the reason that it was aborted with or a request with
+    /// its headers and its signal: each object was a row of its own there, and ended by itself, 340 instructions for the 100 that one
+    /// takes in a row (GitHub #928).
+    ///
+    /// Nobody can tell. V8 says in no order what it found dead, all of it in one collection, and an object that has something to end
+    /// is still ended after those of its interface that were before it. What is no record of the cache under way stays where it is,
+    /// with everything behind it.
+    noinline fn sort(self: *Run, words: []usize, at: usize) void {
+        self.sorted = true;
+        const cache = self.cache.?;
+        const rest = words[at..];
+        const entries: []const *const Cell = @ptrCast(rest);
+        for (rest, entries) |word, *entry| if (!isWeakArm(word)) @prefetch(entry.*.instance, .{ .rw = .write });
+        var vtables: [sorted_most]usize = @splat(0);
+        var counts: [sorted_most]u8 = @splat(0);
+        var kinds: [row_most]u8 = @splat(0);
+        vtables[0] = @intFromPtr(self.rows[self.now].kind.vtable.?);
+        const n = for (rest, entries, 0..) |word, *entry, i| {
+            if (isWeakArm(word) or entry.*.cache() != cache) break i;
+            // (What a slot says that is another's by now, or nobody's, costs a place and nothing else.)
+            const vtable = @as(*const usize, @ptrCast(&entry.*.instance.vtable)).*;
+            const kind = for (&vtables, 0..) |*known, k| {
+                if (known.* == vtable) break k;
+                if (known.* != 0) continue;
+                known.* = vtable;
+                break k;
+            } else break i;
+            kinds[i] = @intCast(kind);
+            counts[kind] += 1;
+        } else rest.len;
+        var places: [sorted_most]u8 = undefined;
+        var place: u8 = 0;
+        for (counts, &places) |count, *first| {
+            first.* = place;
+            if (count != 0 and place != 0) self.begins |= @as(u64, 1) << @intCast(at + place);
+            place += count;
+        }
+        if (n < rest.len) self.begins |= @as(u64, 1) << @intCast(at + n);
+        // (The run's own room for a look, which is none now.)
+        const before: *[row_most]usize = @ptrCast(&self.objects);
+        @memcpy(before[0..n], rest[0..n]);
+        for (before[0..n], kinds[0..n]) |word, kind| {
+            rest[places[kind]] = word;
+            places[kind] += 1;
+        }
     }
 
     /// How many objects a row has at the most: as many as a run.
@@ -1824,6 +1892,8 @@ const Run = struct {
     /// The next object is of another interface than the last one, the one whose vtable is `vtable`: the row before this one goes on, if
     /// it is of that interface, and else one begins in its place.
     inline fn turnTo(self: *Run, vtable: *const runtime.VTable) void {
+        self.turns +|= 1;
+        self.another = true;
         self.now ^= 1;
         const row_of = &self.rows[self.now];
         if (row_of.kind.vtable == vtable) return;
@@ -1840,6 +1910,9 @@ const Run = struct {
         if (self.cache) |of| of.pending -= ended - self.before;
         self.before = ended;
         self.cache = cache;
+        // (Its records are put in order by themselves.)
+        self.sorted = false;
+        self.turns = 0;
         self.may_be_plain = if (cache) |of| !of.world and !of.realm_collected else false;
     }
 };
@@ -1924,19 +1997,6 @@ noinline fn askAhead(words: []const usize, kind: *const Kind) void {
         // Dead, and with nothing of its end begun: what it owns stands.
         if (!runtime.SlabAllocator.standsAs(instance, entry.*.stamp.generation, .{ .wrapped = true, .wrapper_collected = true })) continue;
         if (instance.vtable == vtable) ask(instance);
-    };
-}
-
-/// The same for the objects of a run that begins with two interfaces, whose records were asked for: each State is as long as its own
-/// interface says.
-noinline fn askForEach(words: []const usize) void {
-    const entries: []const *Cell = @ptrCast(words);
-    for (words, entries) |word, *entry| if (!isWeakArm(word)) @prefetch(entry.*.instance, .{ .rw = .write });
-    for (words, entries) |word, *entry| if (!isWeakArm(word)) {
-        const instance = entry.*.instance;
-        // (Another's by now, or nobody's: a free slot names no interface.)
-        if (!runtime.SlabAllocator.standsAs(instance, entry.*.stamp.generation, .{ .wrapped = true, .wrapper_collected = true })) continue;
-        askForState(instance, Kind.linesOf(instance.vtable));
     };
 }
 

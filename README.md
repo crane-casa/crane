@@ -103,7 +103,7 @@ Measured continuously and published at [crane-casa.github.io/crane](https://cran
 
 ## What 0.1 ships
 
-1. **The `crane` CLI:** CDP and MCP on by default. One binary with every external library compiled in - V8 with its ICU data, Chromium's `libc++`, libcurl with BoringSSL, nghttp2, zlib, Brotli, Mbed TLS, libjpeg-turbo, Expat, NanoSVG and SQLite - loading only the system's C library and, on macOS, the system frameworks (`zig build check-release-linkage`). ReleaseSafe; its debug information ships as a separate asset, for crash traces with file and line.
+1. **The `crane` CLI:** CDP and MCP on by default. One binary with every external library compiled in - V8 with its ICU data, Chromium's `libc++`, libcurl with BoringSSL, nghttp2, zlib, Brotli, Mbed TLS, libjpeg-turbo, libwebp, Expat, NanoSVG and SQLite - loading only the system's C library and, on macOS, the system frameworks (`zig build check-release-linkage`). ReleaseSafe; its debug information ships as a separate asset, for crash traces with file and line.
 2. **`crane-lib`:** the Zig module (`crane`) and the C ABI as a static library (`libcrane.a` + [`include/crane.h`](include/crane.h); the `crane-c` module for Zig callers).
 3. **The WebDriver remote end** (`crane-webdriver`, built from source).
 
@@ -118,9 +118,9 @@ zig build crane-release -j2          # the release CLI (zig-out/bin/crane)
 ```
 
 > [!WARNING]
-> **Never run a bare `zig build`.** Name a step and pass `-j2`: a bare build compiles about nineteen artifacts at once, each at ~6 GB of memory.
+> **Never run a bare `zig build`.** Name a step and pass `-j2`: a bare build compiles about nineteen artifacts at once, each at 6 to 20 GB of memory.
 
-- **Needs:** Zig `0.17.1-dev+77c319a0f0` exactly (`build.zig` refuses any other), V8 15.7.112.43 with ICU (prebuilt archives on the [`v8-prebuilt-15.7.112.43-3`](https://github.com/crane-casa/crane/releases/tag/v8-prebuilt-15.7.112.43-3) release; a system V8 will not link) and Python 3.
+- **Needs:** Zig [`0.17.1`](https://ziglang.org/download/) (`build.zig` refuses an older one), V8 15.7.112.43 with ICU (prebuilt archives on the [`v8-prebuilt-15.7.112.43-3`](https://github.com/crane-casa/crane/releases/tag/v8-prebuilt-15.7.112.43-3) release; a system V8 will not link) and Python 3. The release build takes up to 28 GB of memory, so a computer with 32 GB; [with less](docs/building.md#how-much-memory-a-build-takes), build the Debug one, or install a finished program.
 - **Easiest:** paste the setup prompt in [`docs/building.md`](docs/building.md) into a coding agent; it installs both and builds Crane.
 - **Everything else** - building V8 statically or dynamically, every build step, running the Web Platform Tests: [`docs/building.md`](docs/building.md), [`docs/building-v8.md`](docs/building-v8.md), [`docs/wpt.md`](docs/wpt.md).
 

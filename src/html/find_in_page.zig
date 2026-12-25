@@ -120,7 +120,7 @@ fn findIn(arena: std.mem.Allocator, document: *Instance, string: []const u8, opt
     const start_node = instanceOf(start.node.?) orelse return false;
     const end_node = instanceOf(end.node.?) orelse return false;
     // FindString: SetSelectionAndEndTyping(SetBaseAndExtent(match)).
-    try interfaces.Selection.call_setBaseAndExtent(selection, start_node, start.start, end_node, end.end);
+    try dom.selection.setEnds(selection, .{ .node = start_node, .offset = start.start }, .{ .node = end_node, .offset = end.end });
     return true;
 }
 
@@ -129,8 +129,7 @@ const Reference = struct { start: Point, end: Point };
 const Point = struct { node: *NodeBase, offset: u32 };
 
 fn referenceRange(selection: *Instance) !?Reference {
-    if ((try interfaces.Selection.get_rangeCount(selection)) == 0) return null;
-    const range = try interfaces.Selection.call_getRangeAt(selection, 0);
+    const range = dom.selection.rangeOf(selection) orelse return null;
     const bounds = dom.range_boundaries.of(range) orelse return null;
     const start = dom.instance_bridge.getNodeBase(bounds.start_container) orelse return null;
     const end = dom.instance_bridge.getNodeBase(bounds.end_container) orelse return null;

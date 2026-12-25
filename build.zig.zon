@@ -72,7 +72,7 @@
         // Recorded once a day on the commit of the nightly; an asset is never
         // replaced, a new one has the next number. GitHub #790.
         .counted_profile = .{
-            .url = "https://github.com/crane-casa/crane/releases/download/counted-profile-2/counted-profile-2.tar.gz",
+            .url = "https://github.com/crane-casa/build-files/releases/download/counted-profile-2/counted-profile-2.tar.gz",
             .hash = "N-V-__8AAPB03gCIBR7U0DCbmsXIX6EC9r4AonzgxEWcb9LN",
             .lazy = true,
         },
@@ -138,6 +138,18 @@
         .sqlite = .{
             .url = "https://www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz",
             .hash = "N-V-__8AAIAUxgDw-ekdWkSyn-UlfnooAhAFgfPfuwjTrMp-",
+            .lazy = true,
+        },
+        // libwebp - kit/image_codecs' WebP decoder, compiled by
+        // src/platform/kit/image_codecs/image_codecs_build.zig (GitHub #171).
+        // The commit that Chromium's main pinned on 2026-12-25. Chrome 160's
+        // (68dd1c3040d5) is two months older: since then libwebp repaired what
+        // its bit reader, its incremental decoder and its lossless decoder do
+        // with a damaged picture (1844042d, 5c8c69eb, c24a727b), and a lossless
+        // photograph takes 39% fewer instructions.
+        .webp = .{
+            .url = "https://codeload.github.com/webmproject/libwebp/tar.gz/c24a727bd26d5d02c9869eaf9d3683a2b5bceeb7",
+            .hash = "N-V-__8AAGqcjgCu10myuYd8sr3MnK_j6wKsBwJuRjBSAMbq",
             .lazy = true,
         },
         // zlib - Fetch's gzip and deflate content codings (kit/inflate) and

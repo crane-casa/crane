@@ -115,6 +115,60 @@ test "discarding the last deferred delivery continues the end asynchronously" {
     try std.testing.expectEqual(@as(usize, 0), fixture.task_count);
 }
 
+// Lane bst598 (GitHub #1321): each style element's load event queued one while a deferred script was awaited, some thousand on a page of components, and each
+// counted the others when it let its document go.
+test "a document has one continuation queued at a time, and another once that has run, was dropped or is of a parser that was replaced" {
+    var fixture: Fixture = .{};
+    try fixture.init();
+    defer fixture.deinit();
+    const internal = dom.document_internals.getInternal(fixture.document).?;
+    // The deferred script is on its way for all of the test.
+    const script = try interfaces.HTMLScriptElement.init(std.testing.allocator, &fixture.ctx);
+    defer {
+        internal.script_delivery_continuation_suppressed = true;
+        html.script_execution.discardParserScripts(fixture.document);
+        interfaces.HTMLScriptElement.deinit(script);
+    }
+    try dom.node_document.set(script, fixture.document);
+    const state = html.script_element.of(script).?;
+    state.preparation_time_document = fixture.document;
+    state.preparation_time_document_generation = runtime.SlabAllocator.generationOf(fixture.document);
+    try dom.document_scripts.of(fixture.document).?.scripts_to_execute_when_parsing_finished.append(std.testing.allocator, script);
+    internal.parsing_end_waiting_on_scripts = true;
+
+    for (0..12) |_| dom.document_lifecycle.loadDelayMayHaveEnded(fixture.document);
+    try std.testing.expectEqual(@as(usize, 1), fixture.task_count);
+    fixture.runFirst();
+    try std.testing.expect(internal.parsing_end_waiting_on_scripts);
+    try std.testing.expectEqual(@as(usize, 0), fixture.task_count);
+    // It has run: what happens from here on is looked at anew.
+    for (0..3) |_| dom.document_lifecycle.loadDelayMayHaveEnded(fixture.document);
+    try std.testing.expectEqual(@as(usize, 1), fixture.task_count);
+    // Dropped, as when its loop has no room or its document's tasks go.
+    const dropped = fixture.takeFirst();
+    dropped.drop.?(dropped.context);
+    dom.document_lifecycle.loadDelayMayHaveEnded(fixture.document);
+    try std.testing.expectEqual(@as(usize, 1), fixture.task_count);
+    // One for a blocker that was removed says more than the one that waits, and then none is needed for either.
+    dom.document_lifecycle.scriptDeliveryDiscarded(fixture.document, true);
+    dom.document_lifecycle.scriptDeliveryDiscarded(fixture.document, true);
+    dom.document_lifecycle.loadDelayMayHaveEnded(fixture.document);
+    try std.testing.expectEqual(@as(usize, 2), fixture.task_count);
+    // Another parser's: the one that waits is not of it.
+    internal.parser_epoch += 1;
+    dom.document_lifecycle.loadDelayMayHaveEnded(fixture.document);
+    dom.document_lifecycle.loadDelayMayHaveEnded(fixture.document);
+    try std.testing.expectEqual(@as(usize, 3), fixture.task_count);
+    // And the end goes on when the script is there.
+    while (fixture.task_count > 0) fixture.runFirst();
+    try std.testing.expect(internal.parsing_end_waiting_on_scripts);
+    state.ready_to_be_parser_executed = true;
+    state.result = .null;
+    dom.document_lifecycle.loadDelayMayHaveEnded(fixture.document);
+    fixture.runFirst();
+    try std.testing.expect(!internal.parsing_end_waiting_on_scripts);
+}
+
 test "a discarded ordered head releases its already-ready successor" {
     var fixture: Fixture = .{};
     try fixture.init();

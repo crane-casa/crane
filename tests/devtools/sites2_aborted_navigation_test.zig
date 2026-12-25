@@ -95,7 +95,7 @@ test "a navigation that fails for another reason has a document for the error" {
     var c: Client = .{};
     try c.start();
     defer c.stop();
-    for ([_][]const u8{ "Failed", "ConnectionRefused", "NameNotResolved" }) |reason| {
+    for ([_][]const u8{ "Failed", "ConnectionRefused", "NameNotResolved", "BlockedByClient", "BlockedByResponse" }) |reason| {
         try c.tab.go("/a");
         const from = c.now();
         try c.tab.run("link.click()");

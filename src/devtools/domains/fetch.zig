@@ -226,9 +226,30 @@ pub const DevtoolsThread = struct {
     }
 
     fn invalidHeader(session: *targets.Session, name: []const u8) error{Protocol} {
+        return refusedHeader(session, "Invalid", name);
+    }
+
+    fn refusedHeader(session: *targets.Session, comptime why: []const u8, name: []const u8) error{Protocol} {
         var buffer: [256]u8 = undefined;
-        const message = std.fmt.bufPrint(&buffer, "Invalid header: {s}", .{name}) catch "Invalid header";
+        const message = std.fmt.bufPrint(&buffer, why ++ " header: {s}", .{name}) catch why ++ " header";
         return session.failWithCode(.invalid_params, message);
+    }
+
+    /// Headers that say how the request is sent, which no client does: its
+    /// message's length and connection would no longer be those of what goes
+    /// out (request smuggling), its host not that of its URL.
+    const unsafe_headers = [_][]const u8{ "Content-Length", "Host", "Trailer", "TE", "Upgrade", "Cookie2", "Keep-Alive", "Transfer-Encoding", "Set-Cookie" };
+
+    /// FetchHandler's ValidateHeadersForRequest ("Unsafe header: <name>"):
+    /// services/network/public/cpp/header_util.cc IsRequestHeaderSafe. A
+    /// Connection may say what the network's own does.
+    fn safeHeader(name: []const u8, value: []const u8) bool {
+        for (unsafe_headers) |unsafe| if (std.ascii.eqlIgnoreCase(name, unsafe)) return false;
+        if (std.ascii.startsWithIgnoreCase(name, "Proxy-")) return false;
+        if (!std.ascii.eqlIgnoreCase(name, "Connection")) return true;
+        var options = std.mem.tokenizeAny(u8, value, ", \t");
+        while (options.next()) |option| if (!std.ascii.eqlIgnoreCase(option, "close") and !std.ascii.eqlIgnoreCase(option, "keep-alive")) return false;
+        return true;
     }
 
     pub fn continueRequest(session: *targets.Session, params: F.continueRequest.Params) !F.continueRequest.Result {
@@ -240,6 +261,7 @@ pub const DevtoolsThread = struct {
             const list = try arena.alloc(fetch.network.NetworkRequest.Header, headers.len);
             for (headers, 0..) |h, i| {
                 if (!validHeader(h.name, h.value)) return invalidHeader(session, h.name);
+                if (!safeHeader(h.name, h.value)) return refusedHeader(session, "Unsafe", h.name);
                 list[i] = .{ .name = h.name, .value = h.value };
             }
             overrides.headers = list;

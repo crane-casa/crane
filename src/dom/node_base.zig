@@ -526,8 +526,12 @@ pub const NodeBase = extern struct {
         /// The IDs that the document's `use` elements name, each as the bit that its number chooses (dom.svg_use_shadow `bitOf`): an ID with none of
         /// these bits is no icon's. Not carried on adopt either.
         use_ids: u32 = 0,
+        /// Whether a foreignObject element ever came to a tree of the document (SVGForeignObjectElement's insertion steps): until one has,
+        /// no drawing is searched for one when it is laid out (dom.layout_source `foreignObjects`; GitHub #1117). One that is adopted is
+        /// inserted too, so not carried on adopt.
+        foreign_objects_seen: bool = false,
 
-        _unused: u13 = 0,
+        _unused: u12 = 0,
 
         /// The generic steps' eight facts, as one number (dom.node_steps' `Facts`).
         pub const StepFacts = u8;

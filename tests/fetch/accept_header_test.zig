@@ -15,10 +15,10 @@ const Destination = fetch.internal.Destination;
 
 /// Chrome 157's values listing only the image formats this platform decodes
 /// (queue 247, [ruling net2-7] Q3): the testing platform's kit decoders are
-/// PNG/APNG, BMP, GIF, JPEG and SVG - no JPEG XL, AVIF or WebP - and Crane
+/// PNG/APNG, BMP, GIF, JPEG, WebP and SVG - no JPEG XL or AVIF - and Crane
 /// takes no signed exchanges.
-const document_accept = "text/html,application/xhtml+xml,application/xml;q=0.9,image/apng,*/*;q=0.8";
-const image_accept = "image/apng,image/svg+xml,image/*,*/*;q=0.8";
+const document_accept = "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8";
+const image_accept = "image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8";
 
 /// The `Accept` value fetch gives a request for `destination` (and
 /// `initiator`), read from its header list once fetch has started.

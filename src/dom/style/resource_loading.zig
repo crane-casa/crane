@@ -24,6 +24,7 @@ const attribute_names = @import("../attribute_names.zig");
 const NodeBase = @import("../node_base.zig").NodeBase;
 pub const font_loading = @import("font_loading.zig");
 pub const svg_resources = @import("svg_resources.zig");
+const animated_resources = @import("animated_resources.zig");
 
 /// Synchronous parse context. The URL resolver points into THIS value only
 /// after options() is called on the caller's stable local variable. Parsed
@@ -454,21 +455,32 @@ pub const State = struct {
     /// The styles the last rendering step's selection read (tests: GitHub
     /// #119, engine.ResourceSelection).
     last_selection_reads: usize = 0,
+    /// And those of every step so far.
+    selection_reads: usize = 0,
     /// Whose images and fonts may be others than the last complete selection
     /// found: what the next one looks at (`touch`; GitHub #314). An element may
     /// be in it more than once.
     touched: std.ArrayList(Touched) = .empty,
-    /// The next selection looks at every element: the first one, after a sheet
-    /// or a font environment change, after a step that did not complete, and
-    /// where more were touched than a list is good for.
-    everything: bool = true,
+    /// The next selection looks at every element for its images: the first one,
+    /// after a change of sheets that may give any element another style, after a
+    /// step that did not complete, and where more were touched than a list is
+    /// good for.
+    every_image: bool = true,
+    /// And at every text for the faces it needs: then, and where the set has a
+    /// face that nobody asked for yet, or one of a family could not be had, and
+    /// some text names its family.
+    every_text: bool = true,
+    /// Sheets of the document brought @font-face rules, or took some: its font
+    /// set is gone over before anything is looked at.
+    face_rules_moved: bool = true,
+    /// The document's font set waits to hear that the step is over (`Set.environmentReady`).
+    set_waits: bool = false,
     /// A selection runs: what it resolves itself it looks at (`touch`).
     selecting: bool = false,
+    /// The elements that an animation brings something to.
+    animated: animated_resources.Looked = .{},
     /// Debug: what is found now is known already (`auditSelection`).
     auditing: bool = false,
-    /// How many faces the font set had at the last font pass: a step that
-    /// finds more reads every text and generated text again.
-    font_members: usize = 0,
     cache: Cache,
     svg: svg_resources.Cache,
     fonts: ?*font_loading.ResourceCache = null,
@@ -487,6 +499,7 @@ pub const State = struct {
 
     pub fn destroy(self: *State) void {
         self.touched.deinit(self.allocator);
+        self.animated.deinit(self.allocator);
         if (self.fonts) |fonts| {
             fonts.deinit();
             self.allocator.destroy(fonts);
@@ -505,8 +518,12 @@ pub const State = struct {
     }
 
     pub fn invalidate(self: *State) void {
-        if ((!self.css_interested and !self.font_interested) or self.pending) return;
-        if (document_activity.activity(self.document, self.document_generation) == .gone) return;
+        if (self.css_interested or self.font_interested) self.ask();
+    }
+
+    /// The next frame selects.
+    pub fn ask(self: *State) void {
+        if (self.pending or document_activity.activity(self.document, self.document_generation) == .gone) return;
         self.pending = true;
         // Whether there is anything to look at is seen when the task is over (`waits`).
         @import("../update_the_rendering.zig").noteChange(self.document);
@@ -514,7 +531,10 @@ pub const State = struct {
 
     pub fn noteInterest(self: *State) void {
         // Nothing was noted before.
-        if (!self.css_interested) self.touchAll();
+        if (!self.css_interested) {
+            self.touchAll();
+            self.face_rules_moved = true;
+        }
         self.css_interested = true;
         self.invalidate();
     }
@@ -528,10 +548,10 @@ pub const State = struct {
     /// where it keeps the new one), a text that is shown in it is another, or a control's value is. Every way to another image
     /// or font of one element is one of these, so the next selection looks at those that were touched and at no other: Blink
     /// selects an element's images where its style is made (StyleResolver::ResolveStyle ends with LoadPendingResources), and
-    /// here the first request is the rendering step's, whoever made the style. `below`: its contents were skipped and are not
-    /// any more, so the texts in all of them are shown now.
+    /// here the first request is the rendering step's, whoever made the style. `below`: so may everything in it. Its contents
+    /// were skipped and are shown now, or an animation gives it another value that it hands down.
     pub fn touch(self: *State, element: *runtime.Instance, below: bool) void {
-        if (self.everything or self.selecting) return;
+        if (self.selecting or self.every_image and self.every_text) return;
         // What is under it in the flat tree may be elsewhere in the document, where there are slots.
         if (below and (instance_bridge.getNodeBase(self.document) orelse return).documentBits().shadow_trees_seen) return self.touchAll();
         const items = self.touched.items;
@@ -570,7 +590,7 @@ pub const State = struct {
     /// Have `pictured` say what the sheets of now give. True where they give a pseudo-element a picture that none gave one before:
     /// the elements that have it kept their own styles, and none was touched for it.
     fn picturedCame(self: *State, style_engine: *const StyleEngine) bool {
-        if (self.pictured_of) |version| if (version == style_engine.sheets_version and !self.everything) return false;
+        if (self.pictured_of) |version| if (version == style_engine.sheets_version and !self.every_image) return false;
         self.pictured_of = style_engine.sheets_version;
         const before = self.pictured;
         self.pictured = style_engine.picturedPseudos();
@@ -579,8 +599,20 @@ pub const State = struct {
 
     /// Every element may.
     pub fn touchAll(self: *State) void {
-        self.everything = true;
+        self.every_image = true;
+        self.touchTexts();
         self.touched.clearAndFree(self.allocator);
+    }
+
+    /// Every text may need a face that was not asked for. What brings one gives no element another image.
+    pub fn touchTexts(self: *State) void {
+        self.every_text = true;
+    }
+
+    /// @font-face rules came to the document's sheets, or went (StyleEngine.restyleChanged).
+    pub fn faceRulesMoved(self: *State) void {
+        self.face_rules_moved = true;
+        self.invalidate();
     }
 
     pub fn fontSet(self: *State) ?*font_loading.Set {
@@ -1037,6 +1069,12 @@ pub fn lastSelectionReadsForTest(document: *runtime.Instance) ?usize {
     return state.last_selection_reads;
 }
 
+/// Tests: the styles that every step's selection of `document` read; null with no selection state.
+pub fn selectionReadsForTest(document: *runtime.Instance) ?usize {
+    if (!@import("builtin").is_test) @compileError("selectionReadsForTest is for tests");
+    return ((hooks.engineOf(document) orelse return null).resourceState() orelse return null).selection_reads;
+}
+
 /// The browser's existing native-rendering scheduler asks this without
 /// allocating. A document with no resource interest requests no extra frame.
 pub fn hasPending(document: *runtime.Instance) bool {
@@ -1051,7 +1089,7 @@ pub fn waits(document: *runtime.Instance) bool {
     const style_engine = hooks.engineOf(document) orelse return false;
     const state = style_engine.resourceState() orelse return false;
     if (!state.pending) return false;
-    if (state.everything or state.touched.items.len != 0 or @import("engine.zig").stylesWait(document)) return true;
+    if (state.every_image or state.every_text or state.touched.items.len != 0 or state.face_rules_moved or state.set_waits or state.animated.waits or @import("engine.zig").stylesWait(document)) return true;
     state.pending = false;
     return false;
 }
@@ -1060,26 +1098,32 @@ pub fn waits(document: *runtime.Instance) bool {
 /// values for connected boxes. runInRealm only supplies the current realm;
 /// this is not a new task, checkpoint or rendering phase (liaison Q1).
 pub fn updateRendering(document: *runtime.Instance) void {
-    if (!hasPending(document)) return;
+    if (!hasPending(document) and !animated_resources.isDue(document)) return;
     @import("engine").runInRealm(document.ctx, renderingSteps, document) catch {};
 }
 
 fn renderingSteps(context: ?*anyopaque) void {
     const document: *runtime.Instance = @ptrCast(@alignCast(context orelse return));
     const style_engine = hooks.engineOf(document) orelse return;
-    const state = style_engine.resourceState() orelse return;
-    if (!state.pending or !document_activity.fullyActive(document, state.document_generation)) return;
+    // (None yet: an animation that a script gave an image, on a page that has no other.)
+    const state = style_engine.ensureResourceState(document) catch return;
+    if (!document_activity.fullyActive(document, state.document_generation)) return;
     state.pending = false;
+    state.set_waits = false;
     // The styles that a change made stale are made again first, and what is
     // another then is touched where the engine keeps it. (In a document that
     // declares a transition or an animation the update of its styles, just
     // before this, did it.)
     @import("engine.zig").updateForSelection(document);
+    animated_resources.look(state) catch state.touchAll();
     // One selection for both passes: the answers the image pass finds, the
     // font pass shares.
     var selection = ResourceSelection.init(state.allocator);
     defer selection.deinit();
-    defer state.last_selection_reads = selection.style_reads;
+    defer {
+        state.last_selection_reads = selection.style_reads;
+        state.selection_reads += selection.style_reads;
+    }
     select(state, &selection) catch {
         // Allocation failure must not permanently consume the invalidation.
         state.touchAll();
@@ -1101,19 +1145,31 @@ fn select(state: *State, selection: *ResourceSelection) !void {
         touched.clearRetainingCapacity();
         state.touched = touched;
     };
-    const all = if (hooks.engineOf(state.document)) |style_engine| state.picturedCame(style_engine) else false;
-    const some: ?[]const State.Touched = if (state.everything or all) null else touched.items;
+    // First the faces that the sheets say now: one that came, or went, has every text looked at.
+    const faces = try documentFaces(state);
+    // And the pseudo-elements that they give a picture: a new one is looked for at every element.
+    const pictured = if (hooks.engineOf(state.document)) |style_engine| state.picturedCame(style_engine) else false;
+    const images: ?[]const State.Touched = if (state.every_image or pictured) null else touched.items;
+    const texts: ?[]const State.Touched = if (state.every_text) null else touched.items;
     // A change of what all are read with may come while this runs (a face that settles at once): it is the next one's.
-    state.everything = false;
+    state.every_image = false;
+    state.every_text = false;
+    const root = instance_bridge.getNodeBase(state.document) orelse return;
+    // A look at many is a walk of the tree, whose styles are read on the way down (`TreeStyleReader.open`), and not each from the root on. No script runs in it.
+    var reader: @import("engine.zig").TreeStyleReader = .init(state.allocator);
+    defer reader.deinit();
+    const walks = images == null or texts == null or touched.items.len > 8;
+    const scope = if (walks) reader.open(state.document) else null;
+    defer if (scope) |open| open.close();
     if (state.css_interested) {
-        if (some) |elements| {
-            for (elements) |one| if (one.nodeIn(state.document)) |node| try selectElementResources(state, selection, node);
-        } else try selectDocumentResources(state, selection);
-        // What an animation puts on its target is another at each frame, and no style was kept for it.
-        if (some != null) try selectAnimatedResources(state, selection);
+        if (images) |elements| {
+            for (elements) |one| if (one.nodeIn(state.document)) |node| {
+                if (one.below) try selectResourcesIn(state, selection, node) else try selectElementResources(state, selection, node);
+            };
+        } else try selectResourcesIn(state, selection, root);
     }
-    try selectDocumentFonts(state, selection, some);
-    if (audits) if (some != null) try auditSelection(state);
+    if (faces) |set| try font_loading.selectUsedFonts(set, selection, .{ .touched = texts });
+    if (audits) if (images != null or texts != null) try auditSelection(state);
 }
 
 /// Whether this build looks at every element after a selection that looked at some, and fails where one of the others uses an
@@ -1123,56 +1179,63 @@ const audits = builtin.mode == .debug;
 fn auditSelection(state: *State) !void {
     // A large document's selections would cost what they did: a test counts what one reads there.
     if ((@import("../refcount.zig").documentCounts(state.document) orelse return).referencing_nodes > 4096) return;
+    if (animated_resources.numbersMove(state.document)) return;
     var selection = ResourceSelection.init(state.allocator);
     defer selection.deinit();
     state.auditing = true;
     defer state.auditing = false;
-    if (state.css_interested) try selectDocumentResources(state, &selection);
-    if (state.fontSet()) |set| try font_loading.selectUsedFonts(set, &selection, .{ .touched = null, .prior_members = &state.font_members, .auditing = true });
+    if (state.css_interested) try selectResourcesIn(state, &selection, instance_bridge.getNodeBase(state.document) orelse return);
+    if (state.fontSet()) |set| try font_loading.selectUsedFonts(set, &selection, .{ .auditing = true });
 }
 
-fn selectDocumentFonts(state: *State, selection: *ResourceSelection, touched: ?[]const State.Touched) !void {
-    var set = state.fontSet();
-    if (set == null and state.css_interested) {
-        const Find = struct {
-            document: *runtime.Instance,
-            found: bool = false,
-            pub fn visit(self: *@This(), rule: *@import("rules.zig").Rule, scope: *runtime.Instance) !void {
-                if (scope == self.document and rule.data == .font_face and rule.data.font_face.sources != null) self.found = true;
-            }
-        };
-        var find = Find{ .document = state.document };
-        try @import("engine.zig").visitFontRules(state.document, &find);
-        // A CSS image alone must not allocate a FontFaceSet or promises.
-        if (!find.found) return;
-        const instance = try interfaces.Document.get_fonts(state.document);
-        set = hooks.fontSetOf(instance);
+/// The document's font set, with the faces that its sheets say now; null where it has none.
+fn documentFaces(state: *State) !?*font_loading.Set {
+    if (state.fontSet()) |set| {
+        try set.reconcile();
+        state.face_rules_moved = false;
+        return set;
     }
-    if (set) |fonts| {
-        try fonts.reconcile();
-        try font_loading.selectUsedFonts(fonts, selection, .{ .touched = touched, .prior_members = &state.font_members });
+    if (!state.face_rules_moved) return null;
+    state.face_rules_moved = false;
+    if (!state.css_interested) return null;
+    const Find = struct {
+        document: *runtime.Instance,
+        found: bool = false,
+        pub fn visit(self: *@This(), rule: *@import("rules.zig").Rule, scope: *runtime.Instance) !void {
+            if (scope == self.document and rule.data == .font_face and rule.data.font_face.sources != null) self.found = true;
+        }
+    };
+    var find = Find{ .document = state.document };
+    try @import("engine.zig").visitFontRules(state.document, &find);
+    // A CSS image alone must not allocate a FontFaceSet or promises.
+    if (!find.found) return null;
+    const set = hooks.fontSetOf(try interfaces.Document.get_fonts(state.document)) orelse return null;
+    try set.reconcile();
+    return set;
+}
+
+/// Whether the element whose styles are looked at is where its images are asked for (Q5's browser-majority image policy differs from font eligibility): asked
+/// for the first thing that one of them names, which most never do.
+const Shown = struct {
+    selection: *ResourceSelection,
+    element: *runtime.Instance,
+    known: ?bool = null,
+
+    fn is(self: *Shown) Allocator.Error!bool {
+        if (self.known) |known| return known;
+        const answer = try @import("engine.zig").isCssImageResourceOriginIn(self.selection, self.element);
+        self.known = answer;
+        return answer;
     }
-}
+};
 
-/// Q5's browser-majority image policy differs from font eligibility.
-fn eligibleOrigin(selection: *ResourceSelection, element: *runtime.Instance) Allocator.Error!bool {
-    return @import("engine.zig").isCssImageResourceOriginIn(selection, element);
-}
-
-fn selectDocumentResources(state: *State, selection: *ResourceSelection) Allocator.Error!void {
-    var walk: @import("../tree_helpers.zig").ShadowIncludingWalk = .init(instance_bridge.getNodeBase(state.document) orelse return);
+/// Those of `root` and of everything in it.
+fn selectResourcesIn(state: *State, selection: *ResourceSelection, root: *NodeBase) Allocator.Error!void {
+    var walk: @import("../tree_helpers.zig").ShadowIncludingWalk = .init(root);
     while (walk.next()) |node| if (node.node_type == NodeBase.ELEMENT_NODE and node.is_connected) try selectElementResources(state, selection, node);
 }
 
-fn selectAnimatedResources(state: *State, selection: *ResourceSelection) Allocator.Error!void {
-    var targets = @import("../animations/effect_stack.zig").targetsIn(state.document.ctx) orelse return;
-    while (targets.next()) |target| {
-        const node = instance_bridge.getNodeBase(target) orelse continue;
-        if (isElementIn(node, state.document)) try selectElementResources(state, selection, node);
-    }
-}
-
-fn isElementIn(node: *NodeBase, document: *runtime.Instance) bool {
+pub fn isElementIn(node: *NodeBase, document: *runtime.Instance) bool {
     return node.node_type == NodeBase.ELEMENT_NODE and node.is_connected and node.documentInstance() == document;
 }
 
@@ -1180,14 +1243,15 @@ fn isElementIn(node: *NodeBase, document: *runtime.Instance) bool {
 /// references name.
 fn selectElementResources(state: *State, selection: *ResourceSelection, node: *NodeBase) Allocator.Error!void {
     const element: *runtime.Instance = @ptrCast(@alignCast(instance_bridge.getInstance(node) orelse return));
-    if (!try eligibleOrigin(selection, element)) return;
+    var shown: Shown = .{ .selection = selection, .element = element };
     selection.style_reads += 1;
     const style_hold = (try @import("engine.zig").computedStyle(element, null)) orelse return;
     defer style_hold.release();
     const style = style_hold.style;
+    if (style.display().box == .none) return;
     if (style.display().box != .contents) {
-        try selectStyleResources(state, style);
-        try selectSvgReferences(state, element, style);
+        try selectStyleResources(state, style, &shown);
+        try selectSvgReferences(state, element, style, &shown);
     }
     // CSS Pseudo 4: before/after generate a box only for non-normal,
     // non-none content. Their originating display:contents element
@@ -1195,6 +1259,8 @@ fn selectElementResources(state: *State, selection: *ResourceSelection, node: *N
     for ([_][]const u8{ "before", "after" }) |pseudo| {
         // No rule makes it: no box, no image (engine.pseudoMayGenerate).
         if (!@import("engine.zig").pseudoMayGenerate(element, pseudo)) continue;
+        // (Whose style nobody makes where its element is not shown.)
+        if (!try shown.is()) return;
         selection.style_reads += 1;
         const generated_hold = (try @import("engine.zig").computedStyle(element, pseudo)) orelse continue;
         defer generated_hold.release();
@@ -1202,18 +1268,19 @@ fn selectElementResources(state: *State, selection: *ResourceSelection, node: *N
         if (generated.display().box == .none or generated.display().box == .contents) continue;
         const content = generated.get(.content);
         if (content != .content or content.content.items.len == 0) continue;
-        try selectStyleResources(state, generated);
-        try selectBoxReferences(state, generated);
+        try selectStyleResources(state, generated, &shown);
+        try selectBoxReferences(state, generated, &shown);
     }
     var pictured = state.pictured.iterator();
     while (pictured.next()) |pseudo| {
         if (!pseudo.isOf(node, element, style)) continue;
+        if (!try shown.is()) return;
         selection.style_reads += 1;
         const own = (try @import("engine.zig").computedStyle(element, @tagName(pseudo))) orelse continue;
         defer own.release();
         if (own.style.display().box == .none) continue;
-        try selectStyleResources(state, own.style);
-        try selectBoxReferences(state, own.style);
+        try selectStyleResources(state, own.style, &shown);
+        try selectBoxReferences(state, own.style, &shown);
     }
 }
 
@@ -1231,15 +1298,15 @@ pub fn backgroundImageText(value: css.style_values.Value) ?[]const u8 {
     return if (kept) |text| text.bytes else null;
 }
 
-fn selectStyleResources(state: *State, style: *const css.computed_style.ComputedStyle) Allocator.Error!void {
-    try fetchStyleImage(state, style.get(.background_image), .no_cors, .include);
+fn selectStyleResources(state: *State, style: *const css.computed_style.ComputedStyle, shown: *Shown) Allocator.Error!void {
+    try fetchStyleImage(state, style.get(.background_image), .no_cors, .include, shown);
     // CSS Shapes 1 §6.1 shape-outside: an <image> is fetched "potentially
     // CORS-enabled", in the Anonymous state - mode "cors", credentials
     // "same-origin" (HTML's CORS settings attribute mapping). Chrome 157,
     // Firefox 160 and Safari 27.2 fetch it whether or not the element floats
     // (service-workers/service-worker/fetch-request-css-images.https.html,
     // wpt.fyi at 2358bd4835: 4/4 each).
-    try fetchStyleImage(state, style.get(.shape_outside), .cors, .same_origin);
+    try fetchStyleImage(state, style.get(.shape_outside), .cors, .same_origin, shown);
     // CSS Backgrounds 3 §6.1 border-image-source (all elements), CSS Lists 3
     // §3.2 list-style-image (list items: a display of list-item), and CSS UI
     // 4 §5.1.1 cursor's image alternatives: each an <image> fetched as
@@ -1247,11 +1314,11 @@ fn selectStyleResources(state: *State, style: *const css.computed_style.Computed
     // Firefox 160 and Safari 27.2 fetch all three: query-encoding/
     // utf-8.html?include=css's border-image-source, list-style-image and
     // cursor rows pass in each (wpt.fyi 2358bd4835).
-    try fetchStyleImage(state, style.get(.border_image_source), .no_cors, .include);
-    if (style.display().list_item) try fetchStyleImage(state, style.get(.list_style_image), .no_cors, .include);
+    try fetchStyleImage(state, style.get(.border_image_source), .no_cors, .include, shown);
+    if (style.display().list_item) try fetchStyleImage(state, style.get(.list_style_image), .no_cors, .include, shown);
     const cursor = style.get(.cursor);
     if (cursor == .cursor) for (cursor.cursor.candidates) |candidate| {
-        try fetchStyleImage(state, candidate.image, .no_cors, .include);
+        try fetchStyleImage(state, candidate.image, .no_cors, .include, shown);
     };
     const content = style.get(.content);
     if (content == .content) {
@@ -1261,7 +1328,7 @@ fn selectStyleResources(state: *State, style: *const css.computed_style.Computed
         for (content.content.items[0..visual_end]) |item| {
             if (item.kind != .image) continue;
             for (item.resource_urls) |occurrence| {
-                if (isSimpleImageOccurrence(item.text, occurrence.range)) try fetchImage(state, occurrence);
+                if (isSimpleImageOccurrence(item.text, occurrence.range)) try fetchImage(state, occurrence, shown);
             }
         }
     }
@@ -1296,14 +1363,14 @@ fn selectStyleResources(state: *State, style: *const css.computed_style.Computed
 /// document's policy - which is Firefox's behaviour (the integrator,
 /// 2026-11-12). The source of each value carries both
 /// (css.style_values.ResourceSource).
-fn selectSvgReferences(state: *State, element: *runtime.Instance, style: *const css.computed_style.ComputedStyle) Allocator.Error!void {
+fn selectSvgReferences(state: *State, element: *runtime.Instance, style: *const css.computed_style.ComputedStyle, shown: *Shown) Allocator.Error!void {
     const data = element_data.of(element) orelse return;
     const is_svg = std.mem.eql(u8, data.namespaceSlice() orelse "", svg_resources.svg_namespace);
     const shape_properties = [_]css.properties.Longhand{ .fill, .stroke, .marker_start, .marker_mid, .marker_end };
     if (is_svg) for (shape_properties) |property| {
-        for (style.get(property).resourceUrls()) |occurrence| try fetchSvgDocument(state, occurrence);
+        for (style.get(property).resourceUrls()) |occurrence| try fetchSvgDocument(state, occurrence, shown);
     };
-    try selectBoxReferences(state, style);
+    try selectBoxReferences(state, style, shown);
 }
 
 /// `selectSvgReferences`' part for the properties that any box has, a
@@ -1311,7 +1378,7 @@ fn selectSvgReferences(state: *State, element: *runtime.Instance, style: *const 
 /// was never asked for (GitHub #1412). Chrome 160 asks for a pseudo-element's
 /// mask and leaves out the document that its clip path, its filter or its mask's
 /// element is in; Firefox 162 asks for each, as the properties apply to it.
-fn selectBoxReferences(state: *State, style: *const css.computed_style.ComputedStyle) Allocator.Error!void {
+fn selectBoxReferences(state: *State, style: *const css.computed_style.ComputedStyle, shown: *Shown) Allocator.Error!void {
     const box_properties = [_]css.properties.Longhand{ .clip_path, .filter, .mask_image };
     for (box_properties) |property| {
         const value = style.get(property);
@@ -1325,11 +1392,11 @@ fn selectBoxReferences(state: *State, style: *const css.computed_style.ComputedS
                 const text = backgroundImageText(value) orelse continue;
                 if (!isSimpleImageOccurrence(text, occurrence.range)) continue;
                 if (std.mem.indexOfScalar(u8, occurrence.url, '#') == null) {
-                    try fetchImageWith(state, occurrence, .cors, .same_origin);
+                    try fetchImageWith(state, occurrence, .cors, .same_origin, shown);
                     continue;
                 }
             }
-            try fetchSvgDocument(state, occurrence);
+            try fetchSvgDocument(state, occurrence, shown);
         }
     }
 }
@@ -1394,8 +1461,8 @@ pub fn fetchFeImageReference(element: *runtime.Instance) void {
 
 /// SVG 2 §16.1.7.2 for one reference: the document it names, through the
 /// document's cache of SVG resource documents.
-fn fetchSvgDocument(state: *State, occurrence: css.style_values.ResourceUrl) Allocator.Error!void {
-    if (!occurrence.valid or occurrence.local_fragment) return;
+fn fetchSvgDocument(state: *State, occurrence: css.style_values.ResourceUrl, shown: *Shown) Allocator.Error!void {
+    if (!occurrence.valid or occurrence.local_fragment or !try shown.is()) return;
     if (state.document.ctx.documentUrl()) |document_url| {
         if (svg_resources.sameDocument(occurrence.url, document_url)) return;
     }
@@ -1415,18 +1482,18 @@ fn fetchSvgDocument(state: *State, occurrence: css.style_values.ResourceUrl) All
     _ = try state.svg.getOrStart(state.document, key);
 }
 
-fn fetchImage(state: *State, occurrence: css.style_values.ResourceUrl) Allocator.Error!void {
-    return fetchImageWith(state, occurrence, .no_cors, .include);
+fn fetchImage(state: *State, occurrence: css.style_values.ResourceUrl, shown: *Shown) Allocator.Error!void {
+    return fetchImageWith(state, occurrence, .no_cors, .include, shown);
 }
 
 /// The images an <image> value (or a layer list of them) names, each
 /// fetched in `mode` with `credentials`: a url() standing alone, and the
 /// chosen candidate of each image-set() (`fetchChosenCandidates`).
-fn fetchStyleImage(state: *State, value: css.style_values.Value, mode: fetch.internal.RequestMode, credentials: fetch.internal.CredentialsMode) Allocator.Error!void {
+fn fetchStyleImage(state: *State, value: css.style_values.Value, mode: fetch.internal.RequestMode, credentials: fetch.internal.CredentialsMode, shown: *Shown) Allocator.Error!void {
     if (backgroundImageText(value)) |text| for (value.resourceUrls()) |occurrence| {
-        if (isSimpleImageOccurrence(text, occurrence.range)) try fetchImageWith(state, occurrence, mode, credentials);
+        if (isSimpleImageOccurrence(text, occurrence.range)) try fetchImageWith(state, occurrence, mode, credentials, shown);
     };
-    try fetchChosenCandidates(state, value, mode, credentials);
+    try fetchChosenCandidates(state, value, mode, credentials, shown);
 }
 
 /// CSS Images 4 §2.4: an image-set() "represents" the one image its
@@ -1435,15 +1502,15 @@ fn fetchStyleImage(state: *State, value: css.style_values.Value, mode: fetch.int
 /// decode - so that candidate alone is fetched, never every candidate
 /// (css.image_values.select: Blink's and WebKit's scale choice). A chosen
 /// candidate that is itself an image-set() selects again.
-fn fetchChosenCandidates(state: *State, value: css.style_values.Value, mode: fetch.internal.RequestMode, credentials: fetch.internal.CredentialsMode) Allocator.Error!void {
+fn fetchChosenCandidates(state: *State, value: css.style_values.Value, mode: fetch.internal.RequestMode, credentials: fetch.internal.CredentialsMode, shown: *Shown) Allocator.Error!void {
     switch (value) {
-        .layers => |layers| for (layers.items) |item| try fetchChosenCandidates(state, item, mode, credentials),
+        .layers => |layers| for (layers.items) |item| try fetchChosenCandidates(state, item, mode, credentials, shown),
         .image => |image| switch (image.data) {
             .image_set => |set| {
                 const scale = hooks.mediaValues(state.document).resolution;
                 if (!(std.math.isFinite(scale) and scale > 0)) return;
                 const chosen = css.image_values.select(set.candidates, scale, platform_image_types) orelse return;
-                try fetchStyleImage(state, set.candidates[chosen].image, mode, credentials);
+                try fetchStyleImage(state, set.candidates[chosen].image, mode, credentials, shown);
             },
             else => {},
         },
@@ -1467,8 +1534,8 @@ fn platformSupportsImageType(_: *const anyopaque, mime: []const u8) bool {
 
 /// CSS Values 4 §4.5.4 "fetch a style resource" for an image, in `mode`
 /// with `credentials` (step 4: "no-cors" takes "include").
-fn fetchImageWith(state: *State, occurrence: css.style_values.ResourceUrl, mode: fetch.internal.RequestMode, credentials: fetch.internal.CredentialsMode) Allocator.Error!void {
-    if (!occurrence.valid or occurrence.local_fragment) return;
+fn fetchImageWith(state: *State, occurrence: css.style_values.ResourceUrl, mode: fetch.internal.RequestMode, credentials: fetch.internal.CredentialsMode, shown: *Shown) Allocator.Error!void {
+    if (!occurrence.valid or occurrence.local_fragment or !try shown.is()) return;
     const source = occurrence.source;
     // CSS Values 4 §4.5.4 steps 2–8. Step 1's resolution is already in
     // the parsed occurrence: never resolve against a later document base.

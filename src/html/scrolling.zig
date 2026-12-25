@@ -171,9 +171,11 @@ fn goThrough(node: *Instance, area_: Area, how: Reveal, comptime does: enum { mo
                 continue;
             }
             const before = layout_reads.scrollPosition(clip.element);
-            if (scrollElement(clip.element, before.x + distance(how.x, area.left, area.right, port.left, port.right, how.enough_across), before.y + distance(how.y, area.top, area.bottom, port.top, port.bottom, null))) {
+            // The distances are the page's, and the positions its own.
+            const stretch = layout_reads.stretchOf(clip.element);
+            if (scrollElement(clip.element, before.x + distance(how.x, area.left, area.right, port.left, port.right, how.enough_across) / stretch[0], before.y + distance(how.y, area.top, area.bottom, port.top, port.bottom, null) / stretch[1])) {
                 const after = layout_reads.scrollPosition(clip.element);
-                area.moveBy(before.x - after.x, before.y - after.y);
+                area.moveBy((before.x - after.x) * stretch[0], (before.y - after.y) * stretch[1]);
             }
             whole = whole and area.isIn(port);
             if (how.nearest_only) return whole;
@@ -207,8 +209,8 @@ fn goThrough(node: *Instance, area_: Area, how: Reveal, comptime does: enum { mo
             const outer = (interfaces.Document.get_defaultView(around) catch null) orelse return whole;
             if (!dom.global_settings.sameOriginDomain(window, outer)) return whole;
         }
-        const origin = pointer_point.contentBoxOrigin(container) orelse return whole;
-        area.moveBy(origin.x, origin.y);
+        const outside = pointer_point.outOfContentBox(container, .{ .x = area.left, .y = area.top, .width = area.right - area.left, .height = area.bottom - area.top }) orelse return whole;
+        area = .{ .left = outside.x, .top = outside.y, .right = outside.x + outside.width, .bottom = outside.y + outside.height };
         at = container;
     }
     return whole;
@@ -216,14 +218,8 @@ fn goThrough(node: *Instance, area_: Area, how: Reveal, comptime does: enum { mo
 
 /// What `element` shows of what is in it: its client box. Null where it has no box.
 pub fn portOf(element: *Instance) ?Area {
-    const allocator = element.ctx.allocator;
-    const rects = layout_reads.clientRects(element, allocator) catch return null;
-    defer allocator.free(rects);
-    if (rects.len == 0) return null;
-    const client = (layout_reads.boxSize(element) orelse return null).client;
-    const left = rects[0].x + client.x;
-    const top = rects[0].y + client.y;
-    return .{ .left = left, .top = top, .right = left + client.width, .bottom = top + client.height };
+    const shown = layout_reads.mapRect(element, (layout_reads.boxSize(element) orelse return null).client, .out_of) orelse return null;
+    return .{ .left = shown.x, .top = shown.y, .right = shown.x + shown.width, .bottom = shown.y + shown.height };
 }
 
 /// Scroll `element` alone until `area`, of what is in it, is where `how` says. Whether
@@ -231,7 +227,8 @@ pub fn portOf(element: *Instance) ?Area {
 pub fn showWithin(element: *Instance, area: Area, how: Align) bool {
     const port = portOf(element) orelse return false;
     const before = layout_reads.scrollPosition(element);
-    return scrollElement(element, before.x + distance(how, area.left, area.right, port.left, port.right, enough_of_one), before.y + distance(how, area.top, area.bottom, port.top, port.bottom, enough_of_one));
+    const stretch = layout_reads.stretchOf(element);
+    return scrollElement(element, before.x + distance(how, area.left, area.right, port.left, port.right, enough_of_one) / stretch[0], before.y + distance(how, area.top, area.bottom, port.top, port.bottom, enough_of_one) / stretch[1]);
 }
 
 /// `Reveal.enough_across`, unless said otherwise.

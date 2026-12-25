@@ -644,6 +644,11 @@ pub const Display = struct {
     /// Gecko: nsStyleDisplay::mOriginalDisplay; WebKit: RenderStyle's
     /// isOriginalDisplayInlineType.)
     was_inline: bool = false,
+    /// The box is a line-clamp container (CSS Overflow 4 5.3.1). With `continue:
+    /// -webkit-legacy` that is one which was a `-webkit-box` with its boxes below
+    /// one another, and the adjustment that makes a `flow-root` of it is where that
+    /// is last known. The layout alone reads it, as `was_inline`.
+    clamps_lines: bool = false,
 
     pub const Box = enum(u8) { normal, none, contents, internal };
     pub const Outer = enum(u8) { block, inline_, run_in };
@@ -690,14 +695,14 @@ pub const Display = struct {
         return self.box == .normal and self.outer == .block;
     }
 
-    /// Whether the box is a block container (Display 4 glossary): of flow or
-    /// flow-root layout inside, and no inline box; a table's cells and captions
-    /// too.
+    /// Whether the box is a "block container" (Display 4 section 2.2 and
+    /// glossary): what it holds is laid out in it as blocks or lines. An inline
+    /// box is none.
     pub fn isBlockContainer(self: Display) bool {
         return switch (self.box) {
             .none, .contents => false,
             .internal => self.internal == .table_cell or self.internal == .table_caption,
-            .normal => self.inner == .flow_root or self.inner == .flow and self.outer == .block,
+            .normal => self.inner == .flow_root or (self.inner == .flow and self.outer == .block),
         };
     }
 

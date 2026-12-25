@@ -58,8 +58,8 @@ const font_decoding = for (platform_options.platform_without) |capability| {
 } else true;
 const fonts = if (font_decoding) @import("fonts.zig") else headless;
 
-/// kit/image_decoding's built-in decoders - PNG, BMP and GIF in Zig, JPEG and
-/// SVG through kit/image_codecs (D1, the user 2026-11-09) - unless
+/// kit/image_decoding's built-in decoders - PNG, BMP and GIF in Zig, JPEG, WebP
+/// and SVG through kit/image_codecs (D1, the user 2026-11-09) - unless
 /// image_decoding is compiled out: then kit/headless's answers, every image
 /// broken, as the testing platform does.
 const image_decoding_built_in = for (platform_options.platform_without) |capability| {
@@ -219,7 +219,7 @@ pub const protocol = struct {
         // dismissed with `cancel`, and only host-chosen files are selected.
         c.file_picker = .emulated;
         // kit/image_decoding, built in (D1, the user 2026-11-09): PNG, BMP,
-        // GIF, JPEG and SVG, the testing platform's decoders.
+        // GIF, JPEG, WebP and SVG, the testing platform's decoders.
         if (image_decoding_built_in) c.image_decoding = .native;
         // kit/image_encoding, built in: PNG, the testing platform's encoder.
         if (image_encoding_built_in) c.image_encoding = .native;
@@ -337,6 +337,7 @@ pub const protocol = struct {
     pub const systemTrustAnchors = curl.systemTrustAnchors;
     pub const openWebSocket = curl.openWebSocket;
     pub const pollWebSocketHandshake = curl.pollWebSocketHandshake;
+    pub const webSocketHandshakeText = curl.webSocketHandshakeText;
     pub const receiveWebSocketFrame = curl.receiveWebSocketFrame;
     pub const sendWebSocketFrame = curl.sendWebSocketFrame;
     pub const closeWebSocket = curl.closeWebSocket;
@@ -372,9 +373,11 @@ pub const protocol = struct {
     pub const clipAround = layout_ops.clipAround;
     pub const textPlace = layout_ops.textPlace;
     pub const textRects = layout_ops.textRects;
+    pub const textBoxes = layout_ops.textBoxes;
     pub const textMetrics = layout_ops.textMetrics;
     pub const measureText = layout_ops.measureText;
     pub const clientRects = layout_ops.clientRects;
+    pub const mapRect = layout_ops.mapRect;
     pub const scrollPosition = layout_ops.scrollPosition;
     pub const setScrollPosition = layout_ops.setScrollPosition;
     pub const hitTest = layout_ops.hitTest;

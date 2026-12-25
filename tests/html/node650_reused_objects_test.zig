@@ -8,8 +8,9 @@
 //! - the storage goes to an object of the same interface of the same realm and to nothing else;
 //! - an event made in it is one as any other, whatever was done to the dead one;
 //! - it is free memory, and no object in any count;
-//! - it goes: at the safe point after the next collection if nobody took it, whatever that collection found, when the event
-//!   loop is idle, at a critical memory-pressure event, and with the realm.
+//! - it goes: at the next safe point if the page made many other objects since and none of it, whatever died there (GitHub #1360); at
+//!   the one after a collection that found no object of these kinds; when the event loop is idle, at a critical memory-pressure
+//!   event, and with the realm.
 const h = @import("refcount_holders_helpers.zig");
 const std = h.std;
 const testing = h.testing;
@@ -27,6 +28,10 @@ fn round(comptime made: []const u8) []const u8 {
 }
 
 const event = "new Event('x')";
+
+/// The page goes on, and makes no event. How many wait then, at most: the observers' own.
+const other_objects = "(function () { for (let i = 0; i < 1000; i++) new MutationObserver(() => {}); })(); TestUtils.gc();";
+const other_objects_most = 1000 + 100;
 
 /// Several of them, for objects of the engine's own, and then a safe point: the loop calls nothing of the browser's.
 const young_collections = "globalThis.last = []; (function () { for (let i = 0; i < 3000000; i++) last = [last.length, i]; })(); document.createElement('i');";
@@ -62,24 +67,59 @@ fn neverIssued(objects: *const runtime.DeadObjects.Agent) usize {
     return most;
 }
 
+/// Whether the last safe point put what waits for a realm's next objects of some interface into the order of its addresses, which one in
+/// eight does where most of them lie apart (dead_storage.zig, "SIDE BY SIDE").
+fn putInOrder(objects: *const runtime.DeadObjects.Agent) bool {
+    var at = objects.first;
+    while (at) |one| : (at = one.next) {
+        for (one.kinds) |made| if (made) |kind| if (kind.storage.since_ordered == 0) return true;
+    }
+    return false;
+}
+
 fn engagesFor(comptime made: []const u8) !void {
     const page = try h.Page.open();
     defer page.close();
     const scope = try scopeOf(page);
     try testing.expect(try askedOf(scope, page, round(made)) >= round_size);
     try twice(page, made);
-    const newest = neverIssued(try objectsOf(page));
-    for (0..3) |_| {
+    const objects = try objectsOf(page);
+    const newest = neverIssued(objects);
+    try testing.expect(newest >= 512);
+    var ordered = [_]bool{ false, putInOrder(objects) };
+    for (0..12) |turn| {
         const asked = try askedOf(scope, page, round(made));
-        errdefer std.debug.print("{s}: {d} asked of the heap, the newest {d} may not be issued\n", .{ made, asked, newest });
-        // All but the newest were written into dead ones: a run of them at a time, and a few of the last round's live.
-        try testing.expect(newest >= 512 and asked >= newest and asked <= newest + 100);
+        // All but the newest were written into dead ones: a run of them at a time, and a few of the last round's live. From the next
+        // round on those are the first to be old enough, and the heap is asked for none. But the newest that waited beside others which
+        // were put in order go back to the heap at the next safe point, and the round after that asks for as many again.
+        const of_the_heap = turn == 0 or ordered[0];
+        errdefer std.debug.print("{s}, round {d}: {d} asked of the heap, the newest {d} may not be issued; put in order at the last safe points: {any}\n", .{ made, turn, asked, newest, ordered });
+        // (They go in runs of 16, and what filled none waited with the newest.)
+        try testing.expect(if (of_the_heap) asked + 100 >= newest and asked <= newest + 100 else asked <= 100);
         try page.run("TestUtils.gc();");
+        ordered = .{ ordered[1], putInOrder(objects) };
     }
 }
 
 fn engagesForEvents() !void {
     try engagesFor(event);
+}
+
+/// One script that goes on through several young collections, two kinds in turn.
+fn engagesInOneScript() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    const scope = try scopeOf(page);
+    const aborts = "(function () { for (let i = 0; i < 30000; i++) new AbortController().abort(); })();";
+    _ = try askedOf(scope, page, aborts);
+    const asked = try askedOf(scope, page, aborts);
+    // Of 60,000 objects. (Those that are made between a collection and the end of its dead are the heap's.)
+    errdefer std.debug.print("{d} of 60,000 asked of the heap\n", .{asked});
+    try testing.expect(asked <= 15_000);
+}
+
+test "node650: a script that makes and drops two kinds of objects through many collections asks the heap for few" {
+    try h.onFreshThread(engagesInOneScript);
 }
 
 fn engagesForCustomEvents() !void {
@@ -132,6 +172,9 @@ const others = [_][]const u8{
     "new InputEvent('x')",
     "new CompositionEvent('x')",
     "new ProgressEvent('x')",
+    "new DOMException('m', 'AbortError')",
+    // One that the browser makes, for a call that failed.
+    "try { document.createElement('1'); } catch {}",
 };
 
 fn engagesForTheOthers() !void {
@@ -252,13 +295,21 @@ fn goes() !void {
     var hold: memory_release.HoldOff = .{};
     // A release of memory is held off throughout: the storage does not wait for one.
     hold.not_before_ns.store(std.math.maxInt(i64) / 2, .release);
-    loop.memory_gate = .{ .hold = &hold };
+    const gate: memory_release.Gate = .{ .hold = &hold };
+    // (A critical notice starts one all the same, on a thread that writes into the record when it is done.)
+    defer gate.settle();
+    loop.memory_gate = gate;
 
-    // The next safe point that ends dead events, with as many as were made since.
+    // Safe points that end a few dead events are in the middle of what the page makes, and what waits stays. The next one after the page
+    // made many other objects, and no event.
     try twice(page, event);
     try testing.expect(objects.resting() >= round_size - 100);
-    try page.run("for (let i = 0; i < 10; i++) new Event('x'); TestUtils.gc();");
-    try testing.expectEqual(@as(usize, 0), objects.resting());
+    for (0..2) |_| {
+        try page.run("for (let i = 0; i < 10; i++) new Event('x'); TestUtils.gc();");
+        try testing.expect(objects.resting() >= round_size - 100);
+    }
+    try page.run(other_objects);
+    try testing.expect(objects.resting() <= other_objects_most);
 
     // The safe point after the next collection, a full one or a young one, that finds no dead object of these kinds, though the
     // last one's may have ended a slice at a time, after the safe point that followed it.
@@ -318,9 +369,12 @@ fn goesWhateverDied() !void {
     const objects = try objectsOf(page);
     try twice(page, event);
     try testing.expect(objects.resting() >= round_size - 100);
-    // The page makes no event more. An observer dies: what the events left was not taken by the safe point that ends it.
+    // One observer more is too little to say that the page makes no event any more. Many are: what the events left goes at the safe point
+    // that ends these, though no event died.
     try page.run("new MutationObserver(() => {}); TestUtils.gc();");
-    try testing.expectEqual(@as(usize, 0), objects.resting());
+    try testing.expect(objects.resting() >= round_size - 100);
+    try page.run(other_objects);
+    try testing.expect(objects.resting() <= other_objects_most);
 }
 
 test "node650: an event's storage nobody took goes at the next safe point that ends an object of any of the interfaces" {

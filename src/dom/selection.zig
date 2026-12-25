@@ -10,16 +10,45 @@ const fire_event = @import("fire_event.zig");
 const Hook = @import("hook.zig").Hook;
 const page_lines = @import("html").page_lines;
 
+pub const End = struct { node: *runtime.Instance, offset: u32 };
+pub const Ends = struct {
+    anchor: End,
+    focus: End,
+
+    pub fn isCollapsed(self: Ends) bool {
+        return self.anchor.node == self.focus.node and self.anchor.offset == self.focus.offset;
+    }
+};
+pub const Side = enum { start, end };
+
+/// What the engine does with a selection, for its user or for a command: Selection's own operations, but the ends are where they are, in a
+/// shadow tree too. The page is shown the place of the host then (GitHub #1294), so whoever reads interfaces.Selection sees the page's.
+pub const Operations = struct {
+    range_of: *const fn (selection: *runtime.Instance) ?*runtime.Instance,
+    ends_of: *const fn (selection: *runtime.Instance) ?Ends,
+    collapse: *const fn (selection: *runtime.Instance, node: *runtime.Instance, offset: u32) anyerror!void,
+    extend: *const fn (selection: *runtime.Instance, node: *runtime.Instance, offset: u32) anyerror!void,
+    set_ends: *const fn (selection: *runtime.Instance, anchor: End, focus: End) anyerror!void,
+    select_children: *const fn (selection: *runtime.Instance, node: *runtime.Instance) anyerror!void,
+    collapse_to: *const fn (selection: *runtime.Instance, side: Side) anyerror!void,
+    take_range: *const fn (selection: *runtime.Instance, range: *runtime.Instance) anyerror!void,
+    modify: *const fn (selection: *runtime.Instance, is_extend: bool, is_forward: bool, granularity: []const u8) anyerror!void,
+};
+
+/// What gave a selected range other ends: an operation of its own, or a change of the tree that it is in.
+pub const ChangedBy = enum { range, tree };
+
 /// Each owner supplies its association or notification step; callers never
 /// reach into another interface's state.
 pub const Implementation = struct {
     bind_document: ?*const fn (*runtime.Instance, *runtime.Instance) void = null,
     associate_range: ?*const fn (*runtime.Instance, *runtime.Instance, bool) void = null,
-    range_mutated: ?*const fn (*runtime.Instance, *runtime.Instance, bool) void = null,
+    range_mutated: ?*const fn (*runtime.Instance, *runtime.Instance, containers_changed: bool, by: ChangedBy) void = null,
     schedule_change: ?*const fn (*runtime.Instance) anyerror!void = null,
     enter_control: ?*const fn (selection: *runtime.Instance, control: *runtime.Instance) anyerror!void = null,
     caret_of: ?*const fn (selection: *runtime.Instance) ?page_lines.Caret = null,
     take_caret: ?*const fn (selection: *runtime.Instance, to: page_lines.Caret, is_extend: bool) anyerror!void = null,
+    operations: ?Operations = null,
 };
 
 // process-wide: immutable Selection/Range callbacks installed once before any Browser or worker starts.
@@ -35,7 +64,57 @@ pub fn install(impl: Implementation) void {
     if (impl.enter_control) |step| combined.enter_control = step;
     if (impl.caret_of) |step| combined.caret_of = step;
     if (impl.take_caret) |step| combined.take_caret = step;
+    if (impl.operations) |steps| combined.operations = steps;
     implementation.install(combined);
+}
+
+fn operations() ?Operations {
+    return (implementation.get() orelse return null).operations;
+}
+
+/// The range of `selection`; null for an empty one.
+pub fn rangeOf(selection: *runtime.Instance) ?*runtime.Instance {
+    return (operations() orelse return null).range_of(selection);
+}
+
+/// Where `selection` begins and ends; null for an empty one.
+pub fn endsOf(selection: *runtime.Instance) ?Ends {
+    return (operations() orelse return null).ends_of(selection);
+}
+
+/// Whether nothing is selected: a caret, or not even that.
+pub fn isCollapsed(selection: *runtime.Instance) bool {
+    return (endsOf(selection) orelse return true).isCollapsed();
+}
+
+pub fn collapse(selection: *runtime.Instance, node: *runtime.Instance, offset: u32) !void {
+    if (operations()) |steps| try steps.collapse(selection, node, offset);
+}
+
+pub fn extend(selection: *runtime.Instance, node: *runtime.Instance, offset: u32) !void {
+    if (operations()) |steps| try steps.extend(selection, node, offset);
+}
+
+pub fn setEnds(selection: *runtime.Instance, anchor: End, focus: End) !void {
+    if (operations()) |steps| try steps.set_ends(selection, anchor, focus);
+}
+
+pub fn selectChildren(selection: *runtime.Instance, node: *runtime.Instance) !void {
+    if (operations()) |steps| try steps.select_children(selection, node);
+}
+
+pub fn collapseTo(selection: *runtime.Instance, side: Side) !void {
+    if (operations()) |steps| try steps.collapse_to(selection, side);
+}
+
+/// `selection`, an empty one, is `range` from now on.
+pub fn takeRange(selection: *runtime.Instance, range: *runtime.Instance) !void {
+    if (operations()) |steps| try steps.take_range(selection, range);
+}
+
+/// Selection.modify().
+pub fn modify(selection: *runtime.Instance, is_extend: bool, is_forward: bool, granularity: []const u8) !void {
+    if (operations()) |steps| try steps.modify(selection, is_extend, is_forward, granularity);
 }
 
 /// Bind the wrapped selection to the document that keeps it.
@@ -54,9 +133,9 @@ pub fn associateRange(range: *runtime.Instance, selection: *runtime.Instance, as
 /// A live selected Range changed: keep it associated while it stays in the
 /// document, otherwise dissociate; queue the event without ever running script
 /// inside the DOM mutation algorithm.
-pub fn rangeMutated(selection: *runtime.Instance, range: *runtime.Instance, containers_changed: bool) void {
+pub fn rangeMutated(selection: *runtime.Instance, range: *runtime.Instance, containers_changed: bool, by: ChangedBy) void {
     const step = (implementation.get() orelse return).range_mutated orelse return;
-    step(selection, range, containers_changed);
+    step(selection, range, containers_changed, by);
 }
 
 /// The user agent takes the selection of `control`'s document into `control`, a text control that

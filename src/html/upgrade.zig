@@ -4,6 +4,7 @@ const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
 const dom = @import("dom");
+const invariant = @import("invariant");
 const ce = dom.custom_elements;
 const driver = @import("custom_elements/driver.zig");
 const Construction = @import("custom_elements/construction.zig").Construction;
@@ -20,13 +21,14 @@ pub const UpgradeContext = struct {
     is_connected: bool = false,
 };
 
-pub fn tryToUpgrade(element: *runtime.Instance) void {
-    if (!driver.hasDefinitions(element.ctx)) return;
+/// Whether there is a definition for `element`: if not, it waits (dom.waiting_elements).
+pub fn tryToUpgrade(element: *runtime.Instance) bool {
+    if (!driver.hasDefinitions(element.ctx)) return false;
     // Try-to-upgrade has no state filter: reinserting a precustomized
     // element queues it so a nested scope invokes its earlier callbacks.
     // Only upgradeElement step 1 rejects an already-started upgrade.
-    const registry = interfaces.Element.get_customElementRegistry(element) catch return;
-    tryUpgradeInRegistry(element, registry) catch {};
+    const registry = interfaces.Element.get_customElementRegistry(element) catch return true;
+    return tryUpgradeInRegistry(element, registry) catch true;
 }
 
 fn definitionFor(element: *runtime.Instance, registry: ?*runtime.Instance) !?*ce.Definition {
@@ -38,10 +40,11 @@ fn definitionFor(element: *runtime.Instance, registry: ?*runtime.Instance) !?*ce
     return ce.lookup(registry, if (namespace) |value| value.asSlice() else null, name.asSlice(), data.is_value);
 }
 
-fn tryUpgradeInRegistry(element: *runtime.Instance, registry: ?*runtime.Instance) !void {
+fn tryUpgradeInRegistry(element: *runtime.Instance, registry: ?*runtime.Instance) !bool {
     // Try-to-upgrade steps 1–2: lookup, then enqueue, never construct here.
-    const definition = (try definitionFor(element, registry)) orelse return;
+    const definition = (try definitionFor(element, registry)) orelse return false;
     try driver.enqueueUpgrade(element, definition);
+    return true;
 }
 
 /// Returns an OWNED thrown value for the caller to report; null on success.
@@ -150,38 +153,101 @@ pub fn upgradeSubtree(root: *runtime.Instance, registry: *runtime.Instance) !voi
         if (node.node_type != dom.NodeBase.ELEMENT_NODE) continue;
         const element: *runtime.Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(node) orelse continue));
         if (try interfaces.Element.get_customElementRegistry(element) != registry) continue;
-        try tryUpgradeInRegistry(element, registry);
+        _ = try tryUpgradeInRegistry(element, registry);
     }
 }
 
 /// Define steps 17–18, "upgrade particular elements within a document".
 /// `document` was checked live by the caller with no engine call since (a
-/// scoped registry's document set is weak), and the walk holds it from here.
+/// scoped registry's document set is weak), and what is held here is held from
+/// here (`WalkHold`).
 ///
-/// A page defines its elements a hundred at a time, most of them before it has one, and each definition listed every node of the
-/// document and asked each element for its registry and its name: 1.1 ms among 20,000 elements (Chrome 160: some microseconds).
-/// A name that no element has is known by its record now, and otherwise an element is asked for its name's address. WebKit asks
-/// its document the same question and walks it then (Document::mayHaveCustomElementUpgradeCandidate); Blink and Gecko keep the
-/// elements that wait for a definition by their names (CustomElementRegistry::upgrade_candidates_, mCandidatesMap).
-pub fn enqueueCandidates(registry: *runtime.Instance, document: *runtime.Instance, definition: *ce.Definition) !void {
+/// A page defines its elements a hundred at a time, some of them before it has one and some after its server has sent it all of them. A name that no element
+/// has is known by its record. Otherwise the registry has the elements that wait on a list, by their names (dom.waiting_elements, which says how Blink, Gecko
+/// and WebKit find them); a scoped registry, whose elements may be in several documents, has none, and they are looked for (GitHub #866, #1286).
+pub fn enqueueCandidates(registry: *runtime.Instance, document: *runtime.Instance, definition: *ce.Definition, waiting: ?*dom.waiting_elements.List) !void {
     const base = dom.instance_bridge.getNodeBase(document) orelse return;
     const scope = runtime.BrowserScope.ofInstance(document);
     if (!dom.element_name.mayNameHtml(scope, definition.local_name)) return;
-    const reader = dom.element_data.NodeReader.of(scope) orelse return;
-    const walk = WalkHold.begin(document, base);
-    defer walk.end();
-    const wanted: HtmlName = .{ .local_name = definition.local_name };
-    var names: dom.descendant_elements.Judged(HtmlName) = .{ .filter = &wanted };
-    // Queueing an upgrade changes no tree, so the walk reads the next node when it has done with one.
-    var nodes = dom.tree_helpers.ShadowIncludingWalk.init(base);
-    while (nodes.next()) |node| {
-        if (node.node_type != dom.NodeBase.ELEMENT_NODE or !names.passes(reader.viewOf(node).name)) continue;
+    const hold = WalkHold.begin(document, base);
+    defer hold.end();
+    const of: Candidates = .{ .registry = registry, .definition = definition };
+    const list = waiting orelse return of.enqueueWalked(base, scope);
+    const allocator = registry.ctx.allocator;
+    var found: std.ArrayListUnmanaged(*dom.NodeBase) = .empty;
+    defer found.deinit(allocator);
+    // With no memory for the list its elements are looked for, and by the next definition too.
+    list.take(allocator, base, definition.local_name, of, &found) catch return of.enqueueWalked(base, scope);
+    if (dom.node_steps.auditingNow()) try of.audit(base, scope, found.items);
+    // Queueing an upgrade changes no tree.
+    for (found.items) |node| {
         const element = node.instance();
-        if (try interfaces.Element.get_customElementRegistry(element) != registry) continue;
-        // The lookup also checks HTML namespace, local name and is value.
-        if (try definitionFor(element, registry) == definition) try driver.enqueueUpgrade(element, definition);
+        if (try of.isOne(element)) try driver.enqueueUpgrade(element, definition) else if (of.has(node)) list.note(allocator, element);
     }
 }
+
+/// Which elements of a document a definition upgrades.
+const Candidates = struct {
+    registry: *runtime.Instance,
+    definition: *ce.Definition,
+
+    /// Whether `node` would find its definition in the registry.
+    pub fn has(self: Candidates, node: *dom.NodeBase) bool {
+        return (interfaces.Element.get_customElementRegistry(node.instance()) catch null) == self.registry;
+    }
+
+    fn isOne(self: Candidates, element: *runtime.Instance) !bool {
+        if (try interfaces.Element.get_customElementRegistry(element) != self.registry) return false;
+        // The lookup also checks HTML namespace, local name and is value.
+        return try definitionFor(element, self.registry) == self.definition;
+    }
+
+    /// The ones that a walk over the document `base` finds.
+    fn enqueueWalked(self: Candidates, base: *dom.NodeBase, scope: *runtime.BrowserScope) !void {
+        var walk: Walk = undefined;
+        walk.begin(self, base, scope) orelse return;
+        while (try walk.next()) |element| try driver.enqueueUpgrade(element, self.definition);
+    }
+
+    /// Debug: the elements that wait on the list are those that a walk finds, in its order. One that is being inserted meets the definition in its own steps.
+    fn audit(self: Candidates, base: *dom.NodeBase, scope: *runtime.BrowserScope, listed: []const *dom.NodeBase) !void {
+        var walk: Walk = undefined;
+        walk.begin(self, base, scope) orelse return;
+        for (listed) |node| if (try self.isOne(node.instance())) invariant.assert(try walk.nextThatWaits() == node.instance(), @src());
+        invariant.assert(try walk.nextThatWaits() == null, @src());
+    }
+
+    /// Asks each element of the document for its name's address.
+    const Walk = struct {
+        of: Candidates,
+        reader: dom.element_data.NodeReader,
+        wanted: HtmlName,
+        names: dom.descendant_elements.Judged(HtmlName),
+        nodes: dom.tree_helpers.ShadowIncludingWalk,
+
+        fn begin(self: *Walk, of: Candidates, base: *dom.NodeBase, scope: *runtime.BrowserScope) ?void {
+            self.of = of;
+            self.reader = dom.element_data.NodeReader.of(scope) orelse return null;
+            self.wanted = .{ .local_name = of.definition.local_name };
+            self.names = .{ .filter = &self.wanted };
+            self.nodes = .init(base);
+        }
+
+        fn next(self: *Walk) !?*runtime.Instance {
+            while (self.nodes.next()) |node| {
+                if (node.node_type != dom.NodeBase.ELEMENT_NODE or !self.names.passes(self.reader.viewOf(node).name)) continue;
+                const element = node.instance();
+                if (try self.of.isOne(element)) return element;
+            }
+            return null;
+        }
+
+        fn nextThatWaits(self: *Walk) !?*runtime.Instance {
+            while (try self.next()) |element| if (dom.waiting_elements.waits(dom.instance_bridge.getNodeBase(element) orelse continue)) return element;
+            return null;
+        }
+    };
+};
 
 /// The elements of a local name in the HTML namespace, whatever their prefix.
 const HtmlName = struct {
