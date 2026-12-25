@@ -117,3 +117,19 @@ test "a table's border that is not zero, or no number, gives the cells a border 
     try page.run("at('t3').setAttribute('border', '2'); at('n').removeAttribute('border');");
     try page.expect("['t3', 'd3', 'n', 'dn'].map((i) => cs(i, 'borderTopStyle') + ' ' + cs(i, 'borderTopWidth')).join()", "outset 2px,inset 1px,none 0px,none 0px");
 }
+
+test "a cell's border has the color of its table's bordercolor, and not the one that CSS gives the table ([ruling sites2-3]; GitHub #1374)" {
+    const page = try Page.open(
+        \\<!doctype html><style>td, th { color: rgb(7, 7, 7) }</style><body>
+        \\<table id=t border=1 bordercolor="#010203"><tr><td id=c>x</table><table border=1 style="border-color: rgb(9, 9, 9)"><tr><td id=css>x</table>
+        \\<table rules=all bordercolor="#010203"><tbody><tr><th id=r>x</table><table bordercolor="#010203"><tr><td id=alone>x</table>
+        \\<table border=1 bordercolor=transparent><tr><td id=none>x</table>
+    );
+    defer page.close();
+    try page.expect("['c', 'r', 'alone'].map((i) => cs(i, 'borderTopColor')).join(' ')", "rgb(1, 2, 3) rgb(1, 2, 3) rgb(1, 2, 3)");
+    try page.expect("['css', 'none'].map((i) => cs(i, 'borderTopColor')).join(' ')", "rgb(7, 7, 7) rgb(7, 7, 7)");
+    try page.run("at('t').setAttribute('bordercolor', 'lime');");
+    try page.expect("cs('c','borderTopColor')", "rgb(0, 255, 0)");
+    try page.run("at('t').removeAttribute('bordercolor');");
+    try page.expect("cs('c','borderTopColor')", "rgb(7, 7, 7)");
+}
