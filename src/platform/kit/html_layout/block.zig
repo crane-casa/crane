@@ -873,8 +873,8 @@ noinline fn takesHeight(ctx: *Context, index: Index, available: *const Available
     const offered = item.offered;
     if (std.math.isNan(offered.height)) return false;
     if (item.reads_height or box.replaced != .no or box.html_role.isButton() or box.html_role == .frameset or ctx.quirks == .quirks) return false;
-    // (Its width may be of its height.)
-    if (box.style.aspect_ratio > 0) return false;
+    // (Its width may be of its height. Or where its contents are is.)
+    if (box.style.aspect_ratio > 0 or alignsContents(box.style)) return false;
     if (box.style.display.inner != .flow and box.style.display.inner != .flow_root) return false;
     // The baseline of a scroll container is held to its height (`onItself`): where that
     // did so, only a layout says where its line is.
@@ -1269,8 +1269,9 @@ pub const Midway = struct {
         // clearance that would make the line-clamp container increase its height"
         // (CSS Overflow 4 5.3.1), whether it cuts anything off or not (Chrome, and
         // WPT css-overflow/line-clamp/line-clamp-with-floats-016 and -017). (What a
-        // box would be of itself contains them too, for one that is held by that.)
-        if (bfc and (level.specified_height == null or isHeldHigh(style)) and style.line_clamp == 0) if (own_floats.lowest()) |bottom_edge| {
+        // box would be of itself contains them too, for one that is held by that; and
+        // so do the contents that are moved as one.)
+        if (bfc and (level.specified_height == null or isHeldHigh(style) or alignsContents(style)) and style.line_clamp == 0) if (own_floats.lowest()) |bottom_edge| {
             content_height = @max(content_height, bottom_edge);
         };
         const contents_height = content_height;
@@ -1372,6 +1373,11 @@ pub const Midway = struct {
         return if (style_mod.holdsHeight(box.style) and box.replaced == .no) @max(0, box.style.contain_intrinsic_height) else contents;
     }
 };
+
+/// Whether the contents of a block container of that style may begin below its top (`belowTop`).
+fn alignsContents(style: *const LayoutStyle) bool {
+    return style.align_content.position != .normal or (style.display.box == .internal and style.display.internal == .table_cell and style.vertical_align.kind != .baseline);
+}
 
 /// How far below the top of a block container's content box its contents begin, "the entire
 /// contents of the block, as a unit", which that is `free` higher than (CSS Align 3 5.1.1).
