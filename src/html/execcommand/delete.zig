@@ -1592,7 +1592,7 @@ pub fn deleteAction(edit: *Edit) !bool {
                         try deleteTheSelection(edit, true, true, .forward);
                         // Steps 15.8-15.9.
                         try interfaces.Selection.call_removeAllRanges(edit.selection);
-                        try interfaces.Selection.call_addRange(edit.selection, original_range);
+                        try dom.selection.takeRange(edit.selection, original_range);
                         // Step 15.10.
                         return true;
                     }

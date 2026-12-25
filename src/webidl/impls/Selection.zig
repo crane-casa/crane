@@ -87,6 +87,13 @@ pub const InternalState = struct {
     /// `liveRange`'s teardown net.
     range_generation: u64 = 0,
 
+    /// The range that the user has, where an end of it is in a shadow tree (GitHub #1294). `range` is the page's, and stands at the outermost
+    /// host then: what a tree holds is its own, and a closed one keeps it from the page (Blink's DomSelection::ShadowAdjustedNode, WebKit's
+    /// DOMSelection::shadowAdjustedNode; Firefox names the nodes). The engine goes by this one (`rangeOfUser`; src/dom/selection.zig). Kept as
+    /// `range` is, by an edge, and dropped when the selection is another one.
+    within: ?*runtime.Instance = null,
+    within_generation: u64 = 0,
+
     /// The document this selection belongs to. Its generation is only the
     /// teardown safety net.
     document: ?Link = null,
@@ -140,6 +147,8 @@ pub const InternalState = struct {
 
     pub fn deinit(self: *InternalState, selection: *runtime.Instance) void {
         if (liveRange(self)) |range| dom.selection.associateRange(range, selection, false);
+        if (liveWithin(self)) |range| dom.selection.associateRange(range, selection, false);
+        self.within = null;
         // Don't free the range - its wrapper owns it. The edge to it goes
         // with this selection's wrapper; nothing to end here, which may run
         // while the collector does (engine.forgetTracedChild must not).
@@ -152,9 +161,34 @@ pub const InternalState = struct {
     }
 
     /// Make `range` the range of `selection` (whose state this is), or clear
-    /// it, keeping the range while it is one (see `range`).
+    /// it, keeping the range while it is one (see `range`): the page's, which is shown it.
     fn setRange(self: *InternalState, selection: *runtime.Instance, range: ?*runtime.Instance, direction: Direction) void {
         const before = snapshot(self);
+        self.takeRange(selection, range);
+        self.takeWithin(selection, null);
+        self.setDirection(selection, direction, before);
+    }
+
+    /// ... and the user's, or the engine's for him: with an end in a shadow tree it is his alone, and the page has the host's place.
+    fn setRangeOfUser(self: *InternalState, selection: *runtime.Instance, range: *runtime.Instance, direction: Direction) !void {
+        const ends = dom.range_boundaries.of(range) orelse return;
+        const start = placeInDocument(ends.start_container, ends.start_offset);
+        const end = placeInDocument(ends.end_container, ends.end_offset);
+        if (start.node == ends.start_container and end.node == ends.end_container) return self.setRange(selection, range, direction);
+        const shown = try newRange(selection, start.node, start.offset, end.node, end.offset);
+        const before = snapshot(self);
+        self.takeRange(selection, shown);
+        self.takeWithin(selection, range);
+        self.setDirection(selection, direction, before);
+    }
+
+    fn setDirection(self: *InternalState, selection: *runtime.Instance, direction: Direction, before: Snapshot) void {
+        self.direction = direction;
+        self.control = null;
+        if (!std.meta.eql(before, snapshot(self))) scheduleSelectionchange(selection) catch {};
+    }
+
+    fn takeRange(self: *InternalState, selection: *runtime.Instance, range: ?*runtime.Instance) void {
         const current = liveRange(self);
         if (current == null and self.range != null) {
             // Freed under the selection: nothing to dissociate, and its slot
@@ -163,27 +197,41 @@ pub const InternalState = struct {
             self.range_generation = 0;
             if (range == null) engine.forgetTracedChild(selection, range_slot);
         }
-        if (current != range) {
-            if (current) |old| dom.selection.associateRange(old, selection, false);
-            self.range = range;
-            if (range) |r| {
-                self.range_generation = runtime.SlabAllocator.generationOf(r);
-                // traced-edges: leak-shape: the range is read only while its slab generation is range_generation, so a lost edge never reads a freed range
-                engine.traceChild(selection, r, range_slot);
-                dom.selection.associateRange(r, selection, true);
-            } else {
-                self.range_generation = 0;
-                engine.forgetTracedChild(selection, range_slot);
-            }
+        if (current == range) return;
+        if (current) |old| if (liveWithin(self) != old) dom.selection.associateRange(old, selection, false);
+        self.range = range;
+        if (range) |r| {
+            self.range_generation = runtime.SlabAllocator.generationOf(r);
+            // traced-edges: leak-shape: the range is read only while its slab generation is range_generation, so a lost edge never reads a freed range
+            engine.traceChild(selection, r, range_slot);
+            dom.selection.associateRange(r, selection, true);
+        } else {
+            self.range_generation = 0;
+            engine.forgetTracedChild(selection, range_slot);
         }
-        self.direction = direction;
-        self.control = null;
-        if (!std.meta.eql(before, snapshot(self))) scheduleSelectionchange(selection) catch {};
+    }
+
+    fn takeWithin(self: *InternalState, selection: *runtime.Instance, range: ?*runtime.Instance) void {
+        if (self.within == null and range == null) return;
+        const current = liveWithin(self);
+        if (current != null and current == range) return;
+        if (current) |old| if (liveRange(self) != old) dom.selection.associateRange(old, selection, false);
+        self.within = range;
+        if (range) |r| {
+            self.within_generation = runtime.SlabAllocator.generationOf(r);
+            // traced-edges: leak-shape: the range is read only while its slab generation is within_generation, so a lost edge never reads a freed range
+            engine.traceChild(selection, r, within_slot);
+            dom.selection.associateRange(r, selection, true);
+        } else {
+            self.within_generation = 0;
+            engine.forgetTracedChild(selection, within_slot);
+        }
     }
 };
 
 /// The member a selection keeps its range in (engine.traceChild).
 const range_slot: engine.TracedSlot = .{ .name = "range" };
+const within_slot: engine.TracedSlot = .{ .name = "within" };
 
 /// The selection's range: null when it has none, or when the Range was freed
 /// under it. Every reader goes through this, so a dead range reads as an
@@ -205,6 +253,40 @@ fn liveRange(internal: *const InternalState) ?*runtime.Instance {
     const range = internal.range orelse return null;
     if (runtime.SlabAllocator.generationOf(range) != internal.range_generation) return null;
     return range;
+}
+
+/// `InternalState.within`, as `liveRange` reads `range`.
+fn liveWithin(internal: *const InternalState) ?*runtime.Instance {
+    const range = internal.within orelse return null;
+    if (runtime.SlabAllocator.generationOf(range) != internal.within_generation) return null;
+    return range;
+}
+
+/// The range that the engine goes by: what the user has in a shadow tree while that is in the document, and else the page's.
+fn rangeOfUser(internal: *const InternalState) ?*runtime.Instance {
+    if (liveWithin(internal)) |range| if (dom.range_boundaries.of(range)) |ends| {
+        if (isInDocument(internal, ends.start_container) and isInDocument(internal, ends.end_container)) return range;
+    };
+    return liveRange(internal);
+}
+
+/// Whose the next range is that an operation makes of the one there is: the user's stays his.
+fn whose(internal: *const InternalState) Whose {
+    return if (liveWithin(internal) != null) .users else .pages;
+}
+
+const Whose = enum { pages, users };
+
+/// The point of the document's own tree that stands for (`node`, `offset`): that, or where the outermost host around it is.
+fn placeInDocument(node: *runtime.Instance, offset: u32) PositionResult {
+    var place: PositionResult = .{ .node = node, .offset = offset };
+    while (true) {
+        const root = getRoot(place.node);
+        if (root.stateAs(interfaces.ShadowRoot.State) == null) return place;
+        const host = interfaces.ShadowRoot.get_host(root) catch return place;
+        const parent = parentNode(host) orelse return place;
+        place = .{ .node = parent, .offset = getChildIndex(parent, host) };
+    }
 }
 
 /// This Selection's state, or null when `instance` is not a Selection: the
@@ -256,7 +338,67 @@ pub fn deinit(instance: *runtime.Instance) void {
 
 /// Install the association hook once, at process startup.
 pub fn installHooks() void {
-    dom.selection.install(.{ .bind_document = &bindDocument, .range_mutated = &rangeMutated, .schedule_change = &scheduleSelectionchange, .enter_control = &enterControl, .caret_of = &caretOf, .take_caret = &takeCaret });
+    dom.selection.install(.{ .bind_document = &bindDocument, .range_mutated = &rangeMutated, .schedule_change = &scheduleSelectionchange, .enter_control = &enterControl, .caret_of = &caretOf, .take_caret = &takeCaret, .operations = .{
+        .range_of = &rangeForEngine,
+        .ends_of = &endsForEngine,
+        .collapse = &collapseForUser,
+        .extend = &extendForUser,
+        .set_ends = &setEndsForUser,
+        .select_children = &selectChildrenForUser,
+        .collapse_to = &collapseToForUser,
+        .take_range = &takeRangeForUser,
+        .modify = &modifyForUser,
+    } });
+}
+
+// What the engine asks and sets (dom.selection.Operations): the ends are where they are, and what it sets is the user's.
+
+fn rangeForEngine(selection: *runtime.Instance) ?*runtime.Instance {
+    const internal = getInternal(selection) orelse return null;
+    return if (visibleBoundaries(internal) != null) rangeOfUser(internal) else null;
+}
+
+fn endsForEngine(selection: *runtime.Instance) ?dom.selection.Ends {
+    const internal = getInternal(selection) orelse return null;
+    const b = visibleBoundaries(internal) orelse return null;
+    const start: dom.selection.End = .{ .node = b.start_container, .offset = b.start_offset };
+    const end: dom.selection.End = .{ .node = b.end_container, .offset = b.end_offset };
+    return if (internal.direction == .backward) .{ .anchor = end, .focus = start } else .{ .anchor = start, .focus = end };
+}
+
+fn collapseForUser(selection: *runtime.Instance, node: *runtime.Instance, offset: u32) anyerror!void {
+    return collapseAs(selection, node, offset, .users);
+}
+
+fn extendForUser(selection: *runtime.Instance, node: *runtime.Instance, offset: u32) anyerror!void {
+    return extendAs(selection, node, offset, .users);
+}
+
+fn setEndsForUser(selection: *runtime.Instance, anchor: dom.selection.End, focus: dom.selection.End) anyerror!void {
+    return setEndsAs(selection, anchor.node, anchor.offset, focus.node, focus.offset, .users);
+}
+
+fn selectChildrenForUser(selection: *runtime.Instance, node: *runtime.Instance) anyerror!void {
+    return selectChildrenAs(selection, node, .users);
+}
+
+fn collapseToForUser(selection: *runtime.Instance, side: dom.selection.Side) anyerror!void {
+    return collapseToAs(selection, side, .users);
+}
+
+fn takeRangeForUser(selection: *runtime.Instance, range: *runtime.Instance) anyerror!void {
+    return addRangeAs(selection, range, .users);
+}
+
+fn modifyForUser(selection: *runtime.Instance, is_extend: bool, is_forward: bool, granularity: []const u8) anyerror!void {
+    return modifyAs(selection, is_extend, is_forward, granularity, .users);
+}
+
+fn put(internal: *InternalState, selection: *runtime.Instance, range: *runtime.Instance, direction: Direction, who: Whose) !void {
+    switch (who) {
+        .pages => internal.setRange(selection, range, direction),
+        .users => try internal.setRangeOfUser(selection, range, direction),
+    }
 }
 
 /// dom.selection.enterControl: Blink's DOMSelection reports a selection in a
@@ -267,7 +409,7 @@ fn enterControl(selection: *runtime.Instance, control: *runtime.Instance) anyerr
     if (isIn(internal, control)) return;
     const parent = parentNode(control) orelse return;
     const index = DomTree.index(control);
-    internal.setRange(selection, try newRange(selection, parent, index, parent, index), .none);
+    try internal.setRangeOfUser(selection, try newRange(selection, parent, index, parent, index), .none);
     internal.control = Link.to(control);
 }
 
@@ -282,8 +424,15 @@ fn isIn(internal: *const InternalState, control: *runtime.Instance) bool {
 
 fn rangeMutated(selection: *runtime.Instance, range: *runtime.Instance, containers_changed: bool) void {
     const internal = getInternal(selection) orelse return;
+    if (liveWithin(internal) == range) return scheduleSelectionchange(selection) catch {};
     if (liveRange(internal) != range) return;
-    const b = boundaries(internal) orelse return;
+    const b = dom.range_boundaries.of(range) orelse return;
+    // The page has given the range that it was shown other ends: the selection is that one now.
+    if (liveWithin(internal)) |within| if (dom.range_boundaries.of(within)) |ends| {
+        const start = placeInDocument(ends.start_container, ends.start_offset);
+        const end = placeInDocument(ends.end_container, ends.end_offset);
+        if (start.node != b.start_container or start.offset != b.start_offset or end.node != b.end_container or end.offset != b.end_offset) internal.takeWithin(selection, null);
+    };
     // An offset-only setter cannot change its container's document. Adoption
     // separately updates Range ownership; offset changes still queue an event.
     if (containers_changed and (!isInDocument(internal, b.start_container) or !isInDocument(internal, b.end_container))) {
@@ -311,13 +460,23 @@ fn associatedDocument(internal: *const InternalState) ?*runtime.Instance {
     return if (link.isLive()) link.instance else null;
 }
 
-/// Read the live range instead of a second copy of its boundary points.
+/// Read the live range instead of a second copy of its boundary points. The engine's (`rangeOfUser`).
 fn boundaries(internal: *const InternalState) ?dom.range_boundaries.Boundaries {
-    return dom.range_boundaries.of(liveRange(internal) orelse return null);
+    return dom.range_boundaries.of(rangeOfUser(internal) orelse return null);
 }
 
+/// ... in the document.
 fn visibleBoundaries(internal: *const InternalState) ?dom.range_boundaries.Boundaries {
-    const b = boundaries(internal) orelse return null;
+    return inDocument(internal, boundaries(internal));
+}
+
+/// Those that the page is shown: of a range that it put into a shadow tree itself, there.
+fn pageBoundaries(internal: *const InternalState) ?dom.range_boundaries.Boundaries {
+    return inDocument(internal, dom.range_boundaries.of(liveRange(internal) orelse return null));
+}
+
+fn inDocument(internal: *const InternalState, ends: ?dom.range_boundaries.Boundaries) ?dom.range_boundaries.Boundaries {
+    const b = ends orelse return null;
     // Browser rule: expose same-root shadow endpoints. The cached spec says
     // null outside the document tree, but Chrome/Firefox pass 24/24 cases in
     // selection-at-nodes-not-part-of-flattened-tree.html (Safari 13/24),
@@ -336,7 +495,7 @@ fn visibleBoundaries(internal: *const InternalState) ?dom.range_boundaries.Bound
 /// Returns null if the selection is empty.
 pub fn get_anchorNode(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const b = visibleBoundaries(internal) orelse return null;
+    const b = pageBoundaries(internal) orelse return null;
     return if (internal.direction == .backward) b.end_container else b.start_container;
 }
 
@@ -345,7 +504,7 @@ pub fn get_anchorNode(instance: *runtime.Instance) anyerror!?*runtime.Instance {
 /// Returns 0 if the selection is empty.
 pub fn get_anchorOffset(instance: *runtime.Instance) anyerror!u32 {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const b = visibleBoundaries(internal) orelse return 0;
+    const b = pageBoundaries(internal) orelse return 0;
     return if (internal.direction == .backward) b.end_offset else b.start_offset;
 }
 
@@ -354,7 +513,7 @@ pub fn get_anchorOffset(instance: *runtime.Instance) anyerror!u32 {
 /// Returns null if the selection is empty.
 pub fn get_focusNode(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const b = visibleBoundaries(internal) orelse return null;
+    const b = pageBoundaries(internal) orelse return null;
     return if (internal.direction == .backward) b.start_container else b.end_container;
 }
 
@@ -363,7 +522,7 @@ pub fn get_focusNode(instance: *runtime.Instance) anyerror!?*runtime.Instance {
 /// Returns 0 if the selection is empty.
 pub fn get_focusOffset(instance: *runtime.Instance) anyerror!u32 {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const b = visibleBoundaries(internal) orelse return 0;
+    const b = pageBoundaries(internal) orelse return 0;
     return if (internal.direction == .backward) b.start_offset else b.end_offset;
 }
 
@@ -372,7 +531,10 @@ pub fn get_focusOffset(instance: *runtime.Instance) anyerror!u32 {
 /// A collapsed selection is also known as a caret.
 pub fn get_isCollapsed(instance: *runtime.Instance) anyerror!bool {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const b = boundaries(internal) orelse return true;
+    return isCollapsed(dom.range_boundaries.of(liveRange(internal) orelse return true) orelse return true);
+}
+
+fn isCollapsed(b: dom.range_boundaries.Boundaries) bool {
     return b.start_container == b.end_container and b.start_offset == b.end_offset;
 }
 
@@ -381,14 +543,16 @@ pub fn get_isCollapsed(instance: *runtime.Instance) anyerror!bool {
 /// Per spec, this is typically 0 or 1 (most browsers only support single range).
 pub fn get_rangeCount(instance: *runtime.Instance) anyerror!u32 {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    return if (visibleBoundaries(internal) != null) 1 else 0;
+    return if (pageBoundaries(internal) != null) 1 else 0;
 }
 
 /// Selection API - type getter
 /// Returns the type of selection: "None", "Caret", or "Range"
 pub fn get_type(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    if (try get_rangeCount(instance) == 0) return .initInterned("None");
-    return .initInterned(if (try get_isCollapsed(instance)) "Caret" else "Range");
+    const internal = getInternal(instance) orelse return error.InvalidStateError;
+    if (pageBoundaries(internal) == null) return .initInterned("None");
+    // What is selected in a shadow tree is a range, whatever its host's place is (Blink's DomSelection::type).
+    return .initInterned(if (isCollapsed(boundaries(internal) orelse return .initInterned("None"))) "Caret" else "Range");
 }
 
 /// Selection API - direction getter
@@ -412,7 +576,7 @@ pub fn get_direction(instance: *runtime.Instance) anyerror!runtime.DOMString {
 /// Throws IndexSizeError if index is out of range.
 pub fn call_getRangeAt(instance: *runtime.Instance, index: u32) anyerror!*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    if (index != 0 or visibleBoundaries(internal) == null) return error.IndexSizeError;
+    if (index != 0 or pageBoundaries(internal) == null) return error.IndexSizeError;
     return liveRange(internal).?;
 }
 
@@ -422,6 +586,10 @@ pub fn call_getRangeAt(instance: *runtime.Instance, index: u32) anyerror!*runtim
 pub fn call_addRange(instance: *runtime.Instance, range: *runtime.Instance) anyerror!void {
     // WebIDL interface conversion, pending shared binding brand checks (CE2-M1).
     if (range.stateAs(interfaces.Range.State) == null) return error.TypeError;
+    return addRangeAs(instance, range, .pages);
+}
+
+fn addRangeAs(instance: *runtime.Instance, range: *runtime.Instance, who: Whose) !void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     // Steps 1-2: require this document and an empty exposed selection.
     // Browser deviation: connected shadow ranges are accepted. Chrome and
@@ -435,7 +603,7 @@ pub fn call_addRange(instance: *runtime.Instance, range: *runtime.Instance) anye
     if (!isInDocument(internal, start) or !isInDocument(internal, end)) return;
     if (try get_rangeCount(instance) != 0) return;
     // Step 3: associate the supplied object by strong reference, never a copy.
-    internal.setRange(instance, range, .forward);
+    try put(internal, instance, range, .forward, who);
 }
 
 /// Selection API - removeRange(range)
@@ -464,16 +632,19 @@ pub fn call_empty(instance: *runtime.Instance) anyerror!void {
 /// Collapses the selection to a single point at the specified position.
 /// If node is null, collapses to no selection.
 pub fn call_collapse(instance: *runtime.Instance, node: ?*runtime.Instance, offset: webidl.Opt(u32)) anyerror!void {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
     // Steps 1-3: null clears; doctype and length errors precede the document check.
     const target = node orelse return call_removeAllRanges(instance);
-    const off = if (offset.was_passed) offset.value else 0;
+    return collapseAs(instance, target, if (offset.was_passed) offset.value else 0, .pages);
+}
+
+fn collapseAs(instance: *runtime.Instance, target: *runtime.Instance, off: u32, who: Whose) !void {
+    const internal = getInternal(instance) orelse return error.InvalidStateError;
     try validateBoundary(target, off);
     // Step 4: the associated document must be a shadow-including ancestor.
     if (!isInDocument(internal, target)) return;
     // Steps 5-7: make and associate a live Range now, before any DOM mutation.
     const range = try newRange(instance, target, off, target, off);
-    internal.setRange(instance, range, .none);
+    try put(internal, instance, range, .none, who);
     // Browsers also synchronize editable focus after step 7. The helper
     // follows the canonical position's editable root (row129 Q10/Q20),
     // without changing the exposed Range. Keep this last: a focus listener
@@ -491,33 +662,39 @@ pub fn call_setPosition(instance: *runtime.Instance, node: ?*runtime.Instance, o
 /// Collapses the selection to its start point.
 /// Throws InvalidStateError if the selection is empty.
 pub fn call_collapseToStart(instance: *runtime.Instance) anyerror!void {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const b = boundaries(internal) orelse return error.InvalidStateError;
-    // Replace the range, preserving the old Range object and its boundaries.
-    const range = try newRange(instance, b.start_container, b.start_offset, b.start_container, b.start_offset);
-    internal.setRange(instance, range, .none);
+    return collapseToAs(instance, .start, whose(getInternal(instance) orelse return error.InvalidStateError));
 }
 
 /// Selection API - collapseToEnd()
 /// Collapses the selection to its end point.
 /// Throws InvalidStateError if the selection is empty.
 pub fn call_collapseToEnd(instance: *runtime.Instance) anyerror!void {
+    return collapseToAs(instance, .end, whose(getInternal(instance) orelse return error.InvalidStateError));
+}
+
+fn collapseToAs(instance: *runtime.Instance, side: dom.selection.Side, who: Whose) !void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const b = boundaries(internal) orelse return error.InvalidStateError;
+    const node, const offset = switch (side) {
+        .start => .{ b.start_container, b.start_offset },
+        .end => .{ b.end_container, b.end_offset },
+    };
     // Replace the range, preserving the old Range object and its boundaries.
-    const range = try newRange(instance, b.end_container, b.end_offset, b.end_container, b.end_offset);
-    internal.setRange(instance, range, .none);
+    try put(internal, instance, try newRange(instance, node, offset, node, offset), .none, who);
 }
 
 /// Selection API - extend(node, offset)
 /// Moves the focus of the selection to the specified position.
 /// The anchor remains unchanged. This changes the selection direction.
 pub fn call_extend(instance: *runtime.Instance, node: *runtime.Instance, offset: webidl.Opt(u32)) anyerror!void {
+    return extendAs(instance, node, if (offset.was_passed) offset.value else 0, .pages);
+}
+
+fn extendAs(instance: *runtime.Instance, node: *runtime.Instance, off: u32, who: Whose) !void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     // Steps 1-2: the document check precedes empty-selection and offset errors.
     if (!isInDocument(internal, node)) return;
     const b = boundaries(internal) orelse return error.InvalidStateError;
-    const off = if (offset.was_passed) offset.value else 0;
     try validateBoundary(node, off);
     // Steps 3-7: compare the old anchor with the new focus in their common tree.
     const anchor = if (internal.direction == .backward) b.end_container else b.start_container;
@@ -531,12 +708,16 @@ pub fn call_extend(instance: *runtime.Instance, node: *runtime.Instance, offset:
     else
         try newRange(instance, anchor, anchor_offset, node, off);
     // Steps 8-9: replace only after successful validation and construction.
-    internal.setRange(instance, range, if (backward) .backward else .forward);
+    try put(internal, instance, range, if (backward) .backward else .forward, who);
 }
 
 /// Selection API - setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset)
 /// Sets the selection to span the specified positions.
 pub fn call_setBaseAndExtent(instance: *runtime.Instance, anchorNode: *runtime.Instance, anchorOffset: u32, focusNode: *runtime.Instance, focusOffset: u32) anyerror!void {
+    return setEndsAs(instance, anchorNode, anchorOffset, focusNode, focusOffset, .pages);
+}
+
+fn setEndsAs(instance: *runtime.Instance, anchorNode: *runtime.Instance, anchorOffset: u32, focusNode: *runtime.Instance, focusOffset: u32, who: Whose) !void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     // Steps 1-2: offset validation precedes the associated-document check.
     if (anchorOffset > try nodeLength(anchorNode) or focusOffset > try nodeLength(focusNode)) return error.IndexSizeError;
@@ -556,12 +737,16 @@ pub fn call_setBaseAndExtent(instance: *runtime.Instance, anchorNode: *runtime.I
     else
         try newRange(instance, focusNode, focusOffset, anchorNode, anchorOffset);
     // Steps 6-7.
-    internal.setRange(instance, range, if (backward) .backward else .forward);
+    try put(internal, instance, range, if (backward) .backward else .forward, who);
 }
 
 /// Selection API - selectAllChildren(node)
 /// Selects all the children of the specified node.
 pub fn call_selectAllChildren(instance: *runtime.Instance, node: *runtime.Instance) anyerror!void {
+    return selectChildrenAs(instance, node, .pages);
+}
+
+fn selectChildrenAs(instance: *runtime.Instance, node: *runtime.Instance, who: Whose) !void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     // Reject doctypes, then require this document (including its shadow trees).
     // Browser deviation from the cached ordinary-root check: Chrome/Firefox
@@ -571,7 +756,7 @@ pub fn call_selectAllChildren(instance: *runtime.Instance, node: *runtime.Instan
     if (!isInDocument(internal, node)) return;
     // Steps 3-7: child count, including zero for CharacterData, not node length.
     const range = try newRange(instance, node, 0, node, countChildren(node));
-    internal.setRange(instance, range, .forward);
+    try put(internal, instance, range, .forward, who);
 }
 
 /// Selection API - modify(alter, direction, granularity)
@@ -615,10 +800,14 @@ pub fn call_modify(instance: *runtime.Instance, alter: webidl.Opt(runtime.DOMStr
         if (std.ascii.eqlIgnoreCase(granularity_slice, keyword)) break true;
     } else false;
     if (!valid_granularity) return;
+    return modifyAs(instance, is_extend, is_forward, granularity_slice, whose(getInternal(instance) orelse return));
+}
 
+fn modifyAs(instance: *runtime.Instance, is_extend: bool, is_forward: bool, granularity_slice: []const u8, who: Whose) !void {
     // Step 4: an empty selection is unchanged.
-    const focus_node = (try get_focusNode(instance)) orelse return;
-    const focus_offset = try get_focusOffset(instance);
+    const focus = (endsForEngine(instance) orelse return).focus;
+    const focus_node = focus.node;
+    const focus_offset = focus.offset;
 
     const is_character = std.ascii.eqlIgnoreCase(granularity_slice, "character");
     const is_word = std.ascii.eqlIgnoreCase(granularity_slice, "word");
@@ -627,7 +816,7 @@ pub fn call_modify(instance: *runtime.Instance, alter: webidl.Opt(runtime.DOMStr
     // could (visible_position.zig logicalLineBoundary); elsewhere it stays.
     const is_lineboundary = std.ascii.eqlIgnoreCase(granularity_slice, "lineboundary");
     const is_line = std.ascii.eqlIgnoreCase(granularity_slice, "line");
-    if ((is_line or is_lineboundary) and try modifyByLine(instance, is_extend, if (is_line) (if (is_forward) .down else .up) else (if (is_forward) .line_end else .line_start))) return;
+    if ((is_line or is_lineboundary) and try modifyByLine(instance, is_extend, if (is_line) (if (is_forward) .down else .up) else (if (is_forward) .line_end else .line_start), who)) return;
     const is_documentboundary = std.ascii.eqlIgnoreCase(granularity_slice, "documentboundary");
     if (is_character or is_word or is_lineboundary or is_documentboundary) {
         // Blink's SelectionModifier (selection_modifier.cc) over visible
@@ -643,8 +832,8 @@ pub fn call_modify(instance: *runtime.Instance, alter: webidl.Opt(runtime.DOMStr
         if (internal.modify_focus) |kept| {
             if (std.meta.eql(kept.selection, snapshot(internal))) selection.focus_form = kept.form;
         }
-        if (!try get_isCollapsed(instance)) {
-            const bounds = visibleBoundaries(internal) orelse return;
+        const bounds = visibleBoundaries(internal) orelse return;
+        if (!isCollapsed(bounds)) {
             selection.range = .{
                 .start = .{ .node = bounds.start_container, .offset = bounds.start_offset },
                 .end = .{ .node = bounds.end_container, .offset = bounds.end_offset },
@@ -654,9 +843,9 @@ pub fn call_modify(instance: *runtime.Instance, alter: webidl.Opt(runtime.DOMStr
         const modified = vp.modifyPosition(instance.ctx.allocator, &internal.visible_positions, selection, is_extend, is_forward, vp_granularity) orelse return;
         const target = modified.point;
         if (is_extend) {
-            try call_extend(instance, target.node, .passed(target.offset));
+            try extendAs(instance, target.node, target.offset, who);
         } else {
-            try call_collapse(instance, target.node, .passed(target.offset));
+            try collapseAs(instance, target.node, target.offset, who);
         }
         internal.modify_focus = .{ .selection = snapshot(internal), .form = modified.form };
         return;
@@ -670,9 +859,9 @@ pub fn call_modify(instance: *runtime.Instance, alter: webidl.Opt(runtime.DOMStr
 /// out: from its focus, what is selected too, as in Chrome 160 and Firefox 162 on Linux
 /// (wpt-results/lanes/str652/richtext-evidence/arrows4.txt). False: no layout shows a
 /// line there.
-fn modifyByLine(instance: *runtime.Instance, is_extend: bool, way: page_lines.Way) !bool {
+fn modifyByLine(instance: *runtime.Instance, is_extend: bool, way: page_lines.Way, who: Whose) !bool {
     const from = caretOf(instance) orelse return false;
-    try takeCaret(instance, page_lines.moved(from, way) orelse return false, is_extend);
+    try takeCaretAs(instance, page_lines.moved(from, way) orelse return false, is_extend, who);
     return true;
 }
 
@@ -680,7 +869,8 @@ fn modifyByLine(instance: *runtime.Instance, is_extend: bool, way: page_lines.Wa
 /// the one that it left.
 fn caretOf(instance: *runtime.Instance) ?page_lines.Caret {
     const internal = getInternal(instance) orelse return null;
-    var caret: page_lines.Caret = .{ .position = .{ .node = (get_focusNode(instance) catch return null) orelse return null, .offset = get_focusOffset(instance) catch return null } };
+    const focus = (endsForEngine(instance) orelse return null).focus;
+    var caret: page_lines.Caret = .{ .position = .{ .node = focus.node, .offset = focus.offset } };
     for ([_]?ModifiedFocus{ internal.modify_focus, internal.modify_start }) |maybe| {
         const kept = maybe orelse continue;
         if (!std.meta.eql(kept.selection, snapshot(internal))) continue;
@@ -693,13 +883,17 @@ fn caretOf(instance: *runtime.Instance) ?page_lines.Caret {
 
 /// dom.selection.takeCaret.
 fn takeCaret(instance: *runtime.Instance, to: page_lines.Caret, is_extend: bool) anyerror!void {
+    return takeCaretAs(instance, to, is_extend, .users);
+}
+
+fn takeCaretAs(instance: *runtime.Instance, to: page_lines.Caret, is_extend: bool, who: Whose) !void {
     const internal = getInternal(instance) orelse return;
     const from = caretOf(instance) orelse return;
     internal.modify_start = .{ .selection = snapshot(internal), .upstream = from.upstream, .column = from.column };
     if (is_extend)
-        try call_extend(instance, to.position.node, .passed(to.position.offset))
+        try extendAs(instance, to.position.node, to.position.offset, who)
     else
-        try call_collapse(instance, to.position.node, .passed(to.position.offset));
+        try collapseAs(instance, to.position.node, to.position.offset, who);
     internal.modify_focus = .{ .selection = snapshot(internal), .upstream = to.upstream, .column = to.column };
 }
 
@@ -730,7 +924,7 @@ pub fn call_deleteFromDocument(instance: *runtime.Instance) anyerror!void {
     defer if (!std.meta.eql(before, snapshot(internal))) {
         scheduleSelectionchange(instance) catch {};
     };
-    try Range.call_deleteContents(liveRange(internal).?);
+    try Range.call_deleteContents(rangeOfUser(internal).?);
 }
 
 /// Selection API - containsNode(node, allowPartialContainment)
@@ -955,7 +1149,7 @@ pub fn serialize(instance: *runtime.Instance) anyerror!runtime.USVString {
     if (try textControlSelectedText(instance, internal)) |text| return text;
     const b = visibleBoundaries(internal) orelse return "";
     if (b.start_container == b.end_container and b.start_offset == b.end_offset) return "";
-    const range = liveRange(internal) orelse return "";
+    const range = rangeOfUser(internal) orelse return "";
     const common = try Range.get_commonAncestorContainer(range);
     var text = try @import("html").inner_text.getRenderedText(common, b);
     defer text.deinit(common.ctx.allocator);
