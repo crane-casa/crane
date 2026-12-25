@@ -399,6 +399,16 @@ pub const NetworkContext = struct {
         self.preflight_cache.clearAll();
     }
 
+    /// `clearCaches` for one origin, serialized: what a response's
+    /// `Clear-Site-Data: "cache"` asks for (Clear Site Data 4.2.3; GitHub
+    /// #1214). A cache that the context gets belongs in both. `writer` is the
+    /// address of the request that the response answers, whose own answer is
+    /// stored after this (HttpCache.clearOrigin; 0: nobody's).
+    pub fn clearCachesOf(self: *NetworkContext, origin: []const u8, writer: usize) void {
+        if (self.http_cache) |cache| cache.clearOrigin(origin, writer);
+        self.preflight_cache.clearOrigin(origin);
+    }
+
     /// The end, with the Browser's scope - after every transfer of the
     /// Browser has ended (every agent's scheduler has closed): the share
     /// closes the connections it kept, an HTTP/2 one with a GOAWAY. A

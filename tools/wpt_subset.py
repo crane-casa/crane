@@ -1143,7 +1143,6 @@ EXCLUDE = [
     ('css/cssom/caretRangeFromPoint', 'asserts caret ranges from hit-tested viewport coordinates'),
     ('css/cssom/getComputedStyle-insets-relpos-inline.html', 'asserts inset pixels resolved against inline containing-block width'),
     ('css/cssom/getComputedStyle-insets-grid.html', 'asserts auto inset pixels resolved against grid-area edges'),
-    ('fetch/metadata/generated/element-video-poster.', 'every case waits for rendered video clientWidth to equal the poster width'),
     ('fetch/metadata/generated/element-img-environment-change.', 'every case waits for srcset selection after changing the laid-out iframe viewport width'),
     ('css/css-grid/parsing/grid-template-columns-computed-implicit-track.html', 'all resolved track lists assert a leading implicit track sized from grid item width'),
     ('css/css-grid/parsing/grid-template-rows-computed-implicit-track.html', 'all resolved track lists assert a leading implicit track sized from grid item height'),
@@ -1217,7 +1216,6 @@ EXCLUDE = [
     ('pointerlock/pointerlock_unadjustedMovement_update.html', 'no browser passes it (0/2 three times): a request that changes unadjustedMovement while the lock is held'),
     ('pointerlock/pointerlock_wheel_event_outside_target.html', 'no browser passes both subtests (Chrome 1/2, Firefox 0/2, Safari 0/2): a wheel over another element than the locked one'),
 
-    ('editing/other/double-click-range-selection-in-', 'double-click selection requires text-position hit-testing'),
     ('dom/nodes/moveBefore/selection-preserve.html', 'pointer drag sets a visual text selection using clientWidth/clientHeight coordinates'),
     ('dom/ranges/tentative/OpaqueRange-geometry-', 'asserts text range getClientRects/getBoundingClientRect geometry'),
     ('dom/ranges/tentative/OpaqueRange-highlightsFromPoint.html', 'asserts range hit-testing using getBoundingClientRect coordinates'),
@@ -1769,7 +1767,6 @@ EXCLUDE = [
     ('css/css-rhythm/computedstyle/block-level-replaced-elements-affected-by-block-step-size.html', 'no browser passes it: 0 of 14'),
     ('css/css-ruby/parsing/ruby-merge-valid.html', 'no browser passes it: 0 of 3'),
     ('css/css-scroll-snap/parsing/scroll-snap-stop-before.html', 'no browser passes it: 0 of 1'),
-    ('dom/events/scrolling/scrollend-event-for-user-scroll.html', 'a scroll container that takes the focus (GitHub #1278)'),
     ('dom/events/scrolling/scrollend-event-fired-for-mandatory-snap-point-after-load.html', 'scroll snap (CSS Scroll Snap): nothing snaps'),
     ('dom/events/scrolling/scrollend-event-fires-on-visual-viewport.html', 'a pinch that zooms the page: only Chrome passes any of it, 2 of 3'),
     ('dom/events/scrolling/scrollend-event-fires-to-iframe-window.html', 'a press on a scroll bar, and Crane has none'),
@@ -1781,7 +1778,7 @@ EXCLUDE = [
     ('html/browsers/browsing-the-web/scroll-to-fragid/html-fragment-in-svg-foreign-object-scrolls-ancestors.html', 'the layout of HTML in a foreignObject (GitHub #1117)'),
     ('html/browsers/browsing-the-web/scroll-to-fragid/scroll-position-vertical-lr.html', 'the lines of a vertical writing mode, which the layout has not'),
     ('html/browsers/browsing-the-web/scroll-to-fragid/scroll-position-vertical-rl.html', 'the lines of a vertical writing mode, which the layout has not'),
-    ('html/semantics/embedded-content/the-video-element/video-loading-lazy-load-when-visible.html', 'the natural size of a video (GitHub #1291), and a decoder for WebM'),
+    ('html/semantics/embedded-content/the-video-element/video-loading-lazy-load-when-visible.html', 'a decoder for WebM'),
     ('html/semantics/forms/the-select-element/customizable-select-listbox/select-listbox-home-end-pagedown-pageup.optional.html', 'the parts of a customizable select, which only Chrome has whole'),
     ('html/semantics/forms/the-select-element/customizable-select/select-accessibility-minimum-target-size.html', 'the parts of a customizable select, which only Chrome has whole'),
     ('html/semantics/forms/the-select-element/customizable-select/selectedcontent-list-box-pick.html', 'a press on a row of a list box, and the layout has no rows of one; only Safari passes it'),
@@ -1858,6 +1855,12 @@ EXCLUDE = [
     ('css/mediaqueries/at-custom-media-cssom.html', 'no browser passes it: 0 of 10: the CSSOM of @custom-media'),
     ('css/css-text/wrap-inside/wrap-inside-computed.html', 'wrap-inside (CSS Text 4), which no browser ships'),
     ('css/css-ui/accent-color-keyword-resolution.html', 'asks the pixels of a canvas'),
+    # A choice of Crane's: its scroll bars take no room, as those of a phone and of macOS.
+    ('css/css-overflow/scrollbar-gutter-propagation-001.html', 'a scroll bar that takes room, and Crane\'s take none'),
+    ('css/css-overflow/scrollbar-gutter-propagation-002.html', 'a scroll bar that takes room, and Crane\'s take none'),
+    ('css/css-overflow/scrollbar-gutter-propagation-003.html', 'a scroll bar that takes room, and Crane\'s take none'),
+    ('css/css-overflow/scrollbar-gutter-propagation-007.html', 'a scroll bar that takes room, and Crane\'s take none'),
+    ('css/css-values/viewport-units-scrollbars-compute.html', 'a scroll bar that takes room, and Crane\'s take none'),
 ]
 
 

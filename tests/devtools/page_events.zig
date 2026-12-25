@@ -112,6 +112,13 @@ pub const Site = struct {
         var writer = stream.writer(std.testing.io, &output);
         const out = &writer.interface;
         for (self.pages) |page| if (std.mem.eql(u8, page[0], path)) {
+            if (std.mem.indexOf(u8, page[1], own_request)) |at| {
+                // A page that says which request it answers, whatever the order that they came in.
+                const line = try self.lineOf(target, head);
+                defer self.allocator.free(line);
+                try out.print("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {d}\r\n{s}Connection: close\r\n\r\n{s}{s}{s}", .{ page[1].len - own_request.len + line.len, page[2], page[1][0..at], line, page[1][at + own_request.len ..] });
+                return out.flush();
+            }
             const half = page[1].len / 2;
             try out.print("HTTP/1.1 200 OK\r\nContent-Type: {s}\r\nContent-Length: {d}\r\n{s}Connection: close\r\n\r\n{s}", .{ if (std.mem.endsWith(u8, path, ".js")) "text/javascript" else "text/html", page[1].len, page[2], page[1][0..half] });
             if (self.isHalved(path)) {
@@ -127,16 +134,29 @@ pub const Site = struct {
         return out.flush();
     }
 
+    /// In a page's markup: the line that `asked` has of the request that it
+    /// answers.
+    pub const own_request = "%request%";
+
     fn note(self: *Site, target: []const u8, head: []const u8) !void {
         if (std.mem.eql(u8, target, "/favicon.ico")) return;
+        const line = try self.lineOf(target, head);
+        defer self.allocator.free(line);
         std.Io.Threaded.mutexLockUncancelable(&self.lock);
         defer std.Io.Threaded.mutexUnlock(&self.lock);
-        try self.asked.print(self.allocator, "{s}", .{target});
+        try self.asked.print(self.allocator, "{s}\n", .{line});
+    }
+
+    /// The path and the cache's headers of a request. Caller frees.
+    fn lineOf(self: *Site, target: []const u8, head: []const u8) ![]u8 {
+        var out: std.ArrayListUnmanaged(u8) = .empty;
+        errdefer out.deinit(self.allocator);
+        try out.appendSlice(self.allocator, target);
         var lines = std.mem.splitSequence(u8, head, "\r\n");
         while (lines.next()) |line| for ([_][]const u8{ "cache-control: ", "pragma: ", "if-none-match: " }) |name| {
-            if (std.ascii.startsWithIgnoreCase(line, name)) try self.asked.print(self.allocator, " {s}{s}", .{ name, line[name.len..] });
+            if (std.ascii.startsWithIgnoreCase(line, name)) try out.print(self.allocator, " {s}{s}", .{ name, line[name.len..] });
         };
-        try self.asked.append(self.allocator, '\n');
+        return out.toOwnedSlice(self.allocator);
     }
 
     /// From now on a request for `path` is answered once `letGo` is called.

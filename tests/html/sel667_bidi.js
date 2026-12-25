@@ -80,7 +80,7 @@ globalThis.bidiRows = [
   ['', 'אבגדהוזח', 'direction: rtl; width: 30px; overflow-wrap: anywhere', '; אבג0- דהו0-/1 זח10-/2'],
   ['C', 'אאאא\u00adבבב', 'direction: rtl; width: 60px', '; אאאא\u00AD10- בבב30-/1'],
   ['CF', '<span id=a>aa <u id=b style="width: 20px"></u><div id=c>cc <u id=d style="width: 30px"></u></div>bb <u id=e style="width: 10px"></u></span>', 'direction: rtl', 'a 150+50&0+200/1&160+40/2 b 150+20 c 0+200/1 d 140+30/1 e 160+10/2; aa180  170, cc180/1  170/1, bb180/2  170/2'],
-  // Spaces that are kept at the end of a line are at the end of its paragraph, and so are tabs.
+  // Spaces that are kept at the end of a line are at the end of its paragraph.
   ['', '<span id=a>aa</span>  <span id=b>bb</span>   ', 'direction: rtl; white-space: pre-wrap', 'a 140+20 b 180+20; aa140, 160, bb180, 110-'],
   // `text-align` and an indent, by the direction of the block, and what is too long for it.
   ['', '<span id=a>aa</span> <u id=b style="width: 20px"></u>', 'direction: rtl; text-indent: 30px', 'a 150+20 b 120+20; aa150, 140'],

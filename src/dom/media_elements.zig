@@ -102,7 +102,12 @@ pub const CueChange = union(enum) {
 };
 const CuesChanged = *const fn (*runtime.Instance, CueChange) void;
 /// A video's natural size in CSS pixels (HTML 4.8.8), 0x0 when it has none.
-pub const VideoSize = struct { width: u32 = 0, height: u32 = 0 };
+pub const VideoSize = struct {
+    width: u32 = 0,
+    height: u32 = 0,
+    /// The element shows its poster frame where it has one (4.8.8, what it "represents"): nothing of the video was played yet.
+    under_poster: bool = true,
+};
 const NaturalSize = *const fn (*runtime.Instance) VideoSize;
 pub const ListOperations = struct {
     create: *const fn (runtime.Context) anyerror!*runtime.Instance,

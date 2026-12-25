@@ -3786,7 +3786,7 @@ fn compileRawEventHandler(target: *runtime.Instance, event_type: []const u8, raw
     };
     // Step 3.7: the adapter reports parse errors in the document's realm.
     // Do not call the null IDL setter: it removes the listener's position.
-    const compiled = engine.compileEventHandler(realm, &source, .{ .report = reportException, .host = realm }) catch return .settled;
+    const compiled = engine.compileEventHandler(realm, &source, @import("html").report_exception.realmReporter(realm)) catch return .settled;
     const function = compiled orelse return .settled;
     // Steps 3.12-3.13: the callback context is the document's settings,
     // even when another realm's script caused this getter to compile it.
@@ -3858,24 +3858,6 @@ inline fn declarationsChanged(internal: *InternalState) void {
 fn styleSlotOf(instance: *runtime.Instance) ?*?*dom.style.ElementStyle {
     const internal = getInternal(instance) orelse return null;
     return &internal.style;
-}
-
-/// HTML "report an exception" for the global of the realm the engine names -
-/// an event handler's settings object's - or else `host`'s.
-fn reportException(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
-    const fallback: runtime.Context = @ptrCast(@alignCast(host orelse return));
-    const realm = info.realm orelse fallback;
-    const record = realm.getRealm() orelse return;
-    const global: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return));
-    const extracted: runtime.ErrorInfo = .{
-        .message = info.message,
-        .filename = info.filename,
-        .lineno = info.lineno,
-        .colno = info.colno,
-        .error_value = if (info.error_value == .undefined) null else info.error_value,
-        .muted = info.muted,
-    };
-    _ = @import("html").report_exception.reportErrorInfo(global, &extracted, .{});
 }
 
 /// Operation: insertAdjacentHTML

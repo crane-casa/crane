@@ -17,6 +17,7 @@ struct crane_svg {
     NSVGparser *svg;
     XML_Parser xml;
     int depth, skip, root, failure;
+    double ratio;
     char *text;
     size_t text_length;
 };
@@ -42,7 +43,7 @@ static int absolute_dimension(const char **attr, const char *name) {
     return 0;
 }
 
-static void root_size(NSVGparser *p, const char **attr) {
+static double root_size(NSVGparser *p, const char **attr) {
     /* SVG2 8.12 and CSS Images 3 4.3.1-2. The image protocol has no host
      * viewport, so use the default 300 x 150 CSS-pixel object size. */
     int has_width = absolute_dimension(attr, "width");
@@ -63,6 +64,7 @@ static void root_size(NSVGparser *p, const char **attr) {
     /* Percentages in child geometry use the viewport, never shape bounds. */
     if (p->viewWidth <= 0) p->viewWidth = p->image->width;
     if (p->viewHeight <= 0) p->viewHeight = p->image->height;
+    return has_width || has_height ? -1 : ratio;
 }
 
 static void start(void *user, const char *qualified, const char **attr) {
@@ -104,7 +106,7 @@ static void start(void *user, const char *qualified, const char **attr) {
     }
     normalized[used] = NULL;
     nsvg__startElement(self->svg, self->depth > 1 && !strcmp(name, "svg") ? "g" : name, normalized);
-    if (self->depth == 1) root_size(self->svg, attr);
+    if (self->depth == 1) self->ratio = root_size(self->svg, attr);
     free(normalized);
 }
 
@@ -150,7 +152,7 @@ void crane_svg_close(struct crane_svg *self) {
 }
 
 struct crane_svg *crane_svg_open(const unsigned char *data, size_t length,
-                            double *width, double *height, int *result) {
+                            double *width, double *height, double *ratio, int *result) {
     *result = CRANE_OOM;
     struct crane_svg *self = calloc(1, sizeof(*self));
     if (!self) return NULL;
@@ -181,6 +183,7 @@ struct crane_svg *crane_svg_open(const unsigned char *data, size_t length,
     if (!self->root) { *result = CRANE_CORRUPT; goto failed; }
     *width = self->svg->image->width;
     *height = self->svg->image->height;
+    *ratio = self->ratio;
     *result = CRANE_COMPLETE;
     return self;
 failed:
