@@ -26,6 +26,17 @@ const TombstoneGuard = @import("infra").tombstones.TombstoneGuard;
 pub const default_total_buffer_size: u64 = 200 * 1000 * 1000;
 pub const default_resource_buffer_size: u64 = 20 * 1000 * 1000;
 
+/// How long a request's body may be to be told as it is sent (Network.enable's
+/// maxPostDataSize): with no word of the client's, as much as is kept of a
+/// resource, `max_resource`. The protocol has hasPostData for a body that is too
+/// long. Chrome has no limit then, and leaves out every body with a file in it,
+/// whose bytes it has not read; Crane has them, and an upload of 200 MB was one
+/// message of 470 MB, at which Playwright's connection gives up.
+pub fn mostPostData(asked: ?i64, max_resource: u64) u64 {
+    const most = asked orelse 0;
+    return if (most > 0) @intCast(most) else max_resource;
+}
+
 pub const Resource = struct {
     /// The document's loader (a navigation id) - what a commit preserves.
     loader: u64,
@@ -98,10 +109,12 @@ pub const NetworkResources = struct {
     }
 
     /// A request starts, or starts again for a redirect (the same id: what
-    /// the redirect's response sent is no longer the body).
+    /// the redirect's response sent is no longer the body). A body of its own that
+    /// is longer than a resource's limit is not kept.
     pub fn requestWillBeSent(self: *NetworkResources, id: u64, loader: u64, post_data: ?[]const u8) Allocator.Error!void {
         const allocator = self.allocator;
-        const copy: ?[]u8 = if (post_data) |d| try allocator.dupe(u8, d) else null;
+        const kept = if (post_data) |d| d.len <= self.max_resource else false;
+        const copy: ?[]u8 = if (kept) try allocator.dupe(u8, post_data.?) else null;
         errdefer if (copy) |c| allocator.free(c);
         if (self.by_id.getPtr(id)) |existing| {
             self.content_size -|= existing.content.items.len;

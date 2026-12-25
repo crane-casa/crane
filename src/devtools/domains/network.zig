@@ -37,9 +37,8 @@ pub const State = struct {
     /// refused, kept while Network is disabled too and in force while it is
     /// enabled (fetch_observer.zig refusesRequest). OWNED (session.allocator).
     blocked: rules_mod.BlockedUrls = .{},
-    /// Network.enable's maxPostDataSize: requestWillBeSent's postData only
-    /// for a body no longer than it (0: any - Blink's max_post_data_size_
-    /// default).
+    /// How long a request's body may be for requestWillBeSent to have it
+    /// (network_resources.mostPostData), from Network.enable on.
     max_post_data_size: u64 = 0,
     /// The kept bodies, while Network is enabled; null before.
     resources: ?NetworkResources = null,
@@ -135,7 +134,7 @@ pub fn enable(session: *PageSession, params: N.enable.Params) !N.enable.Result {
     const one: u64 = if (params.maxResourceBufferSize) |v| @intCast(@max(v, 0)) else network_resources.default_resource_buffer_size;
     if (state.resources == null) state.resources = NetworkResources.init(session.allocator);
     state.resources.?.setLimits(total, one);
-    state.max_post_data_size = if (params.maxPostDataSize) |v| @intCast(@max(v, 0)) else 0;
+    state.max_post_data_size = network_resources.mostPostData(params.maxPostDataSize, one);
     state.enabled = true;
     // Headers and rules set while disabled apply from now on.
     if (state.extra_headers.len > 0) try applyHeaders(session);

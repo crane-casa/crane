@@ -58,6 +58,25 @@ test "the body of a request is told as it begins, and to the client that asks fo
     }
 }
 
+test "a body that is longer than what is kept of a resource is there, and its bytes are not told" {
+    var c = client;
+    try c.start();
+    defer c.stop();
+    _ = try c.tab.ok("Network.enable", .{ .maxResourceBufferSize = 10 });
+    for ([_][]const u8{ "0123456789", "0123456789a" }) |body| {
+        errdefer std.debug.print("{s}\n", .{body});
+        c.from = c.fx.rec.log.items.len;
+        try c.tab.run(try c.tab.format("fetch('/x', {{ method: 'POST', body: '{s}' }})", .{body}));
+        const sent = try told(&c, "Network.requestWillBeSent", "/x");
+        const whole: ?[]const u8 = if (body.len > 10) null else body;
+        try testing.expect(cdp.at(sent, "request.hasPostData").?.bool);
+        try testing.expectEqualDeep(whole, cdp.stringAt(sent, "request.postData"));
+        try testing.expectEqual(whole == null, cdp.at(sent, "request.postDataEntries") == null);
+        const kept = try c.tab.ask("Network.getRequestPostData", .{ .requestId = cdp.stringAt(sent, "requestId").? });
+        try testing.expectEqualDeep(whole, cdp.stringAt(kept, "result.postData"));
+    }
+}
+
 test "the values of a response header that comes more than once are one list; its cookies are a line each" {
     var c = client;
     try c.start();

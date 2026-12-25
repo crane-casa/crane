@@ -309,7 +309,7 @@ pub fn heldRequestOf(arena: Allocator, request: *const InternalRequest, waiting:
     var headers: std.json.ObjectMap = .empty;
     for (waiting.headers) |h| if (fetch.algorithms.told_headers.isTold(request, h.name)) try putHeader(arena, &headers, h.name, h.value);
     sortHeaders(&headers);
-    var result = try describedWith(arena, request, headers, 0);
+    var result = try describedWith(arena, request, headers, network_resources.default_resource_buffer_size);
     const hash = std.mem.indexOfScalar(u8, waiting.url, '#');
     result.url = if (hash) |at| waiting.url[0..at] else waiting.url;
     result.method = waiting.method;
@@ -319,7 +319,7 @@ pub fn heldRequestOf(arena: Allocator, request: *const InternalRequest, waiting:
 /// The Network.Request of `request`, told with `headers`. Its post data as
 /// Blink's BuildObjectForResourceRequest gives it: hasPostData for any body,
 /// postData (UTF-8, Latin-1 fallback) and postDataEntries for a body of bytes
-/// no longer than `max_post_data` (0: any).
+/// no longer than `max_post_data`.
 fn describedWith(arena: Allocator, request: *const InternalRequest, headers: std.json.ObjectMap, max_post_data: u64) !N.Request {
     const url = request.currentUrl();
     const hash = std.mem.indexOfScalar(u8, url, '#');
@@ -332,7 +332,7 @@ fn describedWith(arena: Allocator, request: *const InternalRequest, headers: std
         .referrerPolicy = referrerPolicyOf(request),
         .hasPostData = if (request.body != null) true else null,
     };
-    if (postBytesOf(request)) |bytes| if (max_post_data == 0 or bytes.len <= max_post_data) {
+    if (postBytesOf(request)) |bytes| if (bytes.len <= max_post_data) {
         // An empty one is an entry of nothing, and no text.
         if (bytes.len > 0) result.postData = (try network_resources.reportedBody(arena, bytes, "text/plain", "")).text;
         const entries = try arena.alloc(N.PostDataEntry, 1);
