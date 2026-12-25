@@ -26,6 +26,7 @@ const runtime = @import("runtime");
 const NodeBase = @import("node_base.zig").NodeBase;
 const canvas_path = @import("canvas_path.zig");
 const character_data = @import("character_data.zig");
+const clip_shapes = @import("clip_shapes.zig");
 const document_internals = @import("document_internals.zig");
 const element_data = @import("element_data.zig");
 const image_sources = @import("image_sources.zig");
@@ -66,6 +67,29 @@ pub const Parts = struct {
 
 /// Whose elements a hit test asks for: a pointer's, or every one, for a debugger.
 pub const Targets = enum { pointer, all };
+
+/// Whether the clipPath element that `value` names, the `clip-path` of the CSS box of `element`, leaves `p` of the box to be seen (CSS Masking 1 5.1, 6;
+/// GitHub #1339). `p` is from the corner of its border box, where its coordinates begin, and `objectBoundingBox` is that box, `size` large (Chrome,
+/// Firefox). True where the value names none.
+pub fn clipPathHas(allocator: Allocator, element: *NodeBase, value: Value, size: struct { width: f64, height: f64 }, p: Point) Allocator.Error!bool {
+    const clip = Drawing.referenced(element, value, .clip_path) orelse return true;
+    const drawing = (try Drawing.beginAlone(allocator, outermostOf(clip) orelse return true, &no_page)) orelse return true;
+    defer drawing.end();
+    const units = svg_reflection.text(clip.instance(), "clipPathUnits", .animated) orelse "";
+    const boxed: Matrix = if (std.mem.eql(u8, units, "objectBoundingBox")) .{ .a = size.width, .d = size.height } else .identity;
+    return drawing.clipHas(clip, try drawing.withOwnTransform(clip, boxed, .{ size.width, size.height }), p, 0);
+}
+
+/// Of a clip path alone: nobody measures its letters, and a text in it clips all away. APPROXIMATION.
+const no_page: Host = .{ .prefersLanguage = &prefersNone, .measureText = &measuresNothing };
+
+fn prefersNone(_: *runtime.Instance, _: []const u8) bool {
+    return false;
+}
+
+fn measuresNothing(_: *runtime.Instance, _: *const platform.LayoutStyle, _: []const u8, _: []f64) ?platform.TextMeasure {
+    return null;
+}
 
 /// What a drawing asks of the page that it is on.
 pub const Host = struct {
@@ -1422,7 +1446,7 @@ pub const Drawing = struct {
 
     /// The stroke of `node` in its own coordinates, but for its dashes; null where `stroke` is none or it has no width.
     fn strokeOf(self: *Drawing, node: *NodeBase, style: *const ComputedStyle) Error!?canvas_path.LineStyle {
-        return if (self.paints(node, style.get(.stroke))) self.lineOf(node, style) else null;
+        return if (paints(node, style.get(.stroke))) self.lineOf(node, style) else null;
     }
 
     /// `strokeOf`, painted or not.
@@ -1458,21 +1482,21 @@ pub const Drawing = struct {
 
     /// Whether `paint` paints: "none" does not, and a reference to no paint server paints with its fallback, or with nothing when there is
     /// none (13.3).
-    fn paints(self: *const Drawing, node: *NodeBase, paint: Value) bool {
+    fn paints(node: *NodeBase, paint: Value) bool {
         return switch (paint) {
             .keyword => |k| k != .none,
             .paint => |reference| {
-                if (self.referenced(node, reference.url, .paint) != null) return true;
+                if (referenced(node, reference.url, .paint) != null) return true;
                 const fallback = reference.fallback orelse return false;
                 return !fallback.isKeyword(.none);
             },
-            .text => self.referenced(node, paint, .paint) != null,
+            .text => referenced(node, paint, .paint) != null,
             else => true,
         };
     }
 
     /// The element that the reference `value` of `node`'s style names in its own tree, one that `kind` may name; null for none.
-    fn referenced(self: *const Drawing, node: *NodeBase, value: Value, kind: svg_resources.TargetKind) ?*NodeBase {
+    fn referenced(node: *NodeBase, value: Value, kind: svg_resources.TargetKind) ?*NodeBase {
         for (value.resourceUrls()) |url| {
             const mark = std.mem.indexOfScalar(u8, url.url, '#') orelse continue;
             const id = url.url[mark + 1 ..];
@@ -1480,7 +1504,7 @@ pub const Drawing = struct {
             var root = node.getRoot();
             while (svg_use_shadow.useHostOfRoot(root)) |use| root = (instance_bridge.getNodeBase(use) orelse return null).getRoot();
             const target = tree_ordered_map.firstInTree(root, id) orelse continue;
-            const name = self.reader.viewOf(target).name;
+            const name = (element_data.ofNode(target) orelse continue).name;
             if (svg_resources.targetAllowed(if (name.namespace == .svg) svg_namespace else null, name.local_name, kind)) return target;
         }
         return null;
@@ -1690,11 +1714,11 @@ pub const Drawing = struct {
         const asked = Asked.of(held.style, targets) orelse return false;
         return switch (asked.fill) {
             .any => true,
-            .painted => self.paints(element, held.style.get(.fill)),
+            .painted => paints(element, held.style.get(.fill)),
             .no => false,
         } or switch (asked.stroke) {
             .any => true,
-            .painted => self.paints(element, held.style.get(.stroke)),
+            .painted => paints(element, held.style.get(.stroke)),
             .no => false,
         };
     }
@@ -1861,13 +1885,17 @@ pub const Drawing = struct {
         if (value == .shape) {
             var path: Path = .{};
             defer path.deinit(self.allocator);
-            const rule = (try self.basicShape(node, value.shape, &path)) orelse return true;
+            const rule = try self.basicShape(node, value.shape, &path);
             return canvas_path.contains(self.allocator, path.commands.items, p, rule);
         }
         // "A reference to an object that is not a clipPath element" clips nothing (5.1).
-        const clip = self.referenced(node, value, .clip_path) orelse return true;
+        const clip = referenced(node, value, .clip_path) orelse return true;
         if (depth == clip_depth) return false;
-        const matrix = (try self.clipMatrix(node, clip)) orelse return false;
+        return self.clipHas(clip, (try self.clipMatrix(node, clip)) orelse return false, p, depth);
+    }
+
+    /// Whether the clipPath element `clip`, whose contents `matrix` takes to the coordinates of `p`, leaves that to be seen.
+    fn clipHas(self: *Drawing, clip: *NodeBase, matrix: Matrix, p: Point, depth: u8) Error!bool {
         const inner = (matrix.invert() orelse return false).apply(p);
         const clip_style = (try self.styleOf(clip)) orelse return false;
         defer clip_style.release();
@@ -1930,9 +1958,13 @@ pub const Drawing = struct {
             const at = try self.placeIn(node);
             matrix = matrix.translate(at.x, at.y);
         }
+        return try self.withOwnTransform(clip, matrix, try self.viewportAround(node));
+    }
+
+    /// `matrix`, to the coordinates that the clipPath element `clip` is in, with its own `transform` in them, the percentages of `size`.
+    fn withOwnTransform(self: *Drawing, clip: *NodeBase, matrix: Matrix, size: [2]f64) Error!Matrix {
         const held = (try self.styleOf(clip)) orelse return matrix;
         defer held.release();
-        const size = try self.viewportAround(node);
         const m = (try css.used_transform.matrixOf(self.allocator, held.style, .{ .width = size[0], .height = size[1] })) orelse return matrix;
         return matrix.multiply(.{ .a = m[0], .b = m[1], .c = m[4], .d = m[5], .e = m[12], .f = m[13] });
     }
@@ -1961,12 +1993,12 @@ pub const Drawing = struct {
         if (value == .shape) {
             var path: Path = .{};
             defer path.deinit(self.allocator);
-            if ((try self.basicShape(node, value.shape, &path)) == null) return false;
+            _ = try self.basicShape(node, value.shape, &path);
             path.transformBy(matrix);
             out.path(path.commands.items);
             return true;
         }
-        const clip = self.referenced(node, value, .clip_path) orelse return false;
+        const clip = referenced(node, value, .clip_path) orelse return false;
         if (depth == clip_depth) return true;
         const inner = matrix.multiply((try self.clipMatrix(node, clip)) orelse return true);
         var all: Bounds = .{};
@@ -1998,73 +2030,15 @@ pub const Drawing = struct {
 
     /// A basic shape of `clip-path` in the coordinates of `node`, into `path`, and its fill rule (CSS Shapes 1 3). Its reference box is the
     /// object bounding box unless it names another (CSS Masking 1 5.1: an SVG element's border box is its stroke box, which all three
-    /// browsers take where a box is named and none where nothing is). Null for one that is not known here, `shape()`: it clips nothing.
-    fn basicShape(self: *Drawing, node: *NodeBase, shape: *const css.shape_values.Shape, path: *Path) Error!?canvas_path.FillRule {
+    /// browsers take where a box is named and none where nothing is).
+    fn basicShape(self: *Drawing, node: *NodeBase, shape: *const css.shape_values.Shape, path: *Path) Error!canvas_path.FillRule {
         const box: Rect = if (shape.box == .view_box) of: {
             const size = try self.viewportAround(node);
             // `clipMatrix` says the same of a use element.
             const at: Point = if (self.kindOf(node) == .use) try self.placeIn(node) else .{ .x = 0, .y = 0 };
             break :of .{ .x = at.x, .y = at.y, .width = size[0], .height = size[1] };
         } else ((try self.bounds(node, .identity, .{ .stroke = shape.box == .stroke_box or shape.box == .border_box })) orelse return .nonzero).rect();
-        const build: canvas_path.Builder = .{ .allocator = self.allocator, .path = path, .transform = Matrix.identity.translate(box.x, box.y) };
-        const whole: [2]f64 = .{ box.width, box.height };
-        switch (shape.data) {
-            .box => try build.rect(0, 0, box.width, box.height),
-            .rect => |r| {
-                // Computed, each of the three is an inset (3.1).
-                var inset: [4]f64 = .{ 0, 0, 0, 0 };
-                switch (r.coordinates) {
-                    .computed => |q| for (&inset, q, 0..) |*side, linear, i| {
-                        side.* = linear.px + linear.percentage / 100 * whole[1 - i % 2];
-                    },
-                    .specified, .computed_values => |q| for (&inset, q, 0..) |*side, value, i| {
-                        side.* = try self.used(value, .{ .length = whole[1 - i % 2] }) orelse 0;
-                    },
-                }
-                try build.rect(inset[3], inset[0], @max(box.width - inset[1] - inset[3], 0), @max(box.height - inset[0] - inset[2], 0));
-            },
-            .round => |r| {
-                var at: [2]f64 = .{ box.width / 2, box.height / 2 };
-                if (r.position) |position| if (position.data == .computed) {
-                    for (&at, position.data.computed, whole) |*side, offset, length| side.* = try self.used(offset.value, .{ .length = length }) orelse side.*;
-                };
-                const far: [4]f64 = .{ @abs(at[0]), @abs(box.width - at[0]), @abs(at[1]), @abs(box.height - at[1]) };
-                var radii: [2]f64 = undefined;
-                for (&radii, r.radii, 0..) |*radius, given, i| radius.* = switch (given) {
-                    .value => |value| try self.used(value, .{ .length = if (r.ellipse) whole[i] else diagonalOf(whole) }) orelse 0,
-                    .extent => |extent| if (r.ellipse) switch (extent) {
-                        .farthest_side, .farthest_corner => @max(far[2 * i], far[2 * i + 1]),
-                        else => @min(far[2 * i], far[2 * i + 1]),
-                    } else switch (extent) {
-                        .closest_side => std.mem.min(f64, &far),
-                        .farthest_side => std.mem.max(f64, &far),
-                        .closest_corner => std.math.hypot(@min(far[0], far[1]), @min(far[2], far[3])),
-                        .farthest_corner => std.math.hypot(@max(far[0], far[1]), @max(far[2], far[3])),
-                    },
-                };
-                if (!r.ellipse) radii[1] = radii[0];
-                build.ellipse(at[0], at[1], @max(radii[0], 0), @max(radii[1], 0), 0, 0, 2 * std.math.pi, false) catch |err| switch (err) {
-                    error.OutOfMemory => return error.OutOfMemory,
-                    error.IndexSizeError => return .nonzero,
-                };
-            },
-            .polygon => |p| {
-                for (p.points, 0..) |point, i| {
-                    const x = try self.used(point[0], .{ .length = whole[0] }) orelse 0;
-                    const y = try self.used(point[1], .{ .length = whole[1] }) orelse 0;
-                    if (i == 0) try build.moveTo(x, y) else try build.lineTo(x, y);
-                }
-                try build.closePath();
-                return if (p.evenodd) .evenodd else .nonzero;
-            },
-            .path => |p| {
-                try canvas_path.buildFromPathData(self.allocator, path, p.text.bytes);
-                path.transformBy(build.transform);
-                return if (p.evenodd) .evenodd else .nonzero;
-            },
-            .commands => return null,
-        }
-        return .nonzero;
+        return try clip_shapes.outline(self.allocator, shape, .{ .x = box.x, .y = box.y, .width = box.width, .height = box.height }, path);
     }
 
     // ------------------------------------------------------------------------------------------------------------------------------------
@@ -2115,12 +2089,12 @@ pub const Drawing = struct {
         const flattening = canvas_path.flatteningUnder(matrix);
         if (kind == .image or kind == .foreign_object) return canvas_path.contains(self.allocator, commands, own_point, .nonzero);
         // "line elements are never filled" (10.5).
-        if (kind != .line and (asked.fill == .any or asked.fill == .painted and self.paints(node, style.get(.fill)))) {
+        if (kind != .line and (asked.fill == .any or asked.fill == .painted and paints(node, style.get(.fill)))) {
             const rule: canvas_path.FillRule = if (style.keyword(.fill_rule) == .evenodd) .evenodd else .nonzero;
             if (try canvas_path.isInside(self.allocator, commands, own_point, rule, flattening, flattening.tolerance)) return true;
         }
         // `stroke: none` has a stroke for the values that do not ask whether it is painted.
-        if (asked.stroke == .no or asked.stroke == .painted and !self.paints(node, style.get(.stroke))) return false;
+        if (asked.stroke == .no or asked.stroke == .painted and !paints(node, style.get(.stroke))) return false;
         return self.strokeHas(node, style, commands, matrix, at, own_point);
     }
 
@@ -2200,9 +2174,9 @@ pub const Drawing = struct {
             else => return,
         }
         const markers: [3]?*NodeBase = .{
-            self.referenced(node, style.get(.marker_start), .marker),
-            self.referenced(node, style.get(.marker_mid), .marker),
-            self.referenced(node, style.get(.marker_end), .marker),
+            referenced(node, style.get(.marker_start), .marker),
+            referenced(node, style.get(.marker_mid), .marker),
+            referenced(node, style.get(.marker_end), .marker),
         };
         if (markers[0] == null and markers[1] == null and markers[2] == null) return;
         var path: Path = .{};

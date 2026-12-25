@@ -757,6 +757,15 @@ curve of `corner-shape`. Nothing reports a change of them, for a renderer that k
 draws asks for each frame. A source that leaves it null has right angles alone. Crane's side: src/dom/layout_source.zig
 (`boxCorners`) and src/css/used_corners.zig.
 
+**Clip paths** (CSS Masking 1 5; GitHub #1339). `LayoutStyle.clip_path` says that a box has one. No layout reads it, but
+what it cuts off of the box and of all that is in the box, whatever that is placed in, is not there for a pointer. So
+`hitTest` asks the source's optional `clipPathAt(node, boxes, x, y)` for each box with a path that is at the point or
+around one that is: once, with the boxes of the element that the path may be about, from the corner of the border box. The
+answer is that the path leaves the point, or cuts it off, or that it is one of those boxes with its round corners, which the
+renderer has from `corners`. Nothing reports that a path is another. A source that leaves it null clips nothing. Crane's
+side: src/dom/layout_source.zig (`clipPathAt`), src/dom/clip_shapes.zig and, for a clipPath element,
+src/dom/svg_geometry.zig (`clipPathHas`).
+
 **A pass that ran out of memory is not kept** (GitHub #635, [ruling lazy635-20]). A read Crane cannot make
 for lack of memory answers as if its node had nothing: a style read answers "no style" (so no box), the
 generated text answers empty, the pseudo-elements answer none. The source's optional

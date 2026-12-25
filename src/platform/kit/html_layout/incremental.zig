@@ -1361,7 +1361,7 @@ const Pass = struct {
     /// it holds and what it is painted with: nothing is laid out for that where
     /// nothing positioned is in it.
     fn isLaidOutAs(old: *const LayoutStyle, new: *const LayoutStyle) bool {
-        const effects = [_][]const u8{ "holds", "stacks", "transformed", "preserves_3d", "hides_back" };
+        const effects = [_][]const u8{ "holds", "stacks", "transformed", "preserves_3d", "hides_back", "clip_path" };
         const differ = inline for (effects) |field| {
             if (@field(old, field) != @field(new, field)) break true;
         } else false;
@@ -1382,6 +1382,7 @@ const Pass = struct {
         if (tree.get(index).replaced == .select and !style_mod.sameText(old, new)) tree.relabel(index);
         try self.restyleLevel(index, old, new);
         if (old.z_index != new.z_index or old.z_index_auto != new.z_index_auto or old.stacks != new.stacks or old.holds != new.holds or old.order != new.order or old.display.inner != new.display.inner) self.paint_order_stale = true;
+        if (new.clip_path) tree.has_clip_paths = true;
         if (old.transformed or new.transformed) {
             // Where it is seen, what is around it reaches (fragments.extent).
             tree.any_moved = true;

@@ -686,6 +686,8 @@ pub const Tree = struct {
     has_fixed_held: bool = false,
     /// A box in the top layer was made in this tree.
     has_top_layer: bool = false,
+    /// One with a clip path was: only then does a hit look for one (clip_paths.zig).
+    has_clip_paths: bool = false,
     /// A transformed box was: only then does a read ask where a box is seen.
     any_moved: bool = false,
     /// What says where (moved.zig): the document's, for as long as it is laid out.
@@ -814,6 +816,7 @@ pub const Tree = struct {
         self.has_fixed = false;
         self.has_fixed_held = false;
         self.has_top_layer = false;
+        self.has_clip_paths = false;
         self.any_moved = false;
         self.containers = 0;
         self.waiting.clearRetainingCapacity();
@@ -1934,6 +1937,7 @@ pub const Builder = struct {
         const floats = parent == none or !self.tree.get(parent).isFlexContainer();
         const kind, var out_of_flow = kindOf(style, replaced, if (is_br) .line_break else if (role.isButton()) .button else .other, floats);
         if (style.top_layer) self.tree.has_top_layer = true;
+        if (style.clip_path) self.tree.has_clip_paths = true;
         if (style.transformed) self.tree.any_moved = true;
         if (out_of_flow == .fixed) {
             self.tree.has_fixed = true;

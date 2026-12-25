@@ -49,6 +49,8 @@ pub const Node = struct {
     moves: platform.BoxTransforms = .{},
     /// Its round corners (LayoutSource.corners), whatever its style.
     corners: ?platform.BoxCorners = null,
+    /// What its clip path leaves (LayoutSource.clipPathAt), of a style that has one, from the corner of its border box.
+    clip: platform.Rect = .{},
 };
 
 /// Node 1 is the document; ids are indexes + 1.
@@ -112,6 +114,10 @@ pub const TestTree = struct {
     /// of a box (LayoutSource.corners).
     transforms_asked: u64 = 0,
     corners_asked: u64 = 0,
+    /// How often a clip path was (LayoutSource.clipPathAt), and what it was told the
+    /// last time.
+    clips_asked: u64 = 0,
+    clip_boxes: platform.ClipBoxes = undefined,
 
     pub const document: LayoutNode = .{ .id = 1 };
 
@@ -246,6 +252,7 @@ pub const TestTree = struct {
             .topLayer = topLayerOf,
             .transform = transformOf,
             .corners = cornersOf,
+            .clipPathAt = clipPathAt,
             .containerSized = containerSizedOf,
             .passEnds = passEndsOf,
         };
@@ -371,6 +378,14 @@ pub const TestTree = struct {
         self.corners_asked += 1;
         out.* = (self.nodeOf(node) orelse return false).corners orelse return false;
         return true;
+    }
+
+    fn clipPathAt(context: ?*anyopaque, node: LayoutNode, boxes: *const platform.ClipBoxes, x: f64, y: f64) callconv(.c) platform.ClipPathAt {
+        const self = of(context);
+        self.clips_asked += 1;
+        self.clip_boxes = boxes.*;
+        const left = (self.nodeOf(node) orelse return .shown).clip;
+        return if (x >= left.x and x < left.x + left.width and y >= left.y and y < left.y + left.height) .shown else .cut_off;
     }
 
     fn scrolledOf(context: ?*anyopaque, _: LayoutNode, _: LayoutNode) callconv(.c) void {

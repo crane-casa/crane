@@ -53,6 +53,11 @@ pub const Corners = struct {
     pub fn cutOffInside(self: *Corners, index: Index, shown: scroll_mod.Shows, x: f64, y: f64) bool {
         const edges = shown.edges;
         if (!std.math.isFinite(edges.right - edges.left) or !std.math.isFinite(edges.bottom - edges.top)) return false;
+        return self.cutOffAt(index, edges, x, y);
+    }
+
+    /// Whether the point, which is within `edges` of box `index`, all of them from the corner of its border box, is outside of their curve.
+    pub fn cutOffAt(self: *Corners, index: Index, edges: scroll_mod.Edges, x: f64, y: f64) bool {
         const box = self.tree.get(index);
         var own = self.of(index, box.width, box.height) orelse return false;
         const sides = [2]f64{ edges.left, box.width - edges.right };

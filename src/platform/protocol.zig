@@ -2278,6 +2278,9 @@ pub const LayoutStyle = extern struct {
     /// `backface-visibility: hidden`: a box that shows its back is not seen, nor
     /// hit.
     hides_back: bool = false,
+    /// It has a clip path: what that leaves out of the box, and of all that is in it,
+    /// is neither seen nor hit (LayoutSource.clipPathAt). No layout reads it.
+    clip_path: bool = false,
     /// How many lines of its block formatting context a line-clamp container shows
     /// (CSS Overflow 4 5.2, 5.3.1): what comes after them is cut off. `maxInt` for
     /// one that names no number, 0 for a box that is none.
@@ -2572,7 +2575,25 @@ pub const LayoutSource = extern struct {
     /// never for a layout: no layout reads a corner, and no report says that one is
     /// another. Optional: every corner is a right angle.
     corners: ?*const fn (context: ?*anyopaque, node: LayoutNode, width: f64, height: f64, out: *BoxCorners) callconv(.c) bool = null,
+    /// What the clip path of `node`'s box, one with `LayoutStyle.clip_path`, has at the
+    /// point `x` and `y` from the corner of its border box (CSS Masking 1 5; GitHub
+    /// #1339). `boxes` are the ones that the path may be about; those of an inline box
+    /// are of its first piece (Chrome, Firefox).
+    ///
+    /// Asked at a hit, of the boxes at the point and of those that they are in, never
+    /// for a layout, and no report says that a path is another. Optional: nothing is
+    /// clipped so.
+    clipPathAt: ?*const fn (context: ?*anyopaque, node: LayoutNode, boxes: *const ClipBoxes, x: f64, y: f64) callconv(.c) ClipPathAt = null,
 };
+
+/// The boxes of an element from the corner of its border box, which is as large as
+/// `width` and `height` say (LayoutSource.clipPathAt).
+pub const ClipBoxes = extern struct { width: f64, height: f64, margin: Rect, padding: Rect, content: Rect };
+
+/// What a clip path has at a point (LayoutSource.clipPathAt). The last four: it is that
+/// edge of the box "including any corner shaping" (CSS Masking 1 5.1), which the
+/// renderer has (`corners`).
+pub const ClipPathAt = enum(u8) { shown = 0, cut_off = 1, border_box = 2, padding_box = 3, content_box = 4, margin_box = 5 };
 
 /// The corners of a box as they are used (LayoutSource.corners): from the top left
 /// round.

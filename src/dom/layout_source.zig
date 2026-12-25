@@ -54,7 +54,9 @@ const refcount = @import("refcount.zig");
 const selector_matching = @import("selector_matching.zig");
 const browser_state = @import("browser_state.zig");
 const document_internals = @import("document_internals.zig");
+const canvas_path = @import("canvas_path.zig");
 const character_data = @import("character_data.zig");
+const clip_shapes = @import("clip_shapes.zig");
 const control_labels = @import("control_labels.zig");
 const form_controls = @import("form_controls.zig");
 const option_list = @import("option_list.zig");
@@ -63,6 +65,7 @@ const image_sources = @import("image_sources.zig");
 const html_pseudo_classes = @import("html_pseudo_classes.zig");
 const embedded_rendering = @import("embedded_rendering.zig");
 const generated_text = @import("style/generated_text.zig");
+const svg_geometry = @import("svg_geometry.zig");
 const top_layer = @import("top_layer.zig");
 
 const Instance = runtime.Instance;
@@ -352,6 +355,7 @@ pub const Source = struct {
             .passEnds = passEnds,
             .transform = boxTransforms,
             .corners = boxCorners,
+            .clipPathAt = clipPathAt,
         };
     }
 };
@@ -1216,6 +1220,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     // (An `overflow` of `clip` too, in Chrome 160 and Firefox 162; the text says other than visible or clip.)
     out.preserves_3d = effects.preserves_3d and out.overflow_x == .visible and out.overflow_y == .visible and !out.paint_containment;
     out.hides_back = effects.hides_back;
+    out.clip_path = effects.clips;
     return true;
 }
 
@@ -1267,6 +1272,44 @@ fn boxCorners(context: ?*anyopaque, id: LayoutNode, width: f64, height: f64, out
     }) orelse return false;
     out.* = .{ .radii = used.radii, .shapes = used.shapes };
     return true;
+}
+
+/// What the clip path of `id`'s box has at a point (LayoutSource.clipPathAt; CSS Masking 1 5).
+fn clipPathAt(context: ?*anyopaque, id: LayoutNode, boxes: *const platform.ClipBoxes, x: f64, y: f64) callconv(.c) platform.ClipPathAt {
+    const source = sourceOf(context);
+    const resolved = source.resolveRead(id) orelse return .shown;
+    return clipPathOf(source, id, resolved, boxes, .{ .x = x, .y = y }) catch {
+        noteOutOfMemory(source);
+        return .shown;
+    };
+}
+
+fn clipPathOf(source: *Source, id: LayoutNode, resolved: Resolved, boxes: *const platform.ClipBoxes, point: canvas_path.Point) std.mem.Allocator.Error!platform.ClipPathAt {
+    const held = (try if (resolved.pseudo == .none) source.heldStyleOf(id, resolved.node) else source.readStyleOf(resolved.node, pseudoName(resolved.pseudo))) orelse return .shown;
+    defer held.release();
+    const value = held.style.get(.clip_path);
+    if (value == .keyword) return .shown;
+    const is_shown = shown: {
+        if (value != .shape) {
+            const node = bridge.getNodeBase(resolved.node) orelse return .shown;
+            break :shown try svg_geometry.clipPathHas(source.allocator, node, value, .{ .width = boxes.width, .height = boxes.height }, point);
+        }
+        const shape = value.shape;
+        // Of a CSS box "the used value for fill-box is content-box and for stroke-box and view-box is border-box" (5.1).
+        const Edge = platform.ClipPathAt;
+        const edge: Edge, const box: platform.Rect = switch (shape.box orelse .border_box) {
+            .border_box, .stroke_box, .view_box => .{ .border_box, .{ .width = boxes.width, .height = boxes.height } },
+            .padding_box => .{ .padding_box, boxes.padding },
+            .content_box, .fill_box => .{ .content_box, boxes.content },
+            .margin_box => .{ .margin_box, boxes.margin },
+        };
+        if (shape.data == .box) return edge;
+        var path: canvas_path.Path = .{};
+        defer path.deinit(source.allocator);
+        const rule = try clip_shapes.outline(source.allocator, shape, .{ .x = box.x, .y = box.y, .width = box.width, .height = box.height }, &path);
+        break :shown try canvas_path.contains(source.allocator, path.commands.items, point, rule);
+    };
+    return if (is_shown) .shown else .cut_off;
 }
 
 /// A number for what `style` would answer for the element `id` names, the
@@ -1795,12 +1838,13 @@ pub const transform_longhands = [_]Longhand{ .transform, .translate, .rotate, .s
 
 /// What a layout hears of `effect_longhands`, as flags of LayoutStyle: what they make of an element's box, whatever is laid out. (dom.
 /// containing_block asks the same.)
-pub const Effects = packed struct(u12) {
+pub const Effects = packed struct(u13) {
     holds: platform.LayoutStyle.Holds = .nothing,
     stacks: bool = false,
     transformed: bool = false,
     preserves_3d: bool = false,
     hides_back: bool = false,
+    clips: bool = false,
 
     /// `is_root`: a filter of the document element holds nothing ("except if the element it applies to is a document root element", Filter
     /// Effects 1 5).
@@ -1812,8 +1856,9 @@ pub const Effects = packed struct(u12) {
         const opacity = style_values.get(.opacity);
         const is_seen_through = opacity == .number and opacity.number < 1;
         // (`overflow` and paint containment are in this too, and a layout reads those: `style`.)
+        const clips = !isKeyword(style_values, .clip_path, .none);
         const is_one_picture = filtered or is_seen_through or !isKeyword(style_values, .mix_blend_mode, .normal) or isKeyword(style_values, .isolation, .isolate) or
-            !isKeyword(style_values, .clip_path, .none) or !isKeyword(style_values, .mask_image, .none);
+            clips or !isKeyword(style_values, .mask_image, .none);
         var out: Effects = .{
             .holds = if (filtered and !is_root) .any else if (moves or seen_through or in_space or !isKeyword(style_values, .offset_path, .none)) .transformable else .nothing,
             .stacks = is_one_picture,
@@ -1821,6 +1866,7 @@ pub const Effects = packed struct(u12) {
             // The used value is `flat` where what is in the box is drawn as one picture ("grouping property values", CSS Transforms 2 4.1).
             .preserves_3d = in_space and !is_one_picture and isKeyword(style_values, .clip, .auto),
             .hides_back = isKeyword(style_values, .backface_visibility, .hidden),
+            .clips = clips,
         };
         const will = style_values.get(.will_change);
         if (will == .text) {

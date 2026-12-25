@@ -16,7 +16,7 @@ const fragments = @import("fragments.zig");
 
 const Index = box_tree.Index;
 const Tree = box_tree.Tree;
-const Edges = fragments.Edges;
+pub const Edges = fragments.Edges;
 
 /// By node: those that are not at their origin.
 pub const Positions = std.AutoArrayHashMapUnmanaged(u64, platform.Point);

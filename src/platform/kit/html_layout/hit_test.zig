@@ -4,7 +4,8 @@
 //! layers, then its flow (`Flow`), then its positioned descendants with z-index
 //! auto or 0 in tree order, and those that make a stacking context by anything
 //! else (`Box.stacks`), then its positive layers. A transformed box is hit where
-//! it is seen (moved.zig), and a round corner is no part of it (corners.zig). A
+//! it is seen (moved.zig), and a round corner is no part of it (corners.zig), nor
+//! what a clip path cuts off of it and of what is in it (clip_paths.zig). A
 //! box with visibility other than visible or pointer-events: none is not hit (its
 //! descendants still may be), but for an svg element; a point outside an ancestor
 //! scroll container's padding box does not hit what that container clips, and what
@@ -23,6 +24,7 @@ const fragments = @import("fragments.zig");
 const style_mod = @import("style.zig");
 const scroll_mod = @import("scroll.zig");
 const moved_mod = @import("moved.zig");
+const ClipPaths = @import("clip_paths.zig").ClipPaths;
 const Corners = @import("corners.zig").Corners;
 const Reader = @import("source.zig").Reader;
 
@@ -340,6 +342,25 @@ fn clipped(tree: *const Tree, corners: *Corners, at_origins: Origins, moved: ?[]
     return false;
 }
 
+/// Whether a clip path, of box `index` or of one that it is in, leaves the point out:
+/// each in the plane that its box is in, and all of them whatever holds the box.
+fn isClippedOut(tree: *const Tree, paths: *ClipPaths, at_origins: Origins, moved: ?[]const platform.Point, index: Index, point: Points, scroll: platform.Point) bool {
+    if (!tree.has_clip_paths) return false;
+    var at = index;
+    while (at != box_tree.none) : (at = tree.get(at).parent) {
+        const a = tree.get(at);
+        // (A text has its element's style, whose box is around it.)
+        if (a.style.clip_path and a.kind != .text) {
+            const points: Points = .{ .point = point.point, .by_box = point.by_box, .scroll = if (fragments.inFixedSubtree(tree, at)) .{} else scroll };
+            const seen = seenFrom(moved, at, points.in(at));
+            if (paths.leaveOut(at, seen.x - at_origins[at].x, seen.y - at_origins[at].y)) return true;
+        }
+        // Nothing around what is in the top layer clips it.
+        if (a.style.top_layer) return false;
+    }
+    return false;
+}
+
 /// A point of the viewport where the layout has what is seen there.
 const Points = struct {
     /// Where nothing is transformed.
@@ -370,6 +391,8 @@ pub fn hit(tree: *const Tree, reader: Reader, order: []const Index, point: platf
     defer if (by_box) |all| allocator.free(all);
     var corners: Corners = .{ .tree = tree, .allocator = allocator };
     defer corners.deinit();
+    var paths: ClipPaths = .{ .tree = tree, .allocator = allocator, .corners = &corners };
+    defer paths.deinit();
     // Where those of `out` are, while there is `by_box`.
     var places: std.ArrayList(moved_mod.Matrices.Place) = .empty;
     defer places.deinit(allocator);
@@ -393,6 +416,7 @@ pub fn hit(tree: *const Tree, reader: Reader, order: []const Index, point: platf
         if (is_there and !names_itself) continue;
         if (isCutOff(tree, &corners, order[i], at_origins[order[i]], seen)) continue;
         if (clipped(tree, &corners, at_origins, moved, order[i], points)) continue;
+        if (isClippedOut(tree, &paths, at_origins, moved, order[i], points, frame.scroll)) continue;
         // In one space the nearest is the topmost.
         var at = out.items.len;
         if (by_box) |all| while (at > 0 and all[order[i]].isAbove(&places.items[at - 1])) : (at -= 1) {};

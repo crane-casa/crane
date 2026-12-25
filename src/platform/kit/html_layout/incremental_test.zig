@@ -2938,7 +2938,8 @@ const Fuzz = struct {
             3 => s.stacks = true,
             else => {},
         }
-        s.stacks = s.stacks or s.holds != .nothing;
+        s.clip_path = r.uintLessThan(u8, 12) == 0;
+        s.stacks = s.stacks or s.holds != .nothing or s.clip_path;
         if (self.version < 24) return s;
         const is_block_container = s.display.box == .normal and (s.display.inner == .flow_root or (s.display.inner == .flow and s.display.outer == .block));
         if (is_block_container and r.uintLessThan(u8, 3) == 0) s.line_clamp = if (r.uintLessThan(u8, 8) == 0) std.math.maxInt(u32) else 1 + r.uintLessThan(u32, 4);
