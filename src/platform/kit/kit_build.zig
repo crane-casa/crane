@@ -303,7 +303,8 @@ pub fn optimizeAtLink(b: *std.Build, linked: LinkedCode) Optimized {
         .record => made.functions = run.addPrefixedOutputFileArg("--record=", b.fmt("{s}.functions", .{linked.name})),
     }
     if (linked.counts != .none) for (linked.code) |file| run.addPrefixedFileArg("--code=", file);
-    if (macho) _ = run.addPrefixedOutputFileArg("--taken=", b.fmt("{s}.taken", .{linked.name}));
+    if (macho) run.addArg("--format=macho");
+    _ = run.addPrefixedOutputFileArg("--taken=", b.fmt("{s}.taken", .{linked.name}));
     for (linked.archives) |file| run.addPrefixedFileArg("--library=", file);
     run.addArg("--");
     run.addFileArg(.zig_exe);
