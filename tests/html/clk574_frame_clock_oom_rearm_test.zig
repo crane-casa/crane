@@ -33,6 +33,7 @@ const platform = @import("platform");
 const browser_mod = @import("browser");
 const give_up = @import("give_up");
 const loop_settle = @import("loop_settle.zig");
+const LoopbackListener = @import("loopback_listener").LoopbackListener;
 const AgentThreadOnly = @import("agent_thread_failures.zig").AgentThreadOnly;
 
 const Browser = browser_mod.Browser;
@@ -381,6 +382,84 @@ test "clk574: while memory stays out the loop retries the frame clock once per r
     if (try fixture.ran() != 2) return error.CallbackNeverRan;
     if (frames.waitingCallbacks() != 0) return error.CallbackLeftWaiting;
     if (event_loop.hasPendingWork()) return error.LoopNeverIdle;
+}
+
+/// One request that the test answers when it likes: its connection is taken on a thread of its own.
+const HeldRequest = struct {
+    listener: LoopbackListener,
+    thread: std.Thread,
+    stream: std.Io.net.Stream = undefined,
+    taken: std.atomic.Value(bool) = .init(false),
+
+    fn start(self: *HeldRequest) !void {
+        self.* = .{ .listener = try LoopbackListener.open(.{}), .thread = undefined };
+        errdefer self.listener.close();
+        self.thread = try std.Thread.spawn(.{}, take, .{self});
+    }
+
+    fn take(self: *HeldRequest) void {
+        self.stream = self.listener.accept() orelse return;
+        self.taken.store(true, .release);
+    }
+
+    fn answer(self: *HeldRequest) !void {
+        var output: [128]u8 = undefined;
+        var writer = self.stream.writer(testing.io, &output);
+        try writer.interface.writeAll("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nlate");
+        try writer.interface.flush();
+    }
+
+    fn stop(self: *HeldRequest) void {
+        self.listener.stop();
+        self.thread.join();
+        if (self.taken.load(.acquire)) self.stream.close(testing.io);
+        self.listener.close();
+    }
+};
+
+test "evt657 open request: while memory stays out, a request that is open turns the loop for nothing, and one that ends no more than once a frame" {
+    // GitHub #1285: the loop turned 307 times in these 300 ms when the page's icon was still asked for. It turned once a millisecond
+    // for any request that is open, with memory or without. What one that ends brings is taken from the network thread with memory of
+    // this thread's: that fails here, nothing tells of it again, and the loop asks for it again as often as for a frame.
+    if (comptime !is_testing) return error.SkipZigTest;
+    var fixture: Fixture = undefined;
+    try fixture.init();
+    defer fixture.deinit();
+    const event_loop = try fixture.loop();
+    var held: HeldRequest = undefined;
+    try held.start();
+    defer held.stop();
+    var buffer: [256]u8 = undefined;
+    const text = try fixture.evaluate(try std.fmt.bufPrint(&buffer, "globalThis.heard = ''; fetch('http://127.0.0.1:{d}/', {{ mode: 'no-cors' }}).then(() => {{ heard = 'answered'; }}, (e) => {{ heard = String(e); }}); 'ok'", .{held.listener.port()}));
+    testing.allocator.free(text);
+    const waiting: give_up.Deadline = .default();
+    while (!held.taken.load(.acquire)) {
+        if (!waiting.on("the request to reach the server")) return error.TestUnexpectedResult;
+        _ = try fixture.browser.runEventLoopBlocking(20);
+    }
+    // What the start of the request left to do.
+    _ = try fixture.browser.runEventLoopBlocking(300);
+
+    fixture.injector.arm(.from, 0);
+    var turns_before = event_loop.turns;
+    _ = try fixture.browser.runEventLoopBlocking(exhausted_span_ms);
+    const while_open = event_loop.turns - turns_before;
+    try held.answer();
+    turns_before = event_loop.turns;
+    _ = try fixture.browser.runEventLoopBlocking(exhausted_span_ms);
+    const once_ended = event_loop.turns - turns_before;
+    if (!fixture.injector.disarm()) return error.NothingFailed;
+    // A frame's interval is 16 ms; with room for the loop's other wake-ups.
+    const most = 2 * (exhausted_span_ms / 16) + 10;
+    if (while_open > 20 or once_ended > most) {
+        std.debug.print("memory out for {d} ms: {d} turns with a request open, {d} once it had ended (bounds 20 and {d})\n", .{ exhausted_span_ms, while_open, once_ended, most });
+        return error.Spins;
+    }
+    // Memory back: the page hears.
+    try loop_settle.settle(fixture.browser);
+    const heard = try fixture.evaluate("heard");
+    defer testing.allocator.free(heard);
+    try testing.expectEqualStrings("answered", heard);
 }
 
 /// A page timer this far ahead: the settled loop's only wake-up of its own.
