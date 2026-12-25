@@ -181,6 +181,7 @@ pub const in_scope_categories: []const TestCategory = &.{
     .{ .name = "IndexedDB", .description = "IndexedDB" },
     .{ .name = "WebCryptoAPI", .description = "Web Crypto" },
     .{ .name = "webauthn", .description = "Web Authentication, virtual authenticators" },
+    .{ .name = "credential-management", .description = "Credential Management, passwords and accounts" },
     .{ .name = "webstorage", .description = "localStorage / sessionStorage" },
     .{ .name = "domxpath", .description = "document.evaluate / XPath" },
     .{ .name = "domparsing", .description = "DOMParser, XMLSerializer, innerHTML" },
