@@ -51,6 +51,7 @@ const contexts = @import("contexts.zig");
 const fetch_interception = @import("fetch_interception.zig");
 const network_resources = @import("network_resources.zig");
 const refusals = @import("refusals.zig");
+const Failure = @import("failures.zig").Failure;
 const log_domain = @import("domains/log.zig");
 const BrowserSide = @import("browser_side.zig").BrowserSide;
 const PageSession = @import("page_session.zig").PageSession;
@@ -722,7 +723,7 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
     defer arena_state.deinit();
     const page = if (request.refusal != null) pageUrlOf(arena_state.allocator(), side, who.frame) else "";
     const refusal: ?refusals.Told = if (canceled or request.preflight_of != null) null else refusals.of(arena_state.allocator(), request, page) catch null;
-    const blocked: ?N.BlockedReason = if (refused) .inspector else if (refusal) |told| told.blocked else null;
+    const failure: Failure = .of(request, error_text, canceled, refused, refusal);
     if (refusal) |told| if (told.said) |said| log_domain.refused(side, who.tab, said, page);
     var buffer: [16]*PageSession = undefined;
     var id_buffer: [48]u8 = undefined;
@@ -731,24 +732,13 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
             .requestId = requestIdText(s, request.request_id, &id_buffer),
             .timestamp = monotonicSeconds(),
             .type = events.answeredTypeOf(request),
-            // A request refused by a list, or by a rule of the page's, says why
-            // and names no error, as in Chrome (Blink's InspectorNetworkAgent::
-            // DidBlockRequest).
-            .errorText = if (canceled) "net::ERR_ABORTED" else if (blocked != null) "" else error_text,
-            .canceled = if (canceled) true else if (blocked != null) false else null,
-            .blockedReason = blocked,
+            .errorText = failure.error_text,
+            .canceled = failure.canceled,
+            .blockedReason = failure.blocked,
             .corsErrorStatus = if (refusal) |told| told.cors else null,
         });
     }
-    // Log.entryAdded "Failed to load resource: ..." for the tab's Log
-    // sessions - not for a cancellation, nor for a request refused before it
-    // went (lane cdph's domains/log.zig; Blink's
-    // FrameConsole::DidFailLoading, which hears of neither, nor of a CORS
-    // preflight) - nor for an answer that was blocked as opaque, which that
-    // function passes by: a page whose trackers answer pictures with pages would
-    // have an error in its log for each, and none in Chrome 160 (GitHub #1459).
-    const names_itself = if (refusal) |told| told.names_itself else false;
-    if (!canceled and blocked == null and !names_itself and request.preflight_of == null and !std.mem.eql(u8, error_text, "net::ERR_BLOCKED_BY_ORB")) log_domain.loadingFailed(side, who.tab, request.currentUrl(), requestIdTextFor(side.token, request.request_id, &id_buffer), error_text, if (refusal) |told| told.cors != null else false);
+    if (failure.logged) log_domain.loadingFailed(side, who.tab, request.currentUrl(), requestIdTextFor(side.token, request.request_id, &id_buffer), failure.error_text, if (refusal) |told| told.cors != null else false);
 }
 
 /// The URL of the document that navigable `frame` shows, in `arena`; "" for
