@@ -91,13 +91,16 @@ const settle_turns = "await new Promise(r => setTimeout(r, 30));";
 const start_pair = "globalThis.a = fetch(PATH).then(r => r.text());" ++
     "globalThis.b = fetch(PATH).then(r => r.text());" ++ settle_turns ++ "return 'started';";
 const both = "return [await globalThis.a, await globalThis.b].join(',');";
+/// The page has the answer to a request that it made after the pair: whatever
+/// the pair sent is at the server too.
+const one_more = "return await fetch('/after').then(r => r.text());";
 
 fn pairOf(comptime path: []const u8) []const u8 {
     return "const PATH = '" ++ path ++ "';" ++ start_pair;
 }
 
 test "hc2 same URL Browser: A - a URL with no cache headers: the first pair waits for the headers, a later pair overlaps" {
-    const routes = [_]http.Route{.{ .path = "/poll", .body = body, .cache_control = "", .hold = true }};
+    const routes = [_]http.Route{ .{ .path = "/poll", .body = body, .cache_control = "", .hold = true }, .{ .path = "/after", .body = "after" } };
     const server = try http.Server.start(std.testing.allocator, &routes);
     defer server.stop();
     var debug: DebugAllocator = .init;
@@ -108,6 +111,8 @@ test "hc2 same URL Browser: A - a URL with no cache headers: the first pair wait
     // The first round: the second fetch waits for the first one's headers
     // (Chrome 159 and Firefox 161 likewise).
     try expectInPage(browser, comptime pairOf("/poll"), "started");
+    try expectCount(browser, server, "/poll", 1);
+    try expectInPage(browser, one_more, "after");
     try std.testing.expectEqual(@as(u32, 1), server.count("/poll"));
     server.release();
     try expectInPage(browser, both, body ++ "," ++ body);
