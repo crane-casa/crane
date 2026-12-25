@@ -444,12 +444,12 @@ pub fn Callback(comptime agentOf: fn (*anyopaque) Agent) type {
         /// Up to `most` bytes off the agent's ceiling, of what it has to spare
         /// (cage_budget.spareOld): what came off. Nothing while V8's limit has the
         /// room for a piece (`State.has_room`), which this would take back.
-        fn spare(isolate: *ffi.Isolate, state: *State, most: usize) usize {
+        fn spare(isolate: *ffi.Isolate, state: *State, most: usize, keep: cage_budget.Keep) usize {
             if (state.has_room) return 0;
             var heap_size_limit: usize = 0;
             var used: usize = 0;
             ffi.v8_Isolate_HeapSizeLimit(isolate, &heap_size_limit, &used);
-            const bytes = @min(most, cage_budget.spareOld(state.old_ceiling, used, ffi.v8_Isolate_OldGenerationPages(isolate), state.cap));
+            const bytes = @min(most, cage_budget.spareOld(state.old_ceiling, used, ffi.v8_Isolate_OldGenerationPages(isolate), state.cap, keep));
             return if (bytes == 0) 0 else lowerTo(isolate, state, state.old_ceiling - bytes);
         }
 
@@ -457,15 +457,24 @@ pub fn Callback(comptime agentOf: fn (*anyopaque) Agent) type {
         /// collection, and one growth step: V8 grows it only at a collection
         /// (heap.cc ExpandNewSpaceSize). Where the budget has no room for that, the
         /// agent pays out of what its own old generation has to spare, which asks as
-        /// at any ceiling when it needs that after all (`askMore`), and for the rest
-        /// the others are asked. False: the agent is the asker that the budget
-        /// cannot hold.
+        /// at any ceiling when it needs that after all (`askMore`): first what is
+        /// above twice its heap, and where the overdraft has not the rest, what is
+        /// above the least that V8 works in. Only for what is missing then are the
+        /// others asked. False: the agent is the asker that the budget cannot hold.
         fn chargeStep(isolate: *ffi.Isolate, state: *State) bool {
             const budget = cage_budget.process();
             const semispace = ffi.v8_Isolate_YoungSemispace(isolate);
             var missing = chargeYoung(budget, state, semispace, false);
             if (missing == 0) return true;
-            state.young_charge += spare(isolate, state, missing);
+            state.young_charge += spare(isolate, state, missing, .twice);
+            missing = chargeYoung(budget, state, semispace, false);
+            if (missing == 0) return true;
+            budget.markShort();
+            if (budget.takeOverdrawn(missing, missing) != 0) {
+                state.young_charge += missing;
+                return true;
+            }
+            state.young_charge += spare(isolate, state, missing, .least);
             missing = chargeYoung(budget, state, semispace, false);
             if (missing == 0) return true;
             const got = takeOfTheOthers(state, isolate, missing, missing);
@@ -500,7 +509,7 @@ pub fn Callback(comptime agentOf: fn (*anyopaque) Agent) type {
             }
             const budget = cage_budget.process();
             const wanted = budget.wanted();
-            if (wanted != 0) budget.give(spare(isolate, state, wanted));
+            if (wanted != 0) budget.give(spare(isolate, state, wanted, .twice));
             // (Not in the last resort for a piece whose room this would take.)
             if (!full or !budget.isShort() or state.has_room) return;
             var heap_size_limit: usize = 0;

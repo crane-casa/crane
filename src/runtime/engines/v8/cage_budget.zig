@@ -63,7 +63,9 @@
 //! 1. its own promise: a young generation's step comes off the ceiling of the
 //!    agent's old one, as far as that has no use for it (`spareOld`);
 //! 2. the overdraft (`overdraftOf`);
-//! 3. the others. While anyone waits, or the budget is overdrawn (`wanted`),
+//! 3. for a step, its own promise once more, now down to the least that V8 can
+//!    work in (`Keep.least`): that costs it collections, and nobody has to wait;
+//! 4. the others. While anyone waits, or the budget is overdrawn (`wanted`),
 //!    every agent gives what it has to spare back at its next collection, a
 //!    young one too, of which a busy agent has many in a second; an idle one
 //!    is nudged. The agent waits for them, `wait_ns` at most: its page stands
@@ -225,15 +227,25 @@ pub fn reclaimTarget(ceiling: usize, live: usize, cap: usize) ?usize {
     return @max(floor, live *| reclaim_to);
 }
 
+/// What an old generation keeps of its ceiling when it gives of it.
+/// - `twice` its heap leaves V8 room to work in: it collects at the latest
+///   halfway to a ceiling (15.7.112.43 src/heap/heap-controller.cc
+///   BoundAllocationLimit), so here when the heap has grown by a half.
+/// - `least`, a quarter above its heap, is as low as V8 itself lets a ceiling go
+///   (Heap::RestoreHeapLimit). It collects when the heap has grown by an eighth.
+pub const Keep = enum { twice, least };
+
 /// What an agent's old generation was promised, `ceiling`, and has no use for:
-/// what that has above twice the heap, `used` bytes of objects, above the pages
-/// that hold them, `pages`, and above the floor. Twice leaves V8 room to work in:
-/// it collects at the latest halfway to a ceiling (15.7.112.43
-/// src/heap/heap-controller.cc BoundAllocationLimit), so here when the heap has
-/// grown by a half. The pages are in the cage whatever is promised: what they
-/// fill is not there for another agent.
-pub fn spareOld(ceiling: usize, used: usize, pages: usize, cap: usize) usize {
-    return ceiling -| @max(@min(cap, floor_old_bytes), used *| 2, pages);
+/// what that has above the heap, `used` bytes of objects, and what it keeps
+/// beside them, above the pages that hold them, `pages`, and above the floor. The
+/// pages are in the cage whatever is promised: what they fill is not there for
+/// another agent.
+pub fn spareOld(ceiling: usize, used: usize, pages: usize, cap: usize, keep: Keep) usize {
+    const kept = switch (keep) {
+        .twice => used *| 2,
+        .least => used +| used / 4,
+    };
+    return ceiling -| @max(@min(cap, floor_old_bytes), kept, pages);
 }
 
 /// The most that an agent's young generation may ever come to, settled at its
@@ -579,11 +591,12 @@ test "an agent starts at its share of what is free - the first at V8's own ceili
 }
 
 test "an agent has to spare what its ceiling has above twice its heap, above its pages and above the floor" {
-    try std.testing.expectEqual(@as(usize, 80 * mib), spareOld(100 * mib, 10 * mib, 15 * mib, v8_default_old_bytes));
-    try std.testing.expectEqual(@as(usize, 60 * mib), spareOld(100 * mib, 10 * mib, 40 * mib, v8_default_old_bytes));
-    try std.testing.expectEqual(@as(usize, 94 * mib), spareOld(100 * mib, 0, 0, v8_default_old_bytes));
-    try std.testing.expectEqual(@as(usize, 0), spareOld(100 * mib, 60 * mib, 70 * mib, v8_default_old_bytes));
-    try std.testing.expectEqual(@as(usize, 0), spareOld(2 * mib, 0, 0, 2 * mib));
+    try std.testing.expectEqual(@as(usize, 80 * mib), spareOld(100 * mib, 10 * mib, 15 * mib, v8_default_old_bytes, .twice));
+    try std.testing.expectEqual(@as(usize, 60 * mib), spareOld(100 * mib, 10 * mib, 40 * mib, v8_default_old_bytes, .twice));
+    try std.testing.expectEqual(@as(usize, 94 * mib), spareOld(100 * mib, 0, 0, v8_default_old_bytes, .twice));
+    try std.testing.expectEqual(@as(usize, 0), spareOld(100 * mib, 60 * mib, 70 * mib, v8_default_old_bytes, .twice));
+    try std.testing.expectEqual(@as(usize, 25 * mib), spareOld(100 * mib, 60 * mib, 70 * mib, v8_default_old_bytes, .least));
+    try std.testing.expectEqual(@as(usize, 0), spareOld(2 * mib, 0, 0, 2 * mib, .least));
 }
 
 test "how large a young generation may grow: the build's while sixteen agents could have as much of what is free, then half and half again, never under 24 MiB" {
