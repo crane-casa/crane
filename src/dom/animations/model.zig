@@ -879,8 +879,16 @@ pub const Animation = struct {
         self.kept = keep;
     }
 
-    /// The realm's window goes: no step of it will run again here.
+    /// The realm's window goes: no step of it will run again here. One that a
+    /// style made is idle, as no style asks for it any more, and nobody is
+    /// left to hear of it.
     pub fn letGo(self: *Animation) void {
+        if (self.css != null) {
+            self.pending_play = false;
+            self.pending_pause = false;
+            self.hold_time = null;
+            self.start_time = null;
+        }
         if (!self.kept) return;
         self.kept = false;
         if (self.instance.ctx.hasEngine()) engine.releasePlatformObject(self.instance);
