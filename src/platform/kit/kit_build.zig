@@ -189,8 +189,8 @@ pub fn linkTimeParts(target: std.Target) u8 {
 pub const LinkedCode = struct {
     name: []const u8,
     target: std.Target,
-    /// tools/release/counted_profile.zig, which runs the optimizer where that
-    /// is more than one program can say in its arguments.
+    /// tools/release/counted_profile.zig, which runs the optimizer and reads
+    /// what it made.
     tool: *std.Build.Step.Compile,
     /// Its LLVM code: the engine adapter's own C++, and Crane's Zig
     /// (`compiledForLink`).
@@ -282,13 +282,16 @@ pub const Optimized = struct {
 /// what machine code it wants, so the objects are Mach-O ones, and Zig's own
 /// linker links them with the rest. The ELF linker reads no Mach-O library: the
 /// tool reads what they take from the code (tools/release/taken_symbols.zig).
+///
+/// On every system the tool then reads the objects, and fails the build when one
+/// shows the last link a function that the optimizer took for the program's own
+/// under a name that a library uses or has (GitHub #1394).
 pub fn optimizeAtLink(b: *std.Build, linked: LinkedCode) Optimized {
     var made: Optimized = .{ .objects = &.{} };
     const macho = linked.target.ofmt == .macho;
-    const by_tool = macho or linked.counts != .none;
-    const run = if (by_tool) b.addRunArtifact(linked.tool) else std.Build.Step.Run.create(b, "optimize");
+    const run = b.addRunArtifact(linked.tool);
     run.setName(b.fmt("optimize {s} as one program", .{linked.name}));
-    if (by_tool) run.addArg("optimize");
+    run.addArg("optimize");
     switch (linked.counts) {
         .none => {},
         .profile => |file| {
@@ -300,11 +303,9 @@ pub fn optimizeAtLink(b: *std.Build, linked: LinkedCode) Optimized {
         .record => made.functions = run.addPrefixedOutputFileArg("--record=", b.fmt("{s}.functions", .{linked.name})),
     }
     if (linked.counts != .none) for (linked.code) |file| run.addPrefixedFileArg("--code=", file);
-    if (macho) {
-        _ = run.addPrefixedOutputFileArg("--taken=", b.fmt("{s}.taken", .{linked.name}));
-        for (linked.archives) |file| run.addPrefixedFileArg("--library=", file);
-    }
-    if (by_tool) run.addArg("--");
+    if (macho) _ = run.addPrefixedOutputFileArg("--taken=", b.fmt("{s}.taken", .{linked.name}));
+    for (linked.archives) |file| run.addPrefixedFileArg("--library=", file);
+    run.addArg("--");
     run.addFileArg(.zig_exe);
     run.addArgs(&.{ "ld.lld", "--lto-O3", "-O3", "--disable-verify" });
     const parts = linkTimeParts(linked.target);

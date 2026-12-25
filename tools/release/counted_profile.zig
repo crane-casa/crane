@@ -17,7 +17,7 @@
 //! else. It never changes what a program computes, and no check goes with it.
 //!
 //!   counted_profile optimize [--profile=<file> --indexed=<out> --report=<out> --least=<percent> | --record=<out>]
-//!                            [--code=<LLVM code>...] [--taken=<out> --library=<file>...]
+//!                            [--code=<LLVM code>...] [--library=<file>...] [--taken=<out>]
 //!                            -- <the linker and its arguments>
 //!       the step that optimizes a program at its link, with a profile: the
 //!       counts are handed over, and the report says how much of the profile
@@ -25,7 +25,9 @@
 //!       is less than --least; or for the recording program: each block gets
 //!       its counter, and the names of the program's functions are written.
 //!       With --taken the program is a Mach-O one (`Unread`): the linker is
-//!       told what those libraries take from it (taken_symbols.zig)
+//!       told what those libraries take from it (taken_symbols.zig). Of every
+//!       program the objects that come of it are read: none may show the last
+//!       link a function of the program's own under a name of a library's
 //!   counted_profile check <report> [--warn=true]
 //!       says the report: exit 1 when there is no profile or it is to be
 //!       recorded again, with --warn 0
@@ -842,11 +844,11 @@ fn runOptimize(gpa: Allocator, arena: Allocator, io: Io, all: []const []const u8
         try command.appendSlice(arena, &.{ "-mllvm", try std.fmt.allocPrint(arena, "-pgo-test-profile-file={s}", .{indexed_path}) });
     }
 
-    var unread: ?Unread = null;
     var taken: taken_symbols.Taken = .{};
+    for (args) |arg| if (std.mem.cutPrefix(u8, arg, "--library=")) |library|
+        taken.add(arena, read(arena, io, library)) catch |err| fail("{s}: {t}", .{ library, err });
+    var unread: ?Unread = null;
     if (option(args, "taken")) |path| {
-        for (args) |arg| if (std.mem.cutPrefix(u8, arg, "--library=")) |library|
-            taken.add(arena, read(arena, io, library)) catch |err| fail("{s}: {t}", .{ library, err });
         var text: Io.Writer.Allocating = .init(arena);
         var at: usize = 0;
         while (taken.next(&at)) |name| try text.writer.print("-u\n{s}\n", .{name});
@@ -874,11 +876,11 @@ fn runOptimize(gpa: Allocator, arena: Allocator, io: Io, all: []const []const u8
     if (code != 0) {
         if (unread == null or !unread.?.isAll(code) or !try wroteItsObjects(arena, io, command.items)) return code;
     }
-    if (unread != null) for (try objectsOf(arena, command.items)) |path| {
+    for (try objectsOf(arena, command.items)) |path| {
         const seen = taken.exposedBy(arena, read(arena, io, path)) catch |err| fail("{s}: {t}", .{ path, err });
         for (seen) |name| std.debug.print("counted_profile: {s} shows {s} to the last link, and a library uses or has it too: the link could give the library this one, whose arguments the optimizer may have changed (tools/release/taken_symbols.zig; GitHub #1394)\n", .{ path, name });
         if (seen.len > 0) return 1;
-    };
+    }
     if (profile) |p| {
         const least = std.fmt.parseFloat(f64, need(args, "least")) catch fail("--least=: a number", .{});
         write(io, need(args, "report"), try reportText(arena, p, try measure(arena, p, fitted, &refused), least));
