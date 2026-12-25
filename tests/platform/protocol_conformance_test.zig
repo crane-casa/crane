@@ -125,8 +125,10 @@ test "conformance: the bound platform matches every operation" {
     // file is written a piece at a time (6.5: createFile, appendToFile, closeFile,
     // renameFile, makePrivateDirectory; GitHub #707); 285 since measureText (6.9:
     // how far the letters of a style go; GitHub #1167); 286 since textMetrics (6.9:
-    // the metrics of the font that a text is measured with; GitHub #1207).
-    try testing.expectEqual(@as(usize, 286), count);
+    // the metrics of the font that a text is measured with; GitHub #1207); 287
+    // since webSocketHandshakeText (6.7: the two heads of a WebSocket's
+    // handshake as they were on the wire; GitHub #1300).
+    try testing.expectEqual(@as(usize, 287), count);
 }
 
 test "address space (6.11): this platform reserves, commits, decommits and releases" {

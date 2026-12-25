@@ -42,8 +42,32 @@ pub const CacheBypass = enum {
     reload,
 };
 
+/// What happens to a WebSocket (WebSockets 2.2, 3.1 and 4), in the order in which its Window or worker does it and hears it. The
+/// texts and bytes are BORROWED for the call.
+pub const WebSocketEvent = union(enum) {
+    /// The constructor made it, for this URL.
+    created: []const u8,
+    /// Its handshake went out: the request's head as it was on the wire. (Over HTTP/2: its fields alone, here and below.)
+    handshake_sent: []const u8,
+    /// And was answered so that the connection is established.
+    handshake_answered: struct { request: []const u8, status: u16, response: []const u8 },
+    /// send() was given a message, and one was received: whole, as the page has it.
+    sent: WebSocketMessage,
+    received: WebSocketMessage,
+    /// The connection had to be failed: why, in Chromium's words.
+    failed: []const u8,
+    /// It is closed, whoever closed it and however.
+    closed,
+};
+
+pub const WebSocketMessage = struct { binary: bool, bytes: []const u8 };
+
 pub const Observer = struct {
     context: *anyopaque,
+
+    /// `event` happened to a WebSocket that the Window or the worker with the global object `global` (a *runtime.Instance)
+    /// made. `id` is what the last call for that socket answered, 0 for the first: what the observer names it by.
+    web_socket: ?*const fn (context: *anyopaque, id: u64, global: *anyopaque, event: WebSocketEvent) u64 = null,
 
     /// Fetch begins (main fetch), and again for each redirect it follows
     /// (`redirect_received` told of the response first). Answers the id it

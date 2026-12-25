@@ -174,8 +174,8 @@ pub fn setDeviceMetricsOverride(session: *PageSession, params: E.setDeviceMetric
         const height: i32 = if (params.height > 0) @intCast(@min(params.height, std.math.maxInt(i32))) else if (window) |w| w.height else 0;
         break :blk .{ .width = width, .height = height };
     };
-    if (!browser_mod.viewport.setOverride(browser.scope, session.tab, size)) return session.fail("Target is not a page");
-    session.states.Emulation.viewport_set = size != null;
+    if (!browser_mod.viewport.setDevice(browser.scope, session.tab, size, params.mobile)) return session.fail("Target is not a page");
+    session.states.Emulation.viewport_set = size != null or params.mobile;
     var screen: host_overrides.Screen = .{ .orientation = orientation };
     if (params.deviceScaleFactor > 0) screen.device_pixel_ratio = params.deviceScaleFactor;
     if (screen_width > 0 and screen_height > 0) {

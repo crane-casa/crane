@@ -76,13 +76,16 @@ pub const AsyncFetch = struct {
     transfer: ?*NetworkScheduler.Job = null,
     /// The transfer has not delivered its headers yet.
     awaiting_head: bool = false,
+    /// The observer gave the password that the last answer asked for, and the
+    /// request goes again with it.
+    password_given: bool = false,
     awaiting_body: bool = false,
     /// The network end of the body arriving now: this fetch is its producer
     /// until the body ends, or until nobody reads it.
     source: ?*PipeSource = null,
     /// HTTP fetch step 3's call to a service worker, while its answer is
-    /// awaited: `AgentFetches.pump` asks it every turn. BORROWED from the job,
-    /// which holds it.
+    /// awaited: `AgentFetches.pump` asks it every turn, and the answer wakes
+    /// the loop. BORROWED from the job, which holds it.
     service_worker_call: ?*service_worker_fetch.Call = null,
     /// A service worker's response body arriving from its thread (this
     /// fetch's reference), and the source it is drained into each turn - the
@@ -631,9 +634,12 @@ pub const AsyncFetch = struct {
                     if (call.takeUpload()) |upload| {
                         if (self.upload) |*old| old.abandon();
                         self.upload = upload;
+                        upload.relay.watchReader(&self.fetches.scheduler.waker);
                     }
-                    // Asked again at every turn of the loop (`pump`).
+                    // Asked again at every turn of the loop (`pump`), which
+                    // the answer wakes.
                     self.service_worker_call = call;
+                    call.watch(&self.fetches.scheduler.waker);
                     // 13.3.4.5: the network races the worker.
                     if (self.job.serviceWorkerRaces()) self.startRace();
                     return;
@@ -675,7 +681,8 @@ pub const AsyncFetch = struct {
     /// what is sent (Network.requestWillBeSentExtraInfo), and the transfer
     /// starts.
     fn startTransfer(self: *AsyncFetch, request: *const network.NetworkRequest) NetworkError!void {
-        self.job.observeRequestSent();
+        if (self.password_given) self.job.requestSentAgain() else self.job.observeRequestSent();
+        self.password_given = false;
         self.awaiting_head = true;
         // A new transfer: an earlier one's end (a redirect's) is not this
         // response's.
@@ -750,7 +757,14 @@ pub const AsyncFetch = struct {
         if (self.head_challenge) |c| c.deinit(self.allocator);
         self.head_challenge = null;
         self.job.answerPromptEarly(answer) catch {};
-        if (answer != .provide) if (self.holdResponse(.{ .response = &self.held_head.? })) return;
+        // The network's own affair, as in Chromium, whose observer hears of
+        // one request and one answer: a client takes the first that it hears
+        // of for the page's (Puppeteer's response.status()).
+        self.password_given = answer == .provide;
+        if (answer != .provide) {
+            self.job.observeResponseHead(&self.held_head.?);
+            if (self.holdResponse(.{ .response = &self.held_head.? })) return;
+        }
         const head = self.held_head.?;
         const pipe = self.held_pipe.?;
         self.held_head = null;
@@ -970,17 +984,19 @@ pub const AsyncFetch = struct {
             self.cancelTransfer();
             return self.advance(self.job.resumeNetwork(NetworkError.OutOfMemory));
         };
-        // The head as it came, for the observer
-        // (Network.responseReceivedExtraInfo) - before anything holds it.
-        self.job.observeResponseHead(&head);
         // A challenge HTTP-network-or-cache fetch will prompt for: whoever
         // answers prompts is asked first (Chrome: OnAuthRequired before the
-        // response reaches the interceptor's response stage).
+        // response reaches the interceptor's response stage). Of an answer
+        // whose question is answered the observer hears nothing more
+        // (`resumeAuthAtHead`; GitHub #1371).
         if (self.holdAuthAtHead(&head)) {
             self.held_head = head;
             self.held_pipe = pipe;
             return;
         }
+        // The head as it came, for the observer
+        // (Network.responseReceivedExtraInfo) - before anything else holds it.
+        self.job.observeResponseHead(&head);
         // The response stage: the observer may hold it; the body goes on
         // arriving into the held pipe meanwhile.
         if (self.holdResponse(.{ .response = &head })) {
@@ -1353,6 +1369,7 @@ pub const AsyncFetch = struct {
                 r.response.body = body;
                 self.relay = relay;
                 self.relay_source = source;
+                relay.watchBody(&self.fetches.scheduler.waker);
                 // The observer sees the worker's body as it is drained
                 // (Network.dataReceived for a response fromServiceWorker).
                 // A worker's response is never the HTTP cache's to store,
@@ -1379,10 +1396,11 @@ pub const AsyncFetch = struct {
     fn drainRelay(self: *AsyncFetch) bool {
         const relay = self.relay orelse return false;
         const source = self.relay_source orelse return false;
+        const before = relay.drained;
         const end = relay.drainInto(source);
         self.body_bytes = relay.drained;
         self.encoded_bytes = relay.drained;
-        if (end == .open) return true;
+        if (end == .open) return relay.drained != before;
         // A service worker's body handed over: its end, as networkEnd's.
         self.job.observeBodyEnd(relay.drained, if (end == .errored) .failed else null);
         self.relay_source = null;
@@ -1408,6 +1426,14 @@ pub const AsyncFetch = struct {
         }
         self.endBody();
         self.letRelayGo();
+    }
+
+    /// The agent's fetches end and leave this one as it is
+    /// (`AgentFetches.deinit`): what it waits for has no loop to wake.
+    fn unwatch(self: *AsyncFetch) void {
+        if (self.service_worker_call) |call| call.unwatch();
+        if (self.relay) |relay| relay.unwatchBody();
+        if (self.upload) |upload| upload.relay.unwatchReader();
     }
 
     fn letRelayGo(self: *AsyncFetch) void {
@@ -1487,6 +1513,10 @@ pub const AgentFetches = struct {
     /// fetch asks it first, then the Browser's (network.observer.of), which
     /// answers only on the Browser's thread. Null for a window agent's.
     observer: ?network.observer.Observer = null,
+    /// The last `pump` did something, which may have made ready what another
+    /// fetch waits for: the loop looks once more before it sleeps
+    /// (`sleepBoundMs`).
+    stirred: bool = false,
     /// How many times this agent's fetches asked whether the HTTP cache
     /// response they wait for (`.http_cache`) was stored: once as each
     /// begins to wait, then once a turn until it ends. Read by tests, which
@@ -1562,6 +1592,7 @@ pub const AgentFetches = struct {
             f.terminateWith(.{ .kind = .network });
         }
         if (self.live.items.len != 0) log.warn("{d} fetches outlived their agent", .{self.live.items.len});
+        for (self.live.items) |f| f.unwatch();
         self.live.deinit(self.allocator);
         // A relayed body nobody read to its end: the writer stops, and its
         // readers' body fails.
@@ -1601,6 +1632,7 @@ pub const AgentFetches = struct {
             pipe.release();
             return err;
         };
+        relay.watchBody(&self.scheduler.waker);
         return pipe;
     }
 
@@ -1650,6 +1682,11 @@ pub const AgentFetches = struct {
     /// answer, or with no network needed - is handed to its client, and each
     /// that is over tells its client so. Returns whether anything happened.
     pub fn pump(self: *AgentFetches) bool {
+        self.stirred = self.pumpOnce();
+        return self.stirred;
+    }
+
+    fn pumpOnce(self: *AgentFetches) bool {
         var progressed = self.sweep();
 
         if (self.scheduler.pump()) progressed = true;
@@ -1657,9 +1694,9 @@ pub const AgentFetches = struct {
         // Service workers answer from their own threads: each fetch waiting
         // on one asks its call, and each response body coming from one takes
         // what was written. Asked here, once a turn, as the transfers are
-        // pumped: the loop slices its waits at 1 ms while a fetch is in
-        // flight (browser/event_loop.zig step 2c, worker_event_loop.zig), so
-        // an answer waits at most that long, with no wake-up of its own.
+        // pumped: an answer and what is written wake the loop (`scheduler.
+        // waker`), and for what tells nobody the loop turns by itself
+        // (`sleepBoundMs`).
         // The clock the `.http_cache` step's bounds run on: read once a
         // turn, and only while a fetch waits there.
         var now_ms: ?i64 = null;
@@ -1882,8 +1919,43 @@ pub const AgentFetches = struct {
     }
 
     /// The agent's fetches that have not ended. While there are any, its
-    /// event loop has work: it must keep turning, and not sleep through them.
+    /// event loop has work: it must keep turning, though it may sleep between
+    /// two turns (`sleepBoundMs`).
     pub fn inFlight(self: *const AgentFetches) usize {
         return self.live.items.len + self.relay_readers.items.len;
     }
+
+    /// How long the agent's event loop may sleep for its fetches' sake: null,
+    /// as long as it likes. All that a fetch waits for ends the sleep by
+    /// itself: the network's news (`NetworkScheduler.setWake`), a service
+    /// worker's answer and what crosses threads of a body (`scheduler.
+    /// waker`), and the end of the parse of an opaque answer, of which the
+    /// engine tells (engine.ScriptStream). What does not is asked for: a step
+    /// that the agent took itself after the turn's pump, or in it, which
+    /// another fetch may have waited for, and the HTTP cache's store of a
+    /// response that another fetch brings, after a millisecond; news that
+    /// there was no memory to take, and a place among the parses that the
+    /// process runs at a time, once a frame, as the loop tries again to draw
+    /// one (GitHub #574); and the end of a kept fetch's time, when it comes.
+    /// docs/event-loop-wake-ups.md has them all, with the loops' other news.
+    ///
+    /// Until GitHub #1285 a loop looked once a millisecond while any fetch was
+    /// open: 800 turns a second for a page that holds one, as every chat and
+    /// every ticker does. The browsers sleep: their network threads wait in
+    /// the system's call for all sockets, and post what comes.
+    pub fn sleepBoundMs(self: *const AgentFetches) ?u64 {
+        if (self.stirred) return 1;
+        var bound: ?u64 = if (self.scheduler.leftNewsBehind()) ask_again_ms else null;
+        for (self.live.items) |f| {
+            if (f.awaiting_http_cache or f.deliverable() or f.over()) return 1;
+            if (f.awaiting_opaque_response and f.job.waitsForParsePlace()) bound = @min(bound orelse ask_again_ms, ask_again_ms);
+            const since = f.kept_since_ms orelse continue;
+            const left: u64 = @intCast(@max(since +| self.kept_limit_ms -| platform.monotonicMillis(), 0));
+            bound = @min(bound orelse left, left);
+        }
+        return bound;
+    }
+
+    /// A frame at 60 Hz.
+    const ask_again_ms = 16;
 };

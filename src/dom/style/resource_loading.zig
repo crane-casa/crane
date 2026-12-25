@@ -24,6 +24,7 @@ const attribute_names = @import("../attribute_names.zig");
 const NodeBase = @import("../node_base.zig").NodeBase;
 pub const font_loading = @import("font_loading.zig");
 pub const svg_resources = @import("svg_resources.zig");
+const animated_resources = @import("animated_resources.zig");
 
 /// Synchronous parse context. The URL resolver points into THIS value only
 /// after options() is called on the caller's stable local variable. Parsed
@@ -396,6 +397,8 @@ pub const State = struct {
     everything: bool = true,
     /// A selection runs: what it resolves itself it looks at (`touch`).
     selecting: bool = false,
+    /// The elements that an animation brings something to.
+    animated: animated_resources.Looked = .{},
     /// Debug: what is found now is known already (`auditSelection`).
     auditing: bool = false,
     /// How many faces the font set had at the last font pass: a step that
@@ -419,6 +422,7 @@ pub const State = struct {
 
     pub fn destroy(self: *State) void {
         self.touched.deinit(self.allocator);
+        self.animated.deinit(self.allocator);
         if (self.fonts) |fonts| {
             fonts.deinit();
             self.allocator.destroy(fonts);
@@ -437,8 +441,12 @@ pub const State = struct {
     }
 
     pub fn invalidate(self: *State) void {
-        if ((!self.css_interested and !self.font_interested) or self.pending) return;
-        if (document_activity.activity(self.document, self.document_generation) == .gone) return;
+        if (self.css_interested or self.font_interested) self.ask();
+    }
+
+    /// The next frame selects.
+    pub fn ask(self: *State) void {
+        if (self.pending or document_activity.activity(self.document, self.document_generation) == .gone) return;
         self.pending = true;
         // Whether there is anything to look at is seen when the task is over (`waits`).
         @import("../update_the_rendering.zig").noteChange(self.document);
@@ -460,8 +468,8 @@ pub const State = struct {
     /// where it keeps the new one), a text that is shown in it is another, or a control's value is. Every way to another image
     /// or font of one element is one of these, so the next selection looks at those that were touched and at no other: Blink
     /// selects an element's images where its style is made (StyleResolver::ResolveStyle ends with LoadPendingResources), and
-    /// here the first request is the rendering step's, whoever made the style. `below`: its contents were skipped and are not
-    /// any more, so the texts in all of them are shown now.
+    /// here the first request is the rendering step's, whoever made the style. `below`: so may everything in it. Its contents
+    /// were skipped and are shown now, or an animation gives it another value that it hands down.
     pub fn touch(self: *State, element: *runtime.Instance, below: bool) void {
         if (self.everything or self.selecting) return;
         // What is under it in the flat tree may be elsewhere in the document, where there are slots.
@@ -929,7 +937,7 @@ pub fn waits(document: *runtime.Instance) bool {
     const style_engine = hooks.engineOf(document) orelse return false;
     const state = style_engine.resourceState() orelse return false;
     if (!state.pending) return false;
-    if (state.everything or state.touched.items.len != 0 or @import("engine.zig").stylesWait(document)) return true;
+    if (state.everything or state.touched.items.len != 0 or state.animated.waits or @import("engine.zig").stylesWait(document)) return true;
     state.pending = false;
     return false;
 }
@@ -938,21 +946,23 @@ pub fn waits(document: *runtime.Instance) bool {
 /// values for connected boxes. runInRealm only supplies the current realm;
 /// this is not a new task, checkpoint or rendering phase (liaison Q1).
 pub fn updateRendering(document: *runtime.Instance) void {
-    if (!hasPending(document)) return;
+    if (!hasPending(document) and !animated_resources.isDue(document)) return;
     @import("engine").runInRealm(document.ctx, renderingSteps, document) catch {};
 }
 
 fn renderingSteps(context: ?*anyopaque) void {
     const document: *runtime.Instance = @ptrCast(@alignCast(context orelse return));
     const style_engine = hooks.engineOf(document) orelse return;
-    const state = style_engine.resourceState() orelse return;
-    if (!state.pending or !document_activity.fullyActive(document, state.document_generation)) return;
+    // (None yet: an animation that a script gave an image, on a page that has no other.)
+    const state = style_engine.ensureResourceState(document) catch return;
+    if (!document_activity.fullyActive(document, state.document_generation)) return;
     state.pending = false;
     // The styles that a change made stale are made again first, and what is
     // another then is touched where the engine keeps it. (In a document that
     // declares a transition or an animation the update of its styles, just
     // before this, did it.)
     @import("engine.zig").updateForSelection(document);
+    animated_resources.look(state) catch state.touchAll();
     // One selection for both passes: the answers the image pass finds, the
     // font pass shares.
     var selection = ResourceSelection.init(state.allocator);
@@ -984,10 +994,10 @@ fn select(state: *State, selection: *ResourceSelection) !void {
     state.everything = false;
     if (state.css_interested) {
         if (some) |elements| {
-            for (elements) |one| if (one.nodeIn(state.document)) |node| try selectElementResources(state, selection, node);
-        } else try selectDocumentResources(state, selection);
-        // What an animation puts on its target is another at each frame, and no style was kept for it.
-        if (some != null) try selectAnimatedResources(state, selection);
+            for (elements) |one| if (one.nodeIn(state.document)) |node| {
+                if (one.below) try selectResourcesIn(state, selection, node) else try selectElementResources(state, selection, node);
+            };
+        } else try selectResourcesIn(state, selection, instance_bridge.getNodeBase(state.document) orelse return);
     }
     try selectDocumentFonts(state, selection, some);
     if (audits) if (some != null) try auditSelection(state);
@@ -1000,11 +1010,12 @@ const audits = builtin.mode == .debug;
 fn auditSelection(state: *State) !void {
     // A large document's selections would cost what they did: a test counts what one reads there.
     if ((@import("../refcount.zig").documentCounts(state.document) orelse return).referencing_nodes > 4096) return;
+    if (animated_resources.numbersMove(state.document)) return;
     var selection = ResourceSelection.init(state.allocator);
     defer selection.deinit();
     state.auditing = true;
     defer state.auditing = false;
-    if (state.css_interested) try selectDocumentResources(state, &selection);
+    if (state.css_interested) try selectResourcesIn(state, &selection, instance_bridge.getNodeBase(state.document) orelse return);
     if (state.fontSet()) |set| try font_loading.selectUsedFonts(set, &selection, .{ .touched = null, .prior_members = &state.font_members, .auditing = true });
 }
 
@@ -1036,20 +1047,13 @@ fn eligibleOrigin(selection: *ResourceSelection, element: *runtime.Instance) All
     return @import("engine.zig").isCssImageResourceOriginIn(selection, element);
 }
 
-fn selectDocumentResources(state: *State, selection: *ResourceSelection) Allocator.Error!void {
-    var walk: @import("../tree_helpers.zig").ShadowIncludingWalk = .init(instance_bridge.getNodeBase(state.document) orelse return);
+/// Those of `root` and of everything in it.
+fn selectResourcesIn(state: *State, selection: *ResourceSelection, root: *NodeBase) Allocator.Error!void {
+    var walk: @import("../tree_helpers.zig").ShadowIncludingWalk = .init(root);
     while (walk.next()) |node| if (node.node_type == NodeBase.ELEMENT_NODE and node.is_connected) try selectElementResources(state, selection, node);
 }
 
-fn selectAnimatedResources(state: *State, selection: *ResourceSelection) Allocator.Error!void {
-    var targets = @import("../animations/effect_stack.zig").targetsIn(state.document.ctx) orelse return;
-    while (targets.next()) |target| {
-        const node = instance_bridge.getNodeBase(target) orelse continue;
-        if (isElementIn(node, state.document)) try selectElementResources(state, selection, node);
-    }
-}
-
-fn isElementIn(node: *NodeBase, document: *runtime.Instance) bool {
+pub fn isElementIn(node: *NodeBase, document: *runtime.Instance) bool {
     return node.node_type == NodeBase.ELEMENT_NODE and node.is_connected and node.documentInstance() == document;
 }
 

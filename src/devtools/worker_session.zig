@@ -29,6 +29,7 @@ const outbound = @import("outbound.zig");
 const protocol = @import("protocol/root.zig");
 const WorkerRelay = @import("worker_relay.zig").WorkerRelay;
 const worker_network = @import("domains/worker_network.zig");
+const worker_runtime = @import("domains/worker_runtime.zig");
 
 const log = std.log.scoped(.devtools);
 
@@ -51,6 +52,9 @@ pub const WorkerSession = struct {
     /// The worker's thread only: the Network domain's state (and the
     /// session's Fetch patterns): domains/worker_network.zig.
     network: worker_network.State = .{},
+    /// The worker's thread only: its session of the agent's inspector:
+    /// domains/worker_runtime.zig.
+    runtime: worker_runtime.State = .{},
 
     /// Devtools thread: a session for the worker `relay` names, not yet
     /// attached; the caller's reference. `link` and `relay` are retained.
@@ -89,6 +93,7 @@ pub const WorkerSession = struct {
         };
         self.attached = true;
         relay.sessionsChanged(before);
+        worker_runtime.sessionStarted(self);
         // A worker whose script was evaluated already tells a session at
         // its attach (result-chrome-3.txt: Target.attachToTarget on a
         // running worker).
@@ -165,33 +170,12 @@ pub fn detachAllOn(relay: *WorkerRelay) void {
 /// The domains a worker session answers on its worker's thread; any other
 /// method is Chrome's "'<method>' wasn't found" (dispatch.zig).
 pub const Handlers = struct {
-    pub const Runtime = RuntimeDomain;
+    pub const Runtime = worker_runtime;
     pub const Network = worker_network;
     pub const Emulation = worker_network.Emulation;
     // No Fetch: a shared or service worker's is the devtools thread's
     // (domains/fetch.zig WorkerHandlers), and a dedicated worker's session
     // has none - "'Fetch.x' wasn't found" here (ruling cdpworker1-9).
-};
-
-/// Runtime on a worker session. Runtime.enable's execution context and
-/// Runtime.evaluate are the worker agent's inspector's (F3d, not here).
-const RuntimeDomain = struct {
-    const R = protocol.Runtime;
-
-    /// Puppeteer's CdpWebWorker sends it; answered.
-    pub fn enable(_: *WorkerSession, _: R.enable.Params) !R.enable.Result {
-        return .{};
-    }
-
-    /// This session is done waiting: the devtools thread counts it, and
-    /// releases the worker's hold when no waiting session is left
-    /// (Server.doneWaiting). Answered here, on the worker's thread, as
-    /// Chrome's worker answers it (V8's runIfWaitingForDebugger in the
-    /// worker's inspector).
-    pub fn runIfWaitingForDebugger(session: *WorkerSession, _: R.runIfWaitingForDebugger.Params) !R.runIfWaitingForDebugger.Result {
-        _ = session.relay.postEvent(.{ .run_if_waiting = .{ .relay = session.relay.retain(), .session_id = session.id.text } });
-        return .{};
-    }
 };
 
 // ============================================================================

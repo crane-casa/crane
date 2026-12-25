@@ -348,6 +348,7 @@ pub const protocol = struct {
     pub const systemTrustAnchors = trust_anchors.systemTrustAnchors;
     pub const openWebSocket = curl.openWebSocket;
     pub const pollWebSocketHandshake = curl.pollWebSocketHandshake;
+    pub const webSocketHandshakeText = curl.webSocketHandshakeText;
     pub const receiveWebSocketFrame = curl.receiveWebSocketFrame;
     pub const sendWebSocketFrame = curl.sendWebSocketFrame;
     pub const closeWebSocket = curl.closeWebSocket;

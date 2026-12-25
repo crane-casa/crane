@@ -67,7 +67,8 @@ test "emulate: mobile and touch reload the page, as Puppeteer's setViewport does
     var h: Harness = .{};
     try h.start();
     defer h.stop();
-    var r = try h.tool("navigate_page", "{\"pageId\":1,\"url\":\"data:text/html,<title>M</title>\"}");
+    // (Its viewport tag has a phone's browser lay it out as wide as the phone; without one it is 980 pixels wide.)
+    var r = try h.tool("navigate_page", "{\"pageId\":1,\"url\":\"data:text/html,<title>M</title><meta name=viewport content=width=device-width>\"}");
     try testing.expect(!r.is_error);
     try expectResult(&h, "() => { window.marker = 1; return window.marker; }", "1");
     r = try h.tool("emulate", "{\"pageId\":1,\"viewport\":\"390x844x3,mobile,touch\"}");
