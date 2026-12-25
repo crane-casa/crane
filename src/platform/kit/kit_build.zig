@@ -836,9 +836,9 @@ test "the targets that are optimized at link time: all that the release is built
     for ([_]Expected{
         .{ .target = "x86_64-linux-gnu.2.31", .compile = .full },
         .{ .target = "aarch64-linux-gnu.2.31", .vectorizes = false },
-        .{ .target = "aarch64-macos.13.0", .vectorizes = false },
+        .{ .target = "aarch64-macos.13.0", .vectorizes = false, .parts = 1 },
         .{ .target = "x86_64-macos.13.0", .parts = 1 },
-        .{ .target = "aarch64-ios.17.0", .lto = null, .vectorizes = false },
+        .{ .target = "aarch64-ios.17.0", .lto = null, .vectorizes = false, .parts = 1 },
     }) |expected| {
         const target = try std.zig.system.resolveTargetQuery(testing.io, try std.Target.Query.parse(.{ .arch_os_abi = expected.target }));
         try testing.expectEqual(expected.lto, linkTimeOptimization(target));

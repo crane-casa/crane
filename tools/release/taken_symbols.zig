@@ -69,6 +69,18 @@ pub const Taken = struct {
         return null;
     }
 
+    /// The names that `object`, one of the program's own once it is optimized,
+    /// defines for the last link although a library uses or has them and the
+    /// optimizer was not told: the link could give a library that definition,
+    /// and the optimizer may have changed how it takes its arguments (GitHub
+    /// #1394).
+    pub fn exposedBy(self: *const Taken, arena: Allocator, object: []const u8) Error![]const []const u8 {
+        _ = self;
+        _ = arena;
+        _ = object;
+        return &.{};
+    }
+
     /// Whether a function that both the libraries and the program can have is a
     /// C++ header's, the same in both. A C function never is, nor are the few of
     /// C++'s that a program may have in place of the library's: `operator new`
@@ -235,6 +247,30 @@ test "a header's function that the libraries have too is the program's own, and 
     var taken: Taken = .{};
     try taken.add(arena, try objectWith(arena, &uses));
     try expectTaken(&names, &taken);
+}
+
+test "a definition that the last link could give a library is named, unless the library asked for it or the program keeps it to itself" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    // std::vector<unsigned char>::emplace_back<unsigned char const &>(), which one object of a library uses and another has.
+    const append = "__ZNSt4__Cr6vectorIhNS_9allocatorIhEEE12emplace_backIJRKhEEERhDpOT_";
+    var taken: Taken = .{};
+    try taken.add(arena, try archiveOf(arena, &.{
+        try objectWith(arena, &.{ .{ .name = append }, .{ .name = "_crane_a" }, .{ .name = "_malloc" } }),
+        try objectWith(arena, &.{ .{ .name = append, .section = .code }, .{ .name = "_table", .section = .data }, .{ .name = "_a_step", .section = .code } }),
+    }));
+    // What the optimizer made for all to see, with one change or another of its own: a dozen megabytes further on V8 calls it by the name.
+    const seen = try taken.exposedBy(arena, try objectWith(arena, &.{
+        .{ .name = append, .section = .code },     .{ .name = "_table", .section = .data }, .{ .name = "_a_step", .section = .code },
+        // Asked for by the library, no library's, and used by the program itself.
+        .{ .name = "_crane_a", .section = .code }, .{ .name = "_main", .section = .code },  .{ .name = "_free" },
+    }));
+    try testing.expectEqual(3, seen.len);
+    for ([_][]const u8{ append, "_table", "_a_step" }, seen) |want, name| try testing.expectEqualStrings(want, name);
+    // Its own, and nobody's else.
+    const kept = try taken.exposedBy(arena, try objectWith(arena, &.{ .{ .name = append, .section = .code, .external = false }, .{ .name = "_crane_a", .section = .code } }));
+    try testing.expectEqual(0, kept.len);
 }
 
 test "what is no library, or one cut short, is refused" {
