@@ -49,7 +49,7 @@ const Site = struct {
         var output: [256]u8 = undefined;
         var writer = stream.writer(io, &output);
         const open = std.mem.startsWith(u8, reader.interface.buffered(), "GET /open ");
-        try writer.interface.writeAll(if (open) "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n....................." else "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata");
+        try writer.interface.writeAll(if (open) "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n................................................................" else "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata");
         try writer.interface.flush();
         return open;
     }
