@@ -37,6 +37,15 @@ globalThis.smallObserved = {
     ['hidden', (o) => { o.w.style.contentVisibility = 'hidden'; }], ['wider in it', (o) => { o.q.style.width = '80px'; o.q.getBoundingClientRect(); }], ['seen', (o) => { o.w.style.contentVisibility = ''; }], ['none', (o) => { o.w.style.display = 'none'; }], ['back', (o) => { o.w.style.display = ''; }]],
   async all() { const lines = [], frame = async (name) => { let done = false; requestAnimationFrame(() => setTimeout(() => { done = true; }, 0)); for (let i = 0; i < 50 && !done; i++) await new Promise((r) => setTimeout(r, 20)); lines.push(`${name}: ${this.said()}`); }; this.begin(); await frame('first'); for (const [name, step] of this.steps) { step(this); await frame(name); } this.ro.disconnect(); this.at.remove(); return lines.join('\n'); },
 };
+// Where a scroller is that skips its contents, how much there is to scroll in it, and where it is when they are seen again. (Firefox 162's; Chrome 160 has nothing to scroll in it until they are seen.)
+globalThis.smallSkipped = () => {
+  const at = smallAt('<div style="width: 100px; height: 100px; overflow: hidden"><div style="width: 300px; height: 300px"><p id=in style="margin: 0; width: 20px; height: 20px"></p></div></div><div></div>'), o = at.firstChild, w = at.lastChild, said = [];
+  const now = (name, change) => { if (change) change(); said.push(`${name}: ${o.scrollLeft} ${o.scrollTop} of ${o.scrollWidth} ${o.scrollHeight}`); };
+  now('scrolled', () => { o.scrollLeft = 25; o.scrollTop = 30; }); now('hidden', () => { o.style.contentVisibility = 'hidden'; }); now('moved', () => { o.scrollLeft = 40; }); now('asked for a box in it', () => at.querySelector('#in').getBoundingClientRect()); now('moved again', () => { o.scrollTop = 50; }); now('shown', () => { o.style.contentVisibility = ''; });
+  now('hidden and shown', () => { o.style.contentVisibility = 'hidden'; document.body.offsetHeight; o.style.contentVisibility = ''; }); now('less to scroll while it was hidden', () => { o.style.contentVisibility = 'hidden'; document.body.offsetHeight; o.firstChild.style.width = '110px'; o.style.contentVisibility = ''; });
+  now('in a hidden box', () => { w.append(o); o.firstChild.style.width = '300px'; o.scrollLeft = 25; o.scrollTop = 30; w.style.contentVisibility = 'hidden'; }); now('moved', () => { o.scrollLeft = 60; }); now('shown', () => { w.style.contentVisibility = ''; });
+  at.remove(); return said.join('\n');
+};
 // A box of 10lh beside ten lines, where the line's height is the font's.
 globalThis.smallLines = () => ['font: 20px serif', 'font: 16px monospace', 'font: 13.3333px Arial', 'font: 40px sans-serif', 'font: 20px/1.5 serif', 'font: 20px/30px serif', 'font: 0px serif'].map((css) => {
   const at = smallAt(`<div style="${css}; width: 10lh"><i style="display: block; width: 1lh"></i>X<br>X<br>X<br>X<br>X<br>X<br>X<br>X<br>X<br>X</div>`), e = at.firstChild, off = e.offsetWidth - e.offsetHeight, one = e.offsetWidth - 10 * e.firstChild.offsetWidth;

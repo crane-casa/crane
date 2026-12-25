@@ -919,6 +919,11 @@ pub const Layout = struct {
             }
         };
         if (!skipped) return null;
+        return self.boxOfAll(document, doc, node);
+    }
+
+    /// `node`'s box once what is skipped in `doc` is laid out too.
+    noinline fn boxOfAll(self: *Layout, document: LayoutNode, doc: *DocumentLayout, node: LayoutNode) ?struct { *DocumentLayout, box_tree.Index } {
         doc.tree.lays_out_skipped = true;
         doc.revision = null;
         doc.clean = false;
@@ -926,8 +931,23 @@ pub const Layout = struct {
         return .{ again, again.tree.of(node) orelse return null };
     }
 
-    pub fn layoutBox(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.BoxMetrics {
+    /// `boxOf` for who asks what there is to scroll in the box, or scrolls it: a scroll container that skips its own contents
+    /// (`content-visibility: hidden`) has them laid out for that. So a page may put a panel that it hides so to a place, and finds it there when it
+    /// shows it (Firefox 162; WPT css/css-contain/content-visibility/content-visibility-090.html. In Chrome 160 it has nothing to scroll while it
+    /// is hidden, but keeps the place that it had: docs/deviations.md; GitHub #1405).
+    fn scrollerOf(self: *Layout, document: LayoutNode, node: LayoutNode) ?struct { *DocumentLayout, box_tree.Index } {
         const doc, const index = self.boxOf(document, node) orelse return null;
+        if (!isUnread(&doc.tree, index)) return .{ doc, index };
+        return self.boxOfAll(document, doc, node);
+    }
+
+    /// Whether nobody has laid out what `index`'s box, a scroll container, skips.
+    fn isUnread(tree: *const box_tree.Tree, index: box_tree.Index) bool {
+        return tree.get(index).style.content_visibility_hidden and !tree.lays_out_skipped and fragments.hasScrollPosition(tree, index);
+    }
+
+    pub fn layoutBox(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.BoxMetrics {
+        const doc, const index = self.scrollerOf(document, node) orelse return null;
         self.metrics_reads += 1;
         const frame = self.frameOf(document, doc);
         self.measureText(doc, index);
@@ -1132,7 +1152,7 @@ pub const Layout = struct {
     }
 
     fn scrollElement(self: *Layout, document: LayoutNode, node: LayoutNode, point: platform.Point) void {
-        const doc, const index = self.boxOf(document, node) orelse return;
+        const doc, const index = self.scrollerOf(document, node) orelse return;
         if (!fragments.hasScrollPosition(&doc.tree, index)) return;
         const frame = self.frameOf(document, doc);
         self.measureText(doc, index);
@@ -1272,7 +1292,8 @@ pub const Layout = struct {
                 if (src.kind(src.context, node) == .none) doc.positions.swapRemoveAt(i);
                 continue;
             };
-            if (fragments.hasScrollPosition(&doc.tree, index)) self.clampOne(document, doc, i, index);
+            // (Nor is it known how far one scrolls whose contents nobody has laid out.)
+            if (fragments.hasScrollPosition(&doc.tree, index) and !isUnread(&doc.tree, index)) self.clampOne(document, doc, i, index);
         }
     }
 

@@ -88,6 +88,26 @@ test "a ResizeObserver hears of no other size of what is skipped, and of the new
     try helpers.onFreshThread(observed);
 }
 
+fn skipped() !void {
+    try answers("smallSkipped()",
+        \\scrolled: 25 30 of 300 300
+        \\hidden: 25 30 of 300 300
+        \\moved: 40 30 of 300 300
+        \\asked for a box in it: 40 30 of 300 300
+        \\moved again: 40 50 of 300 300
+        \\shown: 40 50 of 300 300
+        \\hidden and shown: 40 50 of 300 300
+        \\less to scroll while it was hidden: 10 50 of 110 300
+        \\in a hidden box: 25 30 of 300 300
+        \\moved: 60 30 of 300 300
+        \\shown: 60 30 of 300 300
+    );
+}
+
+test "a scroller that skips its contents has them to scroll, and keeps its place until they are seen again" {
+    try helpers.onFreshThread(skipped);
+}
+
 fn lines() !void {
     try answers("smallLines()",
         \\font: 20px serif: 0 one
