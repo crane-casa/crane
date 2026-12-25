@@ -45,10 +45,14 @@ pub const InspectorListener = struct {
 /// `JSEventHandlerForContentAttribute::GetListenerObject` does).
 pub const SnapshotListeners = *const fn (target: *runtime.Instance, allocator: std.mem.Allocator) error{OutOfMemory}![]InspectorListener;
 
+/// How many event listeners `instance` has, which may be no EventTarget.
+pub const CountListeners = *const fn (instance: *runtime.Instance) usize;
+
 pub const Implementation = struct {
     has_listeners_of_type: HasListenersOfType,
     has_capturing_listeners_of_type: HasListenersOfType,
     snapshot_listeners: SnapshotListeners,
+    count_listeners: CountListeners,
 };
 
 // process-wide: a hook table EventTarget's installHooks writes once at process start, the same for every Browser
@@ -90,6 +94,13 @@ pub inline fn known(comptime event_type: []const u8) *const Key {
 pub fn snapshotListeners(target: *runtime.Instance, allocator: std.mem.Allocator) error{OutOfMemory}![]InspectorListener {
     const impl = implementation.get() orelse return &.{};
     return impl.snapshot_listeners(target, allocator);
+}
+
+/// How many event listeners `instance` has, activated event handlers among them (CDP
+/// Performance.getMetrics); none for what is no EventTarget.
+pub fn countListeners(instance: *runtime.Instance) usize {
+    const impl = implementation.get() orelse return 0;
+    return impl.count_listeners(instance);
 }
 
 /// Release every owned type copy and engine handle in a snapshot returned by

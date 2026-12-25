@@ -25,6 +25,8 @@ const page_domains = @import("domains/page_domains.zig");
 const held_commands = @import("held_commands.zig");
 const emulation_domain = @import("domains/emulation.zig");
 const BrowserSide = @import("browser_side.zig").BrowserSide;
+const dom = @import("dom");
+const platform = @import("platform");
 
 const log = std.log.scoped(.devtools);
 
@@ -225,7 +227,13 @@ pub const PageSession = struct {
             .failure => |f| dispatch_mod.sendError(self.link, f.id, @backingInt(f.code), f.message, null),
             .command => |command| {
                 if (may_hold and self.holds(&command, arena_state.allocator(), raw)) return;
+                // What the command took is one of the page's metrics (domains/performance.zig).
+                // The session may end in it.
+                const scope = self.browser.?.scope;
+                const before = dom.frame_timing.totalsOf(scope);
+                const began = platform.monotonicNow().ns;
                 dispatch_mod.dispatch(page_domains.Handlers, self, arena_state.allocator(), &command);
+                dom.frame_timing.recordCommandTime(scope, &before, @intCast(platform.monotonicNow().ns - began));
             },
         }
     }

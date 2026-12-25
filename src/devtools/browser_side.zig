@@ -296,6 +296,10 @@ pub const BrowserSide = struct {
     /// guard; cleared on `uninstall`/`destroy`).
     style_starts: std.AutoArrayHashMapUnmanaged(usize, StyleStart) = .empty,
 
+    /// Any thread (locked): the streams that its tabs' commands made for a client to read
+    /// (IO.read, on the devtools thread).
+    streams: @import("streams.zig").Streams = .{},
+
     pub const StyleStart = struct {
         generation: u64,
         start_line: u32,
@@ -344,6 +348,7 @@ pub const BrowserSide = struct {
     fn free(self: *BrowserSide) void {
         invariant.assert(self.sessions.items.len == 0, @src());
         self.interceptions.deinit(self.allocator);
+        self.streams.deinit(self.allocator);
         self.sessions.deinit(self.allocator);
         self.dom_agents.deinit(self.allocator);
         self.ax_agents.deinit(self.allocator);
@@ -437,6 +442,7 @@ pub const BrowserSide = struct {
                 // A tab closed while it navigated: its navigations go with
                 // it (its sessions detach, dropping what they held).
                 self.navigations.forget(destroyed.tab);
+                self.streams.closeAllOf(self.allocator, destroyed.tab);
                 self.sink.post(self.sink.context, self, .{ .tab_destroyed = .{ .tab = destroyed.tab } });
             },
             .navigation => |milestone| self.fanOutNavigation(milestone),

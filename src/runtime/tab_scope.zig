@@ -59,6 +59,10 @@ pub const TabScope = struct {
     /// as focused whatever its system focus is, as Chrome's emulated page
     /// does.
     focus_emulation: u32 = 0,
+    /// How many have switched the scripts of the tab's pages off (CDP
+    /// Emulation.setScriptExecutionDisabled; html.emulated_scripting sets it): while
+    /// one has, HTML 8.1.3.4's "the user has not disabled scripting" does not hold.
+    scripting_disabled: u32 = 0,
     /// The system focus the tab's pages last heard of (html.focus's
     /// SystemFocusTask fires the events of a change), and whether a task to
     /// tell them is queued: a change undone before it runs is never heard.
@@ -174,6 +178,12 @@ pub const TabScope = struct {
         const main = engine.mainRealmOf(realm);
         if (main == realm) return null;
         return main.tab_scope;
+    }
+
+    /// Whether a client has switched off the scripts of the tab that `realm` is of.
+    pub fn scriptingDisabled(realm: *ContextData) bool {
+        const tab = ofRealm(realm) orelse return false;
+        return tab.scripting_disabled != 0;
     }
 
     fn Destroy(comptime T: type) type {

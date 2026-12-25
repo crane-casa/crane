@@ -6173,6 +6173,8 @@ pub const InspectorHooks = extern struct {
     /// template of each interface the inspector's isolate has registered,
     /// said yes to one: the others are not asked.
     any_interface: ?*const fn (host: ?*anyopaque, data: ?*anyopaque, asks: *const fn (data: ?*anyopaque, template: *FunctionTemplate) callconv(.c) bool) callconv(.c) bool,
+    /// beginUserGesture, inside the context that the client's script runs in.
+    begin_user_gesture: ?*const fn (host: ?*anyopaque) callconv(.c) void,
 };
 pub extern fn v8_Inspector_New(isolate: *Isolate) ?*Inspector;
 pub extern fn v8_Inspector_Delete(inspector: ?*Inspector) void;

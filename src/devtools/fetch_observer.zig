@@ -202,6 +202,7 @@ pub fn observerFor(side: *BrowserSide) observer.Observer {
         .intercept_auth = fetch_interception.interceptAuth,
         .interception_dropped = fetch_interception.interceptionDropped,
         .bypass_cache = bypassCache,
+        .bypass_service_worker = bypassServiceWorker,
         .refuses_request = refusesRequest,
     };
 }
@@ -687,6 +688,23 @@ fn bypassCache(context: *anyopaque, request: *const InternalRequest) CacheBypass
         if (s.tab == who.tab and s.states.Network.enabled and s.states.Network.cache_disabled) return .no_store;
     }
     return .none;
+}
+
+/// Network.setBypassServiceWorker: a request of a tab one of whose sessions
+/// asked for it goes to the network, a navigation's and a frame's too, whose
+/// documents have no controller then (Chrome's NetworkHandler::ApplyOverrides
+/// and Blink's InspectorNetworkAgent::PrepareRequest).
+fn bypassServiceWorker(context: *anyopaque, request: *const InternalRequest) bool {
+    const side = sideOf(context) orelse return false;
+    const tab = if (attribute(side, request)) |who| who.tab else switch (request.traversable_for_user_prompts) {
+        // A worker's script, which its thread fetches.
+        .traversable => |traversable| traversable.tab,
+        else => return false,
+    };
+    for (side.sessions.items) |s| {
+        if (s.tab == tab and s.states.Network.enabled and s.states.Network.bypass_service_worker) return true;
+    }
+    return false;
 }
 
 /// Network.setBlockedURLs: whether a session of the request's tab with

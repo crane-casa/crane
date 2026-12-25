@@ -5123,7 +5123,22 @@ fn reservedEnvironmentIsSecure(browsing_context: *html_core.BrowsingContext, url
 /// state's (about: and data: documents keep one); step 3's initiator is the
 /// source document's, or - for a traversal no document started - the
 /// navigable's active document's.
+///
+/// No step of HTML's: a client that drives the tab can bypass its documents'
+/// Content Security Policies (CDP Page.setBypassCSP), and the container then has
+/// none, whoever gave it one - Blink's DocumentLoader::CreateCSP, and its
+/// browser process for the sandboxing flags. What the response says of who may
+/// frame it is asked of its headers (`frameAncestorsBlock`), and stays.
 fn navigationParamsPolicyContainer(integration: *IFrameIntegration, record: *Navigation, response: *const navigation_fetch.NavigationFetchResult) !fetch_mod.internal.PolicyContainer {
+    var container = try determinePolicyContainer(integration, record, response);
+    if (integration.browsing_context) |bc| if (bc.getTop().host_overrides.csp_bypasses != 0) {
+        container.csp_list.deinit();
+        container.csp_list = .init(container.allocator);
+    };
+    return container;
+}
+
+fn determinePolicyContainer(integration: *IFrameIntegration, record: *Navigation, response: *const navigation_fetch.NavigationFetchResult) !fetch_mod.internal.PolicyContainer {
     const allocator = integration.allocator;
     const PolicyContainer = fetch_mod.internal.PolicyContainer;
     // The inline PDF viewer document's policy container is "a new policy
@@ -7753,9 +7768,10 @@ fn evaluateJavascriptUrl(integration: *IFrameIntegration, url: []const u8) ?[]u8
     // "create a classic script" step 2, "if scripting is disabled for
     // settings, then set source to the empty string" - a script whose
     // completion is undefined, never a String. So for a document sandboxed
-    // without allow-scripts nothing runs and no document is made.
+    // without allow-scripts, or in a tab whose scripts a client has switched
+    // off, nothing runs and no document is made.
     if (activeDocumentOf(integration)) |active| {
-        if (dom_module.document_scripts.scriptsSandboxed(active)) return null;
+        if (dom_module.document_scripts.scriptsSandboxed(active) or runtime.TabScope.scriptingDisabled(active.ctx)) return null;
     }
     // Steps 1-3: strip the scheme, percent-decode.
     const encoded = url["javascript:".len..];

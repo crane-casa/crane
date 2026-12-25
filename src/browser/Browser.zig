@@ -843,7 +843,8 @@ pub const Browser = struct {
         // The agent's inspector client (the engine protocol's
         // inspector_protocol): Runtime.runIfWaitingForDebugger releases the
         // tab's start hold, a debugger pause runs the Browser's nested
-        // message loop (runtime.BrowserPause, policy .debugger), and the DOM's
+        // message loop (runtime.BrowserPause, policy .debugger), a client's
+        // userGesture is a user's activation of its page, and the DOM's
         // objects get Blink's RemoteObject subtypes and descriptions
         // (inspector_values.zig: a node is subtype "node").
         if (comptime engine.capabilities.inspector_protocol != .unsupported) {
@@ -852,6 +853,7 @@ pub const Browser = struct {
                 .runIfWaitingForDebugger = inspectorRunIfWaiting,
                 .runMessageLoopOnPause = inspectorRunMessageLoopOnPause,
                 .quitMessageLoopOnPause = inspectorQuitMessageLoopOnPause,
+                .beginUserGesture = inspectorBeginUserGesture,
                 .valueSubtype = @import("inspector_values.zig").valueSubtype,
                 .interfaceSubtype = @import("inspector_values.zig").interfaceSubtype,
                 .descriptionForValueSubtype = @import("inspector_values.zig").description,
@@ -2860,6 +2862,16 @@ pub const Browser = struct {
     fn inspectorRunIfWaiting(client_host: ?*anyopaque, group: engine.InspectorGroup) void {
         const self: *Browser = @ptrCast(@alignCast(client_host orelse return));
         self.releaseTab(tabOfInspectorGroup(group));
+    }
+
+    /// The inspector client's beginUserGesture: a client that evaluates with
+    /// `userGesture` has acted on the page whose frame `realm` is of, its main world's
+    /// or another's (Blink's ThreadDebuggerCommonImpl::beginUserGesture; GitHub #1215).
+    fn inspectorBeginUserGesture(_: ?*anyopaque, realm: runtime.Context) void {
+        const window = @import("dom").global_settings.liveGlobalOf(realm) orelse return;
+        if (window.stateAs(interfaces.Window.State) == null) return;
+        const document = (interfaces.Window.get_document(window) catch null) orelse return;
+        @import("html").user_activation.notifyActivation(document);
     }
 
     /// The inspector group of a page of tab `tab`: the page the tab shows and

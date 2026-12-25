@@ -485,6 +485,9 @@ pub fn workerScriptRequest(
         client_override.extra_headers,
         client_override.network_rules,
     ) catch return WorkerScriptError.OutOfMemory;
+    // A client of the page's has its requests go past its service workers: the worker
+    // has none to control it then (CDP Network.setBypassServiceWorker).
+    if (fetch.network.observer.bypassesServiceWorker(internal_request)) internal_request.service_workers_mode = .none;
     return internal_request;
 }
 

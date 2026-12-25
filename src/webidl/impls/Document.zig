@@ -7119,6 +7119,9 @@ pub fn isScriptingEnabled(instance: *runtime.Instance) bool {
     // back/forward cache still has its browsing context; this does not
     // disable it merely because it is inactive.
     if ((get_defaultView(instance) catch null) == null) return false;
+    // "The user has not disabled scripting for settings at this time": a client of the
+    // tab has (html.emulated_scripting).
+    if (runtime.TabScope.scriptingDisabled(instance.ctx)) return false;
     return internal.scripting_enabled and !internal.active_sandboxing_flags.scripts;
 }
 
