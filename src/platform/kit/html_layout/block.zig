@@ -230,9 +230,13 @@ pub const Available = struct {
     /// Given to layoutBlockLevel: the baseline that the box is to have, for the
     /// inline-block or the other box on a line that it is in (`askedInside`).
     baseline: box_tree.AskedBaseline = .first,
-    /// Given to layoutBlockLevel by the container of an item (flex.zig).
-    given: box_tree.Item.Given = .{},
 };
+
+/// What the container of an item has decided of its size (flex.zig); nothing for any
+/// other box.
+fn givenTo(tree: *const Tree, index: Index) box_tree.Item.Given {
+    return if (tree.itemOf(index)) |item| item.offered else .{};
+}
 
 /// By how much two positions near `y` that are one may differ: each is a sum of
 /// lengths with fractions, and the same place by two ways differs in its last
@@ -620,9 +624,7 @@ fn cacheHit(ctx: *const Context, index: Index, available: Available, mode: Width
     if (cache.width != available.width) return false;
     if (!sameOptional(cache.height, available.height)) return false;
     if (box.more.asked != available.baseline) return false;
-    if (ctx.tree.itemOf(index)) |item| {
-        if (!item.given.eql(&available.given)) return false;
-    } else if (!available.given.isNone()) return false;
+    if (ctx.tree.itemOf(index)) |item| if (!item.given.eql(&item.offered)) return false;
     if (ctx.quirks == .quirks) {
         if (!sameOptional(cache.quirk_height, available.quirk_height)) return false;
         // Quirks Mode 3.7: the body's fill reads its parent's frame.
@@ -756,7 +758,7 @@ noinline fn isCurrent(ctx: *Context, index: Index, available: *const Available, 
     // whose direction changed, a float under an element that is a block now.
     if (tree.get(index).style.position == .relative) try tree.setOffset(ctx.allocator, index, relativeOffset(tree, index, available.width, available.height));
     if (cacheHit(ctx, index, available.*, mode)) return true;
-    return !std.math.isNan(available.given.height) and try takesHeight(ctx, index, available, mode);
+    return tree.itemOf(index) != null and try takesHeight(ctx, index, available, mode);
 }
 
 /// Item `index` is given another height than in its last layout, and nothing else:
@@ -769,24 +771,27 @@ noinline fn isCurrent(ctx: *Context, index: Index, available: *const Available, 
 /// FlexItem::NeedsFinalReflow.)
 noinline fn takesHeight(ctx: *Context, index: Index, available: *const Available, mode: WidthMode) Allocator.Error!bool {
     const tree = ctx.tree;
-    const item = tree.itemOf(index) orelse return false;
+    const item = tree.itemOf(index).?;
     const box = tree.get(index);
+    const offered = item.offered;
+    if (std.math.isNan(offered.height)) return false;
     if (item.reads_height or box.replaced != .no or box.html_role.isButton() or ctx.quirks == .quirks) return false;
     // (Its width may be of its height.)
     if (box.style.aspect_ratio > 0) return false;
     if (box.style.display.inner != .flow and box.style.display.inner != .flow_root) return false;
-    var as_before = available.*;
-    as_before.given.height = item.given.height;
-    as_before.given.definite = item.given.definite;
-    if (!cacheHit(ctx, index, as_before, mode)) return false;
+    item.offered.height = item.given.height;
+    item.offered.definite = item.given.definite;
+    const as_before = cacheHit(ctx, index, available.*, mode);
+    item.offered = offered;
+    if (!as_before) return false;
     const border = box.border();
     const frame = border[top] + border[bottom] + box.padding[top] + box.padding[bottom];
-    const content_height = @max(0, available.given.height - frame);
+    const content_height = @max(0, offered.height - frame);
     const end = item.contents.end;
     try tree.setContentEnd(ctx.allocator, index, if (end.all > content_height) end else null);
     box.height = content_height + frame;
     box.flags.overflow_valid = false;
-    item.given = available.given;
+    item.given = offered;
     if (box.isSizeContainer()) tree.noteSized(index);
     if (ctx.fresh) |fresh| fresh.note(index);
     return true;
@@ -860,8 +865,9 @@ pub const Midway = struct {
         // The line that it is on is by its baseline, which only a layout says.
         if (box.kind == .atomic_inline) ctx.measuring = false;
         if (tree.items.items.len != 0) readsHeight(tree, index);
-        const given_width: ?f64 = numberOrNull(available.given.width);
-        const given_height: ?f64 = numberOrNull(available.given.height);
+        const given = givenTo(tree, index);
+        const given_width: ?f64 = numberOrNull(given.width);
+        const given_height: ?f64 = numberOrNull(given.height);
         if (style.direction == .rtl and !tree.keeps_lefts) try tree.keepNear(ctx.allocator, true, false);
         const cb_width = available.width;
         const border = box.border();
@@ -886,7 +892,7 @@ pub const Midway = struct {
         // a percentage in it is of that.
         const height_basis = percentHeightBasis(ctx, box, available);
         const own_height: ?f64 = if (given_height) |h| @max(0, h - frame_v) else style_mod.contentSize(style, style.height, height_basis, extra_v) orelse placed_height;
-        const known_height: ?f64 = if (given_height != null) (if (available.given.definite) own_height else null) else if (own_height) |h| style_mod.clamp(style, h, style.min_height, style.max_height, height_basis, extra_v) else null;
+        const known_height: ?f64 = if (given_height != null) (if (given.definite) own_height else null) else if (own_height) |h| style_mod.clamp(style, h, style.min_height, style.max_height, height_basis, extra_v) else null;
         // (An anonymous box is ignored by a percentage in it, CSS 2 9.2.1.1: that is of
         // what the box is in.)
         const ignored = box.kind == .anonymous_block;
@@ -894,7 +900,7 @@ pub const Midway = struct {
         const sizes: ?Intrinsic = if (box.replaced == .no and isHeldByContents(style) and (given_width == null or growsWithContents(style))) try widthsAs(ctx, known) else null;
         if (box.replaced != .no) {
             const own = try tree.naturalOf(ctx.reader, index);
-            const size = if (available.given.isNone())
+            const size = if (given.isNone())
                 replaced.contentSize(box, own, cb_width, available.height, extra_h, extra_v, mode == .normal)
             else
                 replaced.sizeOfItem(box, own, cb_width, available.height, extra_h, extra_v, if (given_width) |w| @max(0, w - frame_h) else null, if (given_height) |h| @max(0, h - frame_v) else null);
@@ -1124,7 +1130,7 @@ pub const Midway = struct {
         box.flags.collapses_through = result.collapses_through;
         box.cache = .{ .width = available.width, .height = optional(available.height), .quirk_height = optional(available.quirk_height), .top = result.top, .bottom = result.bottom };
         if (tree.itemOf(index)) |item| {
-            item.given = available.given;
+            item.given = item.offered;
             item.contents = .{ .height = contents_height, .end = ends };
             // (Its container asked for its widths: a change in it may change them.)
             if (!std.math.isNan(item.least)) box.flags.shrink = true;
@@ -1144,7 +1150,7 @@ pub const Midway = struct {
     /// How high the content box of the box is, if its contents are `contents` high.
     pub fn usedHeight(level: *const Midway, ctx: *const Context, index: Index, available: *const Available, contents: f64) f64 {
         // Its container has said it.
-        if (!std.math.isNan(available.given.height)) return level.specified_height.?;
+        if (ctx.tree.itemOf(index)) |item| if (!std.math.isNan(item.offered.height)) return level.specified_height.?;
         const box = ctx.tree.get(index);
         const style = box.style;
         var height = level.specified_height orelse contained(box, contents);

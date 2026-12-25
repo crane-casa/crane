@@ -2273,3 +2273,108 @@ test "a height that is definite makes the width of a picture or of a box with a 
         },
     });
 }
+
+test "a collapsed item takes no room on its line, which stays as high as with it (CSS Flexbox 1 4.4, 9.4 step 4)" {
+    // Firefox 162: in Chrome and Safari it is hidden, and has its room.
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "a row",
+            .page =
+            \\<div t=c style="display:flex"><div t=a style="width:50px;height:10px"></div><div t=b style="width:60px;height:40px;visibility:collapse"></div><div t=d style="width:70px;height:20px"></div></div>
+            ,
+            .browser = "c=0,0,400,40 | a=0,0,50,10 | b=50,0,0,40 | d=50,0,70,20",
+        },
+        .{
+            .what = "no gap and no margin of its own is there",
+            .page =
+            \\<div t=c style="display:flex;gap:10px"><div t=a style="width:50px;height:10px"></div><div style="width:60px;height:40px;margin:5px;visibility:collapse"></div><div t=d style="width:70px;height:20px"></div></div>
+            ,
+            .browser = "c=0,0,400,50 | a=0,0,50,10 | d=60,0,70,20",
+        },
+        .{
+            .what = "the lines are made without it",
+            .page =
+            \\<div t=c style="display:flex;flex-wrap:wrap;width:130px"><div t=a style="width:50px;height:10px"></div><div style="width:60px;height:40px;visibility:collapse"></div><div t=d style="width:70px;height:20px"></div><div t=e style="width:50px;height:15px"></div></div>
+            ,
+            .browser = "c=0,0,130,55 | a=0,0,50,10 | d=50,0,70,20 | e=0,40,50,15",
+        },
+        .{
+            .what = "nor has it a gap where a line ends",
+            .page =
+            \\<div t=c style="display:flex;flex-wrap:wrap;width:130px;gap:10px"><div t=a style="width:50px;height:10px"></div><div style="width:60px;height:40px;visibility:collapse"></div><div t=d style="width:70px;height:20px"></div></div>
+            ,
+            .browser = "c=0,0,130,40 | a=0,0,50,10 | d=60,0,70,20",
+        },
+        .{
+            .what = "alone in a row",
+            .page =
+            \\<div t=c style="display:flex"><div style="width:60px;height:40px;visibility:collapse"></div></div>
+            ,
+            .browser = "c=0,0,400,40",
+        },
+        .{
+            .what = "alone in a column",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column"><div style="width:60px;height:40px;visibility:collapse"></div></div>
+            ,
+            .browser = "c=0,0,400,0",
+        },
+        .{
+            .what = "a column",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column"><div t=a style="height:10px"></div><div style="height:40px;visibility:collapse"></div><div t=d style="height:20px"></div></div>
+            ,
+            .browser = "c=0,0,400,30 | a=0,0,400,10 | d=0,10,400,20",
+        },
+        .{
+            .what = "a column as wide as what is in it",
+            .page =
+            \\<div t=c style="display:inline-flex;flex-direction:column"><div t=a style="width:50px;height:10px"></div><div style="width:90px;height:40px;visibility:collapse"></div><div t=d style="height:20px"></div></div>
+            ,
+            .browser = "c=0,0,50,30 | a=0,0,50,10 | d=0,10,50,20",
+        },
+        .{
+            .what = "a row as wide as what is in it",
+            .page =
+            \\<div t=c style="display:inline-flex"><div t=a style="width:50px;height:10px"></div><div style="width:90px;height:40px;visibility:collapse"></div><div t=d style="width:20px;height:20px"></div></div>
+            ,
+            .browser = "c=0,0,70,40 | a=0,0,50,10 | d=50,0,20,20",
+        },
+        .{
+            .what = "the space between the others",
+            .page =
+            \\<div t=c style="display:flex;width:200px;justify-content:space-between"><div t=a style="width:50px;height:10px"></div><div style="width:60px;height:40px;visibility:collapse"></div><div t=d style="width:70px;height:20px"></div></div>
+            ,
+            .browser = "c=0,0,200,40 | a=0,0,50,10 | d=130,0,70,20",
+        },
+        .{
+            .what = "the others grow into its room",
+            .page =
+            \\<div t=c style="display:flex;width:200px"><div t=a style="flex:1;height:10px"></div><div style="flex:1;height:40px;visibility:collapse"></div><div t=d style="flex:1;height:20px"></div></div>
+            ,
+            .browser = "c=0,0,200,40 | a=0,0,100,10 | d=100,0,100,20",
+        },
+        .{
+            .what = "in a row that has a height",
+            .page =
+            \\<div t=c style="display:flex;height:30px"><div t=a style="width:50px"></div><div style="width:60px;height:40px;visibility:collapse"></div><div t=d style="width:70px;"></div></div>
+            ,
+            .browser = "c=0,0,400,30 | a=0,0,50,30 | d=50,0,70,30",
+        },
+        .{
+            .what = "the others stand in the middle of its line",
+            .page =
+            \\<div t=c style="display:flex;align-items:center"><div t=a style="width:50px;height:10px"></div><div style="width:60px;height:40px;visibility:collapse"></div><div t=d style="width:70px;height:20px"></div></div>
+            ,
+            .browser = "c=0,0,400,40 | a=0,15,50,10 | d=50,10,70,20",
+        },
+        .{
+            // "As if they were display:none": Firefox has the baseline of the collapsed one.
+            .what = "the first item that is not collapsed gives the row its baseline",
+            .page =
+            \\<div t=e style="display:flex;align-items:baseline"><div t=c style="display:flex"><div style="visibility:collapse;font-size:30px">B</div><div t=a style="">A</div></div><div t=d style="padding-top:40px">D</div></div>
+            ,
+            .browser = "e=0,0,400,70 | c=0,40,10,30 | a=0,40,10,30 | d=10,0,10,50",
+        },
+    });
+}

@@ -483,7 +483,10 @@ pub const Item = struct {
     measured: Measure = .{},
     /// Its container measured it when it was asked how wide it is itself.
     measured_for_widths: bool = false,
-    /// What its last layout was given, and how high its contents were.
+    /// What its container gives it in the layout that it has now, or next
+    /// (block.layoutBlockLevel), and what it was given in its last one; how high its
+    /// contents were in that.
+    offered: Given = .{},
     given: Given = .{},
     contents: Contained = .{},
     /// Something in it has, or had, a percentage of its height: its contents are
@@ -504,8 +507,8 @@ pub const Item = struct {
         contents: f64 = nan,
     };
 
-    /// What a container has decided of an item's border box (block.Available); NaN
-    /// where the item makes it itself.
+    /// What a container has decided of an item's border box; NaN where the item makes
+    /// it itself.
     pub const Given = struct {
         width: f64 = nan,
         height: f64 = nan,

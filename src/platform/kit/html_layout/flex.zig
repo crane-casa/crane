@@ -9,7 +9,7 @@
 //!    way to that answer says how high it is and places none of its own items
 //!    (`block.Context.measuring`);
 //! 3. to be laid out, as wide and as high as the container says
-//!    (`block.Available.given`).
+//!    (`box_tree.Item.offered`).
 //! So in containers in one another, however deep, each box is gone over once for
 //! each question: a container that is measured asks 1 and 2 of its items, and one
 //! that is laid out finds 2 answered and asks 3. An algorithm that lays an item
@@ -163,6 +163,16 @@ const Item = struct {
     cross: f64 = 0,
     /// How far from the line's side its baseline is, its margin with it.
     baseline: f64 = 0,
+    /// `visibility: collapse`: it takes no room on its line.
+    collapsed: bool = false,
+    /// How large across the line is at the least, for the collapsed ones after it
+    /// (4.4). For one of those: its line, before it is none of the items.
+    strut: f64 = 0,
+    /// How many items a collapsed one is behind.
+    behind: usize = 0,
+    /// Whether it was asked for its contents, and before that for what holds it across
+    /// (`Flex.next`).
+    step: enum { new, held, asked } = .new,
 
     fn frame(self: *const Item, axes: Axes) f64 {
         return if (axes.across) self.frame_width else self.frame_height;
@@ -198,59 +208,36 @@ const Line = struct {
 /// Lay out the items of flex container `index`, whose own width, and height where
 /// that is definite, are in `level`: how high its lines are (its longest column),
 /// how far down its items go, and its baseline.
-pub fn layout(ctx: *block.Context, index: Index, level: *block.Midway, available: *const block.Available) Allocator.Error!void {
+///
+/// (This is on the stack once for each container around, with a call for what is in
+/// an item, and `Flex.next` in between: block.Midway says why.)
+pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, available: *const block.Available) Allocator.Error!void {
     const scratch = try ctx.scratch.enter();
     defer scratch.leave();
     const flex = try Flex.begin(ctx, index, scratch, level.child_available.width, level.child_available.height, level.child_available.baseline);
-    if (flex.axes.main_far or flex.axes.cross_far) {
-        const from = scrollsFrom(ctx.tree.get(index).style);
-        try ctx.tree.keepNear(ctx.allocator, from.right, from.bottom);
-    }
-    ctx.known = .{ .box = index, .width = flex.width, .height = flex.height, .quirk_height = flex.height };
-    for (flex.items) |*item| try flex.sizeItem(item);
-    ctx.known = flex.known_before;
-    try flex.flexLines(level, available);
-    for (flex.items) |*item| if (flex.asksCross(item)) try flex.measure(item, flex.widthToMeasure(item));
-    if (flex.finishLines(level, available)) return;
-    for (flex.lines.items) |*line| {
-        var at = flex.beginLine(line);
-        for (flex.items[line.first..][0..line.count]) |*item| {
-            flex.give(line, item);
-            _ = try block.layoutBlockLevel(ctx, item.box, flex.offer, .shrink);
-            flex.place(line, item, &at);
-        }
-    }
-    try flex.finish(level);
+    while (true) switch (try flex.next(level, available)) {
+        .widths => flex.answer = try block.intrinsicContent(ctx, flex.current.box),
+        .layout => _ = try block.layoutBlockLevel(ctx, flex.current.box, flex.offer, .shrink),
+        .nothing => return,
+    };
 }
 
 /// How wide the contents of flex container `index` are, at the least and at the
 /// most (CSS Flexbox 1 9.9.1, 9.9.2; of its content box).
-pub fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!block.Intrinsic {
+pub noinline fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!block.Intrinsic {
     const scratch = try ctx.scratch.enter();
     defer scratch.leave();
-    const style = ctx.tree.get(index).style;
-    // How high a column may be before it goes on in another one beside it.
-    const goes_on = style.flex_wrap != .nowrap and !Axes.of(style).across;
-    const flex = try Flex.begin(ctx, index, scratch, null, if (goes_on) block.definiteHeight(ctx, index) else null, .first);
-    const highest = if (goes_on) flex.height orelse flex.largestHeight(null) else null;
-    var widths: Widths = .{};
-    for (flex.items) |*item| {
-        const outer = try block.intrinsicOuter(ctx, item.box);
-        if (flex.axes.across) {
-            if (flex.isRigid(item)) try flex.sizeItem(item);
-        } else if (highest != null) {
-            // Each as wide as its contents are at the most.
-            item.cross = outer.max - item.margin[left] - item.margin[right];
-            ctx.tree.itemOf(item.box).?.measured_for_widths = true;
-            try flex.sizeItem(item);
+    const widths = try Widths.begin(ctx, index, scratch);
+    for (widths.flex.items) |*item| {
+        widths.outer = try block.intrinsicOuter(ctx, item.box);
+        switch (widths.toSize(item)) {
+            .widths => _ = try block.intrinsicContent(ctx, item.box),
+            .layout => _ = try block.layoutBlockLevel(ctx, item.box, widths.flex.offer, .shrink),
+            .nothing => {},
         }
-        widths.add(flex, item, outer);
+        try widths.add(item);
     }
-    if (highest) |most| {
-        try widths.ofColumns(flex, most);
-        layOutAfter(ctx, index);
-    }
-    return .{ .min = @max(0, widths.least), .max = @max(0, widths.least, widths.most) };
+    return widths.finish();
 }
 
 /// The items of `index` are as they were measured for the widths of its contents:
@@ -301,7 +288,7 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
         offer.width = measured.available_width;
         offer.height = block.numberOrNull(measured.available_height);
         offer.quirk_height = offer.height;
-        offer.given = .{ .width = measured.given_width };
+        tree.itemOf(index).?.offered = .{ .width = measured.given_width };
         const measuring = ctx.measuring;
         // (One that its container gives no height is laid out so once.)
         ctx.measuring = !std.math.isNan(before.given.height);
@@ -314,7 +301,7 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     offer.width = box.cache.width;
     offer.height = block.numberOrNull(box.cache.height);
     offer.quirk_height = offer.height;
-    offer.given = before.given;
+    tree.itemOf(index).?.offered = before.given;
     _ = try block.layoutBlockLevel(ctx, index, offer, .shrink);
     const now = tree.get(index);
     if (now.width != box.width or now.height != box.height or !box_tree.Item.same(now.baseline, box.baseline)) return false;
@@ -359,15 +346,51 @@ fn alignOf(container: *const LayoutStyle, style: *const LayoutStyle) platform.La
     return if (style.align_self.position == .auto) container.align_items else style.align_self;
 }
 
-/// The two widths, of the items so far.
+/// The two widths, of the items so far, in the arena of the container's depth.
 const Widths = struct {
+    flex: *Flex,
     least: f64 = 0,
     most: f64 = 0,
     count: usize = 0,
+    /// The contributions of the item that is asked now, with its margins (9.9.3).
+    outer: block.Intrinsic = .{},
+    /// It is asked for more: what it is before it flexes counts (`toSize`).
+    sizes: bool = false,
+    /// How high a column may be before it goes on in another one beside it.
+    highest: ?f64 = null,
 
-    /// `outer`: the item's contributions with its margins (9.9.3).
-    noinline fn add(self: *Widths, flex: *const Flex, item: *const Item, outer: block.Intrinsic) void {
+    noinline fn begin(ctx: *block.Context, index: Index, scratch: block.Scratch.Level) Allocator.Error!*Widths {
+        const style = ctx.tree.get(index).style;
+        const goes_on = style.flex_wrap != .nowrap and !Axes.of(style).across;
+        const flex = try Flex.begin(ctx, index, scratch, null, if (goes_on) block.definiteHeight(ctx, index) else null, .first);
+        if (flex.collapses) flex.leaveOut();
+        const self = try scratch.allocator().create(Widths);
+        self.* = .{ .flex = flex, .highest = if (goes_on) flex.height orelse flex.largestHeight(null) else null };
+        return self;
+    }
+
+    /// What `item`, whose contributions are known, is asked for besides: its size on
+    /// the main axis where its flex basis decides what it adds to a row, and where a
+    /// column goes on beside itself.
+    noinline fn toSize(self: *Widths, item: *Item) Question {
+        const flex = self.flex;
+        self.sizes = if (flex.axes.across) flex.isRigid(item) else self.highest != null;
+        if (!self.sizes) return .nothing;
+        if (!flex.axes.across) {
+            // Each as wide as its contents are at the most.
+            item.cross = self.outer.max - item.margin[left] - item.margin[right];
+            flex.ctx.tree.itemOf(item.box).?.measured_for_widths = true;
+        }
+        return flex.toSize(item);
+    }
+
+    /// `item` answered.
+    noinline fn add(self: *Widths, item: *Item) Allocator.Error!void {
+        const flex = self.flex;
+        flex.hear();
+        if (self.sizes) try flex.sized(item);
         defer self.count += 1;
+        const outer = &self.outer;
         if (!flex.axes.across) {
             // One below the other: the widest.
             self.least = if (self.count == 0) outer.min else @max(self.least, outer.min);
@@ -382,19 +405,27 @@ const Widths = struct {
         // Safari, which hold it by its least size too; Firefox does not).
         const gap = if (self.count == 0) 0 else flex.gap;
         const margins = item.margin[left] + item.margin[right];
-        const rigid = flex.isRigid(item);
-        const least = if (rigid and flex.isStuck(item, outer.min - margins)) item.hypothetical + item.frame_width + margins else outer.min;
-        const most = if (rigid and flex.isStuck(item, outer.max - margins)) item.hypothetical + item.frame_width + margins else outer.max;
+        const least = if (self.sizes and flex.isStuck(item, outer.min - margins)) item.hypothetical + item.frame_width + margins else outer.min;
+        const most = if (self.sizes and flex.isStuck(item, outer.max - margins)) item.hypothetical + item.frame_width + margins else outer.max;
         self.least = if (flex.wraps) (if (self.count == 0) outer.min else @max(self.least, outer.min)) else self.least + gap + least;
         self.most += gap + most;
     }
 
-    /// Of columns that go on beside one another where one is `most` high: "the sum
-    /// of the flex line cross sizes resulting from sizing the flex container under
-    /// a cross-axis max-content constraint" (9.9.2; Chrome. Firefox and Safari say
-    /// the widest item).
-    noinline fn ofColumns(self: *Widths, flex: *Flex, most: f64) Allocator.Error!void {
-        try flex.breakLines(most);
+    noinline fn finish(self: *Widths) Allocator.Error!block.Intrinsic {
+        if (self.highest) |highest| {
+            try self.ofColumns(highest);
+            layOutAfter(self.flex.ctx, self.flex.index);
+        }
+        return .{ .min = @max(0, self.least), .max = @max(0, self.least, self.most) };
+    }
+
+    /// Of columns that go on beside one another where one is `highest` high: "the sum
+    /// of the flex line cross sizes resulting from sizing the flex container under a
+    /// cross-axis max-content constraint" (9.9.2; Chrome. Firefox and Safari say the
+    /// widest item).
+    fn ofColumns(self: *Widths, highest: f64) Allocator.Error!void {
+        const flex = self.flex;
+        try flex.breakLines(highest);
         self.most = 0;
         for (flex.lines.items, 0..) |line, i| {
             var widest: f64 = 0;
@@ -403,6 +434,10 @@ const Widths = struct {
         }
     }
 };
+
+/// What an item is asked for: how wide its contents are, or its layout in
+/// `Flex.offer`, which may be a measure.
+const Question = enum { nothing, widths, layout };
 
 /// The items of one container and its lines, in the arena of the depth that the
 /// container is at.
@@ -414,6 +449,12 @@ const Flex = struct {
     /// More than one line is possible (`flex-wrap`).
     wraps: bool,
     items: []Item,
+    /// Some of them are collapsed, and are among the items still.
+    collapses: bool = false,
+    /// The collapsed ones, once they are none of the items.
+    aside: []Item = &.{},
+    /// The largest strut, where all of them are.
+    strut: f64 = 0,
     lines: std.ArrayList(Line),
     /// Its content box. How wide its contents are is asked before there is a width.
     width: ?f64,
@@ -438,9 +479,24 @@ const Flex = struct {
     known_before: block.Known,
     /// Below the lowest margin edge of an item, from the content box's top.
     end: f64 = 0,
-    /// What the item is offered that is asked something now. (`Available` is large,
-    /// and a loop that asks is on the stack once for each container around.)
+    /// Which of the steps comes next (`next`), and of which item and line.
+    step: enum { ask, size, cross, place, aside } = .ask,
+    at_item: usize = 0,
+    at_line: usize = 0,
+    /// Where the next item on that line begins, from the start of the main axis.
+    at: f64 = 0,
+    /// The item that is asked something now, and for what.
+    current: *Item = undefined,
+    asked_for: enum { nothing, held, contents, height, place, aside } = .nothing,
+    /// Its answer where that is two widths, else it is in its box and its record. A
+    /// layout is in `offer`: `Available` is large, and who asks is on the stack once
+    /// for each container around.
+    answer: block.Intrinsic = .{},
     offer: block.Available,
+    /// `Context.measuring` as it was before the item is measured, and how wide it is
+    /// (`isMeasured`).
+    measuring: bool = false,
+    measured_width: f64 = nan,
 
     /// 9.1 and what the later steps read of each item.
     noinline fn begin(ctx: *block.Context, index: Index, scratch: block.Scratch.Level, width: ?f64, height: ?f64, asked: box_tree.AskedBaseline) Allocator.Error!*Flex {
@@ -483,6 +539,7 @@ const Flex = struct {
             _ = try tree.keepItem(ctx.allocator, child);
             self.items[i] = self.describe(child);
             if (self.items[i].order != self.items[0].order) in_order = false;
+            if (self.items[i].collapsed) self.collapses = true;
             i += 1;
         }
         // 5.4: "order-modified document order".
@@ -492,6 +549,116 @@ const Flex = struct {
             }
         }.lessThan);
         return self;
+    }
+
+    /// What was asked last is heard, and the steps go on to where an item is asked
+    /// again: `current`. Nothing once each has its place, or where no more than the
+    /// container's own size is asked.
+    noinline fn next(self: *Flex, level: *block.Midway, available: *const block.Available) Allocator.Error!Question {
+        self.hear();
+        while (true) switch (self.step) {
+            .ask => {
+                try self.asks();
+                self.step = .size;
+            },
+            .size => {
+                while (self.at_item < self.items.len) {
+                    const item = &self.items[self.at_item];
+                    self.current = item;
+                    switch (item.step) {
+                        .new => {
+                            item.step = .held;
+                            if (self.isHeldAcross(item)) {
+                                self.asked_for = .held;
+                                return .widths;
+                            }
+                        },
+                        .held => {
+                            item.step = .asked;
+                            const question = self.toSize(item);
+                            if (question != .nothing) return question;
+                        },
+                        .asked => {
+                            try self.sized(item);
+                            self.at_item += 1;
+                        },
+                    }
+                }
+                self.ctx.known = self.known_before;
+                try self.flexLines(level, available);
+                self.step = .cross;
+                self.at_item = 0;
+            },
+            .cross => {
+                while (self.at_item < self.items.len) {
+                    const item = &self.items[self.at_item];
+                    self.at_item += 1;
+                    if (self.asksCross(item) and self.toMeasure(item)) return .layout;
+                }
+                self.at_item = 0;
+                if (self.collapses) {
+                    try self.setAside(level, available);
+                    continue;
+                }
+                if (self.finishLines(level, available)) return .nothing;
+                self.step = .place;
+            },
+            .place => {
+                while (self.at_line < self.lines.items.len) {
+                    const line = &self.lines.items[self.at_line];
+                    if (self.at_item == line.first + line.count) {
+                        self.at_line += 1;
+                        continue;
+                    }
+                    if (self.at_item == line.first) self.at = self.beginLine(line);
+                    self.current = &self.items[self.at_item];
+                    self.at_item += 1;
+                    self.give(line, self.current);
+                    self.asked_for = .place;
+                    return .layout;
+                }
+                self.step = .aside;
+                self.at_item = 0;
+            },
+            .aside => {
+                if (self.at_item < self.aside.len) {
+                    self.current = &self.aside[self.at_item];
+                    self.at_item += 1;
+                    self.giveNothing(self.current);
+                    self.asked_for = .aside;
+                    return .layout;
+                }
+                try self.finish(level);
+                return .nothing;
+            },
+        };
+    }
+
+    /// `current` answered what it was asked for.
+    fn hear(self: *Flex) void {
+        const item = self.current;
+        switch (self.asked_for) {
+            .nothing, .contents => {},
+            .held => item.widths = self.answer,
+            .height => {
+                self.ctx.measuring = self.measuring;
+                keepMeasure(self.ctx.tree, item.box, &self.offer, self.measured_width);
+            },
+            .place => self.place(&self.lines.items[self.at_line], item),
+            .aside => self.placeAside(item),
+        }
+        self.asked_for = .nothing;
+    }
+
+    /// The items are asked for their contents from here on, in a container of which so
+    /// much is known.
+    noinline fn asks(self: *Flex) Allocator.Error!void {
+        const tree = self.ctx.tree;
+        if (self.axes.main_far or self.axes.cross_far) {
+            const from = scrollsFrom(tree.get(self.index).style);
+            try tree.keepNear(self.ctx.allocator, from.right, from.bottom);
+        }
+        self.ctx.known = .{ .box = self.index, .width = self.width, .height = self.height, .quirk_height = self.height };
     }
 
     fn describe(self: *const Flex, index: Index) Item {
@@ -514,6 +681,7 @@ const Flex = struct {
             .place = .start,
             .safe = false,
             .stretches = false,
+            .collapsed = style.visibility == .collapse,
         };
         for (style_mod.margins(style, basis), &item.margin, &item.auto) |margin, *used, *automatic| {
             used.* = margin orelse 0;
@@ -564,17 +732,19 @@ const Flex = struct {
     // 9.2: the flex base size and the hypothetical main size of each item
     // ------------------------------------------------------------------
 
-    /// Asks `item` for its contents where a size of its is by them, and has its
-    /// sizes on the main axis then. (On the stack while what is in the item is laid
-    /// out.)
-    fn sizeItem(self: *Flex, item: *Item) Allocator.Error!void {
-        if (self.isHeldAcross(item)) item.widths = try block.intrinsicContent(self.ctx, item.box);
+    /// What `item` is asked for before its sizes on the main axis are known (`sized`):
+    /// its contents, where one of those is by them.
+    fn toSize(self: *Flex, item: *Item) Question {
+        self.current = item;
         switch (self.whatToAsk(item)) {
             .nothing => {},
-            .widths => _ = try block.intrinsicContent(self.ctx, item.box),
-            .height => try self.measure(item, self.widthToMeasure(item)),
+            .widths => {
+                self.asked_for = .contents;
+                return .widths;
+            },
+            .height => if (self.toMeasure(item)) return .layout,
         }
-        try self.sized(item);
+        return .nothing;
     }
 
     /// Whether `item` is as wide as its column but for what its contents say
@@ -778,17 +948,19 @@ const Flex = struct {
         return item.frame_width + block.within(style, own, self.width, item.extra_width, item.widths, own);
     }
 
-    /// Asks how high `item` is, `width` wide (NaN: as it is itself), if it was not
-    /// asked before: box_tree.Item.measured. One that is aligned by its baseline is
-    /// laid out for it, since only that says where the baseline is; nothing stretches
-    /// it, so it is as it will be. (On the stack while the item is laid out.)
-    fn measure(self: *Flex, item: *Item, width: f64) Allocator.Error!void {
-        if (self.isMeasured(item, width)) return;
-        const measuring = self.ctx.measuring;
+    /// Whether `item` has to be laid out for how high it is, as wide as it is to be: it
+    /// was not asked before (box_tree.Item.measured). One that is aligned by its
+    /// baseline is laid out for good, since only that says where the baseline is;
+    /// nothing stretches it, so it is as it will be.
+    fn toMeasure(self: *Flex, item: *Item) bool {
+        const width = self.widthToMeasure(item);
+        if (self.isMeasured(item, width)) return false;
+        self.current = item;
+        self.asked_for = .height;
+        self.measured_width = width;
+        self.measuring = self.ctx.measuring;
         self.ctx.measuring = item.place != .first_baseline and item.place != .last_baseline;
-        _ = try block.layoutBlockLevel(self.ctx, item.box, self.offer, .shrink);
-        self.ctx.measuring = measuring;
-        self.measured(item, width);
+        return true;
     }
 
     /// Whether it is known; if not, `offer` is what it is to be laid out in.
@@ -801,13 +973,9 @@ const Flex = struct {
         // laid out so.)
         const by_baseline = item.place == .first_baseline or item.place == .last_baseline;
         if (record.measure_holds and !by_baseline and known.available_width == self.offer.width and same(known.available_height, self.height orelse nan) and same(known.given_width, width)) return true;
-        self.offer.given = .{ .width = width };
+        record.offered = .{ .width = width };
         self.offer.baseline = self.baselineAsked(item);
         return false;
-    }
-
-    noinline fn measured(self: *Flex, item: *const Item, width: f64) void {
-        keepMeasure(self.ctx.tree, item.box, &self.offer, width);
     }
 
     /// Which baseline `item` is asked for: the one that it is aligned by, else the
@@ -863,7 +1031,8 @@ const Flex = struct {
             if (!self.wraps and level.ratio_height == null) self.line_cross = self.height;
         } else {
             // A height that its container gives, if no definite one.
-            const own = if (std.math.isNan(available.given.height)) self.height orelse self.largestHeight(available.height) orelse inf else level.usedHeight(self.ctx, self.index, available, 0);
+            const given = if (self.ctx.tree.itemOf(self.index)) |record| !std.math.isNan(record.offered.height) else false;
+            const own = if (given) level.usedHeight(self.ctx, self.index, available, 0) else self.height orelse self.largestHeight(available.height) orelse inf;
             try self.breakLines(own);
             self.main = level.usedHeight(self.ctx, self.index, available, self.longest());
             if (!self.wraps) self.line_cross = self.width;
@@ -970,14 +1139,16 @@ const Flex = struct {
         }
         // An empty editing host has a line of its own (LayoutStyle.line_if_empty).
         if (self.items.len == 0 and style.line_if_empty) sum = style_mod.lineHeight(style, text_metrics.Font.of(style));
+        // One whose items are all collapsed has a line, with nothing on it.
+        if (self.items.len == 0 and self.aside.len != 0) sum = self.strut;
         const height = if (self.axes.across) sum else self.longest();
         self.cross = if (self.axes.across) level.usedHeight(ctx, self.index, available, height) else self.width.?;
         level.flow = .{ .end = height, .trailing = .{}, .collapses_through = false, .baseline = null };
         level.content_height = height;
-        if (ctx.measuring and self.items.len != 0) {
+        if (ctx.measuring and (self.items.len != 0 or self.aside.len != 0)) {
             ctx.unfinished += 1;
             // It has one, wherever that is (block.Midway.finish asks for a list item).
-            level.flow.baseline = 0;
+            if (self.items.len != 0) level.flow.baseline = 0;
             return true;
         }
         self.alignLines(style, sum);
@@ -1018,6 +1189,7 @@ const Flex = struct {
         var first: Extent = .{};
         var last: Extent = .{};
         for (self.items[line.first..][0..line.count]) |*item| {
+            largest = @max(largest, item.strut);
             const by_baseline = item.place == .first_baseline or item.place == .last_baseline;
             if (!by_baseline and self.line_cross != null) continue;
             const measured_as = &tree.itemOf(item.box).?.measured;
@@ -1039,6 +1211,53 @@ const Flex = struct {
         line.first_baseline = first.before;
         line.last_baseline = last.before;
         return @max(largest, first.sum(), last.sum());
+    }
+
+    /// Step 4, once all items are on their lines as if none was collapsed: the size
+    /// across of a collapsed one's line is its strut, and the lines are made again
+    /// with no collapsed item among the others. What comes after it goes on the line
+    /// that the one before it is on. (Firefox does so; in Chrome and Safari a collapsed
+    /// item is hidden, and has its room still.)
+    noinline fn setAside(self: *Flex, level: *const block.Midway, available: *const block.Available) Allocator.Error!void {
+        for (self.lines.items) |*line| {
+            const cross = self.line_cross orelse self.crossOfLine(line);
+            for (self.items[line.first..][0..line.count]) |*item| if (item.collapsed) {
+                item.strut = cross;
+            };
+        }
+        const aside = try self.allocator.alloc(Item, self.items.len);
+        var kept: usize = 0;
+        var apart: usize = 0;
+        for (self.items) |*item| {
+            if (item.collapsed) {
+                aside[apart] = item.*;
+                aside[apart].behind = kept;
+                apart += 1;
+            } else {
+                self.items[kept] = item.*;
+                kept += 1;
+            }
+        }
+        self.items = self.items[0..kept];
+        self.aside = aside[0..apart];
+        for (self.aside) |*item| {
+            const strut = if (kept == 0) &self.strut else &self.items[item.behind -| 1].strut;
+            strut.* = @max(strut.*, item.strut);
+        }
+        self.collapses = false;
+        self.lines.clearRetainingCapacity();
+        try self.flexLines(level, available);
+    }
+
+    /// `setAside` for who asks how wide the contents are.
+    noinline fn leaveOut(self: *Flex) void {
+        var kept: usize = 0;
+        for (self.items) |*item| if (!item.collapsed) {
+            self.items[kept] = item.*;
+            kept += 1;
+        };
+        self.items = self.items[0..kept];
+        self.collapses = false;
     }
 
     /// How far the items that share a baseline reach to its two sides.
@@ -1116,16 +1335,16 @@ const Flex = struct {
         const main = item.main + item.frame(self.axes);
         const cross = if (item.stretches) self.stretchedAcross(item, line.cross) else nan;
         const box = self.ctx.tree.get(item.box);
-        self.offer.given = if (self.axes.across)
+        self.ctx.tree.itemOf(item.box).?.offered = if (self.axes.across)
             .{ .width = main, .height = cross, .definite = true }
         else
             .{ .width = cross, .height = main, .definite = self.height != null or !item.by_contents or box.style.aspect_ratio > 0 };
         self.offer.baseline = self.baselineAsked(item);
     }
 
-    /// Steps 12, 13 and 14: `item`, laid out, has its place on `line`: `at` is where
-    /// the one before it ends, from the start of the main axis.
-    noinline fn place(self: *Flex, line: *const Line, item: *const Item, at: *f64) void {
+    /// Steps 12, 13 and 14: `item`, laid out, has its place on `line`, where the one
+    /// before it ends (`at`).
+    noinline fn place(self: *Flex, line: *const Line, item: *const Item) void {
         const axes = self.axes;
         const box = self.ctx.tree.get(item.box);
         const main = if (axes.across) box.width else box.height;
@@ -1136,8 +1355,8 @@ const Flex = struct {
         for ([_]usize{ main_start, opposite(main_start) }) |side| if (item.auto[side]) {
             margin[side] = self.automatic;
         };
-        const from_start = at.* + margin[main_start];
-        at.* = from_start + main + margin[opposite(main_start)] + self.gap + self.between;
+        const from_start = self.at + margin[main_start];
+        self.at = from_start + main + margin[opposite(main_start)] + self.gap + self.between;
         const space = line.cross - cross - margin[cross_start] - margin[opposite(cross_start)];
         // What has no room stands at the start of the writing mode, where that is asked
         // (`safe`) or the margins are automatic.
@@ -1163,6 +1382,39 @@ const Flex = struct {
         box.margin = margin;
         self.ctx.tree.itemOf(item.box).?.widths_moved = false;
         self.end = @max(self.end, box.y + box.height + margin[bottom]);
+    }
+
+    /// A collapsed item is laid out with no room along its line.
+    noinline fn giveNothing(self: *Flex, item: *const Item) void {
+        const main = item.frame(self.axes);
+        self.ctx.tree.itemOf(item.box).?.offered = if (self.axes.across) .{ .width = main } else .{ .height = main, .definite = true };
+        self.offer.baseline = self.asked;
+    }
+
+    /// It stands where the item before it ends, at the start of the line.
+    noinline fn placeAside(self: *Flex, item: *const Item) void {
+        const axes = self.axes;
+        const tree = self.ctx.tree;
+        const box = tree.get(item.box);
+        const main = if (axes.across) box.width else box.height;
+        const cross = if (axes.across) box.height else box.width;
+        var from_start: f64 = 0;
+        var line_at: f64 = 0;
+        if (item.behind > 0) {
+            const before = tree.get(self.items[item.behind - 1].box);
+            const at = if (axes.across) before.x else before.y;
+            const size = if (axes.across) before.width else before.height;
+            from_start = (if (axes.main_far) self.main - at else at + size) + before.margin[opposite(axes.mainStart())];
+            for (self.lines.items) |*line| if (item.behind - 1 >= line.first) {
+                line_at = line.at;
+            };
+        }
+        const on_main = if (axes.main_far) self.main - from_start - main else from_start;
+        const on_cross = if (axes.cross_far) self.cross - line_at - cross else line_at;
+        box.x = if (axes.across) on_main else on_cross;
+        box.y = if (axes.across) on_cross else on_main;
+        box.margin = @splat(0);
+        tree.itemOf(item.box).?.widths_moved = false;
     }
 
     /// The container's own baseline (8.5), and the places of the children that are
