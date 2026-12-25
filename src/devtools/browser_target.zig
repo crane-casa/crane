@@ -498,7 +498,7 @@ pub const TargetDomain = struct {
         server.releaseBlockingHolds(target.context, target.tab);
         _ = host_bridge.answerUserPrompt(side.host, target.tab, false, "");
         browser_side.TabClosesTask.post(side, target.tab);
-        CloseTabTask.postUrgent(side, target.tab, false);
+        CloseTabTask.postAt(side, target.tab, .task_boundary, false);
         host_bridge.abortTabScript(side.host, target.tab);
         server.watchAbort(target.context, target.tab);
         return .{ .success = true };
@@ -851,13 +851,24 @@ pub const CloseTabTask = struct {
         _ = side.host.post(task, run, drop);
     }
 
-    /// `post` at the next task boundary (BrowserHost.postUrgent), for a tab
-    /// that is made: a tab not made yet is closed behind its making, in
-    /// order (`post`).
-    pub fn postUrgent(side: *browser_side.BrowserSide, tab: host_bridge.TabId, prompt_unload: bool) void {
+    /// Where a tab that is made is closed, ahead of its page's tasks.
+    pub const At = enum {
+        /// At the next task boundary (BrowserHost.postUrgent).
+        task_boundary,
+        /// Behind its sessions' messages (host_bridge.postSessionMessageUrgent):
+        /// at that boundary, or in the debugger's pause, where they run too.
+        session_message,
+    };
+
+    /// `post` for a tab that is made: a tab not made yet is closed behind its
+    /// making, in order (`post`).
+    pub fn postAt(side: *browser_side.BrowserSide, tab: host_bridge.TabId, at: At, prompt_unload: bool) void {
         const task = side.allocator.create(CloseTabTask) catch return;
         task.* = .{ .side = side.retain(), .tab = tab, .prompt_unload = prompt_unload };
-        _ = side.host.postUrgent(task, run, drop);
+        _ = switch (at) {
+            .task_boundary => side.host.postUrgent(task, run, drop),
+            .session_message => host_bridge.postSessionMessageUrgent(side.host, task, run, drop),
+        };
     }
 
     fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {

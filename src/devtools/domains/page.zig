@@ -912,20 +912,18 @@ pub fn resetNavigationHistory(session: *PageSession, params: P.resetNavigationHi
 }
 
 /// Close the tab, prompting to unload (Chrome: Page.close runs beforeunload,
-/// where Target.closeTarget does not).
+/// where Target.closeTarget does not). It is answered at once, and what comes of
+/// it after: the page's dialog, which the client answers when its command is done,
+/// and the tab's end or its stay (GitHub #1309; Chrome's PageHandler::Close starts
+/// the unload and returns).
 pub fn close(session: *PageSession, params: P.close.Params) !P.close.Result {
     _ = params;
     const browser = session.browser orelse return .{};
+    const CloseTabTask = @import("../browser_target.zig").CloseTabTask;
     // A script below stands in window.open() for the tab, or is the tab's own: it
-    // ends first (GitHub #1245).
-    if (host_bridge.endOpenWaits(browser, session.tab)) {
-        @import("../browser_target.zig").CloseTabTask.postUrgent(session.side.?, session.tab, true);
-        return .{};
-    }
-    host_bridge.closeTab(browser, session.tab, true) catch |err| switch (err) {
-        error.CloseCanceled => {},
-        else => return err,
-    };
+    // ends first (GitHub #1245). The debugger's pause in the tab ends with it.
+    const at: CloseTabTask.At = if (host_bridge.endOpenWaits(browser, session.tab)) .task_boundary else .session_message;
+    CloseTabTask.postAt(session.side.?, session.tab, at, true);
     return .{};
 }
 
