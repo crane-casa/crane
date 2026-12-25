@@ -51,3 +51,30 @@ test "evt657 r56: a frame with a blob address runs, of a page of a site and of a
     }
     try testing.expect(!failed);
 }
+
+/// Every way between a page and the frame of its own blob, for one origin on both sides decides them all. (Chrome 160 refuses each of them to
+/// a page opened as a file, and Firefox 162 none.)
+const ways =
+    \\globalThis.heard = [];
+    \\globalThis.tried = (what) => { try { return String(what()); } catch (e) { return e.name; } };
+    \\addEventListener('message', (e) => { heard.push(e.data); });
+    \\const f = document.createElement('iframe');
+    \\f.onload = () => { heard.push('down: ' + [tried(() => f.contentDocument.querySelector('p').textContent), tried(() => f.contentWindow.document.querySelector('p').textContent), tried(() => f.contentWindow.eval('1 + 1'))].join(', ')); };
+    \\f.src = URL.createObjectURL(new Blob(["<p>hello</p><script>const { tried } = parent; parent.postMessage('up: ' + [tried(() => parent.document.body.id), tried(() => frameElement.localName)].join(', '), '*')<\/script>"], { type: 'text/html' }));
+    \\document.body.append(f);
+;
+
+test "evt657 r56: a page opened as a file and the frame of its own blob reach each other every way" {
+    const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "", .enable_test_utils = true });
+    defer browser.deinit();
+    const address = "file:///evt657-r56/page.html";
+    try browser.navigateWithOptions(address, .window, .{ .skip_load = true });
+    const page = browser.current_context orelse return error.NoPage;
+    try page.loadHTML("<!doctype html><link rel=icon href=data:,><body id=above></body>", .{ .base_url = address });
+    try loop_settle.settle(browser);
+    try page.runScript(ways);
+    try loop_settle.settle(browser);
+    const found = try page.evaluateScriptToString("heard.sort().join('; ')", testing.allocator);
+    defer testing.allocator.free(found);
+    try testing.expectEqualStrings("down: hello, hello, 2; up: above, iframe", found);
+}
