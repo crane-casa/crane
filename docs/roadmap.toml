@@ -686,7 +686,7 @@ progress = [
 
 [[infra]]
 id = "v8-pgo"
-title = "V8 built with Crane's own PGO profile (0.2 - moved from 0.1 by the user, 2026-11-22)"
+title = "V8 built with Crane's own PGO profile (0.3, GH #51 - moved from 0.1 to 0.2 by the user, 2026-11-22)"
 why = """The user, 2026-11-04: training our own profile-guided optimization for V8 "should \
 be part of the requirements for 0.1 release". Lane v8opt1 built V8 13.1.203 the way \
 Chrome's official build does, with ThinLTO and Chrome 131's own mac-arm profile plus V8's \
@@ -751,7 +751,7 @@ progress = [
 
 [[infra]]
 id = "api-subset-build"
-title = "A smaller build from a list of web APIs (0.2 - moved from 0.1 by the user, 2026-11-21)"
+title = "A smaller build from a list of web APIs (0.4, GH #45 - moved from 0.1 to 0.2 by the user, 2026-11-21)"
 why = """Moved to 0.2 by the user on 2026-11-21 ("I want to move the following to 0.2: smaller build from list of web APIs"). The user, 2026-11-12: a dead-code-elimination build flag that takes the list of web \
 APIs a host needs, adds what those depend on, and compiles a smaller engine - "a blocker \
 for 0.1". The release console is 89.8 MB (50.9 MB of code: about 26 MB V8 and ICU, about \
@@ -954,6 +954,54 @@ progress = [
   status = "done"
 
 [[infra]]
+id = "release-0-1"
+title = "What 0.1 ships: the crane program, libcrane and a build of main each night (0.1, released 2026-12-15)"
+why = """The user, 2026-11-26: "For 0.1 I want to ship a cli binary called "crane"", "we should have releases \
+on github with compilations for macos and linux", and later a build of main each night. Until then Crane was built \
+from its source, as a console and a WPT runner."""
+done_when = """An installed crane starts on macOS and Linux, on arm64 and x86-64, with nothing beside its one \
+file; a host links libcrane through a C header or as a Zig module; and each step from the tag to the published \
+file is a command that checks what it made (docs/releasing.md)."""
+progress = [
+  "v0.1.0 (1ca8672a7) and libcrane-v0.1.0 - 2026-12-15",
+]
+
+  [[infra.items]]
+  name = "The crane program for macOS and Linux, arm64 and x86-64, with its startup snapshot inside; signed and notarized on macOS"
+  status = "done"
+
+  [[infra.items]]
+  name = "It serves the DevTools protocol and MCP by itself, over stdio and HTTP"
+  status = "done"
+
+  [[infra.items]]
+  name = "libcrane: the library with its C header and the Zig module, a release of its own"
+  status = "done"
+
+  [[infra.items]]
+  name = "An installer in one line, for releases and for the builds of main that are made each night"
+  status = "done"
+
+  [[infra.items]]
+  name = "A crash says where: symbols beside each release, and reports that a server resolves"
+  status = "done"
+
+[[infra]]
+id = "ua-shadow-trees"
+title = "The browser's own shadow trees in form controls and media elements (0.4, GH #54)"
+why = """A browser builds the inside of an input, a select, a details or a video from elements in a shadow \
+tree of its own. DevTools shows them (DOM.getDocument with pierce, DOMSnapshot), a style sheet reaches them \
+through pseudo-elements, and the layout gives them boxes. Crane has none; they were put after 0.1 on \
+2026-11-27."""
+done_when = """The controls and the media elements have the trees that the specification's rendering section and \
+the browsers' pseudo-elements describe, closed to script, and DevTools shows them as Chrome's does."""
+progress = []
+
+  [[infra.items]]
+  name = "The trees of the form controls, details and the media elements, their pseudo-elements, and what DevTools shows of them"
+  status = "todo"
+
+[[infra]]
 id = "mcp-push"
 title = "MCP server-initiated push notifications and event subscriptions (0.2)"
 why = """The user, 2026-11-27 4:07 AM ET ("add this to 0.2"): allow Crane's built-in MCP server to push \
@@ -1013,12 +1061,24 @@ progress = [
   status = "done"
 
   [[infra.items]]
-  name = "Phase 3: grid, tables, multicol and vertical writing modes in the emulated layout (GH #512)"
+  name = "Phase 3: floats, positioning, tables and grid (GH #512), columns (GH #1372)"
+  status = "doing"
+
+  [[infra.items]]
+  name = "Phase 4: scroll containers and scroll positions, transforms, sticky boxes, IntersectionObserver on real boxes (GH #513)"
+  status = "doing"
+
+  [[infra.items]]
+  name = "Phase 5: text from the fonts' own advances, the rectangles of a Range, the caret at a point (GH #514)"
+  status = "doing"
+
+  [[infra.items]]
+  name = "0.3: vertical writing modes (GH #1431); 0.4: the layout for HTML and the one for other renderers apart (GH #39, #285)"
   status = "todo"
 
 [[infra]]
 id = "cdp-part-2"
-title = "Chrome DevTools Protocol, part 2: the rest of the protocol (0.2)"
+title = "Chrome DevTools Protocol, part 2: the rest of the protocol (0.2 and 0.3, GH #47)"
 why = """The user, 2026-11-21: CDP split in two; part 2 (0.2) is the breadth beyond what the \
 punted framework suites need."""
 done_when = """DOMSnapshot, the CSS domain, Storage, Emulation beyond the basics, Debugger, \
@@ -1028,7 +1088,11 @@ progress = [
 ]
 
   [[infra.items]]
-  name = "Domains beyond part 1"
+  name = "DOMSnapshot (GH #503); the commands that Playwright and Puppeteer send (GH #1001); boxes, points and touch input (GH #719, #720); blocked URLs and the time zone (GH #706, #718)"
+  status = "done"
+
+  [[infra.items]]
+  name = "0.3: the rest of the CSS domain (GH #504), DOMStorage (GH #714), Tracing with MCP's trace tools (GH #415), the Debugger of a worker (GH #1234), targets and sessions for each worker (GH #48), Page.stopLoading (GH #50), Audits.issueAdded and Inspector.targetCrashed (GH #49)"
   status = "todo"
 
 [[infra]]
@@ -1315,11 +1379,11 @@ progress = []
 
 [[infra]]
 id = "webauthn"
-title = "Web Authentication L3 with virtual authenticators (0.1)"
+title = "Web Authentication L3 with virtual authenticators (0.1; the rest 0.3 and 0.4)"
 why = """MCP's configure_webauthn needs it, and all three browsers ship WebAuthn. Lane webauthn1 (merged \
 2026-11-28) built the client ceremonies, the authenticator model, per-tab virtual authenticators, the CDP \
 WebAuthn domain and WebDriver's extension; webauthn/ is in the worklist (54 files, 426/435)."""
-done_when = """webauthn/ passes except ruled subtests and those tracked in 0.2 issues (GH #475); MCP configure_webauthn \
+done_when = """webauthn/ passes except ruled subtests and those tracked in issues (GH #475); MCP configure_webauthn \
 matches chrome-devtools-mcp."""
 progress = [
   "d30130ee5 (2026-11-28) - client ceremonies, the authenticator model, per-tab virtual authenticators, the CDP WebAuthn domain and WebDriver's extension (lane webauthn1)",
@@ -1336,9 +1400,13 @@ progress = [
   status = "done"
 
   [[infra.items]]
-  name = "0.2 (GH #474, #476): Extensions not yet supported: appid/appidExclude, hmacCreateSecret, credProtect, payment (SPC); the platform authenticator path"
+  name = "0.3 (GH #474): extensions not yet supported: appid/appidExclude, hmacCreateSecret, credProtect, payment (SPC)"
   status = "todo"
 
   [[infra.items]]
-  name = "After 0.1 unless w3c/webauthn#2291 merges first (integrator ruling 2026-11-28; GH #477): uiMode immediate: revisit when w3c/webauthn#2291 merges"
+  name = "0.4 (GH #476): the authenticator of the system, through the platform protocol"
+  status = "todo"
+
+  [[infra.items]]
+  name = "0.4 (GH #477; integrator ruling 2026-11-28): uiMode immediate, when w3c/webauthn#2291 merges"
   status = "todo"
