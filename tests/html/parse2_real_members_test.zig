@@ -21,6 +21,12 @@ const helper_script =
     \\globalThis.bytesOf = (chunk) => { const bytes = new Uint8Array(chunk.byteLength); chunk.copyTo(bytes); return bytes.join(); };
     \\globalThis.video = (more) => new EncodedVideoChunk({ type: 'key', timestamp: 1, data: new Uint8Array([1, 2, 3]), ...more });
     \\globalThis.audio = (more) => new EncodedAudioChunk({ type: 'key', timestamp: 1, data: new Uint8Array([1, 2, 3]), ...more });
+    \\globalThis.record = (recordType, data, more) => new NDEFRecord({ recordType, data, ...more });
+    \\globalThis.shown = (r) => [r.recordType, r.mediaType, r.id, r.encoding, r.lang, r.data && '<' + new TextDecoder().decode(r.data) + '>'].map(String).join(' ');
+    \\globalThis.inside = (recordType, records) => record(recordType, { records }).toRecords().map(shown).join('; ');
+    \\globalThis.refused = (f) => { try { f(); return 'made'; } catch (e) { return e.name; } };
+    \\globalThis.url = { recordType: 'url', data: 'https://w3.org' };
+    \\globalThis.nest = (n) => ({ records: [n === 0 ? { recordType: 'empty' } : { recordType: 'example.com:a', data: nest(n - 1) }] });
     \\globalThis.scroller = (style) => { document.body.innerHTML = `<div id=box style="${style}"><p>1</p></div>`; return { box: document.body.firstChild, p: document.querySelector('p') }; };
     \\globalThis.sourceOf = (subject, axis = 'block') => { const source = new ViewTimeline({ subject, axis }).source; return source === null ? 'null' : source.id || source.localName; };
 ;
@@ -128,6 +134,46 @@ const views = [_]Row{
     .{ "new ViewTimeline({ axis: 'x' })", "TypeError: Failed to construct 'ViewTimeline': The member 'subject' of ViewTimelineOptions is required." },
 };
 
+/// Web NFC's messages and records, as web-platform-tests has them, which Chrome for Android passes: no browser of a desk has the interfaces.
+const nfc = [_]Row{
+    .{ "shown(record('empty', 'a'))", "empty null null null null null" },
+    .{ "shown(record('text', 'H\\u00e4'))", "text null null utf-8 en <H\xc3\xa4>" },
+    .{ "shown(record('text', 'a', { id: 'x/y', lang: 'fr' }))", "text null x/y utf-8 fr <a>" },
+    .{ "(() => { document.documentElement.lang = 'de'; const r = shown(record('text', 'a')); document.documentElement.removeAttribute('lang'); return r; })()", "text null null utf-8 de <a>" },
+    .{ "shown(record('text', new Uint8Array([104, 0]).subarray(0, 1), { encoding: 'utf-16be' }))", "text null null utf-16be en <h>" },
+    .{ "shown(record('url', 'https://www.example.com/a b'))", "url null null null null <https://www.example.com/a b>" },
+    .{ "shown(record('absolute-url', 'https://example.com', { id: '' }))", "absolute-url null  null null <https://example.com>" },
+    .{ "shown(record('mime', new Uint8Array([97]).buffer, { mediaType: 'Text/Plain; a=B' }))", "mime text/plain;a=B null null null <a>" },
+    .{ "shown(record('mime', new Uint8Array([97]), { mediaType: 'none' }))", "mime application/octet-stream null null null <a>" },
+    .{ "shown(record('unknown', new Uint8Array([97])))", "unknown null null null null <a>" },
+    .{ "shown(record('foo.eXamPle.com:bAr*-', new Uint8Array([97])))", "foo.eXamPle.com:bAr*- null null null null <a>" },
+    .{ "shown(record('a'.repeat(251) + ':xyz', new Uint8Array([97]))).length", "278" },
+    // What is in a record: as bytes of the tag, and read back.
+    .{ "inside('example.com:a', [{ recordType: 'text', data: 'b', id: 'i' }, { recordType: 'empty' }, { recordType: 'url', data: 'https://www.example.com/' }, { recordType: 'mime', data: new Uint8Array([99]), mediaType: 'image/gif' }])", "text null i utf-8 en <b>; empty null null null null null; url null null null null <https://www.example.com/>; mime image/gif null null null <c>" },
+    .{ "inside('example.com:a', [{ recordType: 'absolute-url', data: 'tel:1' }, { recordType: 'unknown', data: new Uint8Array([100]) }, { recordType: 'h\\u00e5ndv\\u00e6rker.dk:x', data: new Uint8Array([101]) }, { recordType: ':l', data: new Uint8Array([102]) }])", "absolute-url null null null null <tel:1>; unknown null null null null <d>; h\xc3\xa5ndv\xc3\xa6rker.dk:x null null null null <e>; :l null null null null <f>" },
+    .{ "inside('example.com:a', [{ recordType: 'text', data: 'x'.repeat(300) }]).length", "326" },
+    .{ "shown(record('example.com:a', { records: [{ recordType: ':l', data: { records: [{ recordType: 'text', data: 'z' }] } }] }).toRecords()[0].toRecords()[0])", "text null null utf-8 en <z>" },
+    // A smart poster has its URL first, whatever it was given first.
+    .{ "inside('smart-poster', [{ recordType: 'text', data: 'title' }, { recordType: ':act', data: new Uint8Array([97]) }, { recordType: 'url', data: 'https://w3.org' }])", "url null null null null <https://w3.org/>; text null null utf-8 en <title>; :act null null null null <a>" },
+    .{ "['', 'a', 'abcd'].map((bytes) => record('example.com:a', new TextEncoder().encode(bytes)).toRecords()).join()", ",," },
+    .{ "(() => { const r = record('text', 'a'); return (r.data === r.data) + ' ' + (r.data instanceof DataView); })()", "true true" },
+    .{ "(() => { const r = record('example.com:a', { records: [{ recordType: 'text', data: 'b' }] }); new Uint8Array(r.data.buffer).fill(0); return r.toRecords(); })()", "null" },
+    // A message has its records, and an event of the reader its message.
+    .{ "(() => { const m = new NDEFMessage({ records: [{ recordType: 'text', data: 'a' }] }); return [Object.isFrozen(m.records), m.records === m.records, shown(m.records[0]), m.records[0] instanceof NDEFRecord].join(); })()", "true,true,text null null utf-8 en <a>,true" },
+    .{ "new NDEFReadingEvent('reading', { message: { records: [{ recordType: 'text', data: 'a' }] } }).message.records.map(shown).join()", "text null null utf-8 en <a>" },
+    // What no tag could have.
+    .{ "[() => record('empty', '', { id: 'a' }), () => record('text', 'a', { mediaType: 'text/plain' }), () => record('url', 'https://a', { mediaType: 'text/plain' }), () => record('mime', 'a'), () => record('unknown', 'a'), () => record('text', 5), () => record('text'), () => record('text', 'a', { encoding: 'utf-16' }), () => record('text', new Uint8Array(1), { encoding: 'latin1' })].map(refused).join()", "TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError" },
+    .{ "['TeXt', 'xyz', ':xyz', 'example.com:', 'example.com:x[', 'example.com:hell\\u00f6', 'a'.repeat(252) + ':xyz'].map((type) => refused(() => record(type, new Uint8Array(1)))).join()", "TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError" },
+    .{ "[':hell\\u00f6', ':' + 'a'.repeat(256), 'xyz', ':Xyz', ':-xyz'].map((recordType) => refused(() => inside('example.com:a', [{ recordType, data: new Uint8Array(1) }]))).join()", "TypeError,TypeError,TypeError,TypeError,TypeError" },
+    .{ "['a', new Uint8Array(1), {}, { records: [] }, { records: [{ recordType: 'text', data: 'a' }] }, { records: [url, url] }, { records: [url, { recordType: ':s', data: new Uint8Array(1) }] }, { records: [url, { recordType: ':t', data: new Uint8Array(1) }, { recordType: ':t', data: new Uint8Array(1) }] }].map((data) => refused(() => record('smart-poster', data))).join()", "TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError" },
+    .{ "[() => record('url', 'no'), () => record('absolute-url', 'no'), () => record('text', 'a', { lang: 'a'.repeat(64) })].map(refused).join()", "SyntaxError,SyntaxError,SyntaxError" },
+    .{ "['empty', 'text', 'url'].map((type) => refused(() => record(type, 'https://a').toRecords())).join()", "NotSupportedError,NotSupportedError,NotSupportedError" },
+    .{ "record('xyz', new Uint8Array(1))", "TypeError: Failed to construct 'NDEFRecord': 'xyz' is not a valid record type." },
+    // Thirty-two messages in one another, and no more.
+    .{ "new NDEFMessage(nest(31)).records.length + ' ' + refused(() => new NDEFMessage(nest(32)))", "1 TypeError" },
+    .{ "(() => { const r = { recordType: 'example.com:a' }; r.data = { records: [r] }; return refused(() => new NDEFMessage(r.data)); })()", "TypeError" },
+};
+
 const bluetooth = [_]Row{
     .{ "(() => { const f = new BluetoothLEScanFilter({ name: 'a', namePrefix: '' }); return f.name + '|' + f.namePrefix; })()", "a|" },
     .{ "new BluetoothLEScanFilter({ namePrefix: 'b' }).name", "null" },
@@ -176,6 +222,10 @@ fn timelinesOfAView() !void {
     try expectRows(&views);
 }
 
+fn webNFC() !void {
+    try expectRows(&nfc);
+}
+
 fn bluetoothFilter() !void {
     try expectRows(&bluetooth);
 }
@@ -198,6 +248,10 @@ test "parse2_real_members: the timeline of a scroll or a pointer has a source an
 
 test "parse2_real_members: the timeline of a view has a subject, and what that scrolls with" {
     try helpers.onFreshThread(timelinesOfAView);
+}
+
+test "parse2_real_members: a message of Web NFC and its records have what they were made with, and what is in them" {
+    try helpers.onFreshThread(webNFC);
 }
 
 test "parse2_real_members: a Bluetooth scan's filter has the names it was made with" {
