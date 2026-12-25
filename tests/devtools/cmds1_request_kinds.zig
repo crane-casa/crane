@@ -91,7 +91,7 @@ pub const navigations = [_]struct { []const u8, []const u8 }{
     .{ "location", "location.href = '$'" },
     .{ "link", "Object.assign(document.body.appendChild(document.createElement('a')), { href: '$', textContent: 'x' }).click()" },
     .{ "form", "Object.assign(document.body.appendChild(document.createElement('form')), { action: '$', method: 'post' }).submit()" },
-    .{ "refresh", "Object.assign(document.head.appendChild(document.createElement('meta')), { httpEquiv: 'refresh', content: '0;url=$' })" },
+    .{ "refresh", "document.head.append(Object.assign(document.createElement('meta'), { httpEquiv: 'refresh', content: '0;url=$' }))" },
 };
 
 /// Its kinds' names, in their order.
