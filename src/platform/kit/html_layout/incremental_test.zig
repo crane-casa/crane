@@ -2780,6 +2780,38 @@ test "what the source had no style of when its level was made has a box as soon 
     try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
 }
 
+test "a foreignObject that left its drawing and came back has another box there: what was said of what is in it while it was elsewhere was said of no box (GitHub #1366, #1117)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    f.tree.draws = true;
+    _, const body = try test_tree.page(&f.tree);
+    // (A document with a size container: what a node left in another place is of no use there.)
+    _ = try f.tree.element(body, "div", sizeContainer(200));
+    const drawing = try f.tree.element(body, "svg", test_tree.block());
+    f.tree.at(drawing).namespace = .svg;
+    const shown = try f.tree.element(drawing, "foreignObject", test_tree.block());
+    f.tree.at(shown).foreign = .{ .width = 100, .height = 50, .matrix = .{ .a = 1, .b = 0, .c = 0, .d = 1, .e = 0, .f = 0 } };
+    const inside = try f.tree.element(shown, "div", test_tree.contents());
+    const group = try f.tree.element(body, "g", test_tree.block());
+    try f.start();
+    try f.expectWhole();
+    f.tree.at(inside).style = test_tree.block();
+    f.restyled(inside);
+    // It goes into an element that comes to the drawing, and has its box where it was until the report of its leaving is read.
+    f.tree.remove(shown);
+    f.removed(drawing, shown);
+    try f.tree.insertBefore(group, shown, 0);
+    f.inserted(group, shown);
+    f.tree.remove(group);
+    f.removed(body, group);
+    try f.tree.insertBefore(drawing, group, 0);
+    f.inserted(drawing, group);
+    try f.expectWhole();
+    try testing.expect(f.doc().tree.of(.{ .id = inside }) != null);
+    try testing.expectEqual(@as(f64, 100), (try f.rect(inside)).width);
+    try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
+}
+
 test "a details element that was display: contents elsewhere and is in a select now: what leaves it has the select's labels measured again (GitHub #1050)" {
     var f = try Fixture.init();
     defer f.deinit();
