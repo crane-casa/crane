@@ -746,6 +746,9 @@ pub const FetchJob = struct {
                 .reload => self.request.cache_mode = .reload,
             }
         };
+        if (self.depth == 0) if (o.bypass_service_worker) |bypasses| {
+            if (bypasses(o.context, self.request)) self.request.service_workers_mode = .none;
+        };
         const will_send = o.will_send_request orelse return;
         const id = will_send(o.context, self.request);
         if (self.request.request_id == 0) self.request.request_id = id;
