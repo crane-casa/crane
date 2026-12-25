@@ -46,6 +46,38 @@ pub fn sameOrigin(allocator: Allocator, a: []const u8, b: []const u8) !bool {
     return std.mem.eql(u8, origin_a, origin_b);
 }
 
+/// Whether the serialized `url`'s origin is the serialized `origin`: scheme,
+/// host and port, a default port (80 for http, 443 for https) equal to none.
+/// Neither is parsed, and nothing allocated: for the caches, whose keys a URL
+/// parser wrote.
+pub fn serializedUrlIsOf(url: []const u8, origin: []const u8) bool {
+    const a = originParts(url) orelse return false;
+    const b = originParts(origin) orelse return false;
+    return std.ascii.eqlIgnoreCase(a.scheme, b.scheme) and std.ascii.eqlIgnoreCase(a.host, b.host) and a.port == b.port;
+}
+
+const OriginParts = struct { scheme: []const u8, host: []const u8, port: u16 };
+
+fn originParts(url: []const u8) ?OriginParts {
+    const sep = std.mem.indexOf(u8, url, "://") orelse return null;
+    const scheme = url[0..sep];
+    const rest = url[sep + 3 ..];
+    const end = std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len;
+    var authority = rest[0..end];
+    if (std.mem.lastIndexOfScalar(u8, authority, '@')) |at| authority = authority[at + 1 ..];
+    var host = authority;
+    var port: u16 = if (std.ascii.eqlIgnoreCase(scheme, "https")) 443 else if (std.ascii.eqlIgnoreCase(scheme, "http")) 80 else 0;
+    // A port follows the last colon that is past an IPv6 literal's bracket.
+    if (std.mem.lastIndexOfScalar(u8, authority, ':')) |colon| {
+        const bracket = std.mem.lastIndexOfScalar(u8, authority, ']');
+        if (bracket == null or colon > bracket.?) {
+            host = authority[0..colon];
+            port = std.fmt.parseInt(u16, authority[colon + 1 ..], 10) catch return null;
+        }
+    }
+    return .{ .scheme = scheme, .host = host, .port = port };
+}
+
 test "a URL's origin, serialized" {
     const allocator = std.testing.allocator;
     const cases = [_][2][]const u8{

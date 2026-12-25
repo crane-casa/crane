@@ -2405,7 +2405,9 @@ pub const LayoutStyle = extern struct {
 };
 
 /// A replaced element's natural dimensions (CSS Images 3 5.1): a decoded
-/// image's, a video's; each may be missing. `ratio` 0: none.
+/// image's, a video's; each may be missing. `ratio` 0: none. A drawing with a
+/// `viewBox` has a ratio and may have no size: it is as wide as its place, and
+/// takes no room of one that is as wide as what is in it (GitHub #1277).
 pub const NaturalSize = extern struct {
     has_width: bool = false,
     has_height: bool = false,
@@ -3517,6 +3519,24 @@ pub const DecodedImage = extern struct {
     /// transparent black. False for a complete decode, and whenever a
     /// platform cannot tell.
     empty: bool,
+
+    /// Memory for `len` bytes of pixels, with nothing written to it: a
+    /// photograph's is megabytes, which `Allocator.alloc` and `free` each fill
+    /// once in a build that checks. A decoder clears what it does not reach.
+    pub fn allocPixels(allocator: std.mem.Allocator, len: usize) error{OutOfMemory}![]u8 {
+        if (len == 0) return &.{};
+        return (allocator.rawAlloc(len, .of(u8), @returnAddress()) orelse return error.OutOfMemory)[0..len];
+    }
+
+    /// `pixels`, a decode's or `allocPixels`' own, back to their allocator.
+    pub fn freePixels(allocator: std.mem.Allocator, pixels: []u8) void {
+        if (pixels.len != 0) allocator.rawFree(pixels, .of(u8), @returnAddress());
+    }
+
+    /// The image's pixels, back to the allocator that it was decoded with.
+    pub fn free(self: DecodedImage, allocator: std.mem.Allocator) void {
+        freePixels(allocator, @constCast(self.pixels.slice()));
+    }
 };
 
 /// Why a decode failed. Every one leaves HTML's image "broken".
@@ -3561,6 +3581,11 @@ pub inline fn decodeImage(allocator: std.mem.Allocator, mime: Str, bytes: Bytes,
 pub const ImageMetadata = extern struct {
     width: u32,
     height: u32,
+    /// The file gives no size of its own - an SVG with neither a `width` nor a `height` (GitHub #1277) - and the two are the default ones,
+    /// 300 by 150 CSS pixels held to `ratio`. A layout makes such a picture as wide as its place (CSS 2 10.3.2), and no density divides it.
+    sizeless: bool = false,
+    /// ... and the ratio of width and height that it has all the same, its `viewBox`'s; 0 with none, and for every other picture.
+    ratio: f64 = 0,
 };
 
 /// The header of one image resource, without its pixels: what HTML's image
@@ -3574,7 +3599,7 @@ pub const ImageMetadata = extern struct {
 /// metadata_decoder_ and checks IsSizeAvailable) [ruling imgdecode1-1].
 /// The contract that makes the two interchangeable: it fails exactly when
 /// `decodeImage` on the same arguments would fail - with the same error,
-/// OutOfMemory aside - and otherwise its size is `decodeImage`'s. Header
+/// OutOfMemory aside - and otherwise its width and height are `decodeImage`'s. Header
 /// only: no pixel memory is allocated. `bytes` is BORROWED. Stateless,
 /// synchronous, any thread. Guard image_decoding first.
 pub inline fn decodeImageMetadata(mime: Str, bytes: Bytes, limits: ImageLimits) ImageError!ImageMetadata {

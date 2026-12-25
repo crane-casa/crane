@@ -208,24 +208,20 @@ pub const AttributeWrite = struct {
 /// A selection as a step keeps it.
 fn snapshotSelection(selection: *Instance, out: *history.Selection) void {
     out.release();
-    const anchor = (interfaces.Selection.get_anchorNode(selection) catch null) orelse return;
-    const focus = (interfaces.Selection.get_focusNode(selection) catch null) orelse return;
-    out.anchor.node.set(anchor);
-    out.anchor.offset = interfaces.Selection.get_anchorOffset(selection) catch 0;
-    out.focus.node.set(focus);
-    out.focus.offset = interfaces.Selection.get_focusOffset(selection) catch 0;
+    const ends = dom.selection.endsOf(selection) orelse return;
+    out.anchor.node.set(ends.anchor.node);
+    out.anchor.offset = ends.anchor.offset;
+    out.focus.node.set(ends.focus.node);
+    out.focus.offset = ends.focus.offset;
     out.present = true;
 }
 
 /// Whether `selection` is where `recorded` says.
 fn selectionIs(selection: *Instance, recorded: *const history.Selection) bool {
-    const anchor = interfaces.Selection.get_anchorNode(selection) catch return false;
-    if (!recorded.present) return anchor == null;
-    if (anchor == null or anchor.? != recorded.anchor.node.hold.get()) return false;
-    const focus = (interfaces.Selection.get_focusNode(selection) catch return false) orelse return false;
-    if (focus != recorded.focus.node.hold.get()) return false;
-    return (interfaces.Selection.get_anchorOffset(selection) catch return false) == recorded.anchor.offset and
-        (interfaces.Selection.get_focusOffset(selection) catch return false) == recorded.focus.offset;
+    const ends = dom.selection.endsOf(selection) orelse return !recorded.present;
+    if (!recorded.present) return false;
+    return ends.anchor.node == recorded.anchor.node.hold.get() and ends.anchor.offset == recorded.anchor.offset and
+        ends.focus.node == recorded.focus.node.hold.get() and ends.focus.offset == recorded.focus.offset;
 }
 
 /// The commands Blink runs as TypingCommands, whose steps merge.
@@ -571,7 +567,7 @@ fn restoreSelection(document: *Instance, recorded: *const history.Selection) voi
         if (anchor != null and focus != null and isConnected(anchor.?) and isConnected(focus.?) and
             (common.nodeLength(anchor.?) catch 0) >= recorded.anchor.offset and (common.nodeLength(focus.?) catch 0) >= recorded.focus.offset)
         {
-            interfaces.Selection.call_setBaseAndExtent(selection, anchor.?, recorded.anchor.offset, focus.?, recorded.focus.offset) catch {};
+            dom.selection.setEnds(selection, .{ .node = anchor.?, .offset = recorded.anchor.offset }, .{ .node = focus.?, .offset = recorded.focus.offset }) catch {};
             return;
         }
     }

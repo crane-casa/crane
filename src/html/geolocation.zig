@@ -1216,22 +1216,6 @@ fn cloneCallback(realm: runtime.Context, cb: engine.CallbackFunction) !engine.Ca
     return .{ .function = retained, .context = cb.context };
 }
 
-fn reportCallbackException(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
-    const window_realm: runtime.Context = @ptrCast(@alignCast(host orelse return));
-    const realm = info.realm orelse window_realm;
-    const record = realm.getRealm() orelse return;
-    const global: *Instance = @ptrCast(@alignCast(record.global_object orelse return));
-    const extracted: runtime.ErrorInfo = .{
-        .message = info.message,
-        .filename = info.filename,
-        .lineno = info.lineno,
-        .colno = info.colno,
-        .error_value = if (info.error_value == .undefined) null else info.error_value,
-        .muted = info.muted,
-    };
-    _ = report_exception.reportErrorInfo(global, &extracted, .{});
-}
-
 const ErrorTask = struct {
     allocator: std.mem.Allocator,
     realm: runtime.Context,
@@ -1291,7 +1275,7 @@ const ErrorTask = struct {
             &self.callback,
             .undefined,
             .{ .positionError = err_obj },
-            .{ .report = .{ .report = reportCallbackException, .host = exec_realm } },
+            .{ .report = report_exception.realmReporter(exec_realm) },
             self.allocator,
         ) catch return;
         switch (returned) {
@@ -1434,7 +1418,7 @@ const SuccessTask = struct {
             &self.callback,
             .undefined,
             .{ .position = pos },
-            .{ .report = .{ .report = reportCallbackException, .host = realm } },
+            .{ .report = report_exception.realmReporter(realm) },
             self.allocator,
         ) catch return;
         switch (returned) {

@@ -1035,11 +1035,11 @@ pub const Midway = struct {
             const width: ?f64 = if (given_width) |w| @max(0, w - frame_h) else if (stretched != null) style_mod.clamp(style, fill, style.min_width, style.max_width, cb_width, extra_h) else null;
             const height: ?f64 = if (given_height) |h| @max(0, h - frame_v) else if (placed_height) |h| style_mod.clamp(style, h, style.min_height, style.max_height, available.height, extra_v) else null;
             const size = if (style != box.style)
-                sizeAsStretched(box, style, own, .{ cb_width, available.height }, .{ extra_h, extra_v }, mode, .{ width, height })
+                sizeAsStretched(box, style, own, .{ cb_width, available.height }, .{ extra_h, extra_v }, fill, .{ width, height })
             else if (width == null and height == null)
-                replaced.contentSize(box, own, cb_width, available.height, extra_h, extra_v, mode == .normal)
+                replaced.contentSize(box, own, cb_width, available.height, extra_h, extra_v, fill)
             else
-                replaced.sizeOfItem(box, own, cb_width, available.height, extra_h, extra_v, width, height);
+                replaced.sizeOfItem(box, own, cb_width, available.height, extra_h, extra_v, width, height, fill);
             content_width = size[0];
             replaced_height = size[1];
         } else if (given_width) |w| {
@@ -1425,11 +1425,11 @@ noinline fn stretchedStyle(ctx: *Context, index: Index, available: *const Availa
 }
 
 /// The size of replaced box `box` as if its style were `style` (`stretchedStyle`).
-noinline fn sizeAsStretched(box: *const Box, style: *const LayoutStyle, natural: ?platform.NaturalSize, basis: struct { f64, ?f64 }, extra: [2]f64, mode: WidthMode, given: [2]?f64) [2]f64 {
+noinline fn sizeAsStretched(box: *const Box, style: *const LayoutStyle, natural: ?platform.NaturalSize, basis: struct { f64, ?f64 }, extra: [2]f64, fill: f64, given: [2]?f64) [2]f64 {
     var as = box.*;
     as.style = style;
-    if (given[0] == null and given[1] == null) return replaced.contentSize(&as, natural, basis[0], basis[1], extra[0], extra[1], mode == .normal);
-    return replaced.sizeOfItem(&as, natural, basis[0], basis[1], extra[0], extra[1], given[0], given[1]);
+    if (given[0] == null and given[1] == null) return replaced.contentSize(&as, natural, basis[0], basis[1], extra[0], extra[1], fill);
+    return replaced.sizeOfItem(&as, natural, basis[0], basis[1], extra[0], extra[1], given[0], given[1], fill);
 }
 
 /// Whether what is around box `index` says how high it is in a way that no cache knows: its
@@ -1931,7 +1931,10 @@ fn leastWidth(ctx: *Context, child: Index, available: *const Available) Allocato
         // (As wide as there is room for it, wherever that is.)
         if (style.width.kind == .stretch) return frame;
         const own = try ctx.tree.naturalOf(ctx.reader, child);
-        return frame + replaced.contentSize(box, own, available.width, available.height, extra_h, extra_v, true)[0];
+        // (One with a ratio and no size fits wherever there is room for its frame, as a block
+        // whose width is automatic, and is as wide as that room. So it is in Chrome 160; in
+        // Firefox 162 it is below the floats, as wide as what it is in.)
+        return frame + replaced.contentSize(box, own, available.width, available.height, extra_h, extra_v, 0)[0];
     }
     const height: ?f64 = if (style_mod.contentSize(style, style.height, available.height, extra_v)) |h| style_mod.clamp(style, h, style.min_height, style.max_height, available.height, extra_v) else null;
     const own = style_mod.contentSize(style, style.width, available.width, extra_h);
@@ -2372,8 +2375,8 @@ noinline fn intrinsicOfItself(ctx: *Context, index: Index, out: *Intrinsic) Allo
         // (One that is stretched has its width of that.)
         const given = if (flex.isStretched(ctx.tree, index)) definiteHeight(ctx, index) else null;
         out.* = .{
-            .min = replaced.sizeOfItem(box, own, 0, around, extra_h, extra_v, null, given)[0],
-            .max = replaced.sizeOfItem(box, own, null, around, extra_h, extra_v, null, given)[0],
+            .min = replaced.sizeOfItem(box, own, 0, around, extra_h, extra_v, null, given, null)[0],
+            .max = replaced.sizeOfItem(box, own, null, around, extra_h, extra_v, null, given, null)[0],
         };
         return true;
     }

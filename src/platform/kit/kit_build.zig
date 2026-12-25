@@ -567,7 +567,7 @@ pub const Modules = struct {
 pub const Tested = struct { name: []const u8, module: *std.Build.Module };
 
 /// The kit parts with test blocks of their own (`Modules.tested`).
-const tested_parts = [_][]const u8{ "sfnt", "inflate", "media_decoding", "posix", "image_encoding", "html_layout" };
+const tested_parts = [_][]const u8{ "sfnt", "inflate", "media_decoding", "posix", "image_encoding", "html_layout", "image_codecs" };
 
 pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, prepare: ?PrepareC, request: ModulesRequest) Modules {
     // The kit: one module per part, each importing the facade for its types;

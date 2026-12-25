@@ -1198,30 +1198,9 @@ fn invokeCallback(observer: *runtime.Instance, internal: *InternalState) !void {
     const returned = try callbacks.call.IntersectionObserverCallback.invoke(realm, &callback, .{ .value = .{ .instance = observer } }, .{
         .entries = queue,
         .observer = observer,
-    }, .{ .report = .{ .report = reportException, .host = realm } }, allocator);
+    }, .{ .report = @import("html").report_exception.realmReporter(realm) }, allocator);
     switch (returned) {
         .normal => |held| held.release(allocator),
         .throw => |thrown| thrown.release(),
     }
-}
-
-/// HTML "report an exception" for the global of the realm the engine names -
-/// the callback's associated realm - or else the observer's (`host`).
-fn reportException(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
-    const observer_realm: runtime.Context = @ptrCast(@alignCast(host orelse return));
-    const realm = info.realm orelse observer_realm;
-    const record = realm.getRealm() orelse return;
-    const global: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return));
-    // Step 2's error information is the engine's, extracted where the
-    // exception was thrown: a thrown value that is not an Error carries no
-    // position of its own to extract it from again.
-    const extracted: runtime.ErrorInfo = .{
-        .message = info.message,
-        .filename = info.filename,
-        .lineno = info.lineno,
-        .colno = info.colno,
-        .error_value = if (info.error_value == .undefined) null else info.error_value,
-        .muted = info.muted,
-    };
-    _ = @import("html").report_exception.reportErrorInfo(global, &extracted, .{});
 }

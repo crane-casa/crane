@@ -646,7 +646,7 @@ pub fn deleteWordByKey(target: *Instance, forward: bool) void {
     const original = (edit.rangeStart() catch return) orelse return;
     const was_collapsed = edit.rangeCollapsed() catch return;
     if (was_collapsed) {
-        interfaces.Selection.call_modify(edit.selection, webidl.Opt(runtime.DOMString).passed(runtime.DOMString.initInterned("extend")), webidl.Opt(runtime.DOMString).passed(runtime.DOMString.initInterned(if (forward) "forward" else "backward")), webidl.Opt(runtime.DOMString).passed(runtime.DOMString.initInterned("word"))) catch return;
+        dom.selection.modify(edit.selection, true, forward, "word") catch return;
         // No word in that direction: nothing to delete.
         if (edit.rangeCollapsed() catch true) return;
     }
