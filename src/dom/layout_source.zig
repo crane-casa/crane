@@ -1275,8 +1275,9 @@ fn editingRoot(element: *runtime.Instance) bool {
     return !html_pseudo_classes.matches(a11y.instance(parent) orelse return true, .read_write);
 }
 
-/// An image's decoded size (HTML "check the usability of the image
-/// argument": a good image is fully decoded); none otherwise.
+/// An image's natural size, where it is usable; none otherwise. No picture is
+/// decoded for it (GitHub #1175: the first layout of a page decoded all of its
+/// pictures, on the thread that runs script).
 fn naturalSize(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.NaturalSize {
     const resolved = sourceOf(context).resolveRead(id) orelse return .{};
     if (resolved.pseudo != .none) return .{};
@@ -1302,10 +1303,8 @@ fn naturalSize(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Natur
         return .{ .has_width = true, .has_height = true, .width = @floatFromInt(size[0]), .height = @floatFromInt(size[1]) };
     }
     if (!std.mem.eql(u8, data.localName(), "img")) return .{};
-    return switch (image_sources.imageUsability(resolved.node)) {
-        .good => |source| .{ .has_width = true, .has_height = true, .width = @floatFromInt(source.width), .height = @floatFromInt(source.height) },
-        else => .{},
-    };
+    const width, const height = image_sources.imageSize(resolved.node) orelse return .{};
+    return .{ .has_width = true, .has_height = true, .width = @floatFromInt(width), .height = @floatFromInt(height) };
 }
 
 /// SVG 2 8.6, "Intrinsic sizing properties of SVG content", of the outermost svg element of a drawing: its `width` and `height` where they are

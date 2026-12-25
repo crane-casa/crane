@@ -13,12 +13,19 @@ unmodified; this directory contains only Crane's adapters and licence texts.
 
 This software is based in part on the work of the Independent JPEG Group.
 
-JPEG uses libjpeg-turbo's scalar C decoder on every target. No assembler,
-CPU-detection global, system libjpeg, or native-code test corpus is required.
-All sample-precision variants are compiled; static linking discards unused
-encoder objects. The C adapter scopes its error manager, suspension source,
-progress monitor, scanline and decoder to one call. It retains completed rows
-and leaves unreached pixels transparent on truncated input. Its design follows
+JPEG uses libjpeg-turbo's C decoder on every target, and Crane's own vector code
+where the library's interface for it asks (`jpeg_vectors.c`, `jpeg_kernels.zig`):
+the inverse transform of a block, the colour samples brought to the picture's
+size, and the conversion to RGBA. They are Zig, so no target needs an assembler,
+and give the samples that the library's own vector code gives. On x86-64 they are
+compiled twice, for every processor and for those with AVX2, and the processor is
+asked once a picture; there is no CPU-detection global. No system libjpeg or
+native-code test corpus is required. All sample-precision variants are compiled;
+static linking discards unused encoder objects. The C adapter scopes its error
+manager, suspension source, progress monitor, scanline and decoder to one call.
+The library writes a picture's rows where its pixels will stand. The adapter
+retains completed rows and leaves unreached pixels transparent on truncated
+input. Its design follows
 [Blink's JPEGImageReader and OutputRows](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/platform/image-decoders/jpeg/jpeg_image_decoder.cc),
 independently implemented. No browser source is copied.
 
