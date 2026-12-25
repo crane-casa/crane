@@ -106,7 +106,11 @@ pub const Level = union(enum) {
     /// table's `rows`), so that its live bit is clear on every other node, or in a block of its own
     /// (a button's validity), so that its pointer to one is null.
     nothing_until_made,
-    /// The same, and a state that was made is ended by this, the level's own teardown, with nothing of the chain beside it, where
+    /// The same, and a state that was made can keep what its Browser's figure (runtime.BrowserScope.dom_memory) has beside the
+    /// node and loses with it: an img's picture that nothing else holds. This says how many bytes, of a node whose tree is
+    /// weighed (dom.tree_teardown `measureUpTo`): inside the collector's pause, so it reads and does nothing else.
+    counted_when_made: *const fn (instance: *const runtime.Instance) usize,
+    /// As `nothing_until_made`, and a state that was made is ended by this, the level's own teardown, with nothing of the chain beside it, where
     /// the engine has no part in it: false, and nothing done, where it has. A text that script gave a control, or that it checked
     /// one, is no reason to run the chain of a whole element.
     ended_by: *const fn (instance: *runtime.Instance) bool,
@@ -136,7 +140,7 @@ pub const Level = union(enum) {
     /// Whether a new node of the type has no state of the level's yet.
     pub fn madeLater(comptime self: Level) bool {
         return switch (self) {
-            .nothing_until_made, .ended_by, .contents => true,
+            .nothing_until_made, .counted_when_made, .ended_by, .contents => true,
             else => false,
         };
     }
@@ -157,6 +161,7 @@ pub const Level = union(enum) {
             var ends: ?*const fn (instance: *runtime.Instance) bool = null;
             var ends_live: u8 = 0;
             var contents: ContentsFields = .{};
+            var beside: ?*const fn (instance: *const runtime.Instance) usize = null;
             for (levels, shape.blocks, 0..) |level, block, i| {
                 if (block) |at| {
                     if (!level.madeLater()) return null;
@@ -164,6 +169,10 @@ pub const Level = union(enum) {
                 }
                 switch (level) {
                     .nothing, .nothing_until_made => {},
+                    .counted_when_made => |of| {
+                        if (beside != null) @compileError("dom.plain_teardown: two levels of one type each count what they keep beside the node");
+                        beside = of;
+                    },
                     .ended_by => |end| {
                         if (ends != null) @compileError("dom.plain_teardown: two levels of one type each end their own state");
                         ends = end;
@@ -208,6 +217,7 @@ pub const Level = union(enum) {
                 .ends = ends,
                 .ends_live = ends_live,
                 .contents = contents,
+                .beside = beside,
                 .flags = @bitCast(Flags{
                     .live = live,
                     .child_facts = if (what == .text) a_leaf else 0,
@@ -313,6 +323,8 @@ pub const Plain = struct {
     ends_live: u8,
     /// A template's (`Level.contents`), nothing of any other type.
     contents: ContentsFields,
+    /// What the node's figure has beside it (`Level.counted_when_made`), of a type that has such a level.
+    beside: ?*const fn (instance: *const runtime.Instance) usize,
     /// What the node's flag bytes read, under `flags_mask`. A shadow root's say that it has its host and is a detached tree of
     /// its document's, which no node is: so nothing that goes by itself, with its wrapper or its tree, is taken for one that may
     /// go (`plainOf`), while its host stands or once that has gone. Its host's end asks for it, and for more
