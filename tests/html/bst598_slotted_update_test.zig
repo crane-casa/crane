@@ -123,13 +123,14 @@ test "an update goes to each element that is slotted once, and to none where the
 }
 
 /// Slots in slots, hosts in what is slotted, what is hidden, handed down in a custom property or shown by a `details`. A round changes the styles of some elements
-/// and reads some; in one of three it moves elements as well, after which every style is looked at.
+/// and reads some; in one of three it moves elements as well, after which every style is looked at. Each page has some of the rules, for one may have an element
+/// told of a change that nobody would tell it of for another's sake: with a rule for `::slotted()` what is slotted hears of whatever its slot does.
 const random_page =
     \\{ let seed = @SEED@; const next = (n) => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % n; }, one = (list) => list[next(list.length)];
     \\const names = ['', 'a', 'b', 'c', 'd', 'e', 'f', 'g'], classes = () => one(names) + ' ' + one(names);
-    \\const rules = '.a { color: rgb(1, 2, 3) } .b { opacity: 0.5 } .c { --x: 1px } .d { width: var(--x) } .e { display: none } .f .a { color: rgb(9, 9, 9) } .a + .b { font-size: 17px } .g:first-child { letter-spacing: 1px } .b::before { content: "x" }';
-    \\document.head.innerHTML = '<style>.never { transition: color 1s } ' + rules + ' .f:has(.c) { color: rgb(8, 8, 8) }</style>';
-    \\const inner = '<style>' + rules + ' ::slotted(.d) { color: rgb(3, 3, 3) } :host(.c) { font-size: 11px } :host(.d) .a { color: rgb(4, 4, 4) } slot.f { color: rgb(7, 7, 7) }</style>';
+    \\const some = (rules) => rules.filter(() => next(2)).join(' '), rules = ['.a { color: rgb(1, 2, 3) }', '.b { opacity: 0.5 }', '.c { --x: 1px }', '.d { width: var(--x) }', '.e { display: none }', '.f .a { color: rgb(9, 9, 9) }', '.a + .b { font-size: 17px }', '.g:first-child { letter-spacing: 1px }', '.b::before { content: "x" }'];
+    \\document.head.innerHTML = '<style>.never { transition: color 1s } ' + some([...rules, '.f:has(.c) { color: rgb(8, 8, 8) }']) + '</style>';
+    \\const inner = '<style>' + some([...rules, '::slotted(.d) { color: rgb(3, 3, 3) }', ':host(.c) { font-size: 11px }', ':host(.d) .a { color: rgb(4, 4, 4) }', 'slot.f { color: rgb(7, 7, 7) }']) + '</style>';
     \\const roots = [], host = (e, html) => { const r = e.attachShadow({ mode: 'open' }); r.innerHTML = inner + html; roots.push(r); return r; };
     \\const light = '<div><p>x<i>y</i></p><b>z</b></div><b><u>w</u></b><details><summary>s</summary><i>t</i></details>';
     \\document.body.innerHTML = `<section>${light}<article>${light}</article></section><p>q</p><section>${light}</section>`;
