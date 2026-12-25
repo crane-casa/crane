@@ -103,7 +103,7 @@ pub const Before = struct {
     pub const object: Before = .{ .unit = .{ .class = .object } };
     pub const space: Before = .{ .unit = .{ .class = .sp }, .cp = ' ' };
 
-    /// Behind `last`, a letter or a digit of ASCII, that is not the first in a row of them.
+    /// Behind `last`, a letter or a digit of ASCII. (No rule asks what was before that.)
     pub fn alphanumeric(last: u8) Before {
         return .{ .unit = classes.of(last), .cp = last, .context = .{ .number = std.ascii.isDigit(last) } };
     }

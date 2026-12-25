@@ -20,11 +20,33 @@ pub const Kerning = struct {
     starts: []const u16 = &.{0},
     seconds: []const u16 = &.{},
     units: []const i16 = &.{},
-    /// The row of an ASCII character, and one more; 0 where it begins no pair.
-    ascii: [128]u8 = @splat(0),
+    /// The row of an ASCII character, by its byte, and one more; 0 where it begins no pair.
+    ascii: [256]u8 = @splat(0),
+    /// Which characters of ASCII end a pair of each row.
+    ascii_ends: []const [2]u64 = &.{},
+    /// The last of `firsts`.
+    last: u16 = 0,
 
-    /// What is added to the advance of `first` where `second` comes after it, in 1/2048 em.
-    pub fn between(self: *const Kerning, first: u21, second: u21) i16 {
+    /// What is added to the advance of `first` where `second` comes after it, in 1/2048 em. (Most letters begin no pair, and those that do make
+    /// one with few of a word's: a text asks this between any two of its letters.)
+    pub inline fn between(self: *const Kerning, first: u21, second: u21) i16 {
+        if (first < 0x80) {
+            const row = self.ascii[@intCast(first)];
+            if (row == 0 or second < 0x80 and !self.hasInAscii(row, @intCast(second))) return 0;
+        } else if (first > self.last) return 0;
+        return self.ofPair(first, second);
+    }
+
+    /// `between` for a letter whose row is `row` in `ascii`, and one of ASCII behind it.
+    pub inline fn inAscii(self: *const Kerning, row: u8, first: u8, second: u8) i16 {
+        return if (self.hasInAscii(row, second)) self.ofPair(first, second) else 0;
+    }
+
+    inline fn hasInAscii(self: *const Kerning, row: u8, second: u8) bool {
+        return self.ascii_ends[row - 1][@as(u1, @truncate(second >> 6))] >> @as(u6, @truncate(second)) & 1 != 0;
+    }
+
+    noinline fn ofPair(self: *const Kerning, first: u21, second: u21) i16 {
         const row = self.rowOf(first) orelse return 0;
         const start = self.starts[row];
         const at = find(self.seconds[start..self.starts[row + 1]], second) orelse return 0;
@@ -32,7 +54,7 @@ pub const Kerning = struct {
     }
 
     inline fn rowOf(self: *const Kerning, first: u21) ?usize {
-        if (first < 128) return if (self.ascii[first] == 0) null else self.ascii[first] - 1;
+        if (first < 128) return if (self.ascii[@intCast(first)] == 0) null else self.ascii[@intCast(first)] - 1;
         return self.rows[find(self.firsts, first) orelse return null];
     }
 
@@ -61,7 +83,8 @@ pub const Kerning = struct {
             var starts: [table.len + 1]u16 = undefined;
             var seconds: [pair_count]u16 = undefined;
             var units: [pair_count]i16 = undefined;
-            var ascii: [128]u8 = @splat(0);
+            var ascii: [256]u8 = @splat(0);
+            var ascii_ends: [table.len][2]u64 = @splat(@splat(0));
             var known = 0;
             var pair = 0;
             for (table, 0..) |row, i| {
@@ -84,6 +107,7 @@ pub const Kerning = struct {
                 while (its_seconds.nextCodepoint()) |cp| : (n += 1) {
                     if (n != 0 and seconds[pair - 1] >= cp) @compileError("the second letters of a pair are not in their order");
                     seconds[pair] = @intCast(cp);
+                    if (cp < 128) ascii_ends[i][cp >> 6] |= 1 << (cp & 63);
                     units[pair] = row[2][if (row[2].len == 1) 0 else n];
                     pair += 1;
                 }
@@ -95,7 +119,8 @@ pub const Kerning = struct {
             const final_starts = starts;
             const final_seconds = seconds;
             const final_units = units;
-            return .{ .firsts = &final_firsts, .rows = &final_rows, .starts = &final_starts, .seconds = &final_seconds, .units = &final_units, .ascii = ascii };
+            const final_ends = ascii_ends;
+            return .{ .firsts = &final_firsts, .rows = &final_rows, .starts = &final_starts, .seconds = &final_seconds, .units = &final_units, .ascii = ascii, .ascii_ends = &final_ends, .last = final_firsts[first_count - 1] };
         }
     }
 };

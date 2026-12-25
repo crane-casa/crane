@@ -175,6 +175,7 @@ const runtime_source =
     \\    if (cp < ascii.len) return ascii[cp];
     \\    // Most of a text that has them.
     \\    if (cp >= 0x4E00 and cp <= 0x9FFF) return .{ .class = .id, .east = true, .letter = true };
+    \\    if (cp >= 0x3000 and cp <= 0x30FF) return kana[cp - 0x3000];
     \\    if (cp >= 0xAC00 and cp <= 0xD7A3) return .{ .class = if ((cp - 0xAC00) % 28 == 0) .h2 else .h3, .east = true, .letter = true };
     \\    return find(cp);
     \\}
@@ -189,12 +190,16 @@ const runtime_source =
     \\    return @as(Range, @bitCast(ranges[from])).unit;
     \\}
     \\
-    \\const ascii: [0x80]Unit = blk: {
-    \\    @setEvalBranchQuota(10_000);
-    \\    var units: [0x80]Unit = undefined;
-    \\    for (&units, 0..) |*unit, cp| unit.* = find(cp);
-    \\    break :blk units;
-    \\};
+    \\const ascii: [0x80]Unit = unitsFrom(0, 0x80);
+    \\/// The two kanas, with the punctuation of Chinese and Japanese.
+    \\const kana: [0x100]Unit = unitsFrom(0x3000, 0x100);
+    \\
+    \\fn unitsFrom(comptime first: u21, comptime count: usize) [count]Unit {
+    \\    @setEvalBranchQuota(100 * count);
+    \\    var units: [count]Unit = undefined;
+    \\    for (&units, 0..) |*unit, i| unit.* = find(first + i);
+    \\    return units;
+    \\}
     \\
     \\/// Where another unit begins: that, above the 21 bits of its first code point.
     \\const ranges = [_]u32{

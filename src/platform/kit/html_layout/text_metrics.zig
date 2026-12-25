@@ -61,6 +61,16 @@ pub const Face = struct {
     kerning: *const font_kerning.Kerning = &.{},
     /// Every glyph is 1 em wide (Ahem).
     square: bool = false,
+    /// The advances of the letters and the digits of ASCII, by their bytes, and 0 for any other byte (`Reading.addWord`).
+    letters: [256]u16 = @splat(0),
+
+    fn of(comptime face: Face) Face {
+        var whole = face;
+        for (0..0x80) |byte| if (std.ascii.isAlphanumeric(byte)) {
+            whole.letters[byte] = face.advances[byte - 0x20];
+        };
+        return whole;
+    }
 };
 
 /// A face at a size: what a run is measured with.
@@ -138,35 +148,120 @@ pub const Font = struct {
     }
 
     fn widthOf(self: Font, text: []const u8, comptime spaces_pair: bool) f64 {
-        var units: i64 = 0;
-        var letters: usize = 0;
-        var spaces: usize = 0;
-        var before: u21 = 0;
+        var read: Reading = .{};
         var i: usize = 0;
         while (i < text.len) {
+            if (self.face.letters[text[i]] != 0) {
+                i = read.addWord(self.face, text, i);
+                continue;
+            }
             const cp = decoded(text, &i);
-            const own = unitsOf(self.face, cp);
-            if (own == 0) continue;
-            units += own;
-            if (spaces_pair or cp != ' ') units += self.face.kerning.between(before, cp);
-            letters += 1;
-            if (cp == ' ' or cp == 0xA0) spaces += 1;
-            before = if (!spaces_pair and cp == ' ') 0 else cp;
+            if (!spaces_pair and cp == ' ') read.before = 0;
+            read.add(self.face, cp);
+            if (!spaces_pair and cp == ' ') read.before = 0;
         }
-        return @as(f64, @floatFromInt(units)) * self.size / units_per_em + @as(f64, @floatFromInt(letters)) * self.letter_spacing + @as(f64, @floatFromInt(spaces)) * self.word_spacing;
+        return read.width(self);
+    }
+};
+
+/// What the letters of a text come to as they are read, one after the other: `Font.width` of them, for who goes over them anyway (inline.zig
+/// `Collector.text`).
+pub const Reading = struct {
+    /// Their advances, and what the face has between them, in 1/2048 em.
+    units: i64 = 0,
+    letters: u32 = 0,
+    spaces: u32 = 0,
+    /// The last one, which the next one may be a pair with; 0 for none.
+    before: u21 = 0,
+
+    pub inline fn add(self: *Reading, face: *const Face, cp: u21) void {
+        const own = unitsOf(face, cp);
+        // (What has no width of its own is no letter.)
+        if (own == 0) return;
+        self.units += @as(i64, own) + face.kerning.between(self.before, cp);
+        self.letters += 1;
+        self.spaces += @intFromBool(cp == ' ' or cp == 0xA0);
+        self.before = cp;
+    }
+
+    /// Reads the letters and digits of ASCII that begin at `from` in `text`: where they end. Most of a page's text is read here, so there is
+    /// nothing in the loop but the table of the advances, and that of the letters which begin a pair.
+    pub inline fn addWord(self: *Reading, face: *const Face, text: []const u8, from: usize) usize {
+        const kerning = face.kerning;
+        var last = text[from];
+        var units: i64 = @as(i64, face.letters[last]) + kerning.between(self.before, last);
+        var i = from + 1;
+        while (i < text.len) : (i += 1) {
+            const letter = text[i];
+            const own = face.letters[letter];
+            if (own == 0) break;
+            units += own;
+            const row = kerning.ascii[last];
+            if (row != 0) units += kerning.inAscii(row, last, letter);
+            last = letter;
+        }
+        self.units += units;
+        self.letters += @intCast(i - from);
+        self.before = last;
+        return i;
+    }
+
+    pub inline fn width(self: *const Reading, font: Font) f64 {
+        var all = @as(f64, @floatFromInt(self.units)) * font.size / units_per_em;
+        if (font.letter_spacing != 0) all += @as(f64, @floatFromInt(self.letters)) * font.letter_spacing;
+        if (self.spaces != 0) all += @as(f64, @floatFromInt(self.spaces)) * font.word_spacing;
+        return all;
     }
 };
 
 /// The character of `text` at `at.*`, which goes on to the next one: U+FFFD for a byte that is no UTF-8.
-fn decoded(text: []const u8, at: *usize) u21 {
+///
+/// (std's decoder is a call for each character, with a switch and checks of its own: a fourth of what a Japanese text's layout took. Those of
+/// two and three bytes are read here, and what is not plainly one of them there.)
+pub inline fn decoded(text: []const u8, at: *usize) u21 {
+    const first = text[at.*];
+    if (first < 0x80) {
+        at.* += 1;
+        return first;
+    }
+    const rest = text[at.* + 1 ..];
+    if (first >= 0xE1 and first < 0xF0 and first != 0xED and rest.len >= 2 and rest[0] & 0xC0 == 0x80 and rest[1] & 0xC0 == 0x80) {
+        at.* += 3;
+        return @as(u21, first & 0x0F) << 12 | @as(u21, rest[0] & 0x3F) << 6 | (rest[1] & 0x3F);
+    }
+    if (first >= 0xC2 and first < 0xE0 and rest.len >= 1 and rest[0] & 0xC0 == 0x80) {
+        at.* += 2;
+        return @as(u21, first & 0x1F) << 6 | (rest[0] & 0x3F);
+    }
+    return decodedSlow(text, at);
+}
+
+noinline fn decodedSlow(text: []const u8, at: *usize) u21 {
     const first = text[at.*];
     var len: usize = 1;
     defer at.* += len;
-    if (first < 0x80) return first;
     const said = std.unicode.utf8ByteSequenceLength(first) catch return 0xFFFD;
     if (at.* + said > text.len) return 0xFFFD;
     len = said;
     return std.unicode.utf8Decode(text[at.*..][0..len]) catch 0xFFFD;
+}
+
+test "a character is the one that std decodes, and as long" {
+    // Every code point, and what is no character: a surrogate, a sequence that is too long, one that is cut off, a byte that begins none.
+    var cp: u32 = 0;
+    while (cp <= 0x10FFFF) : (cp += if (cp < 0x3000) 1 else 97) {
+        if (cp >= 0xD800 and cp <= 0xDFFF) continue;
+        var bytes: [5]u8 = @splat('x');
+        const len = try std.unicode.utf8Encode(@intCast(cp), bytes[0..4]);
+        var at: usize = 0;
+        try std.testing.expectEqual(@as(u21, @intCast(cp)), decoded(bytes[0 .. len + 1], &at));
+        try std.testing.expectEqual(@as(usize, len), at);
+    }
+    for ([_]struct { []const u8, usize }{ .{ "\xED\xA0\x80", 3 }, .{ "\xC0\x80", 2 }, .{ "\xE0\x80\x80", 3 }, .{ "\xE3\x81", 1 }, .{ "\x80a", 1 }, .{ "\xFFa", 1 }, .{ "\xC3a", 2 }, .{ "\xF0\x9F\x98", 1 } }) |case| {
+        var at: usize = 0;
+        try std.testing.expectEqual(@as(u21, 0xFFFD), decoded(case[0], &at));
+        try std.testing.expectEqual(case[1], at);
+    }
 }
 
 /// The first and the last letter of `text`, for what stands between it and its neighbours; 0 for none.
@@ -215,9 +310,14 @@ pub fn transformed(allocator: std.mem.Allocator, data: []const u8, transform: pl
     return out;
 }
 
-fn unitsOf(face: *const Face, cp: u21) u16 {
+inline fn unitsOf(face: *const Face, cp: u21) u16 {
+    return if (cp >= 0x20 and cp <= 0xFF) face.advances[cp - 0x20] else unitsPast(face, cp);
+}
+
+noinline fn unitsPast(face: *const Face, cp: u21) u16 {
+    // Ideographs, kana and the syllables of Korean: no table has one, and each is an em wide.
+    if (cp >= 0x2E80 and cp <= 0xA4CF or cp >= 0xAC00 and cp <= 0xD7A3) return 2048;
     if (face.square) return if (isZeroWidth(cp)) 0 else 2048;
-    if (cp >= 0x20 and cp <= 0xFF) return face.advances[cp - 0x20];
     if (font_advances.of(face.past, face.instead, cp)) |units| return units;
     if (isZeroWidth(cp)) return 0;
     if (isWide(cp)) return 2048;
@@ -306,9 +406,24 @@ fn named(name: []const u8, bold: bool) ?*const Face {
 
 /// WPT's Ahem (tests/wpt/fonts/Ahem.ttf): every glyph a 1 em square,
 /// ascent 0.8 em, descent 0.2 em, no line gap.
-pub const ahem: Face = .{ .ascent = 1638, .descent = 410, .line_gap = 0, .x_height = 1638, .cap_height = 1638, .average = 2048, .widest = 2048, .advances = @splat(2048), .square = true };
+pub const ahem: Face = .of(.{
+    .ascent = 1638,
+    .descent = 410,
+    .line_gap = 0,
+    .x_height = 1638,
+    .cap_height = 1638,
+    .average = 2048,
+    .widest = 2048,
+    .advances = square: {
+        var advances: [224]u16 = @splat(2048);
+        // (A soft hyphen: `isZeroWidth`.)
+        advances[0xAD - 0x20] = 0;
+        break :square advances;
+    },
+    .square = true,
+});
 
-pub const liberation_serif: Face = .{
+pub const liberation_serif: Face = .of(.{
     .ascent = 1825,
     .descent = 443,
     .line_gap = 87,
@@ -335,9 +450,9 @@ pub const liberation_serif: Face = .{
     .past = &font_advances.liberation_serif,
     .instead = &font_advances.dejavu_sans,
     .kerning = &font_kerning.liberation_serif,
-};
+});
 
-pub const liberation_serif_bold: Face = .{
+pub const liberation_serif_bold: Face = .of(.{
     .ascent = 1825,
     .descent = 443,
     .line_gap = 87,
@@ -364,9 +479,9 @@ pub const liberation_serif_bold: Face = .{
     .past = &font_advances.liberation_serif_bold,
     .instead = &font_advances.dejavu_sans_bold,
     .kerning = &font_kerning.liberation_serif_bold,
-};
+});
 
-pub const liberation_sans: Face = .{
+pub const liberation_sans: Face = .of(.{
     .ascent = 1854,
     .descent = 434,
     .line_gap = 67,
@@ -393,9 +508,9 @@ pub const liberation_sans: Face = .{
     .past = &font_advances.liberation_sans,
     .instead = &font_advances.dejavu_sans,
     .kerning = &font_kerning.liberation_sans,
-};
+});
 
-pub const liberation_sans_bold: Face = .{
+pub const liberation_sans_bold: Face = .of(.{
     .ascent = 1854,
     .descent = 434,
     .line_gap = 67,
@@ -422,9 +537,9 @@ pub const liberation_sans_bold: Face = .{
     .past = &font_advances.liberation_sans_bold,
     .instead = &font_advances.dejavu_sans_bold,
     .kerning = &font_kerning.liberation_sans_bold,
-};
+});
 
-pub const liberation_mono: Face = .{
+pub const liberation_mono: Face = .of(.{
     .ascent = 1705,
     .descent = 615,
     .line_gap = 0,
@@ -450,9 +565,9 @@ pub const liberation_mono: Face = .{
     },
     .past = &font_advances.liberation_mono,
     .instead = &font_advances.dejavu_sans,
-};
+});
 
-pub const dejavu_serif: Face = .{
+pub const dejavu_serif: Face = .of(.{
     .ascent = 1901,
     .descent = 483,
     .line_gap = 0,
@@ -479,9 +594,9 @@ pub const dejavu_serif: Face = .{
     .past = &font_advances.dejavu_serif,
     .instead = &font_advances.dejavu_sans,
     .kerning = &font_kerning.dejavu_serif,
-};
+});
 
-pub const dejavu_serif_bold: Face = .{
+pub const dejavu_serif_bold: Face = .of(.{
     .ascent = 1923,
     .descent = 483,
     .line_gap = 0,
@@ -508,9 +623,9 @@ pub const dejavu_serif_bold: Face = .{
     .past = &font_advances.dejavu_serif_bold,
     .instead = &font_advances.dejavu_sans_bold,
     .kerning = &font_kerning.dejavu_serif_bold,
-};
+});
 
-pub const dejavu_sans: Face = .{
+pub const dejavu_sans: Face = .of(.{
     .ascent = 1901,
     .descent = 483,
     .line_gap = 0,
@@ -537,9 +652,9 @@ pub const dejavu_sans: Face = .{
     .past = &font_advances.dejavu_sans,
     .instead = &font_advances.dejavu_sans,
     .kerning = &font_kerning.dejavu_sans,
-};
+});
 
-pub const dejavu_sans_bold: Face = .{
+pub const dejavu_sans_bold: Face = .of(.{
     .ascent = 1901,
     .descent = 483,
     .line_gap = 0,
@@ -566,9 +681,9 @@ pub const dejavu_sans_bold: Face = .{
     .past = &font_advances.dejavu_sans_bold,
     .instead = &font_advances.dejavu_sans_bold,
     .kerning = &font_kerning.dejavu_sans_bold,
-};
+});
 
-pub const dejavu_sans_mono: Face = .{
+pub const dejavu_sans_mono: Face = .of(.{
     .ascent = 1901,
     .descent = 483,
     .line_gap = 0,
@@ -594,7 +709,7 @@ pub const dejavu_sans_mono: Face = .{
     },
     .past = &font_advances.dejavu_sans_mono,
     .instead = &font_advances.dejavu_sans,
-};
+});
 
 const testing = std.testing;
 
@@ -696,6 +811,30 @@ test "two letters beside one another stand as their face has them" {
             return failed;
         };
     };
+}
+
+test "what stands between two letters is what their face's table has, and nothing where it has no such pair" {
+    for ([_]*const Face{ &ahem, &liberation_serif, &liberation_serif_bold, &liberation_sans, &liberation_sans_bold, &liberation_mono, &dejavu_serif, &dejavu_serif_bold, &dejavu_sans, &dejavu_sans_bold }) |face| {
+        const kerning = face.kerning;
+        var in_ascii: usize = 0;
+        for (kerning.firsts, kerning.rows) |first, row| {
+            const from = kerning.starts[row];
+            const to = kerning.starts[row + 1];
+            for (kerning.seconds[from..to], kerning.units[from..to]) |second, units| {
+                try testing.expectEqual(units, kerning.between(first, second));
+                in_ascii += @intFromBool(first < 0x80 and second < 0x80);
+            }
+        }
+        const font: Font = .{ .face = face, .size = units_per_em, .letter_spacing = 3 };
+        for (0x20..0x7F) |first| for (0x20..0x7F) |second| {
+            const pair = [_]u8{ @intCast(first), @intCast(second) };
+            const between = font.between(pair[0], pair[1]);
+            in_ascii -= @intFromBool(between != 0);
+            // A letter or a digit behind another is read in `Reading.addWord`, any other alone.
+            try testing.expectEqual(font.advance(pair[0]) + between + font.advance(pair[1]) + 2 * 3, font.width(&pair));
+        };
+        try testing.expectEqual(@as(usize, 0), in_ascii);
+    }
 }
 
 test "the options of a drop-down select are measured word by word" {

@@ -137,19 +137,6 @@ const Collector = struct {
         }
     }
 
-    /// Text of `font` that begins with `cp` comes next: what its face has between the letter before and that one is in the width of the piece
-    /// before. A text is shaped as one through the elements that it is in, as far as its font goes (Blink's InlineNode::ShapeText).
-    fn joins(self: *Collector, font: Font, cp: u21) void {
-        const before = self.letter orelse return;
-        if (before.face != font.face or before.size != font.size) return;
-        self.pieces.items[before.piece].width += font.between(before.cp, cp);
-    }
-
-    /// The last piece is text of `font` that ends with `cp`.
-    fn endsWith(self: *Collector, font: Font, cp: u21) void {
-        self.letter = .{ .cp = cp, .piece = self.pieces.items.len - 1, .face = font.face, .size = font.size };
-    }
-
     /// The last piece is a word, a space or an atomic inline of box `parent`.
     fn stands(self: *Collector, parent: Index) void {
         self.last = self.pieces.items.len - 1;
@@ -269,7 +256,31 @@ const Collector = struct {
         self.after_space = false;
     }
 
-    /// White-space processing and segmentation of one text box.
+    /// One text while it is gone over.
+    const Passage = struct {
+        index: Index,
+        font: Font,
+        /// What the letters of the word that is begun come to, and the last one of all, which the next is a pair with.
+        word: text_metrics.Reading = .{},
+        /// Where that word begins.
+        start: ?usize = null,
+        /// The piece that the last letter before the word ends.
+        ended: usize = 0,
+        /// `ended` is a word or a space of this text.
+        stands: bool = false,
+        /// What is before the next letter: what `Collector.place` says, or a space or a letter or digit of ASCII, of which it was not told yet.
+        behind: enum { told, space, alphanumeric } = .told,
+        /// How wide a space is, once there was one.
+        space: ?f64 = null,
+
+        fn spaceWidth(self: *Passage) f64 {
+            if (self.space == null) self.space = self.font.width(" ");
+            return self.space.?;
+        }
+    };
+
+    /// White-space processing, segmentation and the widths of one text box, all as its letters are read, once: most of a page's text is words of
+    /// ASCII with a space behind each, and nothing asks what a line's end is in one (`Reading.addWord`).
     fn text(self: *Collector, index: Index) Allocator.Error!void {
         const box = self.ctx.tree.get(index);
         const style = box.style;
@@ -277,94 +288,144 @@ const Collector = struct {
         // reads it again before the text is segmented).
         const source_text = box_tree.textOf(self.ctx.tree, self.ctx.reader, index);
         const font = Font.of(style);
+        const face = font.face;
         const collapse = style.white_space_collapse == .collapse or style.white_space_collapse == .preserve_breaks;
         const keep_newlines = style.white_space_collapse != .collapse;
+        const spaces_as_letters = style.white_space_collapse == .break_spaces;
         const wrap = style.text_wrap_mode == .wrap;
         const rules = rulesOf(style);
         // Between two letters or digits of ASCII a line ends in these alone.
         const whole = rules.words != .break_all and rules.strictness != .anywhere;
         if (wrap and style.overflow_wrap != .normal) self.may_split = true;
         const data = try text_metrics.transformed(self.allocator, source_text, style.text_transform);
+        var it: Passage = .{ .index = index, .font = font };
+        // A text is shaped as one through the elements that it is in, as far as its font goes (Blink's InlineNode::ShapeText).
+        if (self.letter) |last| if (last.face == face and last.size == font.size) {
+            it.word.before = last.cp;
+            it.ended = last.piece;
+        };
         var i: usize = 0;
-        var word_start: ?usize = null;
         while (i < data.len) {
-            // Most of a text: the word goes on.
-            if (word_start != null and whole and std.ascii.isAlphanumeric(data[i]) and std.ascii.isAlphanumeric(data[i - 1])) {
-                while (i < data.len and std.ascii.isAlphanumeric(data[i])) i += 1;
-                self.place = .alphanumeric(data[i - 1]);
+            const first = data[i];
+            // A word begins behind a space, or goes on.
+            if (whole and it.behind != .told and face.letters[first] != 0) {
+                if (it.start == null) {
+                    self.joins(&it, first);
+                    it.start = i;
+                }
+                i = it.word.addWord(face, data, i);
+                it.behind = .alphanumeric;
                 continue;
             }
-            const len = std.unicode.utf8ByteSequenceLength(data[i]) catch 1;
-            const n = @min(len, data.len - i);
-            const cp: u21 = std.unicode.utf8Decode(data[i .. i + n]) catch 0xFFFD;
-            const is_newline = cp == '\n' or cp == '\r';
-            const is_space = cp == ' ' or cp == '\t' or cp == 0x0c or (is_newline and !keep_newlines);
-            if (is_newline and keep_newlines) {
-                if (word_start) |s| try self.word(index, font, data, s, i, false);
-                word_start = null;
-                try self.emit(.{ .kind = .forced_break, .box = index, .from = @intCast(i), .len = @intCast(n) });
-                self.after_space = true;
-                i += n;
-                continue;
-            }
-            if (is_space) {
-                // (Under `line-break: anywhere` a line may end before a space that takes up room too, CSS Text 3 5.2.)
-                if (word_start) |s| try self.word(index, font, data, s, i, wrap and rules.strictness == .anywhere and style.white_space_collapse == .break_spaces);
-                word_start = null;
-                if (collapse) {
-                    if (!self.after_space) {
-                        self.joins(font, ' ');
-                        try self.emit(.{ .kind = .space, .box = index, .width = font.width(" "), .collapsible = true, .break_after = wrap, .from = @intCast(i), .len = @intCast(n) });
-                        self.endsWith(font, ' ');
-                        self.stands(box.parent);
-                    } else if (wrap) if (self.last) |at| {
+            if (first <= ' ') {
+                const is_newline = first == '\n' or first == '\r';
+                if (is_newline and keep_newlines) {
+                    if (it.start != null) try self.wordEnds(&it, i, false);
+                    try self.emit(.{ .kind = .forced_break, .box = index, .from = @intCast(i), .len = 1 });
+                    self.after_space = true;
+                    it.word.before = 0;
+                    it.stands = false;
+                    it.behind = .told;
+                    i += 1;
+                    continue;
+                }
+                if (is_newline or first == ' ' or first == '\t' or first == 0x0c) {
+                    // (Under `line-break: anywhere` a line may end before a space that takes up room too, CSS Text 3 5.2.)
+                    if (it.start != null) try self.wordEnds(&it, i, wrap and rules.strictness == .anywhere and spaces_as_letters);
+                    if (!collapse) {
+                        const tab = first == '\t';
+                        if (!tab) self.joins(&it, ' ');
+                        // Under break-spaces one takes up room as a letter does,
+                        // with a break after it (CSS Text 3 3, `break-spaces`).
+                        const width = it.spaceWidth();
+                        try self.append(.{ .kind = if (spaces_as_letters) .word else .space, .box = index, .width = if (tab) 8 * width else width, .break_after = wrap, .hangs = wrap and !spaces_as_letters, .from = @intCast(i), .len = 1 });
+                        self.stood(&it, if (tab) 0 else ' ');
+                        self.after_space = false;
+                    } else if (!self.after_space) {
+                        self.joins(&it, ' ');
+                        try self.append(.{ .kind = .space, .box = index, .width = it.spaceWidth(), .collapsible = true, .break_after = wrap, .from = @intCast(i), .len = 1 });
+                        self.stood(&it, ' ');
+                        self.after_space = true;
+                    } else if (wrap and !it.stands) if (self.last) |at| {
                         // It collapses into one that may be of another element, which wraps nothing: it "retains its soft wrap opportunity"
                         // (CSS Text 3 4.1.1).
                         const before = &self.pieces.items[at];
                         if (before.kind == .space) before.break_after = true;
                     };
-                    self.after_space = true;
-                    self.place = .space;
-                } else {
-                    const width = if (cp == '\t') 8 * font.width(" ") else font.width(" ");
-                    // Under break-spaces one takes up room as a letter does,
-                    // with a break after it (CSS Text 3 3, `break-spaces`).
-                    const letter = style.white_space_collapse == .break_spaces;
-                    if (cp != '\t') self.joins(font, ' ');
-                    try self.emit(.{ .kind = if (letter) .word else .space, .box = index, .width = width, .break_after = wrap, .hangs = wrap and !letter, .from = @intCast(i), .len = @intCast(n) });
-                    if (cp != '\t') self.endsWith(font, ' ') else self.letter = null;
-                    self.stands(box.parent);
-                    self.after_space = false;
-                    self.place = .space;
+                    it.behind = .space;
+                    i += 1;
+                    continue;
                 }
-                i += n;
-                continue;
             }
+            var next = i;
+            const cp = text_metrics.decoded(data, &next);
+            const space_before = it.behind == .space;
+            self.settle(&it, data[0..i]);
             // (A line that ends at a soft hyphen shows a hyphen there, which is not laid out yet: GitHub #1150.)
-            const may_end = if (cp == 0xAD) false else self.place.takes(rules, cp, data[i + n ..]);
-            if (word_start) |s| {
-                if (may_end and wrap) {
-                    try self.word(index, font, data, s, i, true);
-                    word_start = i;
-                }
-            } else {
-                if (may_end) self.meets(false);
-                word_start = i;
+            const may_end = if (cp == 0xAD) false else self.place.takes(rules, cp, data[next..]);
+            if (it.start == null) {
+                // (A space of this text says itself whether a line may end at it.)
+                if (may_end and !space_before) self.meets(false);
+                self.joins(&it, cp);
+                it.start = i;
+            } else if (may_end and wrap) {
+                try self.wordEnds(&it, i, true);
+                self.joins(&it, cp);
+                it.start = i;
             }
-            i += n;
+            it.word.add(face, cp);
+            if (whole and face.letters[first] != 0) it.behind = .alphanumeric;
+            i = next;
         }
-        if (word_start) |s| try self.word(index, font, data, s, data.len, false);
+        if (it.start != null) try self.wordEnds(&it, data.len, false);
+        self.settle(&it, data);
+        if (it.word.before != 0) self.letter = .{ .cp = it.word.before, .piece = it.ended, .face = face, .size = font.size };
+        if (it.stands) {
+            self.last = it.ended;
+            self.around = box.parent;
+        }
     }
 
-    /// What is from `from` to `to` in the text `data` of box `index`.
-    fn word(self: *Collector, index: Index, font: Font, data: []const u8, from: usize, to: usize, break_after: bool) Allocator.Error!void {
-        if (from == to) return;
-        const first, const last = text_metrics.ends(data[from..to]);
-        self.joins(font, first);
-        try self.emit(.{ .kind = .word, .box = index, .width = font.width(data[from..to]), .break_after = break_after, .from = @intCast(from), .len = @intCast(to - from) });
-        self.endsWith(font, last);
-        self.stands(self.ctx.tree.get(index).parent);
+    /// (`ArrayList.append` calls for room each time, and a text has a piece for every three letters.)
+    inline fn append(self: *Collector, piece: Piece) Allocator.Error!void {
+        if (self.pieces.items.len == self.pieces.capacity) try self.pieces.ensureUnusedCapacity(self.allocator, 1);
+        self.pieces.appendAssumeCapacity(piece);
+    }
+
+    /// The letter `cp` begins a piece: what the face has between the one before and it is in the width of the piece before.
+    inline fn joins(self: *Collector, it: *Passage, cp: u21) void {
+        const units = it.font.face.kerning.between(it.word.before, cp);
+        if (units != 0) self.pieces.items[it.ended].width += @as(f64, @floatFromInt(units)) * it.font.size / text_metrics.units_per_em;
+        it.word.before = 0;
+    }
+
+    /// The last piece is a word or a space of `it`, which ends with the letter `last`; 0 for none.
+    inline fn stood(self: *Collector, it: *Passage, last: u21) void {
+        it.word.before = last;
+        it.ended = self.pieces.items.len - 1;
+        it.stands = true;
+        if (last == 0) self.letter = null;
+    }
+
+    /// The word that `it` has begun ends before `to`.
+    inline fn wordEnds(self: *Collector, it: *Passage, to: usize, break_after: bool) Allocator.Error!void {
+        const from = it.start.?;
+        try self.append(.{ .kind = .word, .box = it.index, .width = it.word.width(it.font), .break_after = break_after, .from = @intCast(from), .len = @intCast(to - from) });
+        it.start = null;
+        it.ended = self.pieces.items.len - 1;
+        it.stands = true;
+        it.word = .{ .before = it.word.before };
         self.after_space = false;
+    }
+
+    /// `place` is told of what is before the letter that comes behind `data`.
+    inline fn settle(self: *Collector, it: *Passage, data: []const u8) void {
+        switch (it.behind) {
+            .told => {},
+            .space => self.place = .space,
+            .alphanumeric => self.place = .alphanumeric(data[data.len - 1]),
+        }
+        it.behind = .told;
     }
 
     /// CSS Text 3 5.5, `overflow-wrap` other than `normal`: "an otherwise
