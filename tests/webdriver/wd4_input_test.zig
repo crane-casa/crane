@@ -72,7 +72,7 @@ fn performsActions() !void {
     defer testing.allocator.free(keys_seen);
     try testing.expectEqualStrings("\"keydown:a keyup:a keydown:b keyup:b\"", keys_seen);
 
-    // A malformed sequence: invalid argument; a wheel scroll: unsupported.
+    // A malformed sequence: invalid argument.
     const malformed = try harness.send(.perform_actions, "{\"actions\":[{\"type\":\"key\",\"id\":\"kb\",\"actions\":[{\"type\":\"keyDown\",\"value\":\"ab\"}]}]}");
     defer malformed.deinit();
     try testing.expectEqual(h.ErrorCode.invalid_argument, try malformed.errorCode());

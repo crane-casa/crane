@@ -22,6 +22,9 @@
 //! pointerMove targets the document root at every coordinate (the user's ruling
 //! of 2026-10-27), and a move from the pointer needs zero offsets (anything
 //! else is "unsupported operation").
+//!
+//! A wheel source (15.2.4) turns the mouse's wheel at a point and leaves the
+//! mouse where it is (`turnWheel`).
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -227,8 +230,8 @@ pub const InputState = struct {
 // Actions (15.5 "Processing actions")
 // ============================================================================
 
-pub const SourceType = enum { none, key, pointer };
-pub const Subtype = enum { pause, key_down, key_up, pointer_down, pointer_up, pointer_move, pointer_cancel };
+pub const SourceType = enum { none, key, pointer, wheel };
+pub const Subtype = enum { pause, key_down, key_up, pointer_down, pointer_up, pointer_move, pointer_cancel, scroll };
 
 /// A pointer action's properties (15.5 "process a pointer up or pointer down
 /// action" steps 4-30, "process a pointer move action"): null where the
@@ -266,6 +269,9 @@ pub const Action = struct {
     origin: Origin = .viewport,
     x: f64 = 0,
     y: f64 = 0,
+    /// How far a scroll turns the wheel.
+    delta_x: f64 = 0,
+    delta_y: f64 = 0,
     duration: ?f64 = null,
     /// A pointer action's source's subtype ("pointerType").
     pointer_type: user_input.PointerType = .mouse,
@@ -300,7 +306,7 @@ pub const Tick = struct {
     pub fn duration(self: *const Tick) f64 {
         var max: f64 = 0;
         for (self.actions.items) |action| {
-            const counts = action.subtype == .pause or action.subtype == .pointer_move;
+            const counts = action.subtype == .pause or action.subtype == .pointer_move or action.subtype == .scroll;
             if (counts) {
                 if (action.duration) |d| max = @max(max, d);
             }
@@ -334,17 +340,7 @@ pub fn extractActionSequence(state: *InputState, allocator: std.mem.Allocator, p
             else => return invalid("an input source action sequence is not an object"),
         };
         const source_type_name = stringOf(source.get("type")) orelse return invalid("an input source has no type");
-        const source_type: SourceType = if (std.mem.eql(u8, source_type_name, "none"))
-            .none
-        else if (std.mem.eql(u8, source_type_name, "key"))
-            .key
-        else if (std.mem.eql(u8, source_type_name, "pointer"))
-            .pointer
-        else if (std.mem.eql(u8, source_type_name, "wheel"))
-            .none // a wheel source's pauses are pauses; a scroll is refused below
-        else
-            return invalid("unknown input source type");
-        const is_wheel = std.mem.eql(u8, source_type_name, "wheel");
+        const source_type = std.meta.stringToEnum(SourceType, source_type_name) orelse return invalid("unknown input source type");
         const id = stringOf(source.get("id")) orelse return invalid("an input source has no id");
         var pointer_type: user_input.PointerType = .mouse;
         if (source_type == .pointer) {
@@ -376,9 +372,8 @@ pub fn extractActionSequence(state: *InputState, allocator: std.mem.Allocator, p
                 const tick = ticks.addOne(allocator) catch return out_of_memory;
                 tick.* = .{};
             }
-            var action = parseAction(item, source_type, is_wheel, id, allocator) catch |err| switch (err) {
+            var action = parseAction(item, source_type, id, allocator) catch |err| switch (err) {
                 error.Invalid => return invalid("an action is not well formed"),
-                error.Unsupported => return .{ .code = .unsupported_operation, .message = "wheel actions are not supported" },
                 error.OutOfMemory => return out_of_memory,
             };
             action.pointer_type = pointer_type;
@@ -410,7 +405,7 @@ fn numberOf(value: ?std.json.Value) error{Invalid}!?f64 {
 
 const element_identifier = "element-6066-11e4-a52e-4f735466cecf";
 
-fn parseAction(value: std.json.Value, source_type: SourceType, is_wheel: bool, id: []const u8, allocator: std.mem.Allocator) error{ Invalid, Unsupported, OutOfMemory }!Action {
+fn parseAction(value: std.json.Value, source_type: SourceType, id: []const u8, allocator: std.mem.Allocator) error{ Invalid, OutOfMemory }!Action {
     const object = switch (value) {
         .object => |o| o,
         else => return error.Invalid,
@@ -420,19 +415,17 @@ fn parseAction(value: std.json.Value, source_type: SourceType, is_wheel: bool, i
     const names = [_]Name{
         .{ "pause", .pause },                  .{ "keyDown", .key_down },     .{ "keyUp", .key_up },
         .{ "pointerDown", .pointer_down },     .{ "pointerUp", .pointer_up }, .{ "pointerMove", .pointer_move },
-        .{ "pointerCancel", .pointer_cancel },
+        .{ "pointerCancel", .pointer_cancel }, .{ "scroll", .scroll },
     };
     const subtype: Subtype = for (names) |n| {
         if (std.mem.eql(u8, subtype_name, n[0])) break n[1];
-    } else {
-        if (std.mem.eql(u8, subtype_name, "scroll")) return error.Unsupported;
-        return error.Invalid;
-    };
+    } else return error.Invalid;
     // Each subtype belongs to its source type.
     const allowed = switch (subtype) {
         .pause => true,
         .key_down, .key_up => source_type == .key,
-        .pointer_down, .pointer_up, .pointer_move, .pointer_cancel => source_type == .pointer and !is_wheel,
+        .pointer_down, .pointer_up, .pointer_move, .pointer_cancel => source_type == .pointer,
+        .scroll => source_type == .wheel,
     };
     if (!allowed) return error.Invalid;
     var action: Action = .{
@@ -460,27 +453,48 @@ fn parseAction(value: std.json.Value, source_type: SourceType, is_wheel: bool, i
             action.x = (try numberOf(object.get("x"))) orelse 0;
             action.y = (try numberOf(object.get("y"))) orelse 0;
             action.duration = try numberOf(object.get("duration"));
-            // An absent origin is "viewport" ("process a pointer move
-            // action" step 6); else "viewport", "pointer" or a web element
-            // reference object.
-            if (object.get("origin")) |origin| switch (origin) {
-                .null => action.origin = .viewport,
-                .string => |name| {
-                    if (std.mem.eql(u8, name, "viewport")) {
-                        action.origin = .viewport;
-                    } else if (std.mem.eql(u8, name, "pointer")) {
-                        action.origin = .pointer;
-                    } else return error.Invalid;
-                },
-                .object => |o| {
-                    const reference = stringOf(o.get(element_identifier)) orelse return error.Invalid;
-                    action.origin = .{ .reference = try allocator.dupe(u8, reference) };
-                },
-                else => return error.Invalid,
-            };
+            action.origin = try originOf(object, allocator);
+        },
+        .scroll => {
+            // "Process a wheel action" steps 5-23.
+            if (try integerOf(object, "duration")) |duration| {
+                if (duration < 0) return error.Invalid;
+                action.duration = duration;
+            }
+            action.origin = try originOf(object, allocator);
+            // Step 10: from the viewport, or from an element.
+            if (action.origin == .pointer) return error.Invalid;
+            action.x = (try integerOf(object, "x")) orelse return error.Invalid;
+            action.y = (try integerOf(object, "y")) orelse return error.Invalid;
+            action.delta_x = (try integerOf(object, "deltaX")) orelse return error.Invalid;
+            action.delta_y = (try integerOf(object, "deltaY")) orelse return error.Invalid;
         },
     }
     return action;
+}
+
+/// An action's origin: "viewport", which an absent one is too ("process a
+/// pointer move action" step 6, "process a wheel action" step 9), "pointer",
+/// or a web element reference object.
+fn originOf(object: std.json.ObjectMap, allocator: std.mem.Allocator) error{ Invalid, OutOfMemory }!Origin {
+    switch (object.get("origin") orelse return .viewport) {
+        .null => return .viewport,
+        .string => |name| {
+            if (std.mem.eql(u8, name, "viewport")) return .viewport;
+            return if (std.mem.eql(u8, name, "pointer")) .pointer else error.Invalid;
+        },
+        .object => |o| {
+            const reference = stringOf(o.get(element_identifier)) orelse return error.Invalid;
+            return .{ .reference = try allocator.dupe(u8, reference) };
+        },
+        else => return error.Invalid,
+    }
+}
+
+/// The Integer `name` of `object`; null where there is none.
+fn integerOf(object: std.json.ObjectMap, name: []const u8) error{Invalid}!?f64 {
+    const number = (try numberOf(object.get(name))) orelse return null;
+    return if (@floor(number) == number and std.math.isFinite(number)) number else error.Invalid;
 }
 
 /// 15.5 "process a pointer up or pointer down action" steps 4-30 (and
@@ -666,7 +680,40 @@ fn dispatchAction(ctx: DispatchContext, action: *Action) ?Failure {
         // implementation).
         .pointer_cancel => return null,
         .key_down, .key_up => return dispatchKeyAction(ctx, action),
+        .scroll => return turnWheel(ctx, action),
     }
+}
+
+/// "Dispatch a scroll action" (15.6.4): the wheel turns over what is at the
+/// point. The whole turn is one `wheel` event, which the tick's duration
+/// follows: how many small ones it is spread over is the implementation's to
+/// say.
+fn turnWheel(ctx: DispatchContext, action: *const Action) ?Failure {
+    // Step 4.
+    const target = switch (moveTarget(ctx, action)) {
+        .target => |found| found,
+        .stay => return null,
+        .failure => |failure| return failure,
+    };
+    var hit = target.hit;
+    // With no renderer an element is nowhere, and is what its own origin hits.
+    if (target.at.point()) |on_page| {
+        const document = (interfaces.Node.get_ownerDocument(hit) catch null) orelse return noSuchWindow();
+        const window = (interfaces.Document.get_defaultView(document) catch null) orelse return noSuchWindow();
+        const point = on_page.minus(html.pointer_point.viewportOrigin(document));
+        // Steps 5 and 6.
+        const width: f64 = @floatFromInt(interfaces.Window.get_innerWidth(window) catch 0);
+        const height: f64 = @floatFromInt(interfaces.Window.get_innerHeight(window) catch 0);
+        if (point.x < 0 or point.y < 0 or point.x > width or point.y > height) return .{ .code = .move_target_out_of_bounds, .message = "the point to scroll at is outside the viewport" };
+        hit = html.pointer_point.elementAt(document, point) orelse hit;
+    }
+    // "Perform a scroll" step 5: "If delta x is not equal to 0 or delta y is
+    // not equal to 0".
+    if (action.delta_x == 0 and action.delta_y == 0) return null;
+    var turned: user_input.Pointer = .{ .buttons = ctx.state.mouse.buttons };
+    turned.place(target.at);
+    _ = user_input.wheel(&turned, hit, .{ .x = action.delta_x, .y = action.delta_y }, ctx.state.globalModifiers());
+    return null;
 }
 
 /// Move `pointer` to the viewport's (0, 0), where a source starts: the root
@@ -689,7 +736,7 @@ fn touchAction(ctx: DispatchContext, action: *Action) ?Failure {
     const source = ctx.state.existingPointerSource(action.source_id) orelse return out_of_memory;
     const pointer = &source.pointer;
     switch (action.subtype) {
-        .pause, .key_down, .key_up => {},
+        .pause, .key_down, .key_up, .scroll => {},
         .pointer_move => {
             applyProperties(pointer, action.properties);
             switch (moveTarget(ctx, action)) {
@@ -847,7 +894,7 @@ pub fn knownElement(weak_in: ?Weak) ?*Instance {
     return element;
 }
 
-test "a tick's duration is its longest pause or pointerMove" {
+test "a tick's duration is its longest pause, pointerMove or scroll" {
     var tick: Tick = .{};
     defer tick.deinit(std.testing.allocator);
     const allocator = std.testing.allocator;
@@ -855,4 +902,6 @@ test "a tick's duration is its longest pause or pointerMove" {
     try tick.actions.append(allocator, .{ .source_type = .pointer, .source_id = try allocator.dupe(u8, "b"), .subtype = .pointer_move, .duration = 90 });
     try tick.actions.append(allocator, .{ .source_type = .key, .source_id = try allocator.dupe(u8, "c"), .subtype = .key_down, .duration = 500 });
     try std.testing.expectEqual(@as(f64, 90), tick.duration());
+    try tick.actions.append(allocator, .{ .source_type = .wheel, .source_id = try allocator.dupe(u8, "d"), .subtype = .scroll, .duration = 120 });
+    try std.testing.expectEqual(@as(f64, 120), tick.duration());
 }
