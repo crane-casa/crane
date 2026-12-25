@@ -107,6 +107,13 @@ pub fn linuxScript(a: Allocator, where: Linux, v: Version) ![]const u8 {
     };
 }
 
+pub const image = "";
+
+pub fn inContainer(a: Allocator, script: []const u8) ![]const u8 {
+    _ = .{ a, script };
+    return "";
+}
+
 /// On a Mac that did not build it, in a home directory of its own.
 pub fn macScript(a: Allocator, v: Version) ![]const u8 {
     return fill(a, own_home ++ common ++ mac_only, v);

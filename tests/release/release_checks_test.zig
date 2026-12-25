@@ -21,9 +21,11 @@ test "silence is not \"ok\": each thing that a script did not come to is named" 
     try testing.expectEqual(@as(usize, 3), (try checks.problems(a, "", &wanted)).len);
 }
 
+/// `home` may have programs of its own, in its bin/.
 fn bash(a: std.mem.Allocator, argv: []const []const u8, home: ?[]const u8) !std.process.RunResult {
     var env = std.process.Environ.Map.init(a);
-    try env.put("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+    const path = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+    try env.put("PATH", if (home) |h| try std.fmt.allocPrint(a, "{s}/bin:{s}", .{ h, path }) else path);
     if (home) |h| try env.put("HOME", h);
     return std.process.run(a, testing.io, .{ .argv = argv, .environ_map = &env });
 }
@@ -59,6 +61,40 @@ test "every script is one that bash reads, with nothing left to fill in" {
     for (checks.mac_answers) |what| try testing.expect(std.mem.indexOf(u8, mac, try std.fmt.allocPrint(a, "ok {s}", .{what})) != null);
     // The first release has none before it to come from.
     try testing.expectEqual(checks.linuxAnswers(version).len, checks.linuxAnswers(first).len + 3);
+}
+
+/// podman of a host that has the image as long as $HOME/image is there. It runs
+/// a container's command on the host.
+const fake_podman =
+    \\#!/bin/bash
+    \\echo "$*" >> "$HOME/podman.log"
+    \\case "$1 $2" in
+    \\  "image inspect") [ -f "$HOME/image" ] ;;
+    \\  "run --rm") touch "$HOME/image"; shift 3; exec "$@" ;;
+    \\  "rmi "*) rm "$HOME/image" ;;
+    \\  *) exit 2 ;;
+    \\esac
+    \\
+;
+
+test "a container's image goes again after the check, unless it was there before" {
+    for ([_]bool{ false, true }) |there| {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try tmp.dir.createDirPath(testing.io, "bin");
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "bin/podman", .data = fake_podman, .flags = .{ .permissions = .executable_file } });
+        if (there) try tmp.dir.writeFile(testing.io, .{ .sub_path = "image", .data = "" });
+        const said = try bash(a, &.{ "bash", "-c", try checks.inContainer(a, "'echo ok page; exit 3'") }, try tmp.dir.realPathFileAlloc(testing.io, ".", a));
+        try testing.expectEqualStrings("ok page\n", said.stdout);
+        if (there) try tmp.dir.access(testing.io, "image", .{}) else try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "image", .{}));
+        const log = try tmp.dir.readFileAlloc(testing.io, "podman.log", a, .limited(1 << 16));
+        try testing.expect(std.mem.indexOf(u8, log, "run --rm " ++ checks.image ++ " bash -c echo ok page; exit 3\n") != null);
+    }
+    // An image is what its digest says, whoever moves its name.
+    try testing.expect(std.mem.indexOf(u8, checks.image, "@sha256:") != null);
 }
 
 test "the example that a check builds says what it waits for" {
