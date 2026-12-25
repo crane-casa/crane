@@ -527,7 +527,8 @@ pub const Tree = struct {
         if (bridge.getNodeBase(p).?.node_type != NodeBase.ELEMENT_NODE) return false;
         if (!rendersChildren(p)) return false;
         if (isSvg(p) and !svgTakesText(p)) return false;
-        if (!try rendered(p)) return false;
+        // (The box of a closed details is there, and the text in it is not.)
+        if (!try rendered(p) or try style.skipsChild(p, text)) return false;
         var value = try interfaces.CharacterData.get_data(text);
         defer value.deinit(text.ctx.allocator);
         const bytes = value.asSlice();

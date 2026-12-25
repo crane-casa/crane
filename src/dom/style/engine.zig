@@ -10831,15 +10831,16 @@ pub fn isRenderedForFocus(element: *runtime.Instance) Error!bool {
     return renderedInFlatTree(null, element, true, true);
 }
 
-/// Whether `element` or one of its flat-tree ancestors has a computed
-/// `display: none` (AccName's hidden check: dom/accessibility.zig
-/// displayHidden; GitHub #597). One read resolves the element's lineage, and
-/// every ancestor's cached style is current after it, so the ancestors are
-/// read from their caches: a read per ancestor per check was most of the
-/// accessibility tree's reads (61 per element on a 7,251-element page).
-/// Null for an element with no computed style: not connected, not in the
+/// Whether `element` is not shown: it or one of its flat-tree ancestors has a
+/// computed `display: none`, or one of them skips what the element is in - a
+/// closed details, or `content-visibility: hidden` (AccName's hidden check:
+/// dom/accessibility.zig displayHidden; GitHub #597, #1462). One read resolves
+/// the element's lineage, and every ancestor's cached style is current after it,
+/// so the ancestors are read from their caches: a read per ancestor per check
+/// was most of the accessibility tree's reads (61 per element on a 7,251-element
+/// page). Null for an element with no computed style: not connected, not in the
 /// flat tree, no engine.
-pub fn displayNoneInFlatTree(element: *runtime.Instance) Error!?bool {
+pub fn hiddenInFlatTree(element: *runtime.Instance) Error!?bool {
     const style = (try resolvedStyle(element, null)) orelse return null;
     if (style.display().box == .none) return true;
     var current: *NodeBase = instance_bridge.getNodeBase(element) orelse return null;
@@ -10848,14 +10849,24 @@ pub fn displayNoneInFlatTree(element: *runtime.Instance) Error!?bool {
         switch (flatParent(current, &slotted)) {
             .root, .none => return false,
             .element => |p| {
+                if (details_contents.skips(p, current)) return true;
                 current = p;
                 const e = instanceOf(current) orelse return false;
                 const state = element_style.existingOf(e) orelse return false;
                 const cached = state.cached orelse return false;
-                if (cached.style.display().box == .none) return true;
+                if (cached.style.display().box == .none or contentsSkipped(e, cached.style)) return true;
             },
         }
     }
+}
+
+/// Whether `child`, which stands in `parent` in the flat tree, is of contents
+/// that `parent` skips (HTML 15.5.5; CSS Containment 2, 4): what a text, which
+/// has no style of its own, asks of the element that it is in.
+pub fn skipsChild(parent: *runtime.Instance, child: *runtime.Instance) Error!bool {
+    if (details_contents.skips(instance_bridge.getNodeBase(parent) orelse return false, instance_bridge.getNodeBase(child) orelse return false)) return true;
+    const style = (try resolvedStyle(parent, null)) orelse return false;
+    return contentsSkipped(parent, style);
 }
 
 /// Whether `element` generates a principal box, as far as computed style
