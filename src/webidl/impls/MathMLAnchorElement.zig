@@ -49,25 +49,15 @@ fn hasActivationBehavior(target: *runtime.Instance) bool {
 
 /// dom.activation: the HTML a element's activation behaviour (HTML 4.6.4),
 /// which MathML Core 3.6 gives the MathML a: "1. If element has no href
-/// attribute, then return." Then hyperlink auditing (4.6.6, its ping
-/// attribute) as the hyperlink is followed, and: "If element has a download
-/// attribute ... download the hyperlink created by element ... with
-/// userInvolvement"; otherwise "follow the hyperlink created by element
-/// with userInvolvement" - "event's user navigation involvement".
+/// attribute, then return." Then what the click asks of the hyperlink
+/// (html.hyperlink_activation).
 /// Not modelled for a MathML a: HTML's editable-link check (Blink's
 /// IsLiveLink reads an HTML element's isContentEditable) and an ismap
 /// image's coordinates.
 fn runActivationBehavior(target: *runtime.Instance, event: *runtime.Instance, _: *runtime.Instance) void {
     const data = element_data.of(target) orelse return;
     if (element_data.getAttributeByNamespaceAndLocalName(data, null, "href") == null) return;
-    // HTML 4.6.6: following it sends the element's pings, before the
-    // navigation starts (Blink HTMLAnchorElement::NavigateToHyperlink).
-    @import("html").hyperlink_auditing.audit(target);
-    const user_activation = @import("html").user_activation;
-    if (user_activation.prefersDownload(event)) return dom.navigables.downloadHyperlink(target, .browser_ui);
-    const user_involvement = user_activation.userNavigationInvolvement(event);
-    if (element_data.getAttributeByNamespaceAndLocalName(data, null, "download") != null) return dom.navigables.downloadHyperlink(target, user_involvement);
-    dom.navigables.followHyperlink(target, user_involvement);
+    @import("html").hyperlink_activation.activate(target, event, element_data.getAttributeByNamespaceAndLocalName(data, null, "download") != null);
 }
 
 /// Getter for href (MathML Core 3.6): "1. Reinitialize url. 2. Let url be

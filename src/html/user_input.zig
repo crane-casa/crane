@@ -385,7 +385,26 @@ fn firePointerEventOnly(target: *Instance, comptime event_type: []const u8, poin
         @import("popover.zig").lightDismiss(target, comptime std.mem.eql(u8, event_type, "pointerdown"));
         @import("dialog.zig").lightDismiss(target, pointer.point, comptime std.mem.eql(u8, event_type, "pointerdown"));
     };
+    // The middle button opens the link that it is released over, unless a listener has
+    // canceled its auxclick: in no step of HTML's, and in every browser (GitHub #1260).
+    if (comptime std.mem.eql(u8, event_type, "auxclick")) if (button == 1 and result) followLinkOf(target, event);
     return result;
+}
+
+/// Follow the hyperlink that `target` is in, if it is in one, as `event` asks.
+fn followLinkOf(target: *Instance, event: *Instance) void {
+    var current: ?*Instance = target;
+    while (current) |element| : (current = form_associated.flatParentOf(element)) {
+        if (!isHyperlink(element)) continue;
+        // A link that the user edits has none.
+        const behavior = dom.activation.of(element) orelse continue;
+        return behavior.run(element, event, target);
+    }
+}
+
+/// Whether `element` is a link, as `:any-link` has it.
+fn isHyperlink(element: *Instance) bool {
+    return dom.element_data.isHyperlink(dom.element_data.of(element) orelse return false);
 }
 
 /// HTML "fire a synthetic pointer event named click" at `target`, with the
@@ -967,12 +986,21 @@ pub fn hitTest(element: *Instance, x: f64, y: f64) *Instance {
     const map = imageMapOf(element) orelse return element;
     const size = imageSize(element, map);
     const point = [2]f64{ size[0] / 2 + x, size[1] / 2 + y };
+    return areaOf(map, point, size) orelse element;
+}
+
+/// The area of `map` that has `point`, which is from the corner of an image of
+/// `size`: the first in tree order whose shape has it. One that has the whole
+/// image comes after every other, wherever it stands (docs/deviations.md).
+pub fn areaOf(map: *Instance, point: [2]f64, size: [2]f64) ?*Instance {
+    var whole: ?*Instance = null;
     var node = form_associated.nextInTree(map, map, false);
     while (node) |n| : (node = form_associated.nextInTree(n, map, false)) {
-        if (!form_associated.isElementNamed(n, "area")) continue;
-        if (areaContains(n, point, size[0], size[1])) return n;
+        if (!form_associated.isElementNamed(n, "area") or !areaContains(n, point, size[0], size[1])) continue;
+        if (!std.ascii.eqlIgnoreCase(dom.image_maps.attribute(n, "shape") orelse "", "default")) return n;
+        if (whole == null) whole = n;
     }
-    return element;
+    return whole;
 }
 
 /// What of `element` is at that point: the button of a row, the rectangle of a
@@ -1019,10 +1047,9 @@ fn imageSize(img: *Instance, map: *Instance) [2]f64 {
     var node = form_associated.nextInTree(map, map, false);
     while (node) |n| : (node = form_associated.nextInTree(n, map, false)) {
         if (!form_associated.isElementNamed(n, "area")) continue;
-        const text = (form_associated.attributeValue(allocator, n, "coords") catch null) orelse continue;
-        defer allocator.free(text);
-        var coords: [256]f64 = undefined;
-        const count = parseCoords(text, &coords);
+        const coords = parseCoords(allocator, dom.image_maps.attribute(n, "coords") orelse continue) catch continue;
+        defer allocator.free(coords);
+        const count = coords.len;
         const shape = form_associated.attributeValue(allocator, n, "shape") catch null;
         defer if (shape) |v| allocator.free(v);
         const is_circle = if (shape) |v| std.ascii.eqlIgnoreCase(v, "circle") or std.ascii.eqlIgnoreCase(v, "circ") else false;
@@ -1048,7 +1075,7 @@ fn imageSize(img: *Instance, map: *Instance) [2]f64 {
 /// first "#". A document's from its image maps at this tree version
 /// (dom.image_maps, GitHub #624); a shadow tree's or a detached tree's by
 /// a walk of it.
-fn imageMapOf(img: *Instance) ?*Instance {
+pub fn imageMapOf(img: *Instance) ?*Instance {
     const name = dom.image_maps.hashName(dom.image_maps.attribute(img, "usemap") orelse return null) orelse return null;
     const root = form_associated.rootOf(img);
     if (root.stateAs(interfaces.Document.State) != null) {
@@ -1065,29 +1092,31 @@ fn imageMapOf(img: *Instance) ?*Instance {
     return null;
 }
 
-/// HTML "rules for parsing a list of floating-point numbers", as far as an
-/// area's coords need: numbers separated by commas, spaces or semicolons.
-fn parseCoords(text: []const u8, out: []f64) usize {
-    var count: usize = 0;
-    var it = std.mem.tokenizeAny(u8, text, ", ;\t\n\r");
-    while (it.next()) |token| {
-        if (count == out.len) break;
-        out[count] = std.fmt.parseFloat(f64, token) catch 0;
-        count += 1;
+/// HTML "rules for parsing a list of floating-point numbers", which an area's
+/// coords are. OWNED by `allocator`.
+fn parseCoords(allocator: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]f64 {
+    var numbers: std.ArrayList(f64) = .empty;
+    errdefer numbers.deinit(allocator);
+    // Steps 4 and 5.6: between two numbers is any number of delimiters.
+    var tokens = std.mem.tokenizeAny(u8, text, " \t\n\x0c\r,;");
+    while (tokens.next()) |token| {
+        // Steps 5.1 to 5.5: past the garbage before a number, and zero where
+        // there is none.
+        const number = token[std.mem.indexOfAny(u8, token, "0123456789.-") orelse token.len ..];
+        try numbers.append(allocator, dom.reflection.parseFloatingPoint(number) orelse 0);
     }
-    return count;
+    return numbers.toOwnedSlice(allocator);
 }
 
-/// Whether `area`'s shape, in an image `width` by `height`, contains `point`.
+/// Whether `area`'s shape, in an image `width` by `height`, contains `point`,
+/// which on the shape's edge it does, as in Chrome 160 and as WPT's
+/// the-area-element/support/hit-test.js has it.
 fn areaContains(area: *Instance, point: [2]f64, width: f64, height: f64) bool {
     const allocator = area.ctx.allocator;
-    const shape = (form_associated.attributeValue(allocator, area, "shape") catch null);
-    defer if (shape) |v| allocator.free(v);
-    const kind = shape orelse "rect";
-    var coords: [256]f64 = undefined;
-    const coords_text = (form_associated.attributeValue(allocator, area, "coords") catch null);
-    defer if (coords_text) |v| allocator.free(v);
-    const n = if (coords_text) |t| parseCoords(t, &coords) else 0;
+    const kind = dom.image_maps.attribute(area, "shape") orelse "rect";
+    const coords = parseCoords(allocator, dom.image_maps.attribute(area, "coords") orelse "") catch return false;
+    defer allocator.free(coords);
+    const n = coords.len;
     const px = point[0];
     const py = point[1];
     if (std.ascii.eqlIgnoreCase(kind, "default")) return px >= 0 and py >= 0 and px < width and py < height;
@@ -1108,6 +1137,8 @@ fn areaContains(area: *Instance, point: [2]f64, width: f64, height: f64) bool {
             const yi = coords[2 * i + 1];
             const xj = coords[2 * j];
             const yj = coords[2 * j + 1];
+            if ((xj - xi) * (py - yi) == (yj - yi) * (px - xi) and
+                px >= @min(xi, xj) and px <= @max(xi, xj) and py >= @min(yi, yj) and py <= @max(yi, yj)) return true;
             if ((yi > py) != (yj > py) and px < (xj - xi) * (py - yi) / (yj - yi) + xi) inside = !inside;
             j = i;
         }
@@ -1119,7 +1150,7 @@ fn areaContains(area: *Instance, point: [2]f64, width: f64, height: f64) bool {
     const right = @max(coords[0], coords[2]);
     const top = @min(coords[1], coords[3]);
     const bottom = @max(coords[1], coords[3]);
-    return px >= left and px < right and py >= top and py < bottom;
+    return px >= left and px <= right and py >= top and py <= bottom;
 }
 
 /// The button number's bit in `buttons` (UI Events: primary 1, auxiliary
@@ -1470,7 +1501,12 @@ fn pointerDownSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
 /// a Mac, wpt-results/lanes/str652/996-evidence/labels-macos.txt). On Windows the release
 /// asks: that is for its platform to say, when Crane has one (GitHub #133).
 fn asksForMenu(button: u3, modifiers: Modifiers) bool {
-    return button == 2 or (button == 0 and modifiers.ctrl and isMac(@import("platform").identity.navigator_platform.slice()));
+    return button == 2 or (button == 0 and modifiers.ctrl and commandKeyIsMeta());
+}
+
+/// Whether the platform's command key is Meta, as on a Mac, and not Control.
+pub fn commandKeyIsMeta() bool {
+    return isMac(@import("platform").identity.navigator_platform.slice());
 }
 
 fn isMac(platform: []const u8) bool {
@@ -3246,7 +3282,7 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         return;
     }
     // A link: Enter follows it.
-    if (form_associated.isElementNamed(target, "a") and form_associated.hasAttribute(target, "href") and isKey(key, "Enter")) {
+    if (isKey(key, "Enter") and isHyperlink(target)) {
         fireSyntheticClick(target, modifiers);
         return;
     }
@@ -4392,10 +4428,21 @@ fn moveSelection(select: *Instance, direction: focus.Direction) void {
 }
 
 test "an area's coords parse as a list of numbers" {
-    var coords: [8]f64 = undefined;
-    try std.testing.expectEqual(@as(usize, 4), parseCoords("0,0, 50 ;50", &coords));
-    try std.testing.expectEqual(@as(f64, 50), coords[3]);
-    try std.testing.expectEqual(@as(usize, 0), parseCoords("", &coords));
+    // As in WPT the-area-element/area-coords.html.
+    const cases = [_]struct { []const u8, []const f64 }{
+        .{ "0,0, 50 ;50", &.{ 0, 0, 50, 50 } },
+        .{ "", &.{} },
+        .{ ",, ;", &.{} },
+        .{ "2\x0c2\r\n10\t10", &.{ 2, 2, 10, 10 } },
+        // A line tabulation is no delimiter, and ends the number.
+        .{ "2\x0b2,3", &.{ 2, 3 } },
+        .{ "='2a2b20,-3.5px,.4,1e1' abc,%7%", &.{ 2, -3.5, 0.4, 10, 0, 7 } },
+    };
+    for (cases) |case| {
+        const coords = try parseCoords(std.testing.allocator, case[0]);
+        defer std.testing.allocator.free(coords);
+        try std.testing.expectEqualSlices(f64, case[1], coords);
+    }
 }
 
 test "button bits follow UI Events' buttons" {

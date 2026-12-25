@@ -6279,6 +6279,9 @@ pub extern fn v8_ObservableArray_New(context: *Context, number: i32, traps: *con
 /// The Proxy of the array whose handler is `handler`, a handle that is not
 /// empty. OWNED (a new Global).
 pub extern fn v8_ObservableArray_Value(handler: *Object) *Value;
+/// The number that the array `value` was made with; -1 for a value that is no
+/// observable array.
+pub extern fn v8_ObservableArray_NumberOf(value: *Value) i32;
 /// The compressed address of the String "length" that every property of the name
 /// has: V8 moves it nowhere, and it is the same for each isolate.
 pub extern fn v8_Isolate_LengthKey(isolate: *Isolate) u32;

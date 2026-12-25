@@ -647,6 +647,17 @@ INCLUDE = [
     ('html/semantics/the-button-element/', 'button'),
     ('html/semantics/links/',              'a, href'),
     ('html/semantics/embedded-content/the-iframe-element/', 'iframe, full spec minus rendering'),
+    # Lane cmds1 (GitHub #707; the integrator's ruling, 2026-12-25): a hyperlink's downloads and a frame's, which Crane has since then.
+    # The six of a sandboxed frame are tentative by name alone: the flag is HTML's ("sandboxed downloads", 7.1.5; 7.4.5 step 5.5.2), and
+    # each passes whole in one browser at least (wpt.fyi stable, the aligned runs of 2026-12-18: Chrome 159, Firefox 162, Safari 27.3).
+    ('html/semantics/embedded-content/the-area-element/area-download-click.html', "an area's download"),
+    ('html/semantics/embedded-content/the-iframe-element/iframe_sandbox_anchor_download_allow_downloads.tentative.html', "a sandboxed frame's downloads"),
+    ('html/semantics/embedded-content/the-iframe-element/iframe_sandbox_anchor_download_block_downloads.tentative.html', "a sandboxed frame's downloads"),
+    ('html/semantics/embedded-content/the-iframe-element/iframe_sandbox_navigation_download_allow_downloads.sub.tentative.html', "a sandboxed frame's downloads"),
+    ('html/semantics/embedded-content/the-iframe-element/iframe_sandbox_navigation_download_block_downloads.sub.tentative.html', "a sandboxed frame's downloads"),
+    ('html/semantics/embedded-content/the-iframe-element/iframe_sandbox_window_open_download_allow_downloads.tentative.html', "a sandboxed frame's downloads"),
+    ('html/semantics/embedded-content/the-iframe-element/iframe_sandbox_window_open_download_block_downloads.tentative.html', "a sandboxed frame's downloads"),
+    ('html/semantics/text-level-semantics/the-a-element/a-download-click', "a hyperlink's download"),
     # Media elements and text tracks (the integrator, 2026-11-23, lane vtt1's survey: 312 testharness
     # sources, 7 tentative out by the blanket rule; reftests and crashtests are not testharness). A file that
     # only waits on a video or non-WAV audio decoder is needs-decoder in tools/wpt_gate_exemptions.txt.

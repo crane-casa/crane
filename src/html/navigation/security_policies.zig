@@ -192,9 +192,60 @@ pub fn checkAdherence(
     };
 }
 
+/// What `checkAdherence` came to for the response at `url`, in words for the
+/// console of the page whose frame it is (GitHub #1344); null where there is
+/// nothing to say. OWNED. The words are Chrome's (Chromium 160's content/
+/// browser/renderer_host/ancestor_throttle.cc, BSD-3-Clause;
+/// THIRD_PARTY_NOTICES.md), with the whole address where Chrome gives a
+/// page's own renderer the origin alone.
+pub fn adherenceText(
+    allocator: std.mem.Allocator,
+    csp_list: ?*const csp.types.CSPList,
+    raw_x_frame_options: []const u8,
+    adheres: bool,
+    url: []const u8,
+) error{OutOfMemory}!?[]u8 {
+    // Step 2: the header was not asked.
+    if (csp_list) |list| if (cspHasEnforcingFrameAncestors(list)) return null;
+    const raw = std.mem.trim(u8, raw_x_frame_options, " \t");
+    const address = try csp.violation_events.stripUrlForReports(allocator, url);
+    defer allocator.free(address);
+    return switch (try parseXFrameOptions(allocator, raw)) {
+        .deny => try std.fmt.allocPrint(allocator, "Refused to display '{s}' in a frame because it set 'X-Frame-Options' to 'deny'.", .{address}),
+        .sameorigin => if (adheres) null else try std.fmt.allocPrint(allocator, "Refused to display '{s}' in a frame because it set 'X-Frame-Options' to 'sameorigin'.", .{address}),
+        .conflict => try std.fmt.allocPrint(allocator, "Refused to display '{s}' in a frame because it set multiple 'X-Frame-Options' headers with conflicting values ('{s}'). Falling back to 'deny'.", .{ address, raw }),
+        // A header that says nothing: but for the legacy "allowall", which is
+        // told from it by being all there is.
+        .none => if (raw.len == 0 or std.ascii.eqlIgnoreCase(raw, "allowall")) null else try std.fmt.allocPrint(allocator, "Invalid 'X-Frame-Options' header encountered when loading '{s}': '{s}' is not a recognized directive. The header will be ignored.", .{ address, raw }),
+    };
+}
+
 // ============================================================================
 // Tests (run by src-html_core)
 // ============================================================================
+
+test "adherenceText: whose header kept the frame out, or came to nothing" {
+    const allocator = std.testing.allocator;
+    const url = "https://name:word@a.test/p#f";
+    for ([_]struct { []const u8, bool, ?[]const u8 }{
+        .{ "DENY", false, "Refused to display 'https://a.test/p' in a frame because it set 'X-Frame-Options' to 'deny'." },
+        .{ " SameOrigin ", false, "Refused to display 'https://a.test/p' in a frame because it set 'X-Frame-Options' to 'sameorigin'." },
+        .{ "sameorigin", true, null },
+        .{ "DENY, SAMEORIGIN", false, "Refused to display 'https://a.test/p' in a frame because it set multiple 'X-Frame-Options' headers with conflicting values ('DENY, SAMEORIGIN'). Falling back to 'deny'." },
+        .{ "ALLOW-FROM https://b.test", true, "Invalid 'X-Frame-Options' header encountered when loading 'https://a.test/p': 'ALLOW-FROM https://b.test' is not a recognized directive. The header will be ignored." },
+        .{ "AllowAll", true, null },
+        .{ "", true, null },
+    }) |case| {
+        const raw, const adheres, const expected = case;
+        const text = try adherenceText(allocator, null, raw, adheres, url);
+        defer if (text) |owned| allocator.free(owned);
+        if (expected) |words| try std.testing.expectEqualStrings(words, text orelse return error.NothingSaid) else try std.testing.expectEqual(null, text);
+    }
+    var list = csp.types.CSPList.init(allocator);
+    defer list.deinit();
+    try list.append(try csp.parsing.parseSerializedCSP(allocator, "frame-ancestors 'self'", .header, .enforce));
+    try std.testing.expectEqual(null, try adherenceText(allocator, &list, "DENY", true, url));
+}
 
 test "parseXFrameOptions: single values and HTML §7.7 tables" {
     const a = std.testing.allocator;

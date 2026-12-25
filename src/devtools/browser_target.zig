@@ -206,7 +206,7 @@ const WindowTask = struct {
         // task, which answers and frees it: nothing more to answer or undo
         // here (an errdefer freed it a second time, and the dispatcher
         // answered BrowserGone after the drop's answer).
-        _ = side.host.post(task, run, drop);
+        _ = host_bridge.postSessionMessage(side.host, task, run, drop);
     }
 
     fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {
@@ -437,7 +437,7 @@ pub const TargetDomain = struct {
             error.OutOfMemory => return err,
             error.BrowserGone => return session.fail("Failed to open a new tab"),
         };
-        server.addTab(context, tab, null, false, true);
+        server.addTab(context, tab, null, false, true, server.wouldWait(context));
         const id = ids.frameId(context.side.token, tab);
         return .{ .targetId = try session.arena.?.dupe(u8, id.slice()) };
     }
@@ -504,7 +504,8 @@ pub const TargetDomain = struct {
         server.markClosing(target.context, target.tab);
         server.releaseBlockingHolds(target.context, target.tab);
         _ = host_bridge.answerUserPrompt(side.host, target.tab, false, "");
-        CloseTabTask.postUrgent(side, target.tab);
+        browser_side.TabClosesTask.post(side, target.tab);
+        CloseTabTask.postAt(side, target.tab, .task_boundary, false);
         host_bridge.abortTabScript(side.host, target.tab);
         server.watchAbort(target.context, target.tab);
         return .{ .success = true };
@@ -845,9 +846,11 @@ const CreatedTab = struct {
     }
 };
 
-const CloseTabTask = struct {
+pub const CloseTabTask = struct {
     side: *browser_side.BrowserSide,
     tab: host_bridge.TabId,
+    /// Whether its documents are asked first (beforeunload).
+    prompt_unload: bool = false,
 
     fn post(side: *browser_side.BrowserSide, tab: host_bridge.TabId) void {
         const task = side.allocator.create(CloseTabTask) catch return;
@@ -855,13 +858,24 @@ const CloseTabTask = struct {
         _ = side.host.post(task, run, drop);
     }
 
-    /// `post` at the next task boundary (BrowserHost.postUrgent), for a tab
-    /// that is made: a tab not made yet is closed behind its making, in
-    /// order (`post`).
-    fn postUrgent(side: *browser_side.BrowserSide, tab: host_bridge.TabId) void {
+    /// Where a tab that is made is closed, ahead of its page's tasks.
+    pub const At = enum {
+        /// At the next task boundary (BrowserHost.postUrgent).
+        task_boundary,
+        /// Behind its sessions' messages (host_bridge.postSessionMessageUrgent):
+        /// at that boundary, or in the debugger's pause, where they run too.
+        session_message,
+    };
+
+    /// `post` for a tab that is made: a tab not made yet is closed behind its
+    /// making, in order (`post`).
+    pub fn postAt(side: *browser_side.BrowserSide, tab: host_bridge.TabId, at: At, prompt_unload: bool) void {
         const task = side.allocator.create(CloseTabTask) catch return;
-        task.* = .{ .side = side.retain(), .tab = tab };
-        _ = side.host.postUrgent(task, run, drop);
+        task.* = .{ .side = side.retain(), .tab = tab, .prompt_unload = prompt_unload };
+        _ = switch (at) {
+            .task_boundary => side.host.postUrgent(task, run, drop),
+            .session_message => host_bridge.postSessionMessageUrgent(side.host, task, run, drop),
+        };
     }
 
     fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {
@@ -870,13 +884,13 @@ const CloseTabTask = struct {
         // no other holder by now (BrowserSide.retain; GH #199).
         const side = task.side;
         const tab = task.tab;
+        const prompt_unload = task.prompt_unload;
         side.allocator.destroy(task);
         defer side.release();
-        host_bridge.closeTab(b, tab, false) catch |err| switch (err) {
+        host_bridge.closeTab(b, tab, prompt_unload) catch |err| switch (err) {
             // Gone already, or never made (a cancelled createTarget whose
-            // making failed): nothing to close.
-            error.NoSuchTab => {},
-            else => log.warn("devtools: closing tab {d}: {t}", .{ tab, err }),
+            // making failed): nothing to close. Or the user stays.
+            error.NoSuchTab, error.CloseCanceled => {},
         };
     }
 

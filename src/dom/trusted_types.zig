@@ -377,13 +377,15 @@ pub fn processValueWithDefaultPolicy(
 /// list is "Allowed".
 pub fn sinkTypeMismatchBlocked(allocator: std.mem.Allocator, global: *runtime.Instance, sink: []const u8, sink_group: []const u8, source: []const u8) anyerror!bool {
     const list = cspListOf(global) orelse return false;
+    // (Its callers are the sinks' parser options: html parser_options.zig.)
+    var reporter: csp_violations.SinkReporter = .{ .global = global, .expected_type = "TrustedHTMLParserOptions" };
     const disposition = try csp.directives.shouldSinkTypeMismatchViolationBeBlocked(
         allocator,
         list,
         sink,
         sink_group,
         source,
-        csp_violations.reporterFor(global),
+        reporter.reporter(),
     );
     return disposition == .blocked;
 }
@@ -414,13 +416,14 @@ pub fn getCompliantString(
     // blocked by CSP?" with stringified input as source. The list is read
     // again: the default policy ran script.
     const list = cspListOf(global) orelse return allocator.dupe(u8, text);
+    var reporter: csp_violations.SinkReporter = .{ .global = global, .expected_type = expected.interfaceName() };
     const disposition = try csp.directives.shouldSinkTypeMismatchViolationBeBlocked(
         allocator,
         list,
         sink,
         sink_group,
         text,
-        csp_violations.reporterFor(global),
+        reporter.reporter(),
     );
     // 6.2. "If disposition is “Allowed”, return stringified input" - the
     // report-only case: reported, then ignored.
@@ -649,8 +652,8 @@ pub fn javascriptUrlPreNavigationCheck(
         }
     }
     // "Blocked", reported per requiring policy; only an enforced one blocks.
-    const reporter: ?csp.violation_events.Reporter = if (client) |global| csp_violations.reporterFor(global) else null;
-    const disposition = try csp.directives.shouldSinkTypeMismatchViolationBeBlocked(allocator, csp_list, javascript_url_sink, script_sink_group, encoded, reporter);
+    var reporter: csp_violations.SinkReporter = .{ .global = client, .expected_type = Kind.script.interfaceName() };
+    const disposition = try csp.directives.shouldSinkTypeMismatchViolationBeBlocked(allocator, csp_list, javascript_url_sink, script_sink_group, encoded, reporter.reporter());
     return if (disposition == .blocked) .blocked else .allowed;
 }
 
