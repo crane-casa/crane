@@ -39,9 +39,22 @@ const Heard = struct {
     }
 };
 
+/// The function of the program at `address` (as the program's file counts
+/// them), by its symbol table. A trace with files and lines reads the debug
+/// information of the whole program first: thirteen seconds for a test.
+fn functionAt(program: *const std.debug.ElfFile, address: u64) ?[]const u8 {
+    const symbols: []align(1) const std.elf.Elf64_Sym = @ptrCast((program.symtab orelse return null).bytes);
+    for (symbols) |symbol| {
+        if (address >= symbol.st_value and address - symbol.st_value < symbol.st_size) return std.mem.sliceTo(program.strtab.?[symbol.st_name..], 0);
+    }
+    return null;
+}
+
 test "the crash smoke's page: the engine's C++ calls the console, so a trace from there comes to C++ before it comes to compiled code (GitHub #1102)" {
+    // Which of the engine's functions calls is the same on every system.
+    if (builtin.object_format != .elf) return error.SkipZigTest;
     if (builtin.strip_debug_info) {
-        std.debug.print("SKIPPED: this program has no debug information (-Dstrip-tests), and so a trace has no names\n", .{});
+        std.debug.print("SKIPPED: this program has no symbol table (-Dstrip-tests), and so a trace has no names\n", .{});
         return error.SkipZigTest;
     }
     var bad: []const u8 = "";
@@ -54,13 +67,19 @@ test "the crash smoke's page: the engine's C++ calls the console, so a trace fro
     try browser.navigateTraversable(browser.hostTraversableId() orelse return error.NoWindow, crane.smoke_crash_page);
     try testing.expectEqual(.met, try browser.spinEventLoopUntil(.{ .context = &heard, .met = Heard.met }, give_up.default_ms));
 
-    var text: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer text.deinit();
-    try std.debug.writeStackTrace(&heard.stack.?, .{ .writer = &text.writer, .mode = .no_color });
-    errdefer std.debug.print("the trace:\n{s}\n", .{text.written()});
-    // The engine's functions, by their names in the program's symbol table:
-    // `v8::internal::...` in C++, `Builtins_...` what it compiled.
-    const compiled = std.mem.indexOf(u8, text.written(), "Builtins_") orelse return error.NoCompiledCodeInTheTrace;
-    const native = std.mem.indexOf(u8, text.written(), "v88internal") orelse return error.NoCppInTheTrace;
-    try testing.expect(native < compiled);
+    const path = try std.process.executablePathAlloc(testing.io, testing.allocator);
+    defer testing.allocator.free(path);
+    var file = try std.Io.Dir.cwd().openFile(testing.io, path, .{});
+    defer file.close(testing.io);
+    var program = try std.debug.ElfFile.load(testing.allocator, testing.io, file, null, &.none);
+    defer program.deinit(testing.allocator);
+    const slide = try (try std.debug.getSelfDebugInfo()).getModuleSlide(testing.io, @intFromPtr(&functionAt));
+    // The engine's functions, by their names: `v8::internal::...` in C++,
+    // `Builtins_...` what it compiled.
+    const first = for (heard.stack.?.return_addresses) |return_address| {
+        const name = functionAt(&program, return_address -% 1 -% slide) orelse continue;
+        if (std.mem.indexOf(u8, name, "v88internal") != null or std.mem.indexOf(u8, name, "Builtins_") != null) break name;
+    } else return error.NoFunctionOfTheEngine;
+    errdefer std.debug.print("the first of the engine's functions in the trace: {s}\n", .{first});
+    try testing.expect(std.mem.indexOf(u8, first, "v88internal") != null);
 }
