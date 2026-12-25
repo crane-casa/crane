@@ -1,8 +1,9 @@
 //! The release smoke: the binary that ships, started as a user starts it -
-//! `crane` with CDP and MCP on ephemeral ports and a one-line page - must
+//! `crane` with CDP and MCP on ephemeral ports and a small page - must
 //! print `ran 42` from the page's console.log within `ready_timeout_s`, then
 //! stop on Ctrl-C (SIGINT) with exit status 0 within `stop_timeout_s` (the
 //! user, 2026-11-26: "the crane bin I should be able to close to ctrl-c").
+//! The page prints it once a collection has taken what it dropped (`page`).
 //! The merge's release smoke (AGENTS.md "Before every commit") dumps a page
 //! with the release crane; this one starts it as a user does, its
 //! listeners and its log, and stops it. And it must start from
@@ -19,7 +20,17 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
-pub const page = "data:text/html,<script>console.log(\"ran\", 6*7)</script>";
+/// Thirty frames that are made and removed, and garbage until a collection has
+/// taken the window of one: then the line. A program that is linked wrong can
+/// run a page and stop at the first collection that ends an object of the
+/// browser's (December 24, 2026: a macOS release whose thread-local variables
+/// were four bytes off their places, tools/thread_local_size.zig `Misplaced`;
+/// every gate had passed it). A fifth of a second.
+pub const page = "data:text/html,<body><script>(async()=>{" ++
+    "let taken=false;const told=new FinalizationRegistry(()=>{taken=true});" ++
+    "for(let i=0;i<30;i++){const f=document.createElement('iframe');document.body.append(f);told.register(f.contentWindow);f.remove()}" ++
+    "while(!taken){globalThis.kept=Array.from({length:60},()=>new Array(20000).fill({}));await new Promise((f)=>setTimeout(f))}" ++
+    "console.log(\"ran\",6*7)})()</script>";
 pub const ready_timeout_s = 60;
 pub const stop_timeout_s = 20;
 

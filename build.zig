@@ -8634,6 +8634,9 @@ pub fn build(b: *std.Build) void {
         thread_local_check.addFileArg(checked.exe.getEmittedBin());
         thread_local_check.expectExitCode(0);
         step.dependOn(&thread_local_check.step);
+        // What a release loads and where its thread-locals lie are one
+        // question: whether the program that was linked runs.
+        if (checked.exe == crane_release_exe) check_release_linkage_step.dependOn(&thread_local_check.step);
     };
     // Every test executable carries production's thread-local layout, held
     // to the same budget (part of the test step): where a system's C library
