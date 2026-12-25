@@ -83,6 +83,7 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platfo
         .rechecks = rechecks,
         .read = .{ .verify = verify_numbers },
     };
+    pass.tree.passes +%= 1;
     pass.builder.read = &pass.read;
     pass.builder.seen = &pass.checked;
     defer pass.read.deinit(&doc.tree, allocator);
@@ -1776,7 +1777,7 @@ const Pass = struct {
             const linked = tree.get(entry.box);
             const moved = linked.parent != entry.parent or
                 entry.parent != index and !std.meta.eql(entry.around, box_tree.Offered.Around.of(tree.get(linked.parent)));
-            if (moved) tree.putElsewhere(entry.box);
+            if (moved) tree.putElsewhere(self.allocator, entry.box);
             if (linked.kind == .inline_box and (moved or entry.parent != index)) self.layOutBlocksOf(entry.box);
         }
         try self.markLayout(index);
@@ -1801,6 +1802,9 @@ const Pass = struct {
             // (It may have such a percentage since now.)
             if (has_items and tree.get(root).kind != .text) block.readsHeight(&self.ctx, root);
             var at = tree.get(root).parent;
+            // What the items around it answered is old, and not only once it is climbed from: a
+            // change that is deeper in the tree may have their container laid out before that.
+            if (at != none) tree.outdateAround(at);
             while (at != none) : (at = tree.get(at).parent) {
                 if (tree.get(at).flags.shrink or (has_items and flex.isMeasuredOtherwise(tree, at))) try self.markLayout(at);
             }

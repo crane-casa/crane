@@ -4056,7 +4056,8 @@ fn laidOutBy(f: *Fixture, node: u64, reason: platform.InvalidationReason) !u64 {
 test "containers in one another cost each level as many layouts as the next, however deep and whichever way they go (GitHub #512)" {
     // `twenty`: how many for twenty levels, each of them a container and a block beside
     // the next one.
-    const Nest = struct { what: []const u8, twenty: u64, outer: LayoutStyle, inner: ?LayoutStyle = null, height: ?f64 = null, fits: bool = false };
+    // (`height`: that of the first, and of each in it 10px less.)
+    const Nest = struct { what: []const u8, twenty: u64, outer: LayoutStyle, inner: ?LayoutStyle = null, height: ?f64 = null, fits: bool = false, beside: LayoutStyle = sized(test_tree.block(), 10, 10) };
     const row = flexbox(.row);
     const column = flexbox(.column);
     var wrapping = column;
@@ -4069,6 +4070,15 @@ test "containers in one another cost each level as many layouts as the next, how
     column_middle.align_items = .{ .position = .center };
     var as_high = row;
     as_high.height = LayoutLength.percentage(100);
+    var column_by_baseline = column;
+    column_by_baseline.align_items = .{ .position = .baseline };
+    var going_on = row;
+    going_on.flex_wrap = .wrap;
+    // As wide as it is high, and that is half of what it is in.
+    var of_height = sized(test_tree.block(), null, null);
+    of_height.height = LayoutLength.percentage(50);
+    of_height.aspect_ratio = 1;
+    var failed: usize = 0;
     for ([_]Nest{
         .{ .what = "rows", .twenty = 80, .outer = row },
         .{ .what = "rows that put their items in the middle", .twenty = 60, .outer = middle },
@@ -4080,6 +4090,11 @@ test "containers in one another cost each level as many layouts as the next, how
         .{ .what = "columns that go on beside themselves", .twenty = 100, .outer = wrapping, .height = 2000 },
         .{ .what = "the same in a box that is as wide as they are", .twenty = 100, .outer = wrapping, .height = 2000, .fits = true },
         .{ .what = "a row in a column that goes on beside itself", .twenty = 80, .outer = wrapping, .inner = row, .height = 2000, .fits = true },
+        .{ .what = "columns that align them by their baselines", .twenty = 60, .outer = column_by_baseline },
+        .{ .what = "the same, each with a height", .twenty = 100, .outer = column_by_baseline, .height = 2000 },
+        .{ .what = "a column that does so in a row that goes on below itself", .twenty = 100, .outer = going_on, .inner = column_by_baseline },
+        .{ .what = "columns with something in them that is as wide as they are high", .twenty = 260, .outer = column_by_baseline, .height = 2000, .beside = of_height },
+        .{ .what = "the same in columns that go on beside themselves", .twenty = 100, .outer = wrapping, .height = 2000, .fits = true, .beside = of_height },
     }) |nest| {
         var counts: [3]u64 = undefined;
         for ([_]usize{ 10, 20, 40 }, &counts) |deep, *count| {
@@ -4093,20 +4108,19 @@ test "containers in one another cost each level as many layouts as the next, how
                 var s = if (i % 2 == 1) nest.inner orelse nest.outer else nest.outer;
                 s.min_width = .{};
                 s.min_height = .{};
-                if (nest.height) |height| if (s.flex_wrap != .nowrap) {
-                    s.height = LayoutLength.fixed(height - @as(f64, @floatFromInt(10 * i)));
-                };
+                if (nest.height) |height| s.height = LayoutLength.fixed(height - @as(f64, @floatFromInt(10 * i)));
                 at = try f.tree.element(at, "div", s);
-                _ = try f.tree.element(at, "p", sized(test_tree.block(), 10, 10));
+                _ = try f.tree.element(at, "p", nest.beside);
             }
             _ = try f.tree.text(try f.tree.element(at, "p", itemStyle()), "X XX XXX");
             try f.start();
             count.* = f.doc().tree.layouts;
         }
-        errdefer std.debug.print("{s}, 10, 20 and 40 deep: {any}\n", .{ nest.what, counts });
-        try testing.expectEqual(2 * (counts[1] - counts[0]), counts[2] - counts[1]);
-        try testing.expect(counts[2] - counts[1] <= nest.twenty);
+        if (2 * (counts[1] - counts[0]) == counts[2] - counts[1] and counts[2] - counts[1] <= nest.twenty) continue;
+        std.debug.print("{s}, 10, 20 and 40 deep: {any}\n", .{ nest.what, counts });
+        failed += 1;
     }
+    if (failed != 0) return error.TestUnexpectedResult;
 }
 
 test "an item that answers as before is laid out alone; one that does not, with its container, and no other item (GitHub #512)" {
@@ -4244,6 +4258,70 @@ test "an item beside a collapsed one is measured with that one on its line and w
     f.mutated(text, .text);
     try f.expectWhole();
     try testing.expectEqual(@as(f64, 30), (try f.rect(row)).height);
+    try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
+}
+
+test "an item that was measured at two widths is asked again when a block in it changes, though that is as high as it was where it stands (GitHub #512)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var style = flexbox(.row);
+    style.width = LayoutLength.fixed(100);
+    const row = try f.tree.element(body, "div", style);
+    // 40px are left beside this one, and all of the 100px once it has collapsed.
+    var aside = sized(itemStyle(), 60, 10);
+    aside.visibility = .collapse;
+    aside.flex_shrink = 0;
+    _ = try f.tree.element(row, "p", aside);
+    var fills = itemStyle();
+    fills.flex_grow = 1;
+    fills.flex_basis = LayoutLength.fixed(0);
+    fills.min_width = LayoutLength.fixed(0);
+    const item = try f.tree.element(row, "div", fills);
+    const text = try f.tree.text(try f.tree.element(item, "p", test_tree.block()), "XX X XXX");
+    try f.start();
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 100), (try f.rect(item)).width);
+    try testing.expectEqual(@as(f64, 20), (try f.rect(row)).height);
+    // One line in 100px, as before, and three in 40px.
+    f.tree.at(text).text = "XX XXX X";
+    f.mutated(text, .text);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 30), (try f.rect(row)).height);
+    try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
+}
+
+test "an item in which something is another one is measured again where a change that is deeper in the tree has its container laid out first (GitHub #512)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var style = flexbox(.column);
+    style.width = LayoutLength.fixed(100);
+    style.height = LayoutLength.fixed(100);
+    const column = try f.tree.element(body, "div", style);
+    var grows = itemStyle();
+    grows.flex_grow = 1;
+    // (A container itself: its contents are laid out where it gets another height.)
+    var row = grows;
+    row.display.inner = .flex;
+    const first = try f.tree.element(column, "div", row);
+    const text = try f.tree.text(try f.tree.element(first, "p", test_tree.block()), "XXX");
+    const second = try f.tree.element(column, "div", grows);
+    var deep = second;
+    for (0..3) |_| deep = try f.tree.element(deep, "div", test_tree.block());
+    const deeper = try f.tree.text(deep, "XXX");
+    try f.start();
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 50), (try f.rect(first)).height);
+    // Two lines in the first, four in the second: 20 and 40 of the 100px, and a half each
+    // of what is left. The second one's text is laid out first, and with it the column,
+    // which makes the first item less high and so lays that text out too.
+    f.tree.at(text).text = "XXXXXXXX XXXXXXXX";
+    f.tree.at(deeper).text = "XXXXXXXX XXXXXXXX XXXXXXXX XXXXXXXX";
+    f.mutated(text, .text);
+    f.mutated(deeper, .text);
+    try f.expectWhole();
+    try testing.expectEqual([2]f64{ 40, 60 }, [2]f64{ (try f.rect(first)).height, (try f.rect(second)).height });
     try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
 }
 
@@ -4388,6 +4466,31 @@ test "what a line-clamp container cut off is there again in a flex container tha
     f.restyled(between);
     try f.expectWhole();
     try testing.expect(!f.doc().tree.isSuppressed(f.doc().tree.of(.{ .id = last }).?));
+}
+
+test "what a line-clamp container cut off is there again when the container has no clamp any more, though it changed itself and is laid out before its container is (GitHub #1326)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var clamps = test_tree.block();
+    clamps.width = LayoutLength.fixed(50);
+    clamps.line_clamp = 1;
+    const around = try f.tree.element(body, "div", clamps);
+    _ = try f.tree.text(try f.tree.element(around, "p", test_tree.block()), "aaaaa bbbbb");
+    const last = try f.tree.element(around, "p", test_tree.block());
+    const text = try f.tree.text(last, "aaa");
+    try f.start();
+    try f.expectWhole();
+    try testing.expect(f.doc().tree.isSuppressed(f.doc().tree.of(.{ .id = last }).?));
+    // As high as it was: its container is laid out for its own change, and has nothing to
+    // ask of it but its place.
+    f.tree.at(text).text = "bbb";
+    f.mutated(text, .text);
+    f.tree.at(around).style.line_clamp = 0;
+    f.restyled(around);
+    try f.expectWhole();
+    try testing.expect(!f.doc().tree.isSuppressed(f.doc().tree.of(.{ .id = last }).?));
+    try testing.expectEqual(@as(f64, 30), (try f.rect(around)).height);
 }
 
 test "fuzz (version 26): flex containers in one another, rows and columns that wrap or not, whose items grow, shrink, are ordered, aligned and measured: every box is where the whole layout has it (GitHub #512)" {

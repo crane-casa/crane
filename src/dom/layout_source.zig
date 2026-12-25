@@ -62,8 +62,12 @@ const form_controls = @import("form_controls.zig");
 const option_list = @import("option_list.zig");
 const pointer_states = @import("pointer_states.zig");
 const image_sources = @import("image_sources.zig");
+const media_elements = @import("media_elements.zig");
 const html_pseudo_classes = @import("html_pseudo_classes.zig");
 const embedded_rendering = @import("embedded_rendering.zig");
+const svg_lengths = @import("svg_lengths.zig");
+const svg_reflection = @import("svg_reflection.zig");
+const svg_values = @import("svg_values.zig");
 const generated_text = @import("style/generated_text.zig");
 const svg_geometry = @import("svg_geometry.zig");
 const top_layer = @import("top_layer.zig");
@@ -1578,8 +1582,9 @@ fn editingRoot(element: *runtime.Instance) bool {
     return !html_pseudo_classes.matches(a11y.instance(parent) orelse return true, .read_write);
 }
 
-/// An image's decoded size (HTML "check the usability of the image
-/// argument": a good image is fully decoded); none otherwise.
+/// An image's natural size, where it is usable; none otherwise. No picture is
+/// decoded for it (GitHub #1175: the first layout of a page decoded all of its
+/// pictures, on the thread that runs script).
 fn naturalSize(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.NaturalSize {
     const resolved = sourceOf(context).resolveRead(id) orelse return .{};
     if (resolved.pseudo != .none) return .{};
@@ -1589,14 +1594,41 @@ fn naturalSize(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Natur
     // HTML 15.5.12: an image button whose image is there "is expected to be
     // treated as a replaced element", with that image's natural dimensions.
     if (std.mem.eql(u8, data.localName(), "input")) {
-        const picture = image_sources.buttonPictureSize(resolved.node) orelse return .{};
-        return .{ .has_width = true, .has_height = true, .width = @floatFromInt(picture[0]), .height = @floatFromInt(picture[1]) };
+        return (image_sources.buttonPictureSize(resolved.node) orelse return .{}).natural();
+    }
+    if (data.name.is(.svg, "svg")) return drawingsSize(resolved.node);
+    // HTML 4.8.8: "The natural width of a video element's playback area is the natural width of the poster frame, if that is available and
+    // the element currently represents its poster frame; otherwise, it is the natural width of the video resource, if that is available;
+    // otherwise the natural width is missing." (Chrome and Safari take the video's as soon as it is known, under its poster too, and the page
+    // moves before anything is played.)
+    if (std.mem.eql(u8, data.localName(), "video")) {
+        const video = media_elements.videoSize(resolved.node);
+        const has_video = video.width != 0 and video.height != 0;
+        if (!has_video or video.under_poster) if (image_sources.posterSize(resolved.node)) |poster| return poster.natural();
+        return if (has_video) .{ .has_width = true, .has_height = true, .width = @floatFromInt(video.width), .height = @floatFromInt(video.height) } else .{};
     }
     if (!std.mem.eql(u8, data.localName(), "img")) return .{};
-    return switch (image_sources.imageUsability(resolved.node)) {
-        .good => |source| .{ .has_width = true, .has_height = true, .width = @floatFromInt(source.width), .height = @floatFromInt(source.height) },
-        else => .{},
-    };
+    return (image_sources.imageSize(resolved.node) orelse return .{}).natural();
+}
+
+/// SVG 2 8.6, "Intrinsic sizing properties of SVG content", of the outermost svg element of a drawing: its `width` and `height` where they are
+/// lengths and no percentages - its computed size is mostly the same, but where a rule says `auto` - and the ratio of the two, or that of its
+/// `viewBox`.
+fn drawingsSize(svg: *Instance) platform.NaturalSize {
+    var out: platform.NaturalSize = .{};
+    for ([_][]const u8{ "width", "height" }, [_]*f64{ &out.width, &out.height }, [_]*bool{ &out.has_width, &out.has_height }) |side_name, side, has| {
+        const length = svg_values.parseLength(svg_reflection.text(svg, side_name, .animated) orelse continue) orelse continue;
+        if (length.unit == .percentage or length.value < 0) continue;
+        side.* = svg_lengths.toUserUnits64(length, .{ .element = svg, .direction = svg_lengths.directionOf(side_name) });
+        has.* = true;
+    }
+    if (out.has_width and out.has_height and out.width > 0 and out.height > 0) {
+        out.ratio = out.width / out.height;
+    } else {
+        const box = svg_reflection.viewBox(svg, .animated);
+        if (box.width > 0 and box.height > 0) out.ratio = box.width / box.height;
+    }
+    return out;
 }
 
 /// innerWidth and innerHeight as the document's media queries see them

@@ -5,6 +5,7 @@
 //! stays, with the level of what is before it (5.2 "Retaining BNs and Explicit Formatting Characters").
 
 const std = @import("std");
+const sorting = @import("sorting");
 const classes = @import("bidi_classes.zig");
 
 const Allocator = std.mem.Allocator;
@@ -333,7 +334,7 @@ const Sequence = struct {
             }
         }
         if (pairs.items.len == 0) return;
-        std.sort.pdq(Pair, pairs.items, {}, struct {
+        sorting.unstable(Pair, pairs.items, {}, struct {
             fn lessThan(_: void, a: Pair, b: Pair) bool {
                 return a.open < b.open;
             }

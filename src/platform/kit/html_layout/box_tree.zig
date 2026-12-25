@@ -541,10 +541,9 @@ pub const Item = struct {
     least: f64 = nan,
     most: f64 = nan,
     /// Whether they are of how high it is to be, as a picture's in it that has a
-    /// percentage of that, and the height that it was to have when that was asked
-    /// (`block.definiteHeight`).
+    /// percentage of that, and the height that it was to have when that was asked.
     widths_by_height: bool = false,
-    widths_height: f64 = nan,
+    widths_of: Heights = .{},
     /// They are other ones than when its container was laid out last.
     widths_moved: bool = false,
     /// Whether nothing in it is another one since that was asked, and since it was
@@ -555,8 +554,10 @@ pub const Item = struct {
     /// to.
     measured: Measure = .{},
     /// Its container measured it at another width too: when it was asked how wide it is
-    /// itself, or with an item on its line that is collapsed.
+    /// itself, or with an item on its line that is collapsed, or for a height that it was
+    /// to have itself. `measured_in`: in which of `Tree.passes` that was last.
     measured_before: bool = false,
+    measured_in: u32 = 0,
     /// How wide it was when it was laid out for that alone (flex.zig `askAcross`), and
     /// in what. As old as the measure is.
     across: Across = .{},
@@ -572,6 +573,18 @@ pub const Item = struct {
 
     const nan = std.math.nan(f64);
 
+    /// The height that an item is to have before it is laid out, NaN for none (block.zig
+    /// `definiteHeight`), and what a percentage of a height in it is of: the same, but in
+    /// quirks mode that may be a height further up where the item has none (`heightIn`).
+    pub const Heights = struct {
+        own: f64 = nan,
+        passed: f64 = nan,
+
+        pub fn eql(self: *const Heights, other: *const Heights) bool {
+            return same(self.own, other.own) and same(self.passed, other.passed);
+        }
+    };
+
     /// How high an item is that its container gives no height, `width` wide or as
     /// wide as it makes itself (NaN).
     pub const Measure = struct {
@@ -579,10 +592,23 @@ pub const Item = struct {
         available_height: f64 = nan,
         given_width: f64 = nan,
         by_contents: bool = false,
-        /// Its border box, and its contents' height, as if no property said it.
+        /// Which baseline it was asked for, and whether what is in it was put in its place,
+        /// which only one that is aligned by that needs (`Context.measuring`).
+        asked: AskedBaseline = .first,
+        placed: bool = false,
+        /// Its border box, its contents' height, as if no property said it, and its baseline
+        /// (`Box.baseline`).
         width: f64 = nan,
         height: f64 = nan,
         contents: f64 = nan,
+        baseline: f64 = nan,
+
+        /// Whether it answers what `question` asks, which has no answer in it.
+        pub fn isOf(self: *const Measure, question: *const Measure) bool {
+            return self.available_width == question.available_width and same(self.available_height, question.available_height) and
+                same(self.given_width, question.given_width) and self.by_contents == question.by_contents and
+                (!question.placed or (self.placed and self.asked == question.asked));
+        }
     };
 
     /// How wide an item is that its container has made `height` high.
@@ -592,6 +618,11 @@ pub const Item = struct {
         height: f64 = nan,
         definite: bool = false,
         width: f64 = nan,
+
+        /// Whether it answers what `question` asks, which has no width in it.
+        pub fn isOf(self: *const Across, question: *const Across) bool {
+            return self.height == question.height and self.definite == question.definite and self.available_width == question.available_width and same(self.available_height, question.available_height);
+        }
     };
 
     /// What a container has decided of an item's border box; NaN where the item makes
@@ -626,6 +657,37 @@ pub const Item = struct {
     pub const Contained = struct { height: f64 = nan, end: ContentEnd = .{ .all = 0, .lines = 0 } };
 };
 
+/// What an item answered while nothing in it was another one, but for its last answer, which
+/// is in its `Item`. A container may ask the same thing more than once: how wide the item is
+/// before it knows how high it is to be and then again, and how high it is at each of the
+/// widths that the container itself is asked for. So may the one around that, and with the
+/// last answer alone twenty of them in one another would be laid out some million times.
+pub const Answers = struct {
+    widths: std.ArrayList(Widths) = .empty,
+    measures: std.ArrayList(Item.Measure) = .empty,
+    across: std.ArrayList(Item.Across) = .empty,
+
+    pub const Widths = struct { of: Item.Heights, least: f64, most: f64 };
+
+    /// How many are kept of each: as Blink keeps of a box (min_max_sizes_cache.h,
+    /// measure_cache.h).
+    const most = 8;
+
+    /// `one` into `list`, of the three, for the oldest where that is full.
+    pub fn keep(allocator: Allocator, list: anytype, one: @TypeOf(list.items[0])) Allocator.Error!void {
+        const count = list.items.len;
+        // (Most items that are asked again are asked twice.)
+        if (count == most) _ = list.orderedRemove(0) else if (count == list.capacity) try list.ensureTotalCapacityPrecise(allocator, @max(1, 2 * count));
+        list.appendAssumeCapacity(one);
+    }
+
+    fn deinit(self: *Answers, allocator: Allocator) void {
+        self.widths.deinit(allocator);
+        self.measures.deinit(allocator);
+        self.across.deinit(allocator);
+    }
+};
+
 /// How far the text of a control goes, from its content box's origin
 /// (control_text.zig).
 pub const ControlText = struct { index: Index, left: f64, right: f64, height: f64 };
@@ -653,6 +715,10 @@ pub const Tree = struct {
     /// Where the lines of each grid container are that is the containing block of positioned
     /// boxes: such a box may name some (grid.zig `narrow`).
     grid_lines: std.AutoArrayHashMapUnmanaged(Index, grid_mod.Kept) = .empty,
+    /// How many layouts there were of it, or of a part of it.
+    passes: u32 = 0,
+    /// What the items said that were asked more than once (`Answers`).
+    answers: std.AutoArrayHashMapUnmanaged(Index, Answers) = .empty,
     /// The garbage below which the list is never compacted: a copy is not
     /// worth it for less. The incremental fuzz lowers it, so its short runs
     /// compact as a long-lived page does.
@@ -804,6 +870,8 @@ pub const Tree = struct {
         self.line_tops.deinit(allocator);
         for (self.grid_lines.values()) |*lines| lines.deinit(allocator);
         self.grid_lines.deinit(allocator);
+        for (self.answers.values()) |*kept| kept.deinit(allocator);
+        self.answers.deinit(allocator);
         self.by_node.deinit(allocator);
         self.contents.deinit(allocator);
         self.positioned.deinit(allocator);
@@ -854,6 +922,8 @@ pub const Tree = struct {
         self.line_tops.clearRetainingCapacity();
         for (self.grid_lines.values()) |*lines| lines.deinit(allocator);
         self.grid_lines.clearRetainingCapacity();
+        for (self.answers.values()) |*kept| kept.deinit(allocator);
+        self.answers.clearRetainingCapacity();
         self.fragment_garbage = 0;
         self.by_node.clearRetainingCapacity();
         self.contents.clearRetainingCapacity();
@@ -939,13 +1009,71 @@ pub const Tree = struct {
     /// baseline, as every box is that nobody asked yet. What the one before asked for
     /// is nothing that this one knows of (`More.asked_inside`; GitHub #1276), nor what
     /// it was answered as its item.
-    pub fn putElsewhere(self: *Tree, index: Index) void {
+    pub fn putElsewhere(self: *Tree, allocator: Allocator, index: Index) void {
         self.mark(index);
         const box = self.get(index);
         box.more.asked = .first;
         if (self.itemOf(index) == null) return;
         self.free_items.appendAssumeCapacity(box.fragment_start - 1);
         box.fragment_start = 0;
+        self.dropAnswers(allocator, index);
+    }
+
+    fn dropAnswers(self: *Tree, allocator: Allocator, index: Index) void {
+        if (self.answers.count() == 0) return;
+        const kept = self.answers.getPtr(index) orelse return;
+        kept.deinit(allocator);
+        _ = self.answers.swapRemove(index);
+    }
+
+    /// The answers that are kept of item `index`, for one more.
+    pub fn answersOf(self: *Tree, allocator: Allocator, index: Index) Allocator.Error!*Answers {
+        const kept = try self.answers.getOrPut(allocator, index);
+        if (!kept.found_existing) kept.value_ptr.* = .{};
+        return kept.value_ptr;
+    }
+
+    /// The same, null where there is none.
+    pub inline fn keptAnswers(self: *Tree, index: Index) ?*Answers {
+        return if (self.answers.count() == 0) null else self.answers.getPtr(index);
+    }
+
+    /// Item `index` has the widths as its last answer that it gave for `heights`, if they are
+    /// kept.
+    pub fn recallWidths(self: *Tree, index: Index, heights: *const Item.Heights) bool {
+        const kept = self.keptAnswers(index) orelse return false;
+        const item = self.itemOf(index).?;
+        for (kept.widths.items) |*one| if (one.of.eql(heights)) {
+            const found = one.*;
+            one.* = .{ .of = item.widths_of, .least = item.least, .most = item.most };
+            item.widths_of = found.of;
+            item.least = found.least;
+            item.most = found.most;
+            return true;
+        };
+        return false;
+    }
+
+    /// The same of its measures, for what `question` asks.
+    pub fn recallMeasure(self: *Tree, index: Index, question: *const Item.Measure) bool {
+        const kept = self.keptAnswers(index) orelse return false;
+        for (kept.measures.items) |*one| if (one.isOf(question)) {
+            std.mem.swap(Item.Measure, one, &self.itemOf(index).?.measured);
+            return true;
+        };
+        return false;
+    }
+
+    /// And of how wide it was as high as its container made it.
+    pub fn recallAcross(self: *Tree, index: Index, question: *const Item.Across) bool {
+        const kept = self.keptAnswers(index) orelse return false;
+        const item = self.itemOf(index).?;
+        if (std.math.isNan(item.across.height)) return false;
+        for (kept.across.items) |*one| if (one.isOf(question)) {
+            std.mem.swap(Item.Across, one, &item.across);
+            return true;
+        };
+        return false;
     }
 
     /// Whether `index` is in contents that a box around it skips.
@@ -1125,7 +1253,10 @@ pub const Tree = struct {
         if (box.more.contents_shifted) _ = self.content_shifts.swapRemove(index);
         if (box.flags.beside_floats) _ = self.rooms.swapRemove(index);
         // `keepItem` made room.
-        if (self.itemOf(index) != null) self.free_items.appendAssumeCapacity(box.fragment_start - 1);
+        if (self.itemOf(index) != null) {
+            self.free_items.appendAssumeCapacity(box.fragment_start - 1);
+            self.dropAnswers(allocator, index);
+        }
         self.dropContentEnd(index);
         self.showAll(index);
         self.dropLineTops(allocator, index);
@@ -1439,9 +1570,9 @@ pub const Tree = struct {
     /// `content_ends` of `index`, which is laid out: `end` when its content is
     /// higher than its content box, else null. A box that never was laid out
     /// has none to drop.
-    pub fn setContentEnd(self: *Tree, allocator: Allocator, index: Index, end: ?ContentEnd) Allocator.Error!void {
+    pub inline fn setContentEnd(self: *Tree, allocator: Allocator, index: Index, end: ?ContentEnd) Allocator.Error!void {
         if (end) |below| return self.content_ends.put(allocator, index, below);
-        if (self.get(index).flags.laid_out) self.dropContentEnd(index);
+        if (self.content_ends.count() != 0 and self.get(index).flags.laid_out) self.dropContentEnd(index);
     }
 
     fn dropContentEnd(self: *Tree, index: Index) void {

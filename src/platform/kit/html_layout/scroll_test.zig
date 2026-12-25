@@ -298,3 +298,23 @@ test "a flex container is scrolled from where its axes begin: to the left, up, o
         try expectAt(&f, box, if (from_right) 0 else across, if (from_bottom) 0 else down);
     };
 }
+
+test "what ends where a scroll container begins, or a hair beyond, is out of reach on both sides, as what ends before that is (CSS Overflow 3 3.3)" {
+    // Firefox 162 scrolls to its right side; in Chrome 160, whose boxes are counted in 64ths of
+    // a px, there is nothing to scroll. The hair is what a sum of the places around it leaves.
+    for ([_]f64{ -23, -22.999999999999986, -23.000000000000014 }) |y| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var style = scroller(50, 10);
+        style.position = .relative;
+        const box = try f.tree.element(body, "div", style);
+        var above = placed(.absolute, 100, y);
+        above.width = LayoutLength.fixed(70);
+        above.height = LayoutLength.fixed(23);
+        _ = try f.tree.element(box, "div", above);
+        try f.start();
+        const metrics = f.layout.layoutBox(TestTree.document, .{ .id = box }).?;
+        try testing.expectEqual([2]f64{ 50, 10 }, [2]f64{ metrics.scroll_width, metrics.scroll_height });
+    }
+}

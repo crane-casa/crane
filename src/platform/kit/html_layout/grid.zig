@@ -524,7 +524,7 @@ const Grid = struct {
     /// `current`. Nothing once each has its place, or where no more than the container's own
     /// height, or the widths of its contents, are asked.
     noinline fn next(self: *Grid) Allocator.Error!Question {
-        self.hear();
+        try self.hear();
         while (true) switch (self.step) {
             .across, .across_again => {
                 if (try self.askAcross()) return .widths;
@@ -578,7 +578,7 @@ const Grid = struct {
     }
 
     /// `current` answered what it was asked for.
-    fn hear(self: *Grid) void {
+    fn hear(self: *Grid) Allocator.Error!void {
         const item = self.current;
         switch (self.asked_for) {
             .nothing => {},
@@ -586,14 +586,14 @@ const Grid = struct {
                 const takes = self.takesAcross(item, self.answer);
                 if (self.step == .across) {
                     item.before = takes;
-                    item.by_height = self.isByHeight(item);
+                    item.by_height = self.isByHeight(item) and (self.depends or flex.goesAgain(self.ctx.tree, self.index));
                     self.depends = self.depends or item.by_height;
                 } else if (!takes.eql(item.takes[0])) self.moved = true;
                 item.takes[0] = takes;
             },
             .height => {
+                try flex.keepMeasure(self.ctx, item.box, &self.offer, self.measured_width, !self.ctx.measuring);
                 self.ctx.measuring = self.measuring;
-                flex.keepMeasure(self.ctx.tree, item.box, &self.offer, self.measured_width);
             },
             .place => self.stand(item),
         }
@@ -1171,13 +1171,14 @@ const Grid = struct {
         const pad = style_mod.paddings(style, width);
         const margins = style_mod.margins(style, width);
         const outside = (margins[top] orelse 0) + (margins[bottom] orelse 0);
-        const measured = self.ctx.tree.itemOf(item.box).?.measured.height;
+        const measured = &self.ctx.tree.itemOf(item.box).?.measured;
+        const along = flex.alongLine(style, measured.baseline, measured.height);
         // 12.5 step 1: "Shim baseline-aligned items so their intrinsic size contributions
         // reflect their baseline alignment."
         const outer = switch (item.place[1]) {
-            .first_baseline => item.line - flex.alongLine(box, box.height) + measured + (margins[bottom] orelse 0),
-            .last_baseline => item.line + flex.alongLine(box, box.height) + (margins[top] orelse 0),
-            else => measured + outside,
+            .first_baseline => item.line - along + measured.height + (margins[bottom] orelse 0),
+            .last_baseline => item.line + along + (margins[top] orelse 0),
+            else => measured.height + outside,
         };
         const around = pad[top] + pad[bottom] + style.border[top] + style.border[bottom] + outside;
         const extra = style_mod.sizingExtra(style, pad, style.border, false);
@@ -1602,23 +1603,26 @@ const Grid = struct {
     }
 
     /// Whether `item` has to be laid out for how high it is: it was not asked before
-    /// (box_tree.Item.measured). One that is aligned by its baseline is laid out for good:
-    /// only that says where the baseline is.
+    /// (`flex.wasMeasured`). One that is aligned by its baseline is laid out for good: only
+    /// that says where the baseline is.
     fn toMeasure(self: *Grid, item: *Item) bool {
-        const record = self.ctx.tree.itemOf(item.box).?;
-        const known = &record.measured;
-        const same = box_tree.Item.same;
         const by_baseline = isByBaseline(item);
         const height = if (by_baseline) self.heightAlone(item) else null;
         const width = if (self.fills(item, 0, height != null)) self.stretched(item, 0, height) else nan;
-        self.offer = .{ .width = self.areaOf(item, 0), .height = height, .quirk_height = height };
-        if (record.measure_holds and !by_baseline and known.available_width == self.offer.width and std.math.isNan(known.available_height) and same(known.given_width, width) and !known.by_contents) return false;
+        self.offer = .{ .width = self.areaOf(item, 0), .height = height, .quirk_height = height, .baseline = self.baselineAsked(item) };
+        if (flex.wasMeasured(self.ctx.tree, item.box, &.{
+            .available_width = self.offer.width,
+            .available_height = height orelse nan,
+            .given_width = width,
+            .asked = self.offer.baseline,
+            .placed = by_baseline,
+        })) return false;
+        const record = self.ctx.tree.itemOf(item.box).?;
         if (self.step == .down_again or self.constraint != .none) record.measured_before = true;
         record.offered = .{ .width = width, .definite = height != null };
         if (height) |high| if (self.fills(item, 1, true)) {
             record.offered.height = self.stretched(item, 1, high);
         };
-        self.offer.baseline = self.baselineAsked(item);
         self.current = item;
         self.asked_for = .height;
         self.measured_width = width;
@@ -1640,8 +1644,9 @@ const Grid = struct {
     }
 
     /// Those that share a row, by their first line or by their last one, share the baseline
-    /// that is the farthest from the edge of the row (11.6).
-    fn shareBaselines(self: *Grid) Allocator.Error!void {
+    /// that is the farthest from the edge of the row (11.6): as they were measured, or as
+    /// they are once each is `placed`.
+    fn shareBaselines(self: *Grid, placed: bool) Allocator.Error!void {
         const tree = self.ctx.tree;
         const rows = self.sides[1].tracks.len;
         var most: [2][]f64 = .{ &.{}, &.{} };
@@ -1649,20 +1654,23 @@ const Grid = struct {
             if (!isByBaseline(item)) continue;
             const box = tree.get(item.box);
             const style = box.style;
+            const measured = &tree.itemOf(item.box).?.measured;
+            const height = if (placed) box.height else measured.height;
+            const baseline = if (placed) box.baseline else measured.baseline;
             const group = @intFromBool(item.place[1] == .last_baseline);
             // "If a box's size on the axis depends on the size of an intrinsically-sized track ...
             // such an item does not participate in baseline alignment, and instead uses its
             // fallback alignment": so it is where its edge is what it would stand by, in Chrome and
             // Firefox. One with a line in it does.
             if ((style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent) and
-                (style.writing_mode != .horizontal_tb or box.baselineOrNull() == null) and self.heightAlone(item) == null)
+                (style.writing_mode != .horizontal_tb or std.math.isNan(baseline)) and self.heightAlone(item) == null)
             {
                 item.place[1] = if (group == 0) .start else .end;
                 continue;
             }
             const margins = style_mod.margins(style, self.areaOf(item, 0));
-            const along = flex.alongLine(box, box.height);
-            const own = if (group == 0) (margins[top] orelse 0) + along else box.height - along + (margins[bottom] orelse 0);
+            const along = flex.alongLine(style, baseline, height);
+            const own = if (group == 0) (margins[top] orelse 0) + along else height - along + (margins[bottom] orelse 0);
             if (most[group].len == 0) {
                 most[group] = try self.allocator.alloc(f64, rows);
                 @memset(most[group], -inf);
@@ -1684,13 +1692,13 @@ const Grid = struct {
         if (self.step == .down_again) {
             // 12.1 step 4. How high the container is, was said with the rows before.
             self.remake(1);
-            try self.shareBaselines();
+            try self.shareBaselines(false);
             try self.sizeRows();
             self.alignTracks(side);
             self.step = .place;
             return;
         }
-        try self.shareBaselines();
+        try self.shareBaselines(false);
         try self.sizeRows();
         // An empty editing host has a line of its own (LayoutStyle.line_if_empty).
         if (self.items.len == 0 and self.style.line_if_empty) side.sum = @max(side.sum, style_mod.lineHeight(self.style, block.fontOf(self.style)));
@@ -1809,12 +1817,12 @@ const Grid = struct {
     fn standByBaselines(self: *Grid) Allocator.Error!void {
         const side = &self.sides[1];
         if (for (self.items) |*item| (if (isByBaseline(item)) break false) else true) return;
-        try self.shareBaselines();
+        try self.shareBaselines(true);
         for (self.items) |*item| if (isByBaseline(item)) {
             const box = self.ctx.tree.get(item.box);
             const area = self.areaOf(item, 1);
             const at = side.tracks[item.first[1]].at;
-            const along = flex.alongLine(box, box.height);
+            const along = flex.alongLine(box.style, box.baseline, box.height);
             const from_top = if (side.far) side.size.? - at - area else at;
             box.y = from_top + if (item.place[1] == .first_baseline) item.line - along else area - item.line - along;
             self.end = @max(self.end, box.y + box.height + box.margin[bottom]);
@@ -1863,7 +1871,7 @@ const Grid = struct {
             if (if (first) item.first[0] < before.first[0] else item.last[0] > before.last[0]) chosen = item;
         };
         const box = tree.get(chosen.?.box);
-        return box.y + flex.alongLine(box, box.height);
+        return box.y + flex.alongLine(box.style, box.baseline, box.height);
     }
 
     /// 10.2: where a positioned child without insets stands is asked when it is placed

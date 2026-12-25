@@ -776,8 +776,11 @@ const Beginning = struct {
     /// Whether this is after all of child `child` of `parent`'s box, whose origin is at
     /// `x` and `y`, and which reaches as far as `ends` from there.
     fn isAfter(self: *const Beginning, tree: *const Tree, parent: Index, child: Index, x: f64, y: f64, ends: Reach) bool {
-        if (if (self.from_right) x + begins(.left, tree, parent, child) >= self.x else x + ends[0] <= self.x) return true;
-        return if (self.from_bottom) y + begins(.up, tree, parent, child) >= self.y else y + ends[1] <= self.y;
+        // Less than this is what the places around it leave when they are added in one
+        // order or another. (Blink counts them in 64ths of a px.)
+        const hair = 1.0 / 128.0;
+        if (if (self.from_right) x + begins(.left, tree, parent, child) >= self.x - hair else x + ends[0] <= self.x + hair) return true;
+        return if (self.from_bottom) y + begins(.up, tree, parent, child) >= self.y - hair else y + ends[1] <= self.y + hair;
     }
 
     fn begins(comptime side: Near, tree: *const Tree, parent: Index, child: Index) f64 {
