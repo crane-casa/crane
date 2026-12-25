@@ -101,21 +101,35 @@ pub const Scanner = struct {
         self.allocator.destroy(self);
     }
 
+    /// How much of the stream is decoded and read at a time: twice what is read
+    /// at least. Most answers are in the first piece.
+    const piece = 2 * characters_to_check_unconditionally;
+
     /// The stream's next `bytes` (`last`: it ends with them): what the scan
     /// has found once it has read them. Once it has decided, further bytes
-    /// change nothing.
+    /// change nothing, and are not decoded: Blink's scan is given what a read
+    /// of the network brought, and a whole response may be here at once
+    /// (GitHub #1228). Where the stream is cut decides nothing.
     pub fn feed(self: *Scanner, bytes: []const u8, last: bool) !Outcome {
         if (self.outcome != .need_more) return self.outcome;
         var text: std.ArrayListUnmanaged(u8) = .empty;
         defer text.deinit(self.allocator);
-        try self.decoder.decodeInto(self.allocator, &text, bytes, last);
-        if (builtin.mode == .debug) self.decoded += bytes.len;
-        try self.input.appendToEnd(text.items);
-        if (last) {
-            self.input.complete = true;
-            self.input.sync();
+        var rest = bytes;
+        while (true) {
+            const next = rest[0..@min(piece, rest.len)];
+            rest = rest[next.len..];
+            const ends = last and rest.len == 0;
+            text.clearRetainingCapacity();
+            try self.decoder.decodeInto(self.allocator, &text, next, ends);
+            if (builtin.mode == .debug) self.decoded += next.len;
+            try self.input.appendToEnd(text.items);
+            if (ends) {
+                self.input.complete = true;
+                self.input.sync();
+            }
+            self.outcome = try self.run();
+            if (self.outcome != .need_more or rest.len == 0) break;
         }
-        self.outcome = try self.run();
         // Out of bytes at the end of the stream: there is no meta.
         if (last and self.outcome == .need_more) self.outcome = .none;
         return self.outcome;
