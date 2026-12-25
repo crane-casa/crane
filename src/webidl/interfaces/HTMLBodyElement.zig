@@ -735,8 +735,8 @@ pub const HTMLBodyElement = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_onorientationchange = true,
-        .set_onorientationchange = true,
+        .get_onorientationchange = false, // off the objects (GitHub #145): phone
+        .set_onorientationchange = false, // off the objects (GitHub #145): phone
         .get_text = true,
         .set_text = true,
         .get_link = true,

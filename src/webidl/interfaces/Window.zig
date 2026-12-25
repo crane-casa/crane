@@ -1829,7 +1829,6 @@ pub const Window = struct {
     }
 
     pub fn get_fence(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_fence) @compileError("WindowImpl declares no get_fence: Window.fence is not implemented");
         return try WindowImpl.get_fence(instance);
     }
 
@@ -1916,7 +1915,6 @@ pub const Window = struct {
     }
 
     pub fn get_portalHost(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_portalHost) @compileError("WindowImpl declares no get_portalHost: Window.portalHost is not implemented");
         return try WindowImpl.get_portalHost(instance);
     }
 
@@ -3027,8 +3025,8 @@ pub const Window = struct {
         .get_originAgentCluster = @hasDecl(WindowImpl, "get_originAgentCluster"),
         .get_credentialless = false, // WindowImpl.get_credentialless is a NotImplemented stub
         .get_orientation = false, // WindowImpl.get_orientation is a NotImplemented stub
-        .get_onorientationchange = true,
-        .set_onorientationchange = true,
+        .get_onorientationchange = false, // off the objects (GitHub #145): phone
+        .set_onorientationchange = false, // off the objects (GitHub #145): phone
         .get_cookieStore = @hasDecl(WindowImpl, "get_cookieStore"),
         .get_crashReport = false, // WindowImpl.get_crashReport is a NotImplemented stub
         .get_viewport = false, // WindowImpl.get_viewport is a NotImplemented stub
@@ -3066,7 +3064,7 @@ pub const Window = struct {
         .get_documentPictureInPicture = false, // WindowImpl.get_documentPictureInPicture is a NotImplemented stub
         .get_event = true,
         .set_event = true,
-        .get_fence = @hasDecl(WindowImpl, "get_fence"),
+        .get_fence = false, // off the objects (GitHub #145): given_up
         .get_external = @hasDecl(WindowImpl, "get_external"),
         .set_external = @hasDecl(WindowImpl, "get_external"),
         .get_onappinstalled = true,
@@ -3079,7 +3077,7 @@ pub const Window = struct {
         .set_ondeviceorientationabsolute = true,
         .get_ondevicemotion = true,
         .set_ondevicemotion = true,
-        .get_portalHost = @hasDecl(WindowImpl, "get_portalHost"),
+        .get_portalHost = false, // off the objects (GitHub #145): given_up
         .get_speechSynthesis = false, // WindowImpl.get_speechSynthesis is a NotImplemented stub
         .get_launchQueue = false, // WindowImpl.get_launchQueue is a NotImplemented stub
         .get_onabort = mixins.GlobalEventHandlers.implemented.get_onabort,
@@ -3403,6 +3401,10 @@ pub const Window = struct {
         .call_stop = @hasDecl(WindowImpl, "call_stop"),
         .call_cancelAnimationFrame = mixins.AnimationFrameProvider.implemented.call_cancelAnimationFrame,
     };
+
+    /// GitHub #145: on the object of a page whose tab has touch alone (codegen
+    /// unshipped_members.zig). Rows as Meta.properties'.
+    pub const touch_properties = .{ .{ "ontouchstart", "get_ontouchstart", "set_ontouchstart" }, .{ "ontouchend", "get_ontouchend", "set_ontouchend" }, .{ "ontouchmove", "get_ontouchmove", "set_ontouchmove" }, .{ "ontouchcancel", "get_ontouchcancel", "set_ontouchcancel" } };
 
     /// Get supported property names for named property enumeration (Reflect.ownKeys, etc.)
     /// Per WebIDL spec §3.9.3, returns names in list order for proper enumeration

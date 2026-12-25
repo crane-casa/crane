@@ -1287,13 +1287,11 @@ pub const HTMLInputElement = struct {
 
     /// Extended attributes: [CEReactions]
     pub fn get_capture(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_capture) @compileError("HTMLInputElementImpl declares no get_capture: HTMLInputElement.capture is not implemented");
         return try HTMLInputElementImpl.get_capture(instance);
     }
 
     /// Extended attributes: [CEReactions]
     pub fn set_capture(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
-        if (comptime !implemented.set_capture) @compileError("HTMLInputElementImpl declares no set_capture: HTMLInputElement.capture is not implemented");
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
         const ce_scope = runtime.CEReactions.begin(instance);
         defer runtime.CEReactions.end(ce_scope);
@@ -1650,8 +1648,8 @@ pub const HTMLInputElement = struct {
         .get_webkitdirectory = @hasDecl(HTMLInputElementImpl, "get_webkitdirectory"),
         .set_webkitdirectory = @hasDecl(HTMLInputElementImpl, "set_webkitdirectory"),
         .get_webkitEntries = false, // HTMLInputElementImpl.get_webkitEntries is a NotImplemented stub
-        .get_capture = @hasDecl(HTMLInputElementImpl, "get_capture"),
-        .set_capture = @hasDecl(HTMLInputElementImpl, "set_capture"),
+        .get_capture = false, // off the objects (GitHub #145): phone
+        .set_capture = false, // off the objects (GitHub #145): phone
         .get_align = true,
         .set_align = true,
         .get_useMap = true,

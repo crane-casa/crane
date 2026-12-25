@@ -281,17 +281,14 @@ pub const Touch = struct {
     }
 
     pub fn get_altitudeAngle(instance: *runtime.Instance) anyerror!f32 {
-        if (comptime !implemented.get_altitudeAngle) @compileError("TouchImpl declares no get_altitudeAngle: Touch.altitudeAngle is not implemented");
         return try TouchImpl.get_altitudeAngle(instance);
     }
 
     pub fn get_azimuthAngle(instance: *runtime.Instance) anyerror!f32 {
-        if (comptime !implemented.get_azimuthAngle) @compileError("TouchImpl declares no get_azimuthAngle: Touch.azimuthAngle is not implemented");
         return try TouchImpl.get_azimuthAngle(instance);
     }
 
     pub fn get_touchType(instance: *runtime.Instance) anyerror!TouchType {
-        if (comptime !implemented.get_touchType) @compileError("TouchImpl declares no get_touchType: Touch.touchType is not implemented");
         return try TouchImpl.get_touchType(instance);
     }
 
@@ -312,9 +309,9 @@ pub const Touch = struct {
         .get_radiusY = @hasDecl(TouchImpl, "get_radiusY"),
         .get_rotationAngle = @hasDecl(TouchImpl, "get_rotationAngle"),
         .get_force = @hasDecl(TouchImpl, "get_force"),
-        .get_altitudeAngle = @hasDecl(TouchImpl, "get_altitudeAngle"),
-        .get_azimuthAngle = @hasDecl(TouchImpl, "get_azimuthAngle"),
-        .get_touchType = @hasDecl(TouchImpl, "get_touchType"),
+        .get_altitudeAngle = false, // off the objects (GitHub #145): phone
+        .get_azimuthAngle = false, // off the objects (GitHub #145): phone
+        .get_touchType = false, // off the objects (GitHub #145): phone
         .call_constructor = @hasDecl(TouchImpl, "call_constructor"),
     };
 };

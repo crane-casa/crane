@@ -72,13 +72,15 @@ pub const Region = struct {
     }
 
     pub fn get_regionOverset(instance: *runtime.Instance) anyerror!CSSOMString {
-        if (comptime !implemented.get_regionOverset) @compileError("RegionImpl declares no get_regionOverset: Region.regionOverset is not implemented");
         return try RegionImpl.get_regionOverset(instance);
     }
 
     pub fn call_getRegionFlowRanges(instance: *runtime.Instance) anyerror!?runtime.JSValue {
-        if (comptime !implemented.call_getRegionFlowRanges) @compileError("RegionImpl declares no call_getRegionFlowRanges: Region.getRegionFlowRanges is not implemented");
-        return try RegionImpl.call_getRegionFlowRanges(instance);
+        if (comptime @hasDecl(RegionImpl, "call_getRegionFlowRanges")) {
+            return try RegionImpl.call_getRegionFlowRanges(instance);
+        } else {
+            return error.NotImplemented;
+        }
     }
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
@@ -86,7 +88,7 @@ pub const Region = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_regionOverset = @hasDecl(RegionImpl, "get_regionOverset"),
-        .call_getRegionFlowRanges = @hasDecl(RegionImpl, "call_getRegionFlowRanges"),
+        .get_regionOverset = false, // off the objects (GitHub #145): given_up
+        .call_getRegionFlowRanges = false, // off the objects (GitHub #145): given_up
     };
 };

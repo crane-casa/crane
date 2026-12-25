@@ -391,7 +391,7 @@ pub const WindowEventHandlers = struct {
         .set_ongamepadconnected = true,
         .get_ongamepaddisconnected = true,
         .set_ongamepaddisconnected = true,
-        .get_onportalactivate = true,
-        .set_onportalactivate = true,
+        .get_onportalactivate = false, // off the objects (GitHub #145): given_up
+        .set_onportalactivate = false, // off the objects (GitHub #145): given_up
     };
 };

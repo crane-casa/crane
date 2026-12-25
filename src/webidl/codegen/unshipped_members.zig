@@ -52,7 +52,7 @@ pub const Choice = struct {
 };
 
 /// The families that are off the objects.
-pub const off: std.EnumSet(Family) = .empty;
+pub const off: std.EnumSet(Family) = .init(.{ .touch = true, .phone = true, .given_up = true, .wrong_name = true });
 
 const touch = "Touch Events, \"expose legacy touch event APIs\": pages take the name for a phone. Chrome has it with a touch screen alone, Firefox and Safari on a computer never";
 const orientation = "Compatibility: phones have it (Chrome, Firefox and Samsung Internet on Android, Safari on iOS), and no computer";
