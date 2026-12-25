@@ -7,9 +7,13 @@
 
 **What Happened**: Long tasks were told from December 24 on (GitHub #58), and every web test passed. npr.org has 580 frames after its load. Each task of 50 ms or more made 580 PerformanceLongTaskTiming objects, wrapped each, and kept each by a private property of its own name on that window's `performance`. V8 makes a new map for every new name, and goes through the object's earlier maps to do it. That was a third of the thread's time, and it made the next frame longer than 50 ms too, so that one had 580 entries as well: the page drew 9 frames a second where it had drawn 13 (GitHub #1460). No web test has more than a few windows, and no benchmark page has an iframe.
 
+The same page showed a second one. An update of the rendering goes over the documents of a page about thirty times, once for each step, and asks each whether it is still shown, for script runs in between. The answer was looked for by an id in the list of the Browser's navigables, so thirty steps for 600 frames looked at five million of them: 24 ms for a frame in which nothing happens, where Chrome needs 7 (GitHub #1461).
+
 **Fix**:
 
 1. The timeline of a window in which no observer asks for the kind keeps a record of a few words (`performance_timeline.queueRecord`), and makes the object when `observe({ buffered: true })` or `getEntries()` asks (`makeObjects`). A page cannot tell the two apart.
 2. For a page with N frames: `<iframe></iframe>` written N times and a frame loop that does nothing, with N at 0, 100, 300 and 600. The processor's time for one frame must grow with N, not with its square, and is read beside Chrome's.
+3. A Window has its navigable, and its realm names it (`runtime.ContextData.navigable`), as Blink's DOMWindow has its frame: whether a document is shown is a few loads. Look for a thing by its id where you were handed only the id, never where you were handed the thing.
+4. A property for each thing that an object keeps is for an object that keeps a few: V8 keeps the name for good as well. A list whose owner traces it (`performance_timeline.KeptEntries`) is for the rest.
 
 **Takeaway**: **Before a step that goes over the windows of a page lands, run it on a page with 600 of them.**
