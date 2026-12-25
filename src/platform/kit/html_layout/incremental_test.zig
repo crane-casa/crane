@@ -3963,6 +3963,10 @@ test "in quirks mode a percentage is of an item's height past a block between th
     try testing.expectEqual(@as(f64, 25), (try f.rect(late)).height);
 }
 
+test "a fuzz round that once differed (version 23): the text of a pseudo-element in a size container that is an item, laid out as it is now before its style is read" {
+    try fuzzRoundWith(0x6f1baf3924a0ce67, 23, .{ .marks = true, .changes = 40 });
+}
+
 test "fuzz rounds that once differed (version 22): an item measured beside one that is collapsed, a percentage of an item's height that came with a change, one past a block in quirks mode, a node that went to another document in a size container, a point on a box's edge" {
     try fuzzRoundWith(0x66507bf804c424ef, 22, .{ .changes = 1 });
     try fuzzRoundWith(0x943666fdaebfe08e, 22, .{ .changes = 1 });
