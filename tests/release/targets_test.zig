@@ -278,6 +278,25 @@ test "a release build is told the full commit, which CDP's Browser.getVersion re
     try testing.expect(found);
 }
 
+test "what is kept free for a build is no less than the most that one of its kind has held" {
+    // The largest process of each, in MB. The programs: on 2026-12-24, with V8
+    // 15.7.112.43-3 and a count of how often each block runs (GitHub #790),
+    // which the optimizer has beside the whole program at its link. The Mac's
+    // libraries: in a dry run on the evening of that day.
+    const Held = struct { target: []const u8, program_mb: u64, library_mb: ?u64 = null };
+    for ([_]Held{
+        .{ .target = "linux-x86_64", .program_mb = 28_037 },
+        .{ .target = "linux-arm64", .program_mb = 36_273 },
+        .{ .target = "macos-arm64", .program_mb = 28_030, .library_mb = 17_924 },
+        .{ .target = "macos-x86_64", .program_mb = 16_118, .library_mb = 14_960 },
+    }) |held| {
+        const t = targets.byName(held.target).?;
+        errdefer std.debug.print("{s}: {d} GB for its program, {d} GB for its library\n", .{ t.name, t.program_memory_gb, t.library_memory_gb });
+        try testing.expect(t.program_memory_gb * 1024 > held.program_mb);
+        if (held.library_mb) |mb| try testing.expect(t.library_memory_gb * 1024 > mb);
+    }
+}
+
 test "what a target's builds take of a host's memory: two rounds are enough for the Linux host's four, and a Mac has room for two at once" {
     const arm64 = targets.byName("linux-arm64").?.program_memory_gb;
     const x86_64 = targets.byName("linux-x86_64").?.program_memory_gb;
