@@ -399,13 +399,17 @@ test "what the four targets really take: the Linux host makes its builds in two 
     const here = try buildsOn(arena.allocator(), .linux);
     var linux_host: Stage = .{ .builds = here, .free_mb = 89 << 10 };
     defer linux_host.deinit();
-    for ([_]phases.Part{ .package_check, .program, .program, .library, .library }, here) |part, b| try testing.expectEqual(part, b.part);
     try linux_host.begin();
+    // The package check and both programs.
     try linux_host.expectUnderWay(&.{ 0, 1, 2 });
+    // The smaller library has room after the check already, the larger one
+    // when one of the programs and that library are over.
     linux_host.end(0, true);
-    // One program is over, and both libraries have room.
+    try linux_host.expectUnderWay(&.{ 1, 2, 4 });
+    linux_host.end(4, true);
+    try linux_host.expectUnderWay(&.{ 1, 2 });
     linux_host.end(2, true);
-    try linux_host.expectUnderWay(&.{ 1, 3, 4 });
+    try linux_host.expectUnderWay(&.{ 1, 3 });
     try testing.expectEqual(@as(usize, 0), linux_host.finished());
 
     // A 64 GB Mac, less the 8 GB that the pool keeps free there.

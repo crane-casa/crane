@@ -49,10 +49,11 @@ pub const TargetMemory = struct { program_mb: u64, library_mb: u64 };
 const most_builds = 16;
 
 /// The builds of one host, in the order in which they start: the package
-/// check, where the host has it; then those that take the most memory, which
-/// take the most time as well (both are LLVM's work on the target's code), so
-/// that no long one is left for the end; of two that take the same, a target's
-/// program before its library.
+/// check, where the host has it; then the targets' programs, then their
+/// libraries. A program takes longer than any library of its host, because it
+/// is optimized as a whole after its compile, and no long build is to be left
+/// for the end. Of two programs, or of two libraries, the one that takes more
+/// memory is first: it is harder to find room for.
 pub fn buildsOf(arena: Allocator, package_check_mb: ?u64, memory_of: []const TargetMemory) Allocator.Error![]const Build {
     var list: std.ArrayList(Build) = .empty;
     if (package_check_mb) |mb| try list.append(arena, .{ .part = .package_check, .memory_mb = mb });
@@ -61,9 +62,9 @@ pub fn buildsOf(arena: Allocator, package_check_mb: ?u64, memory_of: []const Tar
         try list.append(arena, .{ .part = .program, .target = i, .memory_mb = m.program_mb });
         try list.append(arena, .{ .part = .library, .target = i, .memory_mb = m.library_mb });
     }
-    // Stable: a program stays before its library.
     std.mem.sort(Build, list.items[first..], {}, struct {
         fn before(_: void, a: Build, b: Build) bool {
+            if (a.part != b.part) return a.part == .program;
             return a.memory_mb > b.memory_mb;
         }
     }.before);
