@@ -52,6 +52,9 @@
 //! And that an impl's setter of a reflected attribute says why it is there (see
 //! "Setters of reflected attributes" below), with no baseline.
 //!
+//! A member whose function only answers says why (see "Members that only
+//! answer" below), with no baseline.
+//!
 //! And it ratchets unchecked state reads (see "Unchecked state reads" below):
 //! `X.getState(State).own._internal` read outside an impl's own init/deinit,
 //! per file and function, over tools/impls_unchecked_state_baseline.txt.
@@ -813,6 +816,113 @@ fn saysWhy(text: []const u8, line: u32) bool {
 }
 
 // ---------------------------------------------------------------------------
+// Members that only answer
+// ---------------------------------------------------------------------------
+//
+// A function of an impl that looks at nothing and does nothing, and gives one
+// answer - null, false, 0, an empty text, an error, or none at all - is one of
+// two things. It is what the specification answers: `Attr.specified` is always
+// true. Or it is a stub that a page takes for the member: it sets a voice, and
+// reads null (GitHub #223). A reader cannot tell which, and nor can the binding,
+// which leaves out what is `error.NotImplemented` and nothing else. So such a
+// function says it, in a line of the comment above it or in it:
+//
+//     // spec: "The specified getter steps are to return true" (DOM 4.9.2).
+//     // not yet: #41
+//
+// the second with the open issue that brings the member. A constructor that
+// takes no argument is none of these: that there is an object is all of it.
+
+const spec_marker = "spec: ";
+const not_yet_marker = "not yet: #";
+
+/// A member whose function only answers, with no word why: the line of its
+/// `fn`, its name, and the answer, "" for none.
+pub const Unexplained = struct { line: u32, name: []const u8, answer: []const u8 };
+
+/// Every such member of `text`, an impl's file.
+pub fn unexplainedAnswers(gpa: std.mem.Allocator, text: []const u8) !std.ArrayList(Unexplained) {
+    var out: std.ArrayList(Unexplained) = .empty;
+    errdefer out.deinit(gpa);
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var number: u32 = 0;
+    var says_why = false;
+    while (lines.next()) |raw| {
+        number += 1;
+        const line = std.mem.trimEnd(u8, raw, " \t\r");
+        if (std.mem.startsWith(u8, line, "//")) {
+            says_why = says_why or givesReason(line);
+            continue;
+        }
+        defer says_why = false;
+        const name = memberOf(line) orelse continue;
+        const at = number;
+        // The head, which has its parameters on one line or on one each.
+        var parameters: usize = 0;
+        var head = line;
+        while (true) {
+            parameters += std.mem.count(u8, head, ": ");
+            if (std.mem.endsWith(u8, head, "{") or std.mem.endsWith(u8, head, "}")) break;
+            head = std.mem.trimEnd(u8, lines.next() orelse break, " \t\r");
+            number += 1;
+        }
+        var answer: ?[]const u8 = "";
+        if (std.mem.endsWith(u8, head, "{")) while (lines.next()) |inner| {
+            number += 1;
+            if (std.mem.startsWith(u8, inner, "}")) break;
+            const statement = std.mem.trim(u8, inner, " \t\r");
+            if (statement.len == 0) continue;
+            if (std.mem.startsWith(u8, statement, "//")) {
+                says_why = says_why or givesReason(statement);
+            } else if (!isDiscard(statement)) {
+                answer = if (answer != null and answer.?.len == 0) constantOf(statement) else null;
+            }
+        };
+        const said = answer orelse continue;
+        if (says_why or std.mem.eql(u8, said, "error.NotImplemented")) continue;
+        if (parameters <= 1 and std.mem.eql(u8, name, "call_constructor")) continue;
+        try out.append(gpa, .{ .line = at, .name = name, .answer = said });
+    }
+    return out;
+}
+
+/// The member whose function a line of an impl's top level begins.
+fn memberOf(line: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, line, "pub ")) return null;
+    const name = declaredFunction(line) orelse return null;
+    return if (isApiName(name)) name else null;
+}
+
+/// Whether a line of a comment is one of the two reasons, with something in it.
+fn givesReason(line: []const u8) bool {
+    const said = std.mem.trimStart(u8, line, "/ ");
+    if (std.mem.startsWith(u8, said, spec_marker)) return std.mem.trim(u8, said[spec_marker.len..], " ").len != 0;
+    if (!std.mem.startsWith(u8, said, not_yet_marker)) return false;
+    return said.len > not_yet_marker.len and std.ascii.isDigit(said[not_yet_marker.len]);
+}
+
+/// `_ = instance;`: a parameter that is not looked at.
+fn isDiscard(statement: []const u8) bool {
+    if (!std.mem.startsWith(u8, statement, "_ = ") or !std.mem.endsWith(u8, statement, ";")) return false;
+    const what = statement["_ = ".len .. statement.len - 1];
+    return what.len != 0 and identAt(what, 0).len == what.len;
+}
+
+/// What a `return` gives that is the same whatever is asked; null for any other
+/// statement. (A text with something in it is a value, not one that is missing.)
+fn constantOf(statement: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, statement, "return ") or !std.mem.endsWith(u8, statement, ";")) return null;
+    const value = statement["return ".len .. statement.len - 1];
+    if (value.len == 0) return null;
+    if (contains(&.{ "null", "true", "false", "{}", ".{}", "&.{}", "\"\"" }, value)) return value;
+    for ([_][]const u8{ ".initEmpty()", ".jsNull", ".jsUndefined" }) |end| if (std.mem.endsWith(u8, value, end)) return value;
+    if (std.ascii.isDigit(value[0]) and std.mem.indexOfNone(u8, value, "0123456789._") == null) return value;
+    // One value of an enumeration, or one error.
+    const start: usize = if (std.mem.startsWith(u8, value, "error.")) "error.".len else if (value[0] == '.') 1 else return null;
+    return if (value.len > start and identAt(value, start).len == value.len - start) value else null;
+}
+
+// ---------------------------------------------------------------------------
 // Unchecked state reads
 // ---------------------------------------------------------------------------
 //
@@ -1147,6 +1257,8 @@ pub fn main(init: std.process.Init) !void {
     var unrouted: Counts = .empty;
     // The setters of reflected attributes that say nothing of why they are there.
     var own_setters: std.ArrayList(struct { path: []const u8, setter: ApiFn }) = .empty;
+    // The members that only answer, and say nothing of why.
+    var unexplained: std.ArrayList(struct { path: []const u8, member: Unexplained }) = .empty;
     {
         var dir = try std.Io.Dir.cwd().openDir(io, "src/webidl/impls", .{ .iterate = true });
         defer dir.close(io);
@@ -1174,6 +1286,8 @@ pub fn main(init: std.process.Init) !void {
                 const own = try unexplainedSetters(arena, text, reflecting.items);
                 for (own.items) |setter| try own_setters.append(arena, .{ .path = path, .setter = setter });
             }
+            const answers = try unexplainedAnswers(arena, text);
+            for (answers.items) |member| try unexplained.append(arena, .{ .path = path, .member = member });
             const found = try nameViolations(arena, kind, text, bound.items);
             for (found.items) |v| try name_misuse.append(arena, .{ .path = path, .violation = v });
             if (kind == .mixin) {
@@ -1242,6 +1356,22 @@ pub fn main(init: std.process.Init) !void {
             \\is done - whether an edge was drawn to the child - and read that at the
             \\end; let go of an edge without asking (engine.forgetTracedChild); ask
             \\`everHadEngine()` where it is the context that decides.
+            \\
+        , .{});
+        try out.flush();
+        std.process.exit(1);
+    }
+
+    // Strict: a stub that answers is taken for the member.
+    if (unexplained.items.len > 0) {
+        try out.print("members that only answer: {d} with no word why.\n\n", .{unexplained.items.len});
+        for (unexplained.items) |u| try out.print("  {s}:{d}: {s}: {s}\n", .{ u.path, u.member.line, u.member.name, if (u.member.answer.len == 0) "nothing" else u.member.answer });
+        try out.print(
+            \\
+            \\A function that looks at nothing and gives one answer is the specification's
+            \\answer, or a stub that a page takes for the member (GitHub #223). Say which in
+            \\the comment above it or in it: `// spec: <the step>`, or `// not yet: #<issue>`
+            \\with the open issue that brings it. Better still, implement it.
             \\
         , .{});
         try out.flush();
@@ -1922,6 +2052,119 @@ test "a setter that the generated file reflects by itself is found, and one of a
     defer found.deinit(testing.allocator);
     try testing.expectEqual(@as(usize, 1), found.items.len);
     try testing.expectEqualStrings("set_rel", found.items[0]);
+}
+
+test "a member that only answers says whose answer it is" {
+    const gpa = std.testing.allocator;
+    const text =
+        \\/// Getter for voice
+        \\pub fn get_voice(instance: *runtime.Instance) anyerror!?*runtime.Instance {
+        \\    _ = instance;
+        \\    return null;
+        \\}
+        \\
+        \\/// spec: "The specified getter steps are to return true."
+        \\pub fn get_specified(_: *runtime.Instance) anyerror!bool {
+        \\    return true;
+        \\}
+        \\
+        \\pub fn get_gain(instance: *runtime.Instance) anyerror!?*runtime.Instance {
+        \\    _ = instance;
+        \\    // not yet: #41
+        \\    return null;
+        \\}
+        \\
+        \\// not yet: #
+        \\// spec:
+        \\pub fn set_volume(instance: *runtime.Instance, value: f32) anyerror!void {
+        \\    _ = instance;
+        \\    _ = value;
+        \\}
+        \\
+        \\pub fn call_close(_: *runtime.Instance) anyerror!void {}
+        \\
+        \\pub fn get_state(instance: *runtime.Instance) anyerror!enums.State {
+        \\    _ = instance;
+        \\    return ._new_;
+        \\}
+        \\
+        \\pub fn call_start(
+        \\    _: *runtime.Instance,
+        \\    _: u32,
+        \\) anyerror!f64 {
+        \\    return error.IndexSizeError;
+        \\}
+        \\
+    ;
+    var found = try unexplainedAnswers(gpa, text);
+    defer found.deinit(gpa);
+    const expected = [_]Unexplained{
+        .{ .line = 2, .name = "get_voice", .answer = "null" },
+        .{ .line = 20, .name = "set_volume", .answer = "" },
+        .{ .line = 25, .name = "call_close", .answer = "" },
+        .{ .line = 27, .name = "get_state", .answer = "._new_" },
+        .{ .line = 32, .name = "call_start", .answer = "error.IndexSizeError" },
+    };
+    try std.testing.expectEqual(expected.len, found.items.len);
+    for (expected, found.items) |want, is| {
+        try std.testing.expectEqualStrings(want.name, is.name);
+        try std.testing.expectEqualStrings(want.answer, is.answer);
+        try std.testing.expectEqual(want.line, is.line);
+    }
+}
+
+test "a member that looks at something, one that nobody sees and a constructor with nothing to take need no word" {
+    const gpa = std.testing.allocator;
+    const text =
+        \\pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
+        \\    return if (listOf(instance)) |list| list.len else 0;
+        \\}
+        \\pub fn set_first(instance: *runtime.Instance, item: *runtime.Instance) anyerror!void {
+        \\    _ = try (try listOf(instance)).replaceItem(item, 0);
+        \\}
+        \\pub fn call_reset(instance: *runtime.Instance) anyerror!void {
+        \\    clear(instance);
+        \\    return;
+        \\}
+        \\pub fn get_camera(instance: *runtime.Instance) anyerror!?*runtime.Instance {
+        \\    _ = instance;
+        \\    return error.NotImplemented;
+        \\}
+        \\pub fn call_constructor(instance: *runtime.Instance) !void {
+        \\    _ = instance;
+        \\}
+        \\pub fn get_type(_: *runtime.Instance) anyerror!runtime.DOMString {
+        \\    return runtime.DOMString.initInterned("fieldset");
+        \\}
+        \\pub fn get_count(_: *runtime.Instance) anyerror!u32 {
+        \\    return places;
+        \\}
+        \\fn get_private(_: *runtime.Instance) anyerror!bool {
+        \\    return false;
+        \\}
+        \\pub fn nothing(_: *runtime.Instance) void {}
+        \\
+    ;
+    var found = try unexplainedAnswers(gpa, text);
+    defer found.deinit(gpa);
+    try std.testing.expectEqual(0, found.items.len);
+}
+
+test "a constructor that looks at none of its arguments is one of them" {
+    const gpa = std.testing.allocator;
+    const text =
+        \\pub fn call_constructor(instance: *runtime.Instance, constraint: runtime.DOMString, message: webidl.Opt(runtime.DOMString)) !void {
+        \\    _ = instance;
+        \\    _ = constraint;
+        \\    _ = message;
+        \\    // TODO: Implement constructor logic with parameters
+        \\}
+        \\
+    ;
+    var found = try unexplainedAnswers(gpa, text);
+    defer found.deinit(gpa);
+    try std.testing.expectEqual(1, found.items.len);
+    try std.testing.expectEqualStrings("call_constructor", found.items[0].name);
 }
 
 test "an impl's setter of a reflected attribute says why right above it" {
