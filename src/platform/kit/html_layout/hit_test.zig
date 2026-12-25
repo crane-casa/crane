@@ -1,7 +1,7 @@
 //! Hit testing (CSSOM View 5 "elements from point"): the boxes at a point,
 //! topmost first - reverse painting order (CSS 2 Appendix E, CSS Position 3
-//! 2.2), approximated: each stacking context paints its negative z-index
-//! layers, then its normal flow in tree order, then its positioned
+//! 2.2): each stacking context paints its own box, then its negative z-index
+//! layers, then its flow (`Flow`), then its positioned
 //! descendants with z-index auto or 0 in tree order, then its positive
 //! layers; a positioned box paints its whole subtree at its layer. A box
 //! with visibility other than visible or pointer-events: none is not hit
@@ -82,37 +82,81 @@ fn findTops(tree: *const Tree, index: Index, top_layer: []const platform.LayoutN
 
 const Layer = struct { z: i32, order: usize, box: Index };
 
+/// What is in the flow of a stacking context, in the order that it is painted in
+/// (CSS 2 Appendix E.2): the boxes of the blocks (step 4), the floats (5) and what
+/// stands on the lines (7). So a float is above the block whose lines it is beside,
+/// and a text above the box of the block after it. A float and an atomic inline are
+/// painted "as if it created a new stacking context", all that is in one at its
+/// place, but for the positioned boxes, which are among those of the context
+/// around it.
+const Flow = struct {
+    blocks: std.ArrayList(Index) = .empty,
+    floats: std.ArrayList(Index) = .empty,
+    lines: std.ArrayList(Index) = .empty,
+
+    fn appendTo(self: *const Flow, arena: Allocator, out: *std.ArrayList(Index)) Allocator.Error!void {
+        for ([_][]const Index{ self.blocks.items, self.floats.items, self.lines.items }) |part| try out.appendSlice(arena, part);
+    }
+};
+
 fn stackingContext(tree: *const Tree, arena: Allocator, root: Index, out: *std.ArrayList(Index)) Allocator.Error!void {
     var layers: std.ArrayList(Layer) = .empty;
-    var flow: std.ArrayList(Index) = .empty;
-    try collect(tree, arena, root, true, &flow, &layers);
+    var flow: Flow = .{};
+    try collectIn(tree, arena, root, &flow, &layers);
     sorting.stable(Layer, layers.items, {}, struct {
         fn lessThan(_: void, a: Layer, b: Layer) bool {
             if (a.z != b.z) return a.z < b.z;
             return a.order < b.order;
         }
     }.lessThan);
+    try out.append(arena, root);
     for (layers.items) |layer| if (layer.z < 0) try stackingContext(tree, arena, layer.box, out);
-    try out.appendSlice(arena, flow.items);
+    try flow.appendTo(arena, out);
     for (layers.items) |layer| if (layer.z >= 0) try stackingContext(tree, arena, layer.box, out);
 }
 
-fn collect(tree: *const Tree, arena: Allocator, index: Index, is_root: bool, flow: *std.ArrayList(Index), layers: *std.ArrayList(Layer)) Allocator.Error!void {
+fn collect(tree: *const Tree, arena: Allocator, index: Index, flow: *Flow, layers: *std.ArrayList(Layer)) Allocator.Error!void {
     const box = tree.get(index);
+    // (A text has its element's style, and is of the element's lines.)
+    if (box.kind == .text) return flow.lines.append(arena, index);
     // One in the top layer is no part of what is around it.
-    if (!is_root and box.style.top_layer) return;
+    if (box.style.top_layer) return;
     // A box that holds its contents is a stacking context, `z-index` or not
     // (CSS Contain 2 3.3, 3.4).
-    if (!is_root and box.holdsPositioned()) {
+    if (box.holdsPositioned()) {
         const at_0 = box.style.z_index_auto or box.style.position == .static;
         try layers.append(arena, .{ .z = if (at_0) 0 else box.style.z_index, .order = layers.items.len, .box = index });
         return;
     }
-    try flow.append(arena, index);
+    const floats = box.out_of_flow == .float_left or box.out_of_flow == .float_right;
+    if (floats or box.kind == .atomic_inline) {
+        var own: Flow = .{};
+        try own.blocks.append(arena, index);
+        try collectIn(tree, arena, index, &own, layers);
+        return own.appendTo(arena, if (floats) &flow.floats else &flow.lines);
+    }
+    // An inline box is around the blocks in it too, and under them.
+    const on_lines = box.isInlineLevel() and !box.flags.block_line;
+    try (if (on_lines) &flow.lines else &flow.blocks).append(arena, index);
+    try collectIn(tree, arena, index, flow, layers);
+}
+
+fn collectIn(tree: *const Tree, arena: Allocator, index: Index, flow: *Flow, layers: *std.ArrayList(Layer)) Allocator.Error!void {
     // What a box skips is not painted, nor hit (CSS Contain 2 4).
-    if (box.style.content_visibility_hidden) return;
+    if (tree.get(index).style.content_visibility_hidden) return;
     var it = tree.children(index);
-    while (it.next()) |child| try collect(tree, arena, child, false, flow, layers);
+    while (it.next()) |child| try collect(tree, arena, child, flow, layers);
+}
+
+/// Whether nothing of `box` itself is painted for a point to be on: a table's row,
+/// a group of them, a column. The cells are what is there, and the table (Chrome,
+/// Firefox).
+fn isPartOfTable(box: *const Box) bool {
+    if (box.style.display.box != .internal or box.kind == .text) return false;
+    return switch (box.style.display.internal) {
+        .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column => true,
+        else => false,
+    };
 }
 
 /// What each box's position and fragments are from (box_tree.Tree.
@@ -213,6 +257,7 @@ pub fn hit(tree: *const Tree, order: []const Index, point: platform.Point, targe
         // An svg element is there whatever it says of itself: who asks knows
         // what of its drawing is (protocol 6.9 hitTest).
         if (box.replaced != .svg and (box.style.visibility != .visible or box.style.pointer_events_none and targets == .pointer)) continue;
+        if (isPartOfTable(box)) continue;
         const at = if (fragments.inFixedSubtree(tree, order[i])) point else page;
         if (!contains(tree, box, at_origins[order[i]], seenFrom(moved, order[i], at))) continue;
         const element = tree.elementOf(order[i]);

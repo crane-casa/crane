@@ -178,6 +178,34 @@ test "box-sizing, min and max width, and a percentage of a definite height (CSS 
     try testing.expectEqual(@as(f64, 0), (try f.rect(d)).height);
 }
 
+test "a point hits what is painted last: the boxes of the blocks, the floats over them, what stands on the lines over both, and a negative layer over its own box alone (CSS 2 Appendix E)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var floats = sized(test_tree.block(), 50, 50);
+    floats.float = .left;
+    const float = try f.tree.element(body, "div", floats);
+    const in_float = try f.tree.element(float, "div", sized(test_tree.block(), 80, 10));
+    const beside = try f.tree.element(body, "p", sized(test_tree.block(), 200, 60));
+    const on_line = try f.tree.element(beside, "i", sized(test_tree.inlineBlock(), 20, 20));
+    var over = sized(test_tree.block(), 200, 60);
+    over.margin[0] = LayoutLength.fixed(-50);
+    over.position = .relative;
+    over.z_index_auto = false;
+    const layer = try f.tree.element(body, "div", over);
+    var under = sized(test_tree.block(), 10, 10);
+    under.position = .absolute;
+    under.z_index_auto = false;
+    under.z_index = -1;
+    const negative = try f.tree.element(layer, "b", under);
+    f.start();
+    try testing.expectEqual(@as(?u64, in_float), try f.hit(75, 5));
+    try testing.expectEqual(@as(?u64, on_line), try f.hit(60, 5));
+    try testing.expectEqual(@as(?u64, beside), try f.hit(150, 5));
+    try testing.expectEqual(@as(?u64, negative), try f.hit(5, 15));
+    try testing.expectEqual(@as(?u64, layer), try f.hit(5, 40));
+}
+
 test "display: none generates nothing; display: contents gives its children to its parent (Display 4 2.5)" {
     var f = try Fixture.init();
     defer f.deinit();
