@@ -374,7 +374,13 @@ pub fn setLifecycleEventsEnabled(session: *PageSession, params: P.setLifecycleEv
     return .{};
 }
 
+/// Whether the session's tab, which a page opened, has shown no page yet.
+fn isNewTab(session: *const PageSession) bool {
+    return frames.isNew(frames.navigable(session, session.tab) orelse return false);
+}
+
 fn replayLifecycle(session: *PageSession, bc: *frames.BrowsingContext) void {
+    if (frames.isNew(bc)) return emitLifecycle(session, bc, "commit");
     if (frames.documentOf(bc)) |document| {
         const ready = interfaces.Document.get_readyState(document) catch ._loading_;
         emitLifecycle(session, bc, "commit");
@@ -910,6 +916,12 @@ pub fn resetNavigationHistory(session: *PageSession, params: P.resetNavigationHi
 pub fn close(session: *PageSession, params: P.close.Params) !P.close.Result {
     _ = params;
     const browser = session.browser orelse return .{};
+    // A script below stands in window.open() for the tab, or is the tab's own: it
+    // ends first (GitHub #1245).
+    if (host_bridge.endOpenWaits(browser, session.tab)) {
+        @import("../browser_target.zig").CloseTabTask.postUrgent(session.side.?, session.tab, true);
+        return .{};
+    }
     host_bridge.closeTab(browser, session.tab, true) catch |err| switch (err) {
         error.CloseCanceled => {},
         else => return err,
@@ -1166,8 +1178,14 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
             @import("runtime.zig").endHold(session);
             if (s.lifecycle_events) replayLoaded(session, bc);
         },
+        // A tab that a page opened stays at its first about:blank: every session
+        // on it is told, by the first.
+        .stayed => {
+            const bc = frames.navigable(session, navigable) orelse return;
+            if (contexts.isEdgeSession(session, .first)) if (frames.documentOf(bc)) |document| tellStays(session, bc, document, .other);
+        },
         // document.open() says so itself (`document_opened`).
-        .same_document => |same| if (s.enabled and same.kind != .open) emitWithinDocument(session, navigable, same),
+        .same_document => |same| if (s.enabled and same.kind != .open and !(navigable == session.tab and isNewTab(session))) emitWithinDocument(session, navigable, same),
         .dom_content_loaded => {
             const bc = frames.navigable(session, navigable) orelse return;
             if (s.enabled and navigable == session.tab) session.emit(P.domContentEventFired, .{ .timestamp = frames.monotonicSeconds() });
@@ -1385,7 +1403,7 @@ fn runNewDocumentScriptsIn(session: *PageSession, bc: *frames.BrowsingContext, m
     if (bc.inspector_pending) {
         bc.inspector_pending = false;
         // (Or its first page, when no script came to the about:blank before.)
-        if (frames.documentOf(bc)) |document| if (@import("dom").document_lifecycle.lendsItsWindow(document)) tellStays(session, bc, document);
+        if (frames.documentOf(bc)) |document| if (@import("dom").document_lifecycle.lendsItsWindow(document)) tellStays(session, bc, document, .initialFrameNavigation);
         contexts.registerNavigable(session, bc);
     }
     const had = startedThrough(session, bc);
@@ -1394,13 +1412,13 @@ fn runNewDocumentScriptsIn(session: *PageSession, bc: *frames.BrowsingContext, m
     if (had == null) if (s.script_on_load) |source| runScript(session, bc, main, .{ .identifier = 0, .source = source, .world_name = null });
 }
 
-/// Frame `bc` stays at its initial about:blank, whose load begins (GitHub
-/// #885). Chrome navigates such a frame to about:blank once more, and commits it
-/// there and then: every session of the tab hears who asked for it, another
-/// loader's "init", frameNavigated and frameStartedLoading, before the
-/// document's context. Its frameStartedNavigating is not sent: the commit asks
-/// nobody.
-fn tellStays(session: *PageSession, bc: *frames.BrowsingContext, document: *runtime.Instance) void {
+/// Frame `bc`, or the session's own tab that a page opened (GitHub #1245), stays
+/// at its initial about:blank, whose load begins (GitHub #885). Chrome navigates
+/// it to about:blank once more, and commits it there and then: every session of
+/// the tab hears who asked for it, another loader's "init", frameNavigated and
+/// frameStartedLoading, before the document's context. Its frameStartedNavigating
+/// is not sent: the commit asks nobody.
+fn tellStays(session: *PageSession, bc: *frames.BrowsingContext, document: *runtime.Instance, reason: P.ClientNavigationReason) void {
     const side = session.side orelse return;
     if (frames.of(session.browser.?)) |records| records.renewLoader(bc);
     side.loading.navigables.put(side.allocator, bc.id, {}) catch {};
@@ -1413,13 +1431,13 @@ fn tellStays(session: *PageSession, bc: *frames.BrowsingContext, document: *runt
         const frame_id = other.frameId(bc.id);
         if (s.enabled) other.emit(P.frameRequestedNavigation, .{
             .frameId = frame_id.slice(),
-            .reason = .initialFrameNavigation,
+            .reason = reason,
             .url = url,
             .disposition = .currentTab,
         });
         if (s.lifecycle_events) emitLifecycle(other, bc, "init");
         if (!s.enabled) continue;
-        const frame = frames.describe(other, arena_state.allocator(), bc) catch continue;
+        const frame = frames.describeAt(other, arena_state.allocator(), bc, url) catch continue;
         other.emit(P.frameNavigated, .{ .frame = frame, .type = .Navigation });
         other.emit(P.frameStartedLoading, .{ .frameId = frame_id.slice() });
     }

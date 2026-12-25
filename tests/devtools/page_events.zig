@@ -37,8 +37,8 @@ pub const Page = struct { []const u8, []const u8, []const u8 };
 pub const Site = struct {
     allocator: Allocator,
     pages: []const Page,
-    /// What was asked for, in order: a line each, the path and the cache's
-    /// headers.
+    /// What was asked for, in order: a line each, the path, the cache's headers
+    /// and `x-from`, a test's own.
     asked: std.ArrayListUnmanaged(u8) = .empty,
     /// The page whose answer waits (`hold`), and how many requests do.
     held: ?[]const u8 = null,
@@ -133,7 +133,7 @@ pub const Site = struct {
         defer std.Io.Threaded.mutexUnlock(&self.lock);
         try self.asked.print(self.allocator, "{s}", .{target});
         var lines = std.mem.splitSequence(u8, head, "\r\n");
-        while (lines.next()) |line| for ([_][]const u8{ "cache-control: ", "pragma: ", "if-none-match: " }) |name| {
+        while (lines.next()) |line| for ([_][]const u8{ "cache-control: ", "pragma: ", "if-none-match: ", "x-from: " }) |name| {
             if (std.ascii.startsWithIgnoreCase(line, name)) try self.asked.print(self.allocator, " {s}{s}", .{ name, line[name.len..] });
         };
         try self.asked.append(self.allocator, '\n');

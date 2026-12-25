@@ -50,13 +50,15 @@ const dispatch = @import("dispatch.zig");
 const dom_events = @import("dom_events.zig");
 const cookiestore = @import("cookiestore");
 const worker_relay = @import("worker_relay.zig");
+const frames = @import("frames.zig");
 const worker_inspection = @import("html").worker_inspection;
 
 const log = std.log.scoped(.devtools);
 
 /// What the devtools thread hears about a Browser's tabs.
 pub const TargetEvent = union(enum) {
-    tab_created: struct { tab: host_bridge.TabId, opener: ?host_bridge.TabId, opened_by_page: bool },
+    /// `held`: it waits until the remote end releases it.
+    tab_created: struct { tab: host_bridge.TabId, opener: ?host_bridge.TabId, opened_by_page: bool, held: bool = false },
     tab_destroyed: struct { tab: host_bridge.TabId },
     /// A navigable's URL changed (a commit, or a same-document navigation):
     /// the devtools thread updates the target whose tab it is
@@ -439,6 +441,7 @@ pub const BrowserSide = struct {
                 .tab = created.tab,
                 .opener = created.opener,
                 .opened_by_page = openedByPage(created),
+                .held = created.held,
             } }),
             .tab_destroyed => |destroyed| {
                 log_domain.tabGone(self, destroyed.tab);
@@ -534,12 +537,23 @@ pub const BrowserSide = struct {
             }
         }
         switch (milestone.event) {
-            .committed => |c| self.postNavigated(milestone.navigable_id, c.url, true),
-            .same_document => |c| self.postNavigated(milestone.navigable_id, c.url, false),
+            // A tab that a page opened has no URL for a client before its first
+            // page, as in Chrome.
+            .committed => |c| if (c.kind != .initialization or self.popup(milestone.navigable_id) == null) self.postNavigated(milestone.navigable_id, c.url, true),
+            .stayed => |c| self.postNavigated(milestone.navigable_id, c.url, true),
+            .same_document => |c| if (if (self.popup(milestone.navigable_id)) |bc| !frames.isNew(bc) else true) self.postNavigated(milestone.navigable_id, c.url, false),
             .navigable_destroyed => |gone| contexts.onServedEnd(self, milestone.navigable_id, gone.with),
             else => {},
         }
         page_domain.onBrowserMilestoneTold(self, milestone);
+    }
+
+    /// Navigable `id`, if it is a tab that a page opened.
+    fn popup(self: *BrowserSide, id: u64) ?*frames.BrowsingContext {
+        const b = self.browser orelse return null;
+        const navigables = @import("dom").browser_state.existingNavigablesIn(b.scope) orelse return null;
+        const bc = navigables.byId(id) orelse return null;
+        return if (bc.parent == null and bc.is_created_by_web_content) bc else null;
     }
 
     fn postNavigated(self: *BrowserSide, navigable: u64, url: []const u8, cross_document: bool) void {
@@ -921,6 +935,34 @@ pub const DetachTask = struct {
         // The Browser is gone. Its uninstall detached the session if it had
         // attached; otherwise free it here.
         if (!task.session.attached) task.session.discard();
+    }
+};
+
+/// Target.closeTarget is to close a tab, once the script that runs has ended: what
+/// that script may stand in ends, which is window.open(), waiting for the tab or in a
+/// script of it (Browser.waitForRelease). A session message, for that runs nothing
+/// else.
+pub const TabClosesTask = struct {
+    side: *BrowserSide,
+    tab: host_bridge.TabId,
+
+    pub fn post(side: *BrowserSide, tab: host_bridge.TabId) void {
+        const task = side.allocator.create(TabClosesTask) catch return;
+        task.* = .{ .side = side.retain(), .tab = tab };
+        _ = host_bridge.postSessionMessage(side.host, task, run, drop);
+    }
+
+    fn run(context: ?*anyopaque, browser: *host_bridge.Browser) void {
+        const task: *TabClosesTask = @ptrCast(@alignCast(context.?));
+        defer drop(context);
+        _ = host_bridge.endOpenWaits(browser, task.tab);
+    }
+
+    fn drop(context: ?*anyopaque) void {
+        const task: *TabClosesTask = @ptrCast(@alignCast(context.?));
+        const side = task.side;
+        side.allocator.destroy(task);
+        side.release();
     }
 };
 

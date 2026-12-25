@@ -280,8 +280,9 @@ const Task = struct {
         task.change.keys.origin = try side.allocator.dupe(u8, change.keys.origin);
         errdefer side.allocator.free(task.change.keys.origin);
         task.change.keys.sites = try side.allocator.dupe(u8, change.keys.sites);
-        // A Browser that is gone drops the task, which answers.
-        _ = side.host.post(task, run, drop);
+        // In a pause of the thread's too. A Browser that is gone drops the
+        // task, which answers.
+        _ = host_bridge.postSessionMessage(side.host, task, run, drop);
     }
 
     fn run(context: ?*anyopaque, browser: *host_bridge.Browser) void {

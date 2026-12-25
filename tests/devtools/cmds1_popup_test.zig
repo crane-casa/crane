@@ -236,7 +236,7 @@ test "open() returns when nobody waits for its popup any more" {
         if (how == .detached) {
             try testing.expect(fx.site.awaitAsked("/popup"));
         } else {
-            _ = try client.hears("Target.targetDestroyed", from, &.{.{ .path = "params.targetId", .equals = popup.target }});
+            _ = try client.hears("Target.detachedFromTarget", from, &.{.{ .path = "params.sessionId", .equals = popup.session }});
             try page.expect("true", "opened.closed");
         }
         try page.expect("page", "document.title");
