@@ -18,9 +18,38 @@ pub fn total(commands: []const Command) f64 {
     return sum;
 }
 
+/// A path with the length of each of its lines and curves, for one that is asked again.
+pub const Measured = struct {
+    commands: []const Command,
+    lengths: []const f64,
+    total: f64,
+
+    /// Of `commands`, BORROWED; the lengths in memory of `allocator`.
+    pub fn of(allocator: std.mem.Allocator, commands: []const Command) std.mem.Allocator.Error!Measured {
+        var lengths: std.ArrayList(f64) = .empty;
+        errdefer lengths.deinit(allocator);
+        var sum: f64 = 0;
+        var pieces: Pieces = .{ .commands = commands };
+        while (pieces.next()) |piece| {
+            const length = piece.length(0, 1);
+            try lengths.append(allocator, length);
+            sum += length;
+        }
+        return .{ .commands = commands, .lengths = try lengths.toOwnedSlice(allocator), .total = sum };
+    }
+
+    pub fn pointAt(self: Measured, distance: f64) ?Point {
+        return pointAlong(self.commands, self.lengths, distance);
+    }
+};
+
 /// The point at `distance` along the path, where one below 0 is 0 and one beyond the end is the end; null for a path of nothing. Where a
 /// subpath ends and the next begins it is the end (Chrome 160 and Safari 27.3; Firefox 162 has the beginning).
 pub fn pointAt(commands: []const Command, distance: f64) ?Point {
+    return pointAlong(commands, null, distance);
+}
+
+fn pointAlong(commands: []const Command, lengths: ?[]const f64, distance: f64) ?Point {
     var last = switch (if (commands.len == 0) return null else commands[0]) {
         .move => |p| p,
         else => Point{ .x = 0, .y = 0 },
@@ -28,8 +57,9 @@ pub fn pointAt(commands: []const Command, distance: f64) ?Point {
     if (!(distance > 0)) return last;
     var left = distance;
     var pieces: Pieces = .{ .commands = commands };
-    while (pieces.next()) |piece| {
-        const whole = piece.length(0, 1);
+    var i: usize = 0;
+    while (pieces.next()) |piece| : (i += 1) {
+        const whole = if (lengths) |known| known[i] else piece.length(0, 1);
         if (left <= whole) return piece.at(piece.placeOf(left, whole));
         left -= whole;
         last = piece.at(1);

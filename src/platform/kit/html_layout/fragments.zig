@@ -7,6 +7,7 @@ const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
 const style_mod = @import("style.zig");
 const scroll_mod = @import("scroll.zig");
+const control_text = @import("control_text.zig");
 
 const Box = box_tree.Box;
 const Index = box_tree.Index;
@@ -132,7 +133,7 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
     }
     const client = clientBox(tree, frame, index);
     const scroll_width, const scroll_height = scrollSize(tree, index, client);
-    const scroll_container = isScrollContainer(tree, index);
+    const scroll_container = hasScrollPosition(tree, index);
     return .{
         .offset = offset,
         .offset_parent = if (parent) |p| tree.get(p).node else .none,
@@ -287,16 +288,21 @@ fn contentBox(box: *const Box) Rect {
 /// box less scroll bars - none are rendered here; zero for an inline box;
 /// the viewport's for the root in no-quirks mode and the body in quirks
 /// mode.
+///
+/// A field of one line shows its text between its left and right paddings, and
+/// that is its client box across, in Chrome 160 and Firefox 162: a page finds out
+/// by `scrollWidth > clientWidth` that a text is cut off.
 fn clientBox(tree: *const Tree, frame: Frame, index: Index) Rect {
     const box = tree.get(index);
     const viewport_client = (index == tree.root and frame.quirks != .quirks) or (box.html_role == .body and frame.quirks == .quirks);
     if (viewport_client) return .{ .width = frame.viewport.width, .height = frame.viewport.height };
     if (isInline(box)) return .{};
     const border = box.border();
+    const in_left, const in_right = if (box.replaced == .text_input) .{ box.padding[left], box.padding[right] } else .{ 0, 0 };
     return .{
-        .x = border[left],
+        .x = border[left] + in_left,
         .y = border[top],
-        .width = @max(0, box.width - border[left] - border[right]),
+        .width = @max(0, box.width - border[left] - border[right] - in_left - in_right),
         .height = @max(0, box.height - border[top] - border[bottom]),
     };
 }
@@ -305,8 +311,30 @@ fn clientBox(tree: *const Tree, frame: Frame, index: Index) Rect {
 /// scroll_width and scroll_height): its scrollable overflow, at least its
 /// client box `client`.
 fn scrollSize(tree: *Tree, index: Index, client: Rect) struct { f64, f64 } {
+    if (control_text.isControl(tree.get(index))) return controlScrollSize(tree, index, client);
     const overflow_width, const overflow_height = overflow(tree, index);
     return .{ @max(client.width, overflow_width), @max(client.height, overflow_height) };
+}
+
+/// `scrollSize` of a control whose text was measured just now (control_text.zig;
+/// without that, its client box): as far as the text goes, with the padding before
+/// it, and in a text area the one under it - the one at the end of its lines is
+/// none of it in Chrome and in Firefox. A field of one line scrolls across alone.
+noinline fn controlScrollSize(tree: *const Tree, index: Index, client: Rect) struct { f64, f64 } {
+    const box = tree.get(index);
+    const text = tree.control orelse return .{ client.width, client.height };
+    if (text.index != index) return .{ client.width, client.height };
+    const content = contentBox(box);
+    const across = if (isRightToLeft(box.style)) content.width - text.left else text.right;
+    if (box.replaced == .text_input) return .{ @max(client.width, across), client.height };
+    const before = box.padding[if (isRightToLeft(box.style)) right else left];
+    return .{ @max(client.width, before + across), @max(client.height, box.padding[top] + text.height + box.padding[bottom]) };
+}
+
+/// Whether `index`'s box has a scroll position of its own: a scroll container, and
+/// a control, which scrolls its text whatever its `overflow` says.
+pub fn hasScrollPosition(tree: *const Tree, index: Index) bool {
+    return isScrollContainer(tree, index) or control_text.isControl(tree.get(index));
 }
 
 /// The viewport's scrolling area (CSSOM View 1): the root element box's

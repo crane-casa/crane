@@ -444,6 +444,15 @@ pub const NetworkScheduler = struct {
         return n;
     }
 
+    /// Whether the request of `job` has left: its last byte is with the
+    /// system. The network thread looks for it from the first time that
+    /// anybody asks, and what it finds is news (`waitForSockets`).
+    pub fn requestHasLeft(_: *const NetworkScheduler, job: *const Job) bool {
+        const ex = job.exchange;
+        if (!ex.thread.tells_sent.swap(true, .acq_rel)) ex.thread.poke();
+        return ex.sent.load(.acquire);
+    }
+
     /// With nothing to do: wait at most `ms` for the network to have
     /// something for this agent. Returns at once with nothing in flight, or
     /// with news waiting.
@@ -880,6 +889,9 @@ pub const Exchange = struct {
     /// connection past the six and waits ahead of the others (GH #523) -
     /// and its urgency, which orders the others (GH #561).
     slot_ask: network_context.SlotAsk = .normal,
+    /// Its request has left (`NetworkThread.noteSent`): the thread's word,
+    /// which its agent reads.
+    sent: std.atomic.Value(bool) = .init(false),
     network: ?*NetworkContext = null,
     destination_buf: [network_context.max_group_key]u8 = undefined,
     destination_len: usize = 0,
@@ -1014,6 +1026,9 @@ pub const NetworkThread = struct {
     /// turn): a request of the same race on another new connection is held
     /// back to join it.
     session_race: SessionRace,
+    /// An agent asked whether a request has left (NetworkScheduler.
+    /// requestHasLeft): each turn looks from then on.
+    tells_sent: std.atomic.Value(bool) = .init(false),
     /// The thread's loop turns: a test's probe that an idle thread does not
     /// spin (ruling netthread1-1 (b)).
     turns: std.atomic.Value(u64) = .init(0),
@@ -1122,6 +1137,7 @@ pub const NetworkThread = struct {
                 // in this same turn, not after the next wait.
                 if (self.publishAll()) again = true;
             }
+            if (self.tells_sent.load(.acquire)) self.noteSent();
             self.multi.poll(self.waitMs(nowNs()));
         }
         // The Browser's end: what is still driven is dropped, with no news.
@@ -1293,6 +1309,18 @@ pub const NetworkThread = struct {
             ex.release();
         }
         return freed;
+    }
+
+    /// Tell the agents which requests have left since the last turn. Only
+    /// where one asked: an agent whose process ends (AgentFetches.sendKept).
+    fn noteSent(self: *NetworkThread) void {
+        for (self.driving.items) |ex| {
+            if (ex.sent.load(.monotonic)) continue;
+            const t = ex.transfer orelse continue;
+            if (!t.requestHasLeft()) continue;
+            ex.sent.store(true, .release);
+            ex.port.post(ex);
+        }
     }
 
     /// The connection `winner`'s request went out on chose HTTP/2 in its

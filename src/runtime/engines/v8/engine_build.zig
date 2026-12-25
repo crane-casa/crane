@@ -85,11 +85,10 @@ pub const Options = struct {
     wrapper_trace_check: bool,
     /// `-Dv8-young-objects`: whether a platform object's wrapper goes without
     /// an anchor, a place in V8's pointer table and a handle until a
-    /// collection finds it alive (young_objects.zig), with the V8 whose
-    /// collections it was read from. Not given: no, not yet. A page that keeps
-    /// many objects has 32 bytes more for each that lives through a
-    /// collection: V8 gives the room of a weak handle back to nobody
-    /// (GitHub #1014).
+    /// collection finds it alive (young_objects.zig). Not given: yes. It
+    /// compiles for the V8 whose collections it was read from alone: whoever
+    /// moves the pin makes the default no, until it is read again. Off is also
+    /// for telling a fault of it from another's.
     young_objects: bool,
     /// `-Dv8-memory-pool-timeout-s`: how many seconds V8's page pool keeps a
     /// page a collection freed before the operating system gets it back; 0
@@ -220,8 +219,8 @@ pub fn declareOptions(b: *std.Build, target: std.Build.ResolvedTarget) Options {
         .young_objects = b.option(
             bool,
             "v8-young-objects",
-            "V8: give a platform object's wrapper its anchor and its handle when the first collection finds it alive, not when it is made (default: false; for the V8 this was read from: src/runtime/engines/v8/young_objects.zig)",
-        ) orelse false,
+            "V8: give a platform object's wrapper its anchor and its handle when the first collection finds it alive, not when it is made (default: true; it compiles only for the V8 that it was read from, src/runtime/engines/v8/young_objects.zig: whoever moves the pin makes this false until it is read again)",
+        ) orelse true,
         .memory_pool_timeout_s = b.option(
             u32,
             "v8-memory-pool-timeout-s",

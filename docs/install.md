@@ -1,11 +1,11 @@
 # Installing Crane
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/crane-casa/crane/main/install | bash
+curl -fsSL https://crane.casa/install | bash
 crane --version                                   # crane 0.1.0 (<commit>)
 ```
 
-The one line installs the newest **release** - [github.com/crane-casa/crane/releases](https://github.com/crane-casa/crane/releases), tags `vX.Y.Z`, published as GitHub releases by the same pipeline as the nightlies ([`tools/release/main.zig`](../tools/release/main.zig), [`releasing.md`](releasing.md)): built on Crane's own build hosts, one per target, each binary run on its target before it ships. **Nightlies** of `main` (tags `nightly-YYYY-MM-DD`, the last three kept) install with `--channel nightly`.
+The one line installs the newest **release** - [github.com/crane-casa/crane/releases](https://github.com/crane-casa/crane/releases), tags `vX.Y.Z`, published as GitHub releases by the same pipeline as the nightlies ([`tools/release/main.zig`](../tools/release/main.zig), [`releasing.md`](releasing.md)): built on Crane's own build hosts, one per target, each binary run on its target before it ships. **Nightlies** of `main` (tags `nightly-YYYY-MM-DD`, the last three kept) install with `curl -fsSL https://crane.casa/install-nightly | bash`, which is the same installer with `--channel nightly`.
 
 The two channels install side by side, as Chrome and Chrome Canary do: a release is `crane`, a nightly is `crane-nightly`. They never share a binary name, a `share/` directory or a profile directory, so a nightly on your PATH never shadows or replaces a release's `crane`.
 
@@ -37,10 +37,10 @@ When `~/.local/bin` is not on your PATH it prints the line to add; `--modify-pat
 Flags choose instead of the menu, for CI, Docker and plain terminals; options go after `bash -s --`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/crane-casa/crane/main/install | bash -s -- --cli
-curl -fsSL https://raw.githubusercontent.com/crane-casa/crane/main/install | bash -s -- --components=cli,lib,symbols --crash-reports=off
-curl -fsSL https://raw.githubusercontent.com/crane-casa/crane/main/install | bash -s -- --version v0.1.0 --cli
-curl -fsSL https://raw.githubusercontent.com/crane-casa/crane/main/install | bash -s -- --channel nightly --cli
+curl -fsSL https://crane.casa/install | bash -s -- --cli
+curl -fsSL https://crane.casa/install | bash -s -- --components=cli,lib,symbols --crash-reports=off
+curl -fsSL https://crane.casa/install | bash -s -- --version v0.1.0 --cli
+curl -fsSL https://crane.casa/install-nightly | bash -s -- --cli
 ```
 
 | Flag | What it does |

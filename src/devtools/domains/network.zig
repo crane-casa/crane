@@ -11,6 +11,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 const dom = @import("dom");
+const fetch = @import("fetch");
 const interfaces = @import("interfaces");
 const PageSession = @import("../page_session.zig").PageSession;
 const protocol = @import("../protocol/root.zig");
@@ -431,6 +432,16 @@ pub fn deleteCookies(session: *PageSession, params: N.deleteCookies.Params) !N.d
 pub fn clearBrowserCookies(session: *PageSession, _: N.clearBrowserCookies.Params) !N.clearBrowserCookies.Result {
     const jar = jarOf(session) orelse return session.failWithCode(.internal_error, "Internal error");
     cookies.clear(jar);
+    return .{};
+}
+
+/// NetworkHandler::ClearBrowserCache: the caches of the browser context - its
+/// HTTP cache and the preflights it remembers (NetworkContext.clearCaches).
+/// The cookies are not among them.
+pub fn clearBrowserCache(session: *PageSession, _: N.clearBrowserCache.Params) !N.clearBrowserCache.Result {
+    const browser = session.browser orelse return session.failWithCode(.internal_error, "Internal error");
+    const network = try browser.scope.of(fetch.network.NetworkContext);
+    network.clearCaches();
     return .{};
 }
 

@@ -76,7 +76,7 @@ src/root.zig	*	the module root
 src/lib_exports.zig	*	the C API's exports
 src/debug.zig	*	unknown reach
 src/browser/back_forward_cache.zig	html/browsers,navigation-api,page-visibility	bfcache
-src/browser/clear_site_data.zig	cookies,webstorage,IndexedDB,service-workers,cookiestore	Clear-Site-Data
+src/browser/clear_site_data.zig	clear-site-data,cookies,webstorage,IndexedDB,service-workers,cookiestore	Clear-Site-Data
 src/browser/profile_stores.zig	IndexedDB,webstorage,cookies,cookiestore,service-workers,web-locks	a profile's stores
 src/browser/Profile.zig	IndexedDB,webstorage,cookies,cookiestore,service-workers,web-locks	a profile
 src/browser/viewport.zig	css/mediaqueries,css/css-viewport,css/cssom-view,html/browsers,screen-orientation	the viewport
@@ -148,9 +148,11 @@ src/webidl/*/Trusted*.zig	trusted-types,content-security-policy	trusted types
 src/webidl/*/Sanitizer*.zig	sanitizer-api	sanitizer
 src/webidl/*/Lock*.zig	web-locks	locks
 src/webidl/*/NavigatorLocks.zig	web-locks	locks
+src/webidl/*/PerformanceLongTaskTiming.zig	longtask-timing,long-animation-frame	timing
 src/webidl/*/Performance*.zig	performance-timeline,user-timing,resource-timing,navigation-timing,event-timing,long-animation-frame,hr-time	timing
 src/webidl/*/EventCounts.zig	event-timing	timing
-src/webidl/*/TaskAttributionTiming.zig	long-animation-frame	timing
+src/webidl/*/TaskAttributionTiming.zig	longtask-timing,long-animation-frame	timing
+src/dom/long_tasks.zig	longtask-timing,long-animation-frame	timing
 src/webidl/*/Scheduler*.zig	scheduler	the page's own scheduler
 src/webidl/*/TaskController*.zig	scheduler	the page's own scheduler
 src/webidl/*/TaskSignal*.zig	scheduler,dom/abort	the page's own scheduler
@@ -248,7 +250,7 @@ src/webidl/*/HTMLSlotElement.zig	shadow-dom,dom/nodes	slots
 src/webidl/*/Slottable.zig	shadow-dom	slots
 src/webidl/*/MathML*.zig	mathml	MathML
 src/webidl/*/HTMLOrSVGOrMathMLElement.zig	html/dom,mathml,html/interaction	dataset, focus
-src/webidl/*/SVG*.zig	html/dom,html/syntax,dom/nodes,content-security-policy,sanitizer-api,svg-aam,web-animations,css	SVG
+src/webidl/*/SVG*.zig	svg,html/dom,html/syntax,dom/nodes,content-security-policy,sanitizer-api,svg-aam,web-animations,css	SVG
 src/webidl/*/TimeEvent.zig	sanitizer-api,web-animations	SMIL
 src/webidl/*/Range*.zig	dom/ranges,selection,editing	ranges
 src/webidl/*/AbstractRange.zig	dom/ranges,selection,editing	ranges
@@ -420,11 +422,11 @@ src/dom/shadow_hosts.zig	*	shadow trees
 src/dom/slot_helpers.zig	*	slots
 src/dom/designated_elements.zig	*	designated elements
 src/dom/fetch_objects.zig	*	fetch's objects for documents
-src/dom/style/**	css,html,dom,shadow-dom,custom-elements,web-animations,editing,selection,fullscreen,forced-colors-mode,mathml,html-aam,accname,wai-aria	computed style is read everywhere
+src/dom/style/**	css,html,dom,shadow-dom,custom-elements,web-animations,editing,selection,fullscreen,forced-colors-mode,mathml,html-aam,accname,wai-aria,svg	computed style is read everywhere
 src/dom/animations/**	web-animations,css/css-animations,css/css-transitions,css/motion,css/css-view-transitions,css/css-typed-om	animations
-src/dom/smil/**	sanitizer-api,html/dom,web-animations	SMIL
+src/dom/smil/**	svg,sanitizer-api,html/dom,web-animations	SMIL
 src/dom/xpath/**	domxpath	XPath
-src/dom/svg_*.zig	html/dom,html/syntax,dom/nodes,content-security-policy,sanitizer-api,svg-aam,web-animations,css,shadow-dom	SVG
+src/dom/svg_*.zig	svg,html/dom,html/syntax,dom/nodes,content-security-policy,sanitizer-api,svg-aam,web-animations,css,shadow-dom	SVG
 src/dom/accessibility*.zig	accessibility,wai-aria,accname,html-aam,svg-aam,graphics-aria,dpub-aam,core-aam	accessibility
 src/dom/activation.zig	dom/events,html/semantics,html/interaction	activation behaviour
 src/dom/ancestor_revealing.zig	html/dom,html/semantics/interactive-elements,html/browsers	hidden=until-found
@@ -507,11 +509,12 @@ src/dom/visibility_state.zig	page-visibility,html/browsers	visibility
 src/dom/**	*	a DOM file no line names: unknown reach
 #
 # ---- The style system ----
-src/css/**	css,dom/nodes,html/semantics/document-metadata,html/semantics/selectors,html/dom,shadow-dom,custom-elements,web-animations,editing,fullscreen,forced-colors-mode,mathml	parsing and the cascade
+src/css/**	css,dom/nodes,html/semantics/document-metadata,html/semantics/selectors,html/dom,shadow-dom,custom-elements,web-animations,editing,fullscreen,forced-colors-mode,mathml,svg	parsing and the cascade
 src/selector/**	css,dom/nodes,dom/collections,shadow-dom,custom-elements,html/semantics,fullscreen,editing	selector matching
 src/quirks/**	quirks,css,dom/nodes,html/semantics/selectors	quirks mode
 #
 # ---- Areas outside the DOM core ----
+src/fetch/algorithms/clear_site_data.zig	clear-site-data,cookies,webstorage,IndexedDB,service-workers,cookiestore	Clear-Site-Data
 src/fetch/**	fetch,xhr,cors,beacon,service-workers,resource-timing,navigation-timing,mixed-content,upgrade-insecure-requests,referrer-policy,content-security-policy,subresource-integrity,x-frame-options,html/semantics/scripting-1,html/semantics/embedded-content,html/semantics/document-metadata,html/browsers,html/cross-origin-opener-policy,html/cross-origin-embedder-policy,html/infrastructure,workers,eventsource,websockets,streams,FileAPI,cookies,cookiestore,css/css-fonts,css/css-font-loading,wasm,mimesniff	every request
 src/xhr/**	xhr,cors,content-security-policy,referrer-policy,mixed-content,upgrade-insecure-requests,service-workers,FileAPI,workers,encoding	XMLHttpRequest over fetch
 src/streams/**	streams,fetch,encoding,compression,FileAPI,webmessaging,xhr,service-workers,websockets	streams and bodies
@@ -533,7 +536,7 @@ src/trusted_types/**	trusted-types,content-security-policy,html/webappapis/dynam
 src/console/**	console	console
 src/intl/**	css/css-text,html/dom,editing,selection,console,ecmascript	segmentation, locales
 src/urlpattern/**	urlpattern	URLPattern
-src/xml/**	domparsing,dom/nodes,html/the-xhtml-syntax,xhr,domxpath,html/browsers,editing	XML documents
+src/xml/**	domparsing,dom/nodes,html/the-xhtml-syntax,xhr,domxpath,html/browsers,editing,svg	XML documents
 src/fs/**	FileAPI,IndexedDB	the file system
 src/devtools/**	-	DevTools: no worklist directory
 src/comprehensive_test.zig	none	a test
@@ -583,14 +586,14 @@ src/html/user_input.zig	html/interaction,editing,dom/events,html/semantics/forms
 src/html/serialization.zig	domparsing,html/webappapis/dynamic-markup-insertion,html/syntax,dom/nodes,shadow-dom	serialization
 src/html/html_insertion.zig	domparsing,html/webappapis/dynamic-markup-insertion,dom/nodes,shadow-dom,trusted-types	innerHTML
 src/html/dom_parser.zig	domparsing,trusted-types	DOMParser
-src/html/xml_document_*.zig	domparsing,dom/nodes,html/the-xhtml-syntax,xhr,html/browsers	XML documents
+src/html/xml_document_*.zig	domparsing,dom/nodes,html/the-xhtml-syntax,xhr,html/browsers,svg	XML documents
 src/html/style_block.zig	css,html/semantics/document-metadata	style blocks
 src/html/style_sheet_loading.zig	css,html/semantics/document-metadata,fetch,referrer-policy,content-security-policy,mixed-content,shadow-dom,subresource-integrity	style sheets
 src/html/link_types.zig	html/semantics/document-metadata,html/semantics/links,fetch,css,subresource-integrity	link types
 src/html/icon_loading.zig	html/semantics/document-metadata	icons
 src/html/hyperlink_auditing.zig	html/semantics/links	ping
 src/html/downloads.zig	html/semantics/links,html/browsers	downloads
-src/html/svg_element_interface.zig	html/dom,html/syntax,dom/nodes,sanitizer-api,svg-aam	SVG elements
+src/html/svg_element_interface.zig	svg,html/dom,html/syntax,dom/nodes,sanitizer-api,svg-aam	SVG elements
 src/html/simple_dialogs.zig	html/webappapis	alert, confirm, prompt
 src/html/base64_utility.zig	html/webappapis	atob, btoa
 src/html/find_in_page.zig	html/dom	find in page

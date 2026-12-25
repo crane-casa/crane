@@ -362,6 +362,7 @@ pub const Document = struct {
             .{ "createRange", "call_createRange", 0 },
             .{ "createNodeIterator", "call_createNodeIterator", 1 },
             .{ "createTreeWalker", "call_createTreeWalker", 1 },
+            .{ "caretRangeFromPoint", "call_caretRangeFromPoint", 0 },
             .{ "startViewTransition", "call_startViewTransition", 0 },
             .{ "elementFromPoint", "call_elementFromPoint", 2 },
             .{ "elementsFromPoint", "call_elementsFromPoint", 2 },
@@ -436,6 +437,7 @@ pub const Document = struct {
             "createRange",
             "createNodeIterator",
             "createTreeWalker",
+            "caretRangeFromPoint",
             "startViewTransition",
             "elementFromPoint",
             "elementsFromPoint",
@@ -1078,6 +1080,7 @@ pub const Document = struct {
         .call_ariaNotify = if (implemented.call_ariaNotify) &call_ariaNotify else null,
         .call_captureEvents = if (implemented.call_captureEvents) &call_captureEvents else null,
         .call_caretPositionFromPoint = if (implemented.call_caretPositionFromPoint) &call_caretPositionFromPoint else null,
+        .call_caretRangeFromPoint = if (implemented.call_caretRangeFromPoint) &call_caretRangeFromPoint else null,
         .call_clear = if (implemented.call_clear) &call_clear else null,
         .call_close = if (implemented.call_close) &call_close else null,
         .call_convertPointFromNode = if (implemented.call_convertPointFromNode) &call_convertPointFromNode else null,
@@ -2560,6 +2563,12 @@ pub const Document = struct {
         return try DocumentImpl.call_hasStorageAccess(instance);
     }
 
+    pub fn call_caretRangeFromPoint(instance: *runtime.Instance, x: webidl.Opt(i32), y: webidl.Opt(i32)) anyerror!?*runtime.Instance {
+        if (comptime !implemented.call_caretRangeFromPoint) @compileError("DocumentImpl declares no call_caretRangeFromPoint: Document.caretRangeFromPoint is not implemented");
+
+        return try DocumentImpl.call_caretRangeFromPoint(instance, x, y);
+    }
+
     pub fn call_caretPositionFromPoint(instance: *runtime.Instance, x: f64, y: f64, options: webidl.Opt(CaretPositionFromPointOptions)) anyerror!?*runtime.Instance {
         if (comptime !implemented.call_caretPositionFromPoint) @compileError("DocumentImpl declares no call_caretPositionFromPoint: Document.caretPositionFromPoint is not implemented");
 
@@ -2599,15 +2608,15 @@ pub const Document = struct {
         return try DocumentImpl.call_requestStorageAccess(instance);
     }
 
-    pub fn call_exitFullscreen(instance: *runtime.Instance) anyerror!runtime.JSValue {
-        if (comptime !implemented.call_exitFullscreen) @compileError("DocumentImpl declares no call_exitFullscreen: Document.exitFullscreen is not implemented");
-        return try DocumentImpl.call_exitFullscreen(instance);
-    }
-
     pub fn call_getElementsByTagNameNS(instance: *runtime.Instance, namespace: ?runtime.DOMString, localName: runtime.DOMString) anyerror!*runtime.Instance {
         if (comptime !implemented.call_getElementsByTagNameNS) @compileError("DocumentImpl declares no call_getElementsByTagNameNS: Document.getElementsByTagNameNS is not implemented");
 
         return try DocumentImpl.call_getElementsByTagNameNS(instance, namespace, localName);
+    }
+
+    pub fn call_exitFullscreen(instance: *runtime.Instance) anyerror!runtime.JSValue {
+        if (comptime !implemented.call_exitFullscreen) @compileError("DocumentImpl declares no call_exitFullscreen: Document.exitFullscreen is not implemented");
+        return try DocumentImpl.call_exitFullscreen(instance);
     }
 
     pub fn call_getElementsByName(instance: *runtime.Instance, elementName: runtime.DOMString) anyerror!*runtime.Instance {
@@ -3347,14 +3356,15 @@ pub const Document = struct {
         .call_adoptNode = @hasDecl(DocumentImpl, "call_adoptNode"),
         .call_write = @hasDecl(DocumentImpl, "call_write"),
         .call_hasStorageAccess = false, // DocumentImpl.call_hasStorageAccess is a NotImplemented stub
+        .call_caretRangeFromPoint = @hasDecl(DocumentImpl, "call_caretRangeFromPoint"),
         .call_caretPositionFromPoint = @hasDecl(DocumentImpl, "call_caretPositionFromPoint"),
         .call_execCommand = @hasDecl(DocumentImpl, "call_execCommand"),
         .call_createNodeIterator = @hasDecl(DocumentImpl, "call_createNodeIterator"),
         .call_captureEvents = @hasDecl(DocumentImpl, "call_captureEvents"),
         .call_releaseEvents = @hasDecl(DocumentImpl, "call_releaseEvents"),
         .call_requestStorageAccess = false, // DocumentImpl.call_requestStorageAccess is a NotImplemented stub
-        .call_exitFullscreen = @hasDecl(DocumentImpl, "call_exitFullscreen"),
         .call_getElementsByTagNameNS = @hasDecl(DocumentImpl, "call_getElementsByTagNameNS"),
+        .call_exitFullscreen = @hasDecl(DocumentImpl, "call_exitFullscreen"),
         .call_getElementsByName = @hasDecl(DocumentImpl, "call_getElementsByName"),
         .call_hasPrivateToken = false, // DocumentImpl.call_hasPrivateToken is a NotImplemented stub
         .call_convertRectFromNode = mixins.GeometryUtils.implemented.call_convertRectFromNode,

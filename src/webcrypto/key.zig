@@ -5,7 +5,8 @@ const Hash = @import("hash.zig").Hash;
 const Id = @import("registry.zig").Id;
 
 pub const Kind = enum { public, private, secret };
-pub const Format = enum { raw, spki, pkcs8, jwk, unsupported };
+/// `raw_secret` and `raw_public` are "raw" for the algorithms whose keys they are of (operations.formatFor).
+pub const Format = enum { raw, raw_secret, raw_public, spki, pkcs8, jwk, unsupported };
 pub const Pair = struct { public_key: Slots, private_key: Slots };
 pub const Curve = enum {
     p256,

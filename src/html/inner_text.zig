@@ -10,6 +10,7 @@ const infra = @import("infra");
 const interfaces = @import("interfaces");
 const dom = @import("dom");
 const NodeBase = dom.NodeBase;
+const text_runs = @import("text_runs.zig");
 const css = dom.style.css;
 const TextTransform = css.style_values.TextTransform;
 const TextFacts = dom.style.TextFacts;
@@ -22,7 +23,15 @@ pub const Stats = struct {
     /// The list entries (strings, required line break counts, separators)
     /// the collection materialized: only a table's (`Collector.placeSeparator`).
     tokens: usize = 0,
+    /// Debug builds: the steps in which its strings were read (`Steps`).
+    steps: usize = 0,
 };
+
+/// Debug builds count the steps in which a walk's strings go into its answer: a
+/// piece that is copied in one go, a run of white space, a character that is looked
+/// at by itself (GitHub #1147).
+const Steps = if (builtin.mode == .debug) usize else void;
+const no_steps: Steps = if (builtin.mode == .debug) 0 else {};
 
 /// HTML "get the text steps". The traversal and its scratch storage exist
 /// only during this call; ordinary DOM mutation pays no innerText cost.
@@ -100,7 +109,10 @@ fn unpreparedText(buffers: *Buffers, element: *runtime.Instance, node: *NodeBase
         else => return err,
     };
     invariant.assert(collector.pending == 0 and collector.tokens.items.len == 0, @src());
-    if (stats) |s| s.tokens = collector.kept;
+    if (stats) |s| {
+        s.tokens = collector.kept;
+        if (builtin.mode == .debug) s.steps = result.steps;
+    }
     return try result.take();
 }
 
@@ -162,7 +174,10 @@ fn preparedText(buffers: *Buffers, element: *runtime.Instance, node: *NodeBase, 
     }
     // Every separator is decided when its context closes, the root's last.
     invariant.assert(collector.pending == 0 and collector.tokens.items.len == 0, @src());
-    if (stats) |s| s.tokens = collector.kept;
+    if (stats) |s| {
+        s.tokens = collector.kept;
+        if (builtin.mode == .debug) s.steps = result.steps;
+    }
     if (builtin.mode == .debug) try checkStream(allocator, reader, node, result.bytes.items);
     return try result.take();
 }
@@ -405,6 +420,13 @@ fn editableElement(element: *runtime.Instance) bool {
     return std.mem.eql(u8, mode.asSlice(), "on");
 }
 
+/// Whether a user may select what `element` shows (CSS UI 4 6.1, and 6.3 for what is inert): page_press.zig.
+pub fn isSelectable(element: *runtime.Instance) bool {
+    const node = dom.instance_bridge.getNodeBase(element) orelse return false;
+    const style = (Style.read(element, true) catch return false) orelse return false;
+    return style.selectable and usedUserSelect(element, style.user_select, inheritedUserSelect(node) catch return false) != .none;
+}
+
 fn usedUserSelect(element: *runtime.Instance, specified: UserSelect, parent: UserSelect) UserSelect {
     // Used-value exceptions 1-2; contain/all constrain interactive selection
     // but do not expand an explicit script-created Range (row 118 Q11).
@@ -420,7 +442,7 @@ fn inheritedUserSelect(node: *NodeBase) !UserSelect {
     while (ancestor) |parent| : (ancestor = parentElement(parent)) {
         const element = instanceOf(parent) orelse return .text;
         if (editableElement(element)) return .text; // contain is not inherited
-        const style = (try Style.read(element, false)) orelse return .text;
+        const style = (try Style.read(element, true)) orelse return .text;
         switch (style.user_select) {
             .auto => {},
             .none, .all => |used| return used,
@@ -973,6 +995,7 @@ const Collector = struct {
                 if (text.visible and transforms(text.transform)) {
                     const mapped = try self.transformRun(&self.word, text, null);
                     defer self.allocator.free(mapped);
+                    if (builtin.mode == .debug) result.steps += self.points.items.len;
                     return result.textRun(mapped, text.whitespace, true);
                 }
                 self.word.advance(text.bytes);
@@ -984,6 +1007,41 @@ const Collector = struct {
             .nothing, .open_atomic, .close_atomic => {},
         }
         try result.apply(token);
+    }
+
+    /// `stream` of the walk's own text `bytes`, in frame `index`, by the facts of
+    /// the style that it has: with no item of the list made for it.
+    inline fn streamText(self: *Collector, result: *TextResult, bytes: []const u8, facts: TextFacts, index: usize) !void {
+        if (facts.visible and facts.transforms()) return self.streamTransformed(result, bytes, facts, index);
+        self.word.advance(bytes);
+        try result.textRun(bytes, facts.whitespace, facts.visible);
+    }
+
+    noinline fn streamTransformed(self: *Collector, result: *TextResult, bytes: []const u8, facts: TextFacts, index: usize) !void {
+        const transform = facts.transform();
+        const change: enum { upper, lower, other } = if (transform.full_width or transform.full_size_kana) .other else switch (transform.case) {
+            .uppercase => .upper,
+            .lowercase => .lower,
+            else => .other,
+        };
+        // The letters of ASCII have their other case where they stand in the
+        // answer: each is one byte in either. Turkish and Azeri have another "I"
+        // for "i", and another "i" for "I", which are not ASCII.
+        if (change != .other and (text_runs.isAsciiWithout(bytes, 'i') or (text_runs.isAscii(bytes) and !hasOwnI(self.frameLanguage(index))))) {
+            self.word.advance(bytes);
+            const from = result.bytes.items.len;
+            try result.textRun(bytes, facts.whitespace, true);
+            // (A space that waited may have come before a mark at the end of
+            // the text before: `from` is inside that mark then, and no letter.)
+            for (result.bytes.items[from..]) |*byte| byte.* = if (change == .upper) std.ascii.toUpper(byte.*) else std.ascii.toLower(byte.*);
+            return;
+        }
+        try self.stream(result, .{ .text = .{ .bytes = bytes, .whitespace = facts.whitespace, .transform = transform, .language = self.frameLanguage(index) } });
+    }
+
+    /// Whether `language` has another capital for "i" than most.
+    fn hasOwnI(language: []const u8) bool {
+        return infra.unicode_case.map(&.{'i'}, 0, .upper, language).points[0] != 'I';
     }
 
     /// The kept items, in order, into the stream's result: the list emptied.
@@ -1110,7 +1168,7 @@ const Collector = struct {
                         if (bounded) assigned_user_select = usedUserSelect(slot_element, assigned_text_style.?.user_select, try inheritedUserSelect(slot));
                     }
                 }
-                if (child.node_type == NodeBase.TEXT_NODE or child.node_type == NodeBase.CDATA_SECTION_NODE) {
+                if (isText(child)) {
                     if (!top.flags.text_allowed or top.flags.selection != .none) continue;
                     // From its node: it is in the tree the walk goes down.
                     const data = dom.character_data.Data.ofLeaf(child).getData();
@@ -1119,6 +1177,10 @@ const Collector = struct {
                     // CSS Tables suppresses whitespace-only anonymous table
                     // children, including when white-space is preserved.
                     if (facts.table_container and allCssWhitespace(data)) continue;
+                    if (!bounded) if (self.result) |result| if (self.pending == 0) {
+                        try self.streamText(result, data, facts, index);
+                        continue;
+                    };
                     if (bounded) self.current_span = self.range.?.textSpan(child, data);
                     try self.emitForRange(bounded, .{
                         .text = .{
@@ -1195,6 +1257,16 @@ const Collector = struct {
         const kind = kindOf(data.name);
         if (kind == .audio and !dom.element_data.hasAttribute(data, "controls")) return;
         if (bounded) self.current_span = self.range.?.boundarySpan(node, false);
+        const childless = kind.ignoresChildren();
+        // One with nothing in it, or one text, as most that have no element in
+        // them (GitHub #1147). (The list that a Debug build holds this walk
+        // against has a frame made for each.)
+        if (!bounded and self.result != null and facts.ordinary and (kind == .other or childless or kind == .p) and !facts.transforms()) if (parent_index) |index| {
+            const holder = &self.frames.items[index];
+            const only = if (childless) null else node.firstChild();
+            if (holder.flags.selection == .none and !node.is_shadow_host and (only == null or (only.?.next_sibling == null and isText(only.?))))
+                return self.leaf(only, facts, kind, childless, wordBoundary(facts, holder));
+        };
         // The frame is made in place (GitHub #669: built aside and appended,
         // it was copied twice), with room made first so that the parent's
         // stays where it is; an element that adds no frame drops it.
@@ -1218,22 +1290,28 @@ const Collector = struct {
             frame.entry = @intCast(k);
         };
         // GitHub #669: the ordinary element - no table box, no select,
-        // option, optgroup, br, paragraph or details, visible, not inside a
-        // select, contents not skipped - adds at most a block's one required
-        // break or an atomic inline's edges, which its display (and, for a
-        // replaced or embedded element, its kind) alone decides. Every other
-        // element takes the whole chain below; Debug builds take it for this
-        // one too and check the two agree.
-        const childless = kind.ignoresChildren();
-        if (!bounded and facts.ordinary and (kind == .other or childless) and (parent == null or parent.?.flags.selection == .none)) {
+        // option, optgroup, br or details, not inside a select, contents not
+        // skipped - adds at most a block's required breaks or an atomic
+        // inline's edges, which its display (and, for a replaced or embedded
+        // element or a paragraph, its kind) alone decides, and in a menu that
+        // is closed a block's context break. Every other element takes the
+        // whole chain below; Debug builds take it for this one too and check
+        // the two agree.
+        if (!bounded and facts.ordinary and (kind == .other or childless or kind == .p) and (parent == null or parent.?.flags.selection == .none)) {
             // The replaced and embedded elements render no child text.
             if (childless) frame.next_child = null;
             if (parent_index != null) {
-                if (facts.block) {
+                if (facts.visible and (facts.block or kind == .p)) {
                     const word_boundary = wordBoundary(facts, parent);
-                    frame.flags.breaks = 1;
+                    const count: u2 = if (kind == .p) 2 else 1;
+                    frame.flags.breaks = count;
                     frame.flags.word_boundary = word_boundary;
-                    try self.emitForRange(false, .{ .required = .{ .count = 1, .word_boundary = word_boundary } });
+                    try self.emitForRange(false, .{ .required = .{ .count = count, .word_boundary = word_boundary } });
+                } else if (facts.block) {
+                    const word_boundary = wordBoundary(facts, parent);
+                    frame.flags.context_break = true;
+                    frame.flags.word_boundary = word_boundary;
+                    try self.emitForRange(false, .{ .context_break = word_boundary });
                 } else if (childless or facts.atomic) {
                     // A replaced element is an atomic inline whatever its
                     // inner display.
@@ -1243,13 +1321,48 @@ const Collector = struct {
             }
             if (builtin.mode == .debug) {
                 const chain = decide(kind, style, parent, parent_index != null, .text, false);
-                invariant.assert(!chain.skip and !chain.context_break and chain.selection == .none and
+                invariant.assert(!chain.skip and chain.context_break == frame.flags.context_break and chain.selection == .none and
                     chain.breaks == frame.flags.breaks and chain.atomic == frame.flags.atomic and
-                    (frame.flags.breaks == 0 or chain.word_boundary == frame.flags.word_boundary), @src());
+                    ((frame.flags.breaks == 0 and !frame.flags.context_break) or chain.word_boundary == frame.flags.word_boundary), @src());
             }
             return;
         }
         return self.enterChain(node, style, data, kind, parent_index, own_index, bounded);
+    }
+
+    /// `enter` of an ordinary element that has nothing in it but `only`, a text:
+    /// what its box adds before and after, and the text between, with no frame.
+    inline fn leaf(self: *Collector, only: ?*NodeBase, facts: TextFacts, kind: Kind, childless: bool, word_boundary: bool) !void {
+        if (facts.visible and (facts.block or kind == .p)) {
+            const count: u2 = if (kind == .p) 2 else 1;
+            try self.emitForRange(false, .{ .required = .{ .count = count, .word_boundary = word_boundary } });
+            const text = only orelse return;
+            try self.leafText(text, facts);
+            try self.emitForRange(false, .{ .required = .{ .count = count, .word_boundary = word_boundary } });
+        } else if (facts.block) {
+            try self.emitForRange(false, .{ .context_break = word_boundary });
+            const text = only orelse return;
+            try self.leafText(text, facts);
+            try self.emitForRange(false, .{ .context_break = word_boundary });
+        } else if (childless or facts.atomic) {
+            try self.emitForRange(false, .open_atomic);
+            if (only) |text| try self.leafText(text, facts);
+            try self.emitForRange(false, .close_atomic);
+        } else if (only) |text| try self.leafText(text, facts);
+    }
+
+    /// The text of a `leaf`, which no transform changes.
+    inline fn leafText(self: *Collector, node: *NodeBase, facts: TextFacts) !void {
+        const data = dom.character_data.Data.ofLeaf(node).getData();
+        if (self.pending == 0) {
+            self.word.advance(data);
+            return self.result.?.textRun(data, facts.whitespace, facts.visible);
+        }
+        try self.emit(.{ .text = .{ .bytes = data, .whitespace = facts.whitespace, .visible = facts.visible } });
+    }
+
+    inline fn isText(node: *const NodeBase) bool {
+        return node.node_type == NodeBase.TEXT_NODE or node.node_type == NodeBase.CDATA_SECTION_NODE;
     }
 
     /// `enter` for an element the ordinary path does not decide: its frame
@@ -1561,11 +1674,7 @@ fn inheritedLanguage(node: *NodeBase) []const u8 {
 }
 
 fn allCssWhitespace(text: []const u8) bool {
-    for (text) |byte| switch (byte) {
-        ' ', '\t', '\n', '\r' => {},
-        else => return false,
-    };
-    return true;
+    return text_runs.collapsible(text) == text.len;
 }
 
 /// HTML required-break folding plus CSS Text 4 whitespace processing. A
@@ -1581,6 +1690,7 @@ const TextResult = struct {
     pending_space_at: usize = 0,
     pending_space_visible: bool = true,
     line_start: bool = true,
+    steps: Steps = no_steps,
 
     /// Room for a small element's text at once, in the caller's buffer.
     fn initBuffer(allocator: Allocator, buffer: []u8) TextResult {
@@ -1685,79 +1795,169 @@ const TextResult = struct {
     }
 
     fn textRun(self: *TextResult, input: []const u8, whitespace: Whitespace, visible: bool) !void {
-        var index: usize = 0;
-        while (index < input.len) : (index += 1) {
-            var byte = input[index];
-            // A run of ASCII that is no white space and no CR (GitHub #655):
-            // what the last branch below does for each of its bytes - the
-            // pending space and breaks flushed before the first, then the
-            // bytes appended - done once for the run. It was a call of
-            // flushSpace and flushBreaks, and an append, per byte.
-            if (plainByte(byte)) {
-                var end = index + 1;
-                while (end < input.len and plainByte(input[end])) end += 1;
-                try self.flushSpace();
-                if (visible) {
-                    try self.flushBreaks();
-                    try self.room(end - index);
-                    self.bytes.appendSliceAssumeCapacity(input[index..end]);
-                }
-                self.line_start = false;
-                index = end - 1;
-                continue;
-            }
-            if (byte >= 0x80) {
-                const length = try std.unicode.utf8ByteSequenceLength(byte);
-                if (index + length > input.len) return error.InvalidWtf8;
-                const cp = try std.unicode.wtf8Decode(input[index..][0..length]);
-                // CSS Text phase I ignores Bidi_Control for whitespace
-                // collapsing. Keep its bytes without committing a space.
-                if (cp == 0x61c or cp == 0x200e or cp == 0x200f or
-                    (cp >= 0x202a and cp <= 0x202e) or (cp >= 0x2066 and cp <= 0x2069))
-                {
-                    if (visible) {
-                        try self.flushBreaks();
-                        try self.room(length);
-                        self.bytes.appendSliceAssumeCapacity(input[index..][0..length]);
-                    }
-                    index += length - 1;
+        return switch (whitespace) {
+            .collapse => if (visible) self.collapsed(input) else self.hidden(input),
+            .preserve, .break_spaces => self.preserved(input, whitespace, visible),
+            else => self.characters(input, whitespace, visible),
+        };
+    }
+
+    /// `textRun` of a text whose white space collapses, as nearly every one of a
+    /// page does: the white space, whatever there is of it in a row, is one pending
+    /// space or nothing, and what is between two such runs is copied in one go
+    /// (GitHub #1147).
+    fn collapsed(self: *TextResult, input: []const u8) !void {
+        var at: usize = 0;
+        while (at < input.len) {
+            self.step();
+            if (input[at] <= ' ') {
+                const white = text_runs.collapsible(input[at..]);
+                if (white != 0) {
+                    self.whiteSpace(true);
+                    at += white;
                     continue;
                 }
-                try self.flushSpace();
-                if (visible) {
-                    try self.flushBreaks();
-                    // Into the room made here: it grows nothing.
-                    try self.room(length);
-                    try infra.wtf8.appendJoined(self.allocator, &self.bytes, input[index..][0..length]);
-                }
-                self.line_start = false;
-                index += length - 1;
+            }
+            const whole = text_runs.written(input[at..]);
+            if (whole != 0) {
+                try self.piece(input[at..][0..whole], true);
+                at += whole;
+            } else at += try self.character(input[at..], .collapse, true);
+        }
+    }
+
+    /// `collapsed` of a text that nobody sees, in a menu that is closed: what is
+    /// left of it is whether it has a character that is no white space, and
+    /// whether white space comes after the last one of these. A page has more
+    /// text in such places than in sight: 24,000 of a news site's 32,000
+    /// characters.
+    fn hidden(self: *TextResult, input: []const u8) !void {
+        self.step();
+        var at: usize = 0;
+        while (at < input.len) {
+            const white = text_runs.collapsible(input[at..]);
+            if (white != 0) self.whiteSpace(false);
+            at += white;
+            const mark = text_runs.markAt(input[at..]);
+            if (mark == 0) break;
+            at += mark;
+        }
+        if (at == input.len) return;
+        try self.flushSpace();
+        self.line_start = false;
+        var end = input.len;
+        while (true) {
+            const last = input[end - 1];
+            if (last == ' ' or last == '\t' or last == '\n' or last == '\r') {
+                self.whiteSpace(false);
+                end -= 1;
                 continue;
             }
-            // HTML parsing has already normalized source newlines. A CR
-            // supplied through the DOM is a space, not a segment break.
-            if (byte == '\r') byte = ' ';
-            const space = byte == ' ' or byte == '\t' or byte == '\n';
-            if (space and whitespace == .discard) continue;
-            if (byte == '\n' and (whitespace == .preserve_breaks or whitespace == .preserve or whitespace == .break_spaces)) {
-                if (visible) try self.literal('\n') else self.lineBoundary();
-            } else if (space and (whitespace == .collapse or whitespace == .preserve_breaks)) {
-                if (!self.line_start and !self.pending_space) {
-                    self.pending_space = true;
-                    self.pending_space_at = self.bytes.items.len;
-                    self.pending_space_visible = visible;
-                }
-            } else {
-                try self.flushSpace();
+            const mark = text_runs.markBefore(input[at..end]);
+            if (mark == 0) return;
+            end -= mark;
+        }
+    }
+
+    /// White space that collapses, one character of it or more: a space, where
+    /// none waits and the line has begun.
+    inline fn whiteSpace(self: *TextResult, visible: bool) void {
+        if (self.line_start or self.pending_space) return;
+        self.pending_space = true;
+        self.pending_space_at = self.bytes.items.len;
+        self.pending_space_visible = visible;
+    }
+
+    /// `textRun` of a text whose white space is preserved, line by line.
+    fn preserved(self: *TextResult, input: []const u8, whitespace: Whitespace, visible: bool) !void {
+        var at: usize = 0;
+        while (at < input.len) {
+            self.step();
+            const whole = text_runs.ofLine(input[at..]);
+            if (whole != 0) {
+                try self.piece(input[at..][0..whole], visible);
+                at += whole;
+            } else at += try self.character(input[at..], whitespace, visible);
+        }
+    }
+
+    /// `text` as it is written: none of it is white space that collapses, but for
+    /// the single spaces between its words.
+    inline fn piece(self: *TextResult, text_: []const u8, visible: bool) !void {
+        try self.flushSpace();
+        if (visible) {
+            try self.flushBreaks();
+            try self.room(text_.len);
+            infra.bytes.copyShort(self.bytes.addManyAsSliceAssumeCapacity(text_.len), text_);
+        }
+        self.line_start = false;
+    }
+
+    inline fn step(self: *TextResult) void {
+        if (builtin.mode == .debug) self.steps += 1;
+    }
+
+    /// `textRun`, character by character.
+    fn characters(self: *TextResult, input: []const u8, whitespace: Whitespace, visible: bool) !void {
+        var index: usize = 0;
+        while (index < input.len) {
+            self.step();
+            // A run of ASCII that is no white space and no CR (GitHub #655).
+            var end = index;
+            while (end < input.len and plainByte(input[end])) end += 1;
+            if (end != index) {
+                try self.piece(input[index..end], visible);
+                index = end;
+            } else index += try self.character(input[index..], whitespace, visible);
+        }
+    }
+
+    /// The character that `input` begins with, and how many bytes it has.
+    noinline fn character(self: *TextResult, input: []const u8, whitespace: Whitespace, visible: bool) !usize {
+        var byte = input[0];
+        if (byte >= 0x80) {
+            const length = try std.unicode.utf8ByteSequenceLength(byte);
+            if (length > input.len) return error.InvalidWtf8;
+            // CSS Text phase I ignores Bidi_Control for whitespace
+            // collapsing. Keep its bytes without committing a space.
+            if (text_runs.markAt(input) != 0) {
                 if (visible) {
                     try self.flushBreaks();
-                    if (space and whitespace == .preserve_spaces) byte = ' ';
-                    try self.room(1);
-                    self.bytes.appendAssumeCapacity(byte);
+                    try self.room(length);
+                    self.bytes.appendSliceAssumeCapacity(input[0..length]);
                 }
-                self.line_start = byte == '\n';
+                return length;
             }
+            try self.flushSpace();
+            if (visible) {
+                try self.flushBreaks();
+                // Into the room made here: it grows nothing.
+                try self.room(length);
+                try infra.wtf8.appendJoined(self.allocator, &self.bytes, input[0..length]);
+            }
+            self.line_start = false;
+            return length;
         }
+        // HTML parsing has already normalized source newlines. A CR
+        // supplied through the DOM is a space, not a segment break.
+        if (byte == '\r') byte = ' ';
+        const white = byte == ' ' or byte == '\t' or byte == '\n';
+        if (white and whitespace == .discard) return 1;
+        if (byte == '\n' and (whitespace == .preserve_breaks or whitespace == .preserve or whitespace == .break_spaces)) {
+            if (visible) try self.literal('\n') else self.lineBoundary();
+        } else if (white and (whitespace == .collapse or whitespace == .preserve_breaks)) {
+            self.whiteSpace(visible);
+        } else {
+            try self.flushSpace();
+            if (visible) {
+                try self.flushBreaks();
+                if (white and whitespace == .preserve_spaces) byte = ' ';
+                try self.room(1);
+                self.bytes.appendAssumeCapacity(byte);
+            }
+            self.line_start = byte == '\n';
+        }
+        return 1;
     }
 };
 
@@ -1774,6 +1974,48 @@ test "inline text shares whitespace state and required breaks fold by maximum" {
     try result.text("c ", .collapse);
     result.requireBreaks(2);
     try std.testing.expectEqualStrings("a b\n\nc", result.bytes.items);
+}
+
+test "a text is folded by its runs as it is character by character" {
+    // GitHub #1147: every white-space-collapse, seen and not, after each state that another text leaves.
+    const pieces = [_][]const u8{ " ", "  ", "\n                  ", "\t", "\r", "\r\n", "\x0b", "\x0c", "a", "word", "two words", "a longer text, of forty-one characters.", "\u{e9}", "\u{4e2d}\u{6587} \u{5b57}", "\u{201c}x\u{201d}", "\u{2013} ", "\u{ad6d}", "\u{d55c}", "\u{1f600}", "\xed\xa0\xbd", "\xed\xb8\x80", "\u{61c}", "\u{200e}", " \u{202a} ", "\u{2069}", "x\u{a0}", "" };
+    var random: std.Random.DefaultPrng = .init(1147);
+    const next = random.random();
+    var text_: std.ArrayList(u8) = .empty;
+    defer text_.deinit(std.testing.allocator);
+    for (0..4_000) |_| {
+        var by_run = TextResult{ .allocator = std.testing.allocator };
+        defer by_run.deinit();
+        var by_character = TextResult{ .allocator = std.testing.allocator };
+        defer by_character.deinit();
+        for (0..1 + next.uintLessThan(usize, 5)) |_| {
+            text_.clearRetainingCapacity();
+            for (0..next.uintLessThan(usize, 7)) |_| {
+                // No half of a pair meets another inside one text: a DOM string has the pair (infra.wtf8).
+                const piece_ = pieces[next.uintLessThan(usize, pieces.len)];
+                if (std.mem.eql(u8, piece_, "\xed\xb8\x80") and std.mem.endsWith(u8, text_.items, "\xed\xa0\xbd")) continue;
+                try text_.appendSlice(std.testing.allocator, piece_);
+            }
+            const whitespace = next.enumValue(Whitespace);
+            const visible = next.uintLessThan(u8, 3) != 0;
+            errdefer std.debug.print("{t}, visible {}: {x}\n", .{ whitespace, visible, text_.items });
+            try by_run.textRun(text_.items, whitespace, visible);
+            try by_character.characters(text_.items, whitespace, visible);
+            try std.testing.expectEqualStrings(by_character.bytes.items, by_run.bytes.items);
+            try std.testing.expectEqual(by_character.line_start, by_run.line_start);
+            try std.testing.expectEqual(by_character.pending_space, by_run.pending_space);
+            if (by_run.pending_space) {
+                try std.testing.expectEqual(by_character.pending_space_at, by_run.pending_space_at);
+                try std.testing.expectEqual(by_character.pending_space_visible, by_run.pending_space_visible);
+            }
+            switch (next.uintLessThan(u8, 5)) {
+                0 => for ([_]*TextResult{ &by_run, &by_character }) |result| result.requireBreaks(1),
+                1 => for ([_]*TextResult{ &by_run, &by_character }) |result| try result.openAtomic(),
+                2 => for ([_]*TextResult{ &by_run, &by_character }) |result| result.closeAtomic(),
+                else => {},
+            }
+        }
+    }
 }
 
 test "pre-line newlines trim collapsible spaces but preserved text does not" {

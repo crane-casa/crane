@@ -1206,14 +1206,15 @@ pub const PairsRoom = struct {
 };
 
 /// What `plainPairs` reads: a call's argument, or a value.
-const PairsSource = union(enum) {
+pub const PairsSource = union(enum) {
     argument: struct { info: *const v8.FunctionCallbackInfo, index: c_int },
     value: *v8.Value,
 };
 
 /// What the union type `Union` (`pairsMembers`) is of a plain object, its record, or of a plain array of pairs, its sequence (WebIDL 3.2.25 step 11):
 /// read in one go, with no step that a page can see (v8_wrapper.cpp "PAIRS OF TEXTS"). Each text is of ASCII, so it is a ByteString's bytes and a
-/// USVString's alike. LENT: the agent's room's, until its next such read. Null for any other value, whose steps are the caller's to take.
+/// USVString's alike. The wrapper of an object that has pairs of its own is one, too (`iteratedPairs`). LENT: the agent's room's, until its next
+/// such read. Null for any other value, whose steps are the caller's to take.
 fn plainPairs(comptime Union: type, isolate: *v8.Isolate, source: PairsSource) ?Union {
     const members = comptime pairsMembers(Union).?;
     const storage = @import("isolate_templates.zig").getTemplateStorage(isolate) orelse return null;
@@ -1223,7 +1224,7 @@ fn plainPairs(comptime Union: type, isolate: *v8.Isolate, source: PairsSource) ?
         .argument => |argument| v8.v8_FunctionCallbackInfo_ReadPairs(argument.info, argument.index, &room.text, room.text.len, &room.reads, room.reads.len, &listed),
         .value => |value| v8.v8_Value_ReadPairs(isolate, value, &room.text, room.text.len, &room.reads, room.reads.len, &listed),
     };
-    if (count < 0) return null;
+    if (count < 0) return iteratedPairs(Union, isolate, source, room);
     const reads = room.reads[0..@intCast(count)];
     const pairs = room.pairs[0..reads.len];
     if (listed) {
@@ -1239,6 +1240,39 @@ fn plainPairs(comptime Union: type, isolate: *v8.Isolate, source: PairsSource) ?
     const entries = @as([*]Entry, @ptrCast(pairs.ptr))[0..reads.len];
     for (entries, reads) |*entry, read| entry.* = .{ .key = room.textAt(read.name, read.name_length), .value = room.textAt(read.value, read.value_length) };
     return @unionInit(Union, members.record, entries);
+}
+
+/// `plainPairs` of a platform object that a page can go over: the sequence of the pairs that it has. An HTTP library gives each request the
+/// headers that it was given with one more, `new Headers(headers)`, and a page sends a form as `new URLSearchParams(new FormData(form))`.
+/// LENT: the texts are the object's own, until it changes.
+noinline fn iteratedPairs(comptime Union: type, isolate: *v8.Isolate, source: PairsSource, room: *PairsRoom) ?Union {
+    const interfaces = @import("interfaces");
+    const isAscii = @import("webidl_conversions.zig").isAscii;
+    const object = switch (source) {
+        .argument => |argument| wrappedInstance(v8.v8_layout.wrappedArgument(isolate, argument.info, argument.index)),
+        .value => |value| platformObjectOf(value),
+    } orelse return null;
+    inline for (.{ interfaces.Headers, interfaces.URLSearchParams, interfaces.FormData }) |Interface| if (object.vtable == &Interface.vtable) {
+        if (!interface_mod.V8Interface(Interface).iteratesAsMade(isolate, source)) return null;
+        const entries = Interface.getEntriesForIterable(object) orelse return null;
+        if (entries.len > PairsRoom.most) return null;
+        // A ByteString of the one is no USVString of the other past ASCII, nor the other way round.
+        const alike = comptime (Union == typedefs.HeadersInit) == (Interface == interfaces.Headers);
+        const pairs = room.pairs[0..entries.len];
+        const items = room.items[0..entries.len];
+        for (entries, pairs, items) |entry, *pair, *item| {
+            const value: []const u8 = if (comptime @TypeOf(entry.value) == []const u8) entry.value else switch (entry.value) {
+                .usvstring => |text| text,
+                // A File is no text: its conversion to one runs the page's `toString`.
+                else => return null,
+            };
+            if (comptime !alike) if (!isAscii(entry.name) or !isAscii(value)) return null;
+            pair.* = .{ entry.name, value };
+            item.* = pair;
+        }
+        return @unionInit(Union, pairsMembers(Union).?.sequence, items);
+    };
+    return null;
 }
 
 noinline fn firstPairs(storage: *@import("isolate_templates.zig").IsolateTemplates) ?*PairsRoom {

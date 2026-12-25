@@ -79,7 +79,8 @@
 .perf .listing thead th { position: sticky; top: 0; z-index: 2; padding: 0.5rem 0.75rem; }
 .perf .listing tbody th { width: auto; white-space: nowrap; }
 .perf .listing tbody th code { overflow-wrap: normal; }
-.perf .tests .u, .perf .tests .na { color: var(--ink-2); }
+.perf .tests .u, .perf .tests .na, .perf .tests small { color: var(--ink-2); }
+.perf .tests small { margin-left: 0.15rem; font-size: 0.75rem; font-weight: 400; }
 .perf .tests .v { min-width: 7rem; padding-bottom: 0.7rem; background: linear-gradient(var(--other), var(--other)) 0.75rem calc(100% - 0.3rem) / calc((100% - 1.5rem) * var(--v)) 4px no-repeat; }
 .perf .tests .us { font-weight: 600; background-image: linear-gradient(var(--crane), var(--crane)); }
 .perf .listing.tests tbody tr:hover > .v { background-color: var(--paper-2); }

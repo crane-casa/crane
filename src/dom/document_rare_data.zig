@@ -63,6 +63,9 @@ pub const DocumentRareData = struct {
     /// this document was made by cloning one ("clone a single node",
     /// Document step 2). Owned; null for any other document.
     base_url_override: ?[]u8 = null,
+    /// The document's base URL as its last style sheet has it (document_internals.keptBaseURL): counted here for the next one.
+    /// Null before the first.
+    kept_base_url: ?*@import("kept_url.zig").KeptUrl = null,
     /// HTML 4.2.5.3: owned pragma-set default language, null before any
     /// content-language pragma. Removing its meta does not clear it.
     pragma_language: ?[]const u8 = null,
@@ -147,6 +150,11 @@ pub const DocumentRareData = struct {
     /// Empty for a document with no <use> tree.
     use_shadow: @import("svg_use_shadow.zig").DocumentState = .{},
 
+    /// The drawing whose boxes script asks for again and again, with what its
+    /// reads found (dom.svg_geometry `Drawing.begin`). None until an svg element
+    /// is read twice with nothing changed between the two.
+    drawing: @import("svg_geometry.zig").Kept = .{},
+
     /// Intersection Observer's IntersectionObserverTaskQueued flag ("Each
     /// document has an IntersectionObserverTaskQueued flag which is
     /// initialized to false"): a "notify intersection observers" task is
@@ -200,6 +208,7 @@ pub const DocumentRareData = struct {
         }
         if (self.frozen_base_url) |url| allocator.free(url);
         if (self.base_url_override) |url| allocator.free(url);
+        if (self.kept_base_url) |url| url.unref();
         if (self.pragma_language) |language| allocator.free(language);
         if (self.robots_tag) |value| allocator.free(value);
         self.parser_form_associations.deinit(allocator);
@@ -207,6 +216,7 @@ pub const DocumentRareData = struct {
         self.lazy_load_targets.deinit(allocator);
         self.smil.deinit(allocator);
         self.use_shadow.deinit(allocator);
+        self.drawing.deinit();
         if (self.counted_in) |memory| memory.sub(@sizeOf(DocumentRareData));
         allocator.destroy(self);
     }

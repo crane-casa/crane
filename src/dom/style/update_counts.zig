@@ -63,6 +63,8 @@ pub const GenerationCause = enum(u4) {
     registered_property,
     /// The page's supported color schemes (HTML 4.2.5.1's re-run).
     color_schemes,
+    /// The page's default language (HTML 4.2.5.3's pragma).
+    language,
     /// The dynamic view transition style sheet (setViewTransitionSheet).
     view_transition,
     /// A slot assignment change with no room for the slot version
@@ -104,6 +106,7 @@ pub const Cause = enum(u8) {
     svg_animation,
     registered_property,
     color_schemes,
+    language,
     view_transition,
     slot_fallback,
     /// The generation moved with no cause recorded (a move before the

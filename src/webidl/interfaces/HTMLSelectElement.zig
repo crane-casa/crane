@@ -652,8 +652,7 @@ pub const HTMLSelectElement = struct {
     }
 
     pub fn get_willValidate(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_willValidate) @compileError("HTMLSelectElementImpl declares no get_willValidate: HTMLSelectElement.willValidate is not implemented");
-        return try HTMLSelectElementImpl.get_willValidate(instance);
+        return if (comptime @hasDecl(HTMLSelectElementImpl, "get_willValidate")) try HTMLSelectElementImpl.get_willValidate(instance) else try @import("dom").direct_getter.value(bool, instance, direct_willValidate);
     }
 
     pub fn get_validity(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -662,8 +661,7 @@ pub const HTMLSelectElement = struct {
     }
 
     pub fn get_validationMessage(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_validationMessage) @compileError("HTMLSelectElementImpl declares no get_validationMessage: HTMLSelectElement.validationMessage is not implemented");
-        return try HTMLSelectElementImpl.get_validationMessage(instance);
+        return if (comptime @hasDecl(HTMLSelectElementImpl, "get_validationMessage")) try HTMLSelectElementImpl.get_validationMessage(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_validationMessage);
     }
 
     pub const kept_labels = HTMLSelectElementImpl.kept_labels;
@@ -770,7 +768,10 @@ pub const HTMLSelectElement = struct {
     pub const direct_length = HTMLSelectElementImpl.direct_length;
     pub const direct_selectedIndex = HTMLSelectElementImpl.direct_selectedIndex;
     pub const direct_value = HTMLSelectElementImpl.direct_value;
+    pub const direct_willValidate = HTMLSelectElementImpl.direct_willValidate;
+    pub const direct_validationMessage = HTMLSelectElementImpl.direct_validationMessage;
     pub const direct_item = HTMLSelectElementImpl.direct_item;
+    pub const direct_checkValidity = HTMLSelectElementImpl.direct_checkValidity;
 
     /// The reflecting setters as direct members (codegen writer.zig
     /// writeReflectingSetters).
@@ -836,9 +837,9 @@ pub const HTMLSelectElement = struct {
         .set_selectedIndex = @hasDecl(HTMLSelectElementImpl, "set_selectedIndex"),
         .get_value = true,
         .set_value = @hasDecl(HTMLSelectElementImpl, "set_value"),
-        .get_willValidate = @hasDecl(HTMLSelectElementImpl, "get_willValidate"),
+        .get_willValidate = true,
         .get_validity = @hasDecl(HTMLSelectElementImpl, "get_validity"),
-        .get_validationMessage = @hasDecl(HTMLSelectElementImpl, "get_validationMessage"),
+        .get_validationMessage = true,
         .get_labels = @hasDecl(HTMLSelectElementImpl, "get_labels"),
         .call_item = @hasDecl(HTMLSelectElementImpl, "call_item"),
         .call_namedItem = @hasDecl(HTMLSelectElementImpl, "call_namedItem"),

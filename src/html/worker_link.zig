@@ -26,6 +26,9 @@ const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 const engine = @import("engine");
 const TaskSink = runtime.TaskSink;
+const TimeZoneName = @import("html_core").window.host_overrides.TimeZoneName;
+
+const log = std.log.scoped(.worker_link);
 
 /// Where a worker is in its life, as both threads see it.
 pub const State = enum(u8) {
@@ -91,6 +94,18 @@ pub const WorkerLink = struct {
     /// that reached this link. Read and written only under the registry's
     /// lock.
     registry_walk: u64 = 0,
+    /// The tab that the worker is of, by its id (runtime.TabScope.id, unique in
+    /// the process): its owner Window's, its owner worker's, or for a shared
+    /// worker the one that started it; 0 for a service worker, which is of none.
+    /// Set before the registry has the link.
+    tab: u64 = 0,
+    /// The time zone that a client gave that tab (html.emulated_time_zone); null:
+    /// the machine's. Under `time_zone_lock`, which is held for the copy only.
+    time_zone: ?TimeZoneName = null,
+    time_zone_lock: std.Io.Mutex = .init,
+    /// The worker's agent was given one, the last time that it looked
+    /// (`takeTimeZone`). The worker's thread only.
+    has_time_zone: bool = false,
 
     /// Protects `terminate_listener`. Held while the listener runs, so a
     /// `setTerminateListener` returns only once no call of the old one is
@@ -200,6 +215,44 @@ pub const WorkerLink = struct {
     /// and once it is retired.
     pub fn agentOnOwnThread(self: *const WorkerLink) ?*engine.Agent {
         return self.agent;
+    }
+
+    /// The tab's time zone changed: the worker's agent takes it between two of its
+    /// tasks. Any thread; under the registry's lock.
+    pub fn setTimeZone(self: *WorkerLink, zone: ?TimeZoneName) void {
+        {
+            std.Io.Threaded.mutexLockUncancelable(&self.time_zone_lock);
+            defer std.Io.Threaded.mutexUnlock(&self.time_zone_lock);
+            self.time_zone = zone;
+        }
+        // No reference of its own (WorkerRegistry.collectUnderPressure says why).
+        _ = self.worker_sink.post(.{ .run = takeTimeZoneTask, .drop = noop, .data = self, .source = .internal });
+    }
+
+    pub fn timeZone(self: *WorkerLink) ?TimeZoneName {
+        std.Io.Threaded.mutexLockUncancelable(&self.time_zone_lock);
+        defer std.Io.Threaded.mutexUnlock(&self.time_zone_lock);
+        return self.time_zone;
+    }
+
+    /// The worker's agent has the tab's time zone from here: before its script
+    /// runs, and whenever it changed. The worker's own thread.
+    pub fn takeTimeZone(self: *WorkerLink) void {
+        if (comptime engine.capabilities.system_time_zone == .unsupported) return;
+        const agent = self.agentOnOwnThread() orelse return;
+        const zone = self.timeZone();
+        if (zone == null and !self.has_time_zone) return;
+        engine.setSystemTimeZone(agent, null, if (zone) |*name| name.slice() else null) catch |err| {
+            // The tab's agent took it.
+            log.warn("a worker keeps the time zone that it has: {s}", .{@errorName(err)});
+            return;
+        };
+        self.has_time_zone = zone != null;
+    }
+
+    fn takeTimeZoneTask(data: ?*anyopaque) void {
+        const self: *WorkerLink = @ptrCast(@alignCast(data.?));
+        self.takeTimeZone();
     }
 
     /// HTML "terminate a worker", the steps that reach the worker's thread,
