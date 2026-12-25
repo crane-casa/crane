@@ -25,23 +25,23 @@ Three paths are supported:
 
 ## Option A — Prebuilt V8 Tarballs (Fastest)
 
-Download the tarball matching your target (`macos-arm64`, `macos-x86_64`, `linux-x86_64`, or `linux-arm64`) and link mode (`static` or `dynamic`) from the [`v8-prebuilt-15.7.112.43`](https://github.com/crane-casa/crane/releases/tag/v8-prebuilt-15.7.112.43) GitHub pre-release, unpack it, verify its checksums, and pass `-Dv8-dir` when building Crane:
+Download the tarball matching your target (`macos-arm64`, `macos-x86_64`, `linux-x86_64`, or `linux-arm64`) and link mode (`static` or `dynamic`) from the [`v8-prebuilt-15.7.112.43-3`](https://github.com/crane-casa/crane/releases/tag/v8-prebuilt-15.7.112.43-3) GitHub pre-release, unpack it, verify its checksums, and pass `-Dv8-dir` when building Crane:
 
 ```bash
-# Static example (unpack anywhere or into jsengines/v8/15.7.112.43-icu)
-tar -xzf v8-15.7.112.43-<target>-static.tar.gz -C /path/to/
+# Static example (unpack anywhere or into jsengines/v8/15.7.112.43-3)
+tar -xzf v8-15.7.112.43-3-<target>-static.tar.gz -C /path/to/
 
 # Verify archive integrity
 # Linux:
-(cd /path/to/v8-15.7.112.43-<target>-static && sha256sum -c SHA256SUMS)
+(cd /path/to/v8-15.7.112.43-3-<target>-static && sha256sum -c SHA256SUMS)
 # macOS:
-(cd /path/to/v8-15.7.112.43-<target>-static && shasum -a 256 -c SHA256SUMS)
+(cd /path/to/v8-15.7.112.43-3-<target>-static && shasum -a 256 -c SHA256SUMS)
 
-# Build Crane (omit -Dv8-dir if installed at jsengines/v8/15.7.112.43-icu)
-zig build crane-release -j2 -Dv8-dir=/path/to/v8-15.7.112.43-<target>-static
+# Build Crane (omit -Dv8-dir if installed at jsengines/v8/15.7.112.43-3)
+zig build crane-release -j2 -Dv8-dir=/path/to/v8-15.7.112.43-3-<target>-static
 ```
 
-For prebuilt dynamic tarballs (`v8-15.7.112.43-<target>-dynamic.tar.gz`), verify `out/dynamic/SHA256SUMS` and pass `-Dv8-link=dynamic -Dv8-dir=/path/to/v8-15.7.112.43-<target>-dynamic`.
+For prebuilt dynamic tarballs (`v8-15.7.112.43-3-<target>-dynamic.tar.gz`), verify `out/dynamic/SHA256SUMS` and pass `-Dv8-link=dynamic -Dv8-dir=/path/to/v8-15.7.112.43-3-<target>-dynamic`.
 
 ---
 
@@ -52,27 +52,50 @@ For prebuilt dynamic tarballs (`v8-15.7.112.43-<target>-dynamic.tar.gz`), verify
 ### Running the Build Script
 
 ```bash
-# Run every step in order: deps -> checkout -> build -> rust -> verify -> smoke -> install
+# Run every step in order: deps -> checkout -> profile -> build -> rust -> verify -> smoke -> licenses -> install
 scripts/build-v8-15.7.sh all
 
 # Optional: remove Ninja build intermediates (~10 GB) after install succeeds
 scripts/build-v8-15.7.sh clean
 ```
 
-Steps can also be run individually (`deps`, `checkout`, `build`, `rust`, `verify`, `smoke`, `install`, `clean`). Useful environment overrides:
+Steps can also be run individually (`deps`, `checkout`, `profile`, `build`, `rust`, `verify`, `smoke`, `install`, `clean`). Useful environment overrides:
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
 | `V8_ROOT` | `~/v8-15.7.112.43` | gclient checkout and build root |
-| `CRANE_V8` | `~/projects/crane/jsengines/v8` | Install parent directory (installs into `$CRANE_V8/15.7.112.43-icu/`) |
+| `CRANE_V8` | `~/projects/crane/jsengines/v8` | Install parent directory (installs into `$CRANE_V8/15.7.112.43-3/`) |
 | `ZIG` | `~/crane-toolchains/zig-0.17.1-dev+77c319a0f0/bin/zig` | Pinned Zig used for the `smoke` step |
-| `JOBS` | host CPU count | Parallelism passed to `ninja -j` |
+| `JOBS` | host CPU count | Parallelism passed to `ninja -j` and to the ThinLTO link |
 | `DEVELOPER_DIR` | `/Applications/Xcode.app/Contents/Developer` | macOS Xcode developer directory |
+
+### With a Profile
+
+A static build has `--profile=published` and `--thinlto`, and so have the prebuilt archives.
+
+`--profile=published` compiles V8 with two profiles: V8's own of its builtins, and the one of the C++ that Chrome's release of the same V8 was compiled with. `--profile=builtins` takes the first alone, `--profile=none` neither. The `profile` step fetches them by pinned names and checks their SHA-256 ([releasing.md](releasing.md#dependencies-and-their-tags) lists them); they steer the compiler, and nothing of them is in the archives. `--thinlto` compiles V8's C++ to LLVM code and optimizes it across its files in one link by V8's own lld; `--no-thinlto` does not. The script's header says how each works ("THE PROFILES", "LINK-TIME OPTIMIZATION"). `args.gn` and `PROVENANCE` beside the archives name what they were built with.
+
+A profile's counts fit only a function with the same branches, so V8 is compiled as Chrome's release was (`is_official_build`). In that shape a failed `CHECK` is a trap and no message; no check is left out. `checks.tsv` beside the archives says what stands at each of those places ([building.md, "A crash of a release"](building.md#a-crash-of-a-release)).
+
+**What a program can ask of the archives.** The link that optimizes V8 drops what nobody can ask for, so it is told what can be: every name that V8's and cppgc's public headers declare; every external name of the libraries in the archive beside V8 (ICU, simdutf, Abseil, Highway and the others); and the private names of V8's that `v8_wrapper.cpp` uses, which the script reads from the adapter of its own checkout. So a new use of a public name, or of such a library, links as it is. A new private name of V8's does not (`undefined symbol: _ZN2v88internal...`): build the archives again from the checkout that uses it, under the next `V8_BUILD`. No list is kept by hand.
+
+What it gives, in instructions over V8 without any of it: the performance suite's rows whose launches agree, and rows that are JavaScript alone.
+
+| | macOS arm64, suite | JavaScript alone |
+| :--- | :--- | :--- |
+| the builtins' profile alone | 0.999 | |
+| link-time optimization alone | 0.995 | |
+| both profiles, on code of the shape of Chrome's | 0.987 | 0.969 |
+| ... and V8's symbols hidden, as Chrome's are | 0.986 | 0.965 |
+| ... and link-time optimization: what ships | **0.978** | **0.949** |
+
+On x86-64 Linux what ships stands at 0.976 and 0.959, no row of 240 above 1.003. Code that a page runs for the first time gains most, 0.83 on both. What Crane holds in memory is the same.
+
 
 ### Building Crane Against Static V8
 
 ```bash
-zig build crane-release -j2 -Dv8-link=static -Dv8-dir=jsengines/v8/15.7.112.43-icu
+zig build crane-release -j2 -Dv8-link=static -Dv8-dir=jsengines/v8/15.7.112.43-3
 ```
 
 ### Static GN Arguments
@@ -82,7 +105,7 @@ is_component_build = false
 v8_monolithic = true
 v8_use_external_startup_data = false
 is_debug = false
-symbol_level = 0
+symbol_level = 1       # only for checks.tsv: the line tables are taken out of the archives again
 v8_enable_sandbox = true
 v8_enable_pointer_compression = true
 v8_enable_gdbjit = false
@@ -104,6 +127,15 @@ v8_generate_external_defines_header = true
 cppgc_enable_object_names = false
 cppgc_enable_object_section_gcinfo = false
 target_cpu = "arm64"   # macOS Apple Silicon; "x64" on Linux x86_64
+
+# With a profile (as shipped): the shape of Chrome's release, and what it brings that these archives go without
+v8_enable_builtins_optimization = true
+is_official_build = true
+chrome_pgo_phase = 2
+pgo_data_path = "//chrome/build/pgo_profiles/v8-<the target's file>"
+is_cfi = false
+use_thin_lto = true
+exclude_unwind_tables = false
 
 # Linux only (x64 and the arm64 cross build alike):
 use_sysroot = true
@@ -141,21 +173,21 @@ All ABI-critical flags (`use_custom_libcxx = true`, `v8_enable_sandbox = true`, 
 
 ### Building and Running Crane Against Dynamic V8
 
-`scripts/build-v8-15.7.sh --dynamic` installs into `jsengines/v8/15.7.112.43-icu/out/dynamic/` without touching `out/static/`:
+`scripts/build-v8-15.7.sh --dynamic` installs into `jsengines/v8/15.7.112.43-3/out/dynamic/` without touching `out/static/`:
 
 ```bash
-zig build crane -j2 -Dv8-link=dynamic -Dv8-dir=jsengines/v8/15.7.112.43-icu
+zig build crane -j2 -Dv8-link=dynamic -Dv8-dir=jsengines/v8/15.7.112.43-3
 ```
 
 Because V8's shared libraries are loaded at runtime:
 
 - **macOS:** Set `DYLD_LIBRARY_PATH` to the installed dynamic output directory (or embed an rpath):
   ```bash
-  DYLD_LIBRARY_PATH=jsengines/v8/15.7.112.43-icu/out/dynamic ./zig-out/bin/crane
+  DYLD_LIBRARY_PATH=jsengines/v8/15.7.112.43-3/out/dynamic ./zig-out/bin/crane
   ```
 - **Linux:** Set `LD_LIBRARY_PATH` to the installed dynamic output directory (or embed an rpath):
   ```bash
-  LD_LIBRARY_PATH=jsengines/v8/15.7.112.43-icu/out/dynamic ./zig-out/bin/crane
+  LD_LIBRARY_PATH=jsengines/v8/15.7.112.43-3/out/dynamic ./zig-out/bin/crane
   ```
 
 ---
@@ -198,7 +230,13 @@ GN creates thin archives for `libv8_libplatform.a` and `libv8_libbase.a` whose m
 
 ## When V8's Version Changes
 
-Two places depend on more than V8's API. Look at them before anything else is built on the new version:
+**The profiles go with the version.** They are the ones of the Chrome release that ships it: at that Chrome's tag, `chrome/build/{linux,mac-arm,mac}.pgo.txt` name the C++ files, and `chromium-v8-builtins-pgo/by-version/<V8 version>/x64.profile` is V8's own. Put the names and their SHA-256 into the script and into [releasing.md](releasing.md#dependencies-and-their-tags), and set `V8_BUILD`, the archives' own number, to 1.
+
+**A profile says how Blink calls V8, not how Crane does.** So count the suite with the new archives over ones built with `--profile=none --no-thinlto` ([performance.md, "Counting a change of your own"](performance.md)). For a row above 1.03 in instructions, look first at *whose* instructions they are (`perf record -e instructions:u` on both programs): the archives also change how the linker optimizes Crane's own code, and that is not the profile's doing. Only a function of V8's that Crane calls in another way than Blink is a reason to leave a record out of the profile, and then the count goes beside it. At 15.7.112.43 there was none: `dom.spread-list` stood at 1.04 with more than half of the difference in Crane's own code, and without the counts of `v8::Array::New` and of the 495 public functions that Chrome never ran the suite was the same (0.9788 against 0.9783).
+
+**Cycles of single rows move with any link.** 170 rows ran the same instructions with the old archives and with the new ones; their cycles stood apart by a standard deviation of 3.8 %, up to 20 %, with a mean of 1.004. Two links of one and the same code did the same (3.7 %, 1.004). Judge cycles by the mean over the rows, and a row by its instructions.
+
+Three places depend on more than V8's API. Look at them before anything else is built on the new version:
 
 1. **The layout the binding reads.** `src/runtime/engines/v8/v8_layout.h` lists every offset, index and tag the binding reads of a call's frame, a handle's slot and the isolate. `v8_wrapper.cpp` holds each to V8's headers with a `static_assert`, so a moved one does not compile. A `static_assert` holds a number, not its meaning: read again the header functions `v8_layout_reads.zig` names beside each read.
 2. **What those reads answer.** Run `tests/v8/bind621_layout_test.zig` first (`zig build test -Dspec=v8 -Dtest-file=bind621_layout_test.zig -j2`). It compares every read with the header function it repeats, for each kind of value and receiver. Every Debug build makes the same comparison at each read.
@@ -207,7 +245,7 @@ Two places depend on more than V8's API. Look at them before anything else is bu
 ## Installed Directory Layout (Static)
 
 ```text
-jsengines/v8/15.7.112.43-icu/
+jsengines/v8/15.7.112.43-3/
 ├── include/                      # V8 & cppgc headers + generated v8-gn.h
 ├── out/static/obj/
 │   ├── libv8_monolith.a          # V8 + embedded ICU code & data
@@ -224,6 +262,8 @@ jsengines/v8/15.7.112.43-icu/
 │   ├── include/unicode/          # Public ICU headers (uloc.h, urename.h, ...)
 │   └── flags.txt                 # Consumer ICU -D defines
 ├── system-libs.txt               # -framework / -l flags read from d8's link
+├── checks.tsv                    # Where each check of V8's ends the process (static, with a profile)
+├── LICENSES.txt                  # What the archives bundle, with every license text
 ├── args.gn                       # Exact GN arguments used
 ├── PROVENANCE                    # Commit, clang/rustc/ICU/SDK versions
 └── SHA256SUMS                    # Checksums for every installed file

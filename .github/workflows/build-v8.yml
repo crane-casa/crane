@@ -1,9 +1,12 @@
 name: Build Prebuilt V8
 
 # Builds V8 15.7.112.43 (with ICU, Chromium libc++, and Temporal Rust) in static
-# and dynamic link modes across all 4 targets using scripts/build-v8-15.7.sh,
+# and dynamic link modes across all 4 targets using scripts/build-v8-15.7.sh -
+# the static ones, which Crane's releases link, with the profiles that Chromium
+# publishes and link-time optimization, the script's default -
 # verifies every tarball, and uploads them with a merged SHA256SUMS to the
-# v8-prebuilt-15.7.112.43 GitHub pre-release.
+# v8-prebuilt-15.7.112.43-3 GitHub pre-release. V8_BUILD is the number that the
+# script gives this way of building; another way is another number and release.
 
 on:
   workflow_dispatch:
@@ -29,7 +32,8 @@ permissions:
 
 env:
   V8_VERSION: 15.7.112.43
-  V8_RELEASE_TAG: v8-prebuilt-15.7.112.43
+  V8_BUILD: 3
+  V8_RELEASE_TAG: v8-prebuilt-15.7.112.43-3
 
 jobs:
   plan:
@@ -166,10 +170,10 @@ jobs:
             bash scripts/build-v8-15.7.sh all
           fi
 
-          # scripts/build-v8-15.7.sh installs static into $CRANE_V8/15.7.112.43-icu/
-          # and dynamic into $CRANE_V8/15.7.112.43-icu/out/dynamic/ so both layouts
+          # scripts/build-v8-15.7.sh installs static into $CRANE_V8/15.7.112.43-3/
+          # and dynamic into $CRANE_V8/15.7.112.43-3/out/dynamic/ so both layouts
           # match src/runtime/engines/v8/build/archives.zig (-Dv8-dir=<root>).
-          install_dir="$CRANE_V8/${V8_VERSION}-icu"
+          install_dir="$CRANE_V8/${V8_VERSION}-${V8_BUILD}"
           if [ ! -d "$install_dir" ]; then
             echo "::error::could not locate installed V8 directory at $install_dir"
             ls -la "$CRANE_V8"
@@ -211,10 +215,11 @@ jobs:
               out/static/obj/libv8_libplatform_fat.a \
               out/static/obj/libv8_libbase_fat.a \
               out/static/obj/libc++_chromium.a \
-              out/static/obj/librust_v8.a
+              out/static/obj/librust_v8.a \
+              checks.tsv
             do
               if [ ! -f "$install_dir/$a" ]; then
-                echo "::error::missing static archive $a in $install_dir"
+                echo "::error::missing $a in $install_dir"
                 exit 1
               fi
             done
@@ -247,8 +252,8 @@ jobs:
           # Free build intermediates before tarring so the runner has ample disk space.
           rm -rf "$V8_ROOT"
 
-          # Package under top-level directory v8-15.7.112.43-<target>-<link>/.
-          pkg_name="v8-${V8_VERSION}-${V8_BUILD_TARGET}-${V8_LINK}"
+          # Package under top-level directory v8-15.7.112.43-3-<target>-<link>/.
+          pkg_name="v8-${V8_VERSION}-${V8_BUILD}-${V8_BUILD_TARGET}-${V8_LINK}"
           tarball="${pkg_name}.tar.gz"
           stage="$RUNNER_TEMP/v8-stage"
           rm -rf "$stage"
@@ -283,8 +288,8 @@ jobs:
         with:
           name: v8-${{ matrix.target }}-${{ matrix.link }}
           path: |
-            ${{ runner.temp }}/v8-${{ env.V8_VERSION }}-${{ matrix.target }}-${{ matrix.link }}.tar.gz
-            ${{ runner.temp }}/v8-${{ env.V8_VERSION }}-${{ matrix.target }}-${{ matrix.link }}.tar.gz.sha256
+            ${{ runner.temp }}/v8-${{ env.V8_VERSION }}-${{ env.V8_BUILD }}-${{ matrix.target }}-${{ matrix.link }}.tar.gz
+            ${{ runner.temp }}/v8-${{ env.V8_VERSION }}-${{ env.V8_BUILD }}-${{ matrix.target }}-${{ matrix.link }}.tar.gz.sha256
           if-no-files-found: error
 
   verify-linux-arm64:
@@ -312,7 +317,7 @@ jobs:
         run: |
           set -euo pipefail
           ls -lh dist
-          for tb in dist/v8-${V8_VERSION}-linux-arm64-*.tar.gz; do
+          for tb in dist/v8-${V8_VERSION}-${V8_BUILD}-linux-arm64-*.tar.gz; do
             [ -f "$tb" ] || continue
             echo "=== Native ARM64 smoke: $tb ==="
             work="$RUNNER_TEMP/arm64-smoke"
@@ -372,6 +377,12 @@ jobs:
               ${sys_libs[@]+"${sys_libs[@]}"} \
               -o "$work/smoke"
             "$work/smoke"
+            # The build's own last test, which needs the target's processor: one of V8's
+            # checks fails, and the reader of Crane's crash log finds it in checks.tsv.
+            if [[ "$tb" == *-static.tar.gz ]]; then
+              V8_SMOKE="$work/smoke" V8_CHECKS="$root/checks.tsv" V8_ROOT="$work" ZIG="$(command -v zig)" \
+                bash scripts/build-v8-15.7.sh failed-check
+            fi
             rm -rf "$work"
           done
 
@@ -461,8 +472,8 @@ jobs:
             gh release create "$V8_RELEASE_TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --prerelease \
-              --title "Prebuilt V8 ${V8_VERSION} (with ICU)" \
-              --notes "Prebuilt V8 ${V8_VERSION} archives (with ICU, Chromium libc++, and Temporal Rust) built by scripts/build-v8-15.7.sh for Crane CI and releases. Static and dynamic tarballs across macos-arm64, macos-x86_64, linux-x86_64, and linux-arm64. Verify downloads against SHA256SUMS." \
+              --title "Prebuilt V8 ${V8_VERSION}, build ${V8_BUILD}" \
+              --notes "Prebuilt V8 ${V8_VERSION} archives (with ICU, Chromium libc++, and Temporal Rust) built by scripts/build-v8-15.7.sh for Crane CI and releases. The static ones are compiled with Chromium's published profiles and optimized at link time; checks.tsv in them says what stands at each place where a check of V8's ends the process. Static and dynamic tarballs across macos-arm64, macos-x86_64, linux-x86_64, and linux-arm64. Verify downloads against SHA256SUMS." \
               dist/*.tar.gz dist/SHA256SUMS
           else
             gh release upload "$V8_RELEASE_TAG" dist/*.tar.gz dist/SHA256SUMS \

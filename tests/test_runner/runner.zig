@@ -45,6 +45,7 @@ const panic = std.debug.panic;
 const state = @import("state.zig");
 const neighbour_mod = @import("neighbour.zig");
 const busy_browser = @import("busy_browser.zig");
+const engine_checks = @import("engine_checks.zig");
 const suite = @import("suite.zig");
 
 /// Poison on free, for every allocator a test checks memory with: a test
@@ -187,6 +188,7 @@ pub fn main(init: std.process.Init.Minimal) void {
     // nothing gives it one), so `startEngineOnce`'s count is unchanged.
     var process_threaded: Io.Threaded = .init(std.heap.page_allocator, .{});
     _ = &process_threaded;
+    reportTraps();
     // The engine's part of the process start is `startEngineOnce`: before
     // the first test and before any thread exists, never here - a process
     // the launcher only asks for its tests' names runs no test and starts no
@@ -218,6 +220,32 @@ pub fn main(init: std.process.Init.Minimal) void {
     } else {
         return mainTerminal(init);
     }
+}
+
+/// SIGTRAP reported as std reports the other faults. A check of the engine's own
+/// that fails ends the process so, and says nothing (GitHub #51: V8 is compiled
+/// as Chrome's is); arm64's `@trap()` does too. std's start leaves the signal to
+/// the system, and the launcher would know its name alone.
+fn reportTraps() void {
+    if (comptime !std.debug.have_segfault_handling_support or builtin.os.tag == .windows) return;
+    const action: std.posix.Sigaction = .{
+        .handler = .{ .sigaction = atTrap },
+        .mask = std.posix.sigemptyset(),
+        .flags = std.posix.SA.SIGINFO | std.posix.SA.RESETHAND | std.posix.SA.ONSTACK,
+    };
+    std.posix.sigaction(.TRAP, &action, null);
+}
+
+fn atTrap(_: std.posix.SIG, _: *const std.posix.siginfo_t, context: ?*anyopaque) callconv(.c) noreturn {
+    const cpu: ?std.debug.cpu_context.Native = std.debug.cpu_context.fromPosixSignalContext(context);
+    const pc: ?usize = if (cpu) |*c| c.getPc() else null;
+    if (suite.failed_checks) |list| if (pc) |at| {
+        var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+        if (engine_checks.ownCheck(arena.allocator(), runner_threaded_io, at, list)) |found| {
+            if (found) |here| std.debug.print("a check of the engine's failed: {s}: {s}\n    in {s}{s}{s}\n", .{ here.check.place, here.check.statement, here.function, if (here.check.through.len > 0) ", inlined into " else "", here.check.through });
+        } else |err| std.debug.print("the engine's checks cannot be read ({s}): {t}\n", .{ list, err });
+    };
+    std.debug.defaultHandleSegfault(pc, "Trace/breakpoint trap", if (cpu) |*c| c else null);
 }
 
 /// Whether `startEngineOnce` has run.
