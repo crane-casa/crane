@@ -28,9 +28,12 @@ pub const InternalState = struct {
 
 /// Its document's drawings may show one from here on (dom.layout_source `foreignObjects`; SVG 2 12.1, GitHub #1117).
 fn inserted(node: *dom.NodeBase) bool {
+    const data = dom.element_data.ofNode(node) orelse return false;
+    if (!data.name.is(.svg, "foreignObject")) return false;
     const document = node.documentBase() orelse return false;
+    if (document.documentBits().foreign_objects_seen) return false;
     document.documentBits().foreign_objects_seen = true;
-    return false;
+    return true;
 }
 
 /// SVG 2 embedded.html 12.4.1: x reflects the x attribute, an SVGAnimatedLength (SVG 2 types.html
