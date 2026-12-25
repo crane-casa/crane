@@ -233,6 +233,36 @@ test "an item is not pressed below its longest word, but for one that scrolls or
             .browser = "c=0,0,100,20 | a=0,0,50,20 | b=50,0,50,20",
         },
         .{
+            // Firefox 162: in Chrome an item with `contain: size` shrinks to nothing.
+            .what = "one whose contents count for a size that it says has that",
+            .page =
+            \\<div t=c style="display:flex;width:100px"><div t=a style="flex:1;contain:size;contain-intrinsic-width:150px;height:10px"></div><div t=b style="flex:1">B</div></div>
+            ,
+            .browser = "c=0,0,100,10 | a=0,0,150,10 | b=150,0,10,10",
+        },
+        .{
+            .what = "so across alone (in Chrome too)",
+            .page =
+            \\<div t=c style="display:flex;width:100px"><div t=a style="flex:1;contain:inline-size;contain-intrinsic-width:150px;height:10px"></div><div t=b style="flex:1">B</div></div>
+            ,
+            .browser = "c=0,0,100,10 | a=0,0,150,10 | b=150,0,10,10",
+        },
+        .{
+            .what = "one whose contents count for nothing has none",
+            .page =
+            \\<div t=c style="display:flex;width:100px"><div t=a style="flex:1;contain:size;height:10px">AAAAAAAAAAAA</div><div t=b style="flex:1">B</div></div>
+            ,
+            .browser = "c=0,0,100,10 | a=0,0,50,10 | b=50,0,50,10",
+        },
+        .{
+            // Firefox 162: in Chrome the first is 50 px high.
+            .what = "in a column, that it says for its height",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;height:100px"><div t=a style="flex:1;contain:size;contain-intrinsic-height:150px"></div><div t=b style="flex:1">B</div></div>
+            ,
+            .browser = "c=0,0,400,100 | a=0,0,400,150 | b=0,150,400,10",
+        },
+        .{
             .what = "overflow: clip has it",
             .page =
             \\<div t=c style="display:flex;width:100px"><div t=a style="flex:1;overflow:clip">AAAAAAAA BB</div><div t=b style="flex:1">CC DD</div></div>
@@ -1767,6 +1797,28 @@ test "a container that is as wide as what it holds: beside one another in a row,
             \\<div t=c style="float:left;display:flex;gap:10px"><div t=a style="">AAA</div><div t=b style="">BB</div></div>
             ,
             .browser = "c=0,0,60,10 | a=0,0,30,10 | b=40,0,20,10",
+        },
+        .{
+            // CSS Gaps 1 2.3 says none; so in Chrome and Firefox (flex.zig `begin`).
+            .what = "a gap in percent is of the width that the contents made without it",
+            .page =
+            \\<div t=c style="float:left;display:flex;column-gap:10%"><div t=a style="">AAA</div><div t=b style="">BB</div></div>
+            ,
+            .browser = "c=0,0,50,10 | a=0,0,30,10 | b=35,0,20,10",
+        },
+        .{
+            .what = "and the items shrink for it where they can",
+            .page =
+            \\<div t=o style="display:flex"><div t=c style="display:flex;column-gap:10%"><div t=a style="width:50px">AAA</div><div t=b style="width:50px">BB</div></div></div>
+            ,
+            .browser = "o=0,0,400,10 | c=0,0,100,10 | a=0,0,45,10 | b=55,0,45,10",
+        },
+        .{
+            .what = "a gap in percent of a least height is none",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;min-height:100px;row-gap:10%"><div t=a style="">AAA</div><div t=b style="">BB</div></div>
+            ,
+            .browser = "c=0,0,400,100 | a=0,0,400,10 | b=0,10,400,10",
         },
         .{
             .what = "a row of factors",

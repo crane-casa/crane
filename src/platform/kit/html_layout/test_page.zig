@@ -289,10 +289,9 @@ pub const Style = struct {
             out.z_index_auto = false;
             out.z_index = try std.fmt.parseInt(i32, value, 10);
         } else if (eql(u8, name, "contain")) {
-            if (!eql(u8, value, "size")) return error.UnknownValue;
-            out.size_containment = .size;
+            out.size_containment = if (eql(u8, value, "size")) .size else if (eql(u8, value, "inline-size")) .inline_size else return error.UnknownValue;
             out.contained = true;
-        } else if (eql(u8, name, "aspect-ratio")) {
+        } else if (eql(u8, name, "contain-intrinsic-width")) out.contain_intrinsic_width = try pixels(value) else if (eql(u8, name, "contain-intrinsic-height")) out.contain_intrinsic_height = try pixels(value) else if (eql(u8, name, "aspect-ratio")) {
             var numbers = std.mem.splitScalar(u8, value, '/');
             out.aspect_ratio_auto = false;
             out.aspect_ratio = try std.fmt.parseFloat(f64, std.mem.trim(u8, numbers.next().?, " "));
