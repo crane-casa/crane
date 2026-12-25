@@ -6,6 +6,7 @@
 const std = @import("std");
 const overrides_mod = @import("member_overrides.zig");
 const removals_mod = @import("member_removals.zig");
+const unshipped_mod = @import("unshipped_members.zig");
 
 /// Configuration for WebIDL code generation
 pub const CodegenConfig = struct {
@@ -18,6 +19,9 @@ pub const CodegenConfig = struct {
     /// IR.removals).
     member_overrides: []const overrides_mod.Override = &overrides_mod.table,
     member_removals: []const removals_mod.Removal = &removals_mod.table,
+    /// The members that no browser shows, and which families of them are off the objects (GitHub #145): the live choice, unless a test's fixtures
+    /// give their own (ir.zig, IR.unshipped).
+    unshipped: unshipped_mod.Choice = .{},
 
     /// Whether the sources given are all there are (pipeline.isEverySource,
     /// asked by `processSources`): what a hand-written table names and the
