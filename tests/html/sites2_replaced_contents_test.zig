@@ -6,6 +6,7 @@ const std = @import("std");
 const testing = std.testing;
 const html = @import("html");
 const helpers = @import("edges_node_holders_helpers.zig");
+const Unanswered = @import("unanswered_listener.zig").Unanswered;
 
 const user_input = html.user_input;
 
@@ -96,4 +97,28 @@ fn atOnce() !void {
 
 test "the contents of an object are its page's once it is decided that it has nothing else to show" {
     try helpers.onFreshThread(atOnce);
+}
+
+fn whileItIsFetched() !void {
+    var server: Unanswered = undefined;
+    try server.open();
+    // After the page, whose fetch ends with it.
+    defer server.close();
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(script);
+    var buffer: [256]u8 = undefined;
+    try page.run(try std.fmt.bufPrint(&buffer, "document.body.innerHTML = `<div id=x>a <object id=o data='{s}/x.gif'>b</object> c</div>`", .{try server.origin()}));
+    var turns: usize = 0;
+    while (turns < 5) : (turns += 1) _ = try page.browser.runEventLoopBlocking(20);
+    // Its steps have run, and it waits for its resource: Chrome 160 and Firefox 162 show none of the contents then.
+    try expect(page, "$('x').innerText.replace(/\\s+/g, ' ')", "a c");
+    // Nothing comes any more, and the contents are all that there is.
+    try page.run("$('o').removeAttribute('data')");
+    try page.settle();
+    try expect(page, "$('x').innerText.replace(/\\s+/g, ' ')", "a b c");
+}
+
+test "the contents of an object are no text of the page's while its resource is fetched" {
+    try helpers.onFreshThread(whileItIsFetched);
 }
