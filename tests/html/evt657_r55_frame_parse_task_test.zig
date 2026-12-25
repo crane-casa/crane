@@ -27,8 +27,10 @@ fn advanceSteps(data: ?*anyopaque, args: []const runtime.JSValue) runtime.Engine
 const Case = struct {
     what: []const u8,
     how: enum { load, loadBeforeAFrame },
+    /// How the frame has its document: as its `srcdoc`, or at the address of a blob of this type.
+    type: []const u8 = "srcdoc",
     /// The frame's document.
-    srcdoc: []const u8,
+    text: []const u8,
     /// What a long animation frame says of what it blocked and of its scripts, then the long tasks.
     heard: []const u8,
 };
@@ -37,19 +39,26 @@ const cases = [_]Case{
     .{
         .what = "a script of 60 ms blocked for 10, where an animation frame is open already",
         .how = .loadBeforeAFrame,
-        .srcdoc = "<script>top.advanceClock(60)</script>",
+        .text = "<script>top.advanceClock(60)</script>",
         .heard = "frame blocked 10, scripts 60; task same-origin-descendant 60",
     },
     .{
         .what = "a script of 60 ms blocked for 10, where none is",
         .how = .load,
-        .srcdoc = "<script>top.advanceClock(60)</script>",
+        .text = "<script>top.advanceClock(60)</script>",
         .heard = "frame blocked 10, scripts 60; task same-origin-descendant 60",
     },
     .{
         .what = "two scripts of one document are one task",
         .how = .loadBeforeAFrame,
-        .srcdoc = "<script>top.advanceClock(30)</script><p>between</p><script>top.advanceClock(40)</script>",
+        .text = "<script>top.advanceClock(30)</script><p>between</p><script>top.advanceClock(40)</script>",
+        .heard = "frame blocked 20, scripts 30 40; task same-origin-descendant 70",
+    },
+    .{
+        .what = "an XML document's are too",
+        .how = .loadBeforeAFrame,
+        .type = "application/xhtml+xml",
+        .text = "<html xmlns='http://www.w3.org/1999/xhtml'><head><title>x</title></head><body><script>top.advanceClock(30)</script><script>top.advanceClock(40)</script></body></html>",
         .heard = "frame blocked 20, scripts 30 40; task same-origin-descendant 70",
     },
 };
@@ -70,18 +79,18 @@ test "evt657 r55: the task in which a frame's document is parsed counts for the 
         \\globalThis.frames_said = []; globalThis.tasks_said = [];
         \\new PerformanceObserver((list) => { for (const e of list.getEntries()) frames_said.push('frame blocked ' + e.blockingDuration + ', scripts ' + e.scripts.map((s) => s.duration).join(' ')); }).observe({ type: 'long-animation-frame' });
         \\new PerformanceObserver((list) => { for (const e of list.getEntries()) tasks_said.push('task ' + e.name + ' ' + e.duration); }).observe({ type: 'longtask' });
-        \\globalThis.load = (srcdoc) => {
+        \\globalThis.load = (type, text) => {
         \\  frames_said.length = tasks_said.length = 0;
         \\  document.querySelector('iframe')?.remove();
-        \\  document.body.append(Object.assign(document.createElement('iframe'), { srcdoc }));
+        \\  document.body.append(Object.assign(document.createElement('iframe'), type === 'srcdoc' ? { srcdoc: text } : { src: URL.createObjectURL(new Blob([text], { type })) }));
         \\};
         \\// With an update of the rendering that is still to come, as when a page has changed something: the animation frame that began with
         \\// this task is open until then, and the frame's document is parsed in the middle of it.
-        \\globalThis.loadBeforeAFrame = (srcdoc) => { setTimeout(() => { requestAnimationFrame(() => {}); load(srcdoc); }); };
+        \\globalThis.loadBeforeAFrame = (type, text) => { setTimeout(() => { requestAnimationFrame(() => {}); load(type, text); }); };
     );
     var failed = false;
     for (cases) |case| {
-        const script = try std.fmt.allocPrint(testing.allocator, "{s}(`{s}`);", .{ @tagName(case.how), case.srcdoc });
+        const script = try std.fmt.allocPrint(testing.allocator, "{s}('{s}', `{s}`);", .{ @tagName(case.how), case.type, case.text });
         defer testing.allocator.free(script);
         const escaped = try std.mem.replaceOwned(u8, testing.allocator, script, "</script>", "<\\/script>");
         defer testing.allocator.free(escaped);
