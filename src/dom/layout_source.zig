@@ -61,6 +61,9 @@ const pointer_states = @import("pointer_states.zig");
 const image_sources = @import("image_sources.zig");
 const html_pseudo_classes = @import("html_pseudo_classes.zig");
 const embedded_rendering = @import("embedded_rendering.zig");
+const svg_lengths = @import("svg_lengths.zig");
+const svg_reflection = @import("svg_reflection.zig");
+const svg_values = @import("svg_values.zig");
 const top_layer = @import("top_layer.zig");
 
 const Instance = runtime.Instance;
@@ -1285,11 +1288,32 @@ fn naturalSize(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Natur
         const picture = image_sources.buttonPictureSize(resolved.node) orelse return .{};
         return .{ .has_width = true, .has_height = true, .width = @floatFromInt(picture[0]), .height = @floatFromInt(picture[1]) };
     }
+    if (data.name.is(.svg, "svg")) return drawingsSize(resolved.node);
     if (!std.mem.eql(u8, data.localName(), "img")) return .{};
     return switch (image_sources.imageUsability(resolved.node)) {
         .good => |source| .{ .has_width = true, .has_height = true, .width = @floatFromInt(source.width), .height = @floatFromInt(source.height) },
         else => .{},
     };
+}
+
+/// SVG 2 8.6, "Intrinsic sizing properties of SVG content", of the outermost svg element of a drawing: its `width` and `height` where they are
+/// lengths and no percentages - its computed size is mostly the same, but where a rule says `auto` - and the ratio of the two, or that of its
+/// `viewBox`.
+fn drawingsSize(svg: *Instance) platform.NaturalSize {
+    var out: platform.NaturalSize = .{};
+    for ([_][]const u8{ "width", "height" }, [_]*f64{ &out.width, &out.height }, [_]*bool{ &out.has_width, &out.has_height }) |side_name, side, has| {
+        const length = svg_values.parseLength(svg_reflection.text(svg, side_name, .animated) orelse continue) orelse continue;
+        if (length.unit == .percentage or length.value < 0) continue;
+        side.* = svg_lengths.toUserUnits64(length, .{ .element = svg, .direction = svg_lengths.directionOf(side_name) });
+        has.* = true;
+    }
+    if (out.has_width and out.has_height and out.width > 0 and out.height > 0) {
+        out.ratio = out.width / out.height;
+    } else {
+        const box = svg_reflection.viewBox(svg, .animated);
+        if (box.width > 0 and box.height > 0) out.ratio = box.width / box.height;
+    }
+    return out;
 }
 
 /// innerWidth and innerHeight as the document's media queries see them

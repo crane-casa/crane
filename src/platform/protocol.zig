@@ -2238,7 +2238,9 @@ pub const LayoutStyle = extern struct {
 };
 
 /// A replaced element's natural dimensions (CSS Images 3 5.1): a decoded
-/// image's, a video's; each may be missing. `ratio` 0: none.
+/// image's, a video's; each may be missing. `ratio` 0: none. A drawing with a
+/// `viewBox` has a ratio and may have no size: it is as wide as its place, and
+/// takes no room of one that is as wide as what is in it (GitHub #1277).
 pub const NaturalSize = extern struct {
     has_width: bool = false,
     has_height: bool = false,
