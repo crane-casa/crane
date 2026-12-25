@@ -105,6 +105,7 @@ INCLUDE = [
      'display: contents keeps an element\'s role and label (computed role and label, no box)'),
     ('html/semantics/popovers/popover-minimum-role.html',
      'a popover\'s minimum role (HTML-AAM): computed role only; the rest of html/semantics/popovers/ stays out'),
+    ('html/canvas/', 'how wide a text is in a canvas\'s font: the files that EXCLUSION_EXCEPTIONS names (#1442)'),
     ('mathml/relations/html5-tree/', 'MathML DOM integration, focus, hyperlinks and attributes; no MathML layout'),
     ('svg/struct/scripted/autofocus-attribute.svg', 'autofocus on an SVG element (row 111)'),
     # SVG 2 (#1096, #721; [ruling parse2-88]): every file that two of the three browsers pass whole, those that block
@@ -1814,6 +1815,13 @@ EXCLUSION_EXCEPTIONS = {
     # The key formats raw-secret and raw-public for the algorithms of the Web Cryptography specification itself (#728):
     # Chrome and Firefox pass it whole.
     'WebCryptoAPI/modern-algos/import_export/raw_format_aliases.https.any.js': 'WebCryptoAPI/modern-algos/',
+    # measureText() and the letters' and the words' spacing in it (#1442). The others of html/canvas/ read pixels, or a font file of the page's (#1448).
+    **{f'html/canvas/{canvas}/text/2d.text.{name}.{kind}': '/canvas/'
+       for canvas, kinds in (('element', ('html',)), ('offscreen', ('html', 'worker.js')))
+       for kind in kinds
+       for name in ('drawing.style.letterSpacing.change.font', 'drawing.style.letterSpacing.measure', 'drawing.style.measure.direction',
+                    'drawing.style.measure.rtl.text', 'drawing.style.measure.textAlign', 'drawing.style.wordSpacing.change.font',
+                    'drawing.style.wordSpacing.measure', 'measure.fontBoundingBox.ahem', 'measure.width.empty', 'measure.width.nullCharacter')},
 }
 
 
