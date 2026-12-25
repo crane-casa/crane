@@ -1478,13 +1478,9 @@ fn deliver(load: *Load, sheet: *Sheet, text: []const u8, location: []const u8) v
     // An inserted @import's sheets are delivered into the sheet the rule was
     // inserted into, which the load holds - whether or not it is still the
     // element's.
-    if (load.import_root) |root| {
-        dom.style.deliverImport(load.element, root, path[0..n], text, location, sheet.origin_clean, sheet.encoding);
-        dom.style.setDeliveredImportPolicy(root, path[0..n], sheet.referrer_policy);
-        return;
-    }
-    dom.style.deliverSheet(load.element, path[0..n], text, location, sheet.origin_clean, sheet.encoding);
-    dom.style.setDeliveredSheetPolicy(load.element, path[0..n], sheet.referrer_policy);
+    const arrived: dom.style.hooks.Arrived = .{ .text = text, .url = location, .origin_clean = sheet.origin_clean, .encoding = sheet.encoding, .referrer_policy = sheet.referrer_policy };
+    if (load.import_root) |root| return dom.style.deliverImport(load.element, root, path[0..n], &arrived);
+    dom.style.deliverSheet(load.element, path[0..n], &arrived);
 }
 
 fn fail(load: *Load) void {

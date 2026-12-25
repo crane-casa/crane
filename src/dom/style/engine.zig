@@ -131,6 +131,7 @@ const ResolveError = Error || error{Unsized};
 /// A document's MediaQueryLists (CSSOM View 4.2).
 pub const MediaQueryLists = @import("../live_range_list.zig").LiveList(*runtime.Instance);
 const media_texts = @import("media_texts.zig");
+const text_sheets = @import("text_sheets.zig");
 
 /// The style sheet of an element or a processing instruction that is in the
 /// document, at its owner's place among the others (GitHub #1119).
@@ -181,6 +182,9 @@ const ActiveSheet = struct {
     /// Held while the active sheets are: a sheet removed since they were
     /// built is still here, and freed, when they are next rebuilt.
     record: *SheetRecord,
+    /// Held with them, where they are of a text that several sheets have: the
+    /// record may have left it since.
+    same: ?*text_sheets.TextSheet,
     contents: *Contents,
     contents_version: u64,
     /// Order of appearance base: the sheet's index, shifted past every rule
@@ -196,7 +200,7 @@ const ActiveSheet = struct {
     facts: Contents.Facts,
     use: Use,
 
-    /// What `SheetRecord.active_uses` says of the sheet.
+    /// What `uses` says of the sheet.
     const Use = enum(u8) {
         /// It counts this one, beside another tree's.
         again,
@@ -206,6 +210,11 @@ const ActiveSheet = struct {
         /// no tree's any more (`uncount`).
         uncounted,
     };
+
+    /// The count that this one is in.
+    fn uses(self: *const ActiveSheet) *sheet_mod.ActiveUses {
+        return if (self.same) |same| &same.active else &self.record.active;
+    }
 };
 
 /// A shadow tree's sheets in the cascade (CSS Scoping 3: a shadow root's
@@ -278,6 +287,7 @@ fn freeSheets(allocator: Allocator, sheets: *std.ArrayList(ActiveSheet)) void {
     _ = uncount(sheets.items);
     for (sheets.items) |s| {
         allocator.free(s.layer_order);
+        if (s.same) |same| same.release();
         s.record.unref();
     }
     sheets.deinit(allocator);
@@ -293,9 +303,10 @@ fn uncount(sheets: []ActiveSheet) bool {
             continue;
         }
         s.use = .uncounted;
-        s.record.active_uses -= 1;
-        if (s.record.active_uses != 0) continue;
-        s.record.active_in = null;
+        const uses = s.uses();
+        uses.count -= 1;
+        if (uses.count != 0) continue;
+        uses.engine = null;
         left = true;
     }
     return left;
@@ -663,6 +674,10 @@ pub const StyleEngine = struct {
     /// `sheetObject`): the document's walk names those that live. Never
     /// cleared. A byte of the tail padding, as the three above.
     names_sheet_objects: bool = false,
+    /// An owner's sheet has left: the next one may have its text
+    /// (`sheetOfText`). Never cleared. A byte of the tail padding, as the four
+    /// above.
+    lost_owners: bool = false,
 
     /// What `rare` holds.
     pub const Rare = struct {
@@ -700,6 +715,8 @@ pub const StyleEngine = struct {
         media_query_lists: MediaQueryLists = .empty,
         /// The last texts matchMedia() was asked for, parsed.
         media_texts: media_texts.MediaTexts = .{},
+        /// The sheets of its style elements by their texts.
+        text_sheets: text_sheets.TextSheets = .{},
         changed: SheetChanges,
         /// The shadow roots in the document that have adopted sheets.
         adopting: TreeRefs = .empty,
@@ -1009,6 +1026,7 @@ pub const StyleEngine = struct {
             }
             if (self.registered) |snapshot| snapshot.release();
             self.media_texts.deinit();
+            self.text_sheets.deinit(allocator);
             self.view_transitions.deinit(allocator);
             if (self.view_transition_sheet) |contents| contents.destroy();
             self.changed.trees.deinit(allocator);
@@ -1070,6 +1088,8 @@ pub const StyleEngine = struct {
         /// The names the active sheets' selectors reach other elements
         /// through; built when first asked, dropped with the active sheets.
         features: ?*invalidation.Features = null,
+        /// How often those were gathered (`Contents.isNewTo`).
+        gathering: u32 = 0,
 
         fn dropFeatures(self: *InvalidationState, allocator: Allocator) void {
             const features = self.features orelse return;
@@ -1241,13 +1261,11 @@ pub const StyleEngine = struct {
         if (ua_sheet.get()) |ua| for ([_]*Contents{ ua.rules, ua.hints, ua.quirks, ua.fullscreen }) |contents| {
             try features.addContents(contents);
         };
-        for (active.sheets.items) |s| try features.addContents(s.contents);
-        // Each component of a page has the one sheet of its kind.
-        var added: std.AutoHashMapUnmanaged(*const Contents, void) = .empty;
-        defer added.deinit(self.allocator);
-        for (active.scopes.values()) |*scope| for (scope.sheets.items) |s| {
-            if (!(try added.getOrPut(self.allocator, s.contents)).found_existing) try features.addContents(s.contents);
-        };
+        // (A component's sheet is in the tree of each, and many sheets may have one index: text_sheets.zig.)
+        rare.invalidation.gathering +%= 1;
+        const gathering = rare.invalidation.gathering;
+        for (active.sheets.items) |s| if (s.contents.isNewTo(gathering)) try features.addContents(s.contents);
+        for (active.scopes.values()) |*scope| for (scope.sheets.items) |s| if (s.contents.isNewTo(gathering)) try features.addContents(s.contents);
         rare.invalidation.features = features;
         return features;
     }
@@ -1705,6 +1723,25 @@ pub const StyleEngine = struct {
         rare.media_query_lists.remove(link);
     }
 
+    /// A new sheet of `text`, a style element's or what a link fetched, by HTML
+    /// "create a CSS style sheet": a text that another element of the document
+    /// has is read once (text_sheets.zig). The caller holds the one reference
+    /// it returns with.
+    pub fn sheetOfText(self: *StyleEngine, allocator: Allocator, text: []const u8, options: SheetRecord.Options) Error!*SheetRecord {
+        // The first sheet of a document has no other to look for, and most have
+        // no rare state for it.
+        if ((self.rare == null and self.owners.items.len == 0 and !self.lost_owners) or !text_sheets.mayShare(text)) return SheetRecord.create(allocator, text, options);
+        return (try self.ensureRare()).text_sheets.sheet(allocator, text, options);
+    }
+
+    /// DevTools is about to say which sheet a rule is in, and to change one where
+    /// it stands: every sheet of `document`, whose engine this is, has its rules
+    /// and their index for itself from here (text_sheets.zig). One that comes later
+    /// has them when it is looked at.
+    fn sheetsStandAlone(self: *StyleEngine, document: *runtime.Instance) Error!void {
+        for (self.owners.items) |owner| try owner.record.standAlone(document);
+    }
+
     /// `record`, the sheet an element or a processing instruction of
     /// `document` (whose engine this is) was given, is one of the document's.
     /// Idempotent.
@@ -1758,6 +1795,7 @@ pub const StyleEngine = struct {
     /// placed by a walk back from the end.) The root of the tree that it was in.
     fn forgetOwner(self: *StyleEngine, record: *SheetRecord) ?*NodeBase {
         const owner = self.owners.orderedRemove(self.placeOf(record) orelse return null);
+        self.lost_owners = true;
         record.owner_rank = 0;
         record.unref();
         return owner.root;
@@ -2787,26 +2825,30 @@ pub const StyleEngine = struct {
             self.allocator.free(p.layer_nodes);
             try out.ensureUnusedCapacity(self.allocator, 1);
             p.record.ref();
+            const same = if (p.record.same) |shared| shared.hold() else null;
             out.appendAssumeCapacity(.{
                 .record = p.record,
+                .same = same,
                 .contents = p.contents,
                 .contents_version = p.record.contents_version,
                 .order_base = @as(u32, @intCast(index + 1)) << 20,
                 .layer_order = map,
                 .import_layer = if (p.import_layer_node) |n| layers.nodes.items[n].rank else null,
                 .facts = p.contents.facts(),
-                .use = self.countUse(p.record),
+                .use = .uncounted,
             });
+            self.countUse(&out.items[out.items.len - 1]);
         }
         pending.clearRetainingCapacity();
     }
 
-    /// `record` is among one more tree's active sheets (`SheetRecord.active_uses`).
-    fn countUse(self: *StyleEngine, record: *SheetRecord) ActiveSheet.Use {
-        if (record.active_in) |engine| if (engine != @as(*const anyopaque, self)) return .uncounted;
-        record.active_in = self;
-        record.active_uses += 1;
-        return if (record.active_uses == 1) .first else .again;
+    /// `sheet` is among one more tree's active sheets.
+    fn countUse(self: *StyleEngine, sheet: *ActiveSheet) void {
+        const uses = sheet.uses();
+        if (uses.engine) |engine| if (engine != @as(*const anyopaque, self)) return;
+        uses.engine = self;
+        uses.count += 1;
+        sheet.use = if (uses.count == 1) .first else .again;
     }
 
     const Pending = struct {
@@ -7348,6 +7390,7 @@ pub fn queriesContainer(element: *runtime.Instance, container: *runtime.Instance
 /// `CSS.styleSheetAdded`.
 pub fn activeStyleSheets(allocator: Allocator, document: *runtime.Instance) Error![]inspect_mod.ActiveSheetEntry {
     const engine = hooks.engineOf(document) orelse return &.{};
+    try engine.sheetsStandAlone(document);
     engine.enterResolution();
     defer engine.resolving = false;
     const active = try engine.ensureActive(document);
@@ -7386,12 +7429,13 @@ const inspected_pseudos = [_][]const u8{
 /// rules, and `CSS.registerProperty` registrations for `element`.
 /// Used by CDP `CSS.getMatchedStylesForNode` and `CSS.getInlineStylesForNode`.
 pub fn inspectMatchedRules(allocator: Allocator, element: *runtime.Instance) Error!inspect_mod.Inspection {
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return .{};
+    const engine = hooks.engineOf(document) orelse return .{};
+    try engine.sheetsStandAlone(document);
     // Ensure lineage styles are resolved so @container style queries and
     // computed animation-name are current.
     _ = (try resolvedStyle(element, null)) orelse return .{};
     const node = instance_bridge.getNodeBase(element) orelse return .{};
-    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return .{};
-    const engine = hooks.engineOf(document) orelse return .{};
     const state = element_style.of(element) orelse return .{};
     const registry = try engine.propertyRegistry(document);
     engine.enterResolution();
@@ -8850,6 +8894,7 @@ fn scopeSerial(root: *NodeBase) u64 {
 fn otherDocumentSheets(res: *Resolution, other: *runtime.Instance) Error![]const ActiveSheet {
     const engine = hooks.engineOf(other) orelse return &.{};
     if (engine == res.engine) return &.{};
+    if (res.inspect_collector != null) try engine.sheetsStandAlone(other);
     const active = try engine.ensureActive(other);
     // They are filed for that document's media values, and asked here for this one's.
     if (!active.media.eql(res.active.media)) for (active.sheets.items) |*sheet| try sheet.contents.fileAll();
