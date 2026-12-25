@@ -411,29 +411,36 @@ pub const Browser = struct {
         /// Called with the call's `timeout_ms` at that step, on the
         /// Browser's thread. Set before the call.
         before_first_turn: ?RunHold = null,
-        /// How many calls of this Browser the test run has held.
+        /// How long, in milliseconds, a call of this Browser is held at most
+        /// where it has no such hold. Null: as long as the test runner says
+        /// that every Browser's is (`ofTheRun`).
+        held_ms: ?u64 = null,
+        /// How many calls of this Browser were held so.
         held: u32 = 0,
 
-        /// The test run holds no more calls of one Browser than these: a
-        /// machine takes its time from a thread for a while and not for good,
-        /// and some of what a test looks for needs a call with time left, or
-        /// thousands of turns.
+        /// No more calls of one Browser are held than these: a machine takes
+        /// its time from a thread for a while and not for good, and some of
+        /// what a test looks for needs a call with time left, or thousands of
+        /// turns.
         const most_held = 50;
 
-        /// The hold of a call that was given `timeout_ms`: this Browser's own,
-        /// else the test run's (-Dheld-loop; GitHub #1447): the call's own
-        /// time, as much of it as the test runner says at most
-        /// (tests/test_runner/runner.zig `held_loop_ms`), and two milliseconds
-        /// more, because the clock's whole milliseconds round the call's end
-        /// down. A call that asks for no time loses none.
+        /// Before the first turn of a call that was given `timeout_ms`: the
+        /// Browser's own hold, or the call's own time, `held_ms` of it at most,
+        /// and two milliseconds more, because the clock's whole milliseconds
+        /// round the call's end down. A call that asks for no time loses none.
         fn hold(probe: *RunProbe, timeout_ms: u64) void {
             if (probe.before_first_turn) |own| return own.call(own.context, timeout_ms);
-            const runner = @import("root");
-            if (comptime !@hasDecl(runner, "held_loop_ms")) return;
-            const most = runner.held_loop_ms;
+            const most = probe.held_ms orelse ofTheRun();
             if (most == 0 or timeout_ms == 0 or probe.held == most_held) return;
             probe.held += 1;
             clock.sleep((@min(timeout_ms, most) + 2) * std.time.ns_per_ms);
+        }
+
+        /// What the test runner says of the whole run: 0 but with -Dheld-loop
+        /// (tests/test_runner/runner.zig `held_loop_ms`; GitHub #1447).
+        fn ofTheRun() u64 {
+            const runner = @import("root");
+            return if (comptime @hasDecl(runner, "held_loop_ms")) runner.held_loop_ms else 0;
         }
     };
 
