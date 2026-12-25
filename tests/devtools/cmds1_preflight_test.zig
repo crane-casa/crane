@@ -41,11 +41,18 @@ fn heard(c: *Client, from: usize) ![]const u8 {
         const paused = std.mem.eql(u8, method, "Fetch.requestPaused");
         if (!paused and !std.mem.startsWith(u8, method, "Network.")) continue;
         const id = cdp.stringAt(message.value, if (paused) "params.networkId" else "params.requestId") orelse continue;
+        if (!isToX(c, from, id)) continue;
         if (out.items.len > 0) try out.append(arena, '\n');
         try out.print(arena, "{s} {s}", .{ if (std.mem.eql(u8, id, preflight)) "P" else "M", method[std.mem.indexOfScalar(u8, method, '.').? + 1 ..] });
         for ([_][]const u8{ "params.type", "params.errorText" }) |more| if (cdp.stringAt(message.value, more)) |text| try out.print(arena, " {s}", .{text});
     }
     return out.items;
+}
+
+/// Whether the request `id` goes to `/x`: a page's icon is asked for whenever the browser comes to it.
+fn isToX(c: *Client, from: usize, id: []const u8) bool {
+    const sent = c.fx.rec.eventIndex("Network.requestWillBeSent", c.tab.session, from, &.{.{ .path = "params.requestId", .equals = id }}) orelse return false;
+    return std.mem.indexOf(u8, cdp.stringAt(c.fx.rec.at(sent), "params.request.url").?, "/x") != null;
 }
 
 /// Read what the client is told until the page's own request has ended.
