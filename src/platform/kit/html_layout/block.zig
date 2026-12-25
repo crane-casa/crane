@@ -199,10 +199,36 @@ pub const Available = struct {
 /// is marked (nsBlockFrame.cpp, LineClampLineIterator), WebKit in the state of the
 /// block formatting context (BlockLayoutState::LineClamp). (Read for the design; no
 /// code taken.)
+///
+/// The container makes it, of the general allocator, so that a box that is none has
+/// nothing of it on the stack (`Midway`).
 pub const Clamp = struct {
     left: u32,
     /// Something came after the last one: what follows it in the tree is cut off.
     cuts: bool = false,
+    /// Each box around that place in which something comes after it, the innermost
+    /// first.
+    ends: std.ArrayList(End) = .empty,
+
+    /// Where the content of `box` ends that is shown, and what a `Stack` had there.
+    const End = struct {
+        box: Index,
+        end: f64,
+        trailing: Strut = .{},
+        baseline: ?f64 = null,
+        /// Where all of it ends.
+        whole: f64 = 0,
+    };
+
+    /// `box`'s, where something in it is cut off.
+    pub fn endOf(self: *const Clamp, box: Index) ?*End {
+        var i = self.ends.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (self.ends.items[i].box == box) return &self.ends.items[i];
+        }
+        return null;
+    }
 };
 
 /// By how much two positions near `y` that are one may differ: each is a sum of
@@ -706,7 +732,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     if (try isCurrent(ctx, index, &available, mode)) return ctx.tree.get(index).result();
     var level: Midway = undefined;
     try level.begin(ctx, index, &available, mode);
-    defer level.own_floats.deinit(ctx.allocator);
+    defer level.end(ctx, index);
     switch (level.contents) {
         .none => {},
         .inline_level => try level.layoutLines(ctx, index),
@@ -746,11 +772,6 @@ const Midway = struct {
     /// A box that establishes a formatting context keeps its own floats
     /// (CSS 2 9.4.1), the rest share their context's.
     own_floats: FloatContext,
-    /// A line-clamp container's count of its lines.
-    own_clamp: Clamp,
-    /// Where the content ends in the flow with what a line-clamp container cuts off;
-    /// null where it cuts nothing off in this box.
-    uncut: ?f64,
     result: Result,
     contents: enum { none, inline_level, blocks },
     /// What its block-level children left (`.blocks`).
@@ -876,11 +897,9 @@ const Midway = struct {
             // container, a table cell) stops it at auto.
             .quirk_height = definite_height orelse if (passesQuirkHeight(box)) available.quirk_height else null,
             .baseline = askedInside(box, available.baseline),
-            .clamp = if (style.line_clamp != 0) &level.own_clamp else if (shares) available.clamp else null,
+            .clamp = if (shares) available.clamp else null,
         };
 
-        level.own_clamp = .{ .left = style.line_clamp };
-        level.uncut = null;
         level.own_floats = .{};
         level.result = .{ .top = Strut.of(box.margin[top]), .bottom = Strut.of(box.margin[bottom]) };
         const top_separated = bfc or border[top] > 0 or box.padding[top] > 0 or box.replaced != .no;
@@ -908,6 +927,21 @@ const Midway = struct {
         level.top_separated = top_separated;
         level.bottom_separated = bottom_separated;
         level.may_collapse_through = may_collapse_through;
+        // (The last that may fail: `end` has it back.)
+        if (style.line_clamp != 0) {
+            const clamp = try ctx.allocator.create(Clamp);
+            clamp.* = .{ .left = style.line_clamp };
+            level.child_available.clamp = clamp;
+        }
+    }
+
+    /// What the box had of its own while its contents were laid out.
+    fn end(level: *Midway, ctx: *Context, index: Index) void {
+        level.own_floats.deinit(ctx.allocator);
+        if (ctx.tree.get(index).style.line_clamp == 0) return;
+        const clamp = level.child_available.clamp.?;
+        clamp.ends.deinit(ctx.allocator);
+        ctx.allocator.destroy(clamp);
     }
 
     /// The lines of a box with inline-level children, and the blocks between them.
@@ -921,12 +955,14 @@ const Midway = struct {
         const box = ctx.tree.get(index);
         const style = box.style;
         const border = box.border();
-        level.content_height = lines.shown_height orelse lines.height;
-        if (lines.shown_height != null) level.uncut = lines.height;
+        level.content_height = lines.height;
         if (lines.baseline) |b| box.baseline = border[top] + box.padding[top] + b;
         if (lines.flow) |*flow| {
-            level.content_height = level.flowEnds(flow);
+            level.content_height = level.flowEnds(index, flow);
             level.lines_end = lines.lines_end;
+        } else if (level.cutOff(index)) |cut| {
+            cut.whole = lines.height;
+            level.content_height = cut.end;
         } else if (!lines.has_lines and (style.line_if_empty or box.html_role == .input_button or hasMarker(style))) {
             // An empty editing host keeps one line, the strut's (its
             // out-of-flow children are no content): Blink's
@@ -948,12 +984,18 @@ const Midway = struct {
         }
     }
 
-    /// How high the content is whose blocks came to `flow`: what of it is shown, where a line-clamp container cuts it off.
-    fn flowEnds(level: *Midway, flow: *const FlowResult) f64 {
-        const shown = flow.shown orelse return endFlow(flow.*, level.bottom_separated, level.may_collapse_through, &level.result);
-        var whole = level.result;
-        level.uncut = endFlow(flow.*, level.bottom_separated, level.may_collapse_through, &whole);
-        return endFlow(.{ .end = shown.end, .trailing = shown.trailing, .collapses_through = false, .baseline = shown.baseline }, level.bottom_separated, false, &level.result);
+    /// Where the box `index` is cut off, if a line-clamp container does so in it.
+    fn cutOff(level: *const Midway, index: Index) ?*Clamp.End {
+        const clamp = level.child_available.clamp orelse return null;
+        return clamp.endOf(index);
+    }
+
+    /// How high the content of `index` is whose blocks came to `flow`: what of it is shown, where a line-clamp container cuts it off.
+    fn flowEnds(level: *Midway, index: Index, flow: *const FlowResult) f64 {
+        const cut = level.cutOff(index) orelse return endFlow(flow.*, level.bottom_separated, level.may_collapse_through, &level.result);
+        var result = level.result;
+        cut.whole = endFlow(flow.*, level.bottom_separated, level.may_collapse_through, &result);
+        return endFlow(.{ .end = cut.end, .trailing = cut.trailing, .collapses_through = false, .baseline = cut.baseline }, level.bottom_separated, false, &level.result);
     }
 
     /// Its height and its baseline, and what a later layout compares.
@@ -971,8 +1013,8 @@ const Midway = struct {
         var content_height = level.content_height;
         if (level.contents == .blocks) {
             const flow = &level.flow;
-            content_height = level.flowEnds(flow);
-            const baseline = if (flow.shown) |*shown| shown.baseline else flow.baseline;
+            content_height = level.flowEnds(index, flow);
+            const baseline = if (level.cutOff(index)) |cut| cut.baseline else flow.baseline;
             box.baseline = if (baseline) |b| b + border[top] + box.padding[top] else std.math.nan(f64);
             // A list item that has blocks and none of them a line: the box is as
             // high as its marker's line, its own edges among that. CSS Lists 3 3.5
@@ -989,7 +1031,7 @@ const Midway = struct {
         // line-clamp container cuts off is in it: by CSS Overflow 4 5.3 it would not
         // "extend the scrollable overflow area", and in Chrome and Firefox
         // scrollHeight has all of the lines (docs/deviations.md).
-        const content_end = level.uncut orelse content_height;
+        const content_end = if (level.cutOff(index)) |cut| cut.whole else content_height;
         // CSS 2 10.6.7: a formatting context root's auto height contains its
         // floats; but those of a line-clamp container "do not introduce any
         // clearance that would make the line-clamp container increase its height"
@@ -1175,11 +1217,6 @@ pub const FlowResult = struct {
     collapses_through: bool,
     /// The one child's that gives the box its own (Available.baseline).
     baseline: ?f64,
-    /// The same at the last line that a line-clamp container shows, where something
-    /// in the box comes after it.
-    shown: ?Shown = null,
-
-    pub const Shown = struct { end: f64, trailing: Strut, baseline: ?f64 };
 };
 
 /// How far the blocks of a box, one below the other, have come (CSS 2 9.4.1).
@@ -1197,12 +1234,11 @@ pub const Stack = struct {
     trimming_start: bool = false,
     /// The last one placed collapses through.
     last_collapsed: bool = false,
-    /// What there was at the last line that a line-clamp container shows (`cutOff`).
-    shown: ?FlowResult.Shown = null,
 
-    /// What comes next is cut off by a line-clamp container.
-    pub fn cutOff(self: *Stack) void {
-        if (self.shown == null) self.shown = .{ .end = self.cursor, .trailing = if (self.at_top) .{} else self.pending, .baseline = self.baseline };
+    /// What comes next in `box` is cut off by the line-clamp container of `clamp`.
+    pub fn cutOff(self: *const Stack, allocator: Allocator, clamp: *Clamp, box: Index) Allocator.Error!void {
+        if (clamp.endOf(box) != null) return;
+        try clamp.ends.append(allocator, .{ .box = box, .end = self.cursor, .trailing = if (self.at_top) .{} else self.pending, .baseline = self.baseline });
     }
 
     /// Where what comes next begins, if it has no margin.
@@ -1213,7 +1249,7 @@ pub const Stack = struct {
     pub fn finish(self: Stack) FlowResult {
         // A box collapsed through at the top keeps its strut with the
         // parent's top: nothing trails.
-        return .{ .end = self.cursor, .trailing = if (self.at_top) .{} else self.pending, .collapses_through = self.collapses_through, .baseline = self.baseline, .shown = self.shown };
+        return .{ .end = self.cursor, .trailing = if (self.at_top) .{} else self.pending, .collapses_through = self.collapses_through, .baseline = self.baseline };
     }
 
     /// `child`, which has its place, gives the box its baseline: the first that
@@ -1256,8 +1292,6 @@ const Children = struct {
     /// The next child, and what it is laid out in.
     child: Index,
     offer: Offer,
-    /// The last one in the flow, in a line-clamp container.
-    last: Index = box_tree.none,
 
     noinline fn begin(self: *Children, ctx: *Context, index: Index, available: *const Available, top_separated: bool) void {
         self.* = .{
@@ -1299,10 +1333,12 @@ const Children = struct {
                 try self.place(ctx, index, &result, available, parent_top);
                 continue;
             }
-            if (available.clamp) |clamp| if (clamp.left == 0) try self.cutOff(ctx, index, clamp);
             try offerOf(ctx, self.child, available, parent_top, &self.stack, &self.offer);
-            // One that is cut off is laid out as if nothing were.
-            if (self.stack.shown != null) self.offer.available.clamp = null;
+            if (available.clamp) |clamp| if (clamp.left == 0) {
+                try self.cutOff(ctx, index, clamp);
+                // One that is cut off is laid out as if nothing were.
+                self.offer.available.clamp = null;
+            };
             return .block;
         }
     }
@@ -1311,12 +1347,16 @@ const Children = struct {
     /// "Any out-of-flow boxes in between are considered to be after the clamp point" (CSS Overflow 4 5.3.1).
     noinline fn cutOff(self: *Children, ctx: *Context, index: Index, clamp: *Clamp) Allocator.Error!void {
         const tree = ctx.tree;
-        self.stack.cutOff();
+        try self.stack.cutOff(ctx.allocator, clamp, index);
         if (!clamp.cuts) {
             clamp.cuts = true;
-            var at = if (self.last == box_tree.none) tree.get(index).first_child else tree.get(self.last).next_sibling;
+            var between = tree.get(index).first_child;
+            var at = between;
             while (at != self.child) : (at = tree.get(at).next_sibling) {
-                if (tree.get(at).out_of_flow.isFloat()) try tree.suppressed.put(ctx.allocator, at, 0);
+                if (tree.get(at).out_of_flow == .no) between = tree.get(at).next_sibling;
+            }
+            while (between != self.child) : (between = tree.get(between).next_sibling) {
+                if (tree.get(between).out_of_flow.isFloat()) try tree.suppressed.put(ctx.allocator, between, 0);
             }
         }
         try tree.suppressed.put(ctx.allocator, self.child, 0);
@@ -1325,11 +1365,8 @@ const Children = struct {
     /// The child was laid out in what it was offered, and answered `result`.
     noinline fn place(self: *Children, ctx: *Context, index: Index, result: *const Result, available: *Available, parent_top: *Strut) Allocator.Error!void {
         try childPlaced(ctx, self.child, result, &self.offer, available, parent_top, &self.stack);
-        if (available.clamp != null) {
-            self.last = self.child;
-            // Whether it is cut off is asked again whenever its parent is laid out.
-            ctx.tree.get(self.child).flags.beside_floats = true;
-        }
+        // Whether it is cut off is asked again whenever its parent is laid out.
+        if (available.clamp != null) ctx.tree.get(self.child).flags.beside_floats = true;
         if (!self.stack.last_collapsed) {
             self.trailing_through.clearRetainingCapacity();
         } else if (ctx.tree.get(index).style.margin_trim_block_end) try self.trailing_through.append(ctx.allocator, self.child);

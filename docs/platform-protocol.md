@@ -718,6 +718,14 @@ Until then no box is said to be a container, so that a page without such a style
 `size_container` leaves both null; a renderer calls both where they are set. Crane's side:
 src/dom/style/container_sizes.zig.
 
+**Lines whose letters run both ways** (CSS Writing Modes 4 2.4, UAX #9; GitHub #1324). Every text and every list of children
+is in the order that it is read in, and a renderer is told what it needs to find the one that it is seen in:
+`LayoutStyle.direction`, `LayoutStyle.unicode_bidi` and the text's own characters. So the source answers nothing for it, and
+nothing that Crane asks says it: rectangles, places in a text and what is at a point are where things are seen. An inline box
+or a text of which something else stands in the middle on a line has a rectangle for each part, in the order of the text; in a
+run of letters that goes to the left the first one is at its right end; and a caret between two runs is at the edge of the
+one that its offset ends (`upstream`) or begins.
+
 **Transforms** (CSS Transforms 1 and 2; GitHub #513). A transform moves what is seen of a box, with all that is in it,
 and nothing that is laid out. So a layout is told of one what changes a layout, as flags of `LayoutStyle`: the box holds
 the absolutely and the fixed positioned ones in it (`holds`, by a filter or a perspective too, and by

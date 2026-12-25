@@ -13,6 +13,10 @@
 //! hyphen; nowhere but at a `<wbr>` under text-wrap-mode: nowrap); a piece that
 //! fits on no line overflows it, or breaks under overflow-wrap.
 //!
+//! The pieces are in the order of the text. A line stands in that order from its
+//! left end, unless its context has letters or boxes that run from right to left:
+//! line_order.zig puts those lines in the order that they are seen in.
+//!
 //! Each line's height is CSS 2 10.8.1's: the strut of the block container
 //! and each inline box on the line contribute their font's ascent and
 //! descent plus half the leading of their line-height above and below the
@@ -101,9 +105,6 @@ pub const Lines = struct {
     /// The blocks in its inline boxes, and the lines around them, as the blocks
     /// of a box; null where there is none.
     flow: ?block.FlowResult = null,
-    /// Where the last line ends that a line-clamp container shows, if another line
-    /// comes after it (block.Clamp).
-    shown_height: ?f64 = null,
 };
 
 pub const Collector = struct {
@@ -847,6 +848,8 @@ fn atomicBaseline(a: *const Box) f64 {
 /// for the design; no code taken).
 const Breaker = struct {
     ctx: *block.Context,
+    /// The block container.
+    index: Index,
     /// The formatting context's scratch arena: the lines.
     allocator: Allocator,
     available: block.Available,
@@ -859,6 +862,8 @@ const Breaker = struct {
     /// It is a list item with nothing but lines in it: its marker is on the first,
     /// which is one for that (GitHub #1156).
     marked: bool = false,
+    /// There is a block between its lines.
+    has_block: bool = false,
     /// The inline boxes open at the end of the lines so far.
     open: std.ArrayList(Index) = .empty,
     lines: std.ArrayList(Line) = .empty,
@@ -875,14 +880,14 @@ const Breaker = struct {
 
     /// What comes next, a line or a block, is after the last line that a line-clamp container shows, if `available` has one that is done with
     /// its lines: it is cut off (block.Clamp).
-    fn meetsEnd(self: *Breaker) bool {
+    fn meetsEnd(self: *Breaker) Allocator.Error!bool {
         const clamp = self.available.clamp orelse return false;
         if (clamp.left != 0) return false;
         if (self.cut == null) {
+            const allocator = self.ctx.allocator;
+            if (self.has_block) try self.stack.cutOff(allocator, clamp, self.index) else try clamp.ends.append(allocator, .{ .box = self.index, .end = self.result.lines_end });
             clamp.cuts = true;
             self.cut = self.lines.items.len;
-            self.result.shown_height = self.result.lines_end;
-            self.stack.cutOff();
         }
         return true;
     }
@@ -892,6 +897,7 @@ const Breaker = struct {
         const style = tree.get(index).style;
         self.* = .{
             .ctx = collector.ctx,
+            .index = index,
             .allocator = collector.allocator,
             .available = collector.available,
             .width = collector.container_width,
@@ -899,6 +905,7 @@ const Breaker = struct {
             .strut = metricsOf(style, Font.of(style)),
             .wraps = style.text_wrap_mode == .wrap,
             .marked = block.hasMarker(style) and !collector.has_block,
+            .has_block = collector.has_block,
             .indent = indentOf(tree, index, collector.container_width),
             .stack = .{ .at_top = !top_separated },
             .parent_top = parent_top,
@@ -1198,7 +1205,7 @@ const Breaker = struct {
     fn placeBlock(self: *Breaker, child: Index, at: usize) Allocator.Error!void {
         var available = self.available;
         available.width = self.width;
-        if (self.meetsEnd()) available.clamp = null;
+        if (try self.meetsEnd()) available.clamp = null;
         try block.placeChild(self.ctx, child, &available, self.parent_top, &self.stack);
         self.available.bfc_y = available.bfc_y;
         return self.blockPlaced(child, at);
@@ -1316,7 +1323,7 @@ const Breaker = struct {
         // rest of the line grows it from the other edge.
         if (extent.tall_top > extent.above + extent.below) extent.below = extent.tall_top - extent.above;
         if (extent.tall_bottom > extent.above + extent.below) extent.above = extent.tall_bottom - extent.below;
-        const cut_off = self.meetsEnd();
+        const cut_off = try self.meetsEnd();
         line.visible = true;
         line.height = @max(0, extent.above + extent.below);
         line.baseline = extent.above;
@@ -1847,7 +1854,7 @@ test "a line that looks for room passes each edge of a float once: its steps are
             _ = try floats.place(testing.allocator, if (random.boolean()) .left else .right, length(random, 150), length(random, 40), met, 0, 180);
         }
         // One that is counted from the top of a block further down, where the floats are.
-        const breaker: Breaker = .{ .ctx = undefined, .allocator = undefined, .available = .{ .width = 180, .height = null, .floats = &floats, .bfc_y = length(random, 60) }, .width = 180, .line_estimate = 20, .strut = undefined, .wraps = true, .stack = undefined, .parent_top = undefined };
+        const breaker: Breaker = .{ .ctx = undefined, .index = undefined, .allocator = undefined, .available = .{ .width = 180, .height = null, .floats = &floats, .bfc_y = length(random, 60) }, .width = 180, .line_estimate = 20, .strut = undefined, .wraps = true, .stack = undefined, .parent_top = undefined };
         for (0..8) |_| {
             // A word as wide as the room somewhere, or within a hair of it, or wider than all.
             const room_left, const room_right = breaker.band(length(random, 120));
