@@ -124,3 +124,25 @@ test "a WebSocket that a rule refuses ends as one whose server is not there" {
     try testing.expectEqual(null, fx.rec.eventIndex("Network.webSocketWillSendHandshakeRequest", page.session, from, &.{}));
     try testing.expectEqualStrings("/start\n", try fx.site.takeAsked(fx.arena_state.allocator()));
 }
+
+test "what a page sends as it goes is redirected to no address that the page was kept away from" {
+    var fx: events.Fixture = .{};
+    try fx.start(.{}, &kinds.pages);
+    defer fx.stop();
+    const first: Tab = .first(&fx);
+    try first.go("/start");
+    // In the same agent, which goes on, and nobody else has a rule.
+    const page = try first.beside("/start");
+    _ = try page.ok("Network.enable", .{});
+    _ = try fx.rec.result(try fx.rec.send("Network.emulateNetworkConditionsByRule", Keeper.rules, page.session));
+    fx.site.hold("/redirects/refused-redirect");
+    try page.expect("true", "navigator.sendBeacon('/redirects/refused-redirect', 'x')");
+    try testing.expect(fx.site.awaitHeld());
+    _ = try Tab.browser(&fx).ok("Target.closeTarget", .{ .targetId = page.target });
+    fx.site.letGo();
+    // The redirect has been followed by the time that the page beside it has asked for something three times.
+    var asked: kinds.Asked = .{ .site = fx.site, .arena = fx.arena_state.allocator() };
+    for (0..3) |_| try first.expect("allowed", "fetch('/allowed').then(r => r.text()).then(() => 'allowed')");
+    _ = try asked.missing(&.{});
+    try asked.expectNoneThrough();
+}
