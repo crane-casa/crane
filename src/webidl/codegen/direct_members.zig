@@ -218,7 +218,7 @@ pub const of_namespaces = [_]Entry{
 /// The static operations that the binding answers of the realm the call runs in and its argument, a list of objects (engines/v8
 /// direct_members.zig `answerOfList`; GitHub #927). The interface's impl declares `direct_static_<operation>`:
 ///
-///     fn (realm: runtime.Context, objects: []const *runtime.Instance) error{AskGeneric}!*runtime.Instance
+///     fn (realm: runtime.Context, objects: []const dom.WithState(State)) error{AskGeneric}!*runtime.Instance
 ///
 /// of an operation with one argument, a `sequence` of an interface, that makes the object it answers. `error.AskGeneric` is the generic
 /// callback's to answer, with nothing made, and so is every argument but an Array that iterates by default and holds a few objects of that
