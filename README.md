@@ -36,12 +36,12 @@ Crane implements the web platform in Zig - DOM, the HTML parser, the CSS cascade
 ## Install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/crane-casa/crane/main/install | bash
+curl -fsSL https://crane.casa/install | bash
 crane --version                                   # crane 0.1.0 (<commit>)
 ```
 
 - **Runs on:** macOS 13 or newer (Apple silicon and Intel) and Linux with glibc 2.31 or newer (x86_64 and arm64). Elsewhere, [build from source](#build-from-source).
-- **Nightlies** of `main` install with `--channel nightly`, as `crane-nightly`, beside the release and never in its place.
+- **Nightlies** of `main` install with `curl -fsSL https://crane.casa/install-nightly | bash`, as `crane-nightly`, beside the release and never in its place.
 - **On a terminal** the installer opens a menu: the program, the C library, the debug symbols, and whether to send crash reports (off unless you turn them on). In CI, flags choose instead: `bash -s -- --cli`.
 - **Every option, the release assets and installing by hand:** [`docs/install.md`](docs/install.md).
 
