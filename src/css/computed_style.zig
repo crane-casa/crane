@@ -113,6 +113,39 @@ pub const ForcedColor = enum(u3) {
     }
 };
 
+/// CSS Fonts 4 2.5: what a computed font-size comes from. A family of letters of
+/// one width has a `medium` of its own in every browser, so a size that comes
+/// from a keyword, alone or by a factor, is another one there, and one of an
+/// absolute length is not (cascade.zig `computeFontSize`). Blink keeps the same
+/// two facts (FontDescription's KeywordSize and IsAbsoluteSize), Gecko the
+/// keyword with a factor and an offset (KeywordInfo).
+pub const FontSizeOrigin = packed struct(u8) {
+    /// The keyword that the size is, while it is one.
+    keyword: SizeKeyword = .medium,
+    /// It comes from an absolute length, or from math.
+    absolute: bool = false,
+    _: u3 = 0,
+};
+
+pub const SizeKeyword = enum(u4) {
+    none,
+    xx_small,
+    x_small,
+    small,
+    medium,
+    large,
+    x_large,
+    xx_large,
+    xxx_large,
+
+    /// The browsers' table (Chrome, Firefox and Safari have the same) for a
+    /// `medium` of 16px, and for the 13px of `monospace`.
+    pub fn size(self: SizeKeyword, monospace: bool) f64 {
+        const sizes = [2][9]f64{ .{ 0, 9, 10, 13, 16, 18, 24, 32, 48 }, .{ 0, 9, 10, 12, 13, 16, 20, 26, 39 } };
+        return sizes[@intFromBool(monospace)][@backingInt(self)];
+    }
+};
+
 /// ComputedStyle's bits that are no property.
 pub const Flags = packed struct(u16) {
     /// Grid 2 §9: copied box ancestry (with box_context): a grid that
@@ -146,40 +179,13 @@ pub const Flags = packed struct(u16) {
     /// style pointer. display:contents forwards its nearest principal box;
     /// display:none suppresses all descendant boxes.
     box_context: enum(u2) { suppressed, grid, other } = .other,
-    /// What the computed font-size comes from, and inherits with it.
-    font_size: FontSizeOrigin = .{},
-};
-
-/// CSS Fonts 4 2.5: what a computed font-size comes from. A family of letters of
-/// one width has a `medium` of its own in every browser, so a size that comes
-/// from a keyword, alone or by a factor, is another one there, and one of an
-/// absolute length is not (cascade.zig `computeFontSize`). Blink keeps the same
-/// two facts (FontDescription's KeywordSize and IsAbsoluteSize), Gecko the
-/// keyword with a factor and an offset (KeywordInfo).
-pub const FontSizeOrigin = packed struct(u5) {
-    /// The keyword that the size is, while it is one.
-    keyword: SizeKeyword = .medium,
-    /// It comes from an absolute length, or from math.
-    absolute: bool = false,
-};
-
-pub const SizeKeyword = enum(u4) {
-    none,
-    xx_small,
-    x_small,
-    small,
-    medium,
-    large,
-    x_large,
-    xx_large,
-    xxx_large,
-
-    /// The browsers' table (Chrome, Firefox and Safari have the same) for a
-    /// `medium` of 16px, and for the 13px of `monospace`.
-    pub fn size(self: SizeKeyword, monospace: bool) f64 {
-        const sizes = [2][9]f64{ .{ 0, 9, 10, 13, 16, 18, 24, 32, 48 }, .{ 0, 9, 10, 12, 13, 16, 20, 26, 39 } };
-        return sizes[@intFromBool(monospace)][@backingInt(self)];
-    }
+    /// Display 4 §2.7: the element's children are the items of a flex or a
+    /// grid container: its own, or, for one with display: contents, which
+    /// makes no box (§2.5), those of the container that it is in.
+    holds_items: bool = false,
+    /// The element's box is such an item: one in flow.
+    is_item: bool = false,
+    _: u3 = 0,
 };
 
 /// A counted group of values: this header, then `len` Values. One reference
@@ -479,6 +485,9 @@ pub const ComputedStyle = struct {
     /// these, the number below and the holders) share one: a byte more pads
     /// every style by a word (tests/css/css1_highlight_inheritance_test.zig).
     flags: Flags = .{},
+    /// What the computed font-size comes from, and inherits with it: a byte in
+    /// the same words.
+    font_size_origin: FontSizeOrigin = .{},
     /// Which of its parent's custom properties its cascade read, by the number
     /// of the set in the document's style engine (custom_reads.zig): what the
     /// cascade does not say is every one.
@@ -529,7 +538,7 @@ pub const ComputedStyle = struct {
         const self = try owned_room.create(ComputedStyle, allocator);
         self.* = .{ .allocator = allocator };
         const p = parent orelse return self;
-        self.flags.font_size = p.flags.font_size;
+        self.font_size_origin = p.font_size_origin;
         inline for (0..groups.count) |g| if (comptime groups.inherited[g]) {
             self.slots[g] = p.slots[g];
             if (p.held.isSet(g)) {
@@ -547,7 +556,7 @@ pub const ComputedStyle = struct {
         const self = try owned_room.create(ComputedStyle, allocator);
         self.* = .{ .allocator = allocator };
         const p = parent orelse return self;
-        self.flags.font_size = p.flags.font_size;
+        self.font_size_origin = p.font_size_origin;
         inline for (0..groups.count) |g| {
             self.slots[g] = p.slots[g];
             if (p.held.isSet(g)) {
@@ -1254,10 +1263,14 @@ pub const ComputedStyle = struct {
                 return out.appendSlice(allocator, "px");
             };
         }
-        // Sizing 3 §3.2 / Q41: automatic minimums resolve to zero without
-        // a generated box; their stored computed value remains auto.
-        if ((l == .min_width or l == .min_height) and v.isKeyword(.auto) and
-            (self.flags.box_context == .suppressed or self.display().box == .contents))
+        // Sizing 3 §3.2 / Q41: "For backwards-compatibility with CSS2", the
+        // automatic minimum resolves to zero for a box of CSS2's display
+        // types, whose aspect-ratio is auto, and without a generated box. A
+        // flex or a grid item's is told (GitHub #1377). The stored computed
+        // value remains auto.
+        if ((l == .min_width or l == .min_height or l == .min_inline_size or l == .min_block_size) and v.isKeyword(.auto) and
+            (self.flags.box_context == .suppressed or self.display().box == .contents or
+                (!self.flags.is_item and self.get(.aspect_ratio).isKeyword(.auto))))
             return out.appendSlice(allocator, "0px");
         // Transforms 1 §3.2 / Transforms 2 §2.1: only this property's list
         // becomes a matrix. Origins and individual transforms are independent.

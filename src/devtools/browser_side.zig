@@ -41,6 +41,7 @@ const PageSession = @import("page_session.zig").PageSession;
 const fetch_observer = @import("fetch_observer.zig");
 const contexts = @import("contexts.zig");
 const log_domain = @import("domains/log.zig");
+const console_messages = @import("dom").console_messages;
 const page_domain = @import("domains/page.zig");
 const downloads_domain = @import("domains/downloads.zig");
 const fetch_interception = @import("fetch_interception.zig");
@@ -50,14 +51,16 @@ const dispatch = @import("dispatch.zig");
 const dom_events = @import("dom_events.zig");
 const cookiestore = @import("cookiestore");
 const worker_relay = @import("worker_relay.zig");
+const frames = @import("frames.zig");
 const worker_inspection = @import("html").worker_inspection;
 
 const log = std.log.scoped(.devtools);
 
 /// What the devtools thread hears about a Browser's tabs.
 pub const TargetEvent = union(enum) {
-    /// `has_opener`: it can reach who opened it, as `window.opener`.
-    tab_created: struct { tab: host_bridge.TabId, opened_by: ?host_bridge.OpenedBy, has_opener: bool },
+    /// `has_opener`: it can reach who opened it, as `window.opener`. `held`: it waits
+    /// until the remote end releases it.
+    tab_created: struct { tab: host_bridge.TabId, opened_by: ?host_bridge.OpenedBy, has_opener: bool, held: bool = false },
     tab_destroyed: struct { tab: host_bridge.TabId },
     /// A navigable's URL changed (a commit, or a same-document navigation):
     /// the devtools thread updates the target whose tab it is
@@ -372,6 +375,8 @@ pub const BrowserSide = struct {
         try host_bridge.setFetchListener(browser, fetch_observer.observerFor(self));
         // The DOM's probes reach this Browser's DOM-enabled sessions.
         try dom_events.install(self, browser.scope);
+        // What the browser itself says in its pages' consoles is a Log entry.
+        (try browser.scope.of(console_messages.Slot)).listener = log_domain.listener(self);
         // Its workers that start from now on are targets (GH #87).
         if (self.worker_door) |door| (try browser.scope.of(worker_inspection.Slot)).install(door.htmlDoor());
         // The tabs that exist already (the console's first tab, a WebDriver
@@ -412,6 +417,7 @@ pub const BrowserSide = struct {
                 host_bridge.removeListener(b, self.listener());
                 host_bridge.setFetchListener(b, null) catch {};
                 dom_events.uninstall(b.scope);
+                if (b.scope.existing(console_messages.Slot)) |slot| slot.listener = null;
                 if (b.scope.existing(worker_inspection.Slot)) |slot| slot.uninstall();
             }
             self.listening = false;
@@ -440,6 +446,7 @@ pub const BrowserSide = struct {
                 .tab = created.tab,
                 .opened_by = created.opened_by,
                 .has_opener = created.opener != null,
+                .held = created.held,
             } }),
             .tab_destroyed => |destroyed| {
                 log_domain.tabGone(self, destroyed.tab);
@@ -530,12 +537,29 @@ pub const BrowserSide = struct {
             }
         }
         switch (milestone.event) {
-            .committed => |c| self.postNavigated(milestone.navigable_id, c.url, true),
-            .same_document => |c| self.postNavigated(milestone.navigable_id, c.url, false),
+            // A tab that a page opened has no URL for a client before its first
+            // page, as in Chrome.
+            .committed => |c| if (c.kind != .initialization or self.popup(milestone.navigable_id) == null) self.postNavigated(milestone.navigable_id, c.url, true),
+            .stayed => |c| self.postNavigated(milestone.navigable_id, c.url, true),
+            .same_document => |c| if (if (self.popup(milestone.navigable_id)) |bc| !frames.isNew(bc) else true) self.postNavigated(milestone.navigable_id, c.url, false),
             .navigable_destroyed => |gone| contexts.onServedEnd(self, milestone.navigable_id, gone.with),
+            .unloading => for (self.sessions.items) |session| {
+                if (session.tab == milestone.navigable_id) session.leaving = true;
+            },
+            .unloaded => for (self.sessions.items) |session| {
+                if (session.tab == milestone.navigable_id) session.link.end();
+            },
             else => {},
         }
         page_domain.onBrowserMilestoneTold(self, milestone);
+    }
+
+    /// Navigable `id`, if it is a tab that a page opened.
+    fn popup(self: *BrowserSide, id: u64) ?*frames.BrowsingContext {
+        const b = self.browser orelse return null;
+        const navigables = @import("dom").browser_state.existingNavigablesIn(b.scope) orelse return null;
+        const bc = navigables.byId(id) orelse return null;
+        return if (bc.parent == null and bc.is_created_by_web_content) bc else null;
     }
 
     fn postNavigated(self: *BrowserSide, navigable: u64, url: []const u8, cross_document: bool) void {
@@ -917,6 +941,42 @@ pub const DetachTask = struct {
         // The Browser is gone. Its uninstall detached the session if it had
         // attached; otherwise free it here.
         if (!task.session.attached) task.session.discard();
+    }
+};
+
+/// Target.closeTarget is to close a tab, once the script that runs has ended: what
+/// that script may stand in ends. That is window.open(), waiting for the tab or in a
+/// script of it (Browser.waitForRelease), and the debugger's pause in the tab, which
+/// ends with the tab's sessions, as Chrome's does. A session message, for each of
+/// the two runs nothing else.
+pub const TabClosesTask = struct {
+    side: *BrowserSide,
+    tab: host_bridge.TabId,
+
+    pub fn post(side: *BrowserSide, tab: host_bridge.TabId) void {
+        const task = side.allocator.create(TabClosesTask) catch return;
+        task.* = .{ .side = side.retain(), .tab = tab };
+        _ = host_bridge.postSessionMessage(side.host, task, run, drop);
+    }
+
+    fn run(context: ?*anyopaque, browser: *host_bridge.Browser) void {
+        const task: *TabClosesTask = @ptrCast(@alignCast(context.?));
+        defer drop(context);
+        _ = host_bridge.endOpenWaits(browser, task.tab);
+        if (!host_bridge.standsAtBreakpoint(browser, task.tab)) return;
+        var on_it: [16]*PageSession = undefined;
+        while (true) {
+            const count = task.side.sessionsOn(task.tab, &on_it);
+            if (count == 0) return;
+            for (on_it[0..count]) |session| session.endWithBrowser();
+        }
+    }
+
+    fn drop(context: ?*anyopaque) void {
+        const task: *TabClosesTask = @ptrCast(@alignCast(context.?));
+        const side = task.side;
+        side.allocator.destroy(task);
+        side.release();
     }
 };
 

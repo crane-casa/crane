@@ -303,7 +303,7 @@ pub const Coordinates = struct {
         const point = pointer.point orelse return .{};
         const document = nodeDocument(target) orelse return .{};
         return .{
-            .client = point.minus(pointer_point.viewportOrigin(document)).pixel(),
+            .client = pointer_point.fromPage(document, point).pixel(),
             .screen = point.plus(pointer_point.screenOrigin(document)).pixel(),
             .movement = pointer.movement,
         };
@@ -385,7 +385,26 @@ fn firePointerEventOnly(target: *Instance, comptime event_type: []const u8, poin
         @import("popover.zig").lightDismiss(target, comptime std.mem.eql(u8, event_type, "pointerdown"));
         @import("dialog.zig").lightDismiss(target, pointer.point, comptime std.mem.eql(u8, event_type, "pointerdown"));
     };
+    // The middle button opens the link that it is released over, unless a listener has
+    // canceled its auxclick: in no step of HTML's, and in every browser (GitHub #1260).
+    if (comptime std.mem.eql(u8, event_type, "auxclick")) if (button == 1 and result) followLinkOf(target, event);
     return result;
+}
+
+/// Follow the hyperlink that `target` is in, if it is in one, as `event` asks.
+fn followLinkOf(target: *Instance, event: *Instance) void {
+    var current: ?*Instance = target;
+    while (current) |element| : (current = form_associated.flatParentOf(element)) {
+        if (!isHyperlink(element)) continue;
+        // A link that the user edits has none.
+        const behavior = dom.activation.of(element) orelse continue;
+        return behavior.run(element, event, target);
+    }
+}
+
+/// Whether `element` is a link, as `:any-link` has it.
+fn isHyperlink(element: *Instance) bool {
+    return dom.element_data.isHyperlink(dom.element_data.of(element) orelse return false);
 }
 
 /// HTML "fire a synthetic pointer event named click" at `target`, with the
@@ -600,11 +619,9 @@ pub const Position = struct {
     /// The position in the page's viewport, or null when the origin has no box.
     pub fn point(self: Position) ?pointer_point.Point {
         const origin = self.origin.get() orelse return null;
-        const start = if (self.from_viewport)
-            pointer_point.viewportOrigin(nodeDocument(origin) orelse return null)
-        else
-            pointer_point.centreOf(origin) orelse return null;
-        return start.plus(.{ .x = self.x, .y = self.y });
+        const from: pointer_point.Point = .{ .x = self.x, .y = self.y };
+        if (self.from_viewport) return pointer_point.toPage(nodeDocument(origin) orelse return null, from);
+        return (pointer_point.centreOf(origin) orelse return null).plus(from);
     }
 };
 
@@ -956,7 +973,7 @@ pub fn hitTest(element: *Instance, x: f64, y: f64) *Instance {
     if (form_associated.isElementNamed(element, "iframe") or form_associated.isElementNamed(element, "frame") or form_associated.isElementNamed(element, "object")) {
         if (focus.contentDocumentOf(element)) |document| {
             if (pointer_point.centreOf(element)) |centre| {
-                const at = centre.plus(.{ .x = x, .y = y }).minus(pointer_point.viewportOrigin(document));
+                const at = pointer_point.fromPage(document, centre.plus(.{ .x = x, .y = y }));
                 if (pointer_point.elementAt(document, at)) |inner| return inner;
             }
             if (interfaces.Document.get_documentElement(document) catch null) |root| return root;
@@ -967,12 +984,21 @@ pub fn hitTest(element: *Instance, x: f64, y: f64) *Instance {
     const map = imageMapOf(element) orelse return element;
     const size = imageSize(element, map);
     const point = [2]f64{ size[0] / 2 + x, size[1] / 2 + y };
+    return areaOf(map, point, size) orelse element;
+}
+
+/// The area of `map` that has `point`, which is from the corner of an image of
+/// `size`: the first in tree order whose shape has it. One that has the whole
+/// image comes after every other, wherever it stands (docs/deviations.md).
+pub fn areaOf(map: *Instance, point: [2]f64, size: [2]f64) ?*Instance {
+    var whole: ?*Instance = null;
     var node = form_associated.nextInTree(map, map, false);
     while (node) |n| : (node = form_associated.nextInTree(n, map, false)) {
-        if (!form_associated.isElementNamed(n, "area")) continue;
-        if (areaContains(n, point, size[0], size[1])) return n;
+        if (!form_associated.isElementNamed(n, "area") or !areaContains(n, point, size[0], size[1])) continue;
+        if (!std.ascii.eqlIgnoreCase(dom.image_maps.attribute(n, "shape") orelse "", "default")) return n;
+        if (whole == null) whole = n;
     }
-    return element;
+    return whole;
 }
 
 /// What of `element` is at that point: the button of a row, the rectangle of a
@@ -985,7 +1011,7 @@ fn insideAt(element: *Instance, x: f64, y: f64) ?*Instance {
     if (form_associated.isSelect(element)) return null;
     const document = nodeDocument(element) orelse return null;
     const centre = pointer_point.centreOf(element) orelse return null;
-    const at = centre.plus(.{ .x = x, .y = y }).minus(pointer_point.viewportOrigin(document));
+    const at = pointer_point.fromPage(document, centre.plus(.{ .x = x, .y = y }));
     const hit = pointer_point.elementAt(document, at) orelse return null;
     var above: ?*Instance = hit;
     while (above) |one| {
@@ -1019,10 +1045,9 @@ fn imageSize(img: *Instance, map: *Instance) [2]f64 {
     var node = form_associated.nextInTree(map, map, false);
     while (node) |n| : (node = form_associated.nextInTree(n, map, false)) {
         if (!form_associated.isElementNamed(n, "area")) continue;
-        const text = (form_associated.attributeValue(allocator, n, "coords") catch null) orelse continue;
-        defer allocator.free(text);
-        var coords: [256]f64 = undefined;
-        const count = parseCoords(text, &coords);
+        const coords = parseCoords(allocator, dom.image_maps.attribute(n, "coords") orelse continue) catch continue;
+        defer allocator.free(coords);
+        const count = coords.len;
         const shape = form_associated.attributeValue(allocator, n, "shape") catch null;
         defer if (shape) |v| allocator.free(v);
         const is_circle = if (shape) |v| std.ascii.eqlIgnoreCase(v, "circle") or std.ascii.eqlIgnoreCase(v, "circ") else false;
@@ -1048,7 +1073,7 @@ fn imageSize(img: *Instance, map: *Instance) [2]f64 {
 /// first "#". A document's from its image maps at this tree version
 /// (dom.image_maps, GitHub #624); a shadow tree's or a detached tree's by
 /// a walk of it.
-fn imageMapOf(img: *Instance) ?*Instance {
+pub fn imageMapOf(img: *Instance) ?*Instance {
     const name = dom.image_maps.hashName(dom.image_maps.attribute(img, "usemap") orelse return null) orelse return null;
     const root = form_associated.rootOf(img);
     if (root.stateAs(interfaces.Document.State) != null) {
@@ -1065,29 +1090,31 @@ fn imageMapOf(img: *Instance) ?*Instance {
     return null;
 }
 
-/// HTML "rules for parsing a list of floating-point numbers", as far as an
-/// area's coords need: numbers separated by commas, spaces or semicolons.
-fn parseCoords(text: []const u8, out: []f64) usize {
-    var count: usize = 0;
-    var it = std.mem.tokenizeAny(u8, text, ", ;\t\n\r");
-    while (it.next()) |token| {
-        if (count == out.len) break;
-        out[count] = std.fmt.parseFloat(f64, token) catch 0;
-        count += 1;
+/// HTML "rules for parsing a list of floating-point numbers", which an area's
+/// coords are. OWNED by `allocator`.
+fn parseCoords(allocator: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]f64 {
+    var numbers: std.ArrayList(f64) = .empty;
+    errdefer numbers.deinit(allocator);
+    // Steps 4 and 5.6: between two numbers is any number of delimiters.
+    var tokens = std.mem.tokenizeAny(u8, text, " \t\n\x0c\r,;");
+    while (tokens.next()) |token| {
+        // Steps 5.1 to 5.5: past the garbage before a number, and zero where
+        // there is none.
+        const number = token[std.mem.indexOfAny(u8, token, "0123456789.-") orelse token.len ..];
+        try numbers.append(allocator, dom.reflection.parseFloatingPoint(number) orelse 0);
     }
-    return count;
+    return numbers.toOwnedSlice(allocator);
 }
 
-/// Whether `area`'s shape, in an image `width` by `height`, contains `point`.
+/// Whether `area`'s shape, in an image `width` by `height`, contains `point`,
+/// which on the shape's edge it does, as in Chrome 160 and as WPT's
+/// the-area-element/support/hit-test.js has it.
 fn areaContains(area: *Instance, point: [2]f64, width: f64, height: f64) bool {
     const allocator = area.ctx.allocator;
-    const shape = (form_associated.attributeValue(allocator, area, "shape") catch null);
-    defer if (shape) |v| allocator.free(v);
-    const kind = shape orelse "rect";
-    var coords: [256]f64 = undefined;
-    const coords_text = (form_associated.attributeValue(allocator, area, "coords") catch null);
-    defer if (coords_text) |v| allocator.free(v);
-    const n = if (coords_text) |t| parseCoords(t, &coords) else 0;
+    const kind = dom.image_maps.attribute(area, "shape") orelse "rect";
+    const coords = parseCoords(allocator, dom.image_maps.attribute(area, "coords") orelse "") catch return false;
+    defer allocator.free(coords);
+    const n = coords.len;
     const px = point[0];
     const py = point[1];
     if (std.ascii.eqlIgnoreCase(kind, "default")) return px >= 0 and py >= 0 and px < width and py < height;
@@ -1108,6 +1135,8 @@ fn areaContains(area: *Instance, point: [2]f64, width: f64, height: f64) bool {
             const yi = coords[2 * i + 1];
             const xj = coords[2 * j];
             const yj = coords[2 * j + 1];
+            if ((xj - xi) * (py - yi) == (yj - yi) * (px - xi) and
+                px >= @min(xi, xj) and px <= @max(xi, xj) and py >= @min(yi, yj) and py <= @max(yi, yj)) return true;
             if ((yi > py) != (yj > py) and px < (xj - xi) * (py - yi) / (yj - yi) + xi) inside = !inside;
             j = i;
         }
@@ -1119,7 +1148,7 @@ fn areaContains(area: *Instance, point: [2]f64, width: f64, height: f64) bool {
     const right = @max(coords[0], coords[2]);
     const top = @min(coords[1], coords[3]);
     const bottom = @max(coords[1], coords[3]);
-    return px >= left and px < right and py >= top and py < bottom;
+    return px >= left and px <= right and py >= top and py <= bottom;
 }
 
 /// The button number's bit in `buttons` (UI Events: primary 1, auxiliary
@@ -1470,7 +1499,12 @@ fn pointerDownSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
 /// a Mac, wpt-results/lanes/str652/996-evidence/labels-macos.txt). On Windows the release
 /// asks: that is for its platform to say, when Crane has one (GitHub #133).
 fn asksForMenu(button: u3, modifiers: Modifiers) bool {
-    return button == 2 or (button == 0 and modifiers.ctrl and isMac(@import("platform").identity.navigator_platform.slice()));
+    return button == 2 or (button == 0 and modifiers.ctrl and commandKeyIsMeta());
+}
+
+/// Whether the platform's command key is Meta, as on a Mac, and not Control.
+pub fn commandKeyIsMeta() bool {
+    return isMac(@import("platform").identity.navigator_platform.slice());
 }
 
 fn isMac(platform: []const u8) bool {
@@ -1529,7 +1563,7 @@ fn askForMenuByKey(key_target: *Instance) void {
     if (isElement(focus.designatedFocusedArea(document))) {
         at.place(.{ .origin = Weak.of(target), .x = 0, .y = 0 });
     } else {
-        const corner = pointer_point.viewportOrigin(document).plus(.{ .x = 1, .y = 1 });
+        const corner = pointer_point.toPage(document, .{ .x = 1, .y = 1 });
         target = pointer_point.elementAt(focus.topLevelDocumentOf(document), corner) orelse key_target;
         at.place(.{ .origin = Weak.of(target), .x = corner.x, .y = corner.y, .from_viewport = true });
     }
@@ -1649,12 +1683,10 @@ const CaretStep = union(enum) {
 fn moveSelectionByKey(target: *Instance, right: bool, extend: bool, step: CaretStep) bool {
     const document = nodeDocument(target) orelse return false;
     const selection = (interfaces.Document.call_getSelection(document) catch return false) orelse return false;
-    if ((interfaces.Selection.get_rangeCount(selection) catch 0) == 0) return false;
-    const was_collapsed = interfaces.Selection.get_isCollapsed(selection) catch false;
-    const caret_node = interfaces.Selection.get_focusNode(selection) catch null;
-    const caret_offset = interfaces.Selection.get_focusOffset(selection) catch 0;
+    const before = dom.selection.endsOf(selection) orelse return false;
     const page = modifySelection(selection, extend, right, step);
-    const is_collapsed = interfaces.Selection.get_isCollapsed(selection) catch true;
+    const after = dom.selection.endsOf(selection);
+    const is_collapsed = if (after) |ends| ends.isCollapsed() else true;
     // Extending a caret into a range starts a selection: the Selection API's
     // selectstart, at the caret's container, and a cancelled one leaves the
     // caret where it was. Only when the extension moved something: Blink's
@@ -1662,15 +1694,12 @@ fn moveSelectionByKey(target: *Instance, right: bool, extend: bool, step: CaretS
     // it did not move, then DispatchSelectStart at the extent's container
     // (selection/onselectstart-on-key-in-contenteditable.html: no
     // selectstart at the host's start or end).
-    if (extend and was_collapsed and !is_collapsed) {
-        const node = caret_node orelse return false;
-        interfaces.Selection.call_collapse(selection, node, .passed(caret_offset)) catch return false;
-        if (!@import("execcommand/root.zig").fireSelectStart(node)) return true;
-        if ((interfaces.Selection.get_rangeCount(selection) catch 0) == 0) return true;
+    if (extend and before.isCollapsed() and !is_collapsed) {
+        dom.selection.collapse(selection, before.focus.node, before.focus.offset) catch return false;
+        if (!@import("execcommand/root.zig").fireSelectStart(before.focus.node)) return true;
+        if (dom.selection.endsOf(selection) == null) return true;
         _ = modifySelection(selection, extend, right, step);
-    } else if (is_collapsed == was_collapsed and (interfaces.Selection.get_focusNode(selection) catch null) == caret_node and (interfaces.Selection.get_focusOffset(selection) catch 0) == caret_offset) {
-        return false;
-    }
+    } else if (after) |ends| if (is_collapsed == before.isCollapsed() and std.meta.eql(ends.focus, before.focus)) return false;
     if (!extend and page != 0) caret_view.goAlong(document, page);
     caret_view.moved(document);
     return true;
@@ -1678,19 +1707,13 @@ fn moveSelectionByKey(target: *Instance, right: bool, extend: bool, step: CaretS
 
 /// How far down a page took the caret.
 fn modifySelection(selection: *Instance, extend: bool, right: bool, step: CaretStep) f64 {
-    const Opt = webidl.Opt(runtime.DOMString);
     switch (step) {
-        .by => |granularity| interfaces.Selection.call_modify(
-            selection,
-            Opt.passed(runtime.DOMString.initInterned(if (extend) "extend" else "move")),
-            Opt.passed(runtime.DOMString.initInterned(if (right) "right" else "left")),
-            Opt.passed(runtime.DOMString.initInterned(granularity)),
-        ) catch {},
+        .by => |granularity| dom.selection.modify(selection, extend, right, granularity) catch {},
         .page => |by| {
             var from = dom.selection.caretOf(selection) orelse return 0;
             // From the end of what is selected that the key goes to, as in a text area.
-            if (!extend and !(interfaces.Selection.get_isCollapsed(selection) catch true)) {
-                const range = interfaces.Selection.call_getRangeAt(selection, 0) catch return 0;
+            if (!extend and !dom.selection.isCollapsed(selection)) {
+                const range = dom.selection.rangeOf(selection) orelse return 0;
                 const ends = dom.range_boundaries.of(range) orelse return 0;
                 from = .{ .position = if (right) .{ .node = ends.end_container, .offset = ends.end_offset } else .{ .node = ends.start_container, .offset = ends.start_offset } };
             }
@@ -2813,8 +2836,8 @@ fn runInField(keyboard: *Keyboard, target: *Instance, kind: TextControl, command
         .move_to_line_edge => moveTextControlByLines(keyboard, target, if (command.forward) .line_end else .line_start, command.extend),
         .move_to_text_edge => moveTextControlByLines(keyboard, target, if (command.forward) .text_end else .text_start, command.extend),
         .select_all => selectWholeField(target),
-        .delete_character => if (isMutable(target)) deleteContent(target, kind, if (command.forward) .forward else .backward),
-        .delete_word => if (isMutable(target)) deleteContent(target, kind, if (command.forward) .word_forward else .word_backward),
+        .delete_character => if (isMutable(target)) deleteContent(target, kind, if (command.forward) .forward else .backward, .user),
+        .delete_word => if (isMutable(target)) deleteContent(target, kind, if (command.forward) .word_forward else .word_backward, .user),
         .undo, .redo, .copy, .cut, .paste => invariant.fail(@src(), "the history's and the clipboard's returned above"),
     }
     return true;
@@ -3091,13 +3114,13 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
             // "\r" - never the character "\r" typed: a textarea gets its
             // line break, an input nothing (Blink: the key binding's
             // InsertNewline command, never InsertText of the key's text).
-            if (form_associated.isTextArea(target)) insertText(target, kind, "\n", "insertLineBreak");
+            if (form_associated.isTextArea(target)) insertText(target, kind, "\n", "insertLineBreak", .user);
         } else if (key.text) |text| {
-            if (!modifiers.ctrl and !modifiers.meta) insertText(target, kind, text, "insertText");
+            if (!modifiers.ctrl and !modifiers.meta) insertText(target, kind, text, "insertText", .user);
         } else if (isKey(key, "Backspace") or isKey(key, "Delete")) {
             const forward = isKey(key, "Delete");
             const by_word = (modifiers.ctrl or modifiers.alt) and hasWordModifier(target, modifiers);
-            deleteContent(target, kind, if (by_word) (if (forward) .word_forward else .word_backward) else if (forward) .forward else .backward);
+            deleteContent(target, kind, if (by_word) (if (forward) .word_forward else .word_backward) else if (forward) .forward else .backward, .user);
         }
         return;
     }
@@ -3257,7 +3280,7 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         return;
     }
     // A link: Enter follows it.
-    if (form_associated.isElementNamed(target, "a") and form_associated.hasAttribute(target, "href") and isKey(key, "Enter")) {
+    if (isKey(key, "Enter") and isHyperlink(target)) {
         fireSyntheticClick(target, modifiers);
         return;
     }
@@ -3885,13 +3908,29 @@ fn fireInputEvent(target: *Instance, comptime event_type: []const u8, input_type
     return dispatch(target, event);
 }
 
-/// The user types `text` into `target`: beforeinput, then (unless it was
-/// cancelled) the text replaces the selection - cut to the control's
-/// maxlength - and input fires.
-fn insertText(target: *Instance, kind: TextControl, text_in: []const u8, input_type: []const u8) void {
-    if (!fireInputEvent(target, "beforeinput", input_type, if (carriesData(input_type)) text_in else null)) return;
-    if (!isConnected(target)) return;
+/// Whose edit it is: the user's - a client's for them too - or a script's
+/// (execCommand). The page is asked about the user's before it is made
+/// (beforeinput, and the legacy textInput for what is inserted), and hears of
+/// its own when it is, by its input event alone: as in an editing host, and in
+/// all three browsers (GitHub #1362).
+const By = enum { user, script };
+
+/// The user types `text` into `target`: beforeinput and the legacy
+/// textInput, then (unless one was cancelled) the text replaces the
+/// selection - cut to the control's maxlength - and input fires.
+fn insertText(target: *Instance, kind: TextControl, text_in: []const u8, input_type: []const u8, by: By) void {
+    if (by == .user) {
+        if (!fireInputEvent(target, "beforeinput", input_type, if (carriesData(input_type)) text_in else null)) return;
+        if (!isConnected(target)) return;
+        if (!@import("text_input_event.zig").fire(target, text_in) or !isConnected(target)) return;
+    }
     var text = text_in;
+    var one_line: std.ArrayList(u8) = .empty;
+    defer one_line.deinit(target.ctx.allocator);
+    if (std.mem.indexOfAny(u8, text, "\r\n") != null and !form_associated.isTextArea(target)) {
+        inOneLine(target.ctx.allocator, text, &one_line) catch return;
+        text = one_line.items;
+    }
     var value = getValue(target) orelse return;
     defer value.deinit(target.ctx.allocator);
     const current = value.asSlice();
@@ -3899,6 +3938,8 @@ fn insertText(target: *Instance, kind: TextControl, text_in: []const u8, input_t
         const length = form_associated.utf16Length(current);
         break :blk .{ length, length };
     };
+    // Nothing but line breaks, and nothing that they would take the place of.
+    if (text.len == 0 and selection[0] == selection[1]) return;
     // A number input takes only what keeps it a number in the making.
     var filtered: std.ArrayList(u8) = .empty;
     defer filtered.deinit(target.ctx.allocator);
@@ -3919,6 +3960,26 @@ fn insertText(target: *Instance, kind: TextControl, text_in: []const u8, input_t
     const types = std.mem.eql(u8, input_type, "insertText") or std.mem.eql(u8, input_type, "insertLineBreak");
     if (!editField(target, kind, current, selection, text, if (types) .types else .apart)) return;
     _ = fireInputEvent(target, "input", input_type, if (carriesData(input_type)) text else null);
+}
+
+/// `text`, put into an input, as `out`: a line break is a space, CR LF as one,
+/// and those at the end are left out.
+///
+/// The browser prepares what the user puts in before the value sanitization
+/// algorithm of an input sees it, which strips newlines (HTML 4.10.5.1.2: what
+/// script that sets `value` gets): the words at the ends of two lines would
+/// become one. All three do this: Blink and WebKit in TextFieldInputType::
+/// HandleBeforeTextInsertedEvent, Gecko in TextEditor::
+/// HandleNewLinesInStringForSingleLineEditor (editor.singleLine.pasteNewlines
+/// is 2). (GitHub #1361, [ruling cmds1-19].)
+fn inOneLine(allocator: std.mem.Allocator, text: []const u8, out: *std.ArrayList(u8)) error{OutOfMemory}!void {
+    const kept = std.mem.trimEnd(u8, text, "\r\n");
+    try out.ensureTotalCapacity(allocator, kept.len);
+    for (kept, 0..) |byte, i| switch (byte) {
+        '\r' => if (kept[i + 1] != '\n') out.appendAssumeCapacity(' '),
+        '\n' => out.appendAssumeCapacity(' '),
+        else => out.appendAssumeCapacity(byte),
+    };
 }
 
 /// The user's edit of `target`, whose text is `current`: `text` takes the place of what is in
@@ -4034,7 +4095,7 @@ pub fn isMutableTextControl(element: *Instance) bool {
 pub fn pasteIntoTextControl(control: *Instance, text: []const u8) void {
     const kind = textControlKind(control);
     if (kind == .none or !isMutable(control)) return;
-    insertText(control, kind, text, "insertFromPaste");
+    insertText(control, kind, text, "insertFromPaste", .user);
 }
 
 /// HTML 6.11.5 step 4's drop default action into the text control
@@ -4050,7 +4111,7 @@ pub fn dropIntoTextControl(control: *Instance, text: []const u8) void {
         const end: u32 = @intCast(form_associated.utf16Length(value.asSlice()));
         dom.form_controls.setEditorSelection(control, .{ .start = end, .end = end, .backward = false });
     }
-    insertText(control, kind, text, "insertFromDrop");
+    insertText(control, kind, text, "insertFromDrop", .user);
 }
 
 /// HTML 6.11.5 step 10: a drag began, so the pointer's event stream is
@@ -4098,12 +4159,12 @@ pub fn releaseButtons(pointer: *Pointer, buttons: u16) void {
 pub fn deleteByCut(control: *Instance) void {
     const kind = textControlKind(control);
     if (kind == .none or !isMutable(control)) return;
-    deleteContent(control, kind, .cut);
+    deleteContent(control, kind, .cut, .user);
 }
 
 /// execCommand("insertText" / "insertHTML") while `document`'s focused area
 /// is a text control: the text goes into the control at its selection, as
-/// typed text does (beforeinput, the maxlength cut, input). The Editing spec's
+/// typed text does (the maxlength cut, input). The Editing spec's
 /// commands act on editing hosts and do not cover text controls; Chrome and
 /// Safari run these two in the control's own editor (Blink's inner editor in
 /// the control's UA shadow tree, WebKit's the same):
@@ -4111,11 +4172,32 @@ pub fn deleteByCut(control: *Instance) void {
 /// Null when no mutable text control is focused (the editing-host path then
 /// runs); otherwise whether the command ran.
 pub fn execInsertIntoTextControl(document: *Instance, text: []const u8, input_type: []const u8) ?bool {
+    return insertIntoFocusedControl(document, text, input_type, .script);
+}
+
+/// The user puts `text` into the text control that has the focus with no key
+/// for it, as a client does for them (CDP Input.insertText). Null and the
+/// answer as `execInsertIntoTextControl`'s.
+pub fn insertIntoTextControl(document: *Instance, text: []const u8) ?bool {
+    return insertIntoFocusedControl(document, text, "insertText", .user);
+}
+
+fn insertIntoFocusedControl(document: *Instance, text: []const u8, input_type: []const u8, by: By) ?bool {
     const focused = focusedTextControlOf(document) orelse return null;
     const kind = textControlKind(focused);
     if (!isMutable(focused)) return false;
-    // A text control holds no line breaks but a textarea's.
-    insertText(focused, kind, text, input_type);
+    insertText(focused, kind, text, input_type, by);
+    return true;
+}
+
+/// execCommand("insertLineBreak") or ("insertParagraph") with a text control
+/// focused: a text area's line is broken, and an input has none, where the
+/// command has run all the same, as in Chrome. Null as for
+/// `execInsertIntoTextControl`.
+pub fn execBreakLineInTextControl(document: *Instance, input_type: []const u8) ?bool {
+    const focused = focusedTextControlOf(document) orelse return null;
+    if (!isMutable(focused)) return false;
+    if (form_associated.isTextArea(focused)) insertText(focused, textControlKind(focused), "\n", input_type, .script);
     return true;
 }
 
@@ -4128,7 +4210,7 @@ pub fn execInsertIntoTextControl(document: *Instance, text: []const u8, input_ty
 pub fn execDeleteInTextControl(document: *Instance, forward: bool) ?bool {
     const focused = focusedTextControlOf(document) orelse return null;
     if (!isMutable(focused)) return false;
-    deleteContent(focused, textControlKind(focused), if (forward) .forward else .backward);
+    deleteContent(focused, textControlKind(focused), if (forward) .forward else .backward, .script);
     return true;
 }
 
@@ -4277,7 +4359,7 @@ fn deletedUnits(value: []const u8, offset: u32, direction: DeleteDirection) u32 
 
 /// Backspace (backward) or Delete (forward): the selection, or the code
 /// point, or the word, before (after) the caret.
-fn deleteContent(target: *Instance, kind: TextControl, direction: DeleteDirection) void {
+fn deleteContent(target: *Instance, kind: TextControl, direction: DeleteDirection, by: By) void {
     const input_type = switch (direction) {
         .backward => "deleteContentBackward",
         .forward => "deleteContentForward",
@@ -4296,8 +4378,10 @@ fn deleteContent(target: *Instance, kind: TextControl, direction: DeleteDirectio
         if (units == 0) return;
         if (direction == .backward or direction == .word_backward) range[0] -= units else range[1] += units;
     }
-    if (!fireInputEvent(target, "beforeinput", input_type, null)) return;
-    if (!isConnected(target)) return;
+    if (by == .user) {
+        if (!fireInputEvent(target, "beforeinput", input_type, null)) return;
+        if (!isConnected(target)) return;
+    }
     // A beforeinput listener may replace the value. Keep the pending
     // deletion range, as the previous setRangeText path did, but apply it
     // to the live editor text with both endpoints clamped (HTML 4.10.20,
@@ -4342,10 +4426,21 @@ fn moveSelection(select: *Instance, direction: focus.Direction) void {
 }
 
 test "an area's coords parse as a list of numbers" {
-    var coords: [8]f64 = undefined;
-    try std.testing.expectEqual(@as(usize, 4), parseCoords("0,0, 50 ;50", &coords));
-    try std.testing.expectEqual(@as(f64, 50), coords[3]);
-    try std.testing.expectEqual(@as(usize, 0), parseCoords("", &coords));
+    // As in WPT the-area-element/area-coords.html.
+    const cases = [_]struct { []const u8, []const f64 }{
+        .{ "0,0, 50 ;50", &.{ 0, 0, 50, 50 } },
+        .{ "", &.{} },
+        .{ ",, ;", &.{} },
+        .{ "2\x0c2\r\n10\t10", &.{ 2, 2, 10, 10 } },
+        // A line tabulation is no delimiter, and ends the number.
+        .{ "2\x0b2,3", &.{ 2, 3 } },
+        .{ "='2a2b20,-3.5px,.4,1e1' abc,%7%", &.{ 2, -3.5, 0.4, 10, 0, 7 } },
+    };
+    for (cases) |case| {
+        const coords = try parseCoords(std.testing.allocator, case[0]);
+        defer std.testing.allocator.free(coords);
+        try std.testing.expectEqualSlices(f64, case[1], coords);
+    }
 }
 
 test "button bits follow UI Events' buttons" {

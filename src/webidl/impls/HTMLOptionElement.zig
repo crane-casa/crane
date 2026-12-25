@@ -239,8 +239,12 @@ fn resetSelect(select: *runtime.Instance) void {
         fn visit(self: *@This(), option: *runtime.Instance) !void {
             // Reset step 2: removing the override restores the selected
             // attribute and clears dirtiness and insertion settledness.
+            const was = ownSelectedness(option);
+            const selected = hasAttr(option, "selected");
             forget(option);
-            if (hasAttr(option, "selected")) {
+            // The styles that ask for :checked hear of it, as in `writeSelection`.
+            if (was != selected) dom.style.dynamicStateChanged(option);
+            if (selected) {
                 // Selectedness setting step 5.1: the last selected option
                 // wins in a single select, including a disabled one.
                 if (!self.multiple) if (self.last) |previous|

@@ -445,7 +445,7 @@ pub fn installHooks() void {
     });
     // A hyperlink's or form's target that names no frame: the popups this
     // window keeps, or a new one (the rules for choosing a navigable).
-    @import("dom").auxiliary_navigables.installTopLevelChooser(.{ .choose = &chooseTopLevelTraversable });
+    @import("dom").auxiliary_navigables.installTopLevelChooser(.{ .choose = &chooseTopLevelTraversable, .open_for_user = &openTabForUser });
     // The user activation algorithms (src/html/user_activation.zig) keep a
     // window's activation timestamps here, on its Browser's clock.
     @import("dom").user_activation_state.install(.{ .get = &userActivationTimestamps, .set = &setUserActivationTimestamps, .now = &userActivationNow, .input_depth = &userInputDepth, .set_input_depth = &setUserInputDepth });
@@ -2302,12 +2302,14 @@ fn checkTopLevelSize(instance: *runtime.Instance, internal: *InternalState, size
 /// renderer each time (html.layout_reads on the parent document), never
 /// kept: the parent's next layout moves it, and the child's layout input
 /// revision reads innerWidth and innerHeight, so the child is laid out again
-/// when its container resizes. The default size the Window was
-/// made with (1024x768) for a Window with no container (a top-level one
-/// whose viewport is not known) and for a container with no box - a
-/// display:none iframe, a parent laid out by no renderer: the browsers give
-/// such a frame a 0x0 viewport, which no layout here needs yet, and the
-/// ruling keeps the default.
+/// when its container resizes. 0 by 0 where that has no box - `display:
+/// none`, or so is the frame around it: "zero if there is no viewport" (GitHub
+/// #787). Firefox says so too, and Chrome and Safari of a frame that was never
+/// seen; of one that was they have the size that it had, which nobody may have
+/// asked for here, and an answer that is of who asked before is none. The
+/// default size the Window was made with (1024x768) for a Window with no
+/// container (a top-level one whose viewport is not known) and for a container
+/// that no renderer lays out.
 fn childViewport(instance: *runtime.Instance, internal: *InternalState) [2]i32 {
     const default: [2]i32 = .{ internal.inner_width, internal.inner_height };
     // A top-level context has no container (BrowsingContext.container):
@@ -2316,11 +2318,12 @@ fn childViewport(instance: *runtime.Instance, internal: *InternalState) [2]i32 {
     // #685): a geometry read asks them on every read.
     if (internal.browsing_context.parent == null) return default;
     const container = containerOf(instance) orelse return default;
-    const size = switch (containerRead(container)) {
+    const size = switch (containerRead(instance, container)) {
         .size => |size| size,
-        .none => default,
-        // Not known (out of memory part way): the default, as with no box,
-        // and nothing recorded for the resize steps.
+        .none => .{ 0, 0 },
+        .unplaced => default,
+        // Not known (out of memory part way): the default, as with no
+        // renderer, and nothing recorded for the resize steps.
         .unknown => return default,
     };
     // Every read of the child's viewport records the resize steps' baseline
@@ -2333,16 +2336,31 @@ fn childViewport(instance: *runtime.Instance, internal: *InternalState) [2]i32 {
     return size;
 }
 
-/// What a child navigable's container answers for its viewport: its
-/// content box's size; `.none` for a container with no box (the default
-/// size, above); `.unknown` when the box could not be read (html.layout_
-/// reads.BoxRead.unknown: its layout ran out of memory part way).
-const ContainerRead = union(enum) { size: [2]i32, none, unknown };
+/// What the container of `window`, a child navigable's, answers for its viewport:
+/// `.unplaced` is the default size, above, and `.unknown` a box that could not be
+/// read (html.layout_reads.BoxRead.unknown: its layout ran out of memory part way).
+///
+/// Once in a read, whoever asks in it: each of the questions here has the document
+/// of the container laid out for its own window, which asks the container of that
+/// (dom.frame_reads; GitHub #1373).
+fn containerRead(window: *runtime.Instance, container: *runtime.Instance) Viewport {
+    const read: @import("dom").frame_reads.Read = .begin(window);
+    defer read.end();
+    if (read.viewport()) |known| return known;
+    const found = readContainer(container);
+    read.keepViewport(found);
+    return found;
+}
 
-fn containerRead(container: *runtime.Instance) ContainerRead {
+const Viewport = @import("dom").frame_reads.Viewport;
+
+fn readContainer(container: *runtime.Instance) Viewport {
     const layout_reads = @import("html").layout_reads;
+    // In a document that has no boxes itself: no layout is made to say so.
+    const document = (interfaces.Node.get_ownerDocument(container) catch null) orelse return .none;
+    if (!@import("dom").style.documentHasBoxes(document)) return .none;
     const box = layout_reads.contentBox(container) orelse switch (layout_reads.readLayoutBox(container)) {
-        .none => return .none,
+        .none => return if (layout_reads.isUnplaced(container)) .unplaced else .none,
         .unknown => return .unknown,
         // The memory for it was there this time.
         .box => layout_reads.contentBox(container) orelse return .unknown,
@@ -2405,14 +2423,21 @@ fn resizeStep(document: *runtime.Instance, frame: @import("dom").update_the_rend
 /// what was seen: the viewport did not change, its read failed ([ruling
 /// lazy635-20]). Taken as "no box", the default size would fire a resize,
 /// and the next read a second one back.
+///
+/// One with no box keeps it too: a frame that is hidden hears of no size, nor when
+/// it is seen again as large as it was (Chrome, Firefox and Safari; HTML 8.1.7.3
+/// updates the rendering of what is on screen). One that is not seen yet has 0 by 0
+/// to begin with, and hears of the first size it gets (Chrome; Firefox does not
+/// say it).
 fn resizeViewport(window: *runtime.Instance, internal: *InternalState, heard: bool) ?[2]i32 {
     if (topLevelViewport(internal)) |viewport| return .{ viewport.width, viewport.height };
     const default: [2]i32 = .{ internal.inner_width, internal.inner_height };
     const container = containerOf(window) orelse return default;
     if (!heard and !@import("html").layout_reads.documentLaidOut(container)) return null;
-    return switch (containerRead(container)) {
+    return switch (containerRead(window, container)) {
         .size => |size| size,
-        .none => default,
+        .none => if (internal.resize_seen == null) .{ 0, 0 } else null,
+        .unplaced => default,
         .unknown => null,
     };
 }
@@ -4116,7 +4141,7 @@ fn invokeIdleCallback(realm: runtime.Context, callback: engine.CallbackFunction,
     const generation = runtime.SlabAllocator.generationOf(deadline_arg);
     defer runtime.Instance.releaseIfUnwrapped(deadline_arg, generation);
     const returned = callbacks.call.IdleRequestCallback.invoke(realm, &callback, .undefined, .{ .deadline = deadline_arg }, .{
-        .report = .{ .report = reportIdleCallbackException, .host = realm },
+        .report = @import("html").report_exception.realmReporter(realm),
     }, realm.allocator) catch |err| {
         log.debug("an idle callback was not invoked: {}", .{err});
         return;
@@ -4125,25 +4150,6 @@ fn invokeIdleCallback(realm: runtime.Context, callback: engine.CallbackFunction,
         .normal => |held| held.release(realm.allocator),
         .throw => |thrown| thrown.release(),
     }
-}
-
-/// HTML "report an exception" for the global of the realm the engine names -
-/// the callback's associated realm - or else the idle callback's window's
-/// (`host`).
-fn reportIdleCallbackException(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
-    const window_realm: runtime.Context = @ptrCast(@alignCast(host orelse return));
-    const realm = info.realm orelse window_realm;
-    const record = realm.getRealm() orelse return;
-    const global: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return));
-    const extracted: runtime.ErrorInfo = .{
-        .message = info.message,
-        .filename = info.filename,
-        .lineno = info.lineno,
-        .colno = info.colno,
-        .error_value = if (info.error_value == .undefined) null else info.error_value,
-        .muted = info.muted,
-    };
-    _ = @import("html").report_exception.reportErrorInfo(global, &extracted, .{});
 }
 
 /// Window's unloading document cleanup step (dom.unloading_cleanup): the
@@ -4530,7 +4536,7 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
             // exceptionsEnabled set to true."
             if (url_record) |u| {
                 if (found.integration) |integration| {
-                    integration.navigate(u, .{ .source_document = @ptrCast(source_document), .referrer_policy = referrer_policy });
+                    integration.navigate(u, .{ .source_document = @ptrCast(source_document), .referrer_policy = referrer_policy, .reason = .window_open });
                 } else {
                     const host_document = interfaces.Window.get_document(found.window) catch return null;
                     // A host has no integration. _self takes its existing
@@ -4580,7 +4586,7 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
     const is_popup = window_features.popup and !new_noopener;
     // Its first navigation goes to urlRecord (step 15.3: about:blank when
     // null), which the host hears with the traversable made (GitHub #535).
-    const created = try newTopLevelTraversable(instance, new_target, new_noopener, is_popup, this, url_record orelse "about:blank") orelse return null;
+    const created = try newTopLevelTraversable(instance, new_target, if (new_noopener) .noopener else .opener, is_popup, this, url_record orelse "about:blank") orelse return null;
     const integration = created.integration;
     // Step 15.2: "Set up browsing context features for targetNavigable's
     // active browsing context given tokenizedFeatures" - the window's
@@ -4607,6 +4613,23 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
         }
     }
 
+    // Not a spec step (GitHub #1245, [ruling cmds1-11]): a DevTools client that
+    // asks for it has every new tab first (waitForDebuggerOnStart), and open()
+    // returns once the client lets this one go, as in Chrome 160 - Playwright's
+    // and Puppeteer's scripts, functions and headers are for the opener's next
+    // line already. Its messages alone run meanwhile. A noopener window, which
+    // open() gives nobody, waits by itself.
+    if (!new_noopener) if (integration.browsing_context) |bc| if (html_core.navigation.observer.holds(bc.navigables, bc.id) != .none) {
+        // They may run script, which may take each of these away.
+        const used = [_]*runtime.Instance{ created.window, this, instance, source_document };
+        var generations: [used.len]u64 = undefined;
+        for (used, &generations) |one, *generation| generation.* = runtime.SlabAllocator.generationOf(one);
+        const list = bc.navigables.?;
+        const id = bc.id;
+        html_core.navigation.observer.waitWhileHeld(list, id, internal.browsing_context.getTop().id);
+        for (used, generations) |one, generation| if (runtime.SlabAllocator.generationOf(one) != generation) return null;
+        if (list.byId(id) != bc or bc.is_closed) return created.window;
+    };
     // Steps 15.3-15.5: navigate it, unless the URL is about:blank - the
     // initial document it already has. "Navigate" fetches in parallel and
     // commits in a later task, so open() returns the window before its page
@@ -4629,17 +4652,13 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
                 if (!@import("dom").history_traversal.isInstalled()) _ = get_history(created.window) catch {};
                 @import("dom").history_traversal.urlAndHistoryUpdate(created.window, u, null, .replace);
             }
-        } else integration.navigate(u, .{ .source_document = @ptrCast(source_document), .referrer_policy = referrer_policy, .has_transient_activation = source_activated });
+        } else integration.navigate(u, .{ .source_document = @ptrCast(source_document), .referrer_policy = referrer_policy, .has_transient_activation = source_activated, .reason = .window_open });
     }
     // The document that it stays at completes its load before open() returns,
-    // as a frame's does (Document's lifecycleLoadInitialAboutBlank, the
-    // stated deviation). A host's script may listen, and close the window.
+    // as a frame's does. A host's script may listen, and close the window.
     if (stays) {
         const generation = runtime.SlabAllocator.generationOf(created.window);
-        const document_lifecycle = @import("dom").document_lifecycle;
-        if (interfaces.Window.get_document(created.window)) |document| {
-            if (document_lifecycle.loadInitialAboutBlank(document)) document_lifecycle.showInitialAboutBlank(document);
-        } else |_| {}
+        @import("dom").auxiliary_navigables.stay(integration);
         if (runtime.SlabAllocator.generationOf(created.window) != generation) return null;
     }
 
@@ -4698,17 +4717,18 @@ fn popupByName(window: *runtime.Instance, name: []const u8) ?NamedPopup {
 
 /// "The rules for choosing a navigable" step 8 for `window`'s navigable (the
 /// currentNavigable): "creating a new top-level traversable" - given
-/// `window`'s browsing context as the opener, or given null with noopener -
+/// `window`'s browsing context as the opener, or given null but for `.opener` -
 /// its target name `target` unless that is "_blank", showing its initial
 /// about:blank document. The popup is its Browser's (dom.auxiliary_navigables
 /// .Popups), never `window`'s: nothing about the opener's lifetime ends it.
 /// The machinery is HTMLIFrameElement's (dom.auxiliary_navigables).
 /// `first_url` is where its first navigation goes, for the navigation
 /// observer (dom.auxiliary_navigables.create). Null when none can be made.
-fn newTopLevelTraversable(window: *runtime.Instance, target: []const u8, noopener: bool, is_popup: bool, current_window: *runtime.Instance, first_url: []const u8) error{OutOfMemory}!?struct { integration: *html_core.IFrameIntegration, window: *runtime.Instance } {
+fn newTopLevelTraversable(window: *runtime.Instance, target: []const u8, opening: @import("dom").auxiliary_navigables.Opening, is_popup: bool, current_window: *runtime.Instance, first_url: []const u8) error{OutOfMemory}!?struct { integration: *html_core.IFrameIntegration, window: *runtime.Instance } {
     const internal = getInternal(window) orelse return null;
     const allocator = internal.allocator;
     const auxiliary_navigables = @import("dom").auxiliary_navigables;
+    const noopener = opening != .opener;
     // Step 3's sandboxingFlagSet: the current navigable's active document's.
     // Step 9: "If sandboxingFlagSet's sandbox propagates to auxiliary
     // browsing contexts flag is set, then all the flags that are set in
@@ -4730,7 +4750,7 @@ fn newTopLevelTraversable(window: *runtime.Instance, target: []const u8, noopene
     // creator (step 8.7: "given null"): a new policy container - but its
     // opener's origin still (HTMLIFrameElement.createAuxiliaryNavigable says
     // why).
-    const created = auxiliary_navigables.create(allocator, @ptrCast(internal.browsing_context), is_popup, popup_flags, noopener, first_url) orelse return null;
+    const created = auxiliary_navigables.create(allocator, @ptrCast(internal.browsing_context), is_popup, popup_flags, opening, first_url) orelse return null;
     const integration: *html_core.IFrameIntegration = @ptrCast(@alignCast(created.integration));
     const scope = window.ctx.browserScope() orelse {
         integration.deinit();
@@ -4857,7 +4877,14 @@ fn chooseTopLevelTraversable(current_window: *runtime.Instance, target: []const 
     // no features; its user gesture is the window's transient activation.
     notifyWindowOpen(current_window, url, if (coop_noopener) "_blank" else target, .{}, false, noopener or coop_noopener, @import("html").user_activation.hasTransientActivation(current_window));
     if (sandboxingFlagsOfWindow(current_window).auxiliary_navigation) return null;
-    const created = (newTopLevelTraversable(current_window, if (coop_noopener) "_blank" else target, noopener or coop_noopener, false, current_window, url) catch null) orelse return null;
+    const created = (newTopLevelTraversable(current_window, if (coop_noopener) "_blank" else target, if (noopener or coop_noopener) .noopener else .opener, false, current_window, url) catch null) orelse return null;
+    return .{ .integration = @ptrCast(created.integration), .window = created.window };
+}
+
+/// dom.auxiliary_navigables `openForUser`.
+fn openTabForUser(window: *runtime.Instance, url: []const u8) ?@import("dom").auxiliary_navigables.Chosen {
+    if (sandboxingFlagsOfWindow(window).auxiliary_navigation) return null;
+    const created = (newTopLevelTraversable(window, "_blank", .user, false, window, url) catch null) orelse return null;
     return .{ .integration = @ptrCast(created.integration), .window = created.window };
 }
 

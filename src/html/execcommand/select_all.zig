@@ -32,6 +32,7 @@
 
 const std = @import("std");
 const runtime = @import("runtime");
+const dom = @import("dom");
 const interfaces = @import("interfaces");
 const common = @import("common.zig");
 
@@ -64,7 +65,7 @@ pub fn target(edit: *Edit) !?*Instance {
 pub fn action(edit: *Edit) !bool {
     if (try target(edit)) |t| {
         // Step 3.
-        try interfaces.Selection.call_selectAllChildren(edit.selection, t);
+        try dom.selection.selectChildren(edit.selection, t);
     } else {
         // Step 2.
         try interfaces.Selection.call_removeAllRanges(edit.selection);

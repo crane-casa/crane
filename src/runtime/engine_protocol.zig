@@ -230,7 +230,15 @@ pub const ErrorInfo = struct {
     /// script threw sets it for all that a muted script's own run throws
     /// (ClassicScriptOptions.muted_errors): the safe answer.
     muted: bool = false,
+    /// The engine's own record of the throw, which the host's report hands to
+    /// `inspectorExceptionThrown`. Null where the information is of a value
+    /// and not of a throw (`extractErrorInformation`), and from an engine
+    /// that keeps none.
+    thrown_at: ?*const ThrowSite = null,
 };
+
+/// Where an exception was thrown, as the engine keeps it (`ErrorInfo.thrown_at`).
+pub const ThrowSite = runtime.ThrowSite;
 
 /// A script's position: where `runningScriptLocation` finds the running
 /// script.
@@ -1113,6 +1121,16 @@ pub const HTMLConstructorHooks = struct {
     /// before `resolve`: HostHooks.htmlConstructor). Runs no script and
     /// leaves nothing pending. Errors: `error.TypeError` (step 13), and as `resolve`'s.
     finish: *const fn (host: ?*anyopaque, realm: Context, resolution: HTMLConstructorResolution, interface: []const u8) Error!HTMLConstructed,
+    /// Steps 2-9 at once, for a call whose every answer the host has already:
+    /// `new_target`, BORROWED for the call, is a class that `constructsPlainly`
+    /// in its realm - so step 1 finds nothing, and steps 10-11 found what the
+    /// class's `prototype` always is - and `realm`'s document has made an
+    /// element of its definition before, an autonomous custom element's, with
+    /// no construction of the class under way. The new element, held as
+    /// `HTMLConstructed.created` is. Null, with nothing done, for any other
+    /// call: `resolve` and `finish` are asked. Runs no script, leaves nothing
+    /// pending and starts no collection. Not installed: they always are.
+    another: ?*const fn (host: ?*anyopaque, realm: Context, new_target: JSValue, interface: *const runtime.VTable) ?*Instance = null,
 };
 
 /// What HTMLConstructorHooks.resolve decided (steps 2-8), handed back to
@@ -2422,6 +2440,11 @@ pub const InspectorExceptionDetails = struct {
     /// rejected returned, as Blink's PromiseRejectHandler captures its
     /// SourceLocation. An Error exception's own stack still wins. BORROWED.
     stack: ?*const InspectorStack = null,
+    /// The engine's own record of the throw (`ErrorInfo.thrown_at`): the
+    /// script that threw, without which a client is not shown the value -
+    /// it may be one of another origin - and the stack of a value that has
+    /// none itself. BORROWED.
+    thrown_at: ?*const ThrowSite = null,
 };
 
 /// A JavaScript stack as the agent's inspector captured it

@@ -259,6 +259,11 @@ pub const Navigables = struct {
     /// document's Window and tab on every geometry read (dom.layout_source;
     /// GitHub #585). The window agent thread's, as the rest of the list.
     layout_inputs: u64 = 0,
+    /// How many of the moves of `layout_inputs` were another active Window of a navigable's (`BrowsingContext.setActiveWindow`): what
+    /// the styles of its own documents compare, and an input of no document's boxes, which have the size of their Window by value. A
+    /// layout reads the others alone (dom.layout_source `pulledFrom`; GitHub #1319). Of every navigable's, whether it has a parent or
+    /// not: a script that takes the frame around its own out of the page may give its frame another document after that.
+    active_windows: u64 = 0,
     /// Moves when the values of an animation in this Browser may have
     /// (dom.animations.registry `valuesChanged`): its targets' styles, which no
     /// report to the layout names then. The layout source asks for them where
@@ -1419,6 +1424,7 @@ pub const BrowsingContext = struct {
         // another way from now on (Document.styleMediaValues), and a style
         // read compares this counter alone (dom.style.read_environment).
         self.layoutInputsMoved();
+        if (self.navigables) |navigables| navigables.active_windows +%= 1;
         self.active_window = window;
         self.activityChanged();
     }

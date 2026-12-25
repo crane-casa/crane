@@ -215,6 +215,9 @@ pub const Context = struct {
     /// The user's preferred color scheme (the host's, as prefers-color-scheme
     /// reports it).
     preferred_color_scheme: color_scheme_mod.Scheme = .light,
+    /// HTML 15.3.2: the colors that the document's body names for LinkText,
+    /// VisitedText and ActiveText; null where it names none.
+    link_colors: ?*const @import("values/color.zig").LinkColors = null,
     /// CSS Environment Variables 1: the document's environment variables,
     /// from the host (Codex row 121 installs the provider). Null: every
     /// name is undefined, so env() takes its fallback.
@@ -1071,8 +1074,9 @@ fn storeCheck(ctx: Context, matched: []const Matched, style: *const ComputedStyl
     if (style.firstDifference(fresh)) |l| std.debug.panic("custom-property store hit differs from the cascade in {s}", .{@tagName(l)});
     if (style.firstObservableDifference(fresh, ctx.allocator) catch return) |l| std.debug.panic("custom-property store hit differs from the cascade in {s} (serialized)", .{@tagName(l)});
     if (style.flags.used_color_scheme != fresh.flags.used_color_scheme or style.flags.box_context != fresh.flags.box_context or
+        style.flags.holds_items != fresh.flags.holds_items or style.flags.is_item != fresh.flags.is_item or
         style.flags.subgrid_ineligible != fresh.flags.subgrid_ineligible or style.flags.in_base_appearance != fresh.flags.in_base_appearance or
-        style.flags.font_size != fresh.flags.font_size or style.flags.forced_colors_active != fresh.flags.forced_colors_active or style.flags.in_forced_colors_mode != fresh.flags.in_forced_colors_mode or
+        style.font_size_origin != fresh.font_size_origin or style.flags.forced_colors_active != fresh.flags.forced_colors_active or style.flags.in_forced_colors_mode != fresh.flags.in_forced_colors_mode or
         style.flags.forced_color != fresh.flags.forced_color or style.registered != fresh.registered)
         std.debug.panic("custom-property store hit differs from the cascade in its header flags", .{});
     const names = style.customNames(ctx.allocator) catch return;
@@ -1664,7 +1668,7 @@ const Builder = struct {
         defer value.deinit();
         var computed = try value.compute(allocator, .{
             .math = self.mathContext(math_longhand),
-            .color = .{ .scheme = self.used_scheme, .forced_colors = self.style.flags.forced_colors_active },
+            .color = .{ .scheme = self.used_scheme, .forced_colors = self.style.flags.forced_colors_active, .links = self.ctx.link_colors },
             .writing_mode = self.writing_mode,
             .direction = self.direction,
         });
@@ -2988,6 +2992,7 @@ const Builder = struct {
             .scheme = self.used_scheme,
             .math = self.computationContext(l, v, source),
             .forced_colors = self.style.flags.forced_colors_active,
+            .links = self.ctx.link_colors,
         }) };
         if (v == .color) {
             // CSS Pseudo 4 §3.5: a highlight's `color: currentcolor` keeps
@@ -3010,6 +3015,7 @@ const Builder = struct {
                 root_color = try l.info().initial.color.resolveComputed(self.ctx.allocator, .{
                     .scheme = self.used_scheme,
                     .forced_colors = self.style.flags.forced_colors_active,
+                    .links = self.ctx.link_colors,
                 });
                 break :blk root_color;
             };
@@ -3018,6 +3024,7 @@ const Builder = struct {
                 .current = current,
                 .math = self.computationContext(l, v, source),
                 .forced_colors = self.style.flags.forced_colors_active,
+                .links = self.ctx.link_colors,
             }) };
         }
 
@@ -3111,6 +3118,7 @@ const Builder = struct {
                 .scheme = self.used_scheme,
                 .math = self.computationContext(l, v, source),
                 .forced_colors = self.style.flags.forced_colors_active,
+                .links = self.ctx.link_colors,
             }),
             .stroke_width => if (v == .number) return Value.px(v.number),
             // SVG 2 §13.5.7: a <number> stroke-dashoffset is a px length.
@@ -3376,7 +3384,7 @@ const Builder = struct {
     /// that comes from the parent's smaller than 6px, and WebKit none smaller
     /// than 9px (its minimumLogicalFontSize).
     fn computeFontSize(self: *const Builder, v: Value) f64 {
-        const origin = &self.style.flags.font_size;
+        const origin = &self.style.font_size_origin;
         const keyword: computed_mod.SizeKeyword = switch (v) {
             .keyword => |k| switch (k) {
                 .xx_small => .xx_small,
@@ -3420,7 +3428,7 @@ const Builder = struct {
 
     /// `size`, which is relative to the parent's, in the element's own family.
     fn relativeFontSize(self: *const Builder, size: f64) f64 {
-        self.style.flags.font_size = .{ .keyword = .none, .absolute = if (self.ctx.parent) |p| p.flags.font_size.absolute else false };
+        self.style.font_size_origin = .{ .keyword = .none, .absolute = if (self.ctx.parent) |p| p.font_size_origin.absolute else false };
         return self.scaled(size);
     }
 
@@ -3428,8 +3436,8 @@ const Builder = struct {
     /// alone for its family and the other has not.
     fn inheritedFontSize(self: *const Builder) f64 {
         const parent = self.ctx.parent orelse return self.computeFontSize(Value.kw(.medium));
-        const origin = parent.flags.font_size;
-        self.style.flags.font_size = origin;
+        const origin = parent.font_size_origin;
+        self.style.font_size_origin = origin;
         const size = parent.get(.font_size).length.value;
         const own = isMonospace(self.style);
         if (own == isMonospace(parent)) return size;
@@ -3438,7 +3446,7 @@ const Builder = struct {
 
     /// `size`, which comes from the parent's, in the element's own family.
     fn scaled(self: *const Builder, size: f64) f64 {
-        if (self.ctx.highlight or self.style.flags.font_size.absolute) return size;
+        if (self.ctx.highlight or self.style.font_size_origin.absolute) return size;
         const own = isMonospace(self.style);
         const around = if (self.ctx.parent) |p| isMonospace(p) else false;
         if (own == around) return size;
@@ -3537,18 +3545,34 @@ const Builder = struct {
         if (self.ctx.is_root and display.box == .contents) display = Display.block_flow;
         // Overflow 4 §5.3: clamping a vertical legacy box converts it after
         // blockification; its already-computed outer type is preserved.
-        if (s.keyword(.@"continue") != .normal and s.keyword(._webkit_box_orient) == .vertical and
-            display.box == .normal and display.legacy_webkit_box)
-        {
+        const continues = s.keyword(.@"continue");
+        const is_legacy = continues != .normal and s.keyword(._webkit_box_orient) == .vertical and
+            display.box == .normal and display.legacy_webkit_box;
+        if (is_legacy) {
             display.inner = .flow_root;
             display.legacy_webkit_box = false;
         }
+        // `collapse`: "If the box is a block container, then it must ... [become]
+        // a line-clamp container"; `-webkit-legacy` is the same for those above
+        // alone (5.1.1).
+        display.clamps_lines = switch (continues) {
+            .collapse => display.isBlockContainer(),
+            ._webkit_legacy => is_legacy,
+            else => false,
+        };
         try self.setAdjusted(.display, .{ .display = display });
 
         // Contain 2 §2: aliases share the computed flag set and shortest
         // serialization. No layout state or allocation is needed here.
         const containment = s.get(.contain).containment.computed();
         try s.set(.contain, .{ .containment = containment });
+        s.flags.holds_items = switch (display.box) {
+            .normal => display.inner == .flex or display.inner == .grid,
+            // It makes no box, and its children stand in its place (2.5).
+            .contents => parent_blockifies,
+            else => false,
+        };
+        s.flags.is_item = parent_blockifies and !out_of_flow and display.box != .none and display.box != .contents;
         const parent_box = if (self.ctx.parent) |p| p.flags.box_context else .other;
         s.flags.box_context = if (parent_box == .suppressed or display.box == .none)
             .suppressed
@@ -3637,12 +3661,12 @@ const Builder = struct {
 };
 
 /// "A parent with a grid or flex display value blockifies the box's display
-/// type" (Display 4 2.7): what adjust() reads of the parent's display, and
-/// what a matched-properties cache hit compares (Blink
+/// type" (Display 4 2.7), the parent's or, past every display: contents, that
+/// of the box that it is in (GitHub #1376): what adjust() reads of the
+/// parent, and what a matched-properties cache hit compares (Blink
 /// StyleAdjuster::IsCacheCompatible: the layout parent's blockifying).
 pub fn blockifiesChildren(parent: *const ComputedStyle) bool {
-    const pd = parent.display();
-    return pd.box == .normal and (pd.inner == .flex or pd.inner == .grid);
+    return parent.flags.holds_items;
 }
 
 fn fixOverflow(k: Keyword) Keyword {
@@ -4441,6 +4465,7 @@ const ComponentContext = struct {
             .scheme = self.builder.used_scheme,
             .math = self.builder.computationContext(.filter, .{ .color = value }, self.source),
             .forced_colors = self.builder.style.flags.forced_colors_active,
+            .links = self.builder.ctx.link_colors,
         });
     }
     pub fn component(self: ComponentContext, longhand: Longhand, value: Value) Allocator.Error!Value {

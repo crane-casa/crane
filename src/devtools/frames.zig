@@ -263,6 +263,14 @@ pub fn frameNamed(session: *const PageSession, frame_id: ?[]const u8) ?*Browsing
     return navigable(session, id);
 }
 
+/// The navigable that shows `document`, in whichever tab of its Browser; null
+/// for one that is shown nowhere.
+pub fn showing(document: *runtime.Instance) ?*BrowsingContext {
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return null;
+    const bc = dom.browser_state.browsingContextOf(window) orelse return null;
+    return if (!bc.is_closed and documentOf(bc) == document) bc else null;
+}
+
 /// `bc`'s active document and Window.
 pub fn documentOf(bc: *BrowsingContext) ?*runtime.Instance {
     const document = bc.getActiveDocument() orelse return null;
@@ -280,6 +288,14 @@ pub fn mainRealmOf(bc: *BrowsingContext) ?runtime.Context {
     return window.ctx;
 }
 
+/// Whether `bc` is a tab that a page opened and that has shown no page yet: its
+/// document is the empty one that it was made with, which lends its first page its
+/// Window. A client is told no URL of it, as Chrome tells none (GitHub #1245).
+pub fn isNew(bc: *BrowsingContext) bool {
+    if (bc.parent != null or !bc.is_created_by_web_content) return false;
+    return dom.document_lifecycle.lendsItsWindow(documentOf(bc) orelse return true);
+}
+
 /// `document`'s URL, in `arena`.
 pub fn documentUrl(arena: Allocator, document: *runtime.Instance) ![]const u8 {
     const url = interfaces.Document.get_URL(document) catch return "about:blank";
@@ -290,8 +306,13 @@ pub fn documentUrl(arena: Allocator, document: *runtime.Instance) ![]const u8 {
 /// The Page.Frame of `bc` (Blink's InspectorPageAgent::BuildObjectForFrame),
 /// its strings in `arena`.
 pub fn describe(session: *const PageSession, arena: Allocator, bc: *BrowsingContext) !protocol.Page.Frame {
+    if (isNew(bc)) return describeAt(session, arena, bc, "");
+    return describeAt(session, arena, bc, if (documentOf(bc)) |d| try documentUrl(arena, d) else "about:blank");
+}
+
+/// `describe`, at `url`.
+pub fn describeAt(session: *const PageSession, arena: Allocator, bc: *BrowsingContext, url: []const u8) !protocol.Page.Frame {
     const document = documentOf(bc);
-    const url = if (document) |d| try documentUrl(arena, d) else "about:blank";
     // The URL without its fragment, and the fragment with its '#'.
     const hash = std.mem.indexOfScalar(u8, url, '#');
     // An opaque origin reads "://", as Chrome's SecurityOrigin::ToRawString

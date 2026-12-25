@@ -1,8 +1,11 @@
 //! HTML's attribute presentational hints that are algorithms rather than CSS
-//! rules (HTML 15 "Rendering", specs/whatwg/html.md; GitHub #522, #238):
-//! attributes that "map to the pixel length property", "map to the
-//! dimension property" (or "ignoring zero") and "map to the aspect-ratio
-//! property" (or "using dimension rules"). They enter the cascade as one
+//! rules (HTML 15 "Rendering", specs/whatwg/html.md; GitHub #522, #238,
+//! #1374, #1375): attributes that "map to the pixel length property", "map to
+//! the dimension property" (or "ignoring zero") and "map to the aspect-ratio
+//! property" (or "using dimension rules"), those whose value is a color by
+//! "the rules for parsing a legacy color value", and a table's border, whose
+//! rules hold "only if border is not equivalent to zero", which no selector
+//! can say. They enter the cascade as one
 //! declaration block at the presentational hint origin, cached on the
 //! element's style state the way font_hints.zig caches the font element's.
 //!
@@ -13,14 +16,20 @@
 //!   and Safari's UA sheets put it (Blink's html.css and
 //!   HTMLBodyElement::CollectStyleForPresentationAttribute; read for the
 //!   rule). The container frame's marginheight/marginwidth are not read
-//!   (APPROXIMATION: a frame's attribute styling another document).
+//!   (APPROXIMATION: a frame's attribute styling another document). Its
+//!   bgcolor and text as background-color and color. Its link, vlink and
+//!   alink are no style of its own but the document's LinkText, VisitedText
+//!   and ActiveText (`linkColors`).
 //! - 15.3.8 Tables: table cellspacing (border-spacing), cellpadding (the
 //!   padding of its td and th cells: #238), height, width (ignoring zero) and
-//!   border (its border widths; 1px when present but unparsable); col width;
+//!   border (its border widths; 1px when present but unparsable; not zero, an
+//!   outset border, and one of an inset pixel for its cells: #1375); col width;
 //!   thead, tbody, tfoot and tr height; td and th width and height (ignoring
-//!   zero).
+//!   zero); the bgcolor of all of them but col, and a table's bordercolor, for
+//!   its cells too.
 //! - 15.3.11 The hr element: size (one: a zero bottom border; more: a height
-//!   two less) and width.
+//!   two less), width and color.
+//! - 15.5.13 The marquee element: bgcolor.
 //! - 15.4.3 Embedded content: hspace and vspace (img, embed, object, input
 //!   type=image, marquee) as margins; iframe frameborder (zero or an error:
 //!   no borders); img, object and input type=image border (solid borders of
@@ -32,9 +41,15 @@
 //!   height is not read).
 
 const std = @import("std");
+const invariant = @import("invariant");
 const css = @import("css");
 const ElementStyle = @import("element_style.zig").ElementStyle;
 const Hint = @import("element_style.zig").Hint;
+const runtime = @import("runtime");
+const instance_bridge = @import("../instance_bridge.zig");
+const NodeBase = @import("../node_base.zig").NodeBase;
+const element_data = @import("../element_data.zig");
+const font_hints = @import("font_hints.zig");
 const reflection = @import("../reflection.zig");
 
 const Allocator = std.mem.Allocator;
@@ -57,8 +72,26 @@ pub const Name = enum(u8) {
     rightmargin,
     frameborder,
     type,
-    /// Not the element's own: a td's or th's table's cellpadding.
+    bgcolor,
+    text,
+    color,
+    bordercolor,
+    rules,
+    frame,
+    /// Not the element's own: a td's or th's table's cellpadding, border,
+    /// rules and bordercolor (`takeTableOf`).
     table_cellpadding,
+    table_border,
+    table_rules,
+    table_bordercolor,
+
+    /// Whether it is the name of an attribute of the element itself.
+    fn isOwn(self: Name) bool {
+        return switch (self) {
+            .table_cellpadding, .table_border, .table_rules, .table_bordercolor => false,
+            else => true,
+        };
+    }
 };
 
 const name_count = @typeInfo(Name).@"enum".field_names.len;
@@ -78,7 +111,7 @@ pub const Attributes = struct {
     /// Note the no-namespace attribute `name` = `value` if a hint reads it.
     pub fn take(self: *Attributes, name: []const u8, value: []const u8) void {
         inline for (@typeInfo(Name).@"enum".field_names, 0..) |field, i| {
-            if (comptime std.mem.eql(u8, field, "table_cellpadding")) continue;
+            if (comptime !@field(Name, field).isOwn()) continue;
             if (std.mem.eql(u8, name, field)) {
                 self.values[i] = value;
                 return;
@@ -94,6 +127,24 @@ pub const Attributes = struct {
         self.values[@backingInt(name)] = value;
     }
 
+    /// What the table cell `cell` has from its table: its row's parent when
+    /// that is a table, else the row group's parent (HTML 4.9's table model: a
+    /// cell's row is a tr child of the table or of a thead, tbody or tfoot
+    /// child of it).
+    pub fn takeTableOf(self: *Attributes, cell: *NodeBase) void {
+        const row = cell.parent_node orelse return;
+        if (!isHtmlNamed(row, "tr")) return;
+        var table = row.parent_node orelse return;
+        if (isHtmlNamed(table, "thead") or isHtmlNamed(table, "tbody") or isHtmlNamed(table, "tfoot")) table = table.parent_node orelse return;
+        if (!isHtmlNamed(table, "table")) return;
+        const data = element_data.of(table.registeredInstance() orelse return) orelse return;
+        self.set(.table_cellpadding, data.findValue(null, "cellpadding"));
+        self.set(.table_bordercolor, data.findValue(null, "bordercolor"));
+        const border = data.findValue(null, "border") orelse return;
+        self.set(.table_border, border);
+        self.set(.table_rules, data.findValue(null, "rules"));
+    }
+
     pub fn any(self: Attributes) bool {
         for (self.values) |v| if (v != null) return true;
         return false;
@@ -107,24 +158,47 @@ pub const DimensionHint = struct {
     header: Hint = .{ .kind = .dimension },
     allocator: Allocator,
     local: []u8,
-    inputs: [name_count]?[]u8,
+    /// The attributes that were there, one behind the other in the order of
+    /// `Name`: its number, the length of the value in four bytes, the value.
+    /// (An element has one or two of the names, and a place for each of them
+    /// here would be most of what the hint takes.)
+    inputs: []u8,
     block: DeclarationBlock,
+
+    const input_head = 1 + @sizeOf(u32);
 
     pub fn destroy(self: *DimensionHint) void {
         self.block.deinit();
-        for (self.inputs) |v| if (v) |s| self.allocator.free(s);
+        self.allocator.free(self.inputs);
         self.allocator.free(self.local);
         self.allocator.destroy(self);
     }
 
+    fn copyInputs(allocator: Allocator, attributes: Attributes) Allocator.Error![]u8 {
+        var length: usize = 0;
+        for (attributes.values) |value| length += if (value) |v| input_head + v.len else 0;
+        const inputs = try allocator.alloc(u8, length);
+        var at: usize = 0;
+        for (attributes.values, 0..) |value, i| {
+            const v = value orelse continue;
+            inputs[at] = @intCast(i);
+            std.mem.writeInt(u32, inputs[at + 1 ..][0..4], @intCast(v.len), .little);
+            @memcpy(inputs[at + input_head ..][0..v.len], v);
+            at += input_head + v.len;
+        }
+        return inputs;
+    }
+
     fn matches(self: *const DimensionHint, local: []const u8, attributes: Attributes) bool {
         if (!std.mem.eql(u8, self.local, local)) return false;
-        for (self.inputs, attributes.values) |owned, given| {
-            if (owned == null and given == null) continue;
-            if (owned == null or given == null) return false;
-            if (!std.mem.eql(u8, owned.?, given.?)) return false;
+        var rest: []const u8 = self.inputs;
+        for (attributes.values, 0..) |value, i| {
+            const v = value orelse continue;
+            if (rest.len < input_head + v.len or rest[0] != i or std.mem.readInt(u32, rest[1..5], .little) != v.len) return false;
+            if (!std.mem.eql(u8, rest[input_head..][0..v.len], v)) return false;
+            rest = rest[input_head + v.len ..];
         }
-        return true;
+        return rest.len == 0;
     }
 };
 
@@ -142,16 +216,14 @@ pub fn dimensionHint(state: *ElementStyle, local: []const u8, attributes: Attrib
     const allocator = state.allocator;
     const hint = try allocator.create(DimensionHint);
     errdefer allocator.destroy(hint);
-    hint.* = .{ .allocator = allocator, .local = &.{}, .inputs = @splat(null), .block = DeclarationBlock.init(allocator) };
+    hint.* = .{ .allocator = allocator, .local = &.{}, .inputs = &.{}, .block = DeclarationBlock.init(allocator) };
     errdefer {
         hint.block.deinit();
-        for (hint.inputs) |v| if (v) |s| allocator.free(s);
+        allocator.free(hint.inputs);
         allocator.free(hint.local);
     }
     hint.local = try allocator.dupe(u8, local);
-    for (attributes.values, 0..) |value, i| {
-        if (value) |v| hint.inputs[i] = try allocator.dupe(u8, v);
-    }
+    hint.inputs = try DimensionHint.copyInputs(allocator, attributes);
     var builder: Builder = .{ .allocator = allocator, .block = &hint.block };
     try build(&builder, local, attributes);
     if (hint.block.entries.items.len == 0) {
@@ -177,6 +249,15 @@ const Builder = struct {
         var buffer: [48]u8 = undefined;
         const text = std.fmt.bufPrint(&buffer, "{d}px", .{value}) catch return;
         try self.set(property, text);
+    }
+
+    /// "Parsed using the rules for parsing a legacy color value", and no hint
+    /// where that fails.
+    fn legacyColor(self: *Builder, input: ?[]const u8, properties: []const []const u8) Allocator.Error!void {
+        const color = font_hints.parseLegacyColor(input orelse return, font_hints.cssNamedColor) orelse return;
+        var buffer: [32]u8 = undefined;
+        const text = std.fmt.bufPrint(&buffer, "rgb({d}, {d}, {d})", .{ color.r, color.g, color.b }) catch |err| invariant.unexpected(err, @src());
+        for (properties) |property| try self.set(property, text);
     }
 
     fn dimension(self: *Builder, property: []const u8, value: Dimension) Allocator.Error!void {
@@ -229,10 +310,64 @@ const Builder = struct {
     }
 };
 
+/// 15.3.2: the colors that the body of `document` names for its links, by the
+/// rules for parsing a legacy color value.
+///
+/// Which body, where there are several, or one that is not in the document, the
+/// specification leaves open (whatwg/html#13306). It is to be the body element
+/// alone, as is proposed there and an editor agrees with: so what a page has
+/// comes from its tree, and not from the order in which it was written. (Gecko
+/// has the colors of the body that it mapped last, and takes none back.)
+pub fn linkColors(document: *runtime.Instance) css.color.LinkColors {
+    const node = instance_bridge.getNodeBase(document) orelse return .{};
+    const root = node.firstElementChild() orelse return .{};
+    if (!isHtmlNamed(root, "html")) return .{};
+    var child = root.firstChild();
+    const body = while (child) |c| : (child = c.next_sibling) {
+        if (isHtmlNamed(c, "body")) break c;
+    } else return .{};
+    const data = element_data.of(body.registeredInstance() orelse return .{}) orelse return .{};
+    return .{
+        .link = linkColor(data.findValue(null, "link")),
+        .visited = linkColor(data.findValue(null, "vlink")),
+        .active = linkColor(data.findValue(null, "alink")),
+    };
+}
+
+fn linkColor(input: ?[]const u8) ?u24 {
+    const color = font_hints.parseLegacyColor(input orelse return null, font_hints.cssNamedColor) orelse return null;
+    return @as(u24, color.r) << 16 | @as(u24, color.g) << 8 | color.b;
+}
+
+fn isHtmlNamed(node: *NodeBase, local: []const u8) bool {
+    if (node.node_type != NodeBase.ELEMENT_NODE) return false;
+    const data = element_data.of(node.registeredInstance() orelse return false) orelse return false;
+    return data.name.isHtml() and eql(data.localName(), local);
+}
+
+/// The width that a table's border attribute maps to: 1 when it is there and
+/// not a non-negative integer (15.3.8). Zero is "equivalent to zero".
+fn tableBorder(input: []const u8) i64 {
+    return reflection.parseNonNegativeInteger(input) orelse 1;
+}
+
+/// Whether `input` is one of the values that the rules of html-hints.css for
+/// the attribute name. (They stand behind those for `border` in the
+/// specification's sheet, so an attribute with such a value has the last word.)
+fn isOneOf(input: ?[]const u8, comptime values: []const []const u8) bool {
+    const value = input orelse return false;
+    inline for (values) |one| if (std.ascii.eqlIgnoreCase(value, one)) return true;
+    return false;
+}
+
+const frame_values = [_][]const u8{ "void", "above", "below", "hsides", "lhs", "rhs", "vsides", "box", "border" };
+const rules_values = [_][]const u8{ "none", "groups", "rows", "cols", "all" };
+
 const margins_horizontal = [_][]const u8{ "margin-left", "margin-right" };
 const margins_vertical = [_][]const u8{ "margin-top", "margin-bottom" };
 const border_widths = [_][]const u8{ "border-top-width", "border-right-width", "border-bottom-width", "border-left-width" };
 const border_styles = [_][]const u8{ "border-top-style", "border-right-style", "border-bottom-style", "border-left-style" };
+const border_colors = [_][]const u8{ "border-top-color", "border-right-color", "border-bottom-color", "border-left-color" };
 const paddings = [_][]const u8{ "padding-top", "padding-right", "padding-bottom", "padding-left" };
 
 fn eql(a: []const u8, b: []const u8) bool {
@@ -252,6 +387,8 @@ fn build(b: *Builder, local: []const u8, a: Attributes) Allocator.Error!void {
         try b.pixelLength(a.get(.marginheight) orelse a.get(.bottommargin), &.{"margin-bottom"});
         try b.pixelLength(a.get(.marginwidth) orelse a.get(.leftmargin), &.{"margin-left"});
         try b.pixelLength(a.get(.marginwidth) orelse a.get(.rightmargin), &.{"margin-right"});
+        try b.legacyColor(a.get(.bgcolor), &.{"background-color"});
+        try b.legacyColor(a.get(.text), &.{"color"});
     } else if (eql(local, "table")) {
         try b.pixelLength(a.get(.cellspacing), &.{"border-spacing"});
         try b.dimensionProperty(a.get(.height), &.{"height"});
@@ -259,17 +396,39 @@ fn build(b: *Builder, local: []const u8, a: Attributes) Allocator.Error!void {
         // 15.3.8: border maps to the pixel length properties of the border
         // widths, 1px when present but not a non-negative integer.
         if (a.get(.border)) |input| {
-            const value: f64 = if (reflection.parseNonNegativeInteger(input)) |v| @floatFromInt(v) else 1;
-            for (border_widths) |property| try b.px(property, value);
+            const value = tableBorder(input);
+            for (border_widths) |property| try b.px(property, @floatFromInt(value));
+            // "table[border] { border-style: outset; } /* only if border is
+            // not equivalent to zero */", which the rules for `frame` follow.
+            if (value != 0 and !isOneOf(a.get(.frame), &frame_values)) for (border_styles) |property| try b.set(property, "outset");
         }
+        try b.legacyColor(a.get(.bgcolor), &.{"background-color"});
+        try b.legacyColor(a.get(.bordercolor), &border_colors);
     } else if (eql(local, "col")) {
         try b.dimensionProperty(a.get(.width), &.{"width"});
     } else if (eql(local, "thead") or eql(local, "tbody") or eql(local, "tfoot") or eql(local, "tr")) {
         try b.dimensionProperty(a.get(.height), &.{"height"});
+        try b.legacyColor(a.get(.bgcolor), &.{"background-color"});
     } else if (eql(local, "td") or eql(local, "th")) {
         try b.nonzeroDimensionProperty(a.get(.width), &.{"width"});
         try b.nonzeroDimensionProperty(a.get(.height), &.{"height"});
         try b.pixelLength(a.get(.table_cellpadding), &paddings);
+        // "table[border] > tr > td, ... { /* only if border is not equivalent
+        // to zero */ border-width: 1px; border-style: inset; }", which the
+        // rules for `rules` follow.
+        if (a.get(.table_border)) |input| if (tableBorder(input) != 0 and !isOneOf(a.get(.table_rules), &rules_values)) {
+            for (border_widths) |property| try b.px(property, 1);
+            for (border_styles) |property| try b.set(property, "inset");
+        };
+        // HTML 15.3.8 gives the table's own borders the color of its
+        // bordercolor and says nothing of the cells: a gap in the text. The
+        // cells have it too, whether the attributes give them a border or CSS
+        // does, and not the border-color that CSS gives the table: Firefox 162
+        // on both, Chrome 160 on the first where the attributes give the
+        // border, and WPT's table-border-color-not-inherited.html on both
+        // ([ruling sites2-3]; docs/deviations.md).
+        try b.legacyColor(a.get(.table_bordercolor), &border_colors);
+        try b.legacyColor(a.get(.bgcolor), &.{"background-color"});
     } else if (eql(local, "hr")) {
         // 15.3.11: size one is a zero bottom border; more, a height two less.
         if (a.get(.size)) |input| if (reflection.parseNonNegativeInteger(input)) |size| {
@@ -280,6 +439,9 @@ fn build(b: *Builder, local: []const u8, a: Attributes) Allocator.Error!void {
             }
         };
         try b.dimensionProperty(a.get(.width), &.{"width"});
+        // 15.3.11: "setting the element's 'color' property", which its borders
+        // take (Firefox; Chrome sets their color and the background's).
+        try b.legacyColor(a.get(.color), &.{"color"});
     } else if (eql(local, "canvas")) {
         try b.aspectRatioIntegers(a.get(.width), a.get(.height));
     } else if (eql(local, "iframe")) {
@@ -300,6 +462,7 @@ fn build(b: *Builder, local: []const u8, a: Attributes) Allocator.Error!void {
         try b.dimensionProperty(a.get(.height), &.{"height"});
         try b.dimensionProperty(a.get(.hspace), &margins_horizontal);
         try b.dimensionProperty(a.get(.vspace), &margins_vertical);
+        try b.legacyColor(a.get(.bgcolor), &.{"background-color"});
     } else if (eql(local, "img") or eql(local, "embed") or eql(local, "object") or (eql(local, "input") and isImageButton(a.get(.type)))) {
         try b.dimensionProperty(a.get(.hspace), &margins_horizontal);
         try b.dimensionProperty(a.get(.vspace), &margins_vertical);
@@ -388,7 +551,39 @@ test "attributes a hint reads are taken by name; others are not" {
     a.take("width", "10");
     a.take("class", "x");
     a.take("table_cellpadding", "4");
+    a.take("table_border", "4");
     try testing.expectEqualStrings("10", a.get(.width).?);
-    try testing.expect(a.get(.table_cellpadding) == null);
+    try testing.expect(a.get(.table_cellpadding) == null and a.get(.table_border) == null);
     try testing.expect(eligible("td") and eligible("img") and !eligible("div"));
+}
+
+test "a hint is kept for the same attributes with the same values alone" {
+    var a: Attributes = .{};
+    a.take("width", "10");
+    a.take("bgcolor", "");
+    const inputs = try DimensionHint.copyInputs(testing.allocator, a);
+    defer testing.allocator.free(inputs);
+    var local = "td".*;
+    const hint: DimensionHint = .{ .allocator = testing.allocator, .local = &local, .inputs = inputs, .block = undefined };
+    try testing.expect(hint.matches("td", a));
+    try testing.expect(!hint.matches("th", a));
+    // One less, one more, one of another name, and a longer value of the same beginning.
+    try testing.expect(!hint.matches("td", .{}));
+    var b = a;
+    b.set(.bgcolor, null);
+    try testing.expect(!hint.matches("td", b));
+    b = a;
+    b.set(.height, "10");
+    try testing.expect(!hint.matches("td", b));
+    b.set(.width, null);
+    try testing.expect(!hint.matches("td", b));
+    b = a;
+    b.set(.width, "100");
+    try testing.expect(!hint.matches("td", b));
+}
+
+test "a table's border is zero for what the rules for parsing integers read as zero, and one for what they do not read" {
+    for ([_][]const u8{ "0", "00", "0px", " 0", "-0", "0.5" }) |input| try testing.expectEqual(@as(i64, 0), tableBorder(input));
+    for ([_][]const u8{ "", "x", "-1", "border" }) |input| try testing.expectEqual(@as(i64, 1), tableBorder(input));
+    try testing.expectEqual(@as(i64, 7), tableBorder("07"));
 }
