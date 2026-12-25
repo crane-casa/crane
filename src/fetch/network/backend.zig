@@ -253,8 +253,9 @@ pub const NetworkResponse = struct {
     /// page's memory does not move (lane maj4's cost window: a ?f64 here and
     /// 40 bytes more per curl transfer cost the fetch page ~1 MB).
     first_interim_response_us: u32 = 0,
-    /// Number of redirects followed
-    redirect_count: u32,
+    /// Number of redirects followed. (A u16: with it the small fields here
+    /// fill their two words.)
+    redirect_count: u16,
     /// Remote IP address
     remote_ip: ?[]const u8,
     /// Remote port

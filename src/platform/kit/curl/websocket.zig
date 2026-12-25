@@ -463,12 +463,9 @@ fn connectionMade(clientp: ?*anyopaque, address: [*c]u8, _: [*c]u8, port: c_int,
     const socket: *Socket = @ptrCast(@alignCast(clientp orelse return c.CURL_PREREQFUNC_OK));
     const easy = socket.easy orelse return c.CURL_PREREQFUNC_OK;
     if (socket.offer_h2) socket.alpn_h2 = negotiatedH2(easy);
-    if (socket.network.may_reach) |mayReach| {
-        var through_proxy: c_long = 0;
-        _ = c.curl_easy_getinfo(easy, c.CURLINFO_USED_PROXY, &through_proxy);
-        if (through_proxy == 0 and address != null and
-            !mayReach(socket.network.may_reach_context, .from(std.mem.span(address)), std.math.cast(u16, port) orelse 0)) return c.CURL_PREREQFUNC_ABORT;
-    }
+    if (socket.network.may_reach) |mayReach| if (address != null and !share.multi.isProxied(easy)) {
+        if (!mayReach(socket.network.may_reach_context, .from(std.mem.span(address)), std.math.cast(u16, port) orelse 0)) return c.CURL_PREREQFUNC_ABORT;
+    };
     return c.CURL_PREREQFUNC_OK;
 }
 

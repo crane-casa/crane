@@ -295,9 +295,7 @@ pub const LibcurlBackend = struct {
         /// The IP address space of the address `ip` that the transfer is
         /// connected to; null through a proxy, whose own address it is.
         fn spaceOf(self: *const CallbackContext, ip: [*c]const u8, port: c_long) ?address_space.AddressSpace {
-            var through_proxy: c_long = 0;
-            _ = curl.easy_getinfo(@ptrCast(self.easy orelse return null), curl.c.CURLINFO_USED_PROXY, &through_proxy);
-            if (through_proxy != 0 or ip == null) return null;
+            if (ip == null or kit_curl.multi.isProxied(self.easy orelse return null)) return null;
             return address_space.of(std.mem.span(ip), std.math.cast(u16, port) orelse 0, self.overrides);
         }
 
@@ -1591,6 +1589,7 @@ test "the reason-phrase is the status line after its code, whatever it holds" {
 /// `Transfer.create` before the request is configured).
 fn beforeEachRequest(clientp: ?*anyopaque, address: [*c]u8, _: [*c]u8, port: c_int, _: c_int) callconv(.c) c_int {
     const ctx: *LibcurlBackend.CallbackContext = @ptrCast(@alignCast(clientp.?));
+    const it_ends = curl.c.CURL_PREREQFUNC_ABORT;
     // "Local Network Access check" (3.1.1), right after "obtain a
     // connection": a new one's, and one's of the pool. Its answers for each
     // space were found before the request left its agent.
@@ -1598,7 +1597,7 @@ fn beforeEachRequest(clientp: ?*anyopaque, address: [*c]u8, _: [*c]u8, port: c_i
         const space = ctx.spaceOf(address, port);
         if (!ctx.reach.has(space orelse .public)) {
             ctx.out_of_reach = true;
-            return curl.c.CURL_PREREQFUNC_ABORT;
+            return it_ends;
         }
     }
     // The connection is made, its TLS handshake done: the TLS cap stops.
@@ -1624,7 +1623,7 @@ fn beforeEachRequest(clientp: ?*anyopaque, address: [*c]u8, _: [*c]u8, port: c_i
     };
     const goes = !joins and (!ctx.require_http2 or ctx.connection_http2);
     if (goes) ctx.requests_sent +|= 1;
-    return if (goes) curl.c.CURL_PREREQFUNC_OK else curl.c.CURL_PREREQFUNC_ABORT;
+    return if (goes) curl.c.CURL_PREREQFUNC_OK else it_ends;
 }
 
 /// Whether `handle`'s connection negotiated HTTP/2: ALPN chose "h2" in its
