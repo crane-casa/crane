@@ -3706,6 +3706,9 @@ fn fetchDone(context: *anyopaque, outcome: fetch.algorithms.FetchError!fetch.alg
             self.parse = ScriptParse.begin(self.element.ctx, body, .{ .context = self, .steps = bodyParsed });
             if (self.parse != null) return;
         }
+    } else if (self.ahead) |ahead| {
+        // No script is made of what was parsed: the page's policy has refused it since, say. Its end is nothing to this fetch any more.
+        ahead.drop();
     }
     queueFetchedTask(self);
 }
@@ -3715,6 +3718,7 @@ fn fetchDone(context: *anyopaque, outcome: fetch.algorithms.FetchError!fetch.alg
 fn aheadParsed(context: *anyopaque) void {
     const self: *ClassicScriptFetch = @ptrCast(@alignCast(context));
     if (self.fetch != null) return;
+    invariant.assert(self.body != null and !self.task_queued, @src());
     if (self.ahead) |ahead| self.parse = ahead.take();
     bodyParsed(self);
 }
