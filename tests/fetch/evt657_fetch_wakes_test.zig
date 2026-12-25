@@ -8,7 +8,11 @@
 //! No engine and no network here: the test is the service worker, and counts what the loop's wake target hears.
 const std = @import("std");
 const testing = std.testing;
+const io = std.testing.io;
+const give_up = @import("give_up");
 const fetch = @import("fetch");
+const orb = fetch.algorithms.orb;
+const LoopbackListener = @import("loopback_listener").LoopbackListener;
 const AsyncFetch = fetch.algorithms.AsyncFetch;
 const AgentFetches = fetch.algorithms.AgentFetches;
 const InternalRequest = fetch.internal.InternalRequest;
@@ -243,4 +247,94 @@ test "evt657 wakes: the loop may sleep as long as it likes for a relay and an an
     fetches.live.items[0].awaiting_http_cache = false;
     worker.answer(.network_error);
     while (fetches.pump()) {}
+}
+
+/// The engine's parser, with every place for a parse taken until the test frees one.
+const Parser = struct {
+    busy: bool = true,
+    state: orb.StreamState = .parsing,
+
+    fn of(context: *anyopaque) *Parser {
+        return @ptrCast(@alignCast(context));
+    }
+
+    fn parse(_: *anyopaque, _: []const u8) error{ NotSupported, OutOfMemory }!bool {
+        return error.NotSupported;
+    }
+
+    fn begin(context: *anyopaque) error{ NotSupported, Busy, OutOfMemory }!*anyopaque {
+        return if (of(context).busy) error.Busy else context;
+    }
+
+    fn push(_: *anyopaque, _: *anyopaque, _: []const u8) error{OutOfMemory}!void {}
+
+    fn end(_: *anyopaque, _: *anyopaque) void {}
+
+    fn stateOf(context: *anyopaque, _: *anyopaque) orb.StreamState {
+        return of(context).state;
+    }
+
+    fn finish(_: *anyopaque, _: *anyopaque, _: []const u8) error{OutOfMemory}!bool {
+        return true;
+    }
+
+    fn release(_: *anyopaque, _: *anyopaque) void {}
+
+    const steps: orb.ScriptSteps = .{ .parse = parse, .streaming = .{ .begin = begin, .push = push, .end = end, .state = stateOf, .finish = finish, .release = release } };
+};
+
+/// Sends one answer, whose body never ends, to the one request it takes.
+fn answerAndStayOpen(listener: *LoopbackListener, kept: *?std.Io.net.Stream) void {
+    const stream = listener.accept() orelse return;
+    kept.* = stream;
+    var input: [4096]u8 = undefined;
+    var reader = stream.reader(io, &input);
+    while (std.mem.indexOf(u8, reader.interface.buffered(), "\r\n\r\n") == null) reader.interface.fillMore() catch return;
+    var output: [256]u8 = undefined;
+    var writer = stream.writer(io, &output);
+    writer.interface.writeAll("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nvar a = 1; var b = 2; var c = 3; var d = 4; var e = 5;") catch return;
+    writer.interface.flush() catch return;
+}
+
+test "evt657 wakes: an answer that waits for a place to be parsed in asks for one again after a while, as nobody tells of a free one, and a parse that runs is slept for" {
+    try fetch.network.globalInit();
+    defer fetch.network.globalCleanup();
+    var listener = try LoopbackListener.open(.{});
+    defer listener.close();
+    var kept: ?std.Io.net.Stream = null;
+    defer if (kept) |stream| stream.close(io);
+    const server = try std.Thread.spawn(.{}, answerAndStayOpen, .{ &listener, &kept });
+    defer {
+        listener.stop();
+        server.join();
+    }
+    var fetches = AgentFetches.init(testing.allocator);
+    defer fetches.deinit();
+    var parser: Parser = .{};
+    fetches.script_parser = .{ .context = &parser, .steps = &Parser.steps };
+    var buffer: [64]u8 = undefined;
+    const request = try InternalRequest.init(testing.allocator, try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/", .{listener.port()}));
+    request.mode = .no_cors;
+    try request.setOrigin("http://a.test");
+    var client: Client = .{};
+    defer client.deinit();
+    _ = try AsyncFetch.startStreaming(testing.allocator, request, .{}, &fetches, client.client());
+    const asked = fetches.live.items[0];
+    const waiting: give_up.Deadline = .default();
+    while (asked.job.orb_whole == null) {
+        if (!waiting.on("the check to need the whole body")) return error.TestUnexpectedResult;
+        if (!fetches.pump()) fetches.scheduler.waitForSockets(5);
+    }
+    while (fetches.pump()) {}
+    try testing.expect(asked.awaiting_opaque_response);
+    // Whoever has a place may be another agent, which knows nothing of this one.
+    const bound = fetches.sleepBoundMs() orelse return error.TestExpectedALookNowAndThen;
+    try testing.expect(bound > 1 and bound <= 100);
+    parser.busy = false;
+    try testing.expect(!fetches.pump());
+    // It is being parsed: the engine tells of the end (tests/v8/evt657_script_stream_wake_test.zig).
+    try testing.expectEqual(@as(?u64, null), fetches.sleepBoundMs());
+    parser.state = .rejected;
+    while (fetches.pump()) {}
+    try testing.expect(client.done);
 }

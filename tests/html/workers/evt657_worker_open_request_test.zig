@@ -11,7 +11,9 @@ const html = @import("html");
 const fetch = @import("fetch");
 const WorkerLink = html.WorkerLink;
 const WorkerEventLoop = html.WorkerEventLoop;
+const AsyncFetch = fetch.algorithms.AsyncFetch;
 const BodyRelay = fetch.internal.service_worker_fetch.BodyRelay;
+const PipeSource = fetch.internal.body_pipe.PipeSource;
 
 fn sleepMs(ms: u64) void {
     std.Io.sleep(std.testing.io, .fromMilliseconds(@intCast(ms)), .awake) catch {};
@@ -78,4 +80,78 @@ test "evt657 open request: a worker's loop with a body open makes no turn until 
     const read = try body.take();
     defer testing.allocator.free(read);
     try testing.expectEqualStrings("piece", read);
+}
+
+/// The last task that runs in a turn, one of the background of the worker's scheduler: the request's body ends in it.
+const EndsBody = struct {
+    entry: runtime.ScheduledTask = .{ .run = run, .drop = drop },
+    body: *PipeSource,
+
+    fn run(entry: *runtime.ScheduledTask) void {
+        const self: *EndsBody = @fieldParentPtr("entry", entry);
+        self.body.fail(.{ .kind = .network });
+    }
+
+    fn drop(_: *runtime.ScheduledTask) void {}
+};
+
+/// Whether the request was answered. It is asked for on another thread than the one that hears.
+const Heard = struct {
+    done: std.atomic.Value(bool) = .init(false),
+
+    fn client(self: *Heard) AsyncFetch.Client {
+        return .{ .context = self, .done = onDone, .alive = alive, .gone = gone };
+    }
+
+    fn onDone(context: *anyopaque, outcome: fetch.algorithms.FetchError!fetch.algorithms.FetchResult) void {
+        const self: *Heard = @ptrCast(@alignCast(context));
+        if (outcome) |result| {
+            var answer = result;
+            answer.deinit();
+        } else |_| {}
+        self.done.store(true, .release);
+    }
+
+    fn alive(_: *anyopaque) bool {
+        return true;
+    }
+
+    fn gone(_: *anyopaque) void {}
+};
+
+test "evt657 open request: what a worker's own task does for an open request after the turn's look at it is looked at before the loop sleeps" {
+    try fetch.network.globalInit();
+    defer fetch.network.globalCleanup();
+    var fetches = fetch.algorithms.AgentFetches.init(testing.allocator);
+    defer fetches.deinit();
+    const source = try PipeSource.create(testing.allocator);
+    const request = try fetch.internal.InternalRequest.init(testing.allocator, "https://a.test/sent");
+    request.mode = .same_origin;
+    try request.setOrigin("https://a.test");
+    try request.setMethod("POST");
+    request.body = .{ .body = try fetch.internal.Body.fromPipe(testing.allocator, try source.branch()) };
+    var heard: Heard = .{};
+    _ = try AsyncFetch.startStreaming(testing.allocator, request, .{}, &fetches, heard.client());
+    while (fetches.pump()) {}
+    try testing.expect(fetches.live.items[0].awaiting_request_body);
+
+    const owner_sink = try runtime.TaskSink.create(testing.allocator);
+    defer owner_sink.release();
+    const link = try WorkerLink.create(testing.allocator, owner_sink);
+    defer link.release();
+    var loop = try WorkerEventLoop.init(testing.allocator, link);
+    defer loop.deinit();
+    loop.fetches = &fetches;
+    var task: EndsBody = .{ .body = source };
+    try loop.eventLoop().scheduledTasks().?.queue(&task.entry, .background);
+    const thread = try std.Thread.spawn(.{}, WorkerEventLoop.run, .{&loop});
+    defer {
+        _ = link.terminate();
+        thread.join();
+    }
+    const waiting: give_up.Deadline = .default();
+    while (!heard.done.load(.acquire)) {
+        if (!waiting.on("the end of a request whose body ended in the worker's own task")) return error.TestUnexpectedResult;
+        sleepMs(1);
+    }
 }

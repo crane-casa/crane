@@ -307,9 +307,11 @@ pub const WorkerEventLoop = struct {
         }
         // 4c. Nothing else is runnable: the background tasks of the worker's
         // scheduler.
+        var ran_behind = false;
         if (self.scheduled.any(.behind)) {
             @branchHint(.unlikely);
-            if (self.runBehind()) did_work = true;
+            ran_behind = self.runBehind();
+            if (ran_behind) did_work = true;
             if (!self.link.runsTasks()) return did_work;
         }
 
@@ -322,8 +324,10 @@ pub const WorkerEventLoop = struct {
         // command never answered; tests/html/workers/
         // worker_inspector_wake_test.zig). waitForDebugger checks the
         // same way. A worker with no DevTools relay has no channel
-        // (`inspector` null): this reads the field and goes on.
-        if (self.tasks.items.len == 0 and self.scheduled.count() == 0 and !self.inspectorHasPosted()) {
+        // (`inspector` null): this reads the field and goes on. Nor in a turn
+        // that ran a task of 4c, which may have done what a fetch waits for
+        // after the look at the fetches (4).
+        if (!ran_behind and self.tasks.items.len == 0 and self.scheduled.count() == 0 and !self.inspectorHasPosted()) {
             const wait_bound = self.waitBound();
             if (comptime builtin.is_test) if (self.probe.before_wait) |hold| hold.call(hold.context);
             if (wait_bound) |bound| {
@@ -460,7 +464,6 @@ pub const WorkerEventLoop = struct {
         }
     }
 
-    /// How long a turn may wait (ns): 0 not at all, null with no limit.
     /// The network thread's news for `fetches` wakes this loop's wait (its
     /// TaskSink), from now on: set once per fetches, on its first turn. The
     /// target holds a reference to the sink, which the fetches' scheduler
@@ -481,6 +484,10 @@ pub const WorkerEventLoop = struct {
         sink.release();
     }
 
+    /// How long a turn may wait (ns): 0 not at all, null with no limit - news
+    /// that wakes nobody is then never heard of. docs/event-loop-wake-ups.md
+    /// lists each thing that a turn looks at with what wakes the loop for it:
+    /// a new one needs its row.
     fn waitBound(self: *WorkerEventLoop) ?u64 {
         if (self.sink.hasPosted()) return 0;
         // A tree still waiting for its teardown: the next turn frees more.

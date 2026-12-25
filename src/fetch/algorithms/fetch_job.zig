@@ -1685,6 +1685,13 @@ pub const FetchJob = struct {
         return self.wholeBodyReady(arrivingPipe(response));
     }
 
+    /// Whether the `.opaque_response` step waits for the process to run one parse less. Nobody tells of that: the driver asks
+    /// (`opaqueResponseReady`) again by itself.
+    pub fn waitsForParsePlace(self: *const FetchJob) bool {
+        const whole = if (self.orb_whole) |*w| w else return false;
+        return whole.no_place and whole.result == null;
+    }
+
     fn orbOutOfMemory(self: *FetchJob) bool {
         self.orb_out_of_memory = true;
         return true;

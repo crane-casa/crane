@@ -5,7 +5,8 @@
 //! what a service worker answers and writes has one now (tests/fetch/evt657_fetch_wakes_test.zig), so nothing is left to look for.
 //!
 //! Each kind of open request here is one that nothing comes of until the test says so. Counted are the turns of the loop meanwhile: a
-//! turn is made for something, so a loop that waits makes a handful, on any machine; one that looks makes hundreds.
+//! turn is made for something, so a loop that waits makes a handful, on any machine; one that looks makes hundreds. And counted is what
+//! wakes the loop then: it also turns for late steps of its own (the heap's), which would find by chance what nothing told it.
 const std = @import("std");
 const testing = std.testing;
 const io = std.testing.io;
@@ -139,6 +140,19 @@ fn until(browser: *Browser, what: []const u8, condition: [:0]const u8) !void {
     }
 }
 
+/// Turns the loop, which may sleep as long as it likes, until the page has heard.
+fn hear(browser: *Browser, what: []const u8) !void {
+    const loop = browser.event_loop orelse return error.NoEventLoop;
+    const waiting: give_up.Deadline = .default();
+    while (true) {
+        const said = try browser.current_context.?.evaluateScriptToString("String(heard !== '')", testing.allocator);
+        defer testing.allocator.free(said);
+        if (std.mem.eql(u8, said, "true")) return;
+        if (!waiting.on(what)) return error.TestUnexpectedResult;
+        _ = loop.runOnceBlocking(give_up.default_ms);
+    }
+}
+
 test "evt657 open request: the loop of a page with one open makes no turn until something of it comes, from the network or from a service worker" {
     var site: Site = undefined;
     try site.start();
@@ -172,8 +186,14 @@ test "evt657 open request: the loop of a page with one open makes no turn until 
             std.debug.print("{s}: {d} turns in {d} ms\n", .{ kind.what, turns, span_ms });
             failed = true;
         }
+        const wakes = &browser.event_loop.?.sink.probe.notifies;
+        const woken_before = wakes.load(.acquire);
         if (kind.rest) |rest| site.send(rest) else try browser.current_context.?.runScript("navigator.serviceWorker.controller.postMessage('go');");
-        try until(browser, kind.what, "String(heard !== '')");
+        try hear(browser, kind.what);
+        if (wakes.load(.acquire) == woken_before) {
+            std.debug.print("{s}: nothing woke the loop when it was over\n", .{kind.what});
+            failed = true;
+        }
         const heard = try browser.current_context.?.evaluateScriptToString("heard", testing.allocator);
         defer testing.allocator.free(heard);
         try testing.expectEqualStrings(kind.heard, heard);
