@@ -1989,7 +1989,7 @@ fn smokeShape(log: RemoteLog, inv: Invocation, crane_runs: u32) ?[]const u8 {
     if (inv.hasArg("-Dwpt-runner-release-fast") or inv.hasArg("-Dwpt-runner-release-fast=true"))
         return "the release crane was not built as published: -Dwpt-runner-release-fast builds the ReleaseFast column, not the published ReleaseSafe crane";
     if (crane_runs == 0) return "the command never runs ./zig-out/bin/crane --dump-dom on the smoke page (nor a copy a `cp` made of it after the build), with no other switch";
-    if (!inv.hasArg("crane-smoke")) return "the build never starts the release crane as its users do: no `crane-smoke` beside `crane-release` (tools/release/smoke.zig; GitHub #1394)";
+    if (!inv.hasStep("crane-smoke")) return "the build never starts the release crane as its users do: no `crane-smoke` beside `crane-release` (tools/release/smoke.zig; GitHub #1394)";
     return null;
 }
 
