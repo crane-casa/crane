@@ -516,10 +516,26 @@ const Pass = struct {
 
     /// `report` is read in a later round. A text that says something else is laid out
     /// as it is now by this one already, if anything lays out the lines that it is on:
-    /// what the items around it answered is not what they would answer.
+    /// what the items around it answered is not what they would answer. So is the text
+    /// that a pseudo-element of an element has generated.
     fn postpone(self: *Pass, report: root_mod.Report) Error!void {
+        const tree = self.tree;
         try self.doc.postponed.append(self.allocator, report);
-        if (report.reason == .text) if (self.tree.of(report.node)) |index| self.tree.outdateAround(index);
+        if (tree.items.items.len == 0) return;
+        const index = tree.of(report.node) orelse return;
+        switch (report.reason) {
+            .text => tree.outdateAround(index),
+            .style, .inherited, .attribute => {
+                var it = tree.children(index);
+                while (it.next()) |child| switch (tree.get(child).node_kind) {
+                    .before, .after, .marker => tree.outdateAround(child),
+                    // (In an anonymous block, beside a block.)
+                    .none => if (tree.get(child).first_child != none) tree.outdateAround(tree.get(child).first_child),
+                    else => {},
+                };
+            },
+            .tree, .inserted, .removed, .adopted => {},
+        }
     }
 
     /// Make the boxes of what is in the containers of this depth that wait for
