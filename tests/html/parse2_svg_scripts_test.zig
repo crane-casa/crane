@@ -8,6 +8,7 @@ const http = @import("module1_http_server.zig");
 const loop_settle = @import("loop_settle.zig");
 const Browser = @import("browser").Browser;
 
+const quiet_head = "<!doctype html><script>var log = []; addEventListener('load', () => log.push('load'));</script><body>";
 const head = "<!doctype html><script>var log = []; document.addEventListener('DOMContentLoaded', () => log.push('parsed')); addEventListener('load', () => log.push('load'));</script><body>";
 const next = "<script>log.push('next')</script>";
 const script_type = "text/javascript";
@@ -21,12 +22,13 @@ const pages = [_]struct { path: []const u8, body: []const u8, log: []const u8, t
     .{ .path = "/defer", .body = head ++ "<svg><script defer href=/classic.js></script></svg>" ++ next, .log = "next,classic script,parsed,load" },
     .{ .path = "/blocking", .body = head ++ "<svg><script href=/classic.js></script></svg>" ++ next, .log = "classic script,next,parsed,load" },
     .{ .path = "/sheet", .body = head ++ "<link rel=stylesheet href=/sheet.css><svg><script>log.push(getComputedStyle(document.body).position)</script></svg>" ++ next, .log = "fixed,next,parsed,load" },
-    .{ .path = "/language", .body = head ++ "<svg><script language=javascript1.9>log.push('language')</script><script for=window event=onclick>log.push('for')</script></svg>" ++ next, .log = "language,for,next,parsed,load" },
+    .{ .path = "/language", .body = head ++ "<svg><script language=javascript1.9>log.push('language')</script><script for=window event=onclick>log.push('for')</script><script nomodule>log.push('nomodule')</script></svg>" ++ next, .log = "language,for,nomodule,next,parsed,load" },
     .{ .path = "/none", .body = head ++ "<svg><script href=/nothing.js onerror=\"log.push('error')\"></script><script type=module href=/nothing.js onerror=\"log.push('no module')\"></script></svg>" ++ next, .log = "error,next,no module,parsed,load" },
-    .{ .path = "/written", .body = head ++ "<svg><script>document.write('<script href=/classic.js><\\/script><script>log.push(\"written\")<\\/script>'); log.push('writer')</script></svg>" ++ next, .log = "writer,classic script,written,next,parsed,load" },
-    .{ .path = "/inserted", .body = head ++ "<svg></svg><script>const add = (text, type) => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'script'); s.setAttribute('type', type); s.textContent = text; document.querySelector('svg').append(s); };" ++
-        "add(\"log.push('module')\", 'module'); add(\"log.push('classic')\", ''); add(\"log.push('data')\", 'text/plain'); log.push('adder')</script>", .log = "classic,adder,module,parsed,load" },
-    .{ .path = "/moved", .body = head ++ "<iframe></iframe><iframe></iframe><script>const [a, b] = frames; a.document.open(); a.document.write('<svg><script id=moved>'); b.document.body.append(a.document.getElementById('moved'));" ++
+    .{ .path = "/written", .body = head ++ "<svg><script><![CDATA[document.write('<script href=/classic.js><\\/script><script>log.push(\"written\")<\\/script>'); log.push('writer')]]></script></svg>" ++ next, .log = "writer,classic script,written,next,parsed,load" },
+    // A module that a script made runs when it has come, before the page is parsed or after.
+    .{ .path = "/inserted", .body = quiet_head ++ "<svg></svg><script>const add = (text, type) => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'script'); s.setAttribute('type', type); s.textContent = text; document.querySelector('svg').append(s); };" ++
+        "add(\"log.push('module')\", 'module'); add(\"log.push('classic')\", ''); add(\"log.push('data')\", 'text/plain'); log.push('adder')</script>", .log = "classic,adder,module,load" },
+    .{ .path = "/moved", .body = head ++ "<iframe></iframe><iframe></iframe><script>const [a, b] = Array.from(frames); a.document.open(); a.document.write('<svg><script id=moved>'); b.document.body.append(a.document.getElementById('moved'));" ++
         "a.document.write('parent.log.push(\"moved\")<\\/script><script>parent.log.push(\"stays\")<\\/script></svg>'); a.document.close()</script>", .log = "stays,parsed,load" },
     .{ .path = "/drawing", .type = "image/svg+xml", .body = "<svg xmlns='http://www.w3.org/2000/svg'><script>var log = []; document.addEventListener('DOMContentLoaded', () => log.push('parsed')); addEventListener('load', () => log.push('load'));</script>" ++
         "<script type='module' href='/module.js'/><script defer='' href='/classic.js'/><script>log.push('next')</script></svg>", .log = "next,dependency,module.js,classic script,parsed,load" },

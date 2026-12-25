@@ -277,10 +277,6 @@ const Builder = struct {
         };
         // Trusted Types 4.1.2.6: the script text is its child text content.
         try dom.script_elements.setScriptTextToChildTextContent(self.allocator, element);
-        if (isSvgElement(element)) {
-            script_execution.processSvgScriptElement(self.allocator, element);
-            return;
-        }
         const realm = document.ctx;
         if (realm.agent) |agent| {
             if (realm.hasEngine() and !engine.hasRunningScript(agent)) engine.performMicrotaskCheckpoint(agent) catch {};
@@ -349,9 +345,7 @@ const ByParser = struct {
         if (std.mem.eql(u8, local, "script")) {
             // Where its text starts, for its errors and a CSP violation.
             const place = page.parser.place();
-            if (dom.script_elements.svgFlags(element)) |flags| {
-                flags.start = .{ .line = place.line, .column = place.column };
-            } else if (script_element.of(element)) |state| state.start = .{ .line = place.line, .column = place.column };
+            if (script_element.of(element)) |state| state.start = .{ .line = place.line, .column = place.column };
         }
         if (self.html and dom.finish_parsing_children.hasSteps(local)) dom.finish_parsing_children.createdByParser(element, local);
     }
@@ -476,12 +470,6 @@ pub const PageInput = struct {
 fn nameOf(element: *runtime.Instance) xml.Name {
     const view = dom.element_data.of(element).?;
     return .{ .qualified = view.name.local_name, .prefix = null, .local = view.name.local_name, .namespace = view.name.namespace_uri };
-}
-
-fn isSvgElement(element: *runtime.Instance) bool {
-    var ns = (interfaces.Element.get_namespaceURI(element) catch return false) orelse return false;
-    defer ns.deinit(element.ctx.allocator);
-    return std.mem.eql(u8, ns.asSlice(), svg_namespace);
 }
 
 /// An HTML script element or an SVG one.

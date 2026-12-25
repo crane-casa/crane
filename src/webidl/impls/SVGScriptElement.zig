@@ -2,17 +2,9 @@
 //!
 //! Spec: https://svgwg.org/svg2-draft/interact.html#ScriptElement
 //! "A script element is equivalent to the script element in HTML and thus is
-//! the place for scripts". Its processing model is HTML's "prepare the script
-//! element", with SVG's differences - its URL is `href` (or the deprecated
-//! `xlink:href`), never `src`, and it has no async or defer - which html's
-//! script_execution runs for it (as Blink runs its SVGScriptElement through
-//! the same ScriptLoader as HTMLScriptElement).
-//!
-//! This impl keeps the element's script element state (parser-inserted,
-//! already started), reached through the dom.script_elements hook, and runs
-//! HTML's triggers for preparing it: becoming connected, its children
-//! changing while connected, and its URL attribute being set where it had
-//! none.
+//! the place for scripts". Its state and its steps are HTMLScriptElement's
+//! (html.script_element_owner), and so is its algorithm (html.script_execution),
+//! which reads its `href`, or the deprecated `xlink:href`, for the `src`.
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -20,9 +12,6 @@ const interfaces = @import("interfaces");
 const SVGScriptElement = interfaces.SVGScriptElement;
 
 const dom_module = @import("dom");
-const instance_bridge = dom_module.instance_bridge;
-const NodeBase = dom_module.NodeBase;
-const ScriptFlags = dom_module.script_elements.ScriptFlags;
 
 pub const State = SVGScriptElement.State;
 
@@ -30,99 +19,45 @@ pub const ImplError = error{
     NotImplemented,
 };
 
-/// The element's script element state (HTML § 4.12.1.1): parser-inserted and
-/// already started.
-///
-/// A block of the Browser's runtime arena, kept in the element's own State
-/// (runtime.OwnState): an SVG script removed from its tree while script
-/// held no wrapper of it - innerHTML = '' over one, a sanitizer's removal -
-/// is an orphan nothing deinits (dom.teardown_sweeps), and its state's one
-/// exit is then the sweep at its Browser's end. A block of its own
-/// (`allocator.create`) had none, and leaked per orphaned script.
-pub const InternalState = struct {
-    /// The SVG script element's insertion, children changed and cloning
-    /// steps, dispatched by kind (dom.node_steps; GitHub #653/#676).
-    pub const node_steps: dom_module.node_steps.Steps = .{
-        .insertion = &insertionSteps,
-        .children_changed = &childrenChangedSteps,
-        .children_changed_in_clone = .once,
-        .cloning = &cloningSteps,
-    };
+const Scripts = @import("html").script_element_owner.Owner(SVGScriptElement, .svg_script_element, .inAnyNamespace(Stepped, attributeChangeSteps));
 
-    /// Kept by value in this interface's own State (runtime.OwnState, the
-    /// State's `_embedded`; lane perf2 batch 5, Z7): a node is one block.
-    pub const embedded_in_state = true;
-
-    flags: ScriptFlags = .{},
-
-    /// What the state owns: its script text (Trusted Types 4.1.2.1).
-    pub fn deinit(self: *InternalState) void {
-        self.flags.script_text.deinit();
-    }
-};
-
-const Registry = runtime.OwnState(State, InternalState);
+pub const InternalState = Scripts.InternalState;
 
 /// The hooks this type owns (src/dom), installed once, at process start,
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
-    // The parsers and html's script processing reach its state through
-    // dom.script_elements, and a connected one prepares on insertion and on
-    // children changing: installed before any SVG script exists.
-    dom_module.script_elements.installSvg(.{ .flags = &flagsOf });
+    Scripts.install(.svg);
     // HTML's third trigger, for its URL attribute: href or xlink:href.
-    dom_module.attribute_change_steps.installForAttribute(svg_namespace, "href", .{ .change = &hrefChangeSteps, .namespaced = true });
-    // Its states no exit reached - orphaned scripts' - at its Browser's end.
-    dom_module.teardown_sweeps.install(.script_elements, &sweepRemaining);
-}
-
-/// `dom.teardown_sweeps`: free what the state of every SVG script no deinit
-/// reached still owns - its script text - at its Browser's end; the arena
-/// takes the blocks.
-fn sweepRemaining(scope: *runtime.BrowserScope) void {
-    Registry.deinitAllAndClear(scope);
-}
-
-/// DOM clone-a-node step 3. SVG does not specify this extension, but all
-/// three engines copy already-started and WPT requires it for inert imports:
-/// WebKit SVGScriptElement::cloneElementWithoutAttributesAndChildren,
-/// Blink SVGScriptElement::CloneWithoutAttributesAndChildren, and
-/// Gecko SVGScriptElement::Clone. Their copies are not parser-inserted.
-/// https://github.com/WebKit/WebKit/blob/main/Source/WebCore/svg/SVGScriptElement.cpp
-/// https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/core/svg/svg_script_element.cc
-/// https://github.com/mozilla-firefox/firefox/blob/main/dom/svg/SVGScriptElement.cpp
-fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, _: bool) anyerror!bool {
-    const source = flagsOf(node) orelse return false;
-    const target = flagsOf(copy) orelse return false;
-    target.already_started = source.already_started;
-    return true;
+    dom_module.attribute_change_steps.installForSvgElement("script", InternalState.node_steps.attribute_changed.?);
 }
 
 /// SVGScriptElement's own construction steps: the generated chain runs SVGElement's first.
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
-    _ = StateType;
-    _ = args;
+    _ = .{ allocator, StateType, args };
     // The node's name, which the DOM's insertion and children-changed steps
     // dispatch on.
     try dom_module.node_creation.setNodeLocalName(instance, runtime.DOMString.initInterned("script"));
-
-    _ = allocator;
-    const internal = try Registry.create(instance);
-    internal.* = .{};
 }
 
 /// SVGScriptElement's own teardown: the generated chain runs SVGElement's after it.
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    const internal = Registry.get(instance) orelse return;
-    internal.deinit();
-    Registry.remove(instance);
+    Scripts.deinitOwn(instance);
 }
 
-/// dom.script_elements: `element`'s script element state, if it is an SVG
-/// script element.
-fn flagsOf(element: *runtime.Instance) ?*ScriptFlags {
-    const internal = Registry.get(element) orelse return null;
-    return &internal.flags;
+/// Getter for async, which the three browsers have and SVG 2's interface does
+/// not (specs/supplementary/svg-script-async.idl): HTML 4.12.1's, "true if
+/// this's force async is true", or if the attribute is there.
+pub fn get_async(instance: *runtime.Instance) anyerror!bool {
+    if (Scripts.forcesAsync(instance)) return true;
+    return dom_module.element_data.hasAttribute(dom_module.element_data.of(instance) orelse return false, "async");
+}
+
+/// Setter for async: HTML 4.12.1's, "set this's force async to false", then the
+/// attribute.
+pub fn set_async(instance: *runtime.Instance, value: bool) anyerror!void {
+    Scripts.clearForceAsync(instance);
+    if (value) return dom_module.element_attributes.set(instance, "async", "", .{});
+    dom_module.element_attributes.remove(instance, null, "async");
 }
 
 /// Getter for crossOrigin: SVG 2 15.10.1 "Interface SVGScriptElement", "The
@@ -170,31 +105,19 @@ pub fn set_referrerPolicy(instance: *runtime.Instance, value: runtime.DOMString)
 }
 
 // =============================================================================
-// Insertion and children-changed steps
+// Attribute change steps
 // =============================================================================
 
-/// The SVG script element `node` stands for, if it is one.
-fn svgScriptOf(node: *NodeBase) ?*runtime.Instance {
-    if (node.node_type != 1) return null;
-    if (!std.ascii.eqlIgnoreCase(node.nodeName(), "script")) return null;
-    const instance: *runtime.Instance = @ptrCast(@alignCast(instance_bridge.getInstance(node) orelse return null));
-    if (instance.stateAs(State) == null) return null;
-    return instance;
-}
-
-/// HTML: "When a script element el that is not parser-inserted experiences
-/// one of the events listed in the following list, the user agent must
-/// immediately prepare the script element: The script element becomes
-/// connected."
-fn insertionSteps(node: *NodeBase) bool {
-    const instance = svgScriptOf(node) orelse return false;
-    @import("html").script_execution.svgScriptInsertionOrChildrenChanged(instance.ctx.allocator, instance);
-    return true;
-}
-
-const svg_namespace = "http://www.w3.org/2000/svg";
 const xlink_namespace = "http://www.w3.org/1999/xlink";
 
+/// The attributes `attributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
+const Stepped = enum { async, href };
+
+/// HTML's attribute change steps for script elements, for an SVG one.
+///
+/// "When an async attribute is added to a script element el, the user agent
+/// must set el's force async to false."
+///
 /// HTML 4.12.1.1: "When a script element el that is not parser-inserted
 /// experiences one of the events listed in the following list, the user
 /// agent must immediately prepare the script element: ... el has a src
@@ -202,12 +125,15 @@ const xlink_namespace = "http://www.w3.org/1999/xlink";
 /// SVG script, its URL attribute: an href, or the deprecated xlink:href, set
 /// where it had neither (SVG 2 §15.2). An empty parsed SVG script is not
 /// parser-inserted after its end tag (prepare step 6 returns before step 14
-/// restores the flag), so setting its href runs it
+/// restores the parser document), so setting its href runs it
 /// (execution-timing/146-href.html: Chrome 157, Firefox 160, Safari 27.2).
-fn hrefChangeSteps(element: *runtime.Instance, local_name: []const u8, old_value: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
-    _ = local_name;
-    if (Registry.get(element) == null) return;
+fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, old_value: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
+    if (!Scripts.is(element)) return;
     if (old_value != null or value == null) return;
+    if (name == .async) {
+        if (namespace == null) Scripts.clearForceAsync(element);
+        return;
+    }
     // The URL attribute is href in no namespace or in the XLink namespace.
     if (namespace) |ns| if (!std.mem.eql(u8, ns, xlink_namespace)) return;
     // "where previously the element had no" URL attribute: the other one
@@ -215,22 +141,6 @@ fn hrefChangeSteps(element: *runtime.Instance, local_name: []const u8, old_value
     const data = dom_module.element_data.of(element) orelse return;
     const other_namespace: ?[]const u8 = if (namespace == null) xlink_namespace else null;
     if (data.findAttribute(other_namespace, "href") != null) return;
-    @import("html").script_execution.svgScriptInsertionOrChildrenChanged(element.ctx.allocator, element);
-}
-
-/// HTML's script children changed steps: "1. If the script element is not
-/// connected, then return. 2. Run the script HTML element post-connection
-/// steps" - which prepare a script that is not parser-inserted.
-fn childrenChangedSteps(node: *NodeBase, change: dom_module.mutation.ChildrenChange) bool {
-    // As for HTML scripts (DOM 808/1261, HTML 10188/4354), skip removal.
-    // WebKit SVGScriptElement::childrenChanged delegates to ScriptElement,
-    // whose childrenChanged requires childChange.isInsertion(). And a move,
-    // as HTMLScriptElement's: Blink SVGScriptElement::ChildrenChanged skips
-    // the loader during an atomic move, Gecko ScriptElement::ContentInserted
-    // returns for one.
-    if (change == .removed or change == .moved) return false;
-    if (!node.is_connected) return false;
-    const instance = svgScriptOf(node) orelse return false;
-    @import("html").script_execution.svgScriptInsertionOrChildrenChanged(instance.ctx.allocator, instance);
-    return true;
+    if (!(interfaces.Node.get_isConnected(element) catch false)) return;
+    Scripts.prepareUnlessParsers(element);
 }
