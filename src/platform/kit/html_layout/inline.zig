@@ -1123,10 +1123,10 @@ fn place(ctx: *block.Context, index: Index, width: f64, pieces: []Piece, line: *
                         // What the line has before it is at its right in a
                         // right-to-left one.
                         const x = if (rtl) line.left + line.width + 2 * shift - p.x else p.x;
-                        try block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = x, .y = line.top, .from_right = rtl });
+                        try block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = x, .y = line.top, .x_edge = if (rtl) .last else .first });
                     } else {
                         while (!shown and asked < i) : (asked += 1) shown = shows(tree, &pieces[asked]);
-                        try block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = block.startSide(container.style, width), .y = if (shown) line.top + line.height else line.top, .from_right = rtl });
+                        try block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = block.startSide(container.style, width), .y = if (shown) line.top + line.height else line.top, .x_edge = if (rtl) .last else .first });
                     },
                     // Placed as the lines were built (Breaker).
                     .float_left, .float_right => {},

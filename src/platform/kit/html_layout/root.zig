@@ -38,6 +38,7 @@ const platform = @import("platform");
 
 pub const box_tree = @import("box_tree.zig");
 pub const block = @import("block.zig");
+pub const flex = @import("flex.zig");
 pub const inline_layout = @import("inline.zig");
 pub const text_metrics = @import("text_metrics.zig");
 pub const replaced = @import("replaced.zig");

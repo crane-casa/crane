@@ -2709,6 +2709,7 @@ test "an inline-block stands on its last line, a flex container on its first (CS
         _ = try f.tree.text(beside, "X");
         var style = onALine(test_tree.inlineBlock());
         style.display.inner = inner;
+        style.flex_direction = .column;
         const two = try f.tree.element(line, "span", style);
         for (0..2) |_| {
             const one = try f.tree.element(two, "p", onALine(test_tree.block()));

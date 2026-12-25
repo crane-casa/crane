@@ -37,6 +37,7 @@ const builtin = @import("builtin");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
+const flex = @import("flex.zig");
 const source_mod = @import("source.zig");
 const style_mod = @import("style.zig");
 const root_mod = @import("root.zig");
@@ -230,7 +231,6 @@ const Pass = struct {
         const tree = self.tree;
         const at = if (tree.get(index).isFrame()) index else tree.frameOf(index);
         if (at == none) return error.Whole;
-        const box = tree.get(at);
         if (builtin.mode == .debug) {
             self.rechecks.marks += 1;
             self.rechecks.marked_read += 1;
@@ -241,7 +241,7 @@ const Pass = struct {
         // BuildSortedList). Blink and WebKit keep no list, but bits on the
         // object and all its containers (LayoutObject::MarkContainerChainForLayout,
         // RenderObject::markContainingBlocksForLayout), and lay out from the top.
-        box.flags.needs_layout = true;
+        tree.mark(at);
         const rooted = try self.rooted.getOrPut(self.scratch, at);
         if (!rooted.found_existing) try self.roots.append(self.scratch, at);
     }
@@ -638,6 +638,8 @@ const Pass = struct {
         if (kind == .text) {
             const data = reader.text(child);
             if (data.len == 0) return;
+            // An item of its own, or a part of the one beside it.
+            if (parent_box.isFlexContainer()) return self.regenerateLevel(p, true);
             // White space alone between blocks: no box (CSS 2 9.2.1.1, CSS
             // Text 3 4.1.1; box_tree.wrapInlineRuns drops the run).
             if (level_block and !level_inline and collapsible(parent_box.style, data)) return;
@@ -652,7 +654,7 @@ const Pass = struct {
                 .contents => return self.regenerateLevel(p, true),
                 else => {},
             }
-            const box_kind, const out_of_flow = box_tree.Builder.kindOf(style, .no, .other);
+            const box_kind, const out_of_flow = box_tree.Builder.kindOf(style, .no, .other, !parent_box.isFlexContainer());
             in_flow = out_of_flow == .no;
             block_level = box_kind == .block;
         }
@@ -662,7 +664,7 @@ const Pass = struct {
             if (block_level) {
                 // Its inline content would be wrapped.
                 if (level_inline) return self.regenerateLevel(p, true);
-            } else if (level_block) {
+            } else if (level_block or parent_box.isFlexContainer()) {
                 // An anonymous block around it, and the white space beside it.
                 return self.regenerateLevel(p, true);
             }
@@ -765,6 +767,8 @@ const Pass = struct {
         if (parent_box.node_kind != .element or parent_box.isChildless() or parent_box.style.base_select or parent_box.style.details)
             return self.regenerateLevel(up, true);
         const box = tree.get(index);
+        // Between two texts of a flex container, which are one item then.
+        if (!box.inFlow() and parent_box.isFlexContainer() and parent_box.flags.level_inline) return self.regenerateLevel(up, true);
         if (box.inFlow() and box.isBlockLevel() and parent_box.kind != .inline_box) {
             // Between anonymous blocks, which merge; or the last block,
             // whose going gives the white space beside it boxes.
@@ -1340,6 +1344,11 @@ const Pass = struct {
             if (lines == none) return error.Whole;
             try self.markLayout(lines);
         }
+        // A flex container reads of its items' styles how they flex, which is first
+        // and where each stands on its line, and of a positioned child's its static
+        // position.
+        const up = tree.get(index).parent;
+        if (up != none and tree.get(up).isFlexContainer()) try self.markLayout(up);
         if (tree.get(index).isFrame()) self.layOutBlocksOf(index);
     }
 
@@ -1350,7 +1359,7 @@ const Pass = struct {
         var it = tree.children(index);
         while (it.next()) |child| {
             const c = tree.get(child);
-            if (c.isFrame()) c.flags.needs_layout = true;
+            if (c.isFrame()) tree.mark(child);
             if (c.kind == .inline_box or c.kind == .anonymous_block) self.layOutBlocksOf(child);
         }
     }
@@ -1372,7 +1381,7 @@ const Pass = struct {
                 const was = tree.get(child).style;
                 tree.get(child).style = anonymous;
                 tree.styles.release(self.allocator, was);
-                tree.get(child).flags.needs_layout = true;
+                tree.mark(child);
                 try self.restyleLevel(child, old, new);
             }
         }
@@ -1627,7 +1636,7 @@ const Pass = struct {
             const linked = tree.get(entry.box);
             const moved = linked.parent != entry.parent or
                 entry.parent != index and !std.meta.eql(entry.around, box_tree.Offered.Around.of(tree.get(linked.parent)));
-            if (moved) linked.flags.needs_layout = true;
+            if (moved) tree.mark(entry.box);
             if (linked.kind == .inline_box and (moved or entry.parent != index)) self.layOutBlocksOf(entry.box);
         }
         try self.markLayout(index);
@@ -1677,7 +1686,7 @@ const Pass = struct {
         var x = start;
         while (true) {
             const box = tree.get(x);
-            box.flags.needs_layout = true;
+            tree.mark(x);
             // Positioned: laid out where it is placed (block.layoutPositioned);
             // its size moves nothing in the flow.
             if (box.out_of_flow.isPositioned()) {
@@ -1692,6 +1701,18 @@ const Pass = struct {
             // its parent's layout lays it out.
             if (!box.flags.laid_out) {
                 x = try self.upTo(x, tree.frameOf(x));
+                continue;
+            }
+            // An item: its container is laid out again where it answers one of the
+            // container's questions in another way, and else it is as it was. (Its
+            // container has heard the new answers when it asks.)
+            if (tree.get(box.parent).isFlexContainer()) {
+                const container = box.parent;
+                if (try flex.answersAsBefore(&self.ctx, x)) {
+                    tree.invalidateOverflow(container);
+                    return;
+                }
+                x = container;
                 continue;
             }
             const bfc = block.establishesBfc(tree, box);
@@ -1736,7 +1757,7 @@ const Pass = struct {
         const tree = self.tree;
         var at = from;
         while (at != none) : (at = tree.get(at).parent) {
-            tree.get(at).flags.needs_layout = true;
+            tree.mark(at);
             if (at == to) return to;
         }
         return error.Whole;

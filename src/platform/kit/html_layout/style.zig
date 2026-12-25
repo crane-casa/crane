@@ -106,7 +106,7 @@ pub fn isScrollContainer(style: *const LayoutStyle) bool {
     return scrolls(style.overflow_x) or scrolls(style.overflow_y);
 }
 
-fn scrolls(overflow: LayoutStyle.Overflow) bool {
+pub fn scrolls(overflow: LayoutStyle.Overflow) bool {
     return overflow == .hidden or overflow == .scroll or overflow == .auto;
 }
 

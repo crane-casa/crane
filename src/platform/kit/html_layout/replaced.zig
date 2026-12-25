@@ -65,6 +65,58 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, 
     return withinLimits(style_mod.bounded(w), style_mod.bounded(h), least, most);
 }
 
+/// `contentSize` of an item whose container has made its width, its height, or
+/// both (`width` and `height`, of its content box): the other one is its own, or
+/// follows by its ratio.
+pub noinline fn sizeOfItem(box: *const Box, own: ?platform.NaturalSize, cb_width: f64, cb_height: ?f64, extra_h: f64, extra_v: f64, width: ?f64, height: ?f64) struct { f64, f64 } {
+    var style = box.style.*;
+    if (width) |w| {
+        style.width = platform.LayoutLength.fixed(w + extra_h);
+        style.min_width = .{};
+        style.max_width = .{ .kind = .none };
+    }
+    if (height) |h| {
+        style.height = platform.LayoutLength.fixed(h + extra_v);
+        style.min_height = .{};
+        style.max_height = .{ .kind = .none };
+    }
+    var given = box.*;
+    given.style = &style;
+    const size = contentSize(&given, own, cb_width, cb_height, extra_h, extra_v, false);
+    return .{ size[0], size[1] };
+}
+
+/// How wide (`across`) or how high the content box of an item is by its other
+/// size, whatever its own properties say of this one (CSS Flexbox 1 9.2 step 3):
+/// what its contents take in the main axis. `cross`: the other size where its
+/// container makes it.
+pub noinline fn mainSizeOfItem(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, cb_height: ?f64, extra_h: f64, extra_v: f64, across: bool, cross: ?f64) f64 {
+    var style = box.style.*;
+    if (across) {
+        style.width = .{};
+        style.min_width = .{};
+        style.max_width = .{ .kind = .none };
+        if (cross) |h| {
+            style.height = platform.LayoutLength.fixed(h + extra_v);
+            style.min_height = .{};
+            style.max_height = .{ .kind = .none };
+        }
+    } else {
+        style.height = .{};
+        style.min_height = .{};
+        style.max_height = .{ .kind = .none };
+        if (cross) |w| {
+            style.width = platform.LayoutLength.fixed(w + extra_h);
+            style.min_width = .{};
+            style.max_width = .{ .kind = .none };
+        }
+    }
+    var given = box.*;
+    given.style = &style;
+    const size = contentSize(&given, own, cb_width, cb_height, extra_h, extra_v, false);
+    return if (across) size[0] else size[1];
+}
+
 /// Whether the ratio of its natural size is one that it has (HTML 15.4.1): a
 /// picture's is. A control, a frame and an audio's controls have a default size
 /// and no ratio.
