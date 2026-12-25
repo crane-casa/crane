@@ -1204,4 +1204,3 @@ fn invokeCallback(observer: *runtime.Instance, internal: *InternalState) !void {
         .throw => |thrown| thrown.release(),
     }
 }
-
