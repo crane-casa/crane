@@ -73,6 +73,9 @@ pub const EntryType = enum {
     /// Long Animation Frames (the registry: availableFromTimeline true,
     /// maxBufferSize 200), a Window's alone.
     @"long-animation-frame",
+    /// Long Tasks (the registry: availableFromTimeline false, maxBufferSize
+    /// 200), a Window's alone.
+    longtask,
     mark,
     measure,
     navigation,
@@ -99,7 +102,7 @@ pub const EntryType = enum {
     pub fn maxBufferSize(self: EntryType) ?usize {
         return switch (self) {
             .mark, .measure, .navigation, .resource => null,
-            .@"long-animation-frame" => 200,
+            .@"long-animation-frame", .longtask => 200,
             .event => 150,
             .@"first-input" => 1,
         };
@@ -109,6 +112,7 @@ pub const EntryType = enum {
     pub fn availableFromTimeline(self: EntryType) bool {
         return switch (self) {
             .mark, .measure, .navigation, .resource, .@"long-animation-frame", .event, .@"first-input" => true,
+            .longtask => false,
         };
     }
 
@@ -117,13 +121,14 @@ pub const EntryType = enum {
     /// what observe() accepts. "navigation" is a Window's alone (Navigation
     /// Timing 3.1: supportedEntryTypes "for Window contexts"), and so is
     /// "long-animation-frame" (Long Animation Frames §3: "for Window
-    /// contexts").
+    /// contexts"); "longtask" is a PerformanceLongTaskTiming, which is exposed
+    /// to a Window alone (Long Tasks 3.1).
     pub fn isSupported(self: EntryType, kind: GlobalKind) bool {
         return switch (self) {
             .mark, .measure, .resource => true,
             // Event Timing 2.1: "first-input" and "event" in
             // supportedEntryTypes "for Window contexts".
-            .navigation, .@"long-animation-frame", .event, .@"first-input" => kind == .window,
+            .navigation, .@"long-animation-frame", .longtask, .event, .@"first-input" => kind == .window,
         };
     }
 };
@@ -1997,6 +2002,21 @@ pub const ScriptTimings = struct {
     create: *const fn (realm: runtime.Context, script: *const anyopaque, window_attribution: []const u8) anyerror!*Instance,
 };
 
+/// What PerformanceLongTaskTiming supplies (Long Tasks).
+pub const LongTasks = struct {
+    /// A new PerformanceLongTaskTiming in `realm`, a window's, that says what
+    /// `task` does (dom.long_tasks.Task, BORROWED: copied), its
+    /// PerformanceEntry initialized. The caller's until the engine wraps it.
+    create: *const fn (realm: runtime.Context, task: *const anyopaque) anyerror!*Instance,
+};
+
+/// What TaskAttributionTiming supplies (Long Tasks).
+pub const TaskAttributions = struct {
+    /// A new TaskAttributionTiming in `realm` (a long task entry's), whose
+    /// strings are copies. The caller's until the engine wraps it.
+    create: *const fn (realm: runtime.Context, container_type: []const u8, id: []const u8, name: []const u8, src: []const u8) anyerror!*Instance,
+};
+
 /// HTML "report an exception" for a global, which this module cannot reach
 /// itself (src/html): installed by the observer's owner.
 pub const ExceptionReporter = *const fn (global: *Instance, info: *const engine.ErrorInfo) void;
@@ -2012,6 +2032,8 @@ const Hooks = struct {
     exception_reporter: ?ExceptionReporter = null,
     long_animation_frames: ?LongAnimationFrames = null,
     script_timings: ?ScriptTimings = null,
+    long_tasks: ?LongTasks = null,
+    task_attributions: ?TaskAttributions = null,
     event_timings: ?EventTimings = null,
     event_counts: ?EventCountsHooks = null,
 };
@@ -2068,6 +2090,17 @@ pub fn installScriptTimings(impl: ScriptTimings) void {
     hooks.installField("script_timings", impl);
 }
 
+/// Called by PerformanceLongTaskTiming's installHooks, once, at process
+/// start.
+pub fn installLongTasks(impl: LongTasks) void {
+    hooks.installField("long_tasks", impl);
+}
+
+/// Called by TaskAttributionTiming's installHooks, once, at process start.
+pub fn installTaskAttributions(impl: TaskAttributions) void {
+    hooks.installField("task_attributions", impl);
+}
+
 /// Called by PerformanceEventTiming's installHooks, once, at process start.
 pub fn installEventTimings(impl: EventTimings) void {
     hooks.installField("event_timings", impl);
@@ -2094,6 +2127,18 @@ pub fn paintTimesOf(entry: *Instance) ?PaintTimes {
 pub fn createScriptTiming(realm: runtime.Context, script: *const anyopaque, window_attribution: []const u8) !*Instance {
     const impl = hooks.read().script_timings orelse return error.NotSupported;
     return impl.create(realm, script, window_attribution);
+}
+
+/// A new PerformanceLongTaskTiming (LongTasks.create).
+pub fn createLongTask(realm: runtime.Context, task: *const anyopaque) !*Instance {
+    const impl = hooks.read().long_tasks orelse return error.NotSupported;
+    return impl.create(realm, task);
+}
+
+/// A new TaskAttributionTiming (TaskAttributions.create).
+pub fn createTaskAttribution(realm: runtime.Context, container_type: []const u8, id: []const u8, name: []const u8, src: []const u8) !*Instance {
+    const impl = hooks.read().task_attributions orelse return error.NotSupported;
+    return impl.create(realm, container_type, id, name, src);
 }
 
 /// The timeline of `realm`'s global object, or null.

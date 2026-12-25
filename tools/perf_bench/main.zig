@@ -8,6 +8,7 @@
 //!                  [--collected | --pressure] [--max-timeouts=<n>] [--same-commit]
 //!                  [--shared] [--order=rotate|balanced] [--sample-ms=50]
 //!                  [--skip=<engine>:<page> ...] [--at-once=<n> [--instructions]]
+//!                  [--series=<dir> [--max-launches=<n> --least-runs=<n>]]
 //!       every engine pinned on every page of the suite, <runs> times, in
 //!       alternating order; the journal is <out>/journal.jsonl. --collected
 //!       (a memory-only pass of a lane's cost pair, never a round): each
@@ -28,7 +29,12 @@
 //!       every other run. --at-once=<n>: a --collected or --pressure pass of
 //!       Crane builds takes n pages side by side (GitHub #752), and so does a
 //!       default pass whose instruction counts alone are read (--instructions,
-//!       GitHub #756); the journal is the one a single worker writes
+//!       GitHub #756); the journal is the one a single worker writes.
+//!       --series (a round of the daily series, GitHub #1162): the rounds so
+//!       far, each below <dir>; a browser is not launched on a page whose
+//!       figures stand there (standing.zig), and the plan is in
+//!       <out>/plan.txt. A round of more than --max-launches launches makes
+//!       fewer than --runs runs, --least-runs (default 1) at least
 //!   perf_bench count --suite=<suite.json> --root=<tests/perf> --out=<dir>
 //!                  [--runs=3] [--at-once=4] [--only=<text>] [--most=20]
 //!                  [--same-commit] <base console dir> <tip console dir>
@@ -55,13 +61,15 @@
 //!       and not cleared
 //!   perf_bench daily-check --journals=<round dir> [--fences=<file>]
 //!                  [--fingerprint=<file> --previous-fingerprint=<file>] [--out=<file>]
-//!                  [--base-engine=crane_control|crane_base]
+//!                  [--base-engine=crane_control|crane_base] [--series=<dir>]
 //!       the daily Linux round's checks (daily_check.zig, GitHub #692):
 //!       today (crane) against the last round's console (crane_control) - the
 //!       speed tripwire per row at the quiet bars, the trimmed cycles and wall
 //!       geomeans at 1.01, each waiting subsystem's wall geomean at 1.03 - the
 //!       host's fingerprint against the last round's, and the anchor
-//!       (crane_base) for the long view. Exit 1 on an alert
+//!       (crane_base) for the long view; with --series, the rounds so far,
+//!       how each browser's figures moved where nothing they rest on had
+//!       (standing.zig). Exit 1 on an alert
 //!   perf_bench fences update --store=<tests/perf/fences.tsv> [--skip-taken] <window out>...
 //!   perf_bench fences seed --store=<file> --replay=<tripwire-replay.tsv.gz>
 //!       the speed tripwire's per-row history (fences.zig, GitHub #692):
@@ -192,6 +200,7 @@ pub const load = @import("load.zig");
 pub const daily = @import("daily.zig");
 pub const linux_report = @import("linux_report.zig");
 pub const words = @import("words.zig");
+pub const standing = @import("standing.zig");
 pub const relabel = @import("relabel.zig");
 pub const shadow = @import("shadow.zig");
 pub const toolchain = @import("toolchain.zig");
@@ -342,6 +351,14 @@ pub fn main(init: std.process.Init) !void {
             // counts alone.
             .at_once = args.int(u32, "at-once", 1),
             .instructions_only = args.get("instructions") != null,
+            // The rounds so far: what a browser measured there stands while
+            // nothing it rests on has moved (standing.zig, GitHub #1162).
+            .before = if (args.get("series")) |dir| blk: {
+                for ([_][]const u8{ "collected", "pressure", "instructions" }) |pass| if (args.get(pass) != null) fail("--series is for a round of the default pass, not with --{s}", .{pass});
+                break :blk try readJournals(arena, io, dir);
+            } else null,
+            .max_launches = args.int(u32, "max-launches", 0),
+            .least_runs = args.int(u32, "least-runs", 1),
         });
         if (runner.atOnceProblem(r.config)) |why| fail("{s}", .{why});
         const outcome = try r.run();
@@ -784,6 +801,13 @@ pub fn hostInfo(arena: Allocator, io: Io) !journal.Host {
             .cpu = linuxCpuName(cpuinfo) orelse "unknown",
             .cores = linuxCores(cpuinfo),
             .memory_bytes = linuxMemoryBytes(meminfo),
+            .tuning = try linuxTuning(arena, cpuinfo, .{
+                .smt = proc.linux.readFile("/sys/devices/system/cpu/smt/active", try arena.alloc(u8, 64)),
+                .governor = proc.linux.readFile("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", try arena.alloc(u8, 64)),
+                .boost = proc.linux.readFile("/sys/devices/system/cpu/cpufreq/boost", try arena.alloc(u8, 64)),
+                .nmi_watchdog = proc.linux.readFile("/proc/sys/kernel/nmi_watchdog", try arena.alloc(u8, 64)),
+                .perf_event_paranoid = proc.linux.readFile("/proc/sys/kernel/perf_event_paranoid", try arena.alloc(u8, 64)),
+            }),
         };
     }
     const product = capture(arena, io, &.{ "sw_vers", "-productVersion" });
@@ -825,6 +849,32 @@ fn cpuinfoValue(cpuinfo: []const u8, key: []const u8) ?[]const u8 {
         if (value.len > 0) return value;
     }
     return null;
+}
+
+/// What of the machine moves a figure and is not its name, its CPU or its
+/// kernel (`journal.Host.tuning`): the CPU's microcode, whether each core
+/// runs two threads, how its clock is governed, and what the kernel lets a
+/// launch count (perf_event_linux.zig).
+fn linuxTuning(arena: Allocator, cpuinfo: []const u8, files: struct {
+    smt: ?[]const u8 = null,
+    governor: ?[]const u8 = null,
+    boost: ?[]const u8 = null,
+    nmi_watchdog: ?[]const u8 = null,
+    perf_event_paranoid: ?[]const u8 = null,
+}) !?[]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for ([_]struct { []const u8, ?[]const u8 }{
+        .{ "microcode", cpuinfoValue(cpuinfo, "microcode") },
+        .{ "smt", files.smt },
+        .{ "governor", files.governor },
+        .{ "boost", files.boost },
+        .{ "nmi_watchdog", files.nmi_watchdog },
+        .{ "perf_event_paranoid", files.perf_event_paranoid },
+    }) |part| {
+        const text = std.mem.trim(u8, part[1] orelse continue, " \t\r\n");
+        if (text.len > 0) try out.print(arena, "{s}{s}={s}", .{ if (out.items.len > 0) " " else "", part[0], text });
+    }
+    return if (out.items.len > 0) out.items else null;
 }
 
 /// The CPU's name: x86's "model name"; an Arm host has none and gives its
@@ -887,6 +937,10 @@ test "a Linux host's description: its distribution and kernel, CPU, cores and me
     try std.testing.expectEqual(@as(?[]const u8, null), linuxCpuName("processor\t: 0\n"));
     try std.testing.expectEqual(@as(u64, 131811640 * 1024), linuxMemoryBytes("MemTotal:       131811640 kB\nMemFree:        1024 kB\n"));
     try std.testing.expectEqual(@as(u64, 0), linuxMemoryBytes("MemFree: 1 kB\n"));
+    // What else moves a figure: what the host says of it, and nothing for one that says nothing.
+    try std.testing.expectEqualStrings("microcode=0xb700037 smt=1 governor=powersave boost=1 nmi_watchdog=0 perf_event_paranoid=1", (try linuxTuning(a, "processor\t: 0\nmicrocode\t: 0xb700037\n", .{ .smt = "1\n", .governor = "powersave\n", .boost = "1\n", .nmi_watchdog = "0\n", .perf_event_paranoid = "1\n" })).?);
+    try std.testing.expectEqualStrings("governor=performance", (try linuxTuning(a, cpuinfo, .{ .governor = "performance\n", .boost = "\n" })).?);
+    try std.testing.expectEqual(@as(?[]const u8, null), try linuxTuning(a, cpuinfo, .{}));
 }
 
 fn runGcBench(gpa: Allocator, arena: Allocator, io: Io, args: *const Args) !void {
@@ -1035,7 +1089,12 @@ fn runDailyCheck(arena: Allocator, io: Io, args: *const Args) !void {
     const fp: ?[]const u8 = if (args.get("fingerprint")) |p| (Io.Dir.cwd().readFileAlloc(io, p, arena, .limited(64 << 10)) catch null) else null;
     const prev: ?[]const u8 = if (args.get("previous-fingerprint")) |p| (Io.Dir.cwd().readFileAlloc(io, p, arena, .limited(64 << 10)) catch null) else null;
     var out: Io.Writer.Allocating = .init(arena);
-    const res = try daily_check.check(arena, &out.writer, &pass, &store, fp, prev, if (anchor) |*ap| ap else null);
+    // The browsers beside themselves, over the rounds so far (this one is among them).
+    const drifts: []const standing.Drift = if (args.get("series")) |series| blk: {
+        const m = try report.build(arena, try readJournals(arena, io, series));
+        break :blk try standing.drift(arena, &m, records[0].round);
+    } else &.{};
+    const res = try daily_check.check(arena, &out.writer, &pass, &store, fp, prev, if (anchor) |*ap| ap else null, drifts);
     if (args.get("out")) |path| try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.written() });
     try Io.File.stdout().writeStreamingAll(io, out.written());
     std.process.exit(if (res.alert()) 1 else 0);
@@ -1416,6 +1475,7 @@ test {
     _ = daily;
     _ = linux_report;
     _ = words;
+    _ = standing;
     _ = relabel;
     _ = shadow;
     _ = toolchain;

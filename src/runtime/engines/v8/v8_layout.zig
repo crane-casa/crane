@@ -14,8 +14,7 @@ pub const Moved = reads_mod.Moved;
 pub const catch_scope_slot = reads_mod.catch_scope_slot;
 pub const iterator_target_field = reads_mod.iterator_target_field;
 pub const iterator_place_field = reads_mod.iterator_place_field;
-pub const observable_array_list_field = reads_mod.observable_array_list_field;
-pub const observable_array_proxy_field = reads_mod.observable_array_proxy_field;
+pub const observable_array_fields = reads_mod.observable_array_fields;
 
 /// The reads with one constant out of place, for bind621_layout_test.zig. Only a build that compares has any use for them.
 pub fn MovedReads(comptime moved: Moved) type {
@@ -45,11 +44,13 @@ pub const objectOfLocal = reads.objectOfLocal;
 pub const smiArgument = reads.smiArgument;
 pub const smiOf = reads.smiOf;
 pub const receiverField = reads.receiverField;
+pub const receiverNumber = reads.receiverNumber;
 pub const objectField = reads.objectField;
 pub const objectOfHandle = reads.objectOfHandle;
 pub const packedItems = reads.packedItems;
 pub const expand = reads.expand;
 pub const returnPackedItem = reads.returnPackedItem;
+pub const returnReceiverItem = reads.returnReceiverItem;
 pub const setReceiverField = reads.setReceiverField;
 pub const setReturnedField = reads.setReturnedField;
 pub const smallInteger = reads.smallInteger;

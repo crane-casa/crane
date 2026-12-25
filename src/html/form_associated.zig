@@ -357,11 +357,16 @@ pub fn isDisabled(field: *Instance) bool {
     var ancestor = nodeOf(field).parent_node;
     while (ancestor) |a| : (ancestor = a.parent_node) {
         const fieldset = a.instance();
-        if (fieldset.vtable != &interfaces.HTMLFieldSetElement.vtable or !hasDisabledAttribute(fieldset)) continue;
-        const legend = firstLegendChild(fieldset) orelse return true;
-        if (!isInclusiveDescendant(field, legend)) return true;
+        if (fieldset.vtable == &interfaces.HTMLFieldSetElement.vtable and disables(fieldset, field)) return true;
     }
     return false;
+}
+
+/// Whether `fieldset`, one around `field`, disables it.
+pub fn disables(fieldset: *Instance, field: *Instance) bool {
+    if (!hasDisabledAttribute(fieldset)) return false;
+    const legend = firstLegendChild(fieldset) orelse return true;
+    return !isInclusiveDescendant(field, legend);
 }
 
 /// Whether `element` is a form control that is disabled, by its own attribute or by a
@@ -544,8 +549,7 @@ fn controlValidationState(element: *Instance) @import("dom").custom_elements.Val
     inline for (.{ interfaces.HTMLInputElement, interfaces.HTMLButtonElement, interfaces.HTMLSelectElement, interfaces.HTMLTextAreaElement, interfaces.HTMLObjectElement, interfaces.HTMLOutputElement }) |Interface| {
         if (element.stateAs(Interface.State) != null) {
             if (!(Interface.get_willValidate(element) catch false)) return .inapplicable;
-            const validity = Interface.get_validity(element) catch return .inapplicable;
-            return if (interfaces.ValidityState.get_valid(validity) catch return .inapplicable) .valid else .invalid;
+            return if (@import("forms/root.zig").isValid(@import("dom").form_controls.validityFlags(element))) .valid else .invalid;
         }
     }
     return .inapplicable;

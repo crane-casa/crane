@@ -22,7 +22,7 @@ fn storedPath(jar: *CookieJar, name: []const u8) ?[]const u8 {
 }
 
 fn countAt(allocator: std.mem.Allocator, jar: *CookieJar, path: []const u8) !usize {
-    var items = try queryCookies(allocator, jar, "example.com", path, null, .strict_or_less);
+    var items = try queryCookies(allocator, jar, "example.com", path, null, .strict_or_less, null);
     defer {
         for (items.items) |*item| item.deinit();
         items.deinit(allocator);

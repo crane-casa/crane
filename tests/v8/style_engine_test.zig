@@ -328,7 +328,7 @@ const ArraySteps = struct {
         _ = value;
         deletes += 1;
     }
-    fn changed(owner: *runtime.Instance, values: []const *runtime.Instance) void {
+    fn changed(owner: *runtime.Instance, values: []const *runtime.Instance, _: usize) void {
         _ = owner;
         last_changed = values.len;
     }

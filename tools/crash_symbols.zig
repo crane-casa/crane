@@ -13,11 +13,19 @@
 //! "???:?:?" with the symbol table's name, no file, no line and no inlined
 //! function (measured on the release crane, 2026-12-22).
 //!
-//! `SelfInfo` is std's, asked first. Where it answers "invalid debug
-//! information", `scan` reads the functions and the units itself, each
+//! `SelfInfo` is std's, asked first. Where it has refused the debug
+//! information, `scan` reads the functions and the units itself, each
 //! reference with the table of the unit it leads to, puts them where std
 //! keeps its own, and std answers everything else as before. A program without
 //! link-time optimization never gets here.
+//!
+//! What std answers then depends on the program: "invalid debug information"
+//! where it has a symbol table, whose name std gives meanwhile, and "missing"
+//! where it has none. Every program that ships is stripped, its debug
+//! information in a file beside it, and std takes no symbol table from there:
+//! for two days a crash of the released program for x86-64 Linux named nothing
+//! at all (GitHub #1213). So `readAgain` looks at what std thinks of the
+//! file, and not at the answer.
 //!
 //! A root installs it beside its handler:
 //!
@@ -76,8 +84,8 @@ const Elf = struct {
     ) std.debug.SelfInfoError!void {
         const before = symbols.items.len;
         self.std_info.getSymbols(io, symbol_allocator, text_arena, address, resolve_inline_callers, symbols) catch |err| {
-            if (err != error.InvalidDebugInfo or !self.readAgain(io, address)) return err;
-            // std has already answered from the symbol table; now it can do better.
+            if (!self.readAgain(io, address)) return err;
+            // std may have answered from the symbol table; now it can do better.
             symbols.shrinkRetainingCapacity(before);
             return self.std_info.getSymbols(io, symbol_allocator, text_arena, address, resolve_inline_callers, symbols);
         };

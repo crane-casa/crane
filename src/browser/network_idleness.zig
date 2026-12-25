@@ -24,6 +24,17 @@
 //!   (IdlenessDetector::OnWillSendRequest), and a commit starts the frame's
 //!   periods over (WillCommitLoad).
 //!
+//! One request that Blink counts is not counted here: the document's icon
+//! (GitHub #572, [ruling perfpage-7], docs/deviations.md). Nothing that a
+//! page shows or does waits for it, and one that comes slowly, or never,
+//! held the milestone back for as long. Of a page whose icon takes 4 s
+//! (asked on 2026-12-24) Chrome 160 says networkIdle after 4.7 s, and its
+//! headless shell of the same version after 1.0 s, because that asks for no
+//! icon. Playwright leaves `/favicon.ico` out of its own count of a page's
+//! requests (playwright-core frames.ts, `_isFavicon`). Firefox and Safari
+//! have no such milestone. The request itself is told to every observer as
+//! before.
+//!
 //! Here, every fetch of the Browser's window thread reaches the Browser's
 //! fetch observer (fetch_dispatch.zig), whose start and end are fetch's own
 //! exactly-once points (fetch.algorithms.FetchJob: `will_send_request` at
@@ -149,6 +160,8 @@ pub const NetworkIdleness = struct {
         if (self.ended) return;
         // A navigation's own request: no fetch of a document's.
         if (request.navigation_id != 0) return;
+        // The document's icon: nothing of the page waits for it (above).
+        if (request.is_favicon) return;
         // A redirect's next hop: the fetch counted at its first.
         if (self.requests.contains(request)) return;
         // The Window standing in for its client's navigable, which stands as

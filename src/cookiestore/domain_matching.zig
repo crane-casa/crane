@@ -226,6 +226,20 @@ pub fn normalizeDomain(allocator: std.mem.Allocator, domain: []const u8) ![]u8 {
     return result;
 }
 
+/// The domain of the site that `host` is of: its registrable domain, or itself where it has none, an address or a public suffix. OWNED.
+pub fn siteDomain(allocator: std.mem.Allocator, host: []const u8) std.mem.Allocator.Error![]const u8 {
+    if (!isIpAddress(host)) if (try public_suffix.getRegistrableDomain(allocator, .{ .domain = host })) |domain| return domain;
+    return allocator.dupe(u8, host);
+}
+
+/// Whether `domain`, a cookie's, is of the site whose domain is `site` (`siteDomain`).
+pub fn isOfSite(allocator: std.mem.Allocator, domain: []const u8, site: []const u8) std.mem.Allocator.Error!bool {
+    if (!domainMatches(domain, site)) return false;
+    const own = try siteDomain(allocator, domain);
+    defer allocator.free(own);
+    return std.ascii.eqlIgnoreCase(own, site);
+}
+
 // ============================================================================
 // Tests
 // ============================================================================

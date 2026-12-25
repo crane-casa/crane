@@ -8,6 +8,7 @@ const interfaces = @import("interfaces");
 const process_start = @import("process_start.zig");
 const fire_event = @import("fire_event.zig");
 const Hook = @import("hook.zig").Hook;
+const page_lines = @import("html").page_lines;
 
 /// Each owner supplies its association or notification step; callers never
 /// reach into another interface's state.
@@ -17,6 +18,8 @@ pub const Implementation = struct {
     range_mutated: ?*const fn (*runtime.Instance, *runtime.Instance, bool) void = null,
     schedule_change: ?*const fn (*runtime.Instance) anyerror!void = null,
     enter_control: ?*const fn (selection: *runtime.Instance, control: *runtime.Instance) anyerror!void = null,
+    caret_of: ?*const fn (selection: *runtime.Instance) ?page_lines.Caret = null,
+    take_caret: ?*const fn (selection: *runtime.Instance, to: page_lines.Caret, is_extend: bool) anyerror!void = null,
 };
 
 // process-wide: immutable Selection/Range callbacks installed once before any Browser or worker starts.
@@ -30,6 +33,8 @@ pub fn install(impl: Implementation) void {
     if (impl.range_mutated) |step| combined.range_mutated = step;
     if (impl.schedule_change) |step| combined.schedule_change = step;
     if (impl.enter_control) |step| combined.enter_control = step;
+    if (impl.caret_of) |step| combined.caret_of = step;
+    if (impl.take_caret) |step| combined.take_caret = step;
     implementation.install(combined);
 }
 
@@ -63,6 +68,20 @@ pub fn enterControl(control: *runtime.Instance) void {
     const document = (interfaces.Node.get_ownerDocument(control) catch return) orelse return;
     const selection = (interfaces.Document.call_getSelection(document) catch return) orelse return;
     step(selection, control) catch {};
+}
+
+/// Where the focus of `selection` is shown: on which line it is where that is not its boundary point's to say, and in which
+/// column it goes on. Null for an empty one.
+pub fn caretOf(selection: *runtime.Instance) ?page_lines.Caret {
+    const step = (implementation.get() orelse return null).caret_of orelse return null;
+    return step(selection);
+}
+
+/// A key takes the focus of `selection` to `to`, and with `is_extend` the anchor stays: as Selection.modify() by "line", which
+/// has no word for a page.
+pub fn takeCaret(selection: *runtime.Instance, to: page_lines.Caret, is_extend: bool) void {
+    const step = (implementation.get() orelse return).take_caret orelse return;
+    step(selection, to, is_extend) catch {};
 }
 
 /// Ask the owning control for its flag each time. Textarea state is stored
