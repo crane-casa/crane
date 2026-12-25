@@ -75,6 +75,7 @@ pub fn get_iterationComposite(instance: *runtime.Instance) anyerror!enums.Iterat
 /// Setter for target: the effect target changes.
 pub fn set_target(instance: *runtime.Instance, value: ?*runtime.Instance) anyerror!void {
     const effect = try modelOf(instance);
+    animations.registry.targetMoves(effect);
     effect.setTarget(value);
     if (effect.animationModel()) |animation| animation.settle();
 }
@@ -86,21 +87,21 @@ pub fn set_pseudoElement(instance: *runtime.Instance, value: ?typedefs.CSSOMStri
     const parsed = try animations.options.parsePseudoElement(effect.allocator, if (value) |v| v.asSlice() else null);
     if (effect.pseudo) |old| effect.allocator.free(old);
     effect.pseudo = parsed;
-    animations.registry.valuesChanged(instance.ctx);
+    animations.registry.effectChanged(effect);
 }
 
 /// Setter for composite.
 pub fn set_composite(instance: *runtime.Instance, value: enums.CompositeOperation) anyerror!void {
     const effect = try modelOf(instance);
     effect.composite = @fromBackingInt(@intCast(@backingInt(value)));
-    animations.registry.valuesChanged(instance.ctx);
+    animations.registry.effectChanged(effect);
 }
 
 /// Setter for iterationComposite (Web Animations 2).
 pub fn set_iterationComposite(instance: *runtime.Instance, value: enums.IterationCompositeOperation) anyerror!void {
     const effect = try modelOf(instance);
     effect.iteration_accumulate = value == ._accumulate_;
-    animations.registry.valuesChanged(instance.ctx);
+    animations.registry.effectChanged(effect);
 }
 
 /// Operation: setKeyframes (6.6): "process a keyframes argument"; an
@@ -108,7 +109,7 @@ pub fn set_iterationComposite(instance: *runtime.Instance, value: enums.Iteratio
 pub fn call_setKeyframes(instance: *runtime.Instance, keyframes: ?runtime.JSValue) anyerror!void {
     const effect = try modelOf(instance);
     try animations.setKeyframes(effect, keyframes);
-    animations.registry.valuesChanged(instance.ctx);
+    animations.registry.effectChanged(effect);
 }
 
 /// Operation: getKeyframes (6.6): the keyframes with their computed
