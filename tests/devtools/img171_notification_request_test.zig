@@ -127,9 +127,9 @@ test "a callback that throws is reported, and one that is no function refuses th
     try fx.start(.{}, &pages);
     defer fx.stop();
     const it: Asked = try .open(&fx);
-    try it.page.expect("denied,Uncaught Error: from the callback",
+    try it.page.expect("denied,from the callback",
         \\new Promise(async there => {
-        \\  const reported = new Promise(heard => addEventListener('error', e => { e.preventDefault(); heard(e.message) }, { once: true }));
+        \\  const reported = new Promise(heard => addEventListener('error', e => { e.preventDefault(); heard(e.error.message) }, { once: true }));
         \\  const answer = await Notification.requestPermission(() => { throw new Error('from the callback') });
         \\  there([answer, await reported]);
         \\})
