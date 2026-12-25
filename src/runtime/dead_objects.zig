@@ -44,10 +44,10 @@ pub const interfaces = [_][]const u8{
 /// What a page makes to ask something once, and the events that it makes itself: each one's row takes 4 to 12 percent fewer
 /// instructions than with the heap in the storage's place, and up to 14 percent fewer cycles.
 const small = [_][]const u8{
-    "EventTarget",   "TextDecoder",       "FormData",   "FileReader",          "DataTransfer",              "StaticRange",
-    "DOMMatrix",     "DOMMatrixReadOnly", "Path2D",     "PerformanceObserver", "ByteLengthQueuingStrategy", "CountQueuingStrategy",
-    "UIEvent",       "FocusEvent",        "WheelEvent", "KeyboardEvent",       "InputEvent",                "CompositionEvent",
-    "ProgressEvent", "URLSearchParams",
+    "EventTarget",   "TextDecoder",       "FormData",     "FileReader",          "DataTransfer",              "StaticRange",
+    "DOMMatrix",     "DOMMatrixReadOnly", "Path2D",       "PerformanceObserver", "ByteLengthQueuingStrategy", "CountQueuingStrategy",
+    "UIEvent",       "FocusEvent",        "WheelEvent",   "KeyboardEvent",       "InputEvent",                "CompositionEvent",
+    "ProgressEvent", "URLSearchParams",   "DOMException",
 };
 
 /// `VTable.keeps_storage` of the interface `name`, whose generated State is `State`: its place in `interfaces`, from 1 on; 0
