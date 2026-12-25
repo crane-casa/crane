@@ -3077,6 +3077,7 @@ const Builder = struct {
             // Q31/probe31: retain Chrome/Safari's specified overlay spelling,
             // then compute auto on all four axes as every browser does.
             .overflow_x, .overflow_y, .overflow_block, .overflow_inline => if (v.isKeyword(.overlay)) return Value.kw(.auto),
+            .width, .height, .min_width, .min_height, .max_width, .max_height, .inline_size, .block_size, .min_inline_size, .min_block_size, .max_inline_size, .max_block_size => if (v == .keyword) if (v.keyword.unprefixedSize()) |size| return Value.kw(size),
             // Overflow 5 §3.1.3: the omitted mode computes to links (Q12).
             .scroll_marker_group => if (v == .box_keywords) {
                 var pair = v.box_keywords;

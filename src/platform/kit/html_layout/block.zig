@@ -45,6 +45,7 @@ const Box = box_tree.Box;
 const Index = box_tree.Index;
 const Tree = box_tree.Tree;
 const LayoutStyle = platform.LayoutStyle;
+const LayoutLength = platform.LayoutLength;
 const Allocator = std.mem.Allocator;
 
 const top = style_mod.top;
@@ -114,6 +115,8 @@ pub const Placing = struct {
     /// The width there is for its margin box where its contents make its
     /// width: what the one inset leaves, or its static position.
     room: f64 = 0,
+    /// The same of its height, for one that is stretched to it.
+    room_down: f64 = 0,
 };
 
 /// The boxes that an incremental pass laid out, and the positioned ones that
@@ -703,6 +706,7 @@ fn cacheHit(ctx: *const Context, index: Index, available: Available, mode: Width
     if (ctx.beside.box == index or box.flags.beside_floats) {
         const room = if (ctx.beside.box == index) ctx.beside.room else null;
         if (!sameOptional(ctx.tree.rooms.get(index) orelse std.math.nan(f64), room)) return false;
+        if (asksAround(ctx.tree, box)) return false;
     }
     const cache = &box.cache;
     if (cache.width != available.width) return false;
@@ -898,7 +902,7 @@ noinline fn takesHeight(ctx: *Context, index: Index, available: *const Available
 pub fn readsHeight(ctx: *const Context, index: Index) void {
     const tree = ctx.tree;
     const style = tree.get(index).style;
-    if (!style.height.has_percent and !style.min_height.has_percent and !style.max_height.has_percent and
+    if (!style.height.has_percent and !style.min_height.has_percent and !style.max_height.has_percent and !style_mod.stretchesDown(style) and
         (style.position != .relative or (!style.inset[top].has_percent and !style.inset[bottom].has_percent))) return;
     var at = tree.get(index).parent;
     while (at != box_tree.none) : (at = tree.get(at).parent) {
@@ -950,6 +954,8 @@ pub const Midway = struct {
     margin_below: f64,
     specified_height: ?f64,
     ratio_height: ?f64,
+    /// Its style, with a length for each size that is `stretch`: `end` frees it then.
+    style: *const LayoutStyle,
     floats_before: usize,
     bfc: bool,
     shares: bool,
@@ -967,7 +973,7 @@ pub const Midway = struct {
         tree.layouts += 1;
         tree.dropLineTops(ctx.allocator, index);
         const box = tree.get(index);
-        const style = box.style;
+        var style = box.style;
         level.measuring = ctx.measuring;
         level.unfinished = ctx.unfinished;
         // The line that it is on is by its baseline, which only a layout says.
@@ -999,6 +1005,12 @@ pub const Midway = struct {
         const stretched = if (placing) |p| p.width else null;
         const room = stretched orelse if (placing) |p| p.room else beside orelse cb_width;
         const fill = @max(0, room - (margins[left] orelse 0) - (margins[right] orelse 0) - frame_h);
+        if (style_mod.stretches(style)) {
+            style = try stretchedStyle(ctx, index, offered, fill + extra_h, frame_v, extra_v);
+            if (style_mod.stretchesDown(box.style)) tree.stretches_down = true;
+        }
+        level.style = style;
+        errdefer level.freeStyle(ctx, index);
         // Its height as far as it is not by its contents or its width, and whether
         // a percentage in it is of that.
         const height_basis = percentHeightBasis(ctx, box, available);
@@ -1019,7 +1031,9 @@ pub const Midway = struct {
             // them the other is by its ratio.
             const width: ?f64 = if (given_width) |w| @max(0, w - frame_h) else if (stretched != null) style_mod.clamp(style, fill, style.min_width, style.max_width, cb_width, extra_h) else null;
             const height: ?f64 = if (given_height) |h| @max(0, h - frame_v) else if (placed_height) |h| style_mod.clamp(style, h, style.min_height, style.max_height, available.height, extra_v) else null;
-            const size = if (width == null and height == null)
+            const size = if (style != box.style)
+                sizeAsStretched(box, style, own, .{ cb_width, available.height }, .{ extra_h, extra_v }, mode, .{ width, height })
+            else if (width == null and height == null)
                 replaced.contentSize(box, own, cb_width, available.height, extra_h, extra_v, mode == .normal)
             else
                 replaced.sizeOfItem(box, own, cb_width, available.height, extra_h, extra_v, width, height);
@@ -1145,10 +1159,15 @@ pub const Midway = struct {
     /// What the box had of its own while its contents were laid out.
     fn end(level: *Midway, ctx: *Context, index: Index) void {
         level.own_floats.deinit(ctx.allocator);
+        level.freeStyle(ctx, index);
         if (ctx.tree.get(index).style.line_clamp == 0) return;
         const clamp = level.child_available.clamp.?;
         clamp.ends.deinit(ctx.allocator);
         ctx.allocator.destroy(clamp);
+    }
+
+    fn freeStyle(level: *Midway, ctx: *Context, index: Index) void {
+        if (level.style != ctx.tree.get(index).style) ctx.allocator.destroy(level.style);
     }
 
     /// The lines of a box with inline-level children, and the blocks between them.
@@ -1211,7 +1230,7 @@ pub const Midway = struct {
         const available = offered.*;
         const tree = ctx.tree;
         const box = tree.get(index);
-        const style = box.style;
+        const style = level.style;
         const border = box.border();
         const frame_v = level.frame_v;
         const bfc = level.bfc;
@@ -1286,7 +1305,7 @@ pub const Midway = struct {
         if (style_mod.isScrollContainer(style) and box.replaced == .no and !std.math.isNan(box.baseline)) box.baseline = onItself(box, box.baseline);
         if (box.height > 0 or frame_v > 0) result.collapses_through = false;
         box.flags.placed_floats = level.shares and available.floats.?.count > level.floats_before;
-        box.flags.beside_floats = (level.shares and (level.floats_before > 0 or level.child_available.clamp != null)) or tree.rooms.contains(index);
+        box.flags.beside_floats = (level.shares and (level.floats_before > 0 or level.child_available.clamp != null)) or tree.rooms.contains(index) or asksAround(tree, box);
         box.flags.bfc_floats = bfc and own_floats.count > 0;
         box.flags.laid_out = true;
         box.flags.needs_layout = false;
@@ -1319,7 +1338,7 @@ pub const Midway = struct {
         // Its container has said it.
         if (ctx.tree.itemOf(index)) |item| if (!std.math.isNan(item.offered.height)) return level.specified_height.?;
         const box = ctx.tree.get(index);
-        const style = box.style;
+        const style = level.style;
         var height = level.specified_height orelse contained(box, contents);
         // CSS Sizing 4 4.3: its automatic minimum is what its contents take.
         if (level.ratio_height) |h| height = if (style.min_height.kind == .auto and !style_mod.scrolls(style.overflow_y)) @max(height, h) else h;
@@ -1333,7 +1352,7 @@ pub const Midway = struct {
     /// What `min-content` and its like say of its least or its largest height, null for a
     /// box that has none of them: as high as it would be of itself, with `contents` so high.
     fn ofItself(level: *const Midway, box: *const Box, contents: f64) ?f64 {
-        const style = box.style;
+        const style = level.style;
         // (A replaced one's height is held by its own: replaced.zig.)
         if (!isHeldHigh(style) or box.replaced != .no) return null;
         const extra_h = style_mod.sizingExtra(style, box.padding, box.border(), true);
@@ -1347,6 +1366,102 @@ pub const Midway = struct {
         return if (style_mod.holdsHeight(box.style) and box.replaced == .no) @max(0, box.style.contain_intrinsic_height) else contents;
     }
 };
+
+/// The style of box `index`, some of whose sizes are `stretch`, with lengths for them (CSS
+/// Sizing 3 4.2 "Stretch-fit Sizing"): `width` for one across, and for one down what makes
+/// its margin box as high as what it is in. Where that has no definite height, the size
+/// "behaves as auto" as a preferred one, as 0 as the least and as `none` as the largest.
+/// The caller's to destroy.
+///
+/// Blink has it in the length functions of its layout (BlockLengthUnresolvable and
+/// ResolveBlockLengthInternal with kStretch, `line_length_utils`; the margins that count for
+/// nothing in ConstraintSpace::BlockAxisStretchMarginStrut), Servo's layout beside them; Gecko
+/// has `-moz-available` in nsIFrame::ComputeISizeValue. Here the box is laid out as if its style
+/// said the length: everything that reads a size after this reads that one.
+noinline fn stretchedStyle(ctx: *Context, index: Index, available: *const Available, width: f64, frame_v: f64, extra_v: f64) Allocator.Error!*const LayoutStyle {
+    const box = ctx.tree.get(index);
+    const out = try ctx.allocator.create(LayoutStyle);
+    out.* = box.style.*;
+    for ([_]*LayoutLength{ &out.width, &out.min_width, &out.max_width }) |size| if (size.kind == .stretch) {
+        size.* = .fixed(width);
+    };
+    const height: ?LayoutLength = if (roomDown(ctx, index, available)) |room| .fixed(@max(0, room - frame_v) + extra_v) else null;
+    if (out.height.kind == .stretch) out.height = height orelse .{};
+    if (out.min_height.kind == .stretch) out.min_height = height orelse .{};
+    if (out.max_height.kind == .stretch) out.max_height = height orelse .{ .kind = .none };
+    return out;
+}
+
+/// The size of replaced box `box` as if its style were `style` (`stretchedStyle`).
+noinline fn sizeAsStretched(box: *const Box, style: *const LayoutStyle, natural: ?platform.NaturalSize, basis: struct { f64, ?f64 }, extra: [2]f64, mode: WidthMode, given: [2]?f64) [2]f64 {
+    var as = box.*;
+    as.style = style;
+    if (given[0] == null and given[1] == null) return replaced.contentSize(&as, natural, basis[0], basis[1], extra[0], extra[1], mode == .normal);
+    return replaced.sizeOfItem(&as, natural, basis[0], basis[1], extra[0], extra[1], given[0], given[1]);
+}
+
+/// Whether what is around box `index` says how high it is in a way that no cache knows: its
+/// margins count or not by the border and the padding there (`roomDown`). So of an anonymous
+/// block, which may have such a box in it.
+fn asksAround(tree: *const Tree, box: *const Box) bool {
+    if (!tree.stretches_down) return false;
+    if (box.kind == .anonymous_block) return true;
+    return box.out_of_flow == .no and box.kind != .atomic_inline and style_mod.stretchesDown(box.style);
+}
+
+/// How high the border box of box `index` is if its margin box fills what it is in; null where
+/// that has no definite height.
+fn roomDown(ctx: *const Context, index: Index, available: *const Available) ?f64 {
+    const tree = ctx.tree;
+    const box = tree.get(index);
+    const above, const below = marginsDown(tree, index, style_mod.margins(box.style, available.width));
+    const room = if (box.out_of_flow.isPositioned()) ctx.placing.room_down else available.height orelse quirkRoom(ctx, index) orelse return null;
+    return room - above - below;
+}
+
+/// How much of the room down of box `index` its margins take, above it and below it: "For in-flow
+/// block-level boxes ...: if the ancestor element percentages resolve against does not have a
+/// block-start border or padding and is not an independent formatting context, treat the element's
+/// block-start margin as zero ... Do the same for the block-end margin" (CSS Sizing 3 4.2). An
+/// automatic one is none.
+fn marginsDown(tree: *const Tree, index: Index, margins: [4]?f64) struct { f64, f64 } {
+    const above = margins[top] orelse 0;
+    const below = margins[bottom] orelse 0;
+    const box = tree.get(index);
+    if (box.out_of_flow != .no or box.kind == .atomic_inline) return .{ above, below };
+    const around = tree.get(elementAround(tree, index) orelse return .{ above, below });
+    if (establishesBfc(tree, around)) return .{ above, below };
+    // (Its padding as its style has it, for whoever asks before it is laid out.)
+    const border = around.border();
+    const is_open = [2]bool{ border[top] == 0 and isNothing(around.style.padding[top]), border[bottom] == 0 and isNothing(around.style.padding[bottom]) };
+    return .{ if (is_open[0]) 0 else above, if (is_open[1]) 0 else below };
+}
+
+fn isNothing(length: LayoutLength) bool {
+    return length.px == 0 and length.percent == 0 and length.step_count == 0;
+}
+
+/// The box of the element that block `index` is in, past what is anonymous and what is on a line.
+fn elementAround(tree: *const Tree, index: Index) ?Index {
+    var at = tree.get(index).parent;
+    while (at != box_tree.none) : (at = tree.get(at).parent) switch (tree.get(at).kind) {
+        .anonymous_block, .inline_box => {},
+        else => return at,
+    };
+    return null;
+}
+
+/// Quirks Mode 3.6 and 3.7 for what is stretched in the root or in the body: they are as high as
+/// the window then, though what their height says is `auto` (Chrome; WPT css-sizing/stretch/
+/// stretch-quirk-001.html and -002.html).
+fn quirkRoom(ctx: *const Context, index: Index) ?f64 {
+    if (ctx.quirks != .quirks) return null;
+    const around = elementAround(ctx.tree, index) orelse return null;
+    const box = ctx.tree.get(around);
+    const high = quirkFill(ctx, around, .{ .width = 0, .height = null }) orelse return null;
+    const border = box.border();
+    return @max(0, high - border[top] - border[bottom] - box.padding[top] - box.padding[bottom]);
+}
 
 /// The baseline of scroll container `box`, whose first or last line is at `baseline`: it
 /// is on the box, wherever the line is (Chrome and Firefox; CSS Align 3 9 leaves it
@@ -1781,6 +1896,8 @@ fn leastWidth(ctx: *Context, child: Index, available: *const Available) Allocato
     const extra_h = style_mod.sizingExtra(style, pad, border, true);
     const extra_v = style_mod.sizingExtra(style, pad, border, false);
     if (box.replaced != .no) {
+        // (As wide as there is room for it, wherever that is.)
+        if (style.width.kind == .stretch) return frame;
         const own = try ctx.tree.naturalOf(ctx.reader, child);
         return frame + replaced.contentSize(box, own, available.width, available.height, extra_h, extra_v, true)[0];
     }
@@ -2081,7 +2198,7 @@ pub noinline fn definiteHeight(ctx: *const Context, index: Index) ?f64 {
         const style = box.style;
         // CSS 2 9.2.1.1: a percentage is of what an anonymous block is in.
         if (box.kind == .anonymous_block or box.kind == .inline_box) continue;
-        if (!style.height.has_percent and !flex.isStretched(tree, at)) {
+        if (!style.height.has_percent and !flex.isStretched(tree, at) and style.height.kind != .stretch) {
             const frame = Frame.of(style, 0);
             const own = style_mod.contentSize(style, style.height, null, frame.extra) orelse {
                 // Quirks Mode 3.5: a percentage goes past a block with none.
@@ -2089,7 +2206,7 @@ pub noinline fn definiteHeight(ctx: *const Context, index: Index) ?f64 {
                 break null;
             };
             // (Else what is around it says how low or how high that may be.)
-            if (!style.min_height.has_percent and !style.max_height.has_percent) break style_mod.clamp(style, own, style.min_height, style.max_height, null, frame.extra);
+            if (!style.min_height.has_percent and !style.max_height.has_percent and !style_mod.stretchesDown(style)) break style_mod.clamp(style, own, style.min_height, style.max_height, null, frame.extra);
         }
         // counted walk: a percentage of so many percentages is of nothing.
         if (count == inside.len) break null;
@@ -2103,11 +2220,15 @@ pub noinline fn definiteHeight(ctx: *const Context, index: Index) ?f64 {
         const style = box.style;
         const width = if (box.parent == ctx.known.box) ctx.known.width orelse 0 else 0;
         const frame = Frame.of(style, width);
-        const own = style_mod.contentSize(style, style.height, height, frame.extra) orelse stretched: {
-            const room = height orelse return null;
+        // What there is for it, where it is stretched.
+        const fill: ?f64 = if (height) |room| fill: {
             const margins = style_mod.margins(style, width);
-            break :stretched @max(0, room - (margins[top] orelse 0) - (margins[bottom] orelse 0) - frame.height);
-        };
+            const above, const below = marginsDown(tree, inside[count], margins);
+            break :fill @max(0, room - above - below - frame.height);
+        } else null;
+        var own = style_mod.contentSize(style, style.height, height, frame.extra) orelse fill orelse return null;
+        if (style.max_height.kind == .stretch) own = @min(own, fill orelse own);
+        if (style.min_height.kind == .stretch) own = @max(own, fill orelse 0);
         height = style_mod.clamp(style, own, style.min_height, style.max_height, height, frame.extra);
     }
     return height;
@@ -2686,6 +2807,12 @@ fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     const from_static = inset_left == null and inset_right == null;
     // (In the middle of a flex container as much as there is to both sides.)
     const before_static = static_x - cb.x;
+    const before_down = static_y - cb.y;
+    const room_down = if (inset_top != null or inset_bottom != null) leaves_height else switch (stands.y_edge) {
+        .first => cb.height - before_down,
+        .middle => 2 * @min(before_down, cb.height - before_down),
+        .last => before_down,
+    };
     const room = if (!from_static) leaves_width else @max(0, switch (stands.x_edge) {
         .first => cb.width - before_static,
         .middle => 2 * @min(before_static, cb.width - before_static),
@@ -2696,10 +2823,13 @@ fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
         tree.positioned.getPtr(index).?.room = room;
         box.flags.needs_layout = true;
     }
+    // (Nor of what a height is stretched to.)
+    if (style_mod.stretchesDown(style)) box.flags.needs_layout = true;
     ctx.placing = .{
         .width = if (fills_width) leaves_width else null,
         .height = if (down and on_y.isFilledBy(box) and !by_ratio and style.height.kind == .auto) leaves_height else null,
         .room = room,
+        .room_down = room_down,
     };
     _ = try layoutBlockLevel(ctx, index, .{ .width = cb.width, .height = cb.height }, .shrink);
     const placed = tree.get(index);

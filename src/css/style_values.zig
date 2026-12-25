@@ -122,6 +122,11 @@ pub const Keyword = enum(u16) {
     max_content,
     fit_content,
     stretch,
+    // The same as Chrome and Safari had them first (`unprefixedSize`).
+    _webkit_min_content,
+    _webkit_max_content,
+    _webkit_fit_content,
+    _webkit_fill_available,
     // Anchor Position 1 §6.2.
     most_width,
     most_height,
@@ -516,6 +521,19 @@ pub const Keyword = enum(u16) {
     pub fn name(self: Keyword) []const u8 {
         return switch (self) {
             inline else => |k| comptime dashed(@tagName(k)),
+        };
+    }
+
+    /// What a size named with `-webkit-` is computed to: the name that the specification
+    /// gave it later, `stretch` for `-webkit-fill-available`. As written it keeps its own
+    /// (Chrome 160; Safari alike; Firefox has the last alone, by its own name).
+    pub fn unprefixedSize(self: Keyword) ?Keyword {
+        return switch (self) {
+            ._webkit_min_content => .min_content,
+            ._webkit_max_content => .max_content,
+            ._webkit_fit_content => .fit_content,
+            ._webkit_fill_available => .stretch,
+            else => null,
         };
     }
 

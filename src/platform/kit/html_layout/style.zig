@@ -46,6 +46,18 @@ pub fn resolveOr(style: *const LayoutStyle, length: LayoutLength, basis: ?f64, f
     return resolve(style, length, basis) orelse fallback;
 }
 
+/// Whether one of the sizes of a box of `style` is `stretch`: it is as large as the box's margin
+/// box has to be to fill what it is in (CSS Sizing 3 4.2), which its layout says (block.zig
+/// `Stretched`).
+pub fn stretches(style: *const LayoutStyle) bool {
+    return style.width.kind == .stretch or style.min_width.kind == .stretch or style.max_width.kind == .stretch or stretchesDown(style);
+}
+
+/// The same of its height.
+pub fn stretchesDown(style: *const LayoutStyle) bool {
+    return style.height.kind == .stretch or style.min_height.kind == .stretch or style.max_height.kind == .stretch;
+}
+
 /// Whether a size is `auto`, or a percentage of an indefinite basis, which
 /// CSS 2 10.5 and 10.2 treat as auto.
 pub fn isAuto(style: *const LayoutStyle, length: LayoutLength, basis: ?f64) bool {

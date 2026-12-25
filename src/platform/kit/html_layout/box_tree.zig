@@ -735,6 +735,8 @@ pub const Tree = struct {
     /// Every absolutely positioned and fixed box, by box, with its static
     /// position: placed after the flow (block.layoutPositioned).
     positioned: std.AutoArrayHashMapUnmanaged(Index, Static) = .empty,
+    /// Whether a box in the flow was as high as there is room for it (block.zig `asksAround`).
+    stretches_down: bool = false,
     /// Every box of a sticky element (sticky.zig).
     sticky: std.AutoArrayHashMapUnmanaged(Index, void) = .empty,
     styles: StyleStore = .{},
@@ -837,6 +839,7 @@ pub const Tree = struct {
         self.contents.clearRetainingCapacity();
         self.positioned.clearRetainingCapacity();
         self.sticky.clearRetainingCapacity();
+        self.stretches_down = false;
         self.items.clearRetainingCapacity();
         self.free_items.clearRetainingCapacity();
         self.invalidatePaintOrder(allocator);
