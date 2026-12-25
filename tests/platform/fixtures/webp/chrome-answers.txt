@@ -1,5 +1,7 @@
-# What an <img> of Chrome 160.0.8195.19 says of each fixture when it is cut at every length and when each of its bytes is damaged
-# (tests/platform/img171_picture_checks.zig says how to read it). Asked with headless Chrome on x86-64 Linux, each file a Blob.
+# What Chrome says of each fixture when it is cut at every length and when each of its bytes is damaged: an <img>'s natural
+# size, or e for one that fires error (tests/platform/img171_picture_checks.zig says how to read it). Asked with headless
+# Chrome 160.0.8195.19 on x86-64 Linux, each file a Blob. Of the 12,401 answers 45 are not that Chrome's but those of the
+# library that Crane and Chromium's main have, two months newer: README.md says which.
 lossy.webp cut 30*e 217*37x23
 lossy.webp flip 5*e 3*37x23 18*e 218x23 16165x23 37x232 37x16151 216*37x23
 lossy.webp top 5*e 3*37x23 12*e 37x23 5*e 165x23 37x23 37x151 217*37x23
@@ -24,12 +26,12 @@ lossless-two-colors.webp top 4*e 4*19x11 13*e 147x11 19x9 19x523 e 33*19x11
 lossless-palette.webp cut 25*e 80*37x23
 lossless-palette.webp flip 4*e 4*37x23 13*e 220x23 16165x22 37x1003 e 79*37x23
 lossless-palette.webp top 4*e 4*37x23 13*e 165x23 37x21 37x535 e 79*37x23
-extended.webp cut 78*e 735*37x23
+extended.webp cut 83*e 730*37x23
 extended.webp flip 4*e 4*37x23 13*e 3*37x23 6*e 4*37x23 4*e 32*37x23 13*e 699*37x23 4*e 10*37x23 4*e 12*37x23
 extended.webp top 4*e 4*37x23 13*e 3*37x23 6*e 4*37x23 4*e 32*37x23 13*e 699*37x23 4*e 10*37x23 4*e 12*37x23
 animated.webp cut 302*e 451*37x23
-animated.webp flip 5*e 3*37x23 13*e 3*37x23 220x23 65317x23 16711717x23 37x234 37x65303 9*e 10*37x23 10*e 14*37x23 14*e 220*37x23 10*e 14*37x23 14*e 106*37x23 10*e 14*37x23 9*e 269*37x23
-animated.webp top 5*e 3*37x23 13*e 3*37x23 165x23 32805x23 8388645x23 37x151 37x32791 37x8388631 8*e 10*37x23 10*e 14*37x23 4*e 37x23 6*e 37x23 e 221*37x23 10*e 14*37x23 4*e 37x23 6*e 37x23 e 107*37x23 10*e 14*37x23 6*e 37x23 2*e 269*37x23
+animated.webp flip 5*e 3*37x23 13*e 3*37x23 220x23 65317x23 16711717x23 37x234 37x65303 9*e 10*37x23 10*e 10*37x23 18*e 220*37x23 10*e 10*37x23 18*e 106*37x23 10*e 10*37x23 13*e 269*37x23
+animated.webp top 5*e 3*37x23 13*e 3*37x23 165x23 32805x23 8388645x23 37x151 37x32791 37x8388631 8*e 10*37x23 10*e 10*37x23 8*e 37x23 6*e 37x23 e 221*37x23 10*e 10*37x23 8*e 37x23 6*e 37x23 e 107*37x23 10*e 10*37x23 10*e 37x23 2*e 269*37x23
 animated-first-smaller.webp cut 350*e 259*37x23
-animated-first-smaller.webp flip 4*e 4*37x23 13*e 3*37x23 220x23 65317x23 16711717x23 37x234 37x65303 9*e 11*37x23 9*e 14*37x23 9*e 273*37x23 10*e 14*37x23 14*e 216*37x23
-animated-first-smaller.webp top 4*e 4*37x23 13*e 3*37x23 165x23 32805x23 8388645x23 37x151 37x32791 37x8388631 8*e 11*37x23 9*e 14*37x23 6*e 37x23 2*e 273*37x23 10*e 14*37x23 4*e 37x23 6*e 37x23 e 217*37x23
+animated-first-smaller.webp flip 4*e 4*37x23 13*e 3*37x23 220x23 65317x23 16711717x23 37x234 37x65303 9*e 11*37x23 9*e 10*37x23 13*e 273*37x23 10*e 10*37x23 18*e 216*37x23
+animated-first-smaller.webp top 4*e 4*37x23 13*e 3*37x23 165x23 32805x23 8388645x23 37x151 37x32791 37x8388631 8*e 11*37x23 9*e 10*37x23 10*e 37x23 2*e 273*37x23 10*e 10*37x23 8*e 37x23 6*e 37x23 e 217*37x23

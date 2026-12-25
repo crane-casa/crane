@@ -65,6 +65,8 @@ pub const licenses = struct {
     pub const curl = License{ .title = "curl's COPYING", .marker = "COPYRIGHT AND PERMISSION NOTICE" };
     pub const ijg = License{ .title = "The IJG License: libjpeg-turbo's README.ijg", .marker = "The authors make NO WARRANTY or representation" };
     pub const libjpeg_turbo = License{ .title = "libjpeg-turbo's LICENSE.md", .marker = "The Modified (3-clause) BSD License" };
+    pub const libwebp = License{ .title = "libwebp's COPYING", .marker = bsd_marker };
+    pub const libwebp_patents = License{ .title = "libwebp's PATENTS", .marker = "Additional IP Rights Grant (Patents)" };
     pub const zlib = License{ .title = "zlib's LICENSE", .marker = zlib_marker };
     pub const chromium = License{ .title = "BSD-3-Clause (The Chromium Authors), Chromium's `LICENSE`", .marker = bsd_marker };
     pub const nanosvg = License{ .title = "NanoSVG's LICENSE.txt", .marker = zlib_marker };
@@ -103,6 +105,7 @@ pub const linked = [_]Dependency{
     // build.zig.zon's packages, compiled from source by the kit's build files.
     .{ .name = "Brotli", .zon = "brotli", .licenses = &.{l.brotli} },
     .{ .name = "libjpeg-turbo", .zon = "jpeg", .licenses = &.{ l.libjpeg_turbo, l.ijg } },
+    .{ .name = "libwebp", .zon = "webp", .licenses = &.{ l.libwebp, l.libwebp_patents } },
     .{ .name = "NanoSVG", .zon = "nanosvg", .licenses = &.{l.nanosvg} },
     .{ .name = "Expat", .zon = "expat", .licenses = &.{l.expat} },
     .{ .name = "curl", .zon = "curl", .licenses = &.{l.curl} },

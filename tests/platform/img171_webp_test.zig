@@ -64,7 +64,7 @@ test "a WebP whose data end early has its size and nothing drawn, until the firs
         .{ "lossy-129x70", 30 },
         .{ "lossy-alpha", 38 },
         .{ "lossless-129x70", 25 },
-        .{ "extended", 78 },
+        .{ "extended", 83 },
     }) |file| {
         const bytes = try webp.read(file[0]);
         defer testing.allocator.free(bytes);
@@ -125,13 +125,13 @@ test "the header and the pixels of a WebP agree, and nothing of an earlier use o
         const bytes = try webp.read(name);
         defer testing.allocator.free(bytes);
         errdefer std.debug.print("the fixture is {s}\n", .{name});
-        try checks.expectSound(webp, bytes, limits);
+        try testing.expectEqual(.complete, try checks.expectSound(webp, bytes, limits));
         for (0..bytes.len) |at| {
             errdefer std.debug.print("at {d}\n", .{at});
-            try checks.expectSound(webp, bytes[0..at], limits);
+            _ = try checks.expectSound(webp, bytes[0..at], limits);
             bytes[at] ^= 0xff;
             defer bytes[at] ^= 0xff;
-            try checks.expectSound(webp, bytes, .{ .max_dimension = 1 << 12, .max_pixels = 1 << 18 });
+            _ = try checks.expectSound(webp, bytes, .{ .max_dimension = 1 << 12, .max_pixels = 1 << 18 });
         }
     }
 }

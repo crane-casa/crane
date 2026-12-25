@@ -735,8 +735,8 @@ fn addSuiteRuntimeInputs(b: *std.Build, run: *std.Build.Step.Run, launch: *const
     if (suiteIncludesDir(suite_name, groups, "tests/fetch")) {
         addRunInputTree(b, run, launch.inputs, "tests/fetch/fixtures/trust_store");
     }
-    // BMP image fixtures read by fx1_image_mime_support_test and protocol_conformance_test.
-    if (suiteIncludesDir(suite_name, groups, "tests/platform") or std.mem.startsWith(u8, suite_name, "platform_protocol_")) {
+    // Picture files read by the platform's tests, and by tests/html's of a page that has them.
+    if (suiteIncludesDir(suite_name, groups, "tests/platform") or suiteIncludesDir(suite_name, groups, "tests/html") or std.mem.startsWith(u8, suite_name, "platform_protocol_")) {
         addRunInputTree(b, run, launch.inputs, "tests/platform/fixtures");
     }
     // Codegen tests read tests/codegen/fixtures/, specs/idl/, specs/supplementary/,

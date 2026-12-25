@@ -1,4 +1,4 @@
-//! Vendored JPEG/SVG decoders for kit/image_decoding, which every built-in
+//! Vendored JPEG, WebP and SVG decoders for kit/image_decoding, which every built-in
 //! platform runs (D1, the user 2026-11-09). The returned pixels use the
 //! caller's allocator; native codec contexts are scoped to one call.
 const std = @import("std");
@@ -128,4 +128,11 @@ pub fn svg(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.Ima
     result = c.crane_svg_render(codec, output.ptr, @intCast(width), @intCast(height));
     if (result == c.CRANE_OOM) return error.OutOfMemory;
     return .{ .width = width, .height = height, .pixels = .from(output), .status = if (result == c.CRANE_COMPLETE) .complete else .corrupt, .empty = result != c.CRANE_COMPLETE };
+}
+
+/// WebP, through libwebp (GitHub #171).
+pub const webp = @import("webp.zig");
+
+test {
+    _ = @import("codec_memory.zig");
 }

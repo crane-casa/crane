@@ -578,7 +578,7 @@ pub const protocol = struct {
         // answers none chosen (kit/headless), so an input's picker is
         // dismissed with `cancel`, and only host-chosen files are selected.
         c.file_picker = .emulated;
-        // kit/image_decoding, compiled in: PNG, BMP, GIF, JPEG and SVG.
+        // kit/image_decoding, compiled in: PNG, BMP, GIF, JPEG, WebP and SVG.
         c.image_decoding = .native;
         // kit/image_encoding, compiled in: PNG.
         if (image_encoding_built_in) c.image_encoding = .native;

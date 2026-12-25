@@ -5,7 +5,13 @@ beside it is what Chrome 160.0.8195.19 (headless, x86-64 Linux) gives for it: of
 transparency the pixels that a 2D canvas reads, of one with it the pixels of `ImageDecoder` with
 `premultiplyAlpha: "none"`, which no premultiplication has rounded. libwebp's own `dwebp` gives the same.
 `chrome-answers.txt` is what an `<img>` of that Chrome says of eleven of them, cut at every length and with
-each byte damaged (`tests/platform/img171_picture_checks.zig` reads it).
+each byte damaged (`tests/platform/img171_picture_checks.zig` reads it). Chrome 160 has libwebp 68dd1c30, Crane the
+commit that Chromium's main has (`build.zig.zon`). Both versions' demuxers, asked with the same 12,401 files, give
+Chrome 160's answers and Crane's; they differ in 45, where the table has the newer one's:
+
+- `extended`, cut at 78 to 82: no size, until the bytes that say how large the picture itself is are there;
+- `animated` and `animated-first-smaller`, with one of the four bytes damaged that name the picture's chunk in one of
+  their frames: no picture (an animation with a frame that has nothing in it), where the older one leaves the frame empty.
 
 The pictures, RGB or RGBA, 8 bits a sample (`clamp` is to 0..255 and drops the fraction):
 

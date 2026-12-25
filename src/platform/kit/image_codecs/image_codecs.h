@@ -12,4 +12,17 @@ struct crane_svg;
 struct crane_svg *crane_svg_open(const unsigned char *, size_t, double *, double *, int *);
 int crane_svg_render(struct crane_svg *, unsigned char *, int, int);
 void crane_svg_close(struct crane_svg *);
+/* A WebP's canvas, and its picture or the first frame of its animation: where
+ * that stands on the canvas, and its bytes, which are the file's own. A file
+ * that ends before the picture's own header has no `frame`. */
+struct crane_webp {
+    uint32_t width, height;
+    uint32_t x, y, frame_width, frame_height;
+    const unsigned char *frame;
+    size_t frame_length;
+};
+int crane_webp_open(const unsigned char *, size_t, struct crane_webp *);
+/* Onto a canvas of width x height x 4 bytes, of which it writes the frame's
+ * place alone: whole when the answer is CRANE_COMPLETE, else some of it. */
+int crane_webp_decode(const struct crane_webp *, unsigned char *);
 #endif

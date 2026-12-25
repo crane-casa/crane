@@ -85,12 +85,13 @@ pub fn expectSamePixels(want: platform.DecodedImage, image: platform.DecodedImag
 /// The header and the decode of `bytes` say the same: one error, or one size
 /// ([ruling imgdecode1-1]). Whatever they say, the pixels are as many as the
 /// size asks for, and nothing of what was in their memory before: two decodes,
-/// each into memory that is full of something else, are the same.
-pub fn expectSound(format: Format, bytes: []const u8, with: platform.ImageLimits) !void {
+/// each into memory that is full of something else, are the same. Returns what
+/// the decode said of its picture, null for no picture.
+pub fn expectSound(format: Format, bytes: []const u8, with: platform.ImageLimits) !?platform.ImageDecodeStatus {
     const header = format.metadata(bytes, with);
     const image = format.decode(testing.allocator, bytes, with) catch |err| {
         try testing.expectError(err, header);
-        return;
+        return null;
     };
     defer testing.allocator.free(image.pixels.slice());
     const size = try header;
@@ -103,6 +104,7 @@ pub fn expectSound(format: Format, bytes: []const u8, with: platform.ImageLimits
     defer testing.allocator.free(again.pixels.slice());
     try testing.expectEqual(image.status, again.status);
     try testing.expectEqualSlices(u8, image.pixels.slice(), again.pixels.slice());
+    return image.status;
 }
 
 /// The answers of Chrome for the fixtures' cuts and damaged bytes: a line a
@@ -242,13 +244,21 @@ pub fn mutateFiles(format: Format, files: []const []const u8, count: usize, seed
     // No more memory than a picture of a small file needs: a damaged header may
     // say that it is large.
     const small: platform.ImageLimits = .{ .max_dimension = 1 << 12, .max_pixels = 1 << 18 };
+    var whole: usize = 0;
+    var damaged: usize = 0;
+    var refused: usize = 0;
     for (0..count) |turn| {
         errdefer std.debug.print("mutation {d} of seed {d}\n", .{ turn, seed });
         bytes.clearRetainingCapacity();
         try bytes.appendSlice(testing.allocator, files[random.uintLessThan(usize, files.len)]);
         for (0..1 + random.uintLessThan(usize, 4)) |_| try change(random, &bytes, files);
-        try expectSound(format, bytes.items, small);
+        const counted = if (try expectSound(format, bytes.items, small)) |status| (if (status == .complete) &whole else &damaged) else &refused;
+        counted.* += 1;
     }
+    // Mutations that never reach the pixels, or never go wrong there, are no test.
+    if (@min(whole, damaged, refused) >= count / 20) return;
+    std.debug.print("of {d} mutations {d} were drawn whole, {d} were damaged and {d} no picture\n", .{ count, whole, damaged, refused });
+    return error.TestUnexpectedResult;
 }
 
 fn change(random: std.Random, bytes: *std.ArrayList(u8), files: []const []const u8) !void {
