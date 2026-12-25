@@ -225,6 +225,7 @@ pub const HTMLParagraphElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };

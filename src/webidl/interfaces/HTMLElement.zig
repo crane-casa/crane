@@ -282,6 +282,7 @@ pub const HTMLElement = struct {
             .{ "showPopover", "call_showPopover", 0 },
             .{ "hidePopover", "call_hidePopover", 0 },
             .{ "togglePopover", "call_togglePopover", 0 },
+            .{ "scrollParent", "call_scrollParent", 0 },
             .{ "focus", "call_focus", 0 },
             .{ "blur", "call_blur", 0 },
         });
@@ -293,6 +294,7 @@ pub const HTMLElement = struct {
             "showPopover",
             "hidePopover",
             "togglePopover",
+            "scrollParent",
             "focus",
             "blur",
         };
@@ -870,6 +872,7 @@ pub const HTMLElement = struct {
         .call_click = if (implemented.call_click) &call_click else null,
         .call_focus = if (implemented.call_focus) &call_focus else null,
         .call_hidePopover = if (implemented.call_hidePopover) &call_hidePopover else null,
+        .call_scrollParent = if (implemented.call_scrollParent) &call_scrollParent else null,
         .call_showPopover = if (implemented.call_showPopover) &call_showPopover else null,
         .call_togglePopover = if (implemented.call_togglePopover) &call_togglePopover else null,
 
@@ -1765,6 +1768,11 @@ pub const HTMLElement = struct {
 
     pub const call_focus = mixins.HTMLOrSVGOrMathMLElement.call_focus;
 
+    pub fn call_scrollParent(instance: *runtime.Instance) anyerror!?*runtime.Instance {
+        if (comptime !implemented.call_scrollParent) @compileError("HTMLElementImpl declares no call_scrollParent: HTMLElement.scrollParent is not implemented");
+        return try HTMLElementImpl.call_scrollParent(instance);
+    }
+
     /// Direct members (codegen direct_members.zig): each is a function of its
     /// object alone, which the binding answers a call with.
     pub const direct_set_title = HTMLElementImpl.direct_set_title;
@@ -2242,6 +2250,7 @@ pub const HTMLElement = struct {
         .call_togglePopover = @hasDecl(HTMLElementImpl, "call_togglePopover"),
         .call_hidePopover = @hasDecl(HTMLElementImpl, "call_hidePopover"),
         .call_focus = mixins.HTMLOrSVGOrMathMLElement.implemented.call_focus,
+        .call_scrollParent = @hasDecl(HTMLElementImpl, "call_scrollParent"),
         .call_constructor = @hasDecl(HTMLElementImpl, "call_constructor"),
     };
 
