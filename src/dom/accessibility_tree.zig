@@ -2980,7 +2980,8 @@ fn isDisplayContents(element: *Instance) !bool {
 /// a form control that renders its own content, or a frame.
 fn rendersChildren(element: *Instance) bool {
     if (!isHtml(element)) return true;
-    return !oneOf(localName(element), .{ "img", "input", "textarea", "select", "iframe", "frame", "video", "audio", "canvas", "embed", "object", "meter", "progress", "br", "hr", "template" });
+    if (a11y.hidesContents(element)) return false;
+    return !oneOf(localName(element), .{ "img", "input", "textarea", "select", "iframe", "frame", "canvas", "embed", "br", "hr", "template" });
 }
 
 fn preservesWhiteSpace(element: *Instance) bool {

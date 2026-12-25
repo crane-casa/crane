@@ -17,6 +17,7 @@ const slots = @import("slot_helpers.zig");
 const style = @import("style/engine.zig");
 const generated_text = @import("style/generated_text.zig");
 const layout_source = @import("layout_source.zig");
+const embedded_rendering = @import("embedded_rendering.zig");
 const Instance = runtime.Instance;
 const Allocator = std.mem.Allocator;
 const NodeBase = @import("node_base.zig").NodeBase;
@@ -431,10 +432,12 @@ pub fn displayHidden(node: *Instance) anyerror!bool {
 }
 
 /// Whether what is in `element` is no part of the page: a video, an audio, a progress or a meter shows itself, and its contents are for
-/// a browser that does not know it (HTML 4.8.8, 4.8.9, 4.10.13, 4.10.14). They have no place in Chrome's tree or Firefox's: a page
-/// that says "Your browser does not support this video" in one says it to nobody.
+/// a browser that does not know it (HTML 4.8.8, 4.8.9, 4.10.13, 4.10.14); so does an object, unless it represents its contents (4.8.7).
+/// They have no place in Chrome's tree or Firefox's: a page that says "Your browser does not support this video" in one says it to nobody.
 pub fn hidesContents(element: *Instance) bool {
-    return isHtml(element) and oneOf(localName(element), .{ "video", "audio", "progress", "meter" });
+    if (!isHtml(element)) return false;
+    const tag = localName(element);
+    return oneOf(tag, .{ "video", "audio", "progress", "meter" }) or (eq(tag, "object") and !embedded_rendering.representsNestedContent(element));
 }
 
 /// Whether the words in `element` are no part of those beside it though it stands in a line with them and its display does not say so: it
