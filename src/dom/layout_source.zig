@@ -839,7 +839,9 @@ fn children(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: 
             .nothing => {},
         }
         if (pseudos.after) list.add(idOf(node, .after));
-    } else if (base.node_type == NodeBase.DOCUMENT_NODE or base.node_type == NodeBase.DOCUMENT_FRAGMENT_NODE) {
+    } else if (base.node_type == NodeBase.DOCUMENT_FRAGMENT_NODE or (base.node_type == NodeBase.DOCUMENT_NODE and style_engine.documentHasBoxes(node))) {
+        // (A document that nobody sees, as its frame has no box, has none to lay
+        // out: `windowInputs`.)
         list.childNodes(base);
     }
     return list.count;
@@ -1676,15 +1678,22 @@ fn tabOf(document: *runtime.Instance) platform.TabId {
 }
 
 /// What the revision reads of `document`'s Window: its viewport in CSS px
-/// (0 x 0 with none) and its tab's host overrides' layout revision (0 with
-/// no browsing context).
+/// (0 x 0 with none, and -1 x -1 where the document is a frame's that has no
+/// box, and has none itself: `children`; GitHub #787) and its tab's host
+/// overrides' layout revision (0 with no browsing context).
 const WindowInputs = struct { width: i32 = 0, height: i32 = 0, host: u32 = 0 };
 
 fn windowInputs(document: *runtime.Instance) WindowInputs {
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return .{};
+    var width = interfaces.Window.get_innerWidth(window) catch 0;
+    var height = interfaces.Window.get_innerHeight(window) catch 0;
+    if (width == 0 and height == 0 and !style_engine.documentHasBoxes(document)) {
+        width = -1;
+        height = -1;
+    }
     return .{
-        .width = interfaces.Window.get_innerWidth(window) catch 0,
-        .height = interfaces.Window.get_innerHeight(window) catch 0,
+        .width = width,
+        .height = height,
         .host = if (browser_state.browsingContextOf(window)) |bc| bc.getTop().host_overrides.layout_revision else 0,
     };
 }

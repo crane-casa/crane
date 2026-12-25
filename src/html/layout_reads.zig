@@ -308,6 +308,12 @@ pub fn readLayoutBox(element: *runtime.Instance) BoxRead {
     }
 }
 
+/// Whether `element`, which has no box (`readLayoutBox`), has none because no
+/// renderer lays it out: its style has it rendered.
+pub fn isUnplaced(element: *runtime.Instance) bool {
+    return dom.style.isBeingRendered(element) catch true;
+}
+
 /// Whether `element`'s document has been laid out: a geometry read laid it
 /// out, and its mutations are reported to the layout since (dom.refcount's
 /// layout watch, set for the document's life). Reads nothing and lays

@@ -4319,7 +4319,7 @@ pub const WalkedStyles = struct {
 /// is usually proven in its turn.
 fn frameHolds(window: *runtime.Instance, element: *runtime.Instance, active: *const Active) Error!bool {
     const container = navigable_container.of(window) orelse return false;
-    if (container == element or !try containerRendered(container)) return false;
+    if (container == element or !try frameRendered(window, .boxed)) return false;
     const width: f64 = @floatFromInt(interfaces.Window.get_innerWidth(window) catch return false);
     const height: f64 = @floatFromInt(interfaces.Window.get_innerHeight(window) catch return false);
     return active.media.width == width and active.media.height == height;
@@ -4784,12 +4784,12 @@ pub const TreeStyleReader = struct {
     /// reader's walks write a page down for someone who cannot open one, and
     /// the text of its contents is in what they write.
     pub fn isBeingRenderedOrDelegating(self: *TreeStyleReader, element: *runtime.Instance) Error!bool {
-        return renderedInFlatTreeWith(null, self, element, true, false, .shown);
+        return renderedInFlatTreeWith(null, self, element, .{ .delegates = true, .skipped = .open });
     }
 
     /// `isBeingRendered(element)` in the same way.
     pub fn isBeingRendered(self: *TreeStyleReader, element: *runtime.Instance) Error!bool {
-        return renderedInFlatTreeWith(null, self, element, false, false, .shown);
+        return renderedInFlatTreeWith(null, self, element, .{ .skipped = .open });
     }
 
     /// The index in `lineage` of `node`, searched from the deepest entry.
@@ -10791,15 +10791,16 @@ pub fn matchesFullscreenSheet(document: *runtime.Instance) bool {
 /// the element is connected, in a document with a browsing context, in the
 /// flat tree, and neither it nor any flat-tree ancestor has `display:
 /// none`; an element with `display: contents` has no box of its own (it is
-/// "delegating its rendering to its children").
+/// "delegating its rendering to its children"). And nothing is in the document
+/// of a frame that is not (`frameRendered`).
 pub fn isBeingRendered(element: *runtime.Instance) Error!bool {
-    return renderedInFlatTree(null, element, false, false);
+    return renderedInFlatTree(null, element, .{});
 }
 
 /// HTML 6.6.2 also accepts an element delegating rendering to its children.
 /// Accepting its own display:contents does not bypass a hidden ancestor.
 pub fn isBeingRenderedOrDelegating(element: *runtime.Instance) Error!bool {
-    return renderedInFlatTree(null, element, true, false);
+    return renderedInFlatTree(null, element, .{ .delegates = true });
 }
 
 /// HTML focusability and CSS UI 4 §6.3. Reuse the target's style read for
@@ -10811,7 +10812,7 @@ pub fn isBeingRenderedOrDelegating(element: *runtime.Instance) Error!bool {
 /// what is not `visible`, and so does Crane: a menu that a page closes with
 /// `visibility: hidden` is no place for the keyboard (docs/deviations.md).
 pub fn isRenderedForFocus(element: *runtime.Instance) Error!bool {
-    return renderedInFlatTree(null, element, true, true);
+    return renderedInFlatTree(null, element, .{ .delegates = true, .focus = true });
 }
 
 /// Whether `element` or one of its flat-tree ancestors has a computed
@@ -10848,7 +10849,7 @@ pub fn displayNoneInFlatTree(element: *runtime.Instance) Error!?bool {
 /// LayoutObject" (dom.containing_block reads it; lane io2). An element
 /// whose style cannot be resolved has none.
 pub fn generatesPrincipalBox(element: *runtime.Instance) bool {
-    return renderedInFlatTree(null, element, false, false) catch false;
+    return renderedInFlatTree(null, element, .{}) catch false;
 }
 
 /// What `node` is in: its assigned slot, its parent, or the host of the shadow
@@ -10875,9 +10876,34 @@ pub fn flatTreeParentElement(element: *runtime.Instance) ?*runtime.Instance {
     };
 }
 
+/// What `renderedInFlatTree` is asked.
+const Asks = struct {
+    /// An element with `display: contents` counts too.
+    delegates: bool = false,
+    /// One that is rendered takes the focus as well (`takesFocus`).
+    focus: bool = false,
+    skipped: Skipped = .hidden,
+    /// Nothing of the frame around the document: what this one loads for its
+    /// boxes, it loads whether that is seen or not.
+    in_document: bool = false,
+};
+
+/// What the contents that something skips are to who asks for an element in them:
+/// those of a closed details (dom.details_contents), and what `content-visibility`
+/// hides (CSS Contain 2 4).
+const Skipped = enum {
+    /// Not rendered.
+    hidden,
+    /// Those of a closed details as if it were open.
+    open,
+    /// As if nothing skipped any of them: they have styles, and boxes for who asks
+    /// for those.
+    boxed,
+};
+
 /// `selection`: the resource selection asking, if one is (its count).
-fn renderedInFlatTree(selection: ?*ResourceSelection, element: *runtime.Instance, comptime accepts_contents: bool, comptime for_focus: bool) Error!bool {
-    return renderedInFlatTreeWith(selection, null, element, accepts_contents, for_focus, .skipped);
+fn renderedInFlatTree(selection: ?*ResourceSelection, element: *runtime.Instance, comptime asks: Asks) Error!bool {
+    return renderedInFlatTreeWith(selection, null, element, asks);
 }
 
 /// Whether `style`, a rendered element's own, lets it have the focus. (Both
@@ -10886,17 +10912,13 @@ fn takesFocus(style: *const ComputedStyle) bool {
     return style.keyword(.interactivity) != .inert and style.keyword(.visibility) == .visible;
 }
 
-/// What the contents of a closed details are to who asks (dom.details_contents): not rendered, or as if it were open.
-const ClosedDetails = enum { skipped, shown };
-
 /// renderedInFlatTree, the element's style read through `reader` when one
 /// is given (TreeStyleReader.isBeingRendered*).
-fn renderedInFlatTreeWith(selection: ?*ResourceSelection, reader: ?*TreeStyleReader, element: *runtime.Instance, comptime accepts_contents: bool, comptime for_focus: bool, comptime closed_details: ClosedDetails) Error!bool {
+fn renderedInFlatTreeWith(selection: ?*ResourceSelection, reader: ?*TreeStyleReader, element: *runtime.Instance, comptime asks: Asks) Error!bool {
     const node = instance_bridge.getNodeBase(element) orelse return false;
     if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return false;
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return false;
-    const view = interfaces.Document.get_defaultView(document) catch null;
-    if (view == null) return false;
+    const view = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
     // Resolve the flat-tree lineage ONCE; every ancestor's cached style is
     // guaranteed current immediately after this call, avoiding an O(depth^2)
     // loop of redundant resolvedStyle calls.
@@ -10904,31 +10926,50 @@ fn renderedInFlatTreeWith(selection: ?*ResourceSelection, reader: ?*TreeStyleRea
     const filter = if (reader) |r| &r.filter else null;
     const style = (try sizedStyle(element, null, filter, reader, resolvedStyleWith(element, null, filter, reader))) orelse return false;
     if (style.display().box == .none) return false;
-    if (!accepts_contents and style.display().box == .contents) return false;
+    if (!asks.delegates and style.display().box == .contents) return false;
     // Inherited computed interactivity is checked on the target only. An
     // explicit auto can restore CSS interaction, but not HTML inertness.
     // Chrome's extra propagation anticipates unmerged WHATWG/html#10956
     // (crbug.com/413291835); the current text and WPT require this rule.
-    if (for_focus and !takesFocus(style)) return false;
-    if (ResourceSelection.sharing(selection)) |shared| return sharedLineage(shared, node);
-    return ancestorsRendered(selection, node, closed_details);
+    if (asks.focus and !takesFocus(style)) return false;
+    const rendered = if (ResourceSelection.sharing(selection)) |shared| try sharedLineage(shared, node) else try ancestorsRendered(selection, node, asks.skipped);
+    return rendered and (asks.in_document or try frameRendered(view, asks.skipped));
 }
 
-/// Whether `container` - a frame's, for its document's reads - is being
-/// rendered (`isBeingRendered`): its style proven first, as its document's
-/// own reads are.
-fn containerRendered(container: *runtime.Instance) Error!bool {
-    const style = (try provenStyle(container)) orelse return isBeingRendered(container);
-    // The proof validated the lineage, so its cached styles are current; and
-    // it holds only for a document with a view.
-    const box = style.display().box;
-    if (box == .none or box == .contents) return false;
-    return ancestorsRendered(null, instance_bridge.getNodeBase(container) orelse return false, .skipped);
+/// Whether the document that `window` shows is on screen itself, if it is a
+/// frame's: the container is being rendered, and so is the document around it, up
+/// to the top (HTML: an element is "if it has any associated CSS layout boxes", and
+/// a document in a frame without one has none; GitHub #787).
+///
+/// Each container's style is proven first, as its document's own reads are, and that
+/// proof has asked for the boxes of the frames around it (`frameHolds`).
+fn frameRendered(window: *runtime.Instance, comptime skipped: Skipped) Error!bool {
+    var at = window;
+    while (navigable_container.of(at)) |container| {
+        if (try provenStyle(container)) |style| {
+            // The proof validated the lineage, so its cached styles are current; and
+            // it holds only for a document with a view.
+            const box = style.display().box;
+            if (box == .none or box == .contents) return false;
+            if (!try ancestorsRendered(null, instance_bridge.getNodeBase(container) orelse return false, skipped)) return false;
+            if (skipped == .boxed) return true;
+        } else if (!try renderedInFlatTree(null, container, .{ .skipped = skipped, .in_document = true })) return false;
+        const document = (interfaces.Node.get_ownerDocument(container) catch null) orelse return false;
+        at = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
+    }
+    return true;
+}
+
+/// Whether `document` has boxes at all: not that of a frame that has none, or is in
+/// one. (What something skips has boxes, for who asks for them.)
+pub fn documentHasBoxes(document: *runtime.Instance) bool {
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
+    return frameRendered(window, .boxed) catch true;
 }
 
 /// Whether no flat-tree ancestor of `node`, whose lineage's cached styles
 /// are current, keeps it from being rendered.
-fn ancestorsRendered(selection: ?*ResourceSelection, node: *NodeBase, comptime closed_details: ClosedDetails) Error!bool {
+fn ancestorsRendered(selection: ?*ResourceSelection, node: *NodeBase, comptime skipped: Skipped) Error!bool {
     var current: *NodeBase = node;
     while (true) {
         var slotted = false;
@@ -10936,7 +10977,7 @@ fn ancestorsRendered(selection: ?*ResourceSelection, node: *NodeBase, comptime c
             .root => return true,
             .none => return false,
             .element => |p| {
-                if (closed_details == .skipped and details_contents.skips(p, current)) return false;
+                if (skipped == .hidden and details_contents.skips(p, current)) return false;
                 current = p;
                 const e = instanceOf(current) orelse return false;
                 ResourceSelection.noteRead(selection);
@@ -10946,7 +10987,7 @@ fn ancestorsRendered(selection: ?*ResourceSelection, node: *NodeBase, comptime c
                 if (s.display().box == .none) return false;
                 // CSS Contain 2 section 4: skipped contents produce no boxes,
                 // but the containing element keeps its own box.
-                if (@import("content_visibility.zig").contentsSkipped(e, s)) return false;
+                if (skipped != .boxed and @import("content_visibility.zig").contentsSkipped(e, s)) return false;
             },
         }
     }
@@ -10954,14 +10995,16 @@ fn ancestorsRendered(selection: ?*ResourceSelection, node: *NodeBase, comptime c
 
 /// CSSOM 7.2 step 5's condition on `element`, but the flat tree's (which
 /// computedStyle's null answers): connected, and its shadow-including root
-/// has a browsing context whose container, if any, is being rendered.
+/// has a browsing context whose container, if any, is being rendered: up to the top,
+/// as Firefox has it, and one in what something skips too, as an element there has a
+/// style (Chrome and Firefox).
 pub fn hasComputedStyle(element: *runtime.Instance) Error!bool {
     const node = instance_bridge.getNodeBase(element) orelse return false;
     if (!node.is_connected) return false;
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return false;
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
     if (navigable_container.of(window)) |container| {
-        if (container != element and !try containerRendered(container)) return false;
+        if (container != element and !try frameRendered(window, .boxed)) return false;
     }
     // In the flat tree: computedStyle answers null otherwise, without this
     // resolving the style twice.
@@ -11148,7 +11191,7 @@ pub fn fontStyleForText(selection: ?*ResourceSelection, node: *NodeBase) Error!?
         .element => |element| instanceOf(element) orelse return null,
         .root, .none => return null,
     };
-    if (!try isCssImageResourceOriginIn(selection, parent) or !try renderedInFlatTree(selection, parent, true, false)) return null;
+    if (!try isCssImageResourceOriginIn(selection, parent) or !try renderedInFlatTree(selection, parent, .{ .delegates = true, .in_document = true })) return null;
     ResourceSelection.noteRead(selection);
     const style = (try resolvedStyle(parent, null)) orelse return null;
     return if (contentsSkipped(parent, style)) null else held_style.hold(parent.ctx, style);
@@ -11158,7 +11201,7 @@ pub fn fontStyleForText(selection: ?*ResourceSelection, node: *NodeBase) Error!?
 /// first-available-font metrics request fonts, including empty controls.
 /// HELD, as `computedStyle` holds.
 pub fn fontStyleForControl(selection: ?*ResourceSelection, element: *runtime.Instance) Error!?HeldStyle {
-    if (!try isCssImageResourceOriginIn(selection, element) or !try renderedInFlatTree(selection, element, false, false)) return null;
+    if (!try isCssImageResourceOriginIn(selection, element) or !try renderedInFlatTree(selection, element, .{ .in_document = true })) return null;
     ResourceSelection.noteRead(selection);
     const style = (try resolvedStyle(element, null)) orelse return null;
     return if (contentsSkipped(element, style)) null else held_style.hold(element.ctx, style);
@@ -11169,7 +11212,7 @@ pub fn fontStyleForControl(selection: ?*ResourceSelection, element: *runtime.Ins
 /// eligibility, while font matching reads the pseudo-element's style (the
 /// caller's, held).
 pub fn generatedTextSelectsFonts(selection: ?*ResourceSelection, element: *runtime.Instance) Error!bool {
-    if (!try isCssImageResourceOriginIn(selection, element) or !try renderedInFlatTree(selection, element, true, false)) return false;
+    if (!try isCssImageResourceOriginIn(selection, element) or !try renderedInFlatTree(selection, element, .{ .delegates = true, .in_document = true })) return false;
     ResourceSelection.noteRead(selection);
     const origin = (try resolvedStyle(element, null)) orelse return false;
     return !contentsSkipped(element, origin);
@@ -11228,8 +11271,8 @@ pub fn resourceEligibilityAgreesForTest(document: *runtime.Instance) !usize {
 
 fn eligibilityForTest(comptime which: []const u8, selection: ?*ResourceSelection, element: *runtime.Instance) Error!bool {
     if (comptime std.mem.eql(u8, which, "origin")) return isCssImageResourceOriginIn(selection, element);
-    if (comptime std.mem.eql(u8, which, "rendered")) return renderedInFlatTree(selection, element, false, false);
-    if (comptime std.mem.eql(u8, which, "delegating")) return renderedInFlatTree(selection, element, true, false);
+    if (comptime std.mem.eql(u8, which, "rendered")) return renderedInFlatTree(selection, element, .{ .in_document = true });
+    if (comptime std.mem.eql(u8, which, "delegating")) return renderedInFlatTree(selection, element, .{ .delegates = true, .in_document = true });
     return generatedTextSelectsFonts(selection, element);
 }
 
@@ -11383,6 +11426,9 @@ pub fn reportMediaQueryChanges(document: *runtime.Instance) void {
     const engine = hooks.engineOf(document) orelse return;
     const rare = engine.rare orelse return;
     if (rare.media_query_lists.isEmpty()) return;
+    // Nobody updates the rendering of a frame that has no box, and its lists hear
+    // of nothing until it has one (Chrome and Firefox).
+    if (!documentHasBoxes(document)) return;
     const lists = engine.allocator.alloc(Owner, rare.media_query_lists.count()) catch return;
     defer engine.allocator.free(lists);
     var taken = rare.media_query_lists.unlistedWalk();
