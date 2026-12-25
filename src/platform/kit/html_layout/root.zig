@@ -1008,6 +1008,22 @@ pub const Layout = struct {
         return rects;
     }
 
+    /// Protocol 6.9 textBoxes.
+    pub fn textBoxes(self: *Layout, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.TextBox {
+        const doc, const asked = self.boxOf(document, node) orelse return allocator.alloc(platform.TextBox, 0);
+        const src = self.source orelse return allocator.alloc(platform.TextBox, 0);
+        const index = doc.tree.textOn(asked) orelse return allocator.alloc(platform.TextBox, 0);
+        const frame = self.frameOf(document, doc);
+        defer _ = doc.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
+        const page: page_text.Asked = .{ .tree = &doc.tree, .frame = frame, .reader = .{ .source = src, .scratch = doc.scratch.allocator() } };
+        const boxes = page.boxesOf(index, allocator) catch return error.OutOfMemory;
+        const matrices: moved.Matrices = .{ .tree = &doc.tree, .frame = frame };
+        if (doc.tree.any_moved) for (boxes) |*box| {
+            box.rect = matrices.seen(index, box.rect);
+        };
+        return boxes;
+    }
+
     /// Protocol 6.9 boxSize: `layoutBox`'s sizes alone (fragments.sizes):
     /// no position walk, no offsetParent, no scroll extent. It still takes
     /// the frame through `frameOf`, as every read does: its re-clamp of
@@ -1352,6 +1368,10 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
 
         pub fn textRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, first: usize, last: usize, allocator: Allocator) platform.Error![]platform.Rect {
             return layoutOf(browser).textRects(document, node, first, last, allocator);
+        }
+
+        pub fn textBoxes(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.TextBox {
+            return layoutOf(browser).textBoxes(document, node, allocator);
         }
 
         pub fn textMetrics(browser: *BrowserPlatform, family: platform.Str, generic: platform.LayoutGenericFamily, request: platform.FontRequest) ?platform.FontMetrics {

@@ -10,15 +10,14 @@
 //! Node ids are the DOM domain's backendNodeIds (dom.zig `nodeIds`, the
 //! Browser's NodeIds), frame ids the Page domain's.
 //!
-//! Geometry comes only from the layout protocol's reads that exist
-//! (html.layout_reads: `layoutBox`, `clientRects`; main, 7:33 PM ET
-//! 2026-12-15): a node with a layout box gets a layout tree entry, with its
-//! computed styles, and every other node answers as Blink answers for a node
-//! with no LayoutObject - no layout tree entry, hence no computed styles
-//! (Blink attaches styles only to layout tree entries: BuildStylesForNode).
-//! No platform Crane builds has the `layout` capability today, so every node
-//! answers that way, and the layout entry's code is compiled only for a
-//! platform that has it. CDP code never computes geometry itself.
+//! Geometry comes only from the layout protocol's reads (html.layout_reads:
+//! `layoutBox`, `clientRects`, `textBoxes`): what has a layout box - an
+//! element, a text, a pseudo-element and what it has written - gets a layout
+//! tree entry, with its computed styles, and every other node answers as Blink
+//! answers for a node with no LayoutObject - no layout tree entry, hence no
+//! computed styles (Blink attaches styles only to layout tree entries:
+//! BuildStylesForNode). The entries' code is compiled only for a platform with
+//! the `layout` capability. CDP code never computes geometry itself.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -407,12 +406,12 @@ fn propertiesOf(session: *PageSession, arena: Allocator, names: []const []const 
     return out;
 }
 
-/// `property`'s resolved value for `element`, whose computed style is `style`
+/// `property`'s resolved value for `element`, or its `pseudo`, whose computed style is `style`
 /// (CSSValueFromComputedStyle, kResolvedValue, then CssText); null where Blink
 /// has no value.
-fn resolvedValue(arena: Allocator, element: *runtime.Instance, style: *const css.computed_style.ComputedStyle, property: css.properties.Property) !?[]const u8 {
+fn resolvedValue(arena: Allocator, element: *runtime.Instance, pseudo: ?[]const u8, style: *const css.computed_style.ComputedStyle, property: css.properties.Property) !?[]const u8 {
     var buf: std.ArrayList(u8) = .empty;
-    const used = dom.style.used_values.boxFor(element, null, style, property);
+    const used = dom.style.used_values.boxFor(element, pseudo, style, property);
     const box = if (used) |*b| b else null;
     switch (property) {
         .longhand => try style.serializeResolvedProperty(property, box, &buf, arena, arena),
@@ -480,6 +479,23 @@ const Tables = struct {
     scroll_rects: std.ArrayListUnmanaged([]const f64) = .empty,
     blended_background_colors: std.ArrayListUnmanaged(i64) = .empty,
     text_color_opacities: std.ArrayListUnmanaged(f64) = .empty,
+    box_layout_index: std.ArrayListUnmanaged(i64) = .empty,
+    box_bounds: std.ArrayListUnmanaged([]const f64) = .empty,
+    box_start: std.ArrayListUnmanaged(i64) = .empty,
+    box_length: std.ArrayListUnmanaged(i64) = .empty,
+};
+
+/// A row of the layout tree (LayoutTreeSnapshot).
+const LayoutRow = struct {
+    node: i64,
+    styles: []const i64,
+    /// In the viewport.
+    bounds: platform.Rect,
+    /// The string of a text.
+    text: i64 = -1,
+    /// Those of an element, or of a pseudo-element: a text has none.
+    metrics: ?platform.BoxMetrics = null,
+    scrolled: platform.Point = .{},
 };
 
 const Capture = struct {
@@ -496,9 +512,10 @@ const Capture = struct {
     /// document_order_map_: each inspected document's index in `documents`.
     document_order: std.AutoHashMapUnmanaged(usize, i64) = .empty,
     documents: std.ArrayListUnmanaged(S.DocumentSnapshot) = .empty,
-    /// The Window of the document being visited (its scroll position moves
-    /// a layout box into document coordinates).
+    /// The Window of the document that is visited, and how far that is scrolled:
+    /// from the viewport's coordinates to its own.
     window: ?*runtime.Instance = null,
+    scrolled: platform.Point = .{},
 
     /// InspectorDOMSnapshotAgent::AddString: the string's index in the
     /// shared table, added on first sight; -1 for the empty string.
@@ -533,6 +550,7 @@ const Capture = struct {
         const styles_scope = styles.open(document);
         defer styles_scope.close();
         self.window = frames.windowOf(inspected.bc);
+        self.scrolled = if (self.window) |w| .{ .x = interfaces.Window.get_scrollX(w) catch 0, .y = interfaces.Window.get_scrollY(w) catch 0 } else .{};
         var t: Tables = .{};
         const doctype = interfaces.Document.get_doctype(document) catch null;
         var snapshot: S.DocumentSnapshot = .{
@@ -548,22 +566,26 @@ const Capture = struct {
             .layout = .{ .nodeIndex = &.{}, .styles = &.{}, .bounds = &.{}, .text = &.{}, .stackingContexts = .{ .index = &.{} } },
             .textBoxes = .{ .layoutIndex = &.{}, .bounds = &.{}, .start = &.{}, .length = &.{} },
         };
-        // TODO(#53): scrollOffsetX/Y and contentWidth/Height are the layout
-        // viewport's (document->View()->LayoutViewport()), which the layout
-        // protocol does not read yet: left out, as Blink leaves them out for
-        // a document with no view.
+        // The layout viewport's (document->View()->LayoutViewport()), left out
+        // for a document with no view.
+        if (platform.capabilities.layout != .unsupported) if (interfaces.Document.get_documentElement(document) catch null) |root| if (html.layout_reads.layoutBox(root)) |box| {
+            snapshot.scrollOffsetX = self.scrolled.x;
+            snapshot.scrollOffsetY = self.scrolled.y;
+            snapshot.contentWidth = @round(box.scroll_width);
+            snapshot.contentHeight = @round(box.scroll_height);
+        };
 
-        var stack: std.ArrayListUnmanaged(struct { node: *runtime.Instance, parent: i64 }) = .empty;
+        var stack: std.ArrayListUnmanaged(struct { node: *runtime.Instance, parent: i64, around: ?*runtime.Instance }) = .empty;
         var children: std.ArrayListUnmanaged(*runtime.Instance) = .empty;
-        try stack.append(arena, .{ .node = document, .parent = -1 });
+        try stack.append(arena, .{ .node = document, .parent = -1, .around = null });
         while (stack.pop()) |pending| {
-            const index = try self.visitNode(&t, pending.node, pending.parent);
+            const index = try self.visitNode(&t, pending.node, pending.parent, pending.around);
             children.clearRetainingCapacity();
             try flatChildren(arena, pending.node, &children);
             var i = children.items.len;
             while (i > 0) {
                 i -= 1;
-                try stack.append(arena, .{ .node = children.items[i], .parent = index });
+                try stack.append(arena, .{ .node = children.items[i], .parent = index, .around = pending.node });
             }
         }
 
@@ -599,13 +621,20 @@ const Capture = struct {
             .blendedBackgroundColors = if (self.include_blended_background_colors) t.blended_background_colors.items else null,
             .textColorOpacities = if (self.include_text_color_opacities) t.text_color_opacities.items else null,
         };
+        snapshot.textBoxes = .{
+            .layoutIndex = t.box_layout_index.items,
+            .bounds = t.box_bounds.items,
+            .start = t.box_start.items,
+            .length = t.box_length.items,
+        };
         try self.documents.append(arena, snapshot);
     }
 
     /// InspectorDOMSnapshotAgent::VisitNode: the node's row (made before
     /// its children's, so parents come first), its layout tree entry, its
-    /// rare data, then its pseudo-elements' rows. Returns its row.
-    fn visitNode(self: *Capture, t: *Tables, node: *runtime.Instance, parent_index: i64) !i64 {
+    /// rare data, then its pseudo-elements' rows. Returns its row. `around` is
+    /// what it is in in the flat tree.
+    fn visitNode(self: *Capture, t: *Tables, node: *runtime.Instance, parent_index: i64, around: ?*runtime.Instance) !i64 {
         const arena = self.arena;
         const node_type = nodeTypeOf(node);
         const index: i64 = @intCast(t.node_name.items.len);
@@ -617,7 +646,7 @@ const Capture = struct {
         const backend_id = try self.ids.idOf(node);
         try t.backend_node_id.append(arena, backend_id);
         try t.attributes.append(arena, try self.attributeIndexes(node));
-        try self.buildLayoutTreeNode(t, node, index);
+        try self.buildLayoutTreeNode(t, node, index, around);
 
         // "In common cases, it is implicit that a child node would have the
         // same origin url as its parent, so no need to mark twice."
@@ -657,8 +686,8 @@ const Capture = struct {
     /// InspectorDOMSnapshotAgent::VisitPseudoElements: each pseudo-element
     /// of `element` that exists, as a row of its own whose parent is the
     /// element's - an element named "::before" and the like, with no
-    /// attributes, its pseudoType set (VisitNode for a PseudoElement). None
-    /// has a layout box to read, an origin, or listeners; it is never
+    /// attributes, its pseudoType set (VisitNode for a PseudoElement), and its
+    /// layout tree entries. None has an origin, or listeners; it is never
     /// editable (HasEditableLevel), so it never responds to clicks.
     fn visitPseudoElements(self: *Capture, t: *Tables, element: *runtime.Instance, parent_index: i64) !void {
         const arena = self.arena;
@@ -674,6 +703,7 @@ const Capture = struct {
             try t.backend_node_id.append(arena, try self.ids.idOfPseudo(element, kind.kind));
             try t.attributes.append(arena, &.{});
             try self.rareString(&t.pseudo_type, index, @tagName(kind.pseudo_type));
+            if (platform.capabilities.layout != .unsupported) try self.pseudoRows(t, element, kind, index);
         }
     }
 
@@ -687,48 +717,142 @@ const Capture = struct {
     }
 
     /// InspectorDOMSnapshotAgent::BuildLayoutTreeNode for a node with a
-    /// layout box: its entry - bounds in document coordinates (RectInDocument:
-    /// the union of its client rects, scrolled), the requested computed
-    /// styles (BuildStylesForNode), and the rects and colors asked for. Read
-    /// only through html.layout_reads; compiled only for a platform with the
-    /// `layout` capability (none today), so kept to what those reads give:
-    /// no layout text or text boxes (a text node has no read), no stacking
+    /// layout box: its entry, and a text's boxes. Read only through
+    /// html.layout_reads, and kept to what those reads give: no stacking
     /// contexts, paint orders or blended colors (no read; Blink's values for
     /// a layer it did not find: paint order 0, no color, opacity 1).
-    fn buildLayoutTreeNode(self: *Capture, t: *Tables, node: *runtime.Instance, node_index: i64) !void {
-        if (platform.capabilities.layout == .unsupported) {
-            return;
-        } else {
-            if (nodeTypeOf(node) != node_types.element) return;
-            if (!html.layout_reads.isShown(node)) return;
-            const metrics = html.layout_reads.layoutBox(node) orelse return;
-            const arena = self.arena;
-            try t.layout_node_index.append(arena, node_index);
-            try t.layout_styles.append(arena, try self.stylesFor(node));
-            try t.layout_bounds.append(arena, try boundsInDocument(arena, node, self.window));
-            if (self.include_dom_rects) {
-                try t.offset_rects.append(arena, try rectArray(arena, metrics.offset.x, metrics.offset.y, metrics.offset.width, metrics.offset.height));
-                try t.client_rects.append(arena, try rectArray(arena, metrics.client.x, metrics.client.y, metrics.client.width, metrics.client.height));
-                const left = interfaces.Element.get_scrollLeft(node) catch 0;
-                const top = interfaces.Element.get_scrollTop(node) catch 0;
-                try t.scroll_rects.append(arena, try rectArray(arena, left, top, metrics.scroll_width, metrics.scroll_height));
-            }
-            if (self.include_blended_background_colors) try t.blended_background_colors.append(arena, -1);
-            if (self.include_text_color_opacities) try t.text_color_opacities.append(arena, 1);
-            if (self.include_paint_order) try t.paint_orders.append(arena, 0);
-            try t.layout_text.append(arena, -1);
+    fn buildLayoutTreeNode(self: *Capture, t: *Tables, node: *runtime.Instance, node_index: i64, around: ?*runtime.Instance) !void {
+        if (platform.capabilities.layout == .unsupported) return;
+        const arena = self.arena;
+        switch (nodeTypeOf(node)) {
+            node_types.element => {
+                if (!html.layout_reads.isShown(node)) return;
+                const metrics = html.layout_reads.layoutBox(node) orelse return;
+                const rects = try html.layout_reads.clientRects(node, arena);
+                // A line break is a text of its own in Blink (LayoutBR).
+                const is_break = rects.len != 0 and isHtml(node, "br");
+                const row = try self.addRow(t, .{
+                    .node = node_index,
+                    .styles = try self.stylesFor(node, null),
+                    .bounds = unionOf(rects),
+                    .text = if (is_break) try self.addString("\n") else -1,
+                    .metrics = metrics,
+                    .scrolled = .{ .x = interfaces.Element.get_scrollLeft(node) catch 0, .y = interfaces.Element.get_scrollTop(node) catch 0 },
+                });
+                if (is_break) try self.addTextBoxes(t, row, "\n", &.{.{ .rect = rects[0], .first = 0, .last = 1 }});
+            },
+            node_types.text, node_types.cdata_section => {
+                const holder = around orelse return;
+                if (nodeTypeOf(holder) != node_types.element or !html.layout_reads.isShown(node)) return;
+                const data = dom.character_data.dataOf(node) orelse return;
+                const boxes = try html.layout_reads.textBoxes(node, .none, arena);
+                const row = try self.addRow(t, .{
+                    .node = node_index,
+                    .styles = try self.stylesFor(holder, null),
+                    // With the hyphens that its lines end with, which are in no box.
+                    .bounds = unionOf(try html.layout_reads.textRects(node, 0, data.len, arena)),
+                    .text = try self.textIn(holder, null, node, data),
+                });
+                try self.addTextBoxes(t, row, data, boxes);
+            },
+            // The viewport's own (LayoutView).
+            node_types.document => {
+                const window = self.window orelse return;
+                _ = try self.addRow(t, .{ .node = node_index, .styles = &.{}, .bounds = .{
+                    .x = -self.scrolled.x,
+                    .y = -self.scrolled.y,
+                    .width = @floatFromInt(interfaces.Window.get_innerWidth(window) catch return),
+                    .height = @floatFromInt(interfaces.Window.get_innerHeight(window) catch return),
+                } });
+            },
+            else => {},
         }
     }
 
+    /// The layout tree entries of a pseudo-element that has a box: its own, and
+    /// that of the text that it generates.
+    fn pseudoRows(self: *Capture, t: *Tables, element: *runtime.Instance, kind: dom_domain.PseudoKind, node_index: i64) !void {
+        const arena = self.arena;
+        const pseudo: dom.layout_source.Pseudo = @fromBackingInt(kind.kind);
+        const metrics, const rects = (try html.layout_reads.pseudoBox(element, pseudo, arena)) orelse return;
+        const styles = try self.stylesFor(element, kind.name);
+        var row: LayoutRow = .{ .node = node_index, .styles = styles, .bounds = unionOf(rects), .metrics = metrics };
+        _ = try self.addRow(t, row);
+        const boxes = try html.layout_reads.textBoxes(element, pseudo, arena);
+        if (boxes.len == 0) return;
+        const data = try arena.dupe(u8, html.layout_reads.generatedText(element, pseudo));
+        if (boxes[boxes.len - 1].last > data.len) return;
+        row.bounds = boxes[0].rect;
+        for (boxes[1..]) |box| row.bounds = joined(row.bounds, box.rect);
+        row.text = try self.textIn(element, kind.name, element, data);
+        try self.addTextBoxes(t, try self.addRow(t, row), data, boxes);
+    }
+
+    /// A row of the layout tree, its bounds in document coordinates
+    /// (RectInDocument), and the rects and colors that were asked for. Returns
+    /// its place.
+    fn addRow(self: *Capture, t: *Tables, row: LayoutRow) !i64 {
+        const arena = self.arena;
+        const index: i64 = @intCast(t.layout_node_index.items.len);
+        try t.layout_node_index.append(arena, row.node);
+        try t.layout_styles.append(arena, row.styles);
+        try t.layout_bounds.append(arena, try self.inDocument(row.bounds));
+        try t.layout_text.append(arena, row.text);
+        if (self.include_dom_rects) {
+            // What the element's own members say, whole pixels: offsetLeft and the like.
+            const metrics = row.metrics;
+            try t.offset_rects.append(arena, if (metrics) |m| try wholeArray(arena, m.offset) else &.{});
+            try t.client_rects.append(arena, if (metrics) |m| try wholeArray(arena, m.client) else &.{});
+            try t.scroll_rects.append(arena, if (metrics) |m| try rectArray(arena, row.scrolled.x, row.scrolled.y, @round(m.scroll_width), @round(m.scroll_height)) else &.{});
+        }
+        if (self.include_blended_background_colors) try t.blended_background_colors.append(arena, -1);
+        if (self.include_text_color_opacities) try t.text_color_opacities.append(arena, 1);
+        if (self.include_paint_order) try t.paint_orders.append(arena, 0);
+        return index;
+    }
+
+    /// The boxes of the text `data` in row `row` (TextBoxSnapshot): each with
+    /// where it begins and how long it is, in UTF-16 code units.
+    fn addTextBoxes(self: *Capture, t: *Tables, row: i64, data: []const u8, boxes: []const platform.TextBox) !void {
+        const arena = self.arena;
+        const units = html.form_associated.utf16Length;
+        var at: usize = 0;
+        var start: i64 = 0;
+        for (boxes) |box| {
+            const length: i64 = units(data[box.first..box.last]);
+            start += units(data[at..box.first]);
+            try t.box_layout_index.append(arena, row);
+            try t.box_bounds.append(arena, try self.inDocument(box.rect));
+            try t.box_start.append(arena, start);
+            try t.box_length.append(arena, length);
+            start += length;
+            at = box.last;
+        }
+    }
+
+    /// The string of a text as the style of what it is in has it
+    /// (LayoutText::TransformedText); `node` is where its language is found.
+    fn textIn(self: *Capture, element: *runtime.Instance, pseudo: ?[]const u8, node: *runtime.Instance, data: []const u8) !i64 {
+        const held = (try dom.style.engine.computedStyle(element, pseudo)) orelse return self.addString(data);
+        defer held.release();
+        return self.addString(try html.inner_text.transformedText(self.arena, data, held.style, node));
+    }
+
+    /// `rect` of the viewport in document coordinates.
+    fn inDocument(self: *const Capture, rect: platform.Rect) Allocator.Error![]const f64 {
+        return rectArray(self.arena, rect.x + self.scrolled.x, rect.y + self.scrolled.y, rect.width, rect.height);
+    }
+
     /// BuildStylesForNode: the requested properties' resolved values, as
-    /// string indexes (-1 where there is none).
-    fn stylesFor(self: *Capture, element: *runtime.Instance) ![]const i64 {
+    /// string indexes (-1 where there is none), for an element or its
+    /// pseudo-element. A text has those of the element that it is in.
+    fn stylesFor(self: *Capture, element: *runtime.Instance, pseudo: ?[]const u8) ![]const i64 {
         const out = try self.arena.alloc(i64, self.properties.len);
         @memset(out, -1);
-        const held = (try dom.style.engine.computedStyle(element, null)) orelse return out;
+        const held = (try dom.style.engine.computedStyle(element, pseudo)) orelse return out;
         defer held.release();
         for (self.properties, out) |property, *index| {
-            const value = (try resolvedValue(self.arena, element, held.style, property)) orelse continue;
+            const value = (try resolvedValue(self.arena, element, pseudo, held.style, property)) orelse continue;
             index.* = try self.addString(value);
         }
         return out;
@@ -741,28 +865,23 @@ fn rectArray(arena: Allocator, x: f64, y: f64, width: f64, height: f64) Allocato
     return out;
 }
 
-/// RectInDocument: the union of the element's client rects, moved by its
-/// window's scroll position into document coordinates.
-fn boundsInDocument(arena: Allocator, element: *runtime.Instance, window: ?*runtime.Instance) ![]const f64 {
-    const rects = try html.layout_reads.clientRects(element, arena);
-    if (rects.len == 0) return rectArray(arena, 0, 0, 0, 0);
-    var left = rects[0].x;
-    var top = rects[0].y;
-    var right = rects[0].x + rects[0].width;
-    var bottom = rects[0].y + rects[0].height;
-    for (rects[1..]) |r| {
-        left = @min(left, r.x);
-        top = @min(top, r.y);
-        right = @max(right, r.x + r.width);
-        bottom = @max(bottom, r.y + r.height);
-    }
-    var scroll_x: f64 = 0;
-    var scroll_y: f64 = 0;
-    if (window) |w| {
-        scroll_x = interfaces.Window.get_scrollX(w) catch 0;
-        scroll_y = interfaces.Window.get_scrollY(w) catch 0;
-    }
-    return rectArray(arena, left + scroll_x, top + scroll_y, right - left, bottom - top);
+/// `rectArray` of whole pixels, as offsetWidth and clientWidth are.
+fn wholeArray(arena: Allocator, rect: platform.Rect) Allocator.Error![]const f64 {
+    return rectArray(arena, @round(rect.x), @round(rect.y), @round(rect.width), @round(rect.height));
+}
+
+/// The smallest rectangle around `rects`; one of no size at 0, 0 around none.
+fn unionOf(rects: []const platform.Rect) platform.Rect {
+    if (rects.len == 0) return .{};
+    var out = rects[0];
+    for (rects[1..]) |rect| out = joined(out, rect);
+    return out;
+}
+
+fn joined(a: platform.Rect, b: platform.Rect) platform.Rect {
+    const left = @min(a.x, b.x);
+    const top = @min(a.y, b.y);
+    return .{ .x = left, .y = top, .width = @max(a.x + a.width, b.x + b.width) - left, .height = @max(a.y + a.height, b.y + b.height) - top };
 }
 
 /// The origin URL a snapshot marks on `node` (VisitNode): its recorded URL,

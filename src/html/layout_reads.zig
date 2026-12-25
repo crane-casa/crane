@@ -519,6 +519,35 @@ pub fn textRects(text: *runtime.Instance, first: usize, last: usize, allocator: 
     }
 }
 
+/// The pieces on the lines of the Text node `node`, or, with a `pseudo`, of the text that this pseudo-element of the element `node` generates
+/// (protocol 6.9 textBoxes): owned by the caller. Empty where it has no box, and with no renderer.
+pub fn textBoxes(node: *runtime.Instance, pseudo: dom.layout_source.Pseudo, allocator: std.mem.Allocator) ![]platform.TextBox {
+    if (platform.capabilities.layout == .unsupported) {
+        return allocator.alloc(platform.TextBox, 0);
+    } else {
+        const browser, const document = laidOut(node, .place) orelse return allocator.alloc(platform.TextBox, 0);
+        return platform.textBoxes(browser, dom.layout_source.nodeId(document), dom.layout_source.idOf(node, pseudo), allocator);
+    }
+}
+
+/// What the pseudo-element of `element` has written in its box: until the next read of the layout.
+pub fn generatedText(element: *runtime.Instance, pseudo: dom.layout_source.Pseudo) []const u8 {
+    const source = platform_state.layoutSourceOf(element.ctx) orelse return "";
+    return dom.layout_source.generatedTextOf(source, element, pseudo);
+}
+
+/// What a pseudo-element's box has beside its text: `layoutBox` and `clientRects` of it, the second owned by the caller. Null where it has none.
+pub fn pseudoBox(element: *runtime.Instance, pseudo: dom.layout_source.Pseudo, allocator: std.mem.Allocator) !?struct { BoxMetrics, []const Rect } {
+    if (platform.capabilities.layout == .unsupported) {
+        return null;
+    } else {
+        const browser, const document = laidOut(element, .place) orelse return null;
+        const id = dom.layout_source.idOf(element, pseudo);
+        const metrics = platform.layoutBox(browser, dom.layout_source.nodeId(document), id) orelse return null;
+        return .{ metrics, try platform.clientRects(browser, dom.layout_source.nodeId(document), id, allocator) };
+    }
+}
+
 /// `rect` of the viewport of `element`'s document from the corner of the element's border box, or a part of that box in the viewport
 /// (protocol 6.9 mapRect): as if nothing were transformed. What an svg element draws is not laid out, and is where its rectangle is. Null where
 /// it has no box, and with no renderer.

@@ -441,7 +441,11 @@ pub fn propagatesToViewport(tree: *const Tree, index: Index) bool {
 pub fn offsetParent(tree: *const Tree, index: Index) ?Index {
     const box = tree.get(index);
     if (box.html_role == .root or box.html_role == .body or box.out_of_flow == .fixed or box.style.top_layer) return null;
-    if (box.node_kind != .element) return null;
+    // (A pseudo-element's too, for a DevTools client.)
+    switch (box.node_kind) {
+        .element, .before, .after, .marker, .backdrop => {},
+        else => return null,
+    }
     var at = box.parent;
     while (at != box_tree.none) : (at = tree.get(at).parent) {
         const a = tree.get(at);

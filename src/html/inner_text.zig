@@ -1643,6 +1643,20 @@ fn upperAlready(points: []const u21, index: usize, language: []const u8) bool {
     return upper.len == 1 and upper.points[0] == points[index];
 }
 
+/// `data`, the text of the Text node `node` or what a pseudo-element of the element `node` generates, as the `text-transform` of `style` has it on
+/// the page, OWNED: what a DevTools client is told that a text's box has in it. (Words begin where it does: a letter behind one of another element is
+/// the first of a word, for `capitalize`.)
+pub fn transformedText(allocator: Allocator, data: []const u8, style: *const css.computed_style.ComputedStyle, node: *runtime.Instance) ![]u8 {
+    const facts = TextFacts.of(style);
+    const transform = facts.transform();
+    if (!transforms(transform)) return allocator.dupe(u8, data);
+    var collector: Collector = .{ .allocator = allocator };
+    defer collector.deinit();
+    var word: WordState = .{};
+    const language = ownLanguage(node) orelse if (dom.instance_bridge.getNodeBase(node)) |base| inheritedLanguage(base) else "";
+    return collector.transformRun(&word, .{ .bytes = data, .whitespace = facts.whitespace, .transform = transform, .language = language }, null);
+}
+
 fn ownLanguage(element: *runtime.Instance) ?[]const u8 {
     const data = dom.element_data.of(element) orelse return null;
     if (dom.element_data.getAttributeByNamespaceAndLocalName(data, "http://www.w3.org/XML/1998/namespace", "lang")) |attr| return attr.value;

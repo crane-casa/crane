@@ -153,6 +153,11 @@ pub fn textRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNo
     return allocator.alloc(platform.Rect, 0);
 }
 
+pub fn textBoxes(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: std.mem.Allocator) Error![]platform.TextBox {
+    _ = .{ browser, document, node };
+    return allocator.alloc(platform.TextBox, 0);
+}
+
 pub fn textMetrics(browser: *BrowserPlatform, family: Str, generic: platform.LayoutGenericFamily, request: platform.FontRequest) ?platform.FontMetrics {
     _ = .{ browser, family, generic, request };
     return null;

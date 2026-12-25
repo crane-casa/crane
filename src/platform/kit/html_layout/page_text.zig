@@ -92,6 +92,42 @@ pub const Asked = struct {
         return out.toOwnedSlice(allocator);
     }
 
+    /// The pieces of the text of box `index` (protocol 6.9 textBoxes).
+    pub fn boxesOf(self: Asked, index: Index, allocator: Allocator) Allocator.Error![]platform.TextBox {
+        const style = self.tree.get(index).style;
+        const lines = try self.linesOf(index);
+        var out: std.ArrayList(platform.TextBox) = .empty;
+        errdefer out.deinit(allocator);
+        const text = box_tree.textOf(self.tree, self.reader, index);
+        for (lines) |*line| {
+            var letters = lettersOf(line, style, text);
+            var piece: platform.TextBox = .{ .rect = .{ .x = letters.x, .y = line.top, .height = line.height }, .first = line.first, .last = line.first };
+            while (true) {
+                const behind_space = letters.after_space;
+                const letter = letters.next() orelse break;
+                const collapsed = letters.collapses and behind_space and isSpace(text[letter.from]);
+                if (!collapsed) {
+                    piece.last = letters.at;
+                    piece.rect.width = letters.x - piece.rect.x;
+                    continue;
+                }
+                if (piece.last > piece.first) try out.append(allocator, piece);
+                piece.first = letters.at;
+                piece.last = letters.at;
+                piece.rect.x = letters.x;
+                piece.rect.width = 0;
+            }
+            if (piece.last > piece.first) try out.append(allocator, piece);
+            // The line break that it ends with, where the text has one that is kept; spaces before that collapse.
+            if (!keepsLineBreaks(style)) continue;
+            var end: usize = line.last;
+            if (letters.collapses) while (end < text.len and isSpace(text[end]) and !isLineBreak(text[end])) : (end += 1) {};
+            if (end == text.len or !isLineBreak(text[end])) continue;
+            try out.append(allocator, .{ .rect = .{ .x = letters.x, .y = line.top, .height = line.height }, .first = end, .last = end + 1 });
+        }
+        return out.toOwnedSlice(allocator);
+    }
+
     /// The place that is nearest to `point` in what is in box `index`: in a Text node, or
     /// beside a box that holds none, an image's or a line break's, whose node the answer
     /// names then. Null: there is nothing in it that a caret could be beside.

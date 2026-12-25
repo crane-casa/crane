@@ -958,6 +958,11 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
     });
 }
 
+/// What a pseudo-element of `element` has written in its box, as the layout of the Browser of `source` reads it: until the next read.
+pub fn generatedTextOf(source: *Source, element: *Instance, pseudo: Pseudo) []const u8 {
+    return text(source, idOf(element, pseudo)).slice();
+}
+
 /// What is written in a pseudo-element's box: the strings of its computed `content` (CSS Content 3 1), and among them the values of counters and
 /// the marks of quotations, which are counted over the whole document (dom.style.generated_text; GitHub #1187); in a ::marker without a
 /// `content` of its own the string or the number that `list-style-type` says (CSS Lists 3 3.2). A symbol is drawn, and nothing is written for it

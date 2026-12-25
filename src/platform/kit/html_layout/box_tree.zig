@@ -929,6 +929,20 @@ pub const Tree = struct {
         return .none;
     }
 
+    /// The text box of `index`, a Text node's box or a pseudo-element's, whose text
+    /// is in it.
+    pub fn textOn(self: *const Tree, index: Index) ?Index {
+        const box = self.get(index);
+        switch (box.node_kind) {
+            .text => return index,
+            .before, .after, .marker => {},
+            else => return null,
+        }
+        var it = self.children(index);
+        while (it.next()) |child| if (self.get(child).kind == .text) return child;
+        return null;
+    }
+
     /// The box whose content box `index`'s position is relative to: its
     /// nearest ancestor that is not inline flow content; `none` for the root.
     pub fn frameOf(self: *const Tree, index: Index) Index {

@@ -866,6 +866,7 @@ pub const protocol = struct {
     pub const clipAround = layout_ops.clipAround;
     pub const textPlace = layout_ops.textPlace;
     pub const textRects = layout_ops.textRects;
+    pub const textBoxes = layout_ops.textBoxes;
     pub const textMetrics = layout_ops.textMetrics;
     pub const clientRects = layout_ops.clientRects;
     pub const mapRect = layout_ops.mapRect;

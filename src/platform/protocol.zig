@@ -1855,6 +1855,15 @@ pub const TextPlace = extern struct {
     last: usize,
 };
 
+/// A piece of a text on a line (`textBoxes`; GitHub #1191).
+pub const TextBox = extern struct {
+    /// Where its letters are, as high as they are, in viewport coordinates.
+    rect: Rect,
+    /// Which they are, in bytes, as `TextAt.offset`.
+    first: usize,
+    last: usize,
+};
+
 /// A box's CSSOM View metrics (offset*, client*, scroll*).
 pub const BoxMetrics = extern struct {
     offset: Rect,
@@ -2744,6 +2753,18 @@ pub inline fn mapRect(browser: *BrowserPlatform, document: LayoutNode, node: Lay
 pub inline fn textRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, first: usize, last: usize, allocator: std.mem.Allocator) Error![]Rect {
     comptime gate(.layout, "textRects");
     return impl.textRects(browser, document, node, first, last, allocator);
+}
+
+/// The pieces on the lines of a Text node, or of the text that a pseudo-element
+/// generates, in the text's order, OWNED (GitHub #1191). A line's end ends one, and
+/// so do spaces that collapse: the letters of each stand beside one another both
+/// there and in the text. A line break that is kept is one of its own, of no width,
+/// and a hyphen that a line ends with is in none. Empty for a text that is on no
+/// line, and with no box. The text boxes of a DevTools client's snapshot; Blink's
+/// LayoutText::GetTextBoxInfo.
+pub inline fn textBoxes(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: std.mem.Allocator) Error![]TextBox {
+    comptime gate(.layout, "textBoxes");
+    return impl.textBoxes(browser, document, node, allocator);
 }
 
 /// The metrics of the font that the renderer measures the text of a family
