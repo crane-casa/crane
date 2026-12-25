@@ -41,6 +41,7 @@
 //!   height is not read).
 
 const std = @import("std");
+const invariant = @import("invariant");
 const css = @import("css");
 const ElementStyle = @import("element_style.zig").ElementStyle;
 const Hint = @import("element_style.zig").Hint;
@@ -255,7 +256,7 @@ const Builder = struct {
     fn legacyColor(self: *Builder, input: ?[]const u8, properties: []const []const u8) Allocator.Error!void {
         const color = font_hints.parseLegacyColor(input orelse return, font_hints.cssNamedColor) orelse return;
         var buffer: [32]u8 = undefined;
-        const text = std.fmt.bufPrint(&buffer, "rgb({d}, {d}, {d})", .{ color.r, color.g, color.b }) catch unreachable;
+        const text = std.fmt.bufPrint(&buffer, "rgb({d}, {d}, {d})", .{ color.r, color.g, color.b }) catch |err| invariant.unexpected(err, @src());
         for (properties) |property| try self.set(property, text);
     }
 
