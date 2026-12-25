@@ -56,6 +56,7 @@ const css = @import("css");
 const selector = @import("selector");
 const rules_mod = @import("rules.zig");
 const inspector_probes = @import("../inspector_probes.zig");
+const KeptUrl = @import("../kept_url.zig").KeptUrl;
 
 const DeclarationBlock = css.declarations.DeclarationBlock;
 const MediaQueryList = css.media_queries.MediaQueryList;
@@ -106,8 +107,10 @@ pub const SheetRecord = struct {
     /// sheet's "parent CSS style sheet".
     owner_rule: ?*Rule = null,
     /// The words the sheet was made with - `title`, `media_text`, `location`, `base_url` -, one after another in one
-    /// block of bytes: a page's own, so not in the record's block, which has pointers in it.
+    /// block of bytes: a page's own, so not in the record's block, which has pointers in it. But for the ones in `document_url`.
     words: []u8 = &.{},
+    /// Its document's base URL when it was made, which the document's other sheets have too; a reference of its own.
+    document_url: ?*KeptUrl = null,
     /// CSSOM "title", "alternate flag", "disabled flag".
     title: []const u8 = &.{},
     alternate: bool = false,
@@ -272,6 +275,9 @@ pub const SheetRecord = struct {
         media: []const u8 = "",
         location: ?[]const u8 = null,
         base_url: []const u8 = "",
+        /// The document's base URL (document_internals.keptBaseURL), where `location` or `base_url` is that very text: the sheet counts it,
+        /// and has no copy. BORROWED.
+        document_url: ?*KeptUrl = null,
         referrer_policy: @import("fetch").internal.ReferrerPolicy = .empty,
         encoding: ?*const css.rules.stylesheet_encoding.Encoding = null,
         origin_clean: bool = true,
@@ -288,13 +294,16 @@ pub const SheetRecord = struct {
         const location = options.location orelse "";
         // Where a sheet has a location it is most often its base too, and then the caller's one text for both.
         const one_url = options.location != null and options.base_url.ptr == location.ptr and options.base_url.len == location.len;
-        self.words = try allocator.alloc(u8, options.title.len + options.media.len + location.len + if (one_url) 0 else options.base_url.len);
+        const location_is_kept = if (options.document_url) |url| url.has(location) else false;
+        const base_is_kept = if (options.document_url) |url| url.has(options.base_url) else false;
+        if (location_is_kept or base_is_kept) self.document_url = options.document_url.?.ref();
+        self.words = try allocator.alloc(u8, options.title.len + options.media.len + (if (location_is_kept) 0 else location.len) + if (one_url or base_is_kept) 0 else options.base_url.len);
         var room = self.words;
         self.title = keep(&room, options.title);
         self.media_text = keep(&room, options.media);
-        const kept = keep(&room, location);
+        const kept = if (location_is_kept) location else keep(&room, location);
         if (options.location != null) self.location = kept;
-        self.base_url = if (one_url) kept else keep(&room, options.base_url);
+        self.base_url = if (one_url) kept else if (base_is_kept) options.base_url else keep(&room, options.base_url);
         self.text = try allocator.dupe(u8, text);
         return self;
     }
@@ -312,6 +321,8 @@ pub const SheetRecord = struct {
         self.media_is_own = false;
         self.allocator.free(self.words);
         self.words = &.{};
+        if (self.document_url) |url| url.unref();
+        self.document_url = null;
         if (self.text) |t| self.allocator.free(t);
         self.text = null;
     }

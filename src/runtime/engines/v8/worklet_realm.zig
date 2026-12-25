@@ -120,6 +120,7 @@ fn createWorkletRealmOf(comptime Kind: type, agent: *runtime.Agent, options: run
     // host, when the host checks them.
     @import("protocol_agents.zig").restrictCodeGenerationFromStrings(isolate, context);
     ffi.v8_WebAssembly_InstallAddressDescriptors(isolate, context);
+    ffi.v8_Realm_InstallErrorStack(isolate, context);
 
     return setUp(Kind, isolate, context, options) catch |err| {
         // Undone as destroyWorkletRealm ends a realm: its entry with the
