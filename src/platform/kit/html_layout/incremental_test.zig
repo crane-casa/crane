@@ -2483,6 +2483,66 @@ test "a details element that was display: contents elsewhere and is in a select 
     try testing.expectEqual(narrow, (try f.rect(select)).width);
 }
 
+test "a `display: contents` in a size container that is `none` now takes its children's boxes, where a round of the pass before its own asked it for its style (GitHub #1121, #1046)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const container = try f.tree.element(body, "div", sizeContainer(null));
+    const around = try f.tree.element(container, "div", test_tree.contents());
+    _ = try f.tree.element(around, "p", sized(test_tree.block(), null, 10));
+    const hidden = try f.tree.element(around, "div", test_tree.none());
+    const leaves = try f.tree.element(hidden, "p", sized(test_tree.block(), null, 5));
+    try f.start();
+    try testing.expectEqual(@as(f64, 10), (try f.rect(container)).height);
+    // Its leaving is read once it has a box where it is now, which is in no
+    // container, and asks what it was in.
+    f.tree.remove(leaves);
+    f.removed(hidden, leaves);
+    try f.tree.insertBefore(body, leaves, 0);
+    f.inserted(body, leaves);
+    f.restyled(leaves);
+    f.tree.at(around).style.display.box = .none;
+    f.restyled(around);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 0), (try f.rect(container)).height);
+}
+
+test "what is in a details element that a batch opens takes its style, though the batch told of it before it opened (GitHub #1121)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var closed = test_tree.block();
+    closed.details = true;
+    const details = try f.tree.element(body, "details", closed);
+    const inside = try f.tree.element(details, "div", test_tree.block());
+    const passes = try f.tree.element(body, "div", test_tree.contents());
+    const p = try f.tree.element(passes, "p", test_tree.block());
+    _ = try f.tree.text(p, "XX");
+    try f.start();
+    // Told of while it is closed: something in it, and something in what will be in it
+    // when that is read.
+    for ([_]u64{ inside, passes }) |parent| {
+        const more = try f.tree.element(parent, "p", test_tree.none());
+        f.inserted(parent, more);
+        f.restyled(more);
+    }
+    f.tree.remove(passes);
+    f.removed(body, passes);
+    try f.tree.insertBefore(inside, passes, 0);
+    f.inserted(inside, passes);
+    // Its box is made anew: open, and on a line. `p` has its box in it still, and
+    // another font.
+    f.tree.at(details).style = test_tree.inlineBox();
+    f.tree.at(details).style.details = true;
+    f.tree.at(details).style.details_open = true;
+    f.restyled(details);
+    f.tree.at(p).style.font_size = 20;
+    f.restyled(passes);
+    f.tell(passes, .inherited, 0);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 20), (try f.rect(p)).height);
+}
+
 test "a pass that the source finds outdated is made again, whole (GitHub #1046)" {
     var f = try Fixture.init();
     defer f.deinit();
