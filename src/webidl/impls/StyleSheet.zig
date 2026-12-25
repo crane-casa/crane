@@ -158,5 +158,5 @@ pub fn set_disabled(instance: *runtime.Instance, value: bool) anyerror!void {
     const record = recordOf(instance) orelse return;
     if (record.disabled == value) return;
     record.disabled = value;
-    record.changed();
+    record.flagsChanged();
 }
