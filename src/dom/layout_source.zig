@@ -1767,7 +1767,7 @@ pub const layout_longhands = [_]Longhand{
     .unicode_bidi,         .row_gap,             .justify_content,         .align_content,
     .align_items,          .align_self,          .flex_grow,               .flex_shrink,
     .flex_basis,           .order,               ._webkit_box_orient,      ._webkit_box_align,
-    ._webkit_box_pack,
+    ._webkit_box_pack,     .justify_self,        .justify_items,
 };
 
 const Longhand = css.properties.Longhand;
@@ -2072,6 +2072,11 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     out.display = displayOf(computed.display());
     if (out.display.inner == .flex) try flexContainer(computed, calculations, out);
     try flexItem(computed, calculations, out);
+    // What a positioned child without insets is aligned by, one of any container by the first and of a grid by both.
+    if (computed.hasOwn(.justify_items)) {
+        out.justify_items = alignment(computed.get(.justify_items));
+        if (out.display.inner == .grid) out.align_items = alignment(computed.get(.align_items));
+    }
     out.position = switch (computed.keyword(.position)) {
         .relative => .relative,
         .absolute => .absolute,
@@ -2317,6 +2322,7 @@ fn flexItem(computed: Read, calculations: Calculations, out: *LayoutStyle) std.m
         const order = computed.get(.order);
         if (order == .integer) out.order = order.integer;
     }
+    if (computed.hasOwn(.justify_self)) out.justify_self = alignment(computed.get(.justify_self));
     if (!computed.hasOwn(.flex_grow)) return;
     out.flex_grow = factor(computed.get(.flex_grow), 0);
     out.flex_shrink = factor(computed.get(.flex_shrink), 1);
@@ -2352,6 +2358,7 @@ fn alignment(value: Value) platform.LayoutAlign {
             .normal, .legacy, .first, .last, .safe, .unsafe => .normal,
         },
         .safe = own.modifier == .safe,
+        .unsafe = own.modifier == .unsafe,
     };
 }
 

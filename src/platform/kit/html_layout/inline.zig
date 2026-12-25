@@ -1517,11 +1517,9 @@ pub fn placePositioned(ctx: *block.Context, index: Index, width: f64, pieces: []
     const o = tree.get(p.box);
     // Placed as the lines were built (Breaker).
     if (!o.out_of_flow.isPositioned()) return;
-    const style = tree.get(index).style;
-    const rtl = style.direction == .rtl;
-    if (o.style.display.was_inline) return block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = p.x, .y = line.top, .x_edge = if (rtl) .last else .first });
+    if (o.style.display.was_inline) return block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = p.x, .y = line.top, .aligns = true, .height = line.height });
     const y = if (shown.before(tree, pieces, at)) line.top + line.height else line.top;
-    try block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = block.startSide(style, width), .y = y, .x_edge = if (rtl) .last else .first });
+    try block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = 0, .y = y, .aligns = true, .width = width });
 }
 
 /// What an inline box or a text has of a line, from its left to its right.

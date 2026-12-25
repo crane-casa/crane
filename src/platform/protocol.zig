@@ -2037,6 +2037,10 @@ pub const LayoutAlign = extern struct {
     position: Position = .normal,
     /// Where it does not fit, it stands at the start (4.4, `safe`).
     safe: bool = false,
+    /// Where it does not fit, it stands there all the same (4.4, `unsafe`). One that
+    /// says neither does so too, but for an absolutely positioned box, which is then
+    /// kept in its containing block as far as that goes (4.4.1.2).
+    unsafe: bool = false,
 
     pub const Position = enum(u8) {
         normal = 0,
@@ -2211,12 +2215,16 @@ pub const LayoutStyle = extern struct {
     justify_content: LayoutAlign = .{},
     align_content: LayoutAlign = .{},
     align_items: LayoutAlign = .{},
+    /// What `justify_self: auto` is of a positioned child without insets.
+    justify_items: LayoutAlign = .{},
     column_gap: LayoutLength = LayoutLength.fixed(0),
     row_gap: LayoutLength = LayoutLength.fixed(0),
     /// What an item says to its container (CSS Flexbox 1 7.2, 8.3; CSS Display 4
     /// 4.1), whatever the box is in: who lays it out as anything else reads none of
-    /// it. `flex_basis` alone may be `.content`.
+    /// it. `flex_basis` alone may be `.content`. The first two are an absolutely
+    /// positioned box's too, in its containing block (CSS Position 3 4.3).
     align_self: LayoutAlign = .{ .position = .auto },
+    justify_self: LayoutAlign = .{ .position = .auto },
     flex_grow: f32 = 0,
     flex_shrink: f32 = 1,
     order: i32 = 0,

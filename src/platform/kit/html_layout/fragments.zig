@@ -241,7 +241,7 @@ fn basisOf(tree: *const Tree, viewport: platform.Size, index: Index) Basis {
     const content = contentBox(container);
     const definite: ?f64 = if (container.kind == .anonymous_block)
         given(container.cache.height)
-    else if (!style_mod.isAuto(container.style, container.style.height, given(container.cache.height)) or (container.out_of_flow.isPositioned() and fillsDown(container)))
+    else if (!style_mod.isAuto(container.style, container.style.height, given(container.cache.height)) or (container.out_of_flow.isPositioned() and fillsDown(tree, viewport, around)))
         content.height
     else
         null;
@@ -254,8 +254,9 @@ fn given(height: f64) ?f64 {
 }
 
 /// Whether the insets of an absolutely positioned box make its height.
-fn fillsDown(box: *const Box) bool {
-    return box.style.inset[top].kind != .auto and box.style.inset[bottom].kind != .auto and block.fillsInsets(box);
+fn fillsDown(tree: *const Tree, viewport: platform.Size, index: Index) bool {
+    const style = tree.get(index).style;
+    return style.inset[top].kind != .auto and style.inset[bottom].kind != .auto and block.fillsDown(tree, viewport, index);
 }
 
 fn usedInsets(tree: *const Tree, viewport: platform.Size, index: Index, around: Basis) [4]f64 {
@@ -708,7 +709,7 @@ const no_near = std.math.inf(f64);
 
 /// The sides that a box is scrolled to whose scroll origin is at the other one: to
 /// its left from its right edge, and up from its bottom one.
-const Near = enum {
+pub const Near = enum {
     left,
     up,
 

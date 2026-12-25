@@ -2639,7 +2639,8 @@ const Fuzz = struct {
     /// 24: and a third of the block containers are held to so many lines; 25: and
     /// words of Hebrew, Arabic and numbers, in boxes with any `unicode-bidi`; 26:
     /// and half of the boxes that can be one are flex containers, of every kind,
-    /// whose items have factors, bases, orders and alignments).
+    /// whose items have factors, bases, orders and alignments; 27: and positioned
+    /// boxes are aligned in their containing blocks, in grids too).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -2894,6 +2895,16 @@ const Fuzz = struct {
         if (s.size_container) s.aspect_ratio = 0;
         self.asContainer(&s);
         self.asItem(&s);
+        if (self.version < 27) return s;
+        if (r.uintLessThan(u8, 3) == 0) s.justify_items = self.alignment();
+        if (s.display.box == .normal and s.display.outer == .block and s.display.inner == .flow and r.uintLessThan(u8, 8) == 0) {
+            s.display.inner = .grid;
+            s.display.list_item = false;
+            if (r.boolean()) s.align_items = self.alignment();
+        }
+        if (s.position != .absolute and s.position != .fixed) return s;
+        if (r.uintLessThan(u8, 4) != 0) s.justify_self = self.alignment();
+        if (r.uintLessThan(u8, 4) != 0) s.align_self = self.alignment();
         return s;
     }
 
@@ -2945,7 +2956,9 @@ const Fuzz = struct {
     }
 
     fn alignment(self: *Fuzz) platform.LayoutAlign {
-        return .{ .position = self.rand.enumValue(platform.LayoutAlign.Position), .safe = self.rand.uintLessThan(u8, 4) == 0 };
+        const position = self.rand.enumValue(platform.LayoutAlign.Position);
+        const kept = self.rand.uintLessThan(u8, 4);
+        return .{ .position = position, .safe = kept == 0, .unsafe = kept == 1 };
     }
 
     fn amount(self: *Fuzz, most: u32) LayoutLength {
@@ -3980,6 +3993,11 @@ test "a measure leaves nothing behind it: what stands, is scrolled and is placed
 test "fuzz (version 26): flex containers in one another, rows and columns that wrap or not, whose items grow, shrink, are ordered, aligned and measured: every box is where the whole layout has it (GitHub #512)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x512);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 26, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
+}
+
+test "fuzz (version 27): positioned boxes that are aligned between their insets or where they were met, in blocks, on lines, in flex and in grid containers: every one is where the whole layout has it (GitHub #1325)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1325);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 27, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
 }
 
 test "fuzz (version 26), of few changes: what a container keeps of its items is old once something in one of them is another one (GitHub #512)" {

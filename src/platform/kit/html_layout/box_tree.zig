@@ -496,6 +496,13 @@ pub const Static = struct {
     /// `y` too (CSS Flexbox 1 4.1).
     x_edge: Edge = .first,
     y_edge: Edge = .first,
+    /// The rectangle that goes `width` to the right and `height` down from there is
+    /// the one in which the box stands by its self-alignment (CSS Position 3 3.5.3:
+    /// the "static-position rectangle"), whatever the edges above are. On a line
+    /// with nothing else on it a box has none (Chrome and Firefox).
+    aligns: bool = false,
+    width: f64 = 0,
+    height: f64 = 0,
     /// The width that its contents were offered where it was placed last
     /// (block.Placing.room), which its own style and its containing block do
     /// not say: it has no inset across, and stands where it was met.
