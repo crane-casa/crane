@@ -22,7 +22,8 @@
 //! descent plus half the leading of their line-height above and below the
 //! baseline, an atomic inline its margin box around its own baseline (the
 //! last line's, or its bottom margin edge with none: CSS 2 10.8.1
-//! inline-block). vertical-align other than baseline: sub and super shift
+//! inline-block). In the two quirks modes there is no strut (`countQuirky`).
+//! vertical-align other than baseline: sub and super shift
 //! by a fifth and a third of the font size, top/middle/bottom and the rest
 //! align as baseline (APPROXIMATION). Text is measured by text_metrics (T1).
 
@@ -799,6 +800,9 @@ const Extent = struct {
     tall_top: f64 = 0,
     tall_bottom: f64 = 0,
 
+    /// Of a line that nothing stands on yet, and that has no strut.
+    const nothing: Extent = .{ .above = -std.math.inf(f64), .below = -std.math.inf(f64) };
+
     fn add(self: *Extent, alignment: Align, above: f64, below: f64) void {
         const over = above - alignment.shift;
         const under = below + alignment.shift;
@@ -1341,15 +1345,69 @@ const Breaker = struct {
         return rest != over;
     }
 
+    /// What a line's height is of besides the atomic inlines on it, in quirks mode
+    /// and in limited quirks mode: there is no strut (Quirks Mode 3.4), and an inline
+    /// box counts where a text of its own is on the line, or where it has a border or a
+    /// padding at one of its sides (3.3). A margin does not count, nor does a space that
+    /// collapsed. So a row with an image and nothing else is as high as the image.
+    ///
+    /// As in the browsers (whatwg/quirks#38), a list item's own lines have their strut;
+    /// and a line that has nothing but a line break, or a `<wbr>`, is as high as the box
+    /// that this is in says. Blink counts a side on the line where it is, not on each that
+    /// the box is on (inline_layout_algorithm.cc, HandleOpenTag); the specification, Gecko
+    /// (nsLineLayout::VerticalAlignFrames) and WebKit (InlineQuirks) ask the box.
+    noinline fn countQuirky(self: *const Breaker, on_line: []const Piece) Extent {
+        const tree = self.ctx.tree;
+        var extent: Extent = .nothing;
+        const container = tree.get(self.index);
+        if (container.kind != .anonymous_block and container.style.display.list_item) self.countText(&extent, self.index);
+        for (self.open.items) |b| if (hasSides(tree.get(b))) countBox(tree, &extent, b);
+        // Texts of one box stand one behind the other mostly.
+        var last: Index = box_tree.none;
+        var break_in: Index = box_tree.none;
+        var alone = true;
+        for (on_line) |*p| {
+            if (p.skipped) continue;
+            switch (p.kind) {
+                .word, .space => {
+                    alone = false;
+                    const holder = tree.get(p.box).parent;
+                    if (holder == last) continue;
+                    last = holder;
+                    self.countText(&extent, holder);
+                },
+                .open => if (hasSides(tree.get(p.box))) {
+                    alone = false;
+                    countBox(tree, &extent, p.box);
+                },
+                .atomic => alone = false,
+                .forced_break, .word_break => if (break_in == box_tree.none) {
+                    break_in = tree.get(p.box).parent;
+                },
+                .close, .out_of_flow, .block => {},
+            }
+        }
+        if (alone and break_in != box_tree.none) self.countText(&extent, break_in);
+        return extent;
+    }
+
+    /// A text that is in `holder`, an inline box or the block container, stands on the line.
+    fn countText(self: *const Breaker, extent: *Extent, holder: Index) void {
+        const tree = self.ctx.tree;
+        if (tree.get(holder).kind == .inline_box) return countBox(tree, extent, holder);
+        extent.add(.{}, self.strut.above, self.strut.below);
+    }
+
     /// The line's height and baseline, from what stands on it (CSS 2 10.8), and
     /// which inline boxes go on to the next one.
     fn stand(self: *Breaker, line: *Line, on_line: []const Piece) Allocator.Error!void {
         const tree = self.ctx.tree;
-        var extent: Extent = .{ .above = self.strut.above, .below = self.strut.below };
-        // Inline boxes still open from earlier lines are on this one too.
-        for (self.open.items) |b| {
-            const m = metricsOf(tree.get(b).style, Font.of(tree.get(b).style));
-            extent.add(alignOf(tree, b, m.above, m.below), m.above, m.below);
+        const quirky = self.ctx.quirks != .no_quirks;
+        var extent: Extent = undefined;
+        if (quirky) extent = self.countQuirky(on_line) else {
+            extent = .{ .above = self.strut.above, .below = self.strut.below };
+            // Inline boxes still open from earlier lines are on this one too.
+            for (self.open.items) |b| countBox(tree, &extent, b);
         }
         var visible = self.marked and self.lines.items.len == 0;
         for (on_line) |*p| {
@@ -1363,11 +1421,7 @@ const Breaker = struct {
             if (p.skipped) continue;
             if (!visible) visible = shows(tree, p);
             switch (p.kind) {
-                .open => {
-                    const b = tree.get(p.box);
-                    const m = metricsOf(b.style, Font.of(b.style));
-                    extent.add(alignOf(tree, p.box, m.above, m.below), m.above, m.below);
-                },
+                .open => if (!quirky) countBox(tree, &extent, p.box),
                 .atomic => {
                     const a = tree.get(p.box);
                     const outer_height = a.height + a.margin[top] + a.margin[bottom];
@@ -1378,6 +1432,7 @@ const Breaker = struct {
             }
         }
         if (!visible) return;
+        if (extent.above == Extent.nothing.above) extent.above, extent.below = .{ 0, 0 };
         // CSS 2 10.8: a top- or bottom-aligned subtree taller than the
         // rest of the line grows it from the other edge.
         if (extent.tall_top > extent.above + extent.below) extent.below = extent.tall_top - extent.above;
@@ -1458,6 +1513,19 @@ pub fn aligned(style: *const LayoutStyle, rtl: bool, slack: f64) f64 {
         .start, .match_parent, .justify => if (rtl) slack else 0,
         .left => 0,
     };
+}
+
+/// What inline box `index`, with its line height, adds to a line.
+fn countBox(tree: *const Tree, extent: *Extent, index: Index) void {
+    const style = tree.get(index).style;
+    const m = metricsOf(style, Font.of(style));
+    extent.add(alignOf(tree, index, m.above, m.below), m.above, m.below);
+}
+
+/// Whether inline box `b` has a border or a padding at its left or its right side.
+fn hasSides(b: *const Box) bool {
+    const border = b.border();
+    return border[left] != 0 or border[right] != 0 or b.padding[left] != 0 or b.padding[right] != 0;
 }
 
 /// Whether inline box `b` has a margin, a border or a padding on `side`.
