@@ -6493,7 +6493,10 @@ struct IsolateData {
     /// (NodeWrapperRootsHandler::ResetRoot), cumulative: diagnostics and
     /// tests/v8 (v8_test_NodeWrappers_Dropped).
     uint64_t node_wrappers_dropped = 0;
-    /// How many of them before the last full collection.
+    /// The wrappers of objects that are no nodes which died before a collection had
+    /// found them alive ("YOUNG OBJECTS"), and had no anchor.
+    uint64_t young_objects_died = 0;
+    /// How many of both before the last full collection (v8_Isolate_DroppedSinceFull).
     uint64_t dropped_before_full = 0;
     /// Those wrappers' anchors, and the non-node platform objects' ones V8
     /// dropped the same way, until the next wraps take them (SpareAnchors).
@@ -7243,7 +7246,7 @@ static void noteCollectionBegins(Isolate* isolate, bool full) {
     record->last_arrays = {};
     if (full) {
         record->last_full_epoch = record->collection_serial;
-        record->dropped_before_full = record->node_wrappers_dropped;
+        record->dropped_before_full = record->node_wrappers_dropped + record->young_objects_died;
         forgetStacks(record);
     }
     noteNodeWrappersCollected(record);
@@ -10454,6 +10457,7 @@ extern "C" void v8_YoungObjects_SettleAll(Isolate* isolate) { settleYoungObjects
 extern "C" void v8_YoungObjects_Died(Isolate* isolate, CraneWrapperCell* const* cells, size_t n, size_t share) {
     IsolateData* record = isolateData(isolate);
     if (share != 0) noteWrapperDead(record, share);
+    record->young_objects_died += n;
     record->unjudged_finalizers.push_cells(cells, n, record->collection_serial);
     noteQueued(record);
 }
@@ -12013,7 +12017,7 @@ extern "C" size_t v8_Isolate_YoungInstanceBytes(Isolate* isolate) {
 /// dropped since the last full one began.
 extern "C" uint64_t v8_Isolate_DroppedSinceFull(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
-    return record ? record->node_wrappers_dropped - record->dropped_before_full : 0;
+    return record ? record->node_wrappers_dropped + record->young_objects_died - record->dropped_before_full : 0;
 }
 
 /// Whether V8's task of a young collection waits for the agent (tests).

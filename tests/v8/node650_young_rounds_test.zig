@@ -331,6 +331,7 @@ test "node650: an agent whose young collections have dropped much has a full one
         while (engine.runEngineTasks(page.agent)) {}
     }
     try testing.expectEqual(before, fullCollections(&page));
+    try testing.expect(ffi.v8_Isolate_DroppedSinceFull(isolateOf(&page)) >= v8.young_rounds.much_dropped);
     const waiting: give_up.Deadline = .default();
     while (fullCollections(&page) == before) {
         while (engine.runEngineTasks(page.agent)) {}
