@@ -26,7 +26,7 @@ test "Cookie Store set and query normalize names and values" {
     var jar = cookies.CookieJar.init(allocator);
     defer jar.deinit();
     try cookies.setCookie(allocator, &jar, host, .{ .name = " \t session\t ", .value = " \t a b\tc \t" });
-    var items = try cookies.queryCookies(allocator, &jar, host, "/", "\t session ", .strict_or_less);
+    var items = try cookies.queryCookies(allocator, &jar, host, "/", "\t session ", .strict_or_less, null);
     defer freeItems(&items);
     try std.testing.expectEqual(@as(usize, 1), items.items.len);
     try std.testing.expectEqualStrings("session", items.items[0].name);

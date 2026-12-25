@@ -364,6 +364,26 @@ pub const SubtleCrypto = struct {
         return try SubtleCryptoImpl.call_exportKey(instance, format, key);
     }
 
+    /// Extended attributes: [SecureContext], [Exposed=(Window,Worker)]
+    pub fn call_static_supports__1(instance: *runtime.Instance, operation: runtime.DOMString, algorithm: AlgorithmIdentifier, additionalAlgorithm: AlgorithmIdentifier) anyerror!bool {
+        if (comptime @hasDecl(SubtleCryptoImpl, "call_static_supports__1")) {
+            return try SubtleCryptoImpl.call_static_supports__1(instance, operation, algorithm, additionalAlgorithm);
+        } else {
+            return error.NotImplemented;
+        }
+    }
+
+    /// WebIDL overload sets: every overload of each overloaded operation,
+    /// in IDL order, for the overload resolution algorithm
+    /// (webidl.overload_resolution). The binding is installed for the first
+    /// overload and forwards to the one the arguments select.
+    pub const overloads = .{
+        .{ "supports", &[_]webidl.overload_resolution.Overload{
+            .{ .function = "call_static_supports", .args = &.{ .{ .kinds = &.{.string} }, .{ .kinds = &.{ .object, .string } }, .{ .kinds = &.{.numeric}, .nullable = true, .optionality = .optional } } },
+            .{ .function = "call_static_supports__1", .implemented = @hasDecl(SubtleCryptoImpl, "call_static_supports__1"), .args = &.{ .{ .kinds = &.{.string} }, .{ .kinds = &.{ .object, .string } }, .{ .kinds = &.{ .object, .string } } } },
+        } },
+    };
+
     /// WebIDL sequence arguments: the slice parameters that are one sequence
     /// argument, converted in their place, never a variadic (bit i = argument i).
     pub const sequence_arguments = .{
@@ -403,6 +423,7 @@ pub const SubtleCrypto = struct {
     /// an attribute setter's value is bit 0).
     pub const enforce_range = .{
         .{ "call_deriveBits", 0b100 },
+        .{ "call_static_supports", 0b100 },
     };
 
     /// WebIDL: operations whose return type is a promise - an exception in
@@ -439,7 +460,7 @@ pub const SubtleCrypto = struct {
         .call_decapsulateBits = @hasDecl(SubtleCryptoImpl, "call_decapsulateBits"),
         .call_digest = @hasDecl(SubtleCryptoImpl, "call_digest"),
         .call_sign = @hasDecl(SubtleCryptoImpl, "call_sign"),
-        .call_static_supports = @hasDecl(SubtleCryptoImpl, "call_static_supports"),
+        .call_static_supports = webidl.exposure.overloadSet("SubtleCrypto", "supports", .{ @hasDecl(SubtleCryptoImpl, "call_static_supports"), @hasDecl(SubtleCryptoImpl, "call_static_supports__1") }),
         .call_deriveKey = @hasDecl(SubtleCryptoImpl, "call_deriveKey"),
         .call_verify = @hasDecl(SubtleCryptoImpl, "call_verify"),
         .call_importKey = @hasDecl(SubtleCryptoImpl, "call_importKey"),

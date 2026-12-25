@@ -532,6 +532,8 @@ pub fn styleAndLayout(document: *runtime.Instance, frame: Frame) void {
     @import("style/resource_loading.zig").updateRendering(document);
     // 3.
     animations.commitPendingAnimations(document);
+    // What was found of a drawing before the change that this frame is for (Crane's own: the browsers' layout keeps it and is told).
+    @import("svg_geometry.zig").Kept.sweep(document);
     // 4.
     @import("resize_observations.zig").run(document);
 }

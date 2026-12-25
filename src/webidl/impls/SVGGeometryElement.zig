@@ -41,13 +41,13 @@ pub fn get_pathLength(instance: *runtime.Instance) anyerror!*runtime.Instance {
 /// and whether it is in the stroke along it (dom.svg_geometry). An element that is not rendered has nothing inside; the text has an
 /// InvalidStateError where a browser cannot tell, which none of them throws.
 pub fn call_isPointInFill(instance: *runtime.Instance, point: webidl.Opt(dictionaries.DOMPointInit)) anyerror!bool {
-    var inside = (try html.layout_reads.shapeOf(instance, instance.ctx.allocator)) orelse return false;
+    const inside = (try html.layout_reads.shapeOf(instance, instance.ctx.allocator)) orelse return false;
     defer inside.deinit();
     return inside.drawing.isInFill(inside.node, givenPoint(point) orelse return false);
 }
 
 pub fn call_isPointInStroke(instance: *runtime.Instance, point: webidl.Opt(dictionaries.DOMPointInit)) anyerror!bool {
-    var inside = (try html.layout_reads.shapeOf(instance, instance.ctx.allocator)) orelse return false;
+    const inside = (try html.layout_reads.shapeOf(instance, instance.ctx.allocator)) orelse return false;
     defer inside.deinit();
     return inside.drawing.isInStroke(inside.node, givenPoint(point) orelse return false);
 }
@@ -62,27 +62,23 @@ fn givenPoint(point: webidl.Opt(dictionaries.DOMPointInit)) ?dom.canvas_path.Poi
 /// 4.4.3 getTotalLength(): the length of the element's outline in its own units (dom.path_length), 0 for one that is not rendered, as in all
 /// three browsers; `pathLength` does not count.
 pub fn call_getTotalLength(instance: *runtime.Instance) anyerror!f32 {
-    var path = (try outlineOf(instance)) orelse return 0;
-    defer path.deinit(instance.ctx.allocator);
-    return dom.svg_values.clampToFloat(dom.path_length.total(path.commands.items));
+    const inside = (try html.layout_reads.shapeOf(instance, instance.ctx.allocator)) orelse return 0;
+    defer inside.deinit();
+    return dom.svg_values.clampToFloat((try inside.drawing.outlineLength(inside.node)) orelse 0);
 }
 
 /// 4.4.3 getPointAtLength(distance).
 pub fn call_getPointAtLength(instance: *runtime.Instance, distance: f32) anyerror!*runtime.Instance {
     // 1. "If current element is a non-rendered element, and the UA is not able to compute the total length of the path, then throw an
     //    InvalidStateError."
-    var path = (try outlineOf(instance)) orelse return error.InvalidStateError;
-    defer path.deinit(instance.ctx.allocator);
     // 2-4. "Clamp distance to \[0, length\]"; the point there.
-    const at = dom.path_length.pointAt(path.commands.items, distance) orelse return error.InvalidStateError;
+    const at = at: {
+        const inside = (try html.layout_reads.shapeOf(instance, instance.ctx.allocator)) orelse return error.InvalidStateError;
+        defer inside.deinit();
+        break :at (try inside.drawing.outlinePoint(inside.node, distance)) orelse return error.InvalidStateError;
+    };
     // 5. "Return a newly created, detached SVGPoint object."
     return interfaces.SVGPoint.initWith(instance.ctx.allocator, instance.ctx, .{
         .point = dom.svg_values.Point{ .x = dom.svg_values.clampToFloat(at.x), .y = dom.svg_values.clampToFloat(at.y) },
     });
-}
-
-fn outlineOf(instance: *runtime.Instance) !?dom.canvas_path.Path {
-    var inside = (try html.layout_reads.shapeOf(instance, instance.ctx.allocator)) orelse return null;
-    defer inside.deinit();
-    return inside.drawing.outlineOf(inside.node);
 }
