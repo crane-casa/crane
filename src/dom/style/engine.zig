@@ -2146,11 +2146,24 @@ pub const StyleEngine = struct {
         @import("../update_the_rendering.zig").changed(document);
     }
 
-    /// An SVG animation's override style changed as its timeline moved
-    /// (dom.smil.document_animations): no DOM mutation moved the tree
-    /// version, so every cached style is keyed again on the generation.
+    /// The override styles of SVG's animations are others, and whose is not known
+    /// (dom.smil.document_animations: a script changed an animation): no DOM
+    /// mutation moved the tree version, so every cached style is keyed again on
+    /// the generation.
     pub fn animatedOverrideStyleChanged(self: *StyleEngine) void {
         self.moveGeneration(.svg_animation);
+    }
+
+    /// What SVG's animations declare for `node`'s element, of `document`, whose
+    /// engine this is, is something else from here on: its style is stale, and
+    /// what inherits from it, and no other (GitHub #1479). Every style where that
+    /// cannot be told, as in the middle of a style's resolution, which found that
+    /// the animated attribute has another base value.
+    pub fn animatedDeclarationsChanged(self: *StyleEngine, document: *runtime.Instance, node: *NodeBase) void {
+        if (self.active == null) return;
+        const document_node = instance_bridge.getNodeBase(document) orelse return self.animatedOverrideStyleChanged();
+        if (!invalidation.animatedDeclarationsChanged(node, document_node, self)) return self.animatedOverrideStyleChanged();
+        self.stateChangeHandled(document);
     }
 
     /// An element's dynamic pseudo-class state changed without a DOM tree

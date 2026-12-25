@@ -2756,6 +2756,22 @@ pub fn inlineStyleChanged(node: *NodeBase, document_base: *NodeBase, engine: *en
     if (invalidateOwn(node, document_base, engine, state)) handled(engine);
 }
 
+/// What SVG's animations declare for `node`'s element is something else than
+/// before (the override style of SVG Animations 2 2.6), and no attribute says so.
+/// No selector asks for it, so its own style is stale, and what inherits from it
+/// finds that by its serial. So it is for an instance that a `use` element shows:
+/// its animation is its own. False where that cannot be told: the caller makes
+/// every style of the document stale. `document_base` is its document's own node
+/// and `engine` that document's.
+pub fn animatedDeclarationsChanged(node: *NodeBase, document_base: *NodeBase, engine: *engine_mod.StyleEngine) bool {
+    if (!document_base.documentBits().styles_read) return true;
+    if (!engine.hasActiveSheets()) return true;
+    if (refcount.countsOfDocumentNode(document_base) == null) return false;
+    if (engine.resolving) return false;
+    if (!countsSerials(engine, document_base)) return false;
+    return invalidateIn(node, document_base, !node.is_shadow_host);
+}
+
 /// `invalidateIn` of `node`, whose style state `state` is, for a change of its
 /// style attribute that no other element's style reads: it moves what the
 /// attribute declares, and the rules that matched the element still do, unless
