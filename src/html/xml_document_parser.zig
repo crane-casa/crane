@@ -101,6 +101,8 @@ const Open = struct {
     /// An HTML or SVG script element, prepared at its end tag when the
     /// parser has XML scripting support.
     script: bool = false,
+    /// A page's: what is due when its children are there.
+    by_parser: ByParser = .{},
     /// Where its children go: the element, or a template's contents, which
     /// the template holds.
     target: *runtime.Instance,
@@ -214,7 +216,8 @@ const Builder = struct {
         }
         // A page's elements are its parser's: what an element type does then,
         // it does as for the HTML parser (createParserElement's steps).
-        if (self.page) |page| ByParser.of(name).created(element, name.local, page);
+        const by_parser: ByParser = if (self.page != null) .of(name) else .{};
+        if (self.page) |page| by_parser.created(element, name.local, page);
         // "Append each attribute" at once, the list from this parse's
         // shared blocks (dom.element_attributes.setParsed; lane nd2 batch 4).
         if (attributes.len != 0) {
@@ -236,11 +239,11 @@ const Builder = struct {
                 return err;
             };
         }
-        if (self.page) |page| ByParser.of(name).attributed(element, page);
+        if (self.page) |page| by_parser.attributed(element, page);
         try self.insert(element);
         const target = try dom.template_contents.insertionTarget(element);
         const open = try self.stack.addOne(self.allocator);
-        open.* = .{ .element = element, .script = script and self.options.scripting, .target = target };
+        open.* = .{ .element = element, .script = script and self.options.scripting, .by_parser = by_parser, .target = target };
         if (self.page != null) open.held.take(element, dom.instance_bridge.getNodeBase(element));
     }
 
@@ -248,7 +251,7 @@ const Builder = struct {
         if (self.stopped()) return;
         var open = self.stack.pop().?;
         defer open.held.release(open.element);
-        if (self.page != null) self.finished(open.element, .of(name), name.local);
+        if (self.page != null) self.finished(open.element, open.by_parser, name.local);
         if (open.script) try self.runScript(open.element);
     }
 
@@ -326,28 +329,38 @@ const Builder = struct {
 
 /// What an element type does when the parser of its page makes it, and when
 /// that parser has its children: the steps that the HTML parser's adapter
-/// takes (parser_script_execution), for the same types.
+/// takes (parser_script_execution), for the same types. The name says which, and is
+/// asked once.
 const ByParser = struct {
-    html: bool,
-    /// A style element of HTML or SVG, or an HTML link.
-    sheet: bool,
-    style: bool,
+    script: bool = false,
+    /// A style element of HTML or SVG.
+    style: bool = false,
+    /// One of those, or an HTML link.
+    sheet: bool = false,
+    /// dom.finish_parsing_children has steps for the HTML element.
+    steps: bool = false,
 
     fn of(name: xml.Name) ByParser {
-        const ns = name.namespace orelse return .{ .html = false, .sheet = false, .style = false };
+        const ns = name.namespace orelse return .{};
         const html = std.mem.eql(u8, ns, html_namespace);
-        const style = std.mem.eql(u8, name.local, "style") and (html or std.mem.eql(u8, ns, svg_namespace));
-        return .{ .html = html, .style = style, .sheet = style or (html and std.mem.eql(u8, name.local, "link")) };
+        if (!html and !std.mem.eql(u8, ns, svg_namespace)) return .{};
+        const style = std.mem.eql(u8, name.local, "style");
+        return .{
+            .script = std.mem.eql(u8, name.local, "script"),
+            .style = style,
+            .sheet = style or (html and std.mem.eql(u8, name.local, "link")),
+            .steps = html and dom.finish_parsing_children.hasSteps(name.local),
+        };
     }
 
     /// Before its attributes.
     fn created(self: ByParser, element: *runtime.Instance, local: []const u8, page: *PageInput) void {
-        if (std.mem.eql(u8, local, "script")) {
+        if (self.script) {
             // Where its text starts, for its errors and a CSP violation.
             const place = page.parser.place();
             if (script_element.of(element)) |state| state.start = .{ .line = place.line, .column = place.column };
         }
-        if (self.html and dom.finish_parsing_children.hasSteps(local)) dom.finish_parsing_children.createdByParser(element, local);
+        if (self.steps) dom.finish_parsing_children.createdByParser(element, local);
     }
 
     /// After them, before it is inserted.
@@ -362,7 +375,7 @@ const ByParser = struct {
 
     fn popped(self: ByParser, element: *runtime.Instance, local: []const u8) void {
         if (self.style) dom.style_sheet_owners.poppedByParser(element);
-        if (self.html and dom.finish_parsing_children.hasSteps(local)) dom.finish_parsing_children.finishedParsingChildren(element, local);
+        if (self.steps) dom.finish_parsing_children.finishedParsingChildren(element, local);
     }
 };
 
