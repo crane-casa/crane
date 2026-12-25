@@ -14,7 +14,8 @@ fn underneath() !void {
         \\globalThis.over = (from, to) => {
         \\  const under = box.animate(list(from, to), 1000), above = box.animate(list('none').concat({}), 1000);
         \\  under.pause(); above.pause();
-        \\  const said = [[0, 100], [0, 500], [500, 500]].map(([a, b]) => { under.currentTime = a; above.currentTime = b; return getComputedStyle(box).transform; });
+        \\  // At its beginning `none` is as many functions that do nothing as the other list has (CSS Transforms 1 9).
+        \\  const said = [[0, 0], [0, 100], [0, 500], [500, 500]].map(([a, b]) => { under.currentTime = a; above.currentTime = b; return getComputedStyle(box).transform; });
         \\  under.cancel(); above.cancel();
         \\  return said.join('; ');
         \\};
@@ -29,10 +30,10 @@ fn underneath() !void {
     );
     defer testing.allocator.free(said);
     try testing.expectEqualStrings(
-        \\matrix(1, 0, 0, 1, 20, 0); matrix(1, 0, 0, 1, 100, 0); matrix(1, 0, 0, 1, 75, 0)
-        \\matrix(1, 0, 0, 1, 10, 0); matrix(1, 0, 0, 1, 50, 0); matrix(1, 0, 0, 1, 75, 0)
-        \\matrix(1, 0, 0, 1, 20, 0); matrix(1, 0, 0, 1, 100, 0); matrix(1, 0, 0, 1, 75, 0)
-        \\matrix(0.809017, 0.587785, -0.587785, 0.809017, 20, 0); matrix(-1, 0, 0, -1, 100, 0); matrix(0, 1, -1, 0, 75, 0)
+        \\matrix(1, 0, 0, 1, 0, 0); matrix(1, 0, 0, 1, 20, 0); matrix(1, 0, 0, 1, 100, 0); matrix(1, 0, 0, 1, 75, 0)
+        \\matrix(1, 0, 0, 1, 0, 0); matrix(1, 0, 0, 1, 10, 0); matrix(1, 0, 0, 1, 50, 0); matrix(1, 0, 0, 1, 75, 0)
+        \\matrix(1, 0, 0, 1, 0, 0); matrix(1, 0, 0, 1, 20, 0); matrix(1, 0, 0, 1, 100, 0); matrix(1, 0, 0, 1, 75, 0)
+        \\matrix(1, 0, 0, 1, 0, 0); matrix(0.809017, 0.587785, -0.587785, 0.809017, 20, 0); matrix(-1, 0, 0, -1, 100, 0); matrix(0, 1, -1, 0, 75, 0)
     , said);
 }
 
