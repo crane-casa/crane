@@ -69,7 +69,7 @@ pub fn resolveConstructorOverloadWith(
     var args = interface_mod.OverloadArgs{ .info = info, .isolate = isolate };
     defer args.release();
     const arg_count: usize = @intCast(@max(info.length(), 0));
-    const chosen = webidl.overload_resolution.select(overloads, arg_count, &args) catch |err| switch (err) {
+    const chosen = interface_mod.chooseOverload(overloads, info, &args) catch |err| switch (err) {
         error.TypeError => {
             args.release();
             // Step 12.20 throws only after step 11 has converted the

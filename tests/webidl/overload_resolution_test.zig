@@ -327,3 +327,25 @@ test "distinguishingPrefix - the arguments step 11 converts before step 12 inspe
     const four = ovl.distinguishingPrefix(&spec_example, 4).?;
     try testing.expectEqual(@as(usize, 0), four.d);
 }
+
+test "a call's plan says what the algorithm says, for each type that is no Object and any number of arguments" {
+    @setEvalBranchQuota(20_000);
+    inline for (.{ xhr_open, window_post_message, form_data_append, element_scroll, path_fill, spec_example }) |set| {
+        const plans = comptime ovl.plansOf(&set);
+        for (0..plans.len + 2) |arg_count| {
+            const plan = plans[@min(arg_count, plans.len - 1)];
+            for (std.enums.values(ovl.Primitive)) |of| {
+                // (The algorithm asks nothing of a symbol that it does not ask of a string before step 12.15, where each is converted.)
+                const kind: @FieldType(Fake, "kind") = switch (of) {
+                    .symbol => .string,
+                    inline else => |same| @field(@FieldType(Fake, "kind"), @tagName(same)),
+                };
+                const values: [8]Fake = @splat(.{ .kind = kind });
+                const want = pick(&set, values[0..arg_count]) catch ovl.Plan.throws;
+                errdefer std.debug.print("{s} with {d} of type {t}\n", .{ set[0].function, arg_count, of });
+                if (plan.asked) |index| try testing.expect(index < plans.len);
+                try testing.expectEqual(want, plan.answers[@backingInt(of)]);
+            }
+        }
+    }
+}

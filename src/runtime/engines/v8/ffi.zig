@@ -2163,6 +2163,12 @@ pub extern fn v8_FunctionCallbackInfo_ReadPairs(info: *const FunctionCallbackInf
 pub extern fn v8_Value_ReadPairs(isolate: *Isolate, value: *const Value, text: [*]u8, size: u32, pairs: [*]PairRead, most: u32, listed: *bool) c_int;
 /// How many objects and arrays `isolate` read so (tests).
 pub extern fn v8_Debug_PlainPairsRead(isolate: *Isolate) u64;
+/// Whether a page that goes over argument `index` of the call `info` is given the pairs that the object has whose wrapper it is: `entries` is its
+/// interface's member of that name, and `iterators` are the objects that it gives (v8_wrapper.cpp "GOING OVER A PLATFORM OBJECT"). Nothing of a
+/// page's runs, and no handle is left; it may collect.
+pub extern fn v8_FunctionCallbackInfo_ArgumentIteratesAsMade(info: *const FunctionCallbackInfo, index: c_int, entries: *const MemberFunction, iterators: *const IteratorInterface) bool;
+/// The same of `value`, BORROWED.
+pub extern fn v8_Value_IteratesAsMade(isolate: *Isolate, value: *const Value, entries: *const MemberFunction, iterators: *const IteratorInterface) bool;
 /// The reads `isolate` made (v8_Dictionary_Read and
 /// v8_FunctionCallbackInfo_ReadDictionary; tests: one for a whole dictionary).
 pub extern fn v8_Debug_DictionaryReads(isolate: *Isolate) u64;
@@ -2508,8 +2514,8 @@ pub extern fn v8_FunctionCallbackInfo_ReadIterator(info: *const FunctionCallback
 pub extern fn v8_FunctionCallbackInfo_EndIterator(info: *const FunctionCallbackInfo) void;
 /// `{ value, done: false }` as the call's result, a step of `this`: `key`,
 /// `value`, or an Array of both - one value twice when they are one item - and
-/// `this` is at `place` from here on. False, and nothing set, for a text V8
-/// makes no String of.
+/// `this` is at `place` from here on; below zero, that is the caller's to
+/// write. False, and nothing set, for a text V8 makes no String of.
 pub extern fn v8_FunctionCallbackInfo_SetReturnStep(info: *const FunctionCallbackInfo, key: ?*const ListItem, value: ?*const ListItem, place: f64) bool;
 /// `{ value: undefined, done: true }` as the call's result, the end of a walk:
 /// a new object, a copy of the one the current realm prepared.
@@ -3316,11 +3322,27 @@ pub extern fn v8_Exception_SyntaxErrorInContext(context: *Context, message: *Str
 /// Create Error in a specific context (for cross-realm errors).
 pub extern fn v8_Exception_ErrorInContext(context: *Context, message: *String) ?*Value;
 
-/// The `stack` of a DOMException: an own property of `wrapper` from the stack as it is now, in `context`'s realm
+/// The `stack` of a DOMException that the browser makes: an own property of `wrapper` from the stack as it is now, in `context`'s realm
 /// (v8::Exception::CaptureStackTrace; Blink V8ThrowDOMException::AttachStackProperty). Both BORROWED.
 pub extern fn v8_PlatformWrapper_CaptureStack(isolate: *Isolate, context: *Context, wrapper: *Value) void;
-/// The same for the object that the construct call `info` makes, in the constructor's realm.
-pub extern fn v8_FunctionCallbackInfo_CaptureStack(info: *const FunctionCallbackInfo) void;
+/// The calls that led to the construct call `info`, for the exception that it makes: COUNTED, the caller's. Null when there are none to tell
+/// of (v8_wrapper.cpp, "WHERE A SCRIPT MADE AN EXCEPTION").
+pub extern fn v8_FunctionCallbackInfo_TakeTrace(info: *const FunctionCallbackInfo) ?*@import("runtime").ScriptTrace;
+/// v8_wrapper.cpp's CraneExceptionTexts, field for field: what the `stack` of an exception is made of, BORROWED.
+pub const ExceptionTexts = extern struct {
+    name: [*]const u8,
+    name_length: usize,
+    message: [*]const u8,
+    message_length: usize,
+    trace: ?*const @import("runtime").ScriptTrace,
+};
+/// Who says that of a platform object's instance: false for one that is no exception.
+pub extern fn v8_Isolate_SetExceptionTexts(isolate: *Isolate, texts: *const fn (instance: *anyopaque, texts: *ExceptionTexts) callconv(.c) bool) void;
+/// `context`'s Error.prototype has the accessor `stack` from here: once a realm, before its first script.
+pub extern fn v8_Realm_InstallErrorStack(isolate: *Isolate, context: *Context) void;
+/// Tests: the traces that V8 made for exceptions of `isolate`'s scripts (0), the exceptions that took one that was there (1), and the traces
+/// that live (2).
+pub extern fn v8_Debug_ScriptTraces(isolate: *Isolate, which: c_int) u64;
 
 /// Get the creation context of an object's prototype.
 /// This walks up the prototype chain to find the context where the method/property
@@ -3400,6 +3422,21 @@ pub const TemplateFunction = extern struct {
     /// the answer. Null for none.
     fast: ?*const anyopaque = null,
 };
+
+/// What a member's function is beside the addresses in its TemplateFunction, in one word that a call hands over in a register
+/// (binding_plumbing.zig registerAttribute, registerMethod).
+///
+/// A TemplateFunction is written there, on the stack. As the constant that it is where each member is registered it has addresses in it, and
+/// the system writes every page of such constants when a process starts: 5,500 functions' were 190 kB of what each crane held on a Mac, for
+/// templates that a start from the snapshot makes none of (GitHub #916).
+pub const FunctionKind = packed struct(u16) {
+    accepts_any_receiver: bool = true,
+    /// Whether the function has a v8::Signature, its interface's template (TemplateFunction.receiver).
+    signed: bool = false,
+    _: u6 = 0,
+    fast_answer: FastAnswer = .boolean,
+};
+
 /// The template of a member's `function`. OWNED (v8_FunctionTemplate_Dispose).
 pub extern fn v8_FunctionTemplate_NewMember(isolate: *Isolate, function: *const TemplateFunction) ?*FunctionTemplate;
 pub extern fn v8_FunctionTemplate_GetFunction(function_template: *FunctionTemplate, context: *Context) ?*Function;

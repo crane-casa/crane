@@ -12,13 +12,20 @@
 //! - Opens `[url]` (default `about:blank`) and streams live structured logs of
 //!   navigations, `console.*` messages, uncaught JS exceptions, unhandled
 //!   promise rejections, and tab lifecycle events until `Ctrl-C` (`SIGINT` /
-//!   `SIGTERM`) or `Browser.close` shuts everything down cleanly with 0 leaks.
+//!   `SIGTERM`) or `Browser.close` shuts everything down.
+//!
+//! The end of a run, whichever: what the profile keeps is written, what a page
+//! wants sent whatever becomes of it has left, and a release ends there with
+//! its process, whose memory the system takes back at once
+//! (Browser.leave, GitHub #1106). A debug build, and `--check-leaks`, take
+//! every page apart first and give all of it back.
 //!
 //! Alternate transport modes:
 //! - `--mcp`: Chrome DevTools MCP over stdin/stdout (no banner/logs on stdout).
 //! - `--remote-debugging-pipe`: CDP over inherited descriptors 3 (in) and 4 (out).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const engine = @import("engine");
 const browser_mod = @import("browser");
 const Browser = browser_mod.Browser;
@@ -523,7 +530,7 @@ fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: browse
     // The default context's Profile (--renderer-process-limit): let go
     // after the server and the Browser below have stopped.
     const default_profile = try browser_cli.defaultProfile(allocator, options);
-    defer if (default_profile) |p| p.release();
+    defer if (default_profile) |p| options.ending.ofProfile(p);
     const config = browser_cli.browserConfigWith(options, if (proxy_rules) |*rules| rules else null, default_profile);
 
     // Async-signal-safe wake pipe for SIGINT, SIGTERM, and Browser.close.
@@ -701,6 +708,10 @@ fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: browse
         http_srv_opt = null;
         dt_server_opt = null;
     }
+    if (options.ending == .with_the_process) {
+        host.endsWithProcess();
+        if (comptime devtools.enabled) if (servers.devtools) |s| s.endsWithProcess();
+    }
     stopServing(&logger, host, &servers);
     // The rest of the end is the defers': the logger lets go of the
     // Browser, then the Browser stops.
@@ -872,7 +883,7 @@ pub fn main(init: std.process.Init) !u8 {
     }
 
     var bad: []const u8 = "";
-    const options = parseOptions(rest, &bad) catch |err| {
+    var options = parseOptions(rest, &bad) catch |err| {
         try browser_cli.writeOptionsError(err_out, "crane", err, bad, usage);
         try err_out.flush();
         return 2;
@@ -937,6 +948,7 @@ pub fn main(init: std.process.Init) !u8 {
         }
     }
 
+    if (builtin.mode != .debug and !options.check_leaks) options.ending = .with_the_process;
     var leak_check: std.heap.DebugAllocator(.{ .stack_trace_frames = 0, .safety = true }) = .init;
     var leak_trace: std.heap.DebugAllocator(.{ .stack_trace_frames = 6, .safety = true }) = .init;
     const traces = if (init.environ_map.get("CRANE_LEAK_TRACES")) |v| v.len != 0 and v[0] != '0' else false;
@@ -965,6 +977,16 @@ pub fn main(init: std.process.Init) !u8 {
         return smokeCrashInScript(allocator, options, err_out);
     }
 
+    // What is left once a run is over is the system's to take back, all of
+    // it at once (GitHub #1106): a release takes no page apart for it, unless
+    // it is to look for leaks. A failed run ends as any program.
+    const code = try run(allocator, options, init, std_out, err_out);
+    if (options.ending == .with_the_process) platform.endProcess(code);
+    return code;
+}
+
+/// The run that `options` ask for, from the first window to its last byte of output: its exit code.
+fn run(allocator: std.mem.Allocator, options: Options, init: std.process.Init, std_out: *std.Io.Writer, err_out: *std.Io.Writer) !u8 {
     // --html-dump / --dump-dom (GitHub #465): load the URL, print the
     // document in each format, exit - as Chrome's headless --dump-dom does.
     if (options.dumping()) {

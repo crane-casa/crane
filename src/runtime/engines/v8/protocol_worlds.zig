@@ -451,6 +451,7 @@ fn makeWorldRealm(worlds: *AgentWorlds, main: Context, facts: protocol_realms.Wi
     // as for any Window realm (cross_origin.zig).
     protocol_agents.restrictCodeGenerationFromStrings(isolate, context);
     ffi.v8_WebAssembly_InstallAddressDescriptors(isolate, context);
+    ffi.v8_Realm_InstallErrorStack(isolate, context);
     // Entered while it is made, and left at the end - it is entered for
     // each call that runs in it. A failure undoes it in createWindowRealm's
     // order: the realm, the global (a reused proxy is left with none, as
