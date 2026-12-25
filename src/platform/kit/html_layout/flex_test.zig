@@ -3317,3 +3317,90 @@ test "a column that wraps goes on beside itself where its largest height is, les
         },
     });
 }
+
+test "in a page with no doctype a picture in an item has its height in percent of the container, how wide the item is follows from that, and is asked again where the item gets a height (Quirks Mode 3.5; GitHub #512)" {
+    // (Chrome 160. Firefox 162 has the pictures so, and the boxes around them as wide as with
+    // no height.)
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "one that grows, in a column",
+            .page =
+            \\<div t=o style="display:flex;height:100px"><div t=b style="display:flex;flex-direction:column;align-items:flex-start"><div t=a style="flex:1"><canvas t=x width=84 height=20 style="display:block;height:50%"></canvas></div></div></div>
+            ,
+            .quirks = true,
+            .browser = "o=0,0,400,100 | b=0,0,210,100 | a=0,0,210,100 | x=0,0,210,50",
+        },
+        .{
+            .what = "with a block between",
+            .page =
+            \\<div t=o style="display:flex;height:100px"><div t=b style="display:flex;flex-direction:column;align-items:flex-start"><div t=a style="flex:1"><div t=z><canvas t=x width=84 height=20 style="display:block;height:50%"></canvas></div></div></div></div>
+            ,
+            .quirks = true,
+            .browser = "o=0,0,400,100 | b=0,0,210,100 | a=0,0,210,100 | z=0,0,210,50 | x=0,0,210,50",
+        },
+        .{
+            .what = "in a float",
+            .page =
+            \\<div t=f style="float:left"><div t=b style="display:flex;flex-direction:column;align-items:flex-start;height:100px"><div t=a style="flex:1"><canvas t=x width=84 height=20 style="display:block;height:50%"></canvas></div></div></div>
+            ,
+            .quirks = true,
+            .browser = "f=0,0,210,100 | b=0,0,210,100 | a=0,0,210,100 | x=0,0,210,50",
+        },
+        .{
+            .what = "in a row",
+            .page =
+            \\<div t=o style="display:flex;height:100px"><div t=b style="display:flex;flex-direction:row;align-items:flex-start"><div t=a style="flex:1"><canvas t=x width=84 height=20 style="display:block;height:50%"></canvas></div></div></div>
+            ,
+            .quirks = true,
+            .browser = "o=0,0,400,100 | b=0,0,210,100 | a=0,0,210,50 | x=0,0,210,50",
+        },
+        .{
+            .what = "in a row, with a block between",
+            .page =
+            \\<div t=o style="display:flex;height:100px"><div t=b style="display:flex;flex-direction:row;align-items:flex-start"><div t=a style="flex:1"><div t=z><canvas t=x width=84 height=20 style="display:block;height:50%"></canvas></div></div></div></div>
+            ,
+            .quirks = true,
+            .browser = "o=0,0,400,100 | b=0,0,210,100 | a=0,0,210,50 | z=0,0,210,50 | x=0,0,210,50",
+        },
+        .{
+            .what = "a least height in percent",
+            .page =
+            \\<div t=o style="display:flex;height:100px"><div t=b style="display:flex;flex-direction:column;align-items:flex-start"><div t=a style="flex:1"><canvas t=x width=84 height=20 style="display:block;min-height:50%"></canvas></div></div></div>
+            ,
+            .quirks = true,
+            .browser = "o=0,0,400,100 | b=0,0,84,100 | a=0,0,210,100 | x=0,0,210,50",
+        },
+        .{
+            .what = "a least height, with a block between",
+            .page =
+            \\<div t=o style="display:flex;height:100px"><div t=b style="display:flex;flex-direction:column;align-items:flex-start"><div t=a style="flex:1"><div t=z><canvas t=x width=84 height=20 style="display:block;min-height:50%"></canvas></div></div></div></div>
+            ,
+            .quirks = true,
+            .browser = "o=0,0,400,100 | b=0,0,84,100 | a=0,0,84,100 | z=0,0,84,20 | x=0,0,84,20",
+        },
+        .{
+            .what = "in a block in an item with a height",
+            .page =
+            \\<div t=o style="display:flex;height:100px"><div t=b style="display:flex;flex-direction:column;align-items:flex-start"><div t=a style="height:60px"><div t=z><canvas t=x width=84 height=20 style="display:block;height:50%"></canvas></div></div></div></div>
+            ,
+            .quirks = true,
+            .browser = "o=0,0,400,100 | b=0,0,126,100 | a=0,0,126,60 | z=0,0,126,30 | x=0,0,126,30",
+        },
+        .{
+            .what = "in an item with a least height",
+            .page =
+            \\<div t=o style="display:flex;height:100px"><div t=b style="display:flex;flex-direction:column;align-items:flex-start"><div t=a style="min-height:60px"><canvas t=x width=84 height=20 style="display:block;height:50%"></canvas></div></div></div>
+            ,
+            .quirks = true,
+            .browser = "o=0,0,400,100 | b=0,0,210,100 | a=0,0,126,60 | x=0,0,126,30",
+        },
+        .{
+            .what = "the same in a row",
+            .page =
+            \\<div t=o style="display:flex;height:100px"><div t=b style="display:flex;flex-direction:row;align-items:flex-start"><div t=a style="min-height:60px"><canvas t=x width=84 height=20 style="display:block;height:50%"></canvas></div></div></div>
+            ,
+            .quirks = true,
+            .browser = "o=0,0,400,100 | b=0,0,210,100 | a=0,0,210,60 | x=0,0,210,50",
+        },
+    });
+}

@@ -313,3 +313,148 @@ test "and that is no more than its ratio makes of its width, or than its contain
         },
     });
 }
+
+test "in a page with no doctype the height of a picture in percent is of the first box around it that has a height; a least and a largest one are of the box that it is in (Quirks Mode 3.5)" {
+    // Both browsers lay the picture out so, but for a least or a largest height beside one in
+    // percent, which in Firefox 162 is of the same box as that. How wide it makes a float that
+    // it is in only Chrome 160 knows: there the float is as wide as the picture is, in Firefox
+    // as wide as it would be with no height.
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "of the box around the block that it is in",
+            .page =
+            \\<div style="height:100px"><div t=z><canvas t=x width=84 height=20 style="display:block;height:50%"></canvas></div></div>
+            ,
+            .quirks = true,
+            .browser = "z=0,0,400,50 | x=0,0,210,50",
+        },
+        .{
+            .what = "in a float: that is as wide as the picture is then",
+            .page =
+            \\<div style="height:100px"><div t=z style="float:left"><canvas t=x width=84 height=20 style="display:block;height:50%"></canvas></div></div>
+            ,
+            .quirks = true,
+            .browser = "z=0,0,210,50 | x=0,0,210,50",
+        },
+        .{
+            .what = "in an inline-block",
+            .page =
+            \\<div style="height:100px"><div t=z style="display:inline-block"><canvas t=x width=84 height=20 style="display:block;height:50%"></canvas></div></div>
+            ,
+            .quirks = true,
+            .browser = "z=0,0,210,50 | x=0,0,210,50",
+        },
+        .{
+            .what = "in a box as narrow as what is in it",
+            .page =
+            \\<div style="height:100px"><div t=z style="width:min-content"><canvas t=x width=84 height=20 style="display:block;height:50%"></canvas></div></div>
+            ,
+            .quirks = true,
+            .browser = "z=0,0,210,50 | x=0,0,210,50",
+        },
+        .{
+            .what = "not past a positioned box",
+            .page =
+            \\<div style="height:100px;position:relative"><div t=z style="position:absolute"><canvas t=x width=84 height=20 style="display:block;height:50%"></canvas></div></div>
+            ,
+            .quirks = true,
+            .browser = "z=0,0,84,20 | x=0,0,84,20",
+        },
+        .{
+            .what = "past two of them",
+            .page =
+            \\<div style="height:100px"><div t=y style="float:left"><div t=z><canvas t=x width=84 height=20 style="display:block;height:50%"></canvas></div></div></div>
+            ,
+            .quirks = true,
+            .browser = "y=0,0,210,50 | z=0,0,210,50 | x=0,0,210,50",
+        },
+        .{
+            .what = "a least height in percent is of nothing",
+            .page =
+            \\<div style="height:100px"><div t=z><canvas t=x width=84 height=20 style="display:block;min-height:50%"></canvas></div></div>
+            ,
+            .quirks = true,
+            .browser = "z=0,0,400,20 | x=0,0,84,20",
+        },
+        .{
+            .what = "nor is a largest one of anything",
+            .page =
+            \\<div style="height:100px"><div t=z><canvas t=x width=84 height=20 style="display:block;max-height:15%"></canvas></div></div>
+            ,
+            .quirks = true,
+            .browser = "z=0,0,400,20 | x=0,0,84,20",
+        },
+        .{
+            .what = "and so beside a height in percent",
+            .page =
+            \\<div style="height:100px"><div t=z><canvas t=x width=84 height=20 style="display:block;height:50%;max-height:30%"></canvas></div></div>
+            ,
+            .quirks = true,
+            .browser = "z=0,0,400,50 | x=0,0,210,50",
+        },
+        .{
+            .what = "a least one beside it",
+            .page =
+            \\<div style="height:100px"><div t=z><canvas t=x width=84 height=20 style="display:block;height:20%;min-height:30%"></canvas></div></div>
+            ,
+            .quirks = true,
+            .browser = "z=0,0,400,20 | x=0,0,84,20",
+        },
+        .{
+            .what = "with a largest one in pixels",
+            .page =
+            \\<div style="height:100px"><div t=z><canvas t=x width=84 height=20 style="display:block;height:50%;max-height:30px"></canvas></div></div>
+            ,
+            .quirks = true,
+            .browser = "z=0,0,400,30 | x=0,0,126,30",
+        },
+        .{
+            .what = "its paddings are a part of it",
+            .page =
+            \\<div style="height:100px"><div t=z><canvas t=x width=84 height=20 style="display:block;height:50%;box-sizing:border-box;padding:5px"></canvas></div></div>
+            ,
+            .quirks = true,
+            .browser = "z=0,0,400,50 | x=0,0,178,50",
+        },
+        .{
+            .what = "with a width",
+            .page =
+            \\<div style="height:100px"><div t=z><canvas t=x width=84 height=20 style="display:block;height:50%;width:60px"></canvas></div></div>
+            ,
+            .quirks = true,
+            .browser = "z=0,0,400,50 | x=0,0,60,50",
+        },
+        .{
+            .what = "a float",
+            .page =
+            \\<div style="height:100px"><div t=z><canvas t=x width=84 height=20 style="float:left;height:50%"></canvas></div></div>
+            ,
+            .quirks = true,
+            .browser = "z=0,0,400,0 | x=0,0,210,50",
+        },
+        .{
+            .what = "a frame",
+            .page =
+            \\<div style="height:100px"><div t=z><iframe t=x style="display:block;border:0;height:50%"></iframe></div></div>
+            ,
+            .quirks = true,
+            .browser = "z=0,0,400,50 | x=0,0,300,50",
+        },
+        .{
+            .what = "a frame in a float",
+            .page =
+            \\<div style="height:100px"><div t=z style="float:left"><iframe t=x style="display:block;border:0;height:50%"></iframe></div></div>
+            ,
+            .quirks = true,
+            .browser = "z=0,0,300,50 | x=0,0,300,50",
+        },
+        .{
+            .what = "a text field",
+            .page =
+            \\<div style="height:100px"><div t=z><input t=x style="display:block;border:0;padding:0;margin:0;width:50px;height:50%"></div></div>
+            ,
+            .quirks = true,
+            .browser = "z=0,0,400,50 | x=0,0,50,50",
+        },
+    });
+}
