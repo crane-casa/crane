@@ -79,21 +79,6 @@ pub fn deinit(instance: *runtime.Instance) void {
     // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
 }
 
-/// A copy of `script` whose strings are `allocator`'s.
-fn copyScript(allocator: std.mem.Allocator, script: *const frame_timing.ScriptTimingInfo) !frame_timing.ScriptTimingInfo {
-    var copy = script.*;
-    copy.attribution = .{
-        .source_char_position = script.attribution.source_char_position,
-        .source_line = script.attribution.source_line,
-        .source_column = script.attribution.source_column,
-    };
-    errdefer copy.attribution.deinit(allocator);
-    inline for (.{ "invoker_name", "source_url", "source_function_name", "event_type", "event_target_element_id", "event_target_element_src_attribute" }) |field| {
-        @field(copy.attribution, field) = try frame_timing.Attribution.dupe(allocator, @field(script.attribution, field));
-    }
-    return copy;
-}
-
 /// Long Animation Frames §3.2.1 "queue a long animation frame entry" step 2:
 /// a new PerformanceLongAnimationFrameTiming in `realm` whose timing info and
 /// paint timing info are `opaque_frame`'s (a dom.frame_timing.CompletedFrame).
@@ -132,7 +117,7 @@ fn create(realm: runtime.Context, opaque_frame: *const anyopaque) anyerror!*runt
         allocator.free(scripts);
     };
     for (frame.scripts, 0..) |*script, i| {
-        scripts[i] = try copyScript(allocator, script);
+        scripts[i] = try script.copy(allocator);
         copied += 1;
     }
 
