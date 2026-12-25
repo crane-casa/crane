@@ -242,6 +242,7 @@ pub const protocol = struct {
         // is the renderer's (6.9), and an embedder without one builds with
         // -Dplatform-without=pdf_viewer.
         c.pdf_viewer = .native;
+        c.downloads = .native;
         // The HTML headless renderer's approximate layout (kit/html_layout,
         // GitHub #511; the user, 2026-12-15: on everywhere). Deviations: an
         // approximation - block and inline layout with per-face advance
@@ -310,6 +311,11 @@ pub const protocol = struct {
     pub const readFilePrivate = posix.readFilePrivate;
     pub const realPath = posix.realPath;
     pub const tempDirectory = posix.tempDirectory;
+    pub const createFile = posix.createFile;
+    pub const appendToFile = posix.appendToFile;
+    pub const closeFile = posix.closeFile;
+    pub const renameFile = posix.renameFile;
+    pub const makePrivateDirectory = posix.makePrivateDirectory;
     pub const deleteFile = posix.deleteFile;
     pub const deleteTree = posix.deleteTree;
     pub const fileInfo = posix.fileInfo;

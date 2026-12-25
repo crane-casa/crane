@@ -422,6 +422,7 @@ pub fn installHooks() void {
         .abort_for_navigation = &lifecycleAbortForNavigation,
         .end_load = &lifecycleEndLoad,
         .stop_load = &lifecycleStopLoad,
+        .ended_load_is_over = &lifecycleEndedLoadIsOver,
         .propagate_abort = &lifecyclePropagateAbort,
         .destroy = &lifecycleDestroy,
         .is_destroyed = &lifecycleIsDestroyed,
@@ -4791,6 +4792,20 @@ fn lifecycleStopLoad(document: *runtime.Instance) void {
     @import("dom").content_navigables.loadDelayMayHaveEnded(document);
 }
 
+/// dom.document_lifecycle: the navigation whose start ended `document`'s load
+/// (`lifecycleEndLoad`) made no document - a download, a 204 - and this one
+/// stays. Its load is over as a stopped one is: it fires no load of its own,
+/// and its container's document waits for it no more. So it is in Chrome 160,
+/// where such a page never fires load and the page around its frame does
+/// (Blink's FrameLoader::DidFinishNavigation has the parent check whether it
+/// is complete). Nothing for a document whose load no navigation has ended: a
+/// frame that the page has made since.
+fn lifecycleEndedLoadIsOver(document: *runtime.Instance) void {
+    const internal = getInternal(document) orelse return;
+    // Ended in its parse, which "abort a parser" leaves complete, or after it.
+    if (internal.active_parser_was_aborted or internal.load_aborted) lifecycleStopLoad(document);
+}
+
 /// Only fetch-owner policy distinguishes provisional navigation here;
 /// parser cancellation and all other lifecycle steps remain shared.
 fn abortDocument(document: *runtime.Instance, for_navigation: bool) void {
@@ -7142,6 +7157,9 @@ pub fn isScriptingEnabled(instance: *runtime.Instance) bool {
     // back/forward cache still has its browsing context; this does not
     // disable it merely because it is inactive.
     if ((get_defaultView(instance) catch null) == null) return false;
+    // "The user has not disabled scripting for settings at this time": a client of the
+    // tab has (html.emulated_scripting).
+    if (runtime.TabScope.scriptingDisabled(instance.ctx)) return false;
     return internal.scripting_enabled and !internal.active_sandboxing_flags.scripts;
 }
 

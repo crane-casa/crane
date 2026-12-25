@@ -86,15 +86,29 @@ const CallbackRealm = struct {
     ///   "every later entry into the agent's script fails as an aborted one
     ///   does" - the host's abort, not a failure (engine.Error.ScriptAborted;
     ///   GitHub #612);
+    /// - ScriptAborted too: a client has switched the scripts of its tab off;
     /// - OperationFailed: its realm's Document is not fully active
     ///   (`runnable`).
     fn refusal(self: CallbackRealm) ?Error {
         if (protocol_agents.memoryLimitExceeded(self.scope.isolate)) return error.ScriptAborted;
-        if (!self.runnable()) return error.OperationFailed;
+        if (!self.runnable()) return whyNot(self.realm.?);
         return null;
     }
 
-    /// Whether the callback may run: not when its associated realm's global
+    /// Why `realm`, which is not `runnable`, is not.
+    noinline fn whyNot(realm: Context) Error {
+        return if (scriptsOff(realm)) error.ScriptAborted else error.OperationFailed;
+    }
+
+    /// A client has switched the page's scripts off (HTML "check if we can run
+    /// script" step 2; Emulation.setScriptExecutionDisabled): the callbacks of
+    /// its isolated worlds go on, which are the client's own.
+    fn scriptsOff(realm: Context) bool {
+        return realm.world == engine.main_world and runtime.TabScope.scriptingDisabled(realm);
+    }
+
+    /// Whether the callback may run: not when a client has switched the scripts of
+    /// its tab off, nor when its associated realm's global
     /// is a Window whose associated Document is not fully active - a frame
     /// realm `destroyWindowRealm` detached, because a navigation replaced its
     /// document or its navigable was destroyed (protocol_realms.isDetached:
@@ -161,6 +175,7 @@ const CallbackRealm = struct {
 
     /// `realmRunnable`, found.
     fn findRunnable(realm: Context) bool {
+        if (scriptsOff(realm)) return false;
         switch (protocol_realms.frameRunState(realm)) {
             .detached => return false,
             // Only a frame's realm stays attached after its document is
@@ -3068,6 +3083,6 @@ inline fn callKnownFunction(
 /// agent's record in hand (memoryLimitExceeded's).
 inline fn refusalOf(record: *protocol_agents.AgentRecord, realm: Context) ?Error {
     if (record.memory_limit.isExceeded()) return error.ScriptAborted;
-    if (!CallbackRealm.realmRunnable(realm)) return error.OperationFailed;
+    if (!CallbackRealm.realmRunnable(realm)) return CallbackRealm.whyNot(realm);
     return null;
 }

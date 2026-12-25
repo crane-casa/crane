@@ -37,8 +37,8 @@ const elements = @import("../elements.zig");
 pub const list = [_]Tool{
     // set_page = false: the answer is the Markdown alone, with no emulation
     // or dialog lines before it; blocked while a dialog holds the page.
-    .{ .name = "get_page_markdown", .page_tool = true, .blocked_by_dialog = true, .set_page = false, .crane = true, .run = getPageMarkdown },
-    .{ .name = "list_page_links", .page_tool = true, .blocked_by_dialog = true, .set_page = false, .crane = true, .run = listPageLinks },
+    .{ .name = "get_page_markdown", .page_tool = true, .blocked_by_dialog = true, .set_page = false, .crane = true, .tells_downloads = false, .run = getPageMarkdown },
+    .{ .name = "list_page_links", .page_tool = true, .blocked_by_dialog = true, .set_page = false, .crane = true, .tells_downloads = false, .run = listPageLinks },
 };
 
 /// maxBytes' default (its definition's): about 25,000 tokens.

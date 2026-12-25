@@ -908,8 +908,11 @@ pub const Tree = struct {
         };
     }
 
-    /// Box `index` is in another one now: it is laid out again, and what the one
-    /// before asked it is nothing to this one.
+    /// Box `index` is in another one now: it is laid out again, and where that comes
+    /// before the layout of this one (incremental.zig `climb`), asked for the first
+    /// baseline, as every box is that nobody asked yet. What the one before asked for
+    /// is nothing that this one knows of (`More.asked_inside`; GitHub #1276), nor what
+    /// it was answered as its item.
     pub fn putElsewhere(self: *Tree, index: Index) void {
         self.mark(index);
         const box = self.get(index);

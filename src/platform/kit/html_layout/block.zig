@@ -2307,7 +2307,9 @@ pub fn layoutPositioned(ctx: *Context) Allocator.Error!void {
         // None is due where nothing is new.
         if (ctx.fresh) |fresh| {
             if (!fresh.news and !waiting) {
-                if (builtin.mode == .debug) for (tree.positioned.keys()) |box| std.debug.assert(!isDue(ctx, box) or placed.contains(box));
+                if (builtin.mode == .debug) for (tree.positioned.keys()) |box| {
+                    if (isDue(ctx, box) and !placed.contains(box)) std.debug.panic("html_layout: a positioned box is to be placed, and nobody said so", .{});
+                };
                 return;
             }
             fresh.news = false;

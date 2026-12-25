@@ -534,6 +534,17 @@ pub fn scrollPosition(element: *runtime.Instance) platform.Point {
     }
 }
 
+/// Whether `element`'s own scrolling box is where it began, or it has none.
+/// Where no element of the document was ever scrolled, no layout is asked: one
+/// moves a box only back, to the end of what is in it now. What a focus() asks of
+/// each field that it comes to (field_caret.zig `focused`).
+pub fn isAtItsStart(element: *runtime.Instance) bool {
+    if (platform.capabilities.layout == .unsupported) return true;
+    const base = dom.instance_bridge.getNodeBase(element) orelse return true;
+    if (base.getNodeDocument()) |document| if (!document.documentBits().scrolled_seen) return true;
+    return std.meta.eql(scrollPosition(element), .{});
+}
+
 /// Move `element`'s own scrolling box, where it has one, to `point` or as near
 /// as its scrolling area lets it (protocol 6.9 setScrollPosition). The scroll
 /// events are the caller's (html.scrolling).

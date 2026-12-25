@@ -39,6 +39,9 @@ pub const State = struct {
     /// This session emulates focus for its tab (setFocusEmulationEnabled):
     /// counted once on the tab, and given back when it stops or detaches.
     focus_emulated: bool = false,
+    /// This session has switched the scripts of its tab off
+    /// (setScriptExecutionDisabled): counted once on the tab, as the focus is.
+    scripting_disabled: bool = false,
     /// This session's CPU throttling rate (Emulation.setCPUThrottlingRate):
     /// 1.0 is unthrottled; cleared when the session detaches.
     cpu_throttling_rate: f64 = 1.0,
@@ -113,6 +116,7 @@ pub fn sessionEnded(session: *PageSession) void {
     // Its time zone too (InspectorEmulationAgent::disable resets its
     // TimeZoneOverride).
     if (comptime emulated_time_zone.supported) if (browser.agent) |agent| emulated_time_zone.clear(browser.scope, agent, bc, owner(session));
+    disableScripting(session, bc, false);
     // Its focus emulation ends with it, as Chrome's EmulationHandler::Disable
     // turns SetFocusEmulationEnabled off.
     if (session.states.Emulation.focus_emulated) {
@@ -488,6 +492,38 @@ pub fn setTimezoneOverride(session: *PageSession, params: E.setTimezoneOverride.
     return .{};
 }
 
+/// No script of the tab's pages runs while a session has switched them off, on the page
+/// that is there and on those that come: Playwright's `javaScriptEnabled: false`,
+/// Puppeteer's `setJavaScriptEnabled(false)` (GitHub #1001). Blink's
+/// InspectorEmulationAgent::setScriptExecutionDisabled, which sets the page's
+/// `script_enabled`; each session says it for itself, and it ends with the session.
+pub fn setScriptExecutionDisabled(session: *PageSession, params: E.setScriptExecutionDisabled.Params) !E.setScriptExecutionDisabled.Result {
+    const bc = tabOf(session) orelse return session.fail("Target is not a page");
+    disableScripting(session, bc, params.value);
+    return .{};
+}
+
+fn disableScripting(session: *PageSession, bc: *frames.BrowsingContext, disabled: bool) void {
+    if (session.states.Emulation.scripting_disabled == disabled) return;
+    session.states.Emulation.scripting_disabled = disabled;
+    @import("html").emulated_scripting.setDisabled(bc, disabled);
+}
+
+/// Puppeteer's and Playwright's screenshots with `omitBackground` send a transparent
+/// colour, and none after them. Crane draws no page (GitHub #717), and says so: a client
+/// that was answered with success would take the background for the page's.
+pub fn setDefaultBackgroundColorOverride(session: *PageSession, params: E.setDefaultBackgroundColorOverride.Params) !E.setDefaultBackgroundColorOverride.Result {
+    if (params.color != null) return session.fail("Crane does not draw pages: there is no background to give a color to");
+    return .{};
+}
+
+/// Puppeteer's `page.emulateVisionDeficiency()`, for the screenshots that come after it;
+/// as with the background, nothing here would show it.
+pub fn setEmulatedVisionDeficiency(session: *PageSession, params: E.setEmulatedVisionDeficiency.Params) !E.setEmulatedVisionDeficiency.Result {
+    if (params.type != .none) return session.fail("Crane does not draw pages: there are no colors to show as a vision deficiency has them");
+    return .{};
+}
+
 /// Blink's InspectorEmulationAgent::setCPUThrottlingRate
 /// (third_party/blink/renderer/core/inspector/inspector_emulation_agent.cc)
 /// and ThreadCPUThrottler::SetThrottlingRate
@@ -576,6 +612,7 @@ pub const Carry = struct {
     user_agent_metadata: ?*host_overrides.UserAgentMetadata = null,
     geolocation: ?host_overrides.GeolocationOverride = null,
     time_zone: ?host_overrides.TimeZoneName = null,
+    scripting_disabled: bool = false,
 };
 
 pub fn carryOut(session: *PageSession, carry: *Carry) void {
@@ -583,6 +620,7 @@ pub fn carryOut(session: *PageSession, carry: *Carry) void {
     carry.* = .{
         .device = if (s.device_emulation_enabled) s.device_emulation_params else null,
         .focus_emulated = s.focus_emulated,
+        .scripting_disabled = s.scripting_disabled,
         .cpu_throttling_rate = s.cpu_throttling_rate,
     };
     const bc = tabOf(session) orelse return;
@@ -621,6 +659,7 @@ pub fn carryIn(session: *PageSession, carry: *Carry) void {
     }
     if (carry.geolocation) |g| @import("html").geolocation.setEmulatedPositionData(bc, o, g);
     if (carry.time_zone) |*name| _ = setTimezoneOverride(session, .{ .timezoneId = name.slice() }) catch {};
+    disableScripting(session, bc, carry.scripting_disabled);
     if (carry.focus_emulated) {
         session.states.Emulation.focus_emulated = true;
         @import("html").focus.setFocusEmulation(bc, true);
