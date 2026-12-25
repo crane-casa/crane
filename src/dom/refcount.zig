@@ -737,15 +737,28 @@ const Told = union(enum) {
 };
 
 /// Whether a layout may still have boxes of `node`, which is in no document now, or of what is in it: only of an element whose style was asked
-/// for once (NodeBase.ChildFacts.styled), and of the shadow tree of one. What a page makes and fills before it puts it in has none, whatever
-/// left the page before: five hundred new lists were told of one by one (GitHub #1125).
+/// for once (NodeBase.ChildFacts.styled), of what is in a select that was, and of the shadow tree of one. What a page makes and fills before it puts it
+/// in has none, whatever left the page before: five hundred new lists were told of one by one (GitHub #1125).
 fn mayHaveBoxes(node: *const NodeBase) bool {
     return switch (node.node_type) {
-        NodeBase.ELEMENT_NODE => node.child_facts.styled,
+        NodeBase.ELEMENT_NODE => node.child_facts.styled or isInStyledSelect(node),
         NodeBase.DOCUMENT_FRAGMENT_NODE => if (!node.rc_flags.hosted) false else if (hostOf(@constCast(node))) |host| host.is_shadow_host and host.child_facts.styled else false,
         // A Text has no word that says so.
         else => true,
     };
+}
+
+/// Whether `node`, an element with no style, is in a select that has one: the box of a select is as wide as the labels of its options, which
+/// have no style of their own (layout_source.labelsRead; GitHub #1270).
+fn isInStyledSelect(node: *const NodeBase) bool {
+    var at = node.parent_node;
+    while (at) |above| : (at = above.parent_node) {
+        if (above.node_type != NodeBase.ELEMENT_NODE) return false;
+        if (!above.child_facts.styled) continue;
+        const data = @import("element_data.zig").ofNode(above) orelse return false;
+        return data.name.isHtml() and std.mem.eql(u8, data.localName(), "select");
+    }
+    return false;
 }
 
 inline fn bumpTreeVersion(counts: *DocumentCounts, mutated: Mutated, layout: Told, query: QueryChange) void {
