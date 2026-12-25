@@ -663,28 +663,15 @@ pub fn get_y(instance: *runtime.Instance) anyerror!i32 {
     return origin.y;
 }
 
-/// The first box's border-edge origin relative to the initial containing
-/// block, transforms ignored: a read on the platform's renderer (6.9), as
-/// Blink's HTMLImageElement::x reads its layout object's
-/// LocalToAbsolutePoint(kIgnoreTransforms) (chromium/chromium 1509ea574,
-/// third_party/blink/renderer/core/html/html_image_element.cc). With no
-/// `layout` capability (`-Dplatform-without=layout`) the img has no box.
-///
-/// With a renderer: the first client rect's origin - the first fragment's
-/// border box in viewport coordinates, which is the initial containing
-/// block's while the viewport is not scrolled and nothing is transformed
-/// (the HTML headless renderer's layout scrolls and transforms in
-/// approximate geometry's phase 4, which adds the scroll offset back here).
+/// The first box's border-edge origin in the viewport, transforms ignored: a
+/// read on the platform's renderer (6.9 mapRect), as Blink's HTMLImageElement::x
+/// reads its layout object's LocalToAbsolutePoint(kIgnoreTransforms). (CSSOM View
+/// has it "relative to the initial containing block origin": in Chrome and Firefox
+/// what is scrolled moves it, the viewport too.) With no `layout` capability
+/// (`-Dplatform-without=layout`) the img has no box.
 fn boxOrigin(instance: *runtime.Instance) ?struct { x: i32, y: i32 } {
-    if (platform.capabilities.layout == .unsupported) {
-        return null;
-    } else {
-        const allocator = instance.ctx.allocator;
-        const rects = @import("html").layout_reads.clientRects(instance, allocator) catch return null;
-        defer allocator.free(rects);
-        if (rects.len == 0) return null;
-        return .{ .x = scaled(rects[0].x), .y = scaled(rects[0].y) };
-    }
+    const corner = @import("html").layout_reads.mapRect(instance, .{}, .laid_out) orelse return null;
+    return .{ .x = scaled(corner.x), .y = scaled(corner.y) };
 }
 
 /// CSSOM View 8's "scaled" coordinate as a long: truncated toward zero

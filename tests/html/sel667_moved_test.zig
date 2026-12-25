@@ -35,6 +35,10 @@ fn sticky() !void {
     try expectOk("sticky");
 }
 
+fn images() !void {
+    try expectOk("images");
+}
+
 test "a transformed box is where its matrix puts it, and so is what is in it" {
     try helpers.onFreshThread(rects);
 }
@@ -49,6 +53,10 @@ test "the matrix from a drawing to the screen has the transforms of the boxes ar
 
 test "a sticky box stays in what scrolls, as far as its container goes" {
     try helpers.onFreshThread(sticky);
+}
+
+test "an image is where it was laid out for its own x and y, whatever moves it where it is seen" {
+    try helpers.onFreshThread(images);
 }
 
 fn expect(page: helpers.Page, source: []const u8, expected: []const u8) !void {

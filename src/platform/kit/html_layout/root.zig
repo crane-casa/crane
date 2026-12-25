@@ -988,7 +988,9 @@ pub const Layout = struct {
         const frame = self.frameOf(document, doc);
         const corner = fragments.cornerOf(&doc.tree, frame, index);
         const matrices: moved.Matrices = .{ .tree = &doc.tree, .frame = frame };
-        if (way == .out_of) return matrices.seen(index, .{ .x = corner.x + rect.x, .y = corner.y + rect.y, .width = rect.width, .height = rect.height });
+        const laid_out: platform.Rect = .{ .x = corner.x + rect.x, .y = corner.y + rect.y, .width = rect.width, .height = rect.height };
+        if (way == .laid_out) return laid_out;
+        if (way == .out_of) return matrices.seen(index, laid_out);
         const under = matrices.rectUnder(index, rect) orelse return null;
         return .{ .x = under.x - corner.x, .y = under.y - corner.y, .width = under.width, .height = under.height };
     }
