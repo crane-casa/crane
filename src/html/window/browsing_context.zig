@@ -24,6 +24,7 @@
 //! ```
 
 const std = @import("std");
+const builtin = @import("builtin");
 const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const log = std.log.scoped(.browsing_context);
@@ -175,6 +176,8 @@ pub const Navigables = struct {
     reserved_id: ?u64 = null,
     /// Every browsing context not yet freed, for `ofWindow` and `byId`.
     live: std.ArrayListUnmanaged(*BrowsingContext) = .empty,
+    /// How many of them `ofWindow` and `byId` have looked at: what the tests count.
+    looked_at: if (builtin.is_test) u64 else void = if (builtin.is_test) 0 else {},
     /// The Browser-end net, which must stay empty: a context is freed when
     /// its owner released it and no Window holds it
     /// (`BrowsingContext.window_holds`), never kept here. It once held every
@@ -381,6 +384,7 @@ pub const Navigables = struct {
     /// its document is not fully active.
     pub fn ofWindow(self: *const Navigables, window: InstancePtr) ?*BrowsingContext {
         for (self.live.items) |ctx| {
+            self.look();
             if (ctx.active_window == window and !ctx.orphaned) return ctx;
         }
         return null;
@@ -424,9 +428,14 @@ pub const Navigables = struct {
     /// The live browsing context with this id, if any.
     pub fn byId(self: *const Navigables, id: u64) ?*BrowsingContext {
         for (self.live.items) |ctx| {
+            self.look();
             if (ctx.id == id) return ctx;
         }
         return null;
+    }
+
+    inline fn look(self: *const Navigables) void {
+        if (comptime builtin.is_test) @constCast(&self.looked_at).* += 1;
     }
 
     /// Every live browsing context of this Browser - its pages' top-level
