@@ -441,6 +441,48 @@ test "a script that the speculative parser fetched is parsed before the parser c
     }
 }
 
+test "of more scripts than may be parsed at a time each has its turn, before the parser comes to it" {
+    const script = try libraryThen(60_000, "ran('large');");
+    defer testing.allocator.free(script);
+    const count = 10;
+    var routes: [count + 2]http.Route = undefined;
+    var paths: [count][16]u8 = undefined;
+    var behind: std.ArrayList(u8) = .empty;
+    defer behind.deinit(testing.allocator);
+    try behind.appendSlice(testing.allocator, "<!doctype html><body><script>globalThis.seen = []; globalThis.ran = (what) => seen.push(what);</script><script src='/first.js'></script>");
+    for (&paths, routes[0..count], 0..) |*path, *route, index| {
+        route.* = .{ .path = try std.fmt.bufPrint(path, "/large{d}.js", .{index}), .body = script };
+        try behind.print(testing.allocator, "<script src='{s}'></script>", .{route.path});
+    }
+    routes[count] = .{ .path = "/first.js", .body = "ran('first');", .held = true };
+    routes[count + 1] = .{ .path = "/frame.html", .body = behind.items, .content_type = "text/html" };
+    const page = try Page.open(testing.allocator, &routes, listening);
+    defer page.close();
+    try loop_settle.settle(page.browser);
+    var gate: Gate = .{};
+    gate.close(page.browser);
+    defer crane_test_hold_script_streams(page.browser.getAgent().?, null);
+    defer gate.open();
+    const waiting: Waiting = .{ .page = page, .gate = &gate };
+    try page.browser.current_context.?.runScript("const f = document.createElement('iframe'); f.src = '/frame.html'; document.body.append(f);");
+    // Four run at a time in a process. All the others are there too, but for the script that the parser waits for.
+    try waiting.turnUntilHandedOver(4);
+    const fetching: give_up.Deadline = .default();
+    while (page.browser.event_loop.?.fetches.?.inFlight() > 1) {
+        if (!fetching.on("the scripts")) return error.TestUnexpectedResult;
+        _ = try page.browser.runEventLoopBlocking(5);
+    }
+    gate.open();
+    try waiting.turnUntilHandedOver(count);
+    try waiting.turnUntilEnded();
+    try waiting.goOn();
+    const said = try waiting.said("frames[0].seen.join()");
+    defer testing.allocator.free(said);
+    try testing.expectEqualStrings("first,large,large,large,large,large,large,large,large,large,large", said);
+    try testing.expectEqual(@as(u32, count), gate.reached.load(.acquire));
+    try waiting.turnUntilNoneIsKept();
+}
+
 test "what was parsed for a script that never comes, or that comes otherwise, is let go of" {
     const script = try libraryThen(60_000, "ran('large \u{e9}');");
     defer testing.allocator.free(script);
