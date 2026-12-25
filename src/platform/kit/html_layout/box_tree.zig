@@ -1854,15 +1854,17 @@ pub const Offered = struct {
     };
 
     /// What a box reads of the one that it is laid out in, besides the room it
-    /// is offered: which of its margins and insets give way, and whether it is
-    /// an item (block.establishesBfc).
+    /// is offered: which of its margins and insets give way, whether it is
+    /// an item (block.establishesBfc), and which baseline it was asked for: a new box
+    /// has asked for none.
     pub const Around = struct {
         kind: Kind,
         inner: platform.LayoutDisplay.Inner,
         direction: LayoutStyle.Direction,
+        asked: AskedBaseline,
 
         pub fn of(box: *const Box) Around {
-            return .{ .kind = box.kind, .inner = box.style.display.inner, .direction = box.style.direction };
+            return .{ .kind = box.kind, .inner = box.style.display.inner, .direction = box.style.direction, .asked = box.more.asked_inside };
         }
     };
 
