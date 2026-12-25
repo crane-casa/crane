@@ -2,10 +2,12 @@
 //!
 //! While an element has the focus, each style that is read is held against whether its element matches `:focus` now, and a shadow host may for what is in its
 //! tree. So each host found the focus chain of the whole tab again at each read, 3,000 instructions: 3,600 hosts of a news site's page paid 400 M while it
-//! loaded. The hosts that the focused element is in are few, and named by going up from it.
+//! loaded. The hosts that the focused element is in are few, and named by going up from it. And whether the focused element itself matches is asked at every
+//! read of any style, of which a page may take it that a caret in a field makes none dearer: it is kept until the focus or its frame is another.
 //!
-//! - Counted: the instructions of a read of 300 hosts' styles with an element in focus beside none.
-//! - Guarded: the hosts that match, wherever the focus goes, with the answers of Chrome and Firefox. A Debug build asks the hosts that are left out as well.
+//! - Counted: the instructions of a read of 300 styles with an element in focus beside none, of hosts and of plain elements.
+//! - Guarded: the hosts that match, wherever the focus goes, in frames too, with the answers of Chrome 160. A Debug build asks the hosts that are left out as
+//!   well, and the focused element each time.
 const std = @import("std");
 const instruction_count = @import("instruction_count");
 const helpers = @import("edges_node_holders_helpers.zig");
@@ -16,18 +18,25 @@ fn turn(page: helpers.Page) void {
     page.run("readAll()") catch @panic("a turn of the page's");
 }
 
-fn readsOfHosts() !void {
+fn readsOf(comptime shadow: bool) !void {
     const page = try helpers.Page.open();
     defer page.close();
-    try page.run(
-        \\document.body.innerHTML = '<input id="field">' + '<div class="h"></div>'.repeat(300); globalThis.hosts = [...document.querySelectorAll('.h')]; for (const e of hosts) e.attachShadow({ mode: 'open' }).innerHTML = '<p>x</p>';
-        \\globalThis.field = document.getElementById('field'); globalThis.readAll = () => { let n = 0; for (const e of hosts) n += getComputedStyle(e).color.length; return n; }; readAll();
-    );
+    try page.run("document.body.innerHTML = '<input id=\"field\">' + '<div class=\"h\"></div>'.repeat(300); globalThis.all = [...document.querySelectorAll('.h')];");
+    if (shadow) try page.run("for (const e of all) e.attachShadow({ mode: 'open' }).innerHTML = '<p>x</p>';");
+    try page.run("globalThis.field = document.getElementById('field'); globalThis.readAll = () => { let n = 0; for (const e of all) n += getComputedStyle(e).color.length; return n; }; readAll();");
     const without = try instruction_count.perCall(4, 3, turn, .{page});
     try page.run("field.focus(); if (document.activeElement !== field) throw new Error('no focus'); readAll();");
     const with = try instruction_count.perCall(4, 3, turn, .{page});
-    if (with > without + without / 5) std.debug.print("{d} instructions for the styles of 300 hosts with nothing in focus, {d} with a field\n", .{ without, with });
+    if (with > without + without / 5) std.debug.print("{d} instructions for 300 styles with nothing in focus, {d} with a field\n", .{ without, with });
     try std.testing.expect(with <= without + without / 5);
+}
+
+fn readsOfHosts() !void {
+    try readsOf(true);
+}
+
+fn readsOfPlainElements() !void {
+    try readsOf(false);
 }
 
 test "the styles of shadow hosts are read for the same when an element has the focus" {
@@ -35,6 +44,12 @@ test "the styles of shadow hosts are read for the same when an element has the f
     const no_audit = @import("dom").node_steps.overrideAuditForTest(false);
     defer no_audit.restore();
     try helpers.onFreshThread(readsOfHosts);
+}
+
+test "the styles of other elements are read for the same when an element has the focus" {
+    const no_audit = @import("dom").node_steps.overrideAuditForTest(false);
+    defer no_audit.restore();
+    try helpers.onFreshThread(readsOfPlainElements);
 }
 
 /// The ids of the elements whose style is that of `:focus`, after each step.
@@ -58,4 +73,26 @@ fn eachStep() !void {
 
 test "a host matches :focus while the focused element is in its tree, or in one inside it" {
     try helpers.onFreshThread(eachStep);
+}
+
+/// The same in a frame, and in one inside that, as the focus goes from one document to the other: what each has designated stays what it was. Chrome 160's
+/// answers.
+const frames =
+    \\const css = '<style>:focus { z-index: 7 }</style>', frame = (d) => d.body.appendChild(d.createElement('iframe')).contentDocument; document.body.innerHTML = css + '<input id=f>'; const f = document.getElementById('f');
+    \\const one = frame(document); one.body.innerHTML = css + '<input id=x><div id=h></div>'; const x = one.getElementById('x'), h = one.getElementById('h'); h.attachShadow({ mode: 'open' }).innerHTML = css + '<input id=y>'; const y = h.shadowRoot.getElementById('y');
+    \\const two = frame(one); two.body.innerHTML = css + '<input id=z>'; const z = two.getElementById('z'), all = { f, x, h, y, z };
+    \\const said = [], say = (what) => said.push(what + ':' + Object.keys(all).filter((k) => all[k].ownerDocument.defaultView.getComputedStyle(all[k]).zIndex === '7').join('')); say('none');
+    \\for (const k of ['x', 'f', 'y', 'f', 'z', 'x', 'z', 'y', 'f']) { all[k].focus(); say(k); say('again'); } y.focus(); one.defaultView.frameElement.remove(); f.focus(); said.push('gone:' + getComputedStyle(f).zIndex);
+;
+
+fn eachFrame() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    const said = try page.evaluate("(() => { " ++ frames ++ " return said.join(' '); })()");
+    defer a.free(said);
+    try std.testing.expectEqualStrings("none: x:x again:x f:f again:f y:hy again:hy f:f again:f z:z again:z x:x again:x z:z again:z y:hy again:hy f:f again:f gone:7", said);
+}
+
+test "an element of a frame matches :focus while the focus is in the frame" {
+    try helpers.onFreshThread(eachFrame);
 }

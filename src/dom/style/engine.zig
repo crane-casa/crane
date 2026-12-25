@@ -835,6 +835,8 @@ pub const StyleEngine = struct {
         tree_order_steps: usize = 0,
         /// Where in `owners` the last new one was put, or near it: where the search for the next one's place begins (`insertOwner`).
         last_owner_at: usize = 0,
+        /// Whether the element that the document designates as its focused area matches `:focus`, under that part of the key (`areaHasFocus`).
+        area_focus: struct { area: ?*runtime.Instance = null, key: u64 = 0, has: bool = false } = .{},
         /// Debug builds (GitHub #119, [ruling load119-17]): the elements the
         /// step-16 update has walked (`UpdateWalk.update`) while this Rare
         /// exists. A test reads it (tests/html/load119_kept_serial_read_test.zig).
@@ -2289,7 +2291,7 @@ pub const StyleEngine = struct {
         const singletons: SingletonState = if (none) .{ .key = @splat(0), .focused = null } else singletonStateWith(self, document, environment.focus_visible_revision);
         if (singletons.focused != stamp.focused or !std.mem.eql(u64, &singletons.key, &stamp.key.singletons)) return false;
         const focused = singletons.focused orelse return true;
-        return @import("../focus_matching.zig").matchesFocus(focused) == stamp.focus_matches;
+        return areaHasFocus(self, focused, &stamp.key) == stamp.focus_matches;
     }
 
     /// The active sheets, rebuilt first if anything they depend on moved.
@@ -3404,15 +3406,31 @@ fn singletonStateWith(engine: *const StyleEngine, document: *runtime.Instance, f
     return .{ .key = key, .focused = focused };
 }
 
-/// Whether `element` matches `:focus`, `focused` what its document designates (`SingletonState`): that element may, and a
-/// shadow host that has it in its shadow tree, or in one inside that. Only they are asked: the answer needs the focus chain
-/// of the whole tab, 3,000 instructions, and a page of custom elements has a host for one element in six.
-fn hasFocus(focused: ?*runtime.Instance, element: *runtime.Instance, node: *const NodeBase) bool {
+/// Whether `element` matches `:focus`, `focused` what its document designates under `key` (`SingletonState`): that element
+/// may, and a shadow host that has it in its shadow tree, or in one inside that. Only they are asked: the answer needs the
+/// focus chain of the whole tab, 3,000 instructions, and a page of custom elements has a host for one element in six.
+fn hasFocus(engine: *const StyleEngine, focused: ?*runtime.Instance, key: *const Key, element: *runtime.Instance, node: *const NodeBase) bool {
     const area = focused orelse return false;
-    if (element == area or node.is_shadow_host and holdsInItsTrees(node, area)) return @import("../focus_matching.zig").matchesFocus(element);
-    if (builtin.mode == .debug and node.is_shadow_host and @import("../node_steps.zig").auditingNow())
-        invariant.assert(!@import("../focus_matching.zig").matchesFocus(element), @src());
+    if (element == area) return areaHasFocus(engine, area, key);
+    if (!node.is_shadow_host) return false;
+    if (holdsInItsTrees(node, area)) return matchesFocus(element);
+    if (builtin.mode == .debug and @import("../node_steps.zig").auditingNow()) invariant.assert(!matchesFocus(element), @src());
     return false;
+}
+
+const matchesFocus = @import("../focus_matching.zig").matchesFocus;
+
+/// Whether `area`, which the document of `engine` designates under `key`, matches `:focus`: it does while the focus is in
+/// the document's frame, and the tab has it. Every read asks for its stamp. Kept with the key: when the focus comes to the
+/// frame, goes from there or leaves the tab, the revision in the key moves (dom.focus_matching.focusVisibleRevision). An
+/// `object` is asked each time: it is a frame while it shows a document, which nobody counts.
+fn areaHasFocus(engine: *const StyleEngine, area: *runtime.Instance, key: *const Key) bool {
+    const rare = engine.rare orelse return matchesFocus(area);
+    const kept = &rare.area_focus;
+    if (kept.area != area or kept.key != key.singletons[0] or area.vtable == &interfaces.HTMLObjectElement.vtable) {
+        kept.* = .{ .area = area, .key = key.singletons[0], .has = matchesFocus(area) };
+    } else if (builtin.mode == .debug and @import("../node_steps.zig").auditingNow()) invariant.assert(kept.has == matchesFocus(area), @src());
+    return kept.has;
 }
 
 /// Whether `element` is in `host`'s shadow tree, or in one inside it.
@@ -3626,7 +3644,7 @@ const Resolution = struct {
 
     /// Whether `element` currently matches `:focus` (`hasFocus`).
     fn isFocused(self: *const Resolution, element: *runtime.Instance, node: *const NodeBase) bool {
-        return hasFocus(self.focused_element, element, node);
+        return hasFocus(self.engine, self.focused_element, &self.key, element, node);
     }
 
     /// Values 4 §6.1.1: copy available root metrics at the existing root
@@ -4426,7 +4444,7 @@ fn readStampOf(p: *const Prepared) ?ProofStamp {
         .dom_version = p.engine.readTreeVersionFrom(p.dom_version),
         .key = p.key,
         .focused = p.focused_element,
-        .focus_matches = if (p.focused_element) |focused| @import("../focus_matching.zig").matchesFocus(focused) else false,
+        .focus_matches = if (p.focused_element) |focused| areaHasFocus(p.engine, focused, &p.key) else false,
         .state_changes = p.engine.stateMoves(),
         .rules_epoch = if (p.engine.rare) |rare| rare.rules_epoch else 0,
         .style_serial = registry.style_serial,
@@ -4789,7 +4807,7 @@ pub const TreeStyleReader = struct {
             .dom_version = p.engine.readTreeVersionFrom(dom_version),
             .key = p.key,
             .focused = p.focused_element,
-            .focus_matches = if (p.focused_element) |focused| @import("../focus_matching.zig").matchesFocus(focused) else false,
+            .focus_matches = if (p.focused_element) |focused| areaHasFocus(p.engine, focused, &p.key) else false,
             .state_changes = p.engine.stateMoves(),
             .rules_epoch = if (p.engine.rare) |rare| rare.rules_epoch else 0,
             .style_serial = registry.style_serial,
@@ -6002,7 +6020,7 @@ fn explainInvalid(p: *const Prepared, element: *runtime.Instance, node: *NodeBas
     const state = element_style.existingOf(element) orelse return .has_cache;
     const cached = state.cached orelse return .has_cache;
     if (cached.@"volatile") return .cache_volatile;
-    if (!cached.validFor(p.key, hasFocus(p.focused_element, element, node))) return .key_and_focus;
+    if (!cached.validFor(p.key, hasFocus(p.engine, p.focused_element, &p.key, element, node))) return .key_and_focus;
     if (cached.animations != animations.effect_stack.reader(element).component(element, null)) return .animations;
     var slotted = false;
     switch (flatParent(node, &slotted)) {
@@ -6062,7 +6080,7 @@ inline fn readerCachedReadCheck(r: *const TreeStyleReader, prepared: *const Prep
     const state = element_style.existingOf(element) orelse return null;
     const cached = state.cached orelse return null;
     if (cached.@"volatile") return null;
-    if (!cached.validFor(prepared.key, hasFocus(prepared.focused_element, element, node))) return null;
+    if (!cached.validFor(prepared.key, hasFocus(prepared.engine, prepared.focused_element, &prepared.key, element, node))) return null;
     if (cached.animations != preparedComponent(prepared, element)) return null;
     if (cached.parent_serial != above.parent_serial) return null;
     // The entry the loop appends after taking the cache: the state below
@@ -10106,7 +10124,7 @@ pub fn isKnownRenderedForFocus(element: *runtime.Instance) bool {
         const e = instanceOf(current) orelse return false;
         const state = element_style.existingOf(e) orelse return false;
         const cached = if (state.cached) |*c| c else return false;
-        if (cached.@"volatile" or !cached.validFor(key, hasFocus(singletons.focused, e, current)) or cached.animations != effects.component(e, null)) return false;
+        if (cached.@"volatile" or !cached.validFor(key, hasFocus(engine, singletons.focused, &key, e, current)) or cached.animations != effects.component(e, null)) return false;
         if (child) |below| {
             if (below.parent_serial != cached.serial) return false;
             if (@import("content_visibility.zig").contentsSkipped(e, cached.style)) return false;
