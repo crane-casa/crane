@@ -34,7 +34,8 @@ const counted = [_]struct { what: []const u8, script: []const u8 }{
     .{ .what = "one that names less further in", .script = "put('#box :is(*, b) :not(u) { left: 2px }')" },
     .{ .what = "the keyframes of an element's animation", .script = "frames.textContent = '@keyframes runs { from { left: 5px } }'; const of = document.querySelector('.runs').getAnimations(); if (of.length !== 1 || of[0].effect.getKeyframes()[0].left !== '5px') throw new Error('its animation: ' + of.length)" },
     .{ .what = "they go", .script = "frames.remove(); if (document.querySelector('.runs').getAnimations().length) throw new Error('it runs on')" },
-    .{ .what = "all in an element of a shadow tree", .script = "const s = document.createElement('style'); s.textContent = '.none * { top: 1px } .in > * { left: 3px }'; tree.append(s)" },
+    // (An element that comes to a shadow root has the root's other children styled again, whatever the sheets say.)
+    .{ .what = "all in an element of a shadow tree", .script = "tree.firstChild.textContent = '.in { top: 0 } .none * { top: 1px } .in > * { left: 3px }'" },
 };
 
 fn countStyles() !void {

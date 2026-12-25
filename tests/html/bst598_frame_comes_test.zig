@@ -4,17 +4,19 @@
 //! through it, and the layout of every document of the Browser compared that number: the page that an advertisement's frame came to was laid out whole, 100 M
 //! instructions among 22,000 elements, and again when the frame went. A child navigable's Window is an input of no other document's boxes.
 //!
-//! - Counted: the layouts of the whole page for a frame that comes, loads and goes.
+//! - Counted: the layouts of the whole page for a frame that comes, loads and goes, whichever way its document comes, and for a window that is opened.
 //! - Guarded: what the page and the frame's own documents are as large as, before and after. (A Debug build compares each layout with a whole one.)
 const std = @import("std");
 const html = @import("html");
 const platform = @import("platform");
 const helpers = @import("edges_node_holders_helpers.zig");
+const hc1 = @import("hc1_http_server.zig");
+const browser_mod = @import("browser");
 
 const a = std.testing.allocator;
 
-fn wholeLayouts(page: helpers.Page) !u64 {
-    const document = page.browser.current_context.?.document_instance orelse return error.NoDocument;
+fn wholeLayouts(browser: *browser_mod.Browser) !u64 {
+    const document = browser.current_context.?.document_instance orelse return error.NoDocument;
     return platform.adapter.layoutFullPasses(html.platform_state.of(document.ctx) orelse return error.NoPlatform);
 }
 
@@ -39,14 +41,14 @@ fn counted() !void {
     var failed = false;
     for (steps) |step| {
         errdefer std.debug.print("{s}\n", .{step.what});
-        const before = try wholeLayouts(page);
+        const before = try wholeLayouts(page.browser);
         const script = try std.fmt.allocPrint(a, "{{ {s} document.body.offsetHeight; }}", .{step.script});
         defer a.free(script);
         try page.run(script);
         try page.settle();
         try page.run("document.body.offsetHeight;");
         // The page's; the frame's own documents are read by nobody here.
-        const count = try wholeLayouts(page) - before;
+        const count = try wholeLayouts(page.browser) - before;
         if (count != 0) std.debug.print("{s}: {d} layouts of the whole page\n", .{ step.what, count });
         failed = failed or count != 0;
     }
@@ -55,6 +57,61 @@ fn counted() !void {
 
 test "a frame that comes, loads or goes lays out no page whole" {
     try helpers.onFreshThread(counted);
+}
+
+/// Frames that load their documents from a server, of the page's origin and of another, and a window that a script opens.
+const from_server = [_]struct { what: []const u8, script: []const u8, done: []const u8 }{
+    .{ .what = "a frame of the page's origin", .script = "add('/frame.html');", .done = "loaded === 1" },
+    .{ .what = "one of another origin", .script = "add('http://127.0.0.1/frame.html');", .done = "loaded === 2" },
+    .{ .what = "it goes on to a third", .script = "frames_[1].src = 'http://localhost:81/frame.html';", .done = "loaded === 3" },
+    .{ .what = "the first loads again", .script = "frames_[0].contentWindow.location.reload();", .done = "loaded === 4" },
+    .{ .what = "one in a sandbox", .script = "add('/frame.html', 'allow-scripts');", .done = "loaded === 5" },
+    .{ .what = "a window is opened", .script = "globalThis.w = open('/frame.html');", .done = "w.document.readyState === 'complete' && w.location.pathname === '/frame.html'" },
+    .{ .what = "they go", .script = "w.close(); for (const f of frames_) f.remove();", .done = "document.querySelectorAll('iframe').length === 0" },
+};
+
+test "a frame that loads its document from a server lays out no page whole" {
+    const page_text = "<!doctype html><body><div id=\"box\"></div><script>globalThis.loaded = 0; globalThis.frames_ = [];" ++
+        "globalThis.add = (src, sandbox) => { const f = document.createElement('iframe'); if (sandbox) f.sandbox = sandbox; f.style.cssText = 'width: 200px; height: 100px'; f.onload = () => { loaded++; }; f.src = src; box.append(f); frames_.push(f); };" ++
+        "document.body.insertAdjacentHTML('beforeend', '<div><b>one</b> <i>two</i></div>'.repeat(300));</script></body>";
+    const routes = [_]hc1.Route{
+        .{ .path = "/page.html", .body = page_text, .content_type = "text/html" },
+        .{ .path = "/frame.html", .body = "<!doctype html><style>p { width: 50vw }</style><p>in the frame</p>", .content_type = "text/html" },
+    };
+    const server = try hc1.Server.start(std.testing.allocator, &routes);
+    defer server.stop();
+    var buffer: [64]u8 = undefined;
+    const browser = try browser_mod.Browser.init(std.testing.allocator, .{ .snapshot_path = "", .proxy = .{ .manual = .{ .http = try server.proxyUrl(&buffer), .no_proxy = "" } } });
+    defer browser.deinit();
+    try browser.navigate("http://localhost/page.html", .window);
+    try waitFor(browser, "typeof add === 'function' && document.readyState === 'complete' && document.body.offsetHeight > 0");
+    var failed = false;
+    for (from_server) |step| {
+        errdefer std.debug.print("{s}\n", .{step.what});
+        const before = try wholeLayouts(browser);
+        const script = try std.fmt.allocPrint(a, "{{ {s} document.body.offsetHeight; }}", .{step.script});
+        defer a.free(script);
+        try browser.current_context.?.runScript(script);
+        try waitFor(browser, step.done);
+        for (0..3) |_| _ = try browser.runEventLoopBlocking(20);
+        try browser.current_context.?.runScript("document.body.offsetHeight;");
+        const count = try wholeLayouts(browser) - before;
+        if (count != 0) std.debug.print("{s}: {d} layouts of the whole page\n", .{ step.what, count });
+        failed = failed or count != 0;
+    }
+    try std.testing.expect(!failed);
+}
+
+/// The loop is turned until `condition` holds, or a limit that nothing should reach.
+fn waitFor(browser: *browser_mod.Browser, condition: []const u8) !void {
+    const waiting: @import("give_up").Deadline = .default();
+    while (waiting.on(condition)) {
+        const got = if (browser.current_context) |context| try context.evaluateScriptToString(condition, a) else continue;
+        defer a.free(got);
+        if (std.mem.eql(u8, got, "true")) return;
+        _ = try browser.runEventLoopBlocking(20);
+    }
+    return error.NeverCame;
 }
 
 /// What is read of each document, by script, as Chrome 160 and Firefox 162 have it.
