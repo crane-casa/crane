@@ -8,6 +8,7 @@ const h = @import("refcount_holders_helpers.zig");
 const std = h.std;
 const testing = h.testing;
 const runtime = h.runtime;
+const give_up = @import("give_up");
 
 fn counter(name: []const u8) !i64 {
     const counters = try h.engine.diagnosticCounters(testing.allocator);
@@ -63,9 +64,14 @@ fn everyCaller() !void {
         // Sixty-four at a time at most: nearly all went in such runs, and those were long.
         try testing.expect(ran * 64 >= @divTrunc(ended * 3, 4) and ran * 16 <= ended);
     }
-    // The loop has nothing to do: none waits for the next one.
-    _ = try page.browser.runEventLoopBlocking(20);
-    try testing.expectEqual(@as(usize, 0), objects.resting());
+    // The loop has nothing to do: none waits for the next one. (How long it takes to say so is the machine's to know: a turn of 20 ms
+    // was over before that on a busy one.)
+    const loop = page.browser.event_loop orelse return error.NoEventLoop;
+    const deadline: give_up.Deadline = .default();
+    while (objects.resting() != 0) {
+        deadline.check("the idle loop to give the storage back") catch return error.NeverGivenBack;
+        _ = loop.runOnceBlocking(5);
+    }
 }
 
 test "what a timer, a frame, a promise, a listener, an observer or a filter calls drops goes a run at a time" {
