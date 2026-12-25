@@ -39,7 +39,7 @@ globalThis.rootRows = [
   ['', 'position: fixed; top: 10px; left: 20px', 'margin: 0', big, '300 200, to 0 0'],
   ['', 'position: fixed; overflow: auto; width: 200px; height: 100px', 'margin: 0', big, '300 200, to 0 0'],
   // A float, and one that a transform moves or makes larger.
-  ['F', 'float: left; margin: 10px 20px', 'margin: 0', big, '440 520, to 140 320'],
+  ['F', 'float: left; width: 400px; margin: 10px 20px', 'margin: 0', big, '440 520, to 140 320'],
   ['', 'transform: translate(20px, 10px)', 'margin: 0', big, '420 510, to 120 310'],
   ['', 'transform: scale(2); transform-origin: 0 0', 'margin: 0', big, '800 1000, to 500 800'],
   // A right-to-left page is scrolled to the left, from the right edge of the window.
