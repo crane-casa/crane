@@ -172,6 +172,13 @@ pub const usage =
     \\Browser & network options:
     \\  --user-data-dir=<dir>            Profile directory (also --userDataDir)
     \\  --isolated                       In-memory Browser without a profile dir
+    \\  --download-path=<dir>            Save what pages download in dir, unless a client
+    \\                                   gives a folder of its own. Without it: a new
+    \\                                   folder in the temporary directory for an MCP
+    \\                                   client's pages, and nothing over CDP
+    \\  --max-downloads=<n>              How many downloads that folder may have, for each
+    \\                                   browser context (default 100)
+    \\  --max-download-bytes=<n>         How many bytes in all (default 1073741824)
     \\  --renderer-process-limit=<n>     Run a context's tabs on up to n threads (default:
     \\                                   Chrome's figure for this machine, at most
     \\                                   max(4, its logical processors))
