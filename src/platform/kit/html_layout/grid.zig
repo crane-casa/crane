@@ -821,7 +821,9 @@ const Grid = struct {
     fn repetitions(self: *const Grid, side: *const Side, s: usize) u32 {
         const box = self.ctx.tree.get(self.index);
         const style = self.style;
-        const extra = if (self.sides[0].size == null) 0 else style_mod.sizingExtra(style, box.padding, box.border(), s == 0);
+        // (Asked how wide its contents are, its paddings in percent are none: CSS Sizing 3 5.2.1.)
+        const pad = if (self.sides[0].size == null) style_mod.paddings(style, 0) else box.padding;
+        const extra = style_mod.sizingExtra(style, pad, box.border(), s == 0);
         // "If the grid container has a definite preferred size or maximum size ... the largest
         // possible positive integer that does not cause the grid to overflow the content box";
         // else for a definite minimum size "the smallest possible positive integer that
