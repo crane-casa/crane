@@ -252,8 +252,8 @@ pub const Navigables = struct {
     layout_inputs: u64 = 0,
     /// How many of the moves of `layout_inputs` were another active Window of a navigable's (`BrowsingContext.setActiveWindow`): what
     /// the styles of its own documents compare, and an input of no document's boxes, which have the size of their Window by value. A
-    /// layout reads the others alone (dom.layout_source `pulledFrom`; GitHub #1319). A Window that is made for a frame is active in a
-    /// navigable of its own first.
+    /// layout reads the others alone (dom.layout_source `pulledFrom`; GitHub #1319). Of every navigable's, whether it has a parent or
+    /// not: a script that takes the frame around its own out of the page may give its frame another document after that.
     active_windows: u64 = 0,
     /// Moves when the values of an animation in this Browser may have
     /// (dom.animations.registry `valuesChanged`): its targets' styles, which no

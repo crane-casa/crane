@@ -2,9 +2,11 @@
 //!
 //! The Window of a navigable that becomes the active one moved a number of the Browser's (`Navigables.layout_inputs`), since a document's media values are read
 //! through it, and the layout of every document of the Browser compared that number: the page that an advertisement's frame came to was laid out whole, 100 M
-//! instructions among 22,000 elements, and again when the frame went. A child navigable's Window is an input of no other document's boxes.
+//! instructions among 22,000 elements, and again when the frame went. A Window is an input of no other document's boxes: not a child navigable's, and not that
+//! of a window that a script opens, or of a frame that has no parent any more when its document comes.
 //!
-//! - Counted: the layouts of the whole page for a frame that comes, loads and goes, whichever way its document comes, and for a window that is opened.
+//! - Counted: the layouts of the whole page for a frame that comes, loads and goes, whichever way its document comes, for one whose script takes the frame
+//!   around it out of the page, and for a window that is opened.
 //! - Guarded: what the page and the frame's own documents are as large as, before and after. (A Debug build compares each layout with a whole one.)
 const std = @import("std");
 const html = @import("html");
@@ -29,6 +31,8 @@ const steps = [_]struct { what: []const u8, script: []const u8 }{
     .{ .what = "with a frame of its own", .script = "g.contentDocument.body.append(g.contentDocument.createElement('iframe'));" },
     .{ .what = "the first one goes", .script = "f.remove();" },
     .{ .what = "the second goes", .script = "g.remove();" },
+    .{ .what = "a frame's script takes the frame around it out, and its text comes", .script = "globalThis.o = document.createElement('iframe'); box.append(o); o.contentDocument.body.innerHTML = '<iframe src=\"javascript:top.o.remove(), \\'<p>x</p>\\'\"></iframe>';" },
+    .{ .what = "a window is opened", .script = "globalThis.w = open('about:blank');" },
 };
 
 fn counted() !void {
