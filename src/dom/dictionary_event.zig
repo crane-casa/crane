@@ -421,9 +421,7 @@ const KeptConverted = struct {
         defer conversion.end();
         // WebIDL 3.2.27: an attribute's sequence is a frozen array.
         if (@typeInfo(@TypeOf(value)) != .pointer) return self.kept.take(event, name, try conversion.scriptValue(value));
-        const array = try engine.createFrozenArray(event.ctx, try conversion.elements(value));
-        defer array.release();
-        try self.kept.take(event, name, array.value);
+        try self.kept.take(event, name, try conversion.frozenArray(value));
     }
     fn read(self: *const KeptConverted, event: *Instance) !?runtime.JSValue {
         return self.kept.read(event);
@@ -532,6 +530,14 @@ const Conversion = struct {
             return err;
         };
         return owned.value;
+    }
+    /// `items` as a FrozenArray, and a list in it as one too: an attribute is of no other type of list.
+    fn frozenArray(self: *Conversion, items: anytype) !runtime.JSValue {
+        const Item = std.meta.Elem(@TypeOf(items));
+        if (@typeInfo(Item) != .pointer or Item == *Instance or Item == runtime.USVString) return self.keep(try engine.createFrozenArray(self.realm, try self.elements(items)));
+        const values = try self.arena.alloc(runtime.JSValue, items.len);
+        for (items, values) |item, *value| value.* = try self.frozenArray(item);
+        return self.keep(try engine.createFrozenArray(self.realm, values));
     }
     fn elements(self: *Conversion, items: anytype) ![]const runtime.JSValue {
         const values = try self.arena.alloc(runtime.JSValue, items.len);
