@@ -2257,7 +2257,8 @@ pub const LayoutStyle = extern struct {
     line_if_empty: bool = false,
     /// A select with `appearance: base-select` (HTML's customizable select):
     /// not a replaced box but its own children's; `picker_open` while it
-    /// matches :open (its picker shows its options).
+    /// matches :open (its picker shows its options), and until its picker has
+    /// faded out.
     base_select: bool = false,
     picker_open: bool = false,
     /// `appearance: none` (CSS Basic UI 4 7.2), the initial value, which HTML's

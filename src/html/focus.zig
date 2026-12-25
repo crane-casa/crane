@@ -233,15 +233,15 @@ pub fn isInertNode(node: *Instance) bool {
     return isInert(node);
 }
 
-/// CSS UI 4 §6.3 adds target computed inertness after HTML's own rule.
+/// CSS UI 4 §6.3 adds target computed inertness after HTML's own rule, and CSS
+/// Display 4 §2.9 that of an element which only an effect shows any more.
 /// A modal's authoritative host escape does not bypass its own CSS value.
 fn isInert(node: *Instance) bool {
     if (isHostInert(node)) return true;
     if (!isElement(node)) return false;
     const style_hold = (dom.style.engine.computedStyle(node, null) catch null) orelse return false;
     defer style_hold.release();
-    const style = style_hold.style;
-    return style.keyword(.interactivity) == .inert;
+    return dom.style.engine.isInertByStyle(node, style_hold.style);
 }
 
 /// Which of the elements at one point are inert, asked one after the other from
@@ -258,7 +258,7 @@ pub const InertWalk = struct {
         self.clear = element;
         const style_hold = (dom.style.engine.computedStyle(element, null) catch null) orelse return false;
         defer style_hold.release();
-        return style_hold.style.keyword(.interactivity) == .inert;
+        return dom.style.engine.isInertByStyle(element, style_hold.style);
     }
 
     fn reached(self: *const InertWalk, element: *Instance) bool {
@@ -1019,7 +1019,7 @@ fn imageShowsArea(area: *Instance, image: *Instance, map: *Instance) bool {
     const style_hold = (dom.style.engine.computedStyle(image, null) catch null) orelse return false;
     defer style_hold.release();
     const style = style_hold.style;
-    return style.keyword(.visibility) == .visible and style.keyword(.interactivity) != .inert;
+    return style.keyword(.visibility) == .visible and !dom.style.engine.isInertByStyle(image, style);
 }
 
 /// HTML "get the focusable area" for `focus_target`, an element that is not

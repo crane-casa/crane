@@ -964,6 +964,9 @@ pub const StyleEngine = struct {
         /// Debug builds (GitHub #1043): the styles that took a custom property's
         /// new value and were not resolved for it (custom_carry.zig).
         carried_styles: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
+        /// Debug builds (GitHub #1523): the resolutions of an element with `display: none` that has an effect
+        /// on its `display`, whose cascade with it says whether it is shown (`shownByEffects`).
+        displays_moved: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (GitHub #847): the style recalculations that reads
         /// began for a script (script_timing.beginForcedStyleRecalculation) -
         /// void in every other build. A test reads it
@@ -4930,7 +4933,7 @@ const LineageState = struct {
     parent_volatile: bool,
     parent_serial: u32,
     parent_base_serial: u32,
-    parent_rendered: bool,
+    parent_rendered: element_style.Rendered,
     parent_state: ?*ElementStyle,
     /// It is a size container, or in one, where a style of the document asks how
     /// large those are: for a script's reads (`LoneRun`), a walk's have them laid
@@ -5402,7 +5405,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
     var parent_volatile = false;
     var parent_serial: u32 = 0;
     var parent_base_serial: u32 = 0;
-    var parent_rendered = true;
+    var parent_rendered: element_style.Rendered = .yes;
     // The style state of the lineage element above (the flat-tree parent),
     // whose child_explicit_inheritance a child's `inherit` sets.
     var parent_state: ?*ElementStyle = null;
@@ -5522,6 +5525,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             const event = styleChangeEvent(if (state.cached) |*c| c else null, res.key, is_focused_now, parent_base_serial, parent_volatile);
             const resolved = try resolveOne(&res, e, entry.node, state, null, parent_style, has_root and i == lineage.items.len - 1, &reads, .{
                 .event = event,
+                .was_rendered = if (state.cached) |*c| c.rendered != .no else false,
                 .parent_rendered = parent_rendered,
                 .parent_after_change = parent_after_change,
                 .generation = &generation,
@@ -5590,11 +5594,11 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             // (One that is not displayed, and was not, has no box. One that never
             // had a style never had a box, and below an element that is shown now,
             // and was not, it gets its own with that one's.)
-            const was_shown = if (state.cached) |*old| old.rendered else false;
-            const alone = told_alone and laid_out and (was_shown or resolved.rendered and !(state.cached == null and cameAbove(reader.?)));
-            came = told_alone and !was_shown and resolved.rendered;
+            const was_shown = if (state.cached) |*old| old.rendered != .no else false;
+            const alone = told_alone and laid_out and (was_shown or resolved.rendered != .no and !(state.cached == null and cameAbove(reader.?)));
+            came = told_alone and !was_shown and resolved.rendered != .no;
             const layout_was = state.layout;
-            if (laid_out and !layout_same) noteCounted(engine, entry.node, if (state.cached) |*old| old.style else null, resolved.style, if (state.cached) |*old| old.rendered != resolved.rendered or old.generated != res.generated else false);
+            if (laid_out and !layout_same) noteCounted(engine, entry.node, if (state.cached) |*old| old.style else null, resolved.style, if (state.cached) |*old| was_shown != (resolved.rendered != .no) or old.generated != res.generated else false);
             // The images and fonts that it uses are looked for at the next
             // rendering turn, unless it is the style that it was, to itself and
             // to what inherits from it. Contents that it skipped and shows now
@@ -6296,10 +6300,11 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
     const event = styleChangeEvent(previous, res.key, false, own.base_serial, own.@"volatile");
     // What is asked of it after the resolution, during which the list it is
     // in can grow.
-    const had: ?struct { style: *const ComputedStyle, base_serial: u32, rendered: bool } = if (previous) |c| .{ .style = c.style, .base_serial = c.base_serial, .rendered = c.rendered } else null;
+    const had: ?struct { style: *const ComputedStyle, base_serial: u32, rendered: element_style.Rendered } = if (previous) |c| .{ .style = c.style, .base_serial = c.base_serial, .rendered = c.rendered } else null;
     const resolved = try resolveOne(res, element, node, state, p, own.style, false, &reads, .{
         .event = event,
-        .parent_rendered = own.rendered and exists,
+        .was_rendered = if (had) |prev| prev.rendered != .no else false,
+        .parent_rendered = if (exists) own.rendered else .no,
         .parent_after_change = own.base orelse own.style,
         .generation = generation,
     });
@@ -6469,6 +6474,26 @@ fn isSelectButton(select: *runtime.Instance, child: *NodeBase) bool {
     return false;
 }
 
+/// Whether the picker of `select`, which is closed, is there all the same, since a
+/// transition of its `display` runs (`shownByEffects`).
+pub fn pickerLeaves(select: *runtime.Instance) bool {
+    if (selectKind(select) != .drop_down) return false;
+    _ = (resolvedStyle(select, "picker") catch null) orelse return false;
+    const picker = element_style.existingOf(select).?.pseudoCached("picker") orelse return false;
+    return picker.cached.rendered == .by_effects;
+}
+
+/// Whether `child`, whose flat-tree parent is `parent`, is in the picker of a select
+/// that is not displayed: the select popover (HTML 15.5.16), `display: none` until
+/// it is shown. (`child` inherits from the picker's style, which is as current as
+/// its own.)
+fn inHiddenPicker(parent: *runtime.Instance, child: *NodeBase) bool {
+    if (selectKind(parent) != .drop_down or isSelectButton(parent, child)) return false;
+    const state = element_style.existingOf(parent) orelse return false;
+    const picker = state.pseudoCached("picker") orelse return false;
+    return picker.cached.style.display().box == .none;
+}
+
 /// What base appearance the element or pseudo-element can have
 /// (css.cascade.AppearanceSupport): a select, and a drop-down select's
 /// ::picker(select).
@@ -6519,9 +6544,11 @@ const StyleChange = struct {
     /// animation style change (CSSAnimations::CalculateTransitionUpdate,
     /// `animation_style_recalc`).
     event: ?Event,
-    /// The flat-tree parent was being rendered (no `display: none` up the
-    /// lineage).
-    parent_rendered: bool,
+    /// It was being rendered when it was resolved last.
+    was_rendered: bool,
+    /// The flat-tree parent is being rendered (no `display: none` up the
+    /// lineage, or one that an effect shows).
+    parent_rendered: element_style.Rendered,
     /// The flat-tree parent's after-change style - its base style - which
     /// the starting style inherits from (CSS Transitions 2 3.3); null at
     /// the root.
@@ -6550,7 +6577,7 @@ fn styleChangeEvent(cached: ?*const element_style.Cached, key: Key, is_focused_n
 const Resolved = struct {
     style: *ComputedStyle,
     base: ?*ComputedStyle,
-    rendered: bool,
+    rendered: element_style.Rendered,
     /// A transition started or was canceled: the effects moved.
     transitions_changed: bool,
 };
@@ -6710,10 +6737,18 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
     // It is no style of the element's, and begins nothing.
     if (res.unsized) return error.Unsized;
     if (base.get(.animation_name) == .animation_list) res.engine.noteAnimationNames(base);
-    // Nothing runs in a ::before, an ::after or a ::marker that has no box (`generatedPseudosOf`).
-    const rendered = change.parent_rendered and base.display().box != .none and if (pseudo) |name| !isGeneratedPseudo(name) or hasGeneratedBox(name, base, parent) else true;
     var transitions_changed = false;
-    if (change.event) |event| {
+    const rendered: element_style.Rendered = blk: {
+        if (change.parent_rendered == .no) break :blk .no;
+        // Nothing runs in a ::before, an ::after or a ::marker that has no box (`generatedPseudosOf`).
+        if (pseudo) |name| if (isGeneratedPseudo(name) and !hasGeneratedBox(name, base, parent)) break :blk .no;
+        if (base.display().box != .none) break :blk change.parent_rendered;
+        break :blk if (try shownByEffects(res, element, node, pseudo, ctx, base, change, &transitions_changed)) .by_effects else .no;
+    };
+    // An effect on a `display`, its own or that of one above it, shows and hides it at a
+    // frame's time, which no style change says: what runs ends then, and what is shown is
+    // shown for the first time.
+    if (change.event orelse if ((rendered == .no) == change.was_rendered) StyleChange.Event{ .before = null } else null) |event| {
         // CSS Transitions 2 3.3: "If an element does not have a
         // before-change style for a given style change event, the starting
         // style is used instead of the before-change style to compare with
@@ -6721,7 +6756,7 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
         // of a container as well, and so is made before anything begins.
         var starting: ?*ComputedStyle = null;
         defer if (starting) |style| style.destroy();
-        if (event.before == null and rendered) {
+        if (event.before == null and rendered != .no) {
             starting = try startingStyle(res, element, node, state, pseudo, ctx, change.parent_after_change);
             if (res.unsized) return error.Unsized;
         }
@@ -6731,14 +6766,14 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
         var lookup: KeyframesLookup = .{ .res = res, .node = node };
         transitions_changed = animations.css_animations.styleChangeEvent(element, pseudo, .{
             .after = base,
-            .rendered = rendered,
-            .keyframes = .{ .context = &lookup, .find = KeyframesLookup.find },
+            .rendered = rendered != .no,
+            .keyframes = lookup.keyframes(),
             .generation = res.engine.rulesEpoch(),
-        });
+        }) or transitions_changed;
         transitions_changed = animations.css_transitions.styleChangeEvent(element, pseudo, .{
             .before = event.before orelse starting,
             .after = base,
-            .rendered = rendered,
+            .rendered = rendered != .no,
             .generation = change.generation,
         }) or transitions_changed;
     }
@@ -6758,6 +6793,40 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
         }
     }
     return .{ .style = base, .base = null, .rendered = rendered, .transitions_changed = transitions_changed };
+}
+
+/// Whether `element`, or its pseudo-element, whose `display` is `none` in `base`, its style without
+/// effects, is rendered all the same: an effect on its `display` shows it, a transition from
+/// what it was, which begins here if this is the event that hides it, or an animation. CSS Display 4
+/// 2.9: "during interpolation between none and any other display value, p values between 0 and 1 map
+/// to the non-none value"; and CSS Animations 2 2.1 ends what runs on an element when its `display` is
+/// `none` with its effects and without them.
+///
+/// The browsers begin all of the event's transitions, look what `display` came to and end them again
+/// (Blink's Element::RecalcOwnStyle, Gecko's AnimationUtils::ShouldTerminateAnimationsForDisplayNone,
+/// WebKit's TreeResolver::createAnimatedElementUpdate); here `display` goes first, so that nothing begins that
+/// would have to end at once. An element that is hidden with nothing on its `display`, as nearly all are,
+/// costs no cascade.
+fn shownByEffects(res: *Resolution, element: *runtime.Instance, node: *NodeBase, pseudo: ?[]const u8, ctx: css.cascade.Context, base: *const ComputedStyle, change: StyleChange, changed: *bool) ResolveError!bool {
+    if (change.event) |event| if (event.before) |before| {
+        var lookup: KeyframesLookup = .{ .res = res, .node = node };
+        const keyframes = lookup.keyframes();
+        if (animations.css_animations.movesDisplay(base, keyframes)) changed.* = animations.css_animations.styleChangeEvent(element, pseudo, .{
+            .after = base,
+            .rendered = true,
+            .keyframes = keyframes,
+            .generation = res.engine.rulesEpoch(),
+        });
+        changed.* = animations.css_transitions.displayChangeEvent(element, pseudo, .{ .before = before, .after = base, .rendered = true, .generation = change.generation }) or changed.*;
+    };
+    if (animationComponent(res, element, pseudo) == 0 or !animations.effect_stack.movesDisplay(element, pseudo, base)) return false;
+    if (builtin.mode == .debug) if (res.engine.rare) |rare| {
+        rare.displays_moved += 1;
+    };
+    const style = (try resolveAnimated(res, element, pseudo, ctx, base)) orelse return false;
+    defer style.destroy();
+    if (res.unsized) return error.Unsized;
+    return style.display().box != .none;
 }
 
 /// Which custom properties a transition moves in `style`, just made, its cascade does
@@ -7028,6 +7097,10 @@ fn missCheck(ctx: css.cascade.Context, matched: []const Matched, style: *const C
 const KeyframesLookup = struct {
     res: *Resolution,
     node: *NodeBase,
+
+    fn keyframes(self: *KeyframesLookup) animations.css_animations.Keyframes {
+        return .{ .context = self, .find = find };
+    }
 
     fn find(context: *anyopaque, declaring_scope: u64, name: []const u8) ?animations.css_animations.Keyframes.Found {
         const self: *KeyframesLookup = @ptrCast(@alignCast(context));
@@ -7934,7 +8007,7 @@ fn generatedPseudosWith(element: *runtime.Instance, outside_markers: bool, faile
 fn generatedPseudosOf(element: *runtime.Instance, style: *const ComputedStyle, outside_markers: bool, reader: ?*TreeStyleReader, failed: ?*bool) GeneratedPseudos {
     const state = element_style.existingOf(element) orelse return .{};
     const cached = state.cached orelse return .{};
-    if (!cached.rendered) return .{};
+    if (cached.rendered == .no) return .{};
     const display = style.display();
     if (display.box == .none) return .{};
     var out: GeneratedPseudos = .{};
@@ -10028,12 +10101,14 @@ fn isShownForTest(node: *NodeBase) bool {
     while (true) {
         if (isSkippedContent(at)) return false;
         var slotted = false;
+        const below = at;
         at = switch (flatParent(at, &slotted)) {
             .root => return true,
             .none => return false,
             .element => |parent| parent,
         };
-        if (element_style.existingOfNode(at)) |state| if (state.cached) |cached| if (!cached.rendered) return false;
+        if (inHiddenPicker(instanceOf(at) orelse return false, below)) return false;
+        if (element_style.existingOfNode(at)) |state| if (state.cached) |cached| if (cached.rendered == .no) return false;
     }
 }
 
@@ -10261,7 +10336,7 @@ fn isKnownRendered(element: *runtime.Instance, comptime as: enum { focus, frame 
             if (below.parent_serial != cached.serial) return false;
             if (@import("content_visibility.zig").contentsSkipped(e, cached.style)) return false;
         } else switch (as) {
-            .focus => if (!takesFocus(cached.style)) return false,
+            .focus => if (!takesFocus(e, cached.style)) return false,
             .frame => if (cached.style.display().box == .contents) return false,
         }
         if (cached.style.display().box == .none) return false;
@@ -10272,6 +10347,7 @@ fn isKnownRendered(element: *runtime.Instance, comptime as: enum { focus, frame 
             .none => return false,
             .element => |parent| {
                 if (details_contents.skips(parent, current)) return false;
+                if (inHiddenPicker(instanceOf(parent) orelse return false, current)) return false;
                 current = parent;
             },
         }
@@ -10494,7 +10570,7 @@ fn collectMarked(allocator: Allocator, from: *NodeBase, inclusive: bool, out: *s
                 try out.append(allocator, node);
                 continue;
             }
-            if (!walk.descendants or (walk.below_hidden and !state.cached.?.rendered)) continue;
+            if (!walk.descendants or (walk.below_hidden and state.cached.?.rendered == .no)) continue;
         } else if (node.node_type != NodeBase.DOCUMENT_NODE and !isShadowRoot(node)) continue;
         try pushMarked(general, &stack, node);
     }
@@ -10698,7 +10774,7 @@ const UpdateWalk = struct {
         // say that what is below it was noted.
         var noted = false;
         if (element_style.existingOf(element)) |state| {
-            noted = state.walk.below_hidden and if (state.cached) |*cached| !cached.rendered else false;
+            noted = state.walk.below_hidden and if (state.cached) |*cached| cached.rendered == .no else false;
             state.walk = state.walk.updated();
         }
         if (self.reader) |reader| reader.at = node;
@@ -10713,8 +10789,8 @@ const UpdateWalk = struct {
         if (self.generated == null) self.generated = generatedPseudoRules(node);
         const state = element_style.existingOf(element) orelse return .{};
         const cached = if (state.cached) |*cached| cached.* else return .{};
-        if (cached.rendered or !noted) try self.updatePseudos(node, element, state);
-        if (cached.rendered) return .{ .@"volatile" = cached.@"volatile" };
+        if (cached.rendered != .no or !noted) try self.updatePseudos(node, element, state);
+        if (cached.rendered != .no) return .{ .@"volatile" = cached.@"volatile" };
         if (!noted) try self.hideBelow(node);
         state.walk.below_hidden = true;
         return .{ .@"volatile" = cached.@"volatile", .below = if (noted) .still_hidden else .hidden };
@@ -11103,10 +11179,22 @@ fn renderedInFlatTree(selection: ?*ResourceSelection, element: *runtime.Instance
     return renderedInFlatTreeWith(selection, null, element, asks);
 }
 
-/// Whether `style`, a rendered element's own, lets it have the focus. (Both
-/// values are inherited, so its ancestors have no say of their own.)
-fn takesFocus(style: *const ComputedStyle) bool {
-    return style.keyword(.interactivity) != .inert and style.keyword(.visibility) == .visible;
+/// Whether `style`, which `element`, a rendered one, has, lets it have the focus. (All of
+/// this is inherited, so its ancestors have no say of their own.)
+fn takesFocus(element: *runtime.Instance, style: *const ComputedStyle) bool {
+    return !isInertByStyle(element, style) and style.keyword(.visibility) == .visible;
+}
+
+/// Whether `style`, which `element` has now, makes it inert: by its `interactivity`
+/// (CSS UI 4 6.3), or since an effect on its `display`, or on that of one above it, is all
+/// that shows it: "the element is inert as long as its display value would compute to
+/// none when ignoring the Transitions and Animations cascade origins" (CSS Display 4
+/// 2.9; Blink's StyleResolver does the same, Chrome 160). So nobody presses or reads what
+/// fades out.
+pub fn isInertByStyle(element: *runtime.Instance, style: *const ComputedStyle) bool {
+    if (style.keyword(.interactivity) == .inert) return true;
+    const state = element_style.existingOf(element) orelse return false;
+    return if (state.cached) |*cached| cached.rendered == .by_effects else false;
 }
 
 /// renderedInFlatTree, the element's style read through `reader` when one
@@ -11128,7 +11216,7 @@ fn renderedInFlatTreeWith(selection: ?*ResourceSelection, reader: ?*TreeStyleRea
     // explicit auto can restore CSS interaction, but not HTML inertness.
     // Chrome's extra propagation anticipates unmerged WHATWG/html#10956
     // (crbug.com/413291835); the current text and WPT require this rule.
-    if (asks.focus and !takesFocus(style)) return false;
+    if (asks.focus and !takesFocus(element, style)) return false;
     const rendered = if (ResourceSelection.sharing(selection)) |shared| try sharedLineage(shared, node) else try ancestorsRendered(selection, node, asks.skipped);
     return rendered and (asks.in_document or try frameRendered(view, asks.skipped));
 }
@@ -11191,9 +11279,9 @@ fn ancestorsRendered(selection: ?*ResourceSelection, node: *NodeBase, comptime s
             .none => return false,
             .element => |p| {
                 if (skipped == .hidden and details_contents.skips(p, current)) return false;
+                const e = instanceOf(p) orelse return false;
+                if (showsResource(e) or inHiddenPicker(e, current)) return false;
                 current = p;
-                const e = instanceOf(current) orelse return false;
-                if (showsResource(e)) return false;
                 ResourceSelection.noteRead(selection);
                 const st = element_style.existingOf(e) orelse return false;
                 const c = st.cached orelse return false;
@@ -11304,7 +11392,10 @@ fn sharedOrigin(selection: *ResourceSelection, node: *NodeBase) Error!bool {
         switch (flatParent(current, &slotted)) {
             .root => break true,
             .none => break false,
-            .element => |parent| current = parent,
+            .element => |parent| {
+                if (inHiddenPicker(instanceOf(parent) orelse break false, current)) break false;
+                current = parent;
+            },
         }
     };
     return selection.settle(&selection.origin, answer);
@@ -11326,7 +11417,7 @@ fn sharedLineage(selection: *ResourceSelection, node: *NodeBase) Error!bool {
             .element => |parent| {
                 if (details_contents.skips(parent, current)) break false;
                 const e = instanceOf(parent) orelse break false;
-                if (showsResource(e)) break false;
+                if (showsResource(e) or inHiddenPicker(e, current)) break false;
                 ResourceSelection.noteRead(selection);
                 const st = element_style.existingOf(e) orelse break false;
                 const c = st.cached orelse break false;
@@ -11378,7 +11469,10 @@ pub fn isCssImageResourceOriginIn(selection: ?*ResourceSelection, element: *runt
         switch (flatParent(current, &slotted)) {
             .root => return true,
             .none => return false,
-            .element => |parent| current = parent,
+            .element => |parent| {
+                if (inHiddenPicker(instanceOf(parent) orelse return false, current)) return false;
+                current = parent;
+            },
         }
     }
 }

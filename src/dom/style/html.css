@@ -764,6 +764,14 @@ select:not(:-internal-list-box)::picker(select) {
  self-block-start span-self-inline-start;
 }
 
+/* The picker is the "select popover", which is displayed only while it is shown
+ * (15.3.3: `[popover]:not(:popover-open):not(dialog[open])`): each time it is,
+ * what is in it is shown for the first time. (Native appearance has no such
+ * popover.) */
+select:not(:-internal-list-box):not(:open)::picker(select) {
+ display: -internal-auto-base(revert-rule, none);
+}
+
 select:not(:-internal-list-box)::picker-icon {
  content: -internal-auto-base(revert-rule, counter(fake-counter-name, disclosure-open));
  display: block;

@@ -52,6 +52,7 @@ const script =
     \\    open(e); await frames(); row('opened', say(e));
     \\    e.getAnimations({ subtree: true }).forEach((a) => a.finish()); await frames(); told();
     \\    close(e); row('closing, at once', say(e)); await frames(); row('closing', say(e));
+    \\    e.getAnimations().forEach((a) => { a.currentTime = 99000; }); row('almost gone', getComputedStyle(e).display + ' ' + getComputedStyle(e).opacity); e.getAnimations().forEach((a) => { a.currentTime = 10; });
     \\    const c = e.querySelector('button'); c.focus();
     \\    row('inert', [document.activeElement === c, e.contains(document.elementFromPoint(50, 50)), e.checkVisibility(), e.getClientRects().length].join(' '));
     \\    open(e); await frames(); row('turned round', say(e) + ' ' + e.getAnimations().map((a) => a.transitionProperty).join());
@@ -69,6 +70,7 @@ const script =
     \\    document.getAnimations().forEach((a) => { a.currentTime = 100000; }); await frames(); row('the shorter ends', say(e) + ' ' + document.getAnimations().length);
     \\    // Two frames in which it is closed and opened again.
     \\    e.style.transition = ''; open(e); await frames(); e.getAnimations({ subtree: true }).forEach((a) => a.finish()); await frames(); told(); close(e); open(e); await frames(); if (kind === 'popover' || kind === 'class') row('closed and opened at once', say(e) + ' ' + document.getAnimations().length);
+    \\    document.getAnimations().forEach((a) => a.cancel()); await frames(); told();
     \\  }
     \\  for (const name of ['k', 'j']) {
     \\    const e = make(`<div popover id=e class=${name}><b id=b class=turns>b</b></div>`), row = (what, value) => out.push(`${name}: ${what}: ${value}`); await frames();
@@ -92,6 +94,7 @@ const expected =
     \\popover: opened: block 1 50px rgb(0, 0, 0) [run e margin-left]
     \\popover: closing, at once: block 0.5 0px rgb(100, 0, 0) []
     \\popover: closing: block 0.5 0px rgb(100, 0, 0) [run b color, run e display, run e opacity]
+    \\popover: almost gone: block 0
     \\popover: inert: false false true 1
     \\popover: turned round: block 0.75 0px rgb(50, 0, 0) [cancel b color, cancel e display, cancel e opacity, run b color, run e opacity] opacity
     \\popover: no more inert: true true
@@ -106,6 +109,7 @@ const expected =
     \\modal: opened: block 1 50px rgb(0, 0, 0) [run e margin-left]
     \\modal: closing, at once: block 0.5 0px rgb(100, 0, 0) []
     \\modal: closing: block 0.5 0px rgb(100, 0, 0) [run b color, run e display, run e opacity]
+    \\modal: almost gone: block 0
     \\modal: inert: false false true 1
     \\modal: turned round: block 0.75 0px rgb(50, 0, 0) [cancel b color, cancel e display, cancel e opacity, run b color, run e opacity] opacity
     \\modal: no more inert: true true
@@ -115,10 +119,11 @@ const expected =
     \\modal: back: none 0 0px rgb(200, 0, 0) [] 0
     \\modal: normal: none 0 0px rgb(200, 0, 0) [] 0
     \\modal: the shorter ends: none 0 0px rgb(200, 0, 0) [cancel e opacity, end b color, end e display] 0
-    \\dialog: closed: none 0 0px rgb(200, 0, 0) [cancel b color, cancel e opacity]
+    \\dialog: closed: none 0 0px rgb(200, 0, 0) []
     \\dialog: opened: block 1 50px rgb(0, 0, 0) [run e margin-left]
     \\dialog: closing, at once: block 0.5 0px rgb(100, 0, 0) []
     \\dialog: closing: block 0.5 0px rgb(100, 0, 0) [run b color, run e display, run e opacity]
+    \\dialog: almost gone: block 0
     \\dialog: inert: false false true 1
     \\dialog: turned round: block 0.75 0px rgb(50, 0, 0) [cancel b color, cancel e display, cancel e opacity, run b color, run e opacity] opacity
     \\dialog: no more inert: true true
@@ -128,10 +133,11 @@ const expected =
     \\dialog: back: none 0 0px rgb(200, 0, 0) [] 0
     \\dialog: normal: none 0 0px rgb(200, 0, 0) [] 0
     \\dialog: the shorter ends: none 0 0px rgb(200, 0, 0) [cancel e opacity, end b color, end e display] 0
-    \\class: closed: none 0 0px rgb(200, 0, 0) [cancel b color, cancel e opacity]
+    \\class: closed: none 0 0px rgb(200, 0, 0) []
     \\class: opened: block 1 50px rgb(0, 0, 0) [run e margin-left]
     \\class: closing, at once: block 0.5 0px rgb(100, 0, 0) []
     \\class: closing: block 0.5 0px rgb(100, 0, 0) [run b color, run e display, run e opacity]
+    \\class: almost gone: block 0
     \\class: inert: false false true 1
     \\class: turned round: block 0.75 0px rgb(50, 0, 0) [cancel b color, cancel e display, cancel e opacity, run b color, run e opacity] opacity
     \\class: no more inert: true true
@@ -301,4 +307,39 @@ fn closes() !void {
 
 test "what a select's picker and its options do as it closes is seen until the picker's display has ended" {
     try helpers.onFreshThread(closes);
+}
+
+/// What `display: none` costs where nothing moves the `display`: not one more style is made to know that the element is hidden. Of a popover that
+/// fades out, one is, and none of the 300 elements in it.
+const counted = [_]struct { what: []const u8, script: []const u8, asked: usize = 0 }{
+    .{ .what = "a class hides 300 elements, whose opacity moves and which turn", .script = "main.className = 'off'" },
+    .{ .what = "and shows them", .script = "main.className = ''" },
+    .{ .what = "with a transition of every property", .script = "main.className = 'all'; document.body.offsetHeight; main.className = 'all off'" },
+    .{ .what = "that takes no discrete step", .script = "main.className = 'named'; document.body.offsetHeight; main.className = 'named off'" },
+    .{ .what = "a popover that is gone at once", .script = "e.showPopover(); document.body.offsetHeight; e.hidePopover()" },
+    .{ .what = "one that fades out", .script = "e.className = 'fades'; e.showPopover(); document.body.offsetHeight; e.hidePopover()", .asked = 1 },
+};
+
+fn costs() !void {
+    if (@import("builtin").mode != .debug) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\document.head.innerHTML = '<style>@keyframes turns { to { rotate: 1turn } } p { transition: opacity 100s; animation: turns 100s } .off p { display: none; opacity: 0 } .all p { transition: all 100s } .named p { transition: display 100s, opacity 100s }' +
+        \\  '#e { opacity: 0; transition: opacity 100s } #e:popover-open { opacity: 1 } #e.fades { transition: opacity 100s, display 100s allow-discrete }</style>';
+        \\document.body.innerHTML = '<main id=main>' + '<p>a <b>b</b>'.repeat(300) + '</main><div popover id=e>' + '<i>i</i>'.repeat(300) + '</div>'; document.body.offsetHeight;
+    );
+    const engine = @import("dom").style.engine.engineOf(page.browser.current_context.?.document_instance.?) orelse return error.NoStyleEngine;
+    for (counted) |row| {
+        errdefer std.debug.print("{s}\n", .{row.what});
+        const before = (engine.rare orelse return error.NoRareState).displays_moved;
+        const script_ = try std.fmt.allocPrint(testing.allocator, "{s}; document.body.offsetHeight;", .{row.script});
+        defer testing.allocator.free(script_);
+        try page.run(script_);
+        try testing.expectEqual(row.asked, engine.rare.?.displays_moved - before);
+    }
+}
+
+test "an element that is hidden costs no style more than before, but one whose display moves" {
+    try helpers.onFreshThread(costs);
 }

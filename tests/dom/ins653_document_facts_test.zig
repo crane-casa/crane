@@ -103,7 +103,7 @@ const ComputedStyle = @typeInfo(@FieldType(dom.style.element_style.Cached, "styl
 fn cacheStyle(element: Node) !*dom.style.ElementStyle {
     const state = dom.style.element_style.of(element) orelse return error.NoStyleState;
     const style = try ComputedStyle.initial(testing.allocator);
-    state.setCached(.{ .style = style, .key = .{ .tree_version = 1, .generation = 1, .singletons = @splat(0) }, .@"volatile" = false, .rendered = true });
+    state.setCached(.{ .style = style, .key = .{ .tree_version = 1, .generation = 1, .singletons = @splat(0) }, .@"volatile" = false, .rendered = .yes });
     return state;
 }
 
@@ -173,12 +173,12 @@ test "an element's style state marks the document, and a removed element's style
     const state = try cacheStyle(child);
     try testing.expect(bits(page.document).element_styles_seen);
     const inner_state = try cacheStyle(inner);
-    try testing.expect(state.cached.?.rendered and inner_state.cached.?.rendered);
+    for ([_]*dom.style.ElementStyle{ state, inner_state }) |its| try testing.expectEqual(.yes, its.cached.?.rendered);
     // The removed element's own, and a descendant's.
     try remove(page.html, child);
-    try testing.expect(!state.cached.?.rendered);
+    try testing.expectEqual(.no, state.cached.?.rendered);
     try remove(page.html, parent);
-    try testing.expect(!inner_state.cached.?.rendered);
+    try testing.expectEqual(.no, inner_state.cached.?.rendered);
     dom.node_creation.destroyUninserted(child);
     dom.node_creation.destroyUninserted(parent);
 }
