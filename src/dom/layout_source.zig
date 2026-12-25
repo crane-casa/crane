@@ -2824,7 +2824,10 @@ fn isNone(value: Value) bool {
 
 /// The family list up to the first generic family that every system has a font
 /// for, and that one (LayoutStyle.font_family, font_generic). One that a system
-/// may have none for is a name like any other.
+/// may have none for is a name like any other. A name that there is no room for
+/// any more is left out whole, and a shorter one behind it is not: a list that is
+/// longer than the room names fonts of its page first, one for each script, and
+/// then those that every system has.
 fn fontFamilies(value: Value, out: *LayoutStyle) void {
     out.font_family_len = 0;
     out.font_generic = .none;
@@ -2859,12 +2862,11 @@ fn fontFamilies(value: Value, out: *LayoutStyle) void {
             },
             .named => |named| named.name,
         };
-        if (len > 0 and len < out.font_family.len) {
-            out.font_family[len] = ',';
-            len += 1;
-        }
+        const comma = @intFromBool(len > 0);
+        if (len + comma + family.len > out.font_family.len) continue;
+        if (comma != 0) out.font_family[len] = ',';
+        len += comma;
         for (family) |c| {
-            if (len >= out.font_family.len) break;
             out.font_family[len] = std.ascii.toLower(c);
             len += 1;
         }

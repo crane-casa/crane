@@ -2174,12 +2174,12 @@ pub const LayoutStyle = extern struct {
     /// the list has none of these - the user agent's default font then).
     font_generic: LayoutGenericFamily = .none,
     /// The list's families before that one, ASCII-lowercased and comma-separated
-    /// (truncated to the buffer: of the lists on 43 much visited sites a third is
-    /// longer than 64 bytes, and none longer than 128): which of them is available
-    /// is the renderer's to decide. The other generic families are among them by
-    /// their names (`ui-sans-serif`, `cursive`): one without a font "must be
-    /// treated as not matching anything", and the next family counts (CSS Fonts 4
-    /// 2.1.3).
+    /// (a name that has no room is left out: of the lists on 43 much visited sites
+    /// a third is longer than 64 bytes, and those of one of them are longer than
+    /// 128): which of them is available is the renderer's to decide. The other
+    /// generic families are among them by their names (`ui-sans-serif`,
+    /// `cursive`): one without a font "must be treated as not matching anything",
+    /// and the next family counts (CSS Fonts 4 2.1.3).
     font_family: [128]u8 = @splat(0),
     font_family_len: u8 = 0,
     font_italic: bool = false,
