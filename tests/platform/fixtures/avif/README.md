@@ -6,7 +6,11 @@ transparency the pixels that a 2D canvas reads, of one with it the pixels of `Im
 `premultiplyAlpha: "none"`, which no premultiplication has rounded, turned as the picture is (an `ImageDecoder`
 does not turn them; the canvas's opacity says how they lie). `chrome-answers.txt` is what an `<img>` of that Chrome
 says of seven of them, cut at every length and with each byte damaged
-(`tests/platform/img171_picture_checks.zig` reads it).
+(`tests/platform/img171_picture_checks.zig` reads it). One of its 19,222 answers is Crane's: `no-colors.avif` with the
+highest bit of byte 116 turned, whose picture seems to begin 128 bytes later and to end after the file. Of a file with
+no word on its colours Chrome looks for the AV1 data's own, further and further into them while it does not find them,
+and here comes to the end of the file: an `error` event. Crane asks for the first 64 bytes and lets the decoder look, so
+the picture has its size and nothing drawn, as every other one whose data are damaged.
 
 The pictures, 8 bits a sample (`clamp` is to 0..255 and drops the fraction). `soft`, `soft-alpha`, `large` and `one`
 are those of [the WebP fixtures](../webp/README.md); the others:

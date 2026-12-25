@@ -2515,10 +2515,10 @@ test "Accept: Chrome 157's strings when every image format decodes" {
 }
 
 test "Accept: only the image formats this build decodes, and never signed exchanges" {
-    // The kit's decoders today: PNG and APNG, BMP, GIF, JPEG, WebP, SVG - no JPEG XL or AVIF.
-    const kit: ImageFormats = .{ .webp = true, .apng = true, .svg = true };
-    try std.testing.expectEqualStrings("text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8", acceptFor(.document, false, kit));
-    try std.testing.expectEqualStrings("image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8", acceptFor(.image, false, kit));
+    // The kit's decoders today: PNG and APNG, BMP, GIF, JPEG, WebP, AVIF, SVG - no JPEG XL.
+    const kit: ImageFormats = .{ .avif = true, .webp = true, .apng = true, .svg = true };
+    try std.testing.expectEqualStrings("text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8", acceptFor(.document, false, kit));
+    try std.testing.expectEqualStrings("image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8", acceptFor(.image, false, kit));
     try std.testing.expectEqualStrings("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", acceptFor(.document, false, .{}));
     try std.testing.expectEqualStrings("image/*,*/*;q=0.8", acceptFor(.image, false, .{}));
 }

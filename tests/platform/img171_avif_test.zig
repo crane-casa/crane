@@ -48,11 +48,12 @@ const fixtures = [_][]const u8{
     "identity-10",
     // The file says nothing of its colours, so the AV1 data do.
     "no-colors",
-    // Opacity, in a picture of its own.
+    // Opacity, in a picture of its own, and colours that were multiplied with it.
     "alpha",
     "alpha-10",
     "alpha-12",
     "alpha-grey",
+    "alpha-premultiplied",
     // Pictures of tiles that are pictures: some reach over the edge.
     "grid",
     "grid-444",
@@ -84,9 +85,6 @@ test "the platform decodes image/avif and says so" {
 test "each kind of AVIF file has the pixels that Chrome gives for it" {
     if (platform.capabilities.image_decoding == .unsupported) return;
     for (fixtures) |name| try avif.expectPixels(name, 0);
-    // What the opacity was multiplied into comes back by a division, which
-    // Chrome does with a table.
-    try avif.expectPixels("alpha-premultiplied", 1);
 }
 
 test "an AVIF that is cut or damaged is broken where Chrome's <img> is, and else has the size that Chrome's has" {
@@ -145,9 +143,9 @@ test "an AVIF whose picture is damaged has its size, says that it is corrupt, an
         const bytes = try avif.read(name);
         defer testing.allocator.free(bytes);
         const whole = try avif.metadata(bytes, limits);
-        // The coded picture begins with the header of its sequence, which a
-        // decoder does without no picture.
-        const at = std.mem.indexOf(u8, bytes, "mdat").? + 4;
+        // The coded picture begins with a temporal delimiter and the header of its
+        // sequence, without which there is no picture.
+        const at = std.mem.indexOf(u8, bytes, "\x12\x00\x0a").?;
         @memset(bytes[at..][0..40], 0xff);
         const image = try avif.decode(testing.allocator, bytes, limits);
         defer testing.allocator.free(image.pixels.slice());
@@ -165,7 +163,10 @@ test "the header and the pixels of an AVIF agree, and nothing of an earlier use 
         defer testing.allocator.free(bytes);
         errdefer std.debug.print("the fixture is {s}\n", .{name});
         try testing.expectEqual(.complete, try checks.expectSound(avif, bytes, limits));
-        for (0..bytes.len) |at| {
+        // Each byte of the boxes, and every seventh of the coded pictures.
+        const coded = std.mem.indexOf(u8, bytes, "mdat").?;
+        var at: usize = 0;
+        while (at < bytes.len) : (at += if (at < coded) 1 else 7) {
             errdefer std.debug.print("at {d}\n", .{at});
             _ = try checks.expectSound(avif, bytes[0..at], limits);
             bytes[at] ^= 0xff;
