@@ -2619,6 +2619,29 @@ test "what moves into a size container has its new style there, and not in the p
     try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
 }
 
+test "what moves into a new element of its level, in a document with a size container, has there what was said of what is in it before (GitHub #1366)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    _ = try f.tree.element(body, "div", sizeContainer(300));
+    const around = try f.tree.element(body, "div", test_tree.block());
+    const mover = try f.tree.element(around, "div", test_tree.block());
+    const inner = try f.tree.element(mover, "div", sized(test_tree.block(), null, 10));
+    try f.start();
+    try f.expectWhole();
+    f.tree.at(inner).style.height = LayoutLength.fixed(30);
+    f.restyled(inner);
+    f.tree.remove(mover);
+    f.removed(around, mover);
+    const wrapper = try f.tree.element(around, "div", test_tree.block());
+    f.inserted(around, wrapper);
+    try f.tree.insertBefore(wrapper, mover, 0);
+    f.inserted(wrapper, mover);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 30), (try f.rect(wrapper)).height);
+    try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
+}
+
 test "a details element that was display: contents elsewhere and is in a select now: what leaves it has the select's labels measured again (GitHub #1050)" {
     var f = try Fixture.init();
     defer f.deinit();

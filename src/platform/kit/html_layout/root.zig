@@ -135,6 +135,9 @@ pub const DocumentLayout = struct {
     /// Some child list changed, or what a slot is assigned, for all the rounds of the
     /// pass: a box that a node left may stand until a report of a later one is read.
     lists_moved: bool = false,
+    /// What a node left in another place is of no use any more, for all the rounds of the
+    /// pass (incremental.zig `stands`).
+    leaves_none: bool = false,
     /// The pass makes the boxes of what is in a size container, from the source
     /// as it is: what that reports of the styles that it computes for it is known.
     reading_contents: bool = false,
@@ -668,6 +671,7 @@ pub const Layout = struct {
         doc.reports_overflowed = false;
         doc.children_planned = false;
         doc.lists_moved = false;
+        doc.leaves_none = false;
     }
 
     /// Whether the pass of `doc` has had more `rounds` than it can need, each
