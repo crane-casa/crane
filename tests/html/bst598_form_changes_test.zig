@@ -78,7 +78,8 @@ const with_states = [_]Step{
 
 const states = "input:invalid { color: rgb(1, 0, 0) } .was-validated :valid ~ .msg { color: rgb(2, 0, 0) } form:invalid { top: 1px } button:default { left: 1px } input:indeterminate { top: 2px }";
 
-fn count(page: helpers.Page, steps: []const Step) !void {
+/// Whether each step stays within what it reaches.
+fn count(page: helpers.Page, steps: []const Step) !bool {
     var failed = false;
     for (steps) |step| {
         errdefer std.debug.print("{s}\n", .{step.what});
@@ -92,10 +93,11 @@ fn count(page: helpers.Page, steps: []const Step) !void {
         if (styles > 60 or layouts != 0) std.debug.print("{s}: {d} styles of 1,200 elements, {d} layouts of the whole page\n", .{ step.what, styles, layouts });
         failed = failed or styles > 60 or layouts != 0;
     }
-    try std.testing.expect(!failed);
+    return !failed;
 }
 
 fn counted() !void {
+    var held = true;
     for ([_][]const u8{ "", states }, [_][]const Step{ &plain, &with_states }) |rules, steps| {
         const page = try helpers.Page.open();
         defer page.close();
@@ -111,8 +113,9 @@ fn counted() !void {
             \\globalThis.put = (text) => { own = document.createElement('div'); own.innerHTML = text; $('box').append(own); };
             \\globalThis.readAll = () => { for (const e of [...document.querySelectorAll('*'), ...slot.querySelectorAll('*'), slot]) getComputedStyle(e).color; document.body.offsetHeight; }; readAll();
         );
-        try count(page, steps);
+        held = try count(page, steps) and held;
     }
+    try std.testing.expect(held);
 }
 
 test "a legend, an option, what is in a slot or a control has no other element styled again than those that it reaches" {
