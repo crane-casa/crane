@@ -747,6 +747,15 @@ pub const StyleEngine = struct {
         /// user-agent sheet is matched only then (`observeFullscreen`).
         fullscreen_rules: bool = false,
         fullscreen_revision: u64 = 0,
+        /// What is known of the frame that the document is in (`observeFrame`).
+        frame: enum(u8) {
+            /// Nobody has asked: no animation is declared, or the document has no view yet.
+            unasked,
+            /// It is in none, and stays so.
+            none,
+            shown,
+            hidden,
+        } = .unasked,
         /// Used style resources, absent on documents with no resource
         /// values. Kept out of the embedded StyleEngine's size class.
         resources: ?*resource_loading.State = null,
@@ -2073,6 +2082,30 @@ pub const StyleEngine = struct {
         rare.fullscreen_rules = state.fullscreenElement() != null;
     }
 
+    /// Whether the frame that the document is in is shown: what is in one that has no box has none, whatever its own style says, so no CSS
+    /// animation and no transition runs there (GitHub #1158; CSS Animations 1 section 3, "setting the display property to none will terminate
+    /// any running animation applied to the element and its descendants"; CSS Transitions 2 section 3, "no longer being rendered"). The
+    /// document element's parent is one that is not rendered then (`resolvedStyleWith`), and the rest is as below any element that is not
+    /// displayed. So is Blink's: Document::DisplayNoneChangedForFrame has the root's style made again, without layout objects below a frame
+    /// that is not displayed (LayoutView::CanHaveChildren), and Element::DetachLayoutTree cancels. In Gecko the frame's end
+    /// (nsSubDocumentFrame::Destroy, nsFrameLoader::Hide) takes the document's whole style with it.
+    ///
+    /// Pulled, as the environment is, and only for a document that declares an animation: nothing else hears of it. A frame whose box is
+    /// there but not shown (`content-visibility`, a closed details) keeps what runs; it begins nothing before it was shown once (Chrome 159;
+    /// in Firefox 162 it does).
+    fn observeFrame(self: *StyleEngine, document: *runtime.Instance) void {
+        const rare = self.rare orelse return;
+        if (!rare.animations.declares or rare.frame == .none) return;
+        const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
+        if (navigable_container.of(window) == null) {
+            rare.frame = .none;
+            return;
+        }
+        const was = rare.frame;
+        rare.frame = if (documentHasBoxes(document) and (was == .shown or documentIsShown(document))) .shown else .hidden;
+        if ((was == .hidden) != (rare.frame == .hidden)) self.moveGeneration(.frame_shown);
+    }
+
     /// The document's inspector style sheet (Blink's StyleEngine::
     /// CreateInspectorStyleSheet): made now - empty, owned by the document -
     /// if it has none, and returned borrowed. DevTools' CSS.createStyleSheet.
@@ -2253,6 +2286,7 @@ pub const StyleEngine = struct {
         try self.observeEnvironment(hooks.environmentRevision(document));
         try self.observeTopLayer(@import("../top_layer.zig").revisionOf(document));
         self.observeFullscreen(document);
+        self.observeFrame(document);
         const media = hooks.mediaValues(document);
         if (self.rare) |rare| rare.viewport_moved = false;
         const quirks = isQuirks(document);
@@ -5365,7 +5399,8 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
     var parent_volatile = false;
     var parent_serial: u32 = 0;
     var parent_base_serial: u32 = 0;
-    var parent_rendered = true;
+    // (Of the root: whether its document is in a frame that is shown.)
+    var parent_rendered = if (engine.rare) |rare| rare.frame != .hidden else true;
     // The style state of the lineage element above (the flat-tree parent),
     // whose child_explicit_inheritance a child's `inherit` sets.
     var parent_state: ?*ElementStyle = null;
@@ -9977,6 +10012,7 @@ fn updateStyles(document: *runtime.Instance, engine: *StyleEngine, rare: *StyleE
     // trigger step-16 transitions even with no volatile styles.
     engine.observeEnvironment(hooks.environmentRevision(document)) catch {};
     engine.observeTopLayer(@import("../top_layer.zig").revisionOf(document)) catch {};
+    engine.observeFrame(document);
     // The active sheets first when they are missing or behind the sheets,
     // as Blink's Document::UpdateStyleAndLayoutTree updates the active
     // style before it recalculates (StyleEngine::UpdateActiveStyle): a build
