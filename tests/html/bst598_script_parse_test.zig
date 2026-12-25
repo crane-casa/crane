@@ -94,7 +94,11 @@ fn parseHere(text: []const u8) !u64 {
     defer browser.deinit();
     try browser.navigate("about:blank", .window);
     const loop = browser.event_loop orelse return error.NoEventLoop;
-    return instruction_count.ofThisThread(engine.parseTextAsScript, .{ loop.agent, text });
+    return instruction_count.ofThisThread(parse, .{ loop.agent, text });
+}
+
+fn parse(agent: *engine.Agent, text: []const u8) !void {
+    try testing.expect(try engine.parseTextAsScript(agent, text));
 }
 
 test "the page's thread does not compile a large script" {
