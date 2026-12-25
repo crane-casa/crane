@@ -65,6 +65,7 @@ const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const log = std.log.scoped(.network_context);
 const backend = @import("backend.zig");
+const auth = @import("auth_entries.zig");
 const proxy_rules = @import("proxy_rules.zig");
 const address_space = @import("address_space.zig");
 const platform = @import("platform");
@@ -159,7 +160,7 @@ pub const NetworkContext = struct {
     /// cache locks itself. Null: none (a context a test makes, or a cap of
     /// 0) - every request bypasses it.
     http_cache: ?*HttpCache = null,
-    auth_entries: @import("auth_entries.zig").AuthEntries,
+    auth_entries: auth.AuthEntries,
     /// What `configure` was told of the local network, fixed after it, so read
     /// on any thread without a lock. OWNED.
     local_network: LocalNetworkPolicy = .permission,
@@ -399,6 +400,16 @@ pub const NetworkContext = struct {
         self.preflight_cache.clearAll();
     }
 
+    /// `clearCaches` for one origin, serialized: what a response's
+    /// `Clear-Site-Data: "cache"` asks for (Clear Site Data 4.2.3; GitHub
+    /// #1214). A cache that the context gets belongs in both. `writer` is the
+    /// address of the request that the response answers, whose own answer is
+    /// stored after this (HttpCache.clearOrigin; 0: nobody's).
+    pub fn clearCachesOf(self: *NetworkContext, origin: []const u8, writer: usize) void {
+        if (self.http_cache) |cache| cache.clearOrigin(origin, writer);
+        self.preflight_cache.clearOrigin(origin);
+    }
+
     /// The end, with the Browser's scope - after every transfer of the
     /// Browser has ended (every agent's scheduler has closed): the share
     /// closes the connections it kept, an HTTP/2 one with a GOAWAY. A
@@ -610,6 +621,39 @@ pub const NetworkContext = struct {
     /// HTML navigator.appVersion for this Browser's user agent string.
     pub fn appVersion(self: *const NetworkContext) []const u8 {
         return user_agent.appVersionOf(self.userAgent());
+    }
+
+    /// Where `auth_entries` keeps the proxies' passwords: a proxy is the whole
+    /// context's, whichever site's page goes through it (Chromium's
+    /// HttpAuthCache keeps an AUTH_PROXY entry with no partition and no path).
+    /// No site's partition starts so.
+    const proxy_partition = "\x00proxy";
+
+    /// The proxy of a request to `url` as `auth_entries` names it; null when it
+    /// goes to its site directly.
+    fn proxyName(self: *const NetworkContext, url: []const u8) ?[]const u8 {
+        const proxy = self.proxyFor(url) orelse return "the system's";
+        return if (proxy.url.len == 0) null else proxy.url;
+    }
+
+    /// The username and password that the proxy of a request to `url` took:
+    /// Fetch's proxy-authentication entry (HTTP-network-or-cache fetch steps
+    /// 8.22 and 16.4), which goes with every request to the proxy from then on,
+    /// a worker's too, for which nobody can be asked. OWNED; null without one.
+    pub fn proxyPassword(self: *NetworkContext, allocator: Allocator, url: []const u8) Allocator.Error!?auth.Credentials {
+        if (self.auth_entries.isEmpty()) return null;
+        return self.auth_entries.lookup(allocator, proxy_partition, self.proxyName(url) orelse return null, "/");
+    }
+
+    /// Whoever was asked for the password of `url`'s proxy gave this one.
+    pub fn keepProxyPassword(self: *NetworkContext, url: []const u8, username: []const u8, password: []const u8) void {
+        // Not kept for want of memory: it is asked for again.
+        self.auth_entries.put(proxy_partition, self.proxyName(url) orelse return, "", "/", username, password) catch {};
+    }
+
+    /// `url`'s proxy refused this one.
+    pub fn forgetProxyPassword(self: *NetworkContext, url: []const u8, username: []const u8, password: []const u8) void {
+        self.auth_entries.removeMatching(proxy_partition, self.proxyName(url) orelse return, "", username, password);
     }
 
     /// The proxy a request to `url` goes through: null for the system's

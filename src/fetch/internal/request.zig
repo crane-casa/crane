@@ -9,6 +9,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const header_list = @import("header_list.zig");
 const HeaderList = header_list.HeaderList;
+const validation = @import("validation.zig");
 const body_mod = @import("body.zig");
 const origins = @import("origins.zig");
 const cookiestore = @import("cookiestore");
@@ -555,6 +556,11 @@ pub const InternalRequest = struct {
     /// Header list
     header_list: HeaderList,
 
+    /// The request-body headers that this had until a redirect took them with
+    /// the body (`loseBodyHeaders`), for a client that gives a redirect's
+    /// request the headers of the one before it (algorithms/told_headers.zig).
+    lost_body_headers: []header_list.Header = &.{},
+
     /// Request body (null, byte sequence, or Body)
     body: ?RequestBody = null,
 
@@ -788,6 +794,11 @@ pub const InternalRequest = struct {
     /// (http_fetch.safelistCheckMayApply).
     is_devtools_load: bool = false,
 
+    /// The request of an EventSource (HTML 9.2.2): what CDP's Network domain
+    /// calls it, and so what clients leave out when they wait for a page to
+    /// have nothing left to load - it stays open.
+    is_event_source: bool = false,
+
     /// Fetch "fetch" step 12 appended this request's `Accept` (its value is
     /// the user agent's default for the destination), and step 13 its
     /// `Accept-Language`. Chrome sends a default it adds in another place
@@ -842,6 +853,10 @@ pub const InternalRequest = struct {
 
     /// Use CORS preflight flag
     use_cors_preflight: bool = false,
+    /// How often the preflights' cache had been cleared when this request's
+    /// preflight was sent (PreflightCache.clearings): what its answer permits
+    /// is remembered only if nothing was cleared since (GitHub #1214).
+    preflight_clearings: u32 = 0,
 
     /// Credentials mode
     credentials_mode: CredentialsMode = .same_origin,
@@ -926,6 +941,10 @@ pub const InternalRequest = struct {
     /// by itself once it is handed over (html.downloads). Who watches the
     /// fetch hears that the navigation ended there (FetchJob.observeHandover).
     makes_download: ?*const fn (response: *const InternalResponse) bool = null,
+    /// The `request_id` of the request whose CORS preflight this one is: what
+    /// a Browser's fetch observer is told of a preflight, a request of its own
+    /// (http_fetch.preflightRequest). Null for any other request.
+    preflight_of: ?u64 = null,
     /// The redirect-taint the hops this request's URL list no longer holds
     /// gave it: set when it is not "same-origin". Fetch computes a request's
     /// redirect-taint from its URL list; a copy that keeps only the
@@ -1055,6 +1074,28 @@ pub const InternalRequest = struct {
         try snapshot.setUserAgentMetadata(self.allocator, metadata);
     }
 
+    /// HTTP-redirect fetch step 12.2: "for each headerName of
+    /// request-body-header name, delete headerName from request's header list".
+    pub fn loseBodyHeaders(self: *Self) Allocator.Error!void {
+        const list = &self.header_list;
+        var count: usize = 0;
+        for (list.entries.items) |header| count += @intFromBool(validation.isRequestBodyHeaderName(header.name));
+        if (count == 0) return;
+        const lost = try self.allocator.alloc(header_list.Header, count);
+        var i: usize = 0;
+        for (lost) |*header| {
+            while (!validation.isRequestBodyHeaderName(list.entries.items[i].name)) i += 1;
+            header.* = list.takeAt(i);
+        }
+        self.freeLostBodyHeaders();
+        self.lost_body_headers = lost;
+    }
+
+    fn freeLostBodyHeaders(self: *Self) void {
+        for (self.lost_body_headers) |*header| header.deinit(self.allocator);
+        self.allocator.free(self.lost_body_headers);
+    }
+
     /// Deinitialize the request.
     pub fn deinit(self: *Self) void {
         if (self.override_snapshot) |snapshot| snapshot.destroy(self.allocator);
@@ -1063,6 +1104,7 @@ pub const InternalRequest = struct {
         if (self.blob_storage_key) |key| self.allocator.free(key);
         self.allocator.free(self.method);
         self.header_list.deinit();
+        self.freeLostBodyHeaders();
 
         // A URL referrer is owned - see the field's doc comment.
         if (self.referrer == .url) self.allocator.free(self.referrer.url);
@@ -1345,6 +1387,7 @@ pub const InternalRequest = struct {
             .link_preload = self.link_preload,
             .is_favicon = self.is_favicon,
             .is_devtools_load = self.is_devtools_load,
+            .is_event_source = self.is_event_source,
             .speculative_preload = self.speculative_preload,
             .integrity_violation_reporter = self.integrity_violation_reporter,
             .coep_violation_reporter = self.coep_violation_reporter,

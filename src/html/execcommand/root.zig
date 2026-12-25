@@ -270,6 +270,10 @@ fn beginEdit(document: *Instance, scratch: std.mem.Allocator) !?Edit {
 /// some editing host is an inclusive ancestor of both - and, for a command
 /// that must not be enabled in a plaintext-only editing host, that host is
 /// not one.
+///
+/// And the document is on screen, where it is a frame's: Chrome and Firefox
+/// enable none of them in the document of a frame that has no box (GitHub
+/// #787), which has no caret; Chrome none in a frame that something skips.
 fn isEnabledIn(edit: *Edit, command: Command) !bool {
     // "Among commands defined in this specification, those listed in
     // Miscellaneous commands are always enabled, except for the cut command
@@ -281,7 +285,7 @@ fn isEnabledIn(edit: *Edit, command: Command) !bool {
     if (!try common.isEditableOrEditingHost(end.node)) return false;
     const host = (try affectedEditingHostOf(start.node, end.node)) orelse return false;
     if (!command.enabledInPlaintextOnly() and try isPlaintextOnly(host)) return false;
-    return true;
+    return dom.style.documentIsShown(edit.document);
 }
 
 /// Whether the editing host `host` is in the plaintext-only state - the
@@ -642,7 +646,7 @@ pub fn deleteWordByKey(target: *Instance, forward: bool) void {
     const original = (edit.rangeStart() catch return) orelse return;
     const was_collapsed = edit.rangeCollapsed() catch return;
     if (was_collapsed) {
-        interfaces.Selection.call_modify(edit.selection, webidl.Opt(runtime.DOMString).passed(runtime.DOMString.initInterned("extend")), webidl.Opt(runtime.DOMString).passed(runtime.DOMString.initInterned(if (forward) "forward" else "backward")), webidl.Opt(runtime.DOMString).passed(runtime.DOMString.initInterned("word"))) catch return;
+        dom.selection.modify(edit.selection, true, forward, "word") catch return;
         // No word in that direction: nothing to delete.
         if (edit.rangeCollapsed() catch true) return;
     }

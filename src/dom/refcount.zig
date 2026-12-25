@@ -707,6 +707,13 @@ const QualifiedName = @import("attribute_names.zig").QualifiedName;
 const ValueId = @import("attribute_values.zig").ValueId;
 const ElementName = @import("element_name.zig").ElementName;
 
+/// The kind of a select among those that a layout reads (`DocumentCounts.boxed_kinds`).
+const select_kind: u64 = blk: {
+    @setEvalBranchQuota(10_000);
+    for (@import("element_name.zig").common_names, 0..) |name, place| if (name[0] == .html and std.mem.eql(u8, name[1], "select")) break :blk 1 << place;
+    @compileError("a select has no place of its own");
+};
+
 /// What moved a document's tree version: the node, whose document a
 /// rendering watch asks a frame of - `own`'s caller has the document's node.
 const Mutated = union(enum) { instance: *runtime.Instance, node: *NodeBase, own: struct { instance: *runtime.Instance, document: *NodeBase } };
@@ -728,24 +735,37 @@ const Told = union(enum) {
     /// cannot keep it lays out whole (GitHub #918). But what left the document has its
     /// boxes until the layout is made again, and may come back to them before.
     inline fn of(counts: *const DocumentCounts, node: *const NodeBase, reason: LayoutChange) Told {
-        if (!node.is_connected and node.node_type != NodeBase.DOCUMENT_NODE and !(counts.left and mayHaveBoxes(node))) return .outside;
+        if (!node.is_connected and node.node_type != NodeBase.DOCUMENT_NODE and !(counts.left and mayHaveBoxes(counts, node))) return .outside;
         return switch (reason) {
             .tree, .inserted, .removed, .text => if (node.child_facts.layout_told) .{ .already = reason } else .{ .report = reason },
-            .style, .attribute, .inherited, .adopted => .{ .report = reason },
+            .style, .attribute, .inherited, .adopted, .transform => .{ .report = reason },
         };
     }
 };
 
 /// Whether a layout may still have boxes of `node`, which is in no document now, or of what is in it: only of an element whose style was asked
-/// for once (NodeBase.ChildFacts.styled), and of the shadow tree of one. What a page makes and fills before it puts it in has none, whatever
-/// left the page before: five hundred new lists were told of one by one (GitHub #1125).
-fn mayHaveBoxes(node: *const NodeBase) bool {
+/// for once (NodeBase.ChildFacts.styled), of what is in a select that was, and of the shadow tree of one. What a page makes and fills before it puts it
+/// in has none, whatever left the page before: five hundred new lists were told of one by one (GitHub #1125).
+fn mayHaveBoxes(counts: *const DocumentCounts, node: *const NodeBase) bool {
     return switch (node.node_type) {
-        NodeBase.ELEMENT_NODE => node.child_facts.styled,
+        NodeBase.ELEMENT_NODE => node.child_facts.styled or (counts.boxed_kinds & select_kind != 0 and isInStyledSelect(node)),
         NodeBase.DOCUMENT_FRAGMENT_NODE => if (!node.rc_flags.hosted) false else if (hostOf(@constCast(node))) |host| host.is_shadow_host and host.child_facts.styled else false,
         // A Text has no word that says so.
         else => true,
     };
+}
+
+/// Whether `node`, an element with no style, is in a select that has one: the box of a select is as wide as the labels of its options, which
+/// have no style of their own (layout_source.labelsRead; GitHub #1270). Asked only where the layout has read the labels of some select
+/// (`select_kind`): it goes up through all that the node is in.
+fn isInStyledSelect(node: *const NodeBase) bool {
+    var at = node.parent_node;
+    while (at) |above| : (at = above.parent_node) {
+        if (above.node_type != NodeBase.ELEMENT_NODE) return false;
+        const data = @import("element_data.zig").ofNode(above) orelse return false;
+        if (DocumentCounts.kindBit(data.name) == select_kind and data.name.is(.html, "select")) return above.child_facts.styled;
+    }
+    return false;
 }
 
 inline fn bumpTreeVersion(counts: *DocumentCounts, mutated: Mutated, layout: Told, query: QueryChange) void {
@@ -1123,6 +1143,7 @@ pub fn install(owned: Hooks) void {
         // Lane node650: the references of a collection's dead wrappers go
         // together, and the lone nodes they alone held with them.
         .release_dead = refcount_teardown.releaseDead,
+        .weigh = refcount_teardown.weighEvenly,
     });
 }
 

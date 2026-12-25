@@ -377,17 +377,6 @@ fn decodeImageData(
     const pixel_len = @as(u64, header.width) * header.height * 4;
     if (raw_len > std.math.maxInt(usize) or pixel_len > std.math.maxInt(usize)) return error.TooLarge;
 
-    // Memory that nothing is written to before the image is: a photograph's is
-    // a megabyte or more.
-    const uninitialized = struct {
-        fn alloc(from: std.mem.Allocator, len: usize) ImageError![]u8 {
-            if (len == 0) return &.{};
-            return (from.rawAlloc(len, .of(u8), @returnAddress()) orelse return error.OutOfMemory)[0..len];
-        }
-        fn free(from: std.mem.Allocator, memory: []u8) void {
-            if (memory.len > 0) from.rawFree(memory, .of(u8), @returnAddress());
-        }
-    };
     // 8 bits of each of red, green, blue and alpha, the rows in order: the
     // scanlines are the pixels, each with its filter byte before it. They are
     // inflated where the pixels will be, and each row moved down by the filter
@@ -397,12 +386,12 @@ fn decodeImageData(
     // zlib (10.1): as many bytes as the scanlines take, as far as the data
     // goes - exactly, so that a truncated image's last rows are the ones its
     // data holds whole.
-    var buffer = try uninitialized.alloc(allocator, @intCast(raw_len));
-    defer uninitialized.free(allocator, buffer);
+    var buffer = try platform.DecodedImage.allocPixels(allocator, @intCast(raw_len));
+    defer platform.DecodedImage.freePixels(allocator, buffer);
     const raw = buffer[0..inflate.zlib(buffer, compressed).len];
 
-    var pixels = if (in_place) buffer else try uninitialized.alloc(allocator, @intCast(pixel_len));
-    errdefer if (!in_place) uninitialized.free(allocator, pixels);
+    var pixels = if (in_place) buffer else try platform.DecodedImage.allocPixels(allocator, @intCast(pixel_len));
+    errdefer if (!in_place) platform.DecodedImage.freePixels(allocator, pixels);
     // What the data does not reach is transparent black: of an interlaced
     // image, anything; of any other, the rows from the first that is missing.
     if (header.interlaced) @memset(pixels, 0);
@@ -440,9 +429,9 @@ fn decodeImageData(
         // Without the room of the filter bytes: in place where the allocator
         // can, and this buffer's own no more.
         pixels = allocator.remap(buffer, @intCast(pixel_len)) orelse moved: {
-            const moved = try uninitialized.alloc(allocator, @intCast(pixel_len));
+            const moved = try platform.DecodedImage.allocPixels(allocator, @intCast(pixel_len));
             @memcpy(moved, buffer[0..moved.len]);
-            uninitialized.free(allocator, buffer);
+            platform.DecodedImage.freePixels(allocator, buffer);
             break :moved moved;
         };
         buffer = &.{};

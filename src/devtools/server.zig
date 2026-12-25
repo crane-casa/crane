@@ -1057,8 +1057,8 @@ pub const Server = struct {
     ///
     /// `pending`: made for Target.createTarget before its tab exists
     /// (targets.PendingTab); the tab's own tab_created then finds it and
-    /// sends what waited (`tabArrived`).
-    pub fn addTab(self: *Server, context: *targets.Context, tab: host_bridge.TabId, opened_by: ?host_bridge.OpenedBy, has_opener: bool, pending: bool) void {
+    /// sends what waited (`tabArrived`). `held`: it waits to be released.
+    pub fn addTab(self: *Server, context: *targets.Context, tab: host_bridge.TabId, opened_by: ?host_bridge.OpenedBy, has_opener: bool, pending: bool, held: bool) void {
         if (self.pageTargetOf(context, tab)) |existing| {
             if (existing.pending != null) self.tabArrived(existing);
             return;
@@ -1075,20 +1075,23 @@ pub const Server = struct {
         self.next_window_id += 1;
         const opener: ?ids.Token = if (opened_by) |o| ids.frameId(context.side.token, o.tab) else null;
         const opener_frame: ?ids.Token = if (opened_by) |o| ids.frameId(context.side.token, o.navigable) else null;
+        // Chrome's: a tab that a page opened has no URL before its first page
+        // commits (GitHub #1245).
+        const url = if (opened_by != null) "" else "about:blank";
         page.* = .{
             .id = ids.frameId(context.side.token, tab),
             .type = .page,
             .context = context,
             .tab = tab,
-            .url = self.allocator.dupe(u8, "about:blank") catch return,
+            .url = self.allocator.dupe(u8, url) catch return,
             .title = &.{},
-            .display_url = self.allocator.dupe(u8, "about:blank") catch return,
+            .display_url = self.allocator.dupe(u8, url) catch return,
             .opener = opener,
             .opener_frame = opener_frame,
             .has_opener = has_opener,
             .partner = tab_target,
             .window_id = window_id,
-            .held = self.wouldWait(context),
+            .held = held,
             .pending = if (pending) self.allocator.create(targets.PendingTab) catch null else null,
         };
         if (page.pending) |p| p.* = .{};
@@ -1132,6 +1135,9 @@ pub const Server = struct {
                 _ = self.attach(s, t, s.auto_attach.wait_for_debugger) catch continue;
             }
         }
+        // No session took it that has it wait - the one that would have has gone
+        // since its page opened it: it goes.
+        if (page.waiting.items.len == 0) letGo(page);
     }
 
     /// The tab of pending page target `target` is made: its sessions'
@@ -1236,11 +1242,14 @@ pub const Server = struct {
     }
 
     /// Whether a new tab of `context` will be reported waiting: some
-    /// session auto-attaches with waitForDebuggerOnStart.
+    /// session auto-attaches to tabs with waitForDebuggerOnStart. One whose
+    /// filter takes neither a tab nor its page never sees it, and would never
+    /// release it.
     pub fn wouldWait(self: *Server, context: *targets.Context) bool {
         _ = context;
         for (self.sessions.items) |s| {
-            if (s.kind == .browser and s.auto_attach.enabled and s.auto_attach.wait_for_debugger) return true;
+            if (s.kind != .browser or !s.auto_attach.enabled or !s.auto_attach.wait_for_debugger) continue;
+            if (s.auto_attach.filter.matches(.page) or s.auto_attach.filter.matches(.tab)) return true;
         }
         return false;
     }
@@ -1766,12 +1775,17 @@ pub const Server = struct {
             _ = hold.waiting.swapRemove(at);
             break;
         };
-        if (hold.waiting.items.len != 0 or !hold.held) return;
+        if (hold.waiting.items.len == 0) letGo(hold);
+    }
+
+    /// `hold`, for which no session waits, is released, if it is held.
+    fn letGo(hold: *targets.Target) void {
+        if (!hold.held) return;
         hold.held = false;
         // A worker's hold is its script's start (worker_relay.zig); a
         // tab's, its first navigation.
         if (hold.relay) |relay| return relay.releaseHold();
-        ReleaseTask.post(hold.context.side, hold.tab);
+        ReleaseTask.post(hold);
     }
 
     // ------------------------------------------------------------------
@@ -2230,7 +2244,7 @@ pub const Server = struct {
         const context = self.contextOfSide(side) orelse return dropEvent(event);
         if (context.disposed) return dropEvent(event);
         switch (event) {
-            .tab_created => |e| self.addTab(context, e.tab, e.opened_by, e.has_opener, false),
+            .tab_created => |e| self.addTab(context, e.tab, e.opened_by, e.has_opener, false, e.held),
             .tab_destroyed => |e| if (self.pageTargetOf(context, e.tab)) |t| self.removeTarget(t, true),
             // A commit: the new document's URL, its title not known yet (the
             // URL stands for it, Chrome's fallback); a same-document
@@ -3173,10 +3187,14 @@ const ReleaseTask = struct {
     side: *BrowserSide,
     tab: host_bridge.TabId,
 
-    fn post(side: *BrowserSide, tab: host_bridge.TabId) void {
+    /// A tab that the client had made goes behind its making, in order. One that
+    /// a page opened is let go in a pause of the thread's too, for a script may
+    /// stand in window.open() for it (Browser.waitForRelease).
+    fn post(page: *const targets.Target) void {
+        const side = page.context.side;
         const task = side.allocator.create(ReleaseTask) catch return;
-        task.* = .{ .side = side.retain(), .tab = tab };
-        _ = side.host.post(task, run, drop);
+        task.* = .{ .side = side.retain(), .tab = page.tab };
+        _ = if (page.opener != null) host_bridge.postSessionMessage(side.host, task, run, drop) else side.host.post(task, run, drop);
     }
 
     fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {

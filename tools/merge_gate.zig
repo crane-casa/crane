@@ -271,7 +271,10 @@
 //! -Dcpu=apple_m1`, never the ReleaseFast build) and runs `crane --dump-dom`
 //! on the smoke page, which must print exactly
 //! `<html><head></head><body>42</body></html>` after the build and never say
-//! it started without its snapshot (`smokeShape`, `isSmokeLine`).
+//! it started without its snapshot (`smokeShape`, `isSmokeLine`). The same build
+//! starts it as its users do (`crane-smoke`, tools/release/smoke.zig): a page,
+//! an evaluation as Puppeteer and as an MCP client send it, Ctrl-C. The page
+//! dump passed a macOS release that answered no evaluation (GitHub #1394).
 //!
 //! A release smoke from the console store (lane gate3; main's rulings
 //! macwork1-3, gate3-1 and gate3-2): a Mac that built the release crane as
@@ -1664,6 +1667,12 @@ fn isVerifyFail(l: []const u8) bool {
 fn isSmokeLine(l: []const u8) bool {
     return mem.eql(u8, mem.trim(u8, l, " \t\r"), smoke_line);
 }
+/// What the release crane's start as its users start it says once all of it
+/// passed (tools/release/smoke.zig `main`).
+fn isUserSmokePass(l: []const u8) bool {
+    return mem.startsWith(u8, l, user_smoke_pass);
+}
+const user_smoke_pass = "crane-smoke: PASS: ";
 /// A line saying the process started without the snapshot built into it
 /// (browser process.zig `startOwn`; tools/release/smoke.zig's
 /// `without_snapshot`).
@@ -1980,6 +1989,7 @@ fn smokeShape(log: RemoteLog, inv: Invocation, crane_runs: u32) ?[]const u8 {
     if (inv.hasArg("-Dwpt-runner-release-fast") or inv.hasArg("-Dwpt-runner-release-fast=true"))
         return "the release crane was not built as published: -Dwpt-runner-release-fast builds the ReleaseFast column, not the published ReleaseSafe crane";
     if (crane_runs == 0) return "the command never runs ./zig-out/bin/crane --dump-dom on the smoke page (nor a copy a `cp` made of it after the build), with no other switch";
+    if (!inv.hasStep("crane-smoke")) return "the build never starts the release crane as its users do: no `crane-smoke` beside `crane-release` (tools/release/smoke.zig; GitHub #1394)";
     return null;
 }
 
@@ -2389,7 +2399,11 @@ pub fn nativeItems(arena: Allocator, file: []const u8, log: RemoteLog) ![]const 
                             if (findLine(cut.tail, cut.tail_line, isWithoutSnapshot)) |f| {
                                 problem = try std.fmt.allocPrint(arena, "the release crane started without the snapshot built into it: {s}", .{try shownLine(arena, file, f)});
                             } else if (findLine(cut.tail, cut.tail_line, isSmokeLine)) |f| {
-                                try shown.append(arena, try shownLine(arena, file, f));
+                                // Its other start is a step of the build.
+                                if (findLine(sec.text, sec.first_line, isUserSmokePass)) |passed| {
+                                    try shown.append(arena, try shownLine(arena, file, f));
+                                    try shown.append(arena, try shownLine(arena, file, passed));
+                                } else problem = "no line `" ++ user_smoke_pass ++ "...` in the build's output: the release crane did not pass its start as a user's (tools/release/smoke.zig)";
                             } else problem = "no line `" ++ smoke_line ++ "` after the release crane's build";
                         }
                     },
@@ -9680,8 +9694,8 @@ test "native items: verify must have verified something, and nothing failed" {
 /// The release smoke's command (lane norepl1, [ruling norepl1-1]): the
 /// release crane built as published on macOS, then its page dump of the
 /// smoke page.
-const smoke_cmd = "zig build crane-release -j2 -Dcpu=apple_m1 --summary line && ./zig-out/bin/crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>'";
-const smoke_body = "Build Summary: 5/5 steps succeeded\n<html><head></head><body>42</body></html>\n";
+const smoke_cmd = "zig build crane-release crane-smoke -j2 -Dcpu=apple_m1 --summary line && ./zig-out/bin/crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>'";
+const smoke_body = "crane-smoke: PASS: crane 9.8.7 (abc): ran 42, from its built-in snapshot; an evaluation with arguments over the DevTools port answered right, over MCP answered right; exit status after SIGINT: 0\nBuild Summary: 6/6 steps succeeded\n<html><head></head><body>42</body></html>\n";
 
 test "the smoke: the release crane built as published on macOS, its dump of the smoke page exactly the one line, no start without the snapshot (lane norepl1)" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -9697,10 +9711,10 @@ test "the smoke: the release crane built as published on macOS, its dump of the 
     try testing.expect(mem.endsWith(u8, good[0].shown[1], ": <html><head></head><body>42</body></html>"));
     // -Dwpt-runner-release names the same build: crane-release always links
     // the production graph in the release modes.
-    const named_release = try itemsOf(ar, remoteLog(at, "macos", "zig build crane-release -j2 -Dwpt-runner-release -Dcpu=apple_m1 --summary line && ./zig-out/bin/crane --dump-dom '" ++ smoke_url ++ "'", smoke_body, "0"));
+    const named_release = try itemsOf(ar, remoteLog(at, "macos", "zig build crane-release crane-smoke -j2 -Dwpt-runner-release -Dcpu=apple_m1 --summary line && ./zig-out/bin/crane --dump-dom '" ++ smoke_url ++ "'", smoke_body, "0"));
     try testing.expect(named_release[0].problem == null);
     // The URL before the switch: the same run.
-    const url_first = try itemsOf(ar, remoteLog(at, "macos", "zig build crane-release -j2 -Dcpu=apple_m1 --summary line && ./zig-out/bin/crane '" ++ smoke_url ++ "' --dump-dom", smoke_body, "0"));
+    const url_first = try itemsOf(ar, remoteLog(at, "macos", "zig build crane-release crane-smoke -j2 -Dcpu=apple_m1 --summary line && ./zig-out/bin/crane '" ++ smoke_url ++ "' --dump-dom", smoke_body, "0"));
     try testing.expect(url_first[0].problem == null);
 
     // Not built as published: no -Dcpu=apple_m1, or the ReleaseFast build.
@@ -9742,6 +9756,11 @@ test "the smoke: the release crane built as published on macOS, its dump of the 
     // however its page ran (tools/release/smoke.zig's rule, GitHub #211).
     const no_snapshot = try itemsOf(ar, remoteLog(at, "macos", smoke_cmd, "Build Summary: 5/5 steps succeeded\nwarning(process): starting without a snapshot: none built in\n<html><head></head><body>42</body></html>\n", "0"));
     try testing.expect(mem.indexOf(u8, no_snapshot[0].problem.?, "starting without a snapshot") != null);
+    // GitHub #1394: a crane whose pages run and whose clients get no answer.
+    const page_alone = try itemsOf(ar, remoteLog(at, "macos", smoke_cmd, "Build Summary: 5/5 steps succeeded\n<html><head></head><body>42</body></html>\n", "0"));
+    try testing.expect(mem.indexOf(u8, page_alone[0].problem.?, "no line `crane-smoke: PASS: ...`") != null);
+    const not_asked = try itemsOf(ar, remoteLog(at, "macos", "zig build crane-release -j2 -Dcpu=apple_m1 --summary line && ./zig-out/bin/crane --dump-dom '" ++ smoke_url ++ "'", smoke_body, "0"));
+    try testing.expect(mem.indexOf(u8, not_asked[0].shape.?, "no `crane-smoke` beside `crane-release`") != null);
     // The job's exit.
     const exited = try itemsOf(ar, remoteLog(at, "macos", smoke_cmd, smoke_body, "1"));
     try testing.expect(mem.indexOf(u8, exited[0].problem.?, "exited 1") != null);
@@ -9934,7 +9953,12 @@ test "fixture, lane norepl1's release smoke on a pool Mac: the release crane bui
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const ar = arena.allocator();
-    const log = parseRemoteLog(fixture_smoke).?;
+    // As it was recorded, it is refused for one thing: its build had no step yet that starts the crane as its users do (GitHub #1394).
+    const recorded = try nativeItems(ar, "smoke.log", parseRemoteLog(fixture_smoke).?);
+    try testing.expect(mem.indexOf(u8, recorded[0].shape.?, "no `crane-smoke` beside `crane-release`") != null);
+    const with_step = try mem.replaceOwned(u8, ar, fixture_smoke, "crane-release -j2", "crane-release crane-smoke -j2");
+    const passed = try mem.replaceOwned(u8, ar, with_step, "Build Summary: 160/160", "crane-smoke: PASS: crane 9.8.7 (69ece51fd)\nBuild Summary: 160/160");
+    const log = parseRemoteLog(passed).?;
     try testing.expectEqual(Os.macos, log.os.?);
     const items = try nativeItems(ar, "smoke.log", log);
     try testing.expectEqual(@as(usize, 1), items.len);
@@ -9999,7 +10023,7 @@ test "the smoke through a variable: only a crane a cp took out of zig-out/bin af
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const ar = arena.allocator();
-    const build = "zig build crane-release -j2 -Dcpu=apple_m1 --summary line\n";
+    const build = "zig build crane-release crane-smoke -j2 -Dcpu=apple_m1 --summary line\n";
     const run = "\"$F/crane\" --dump-dom '" ++ smoke_url ++ "'";
     const good = try nativeItems(ar, "log", parseRemoteLog(try scriptLog(ar, "macos", build ++ "F=$HOME/bins/tip\nmkdir -p \"$F\"\ncp -p zig-out/bin/crane zig-out/bin/crane.modes \"$F/\"\n" ++ run, null, smoke_body, "0")).?);
     if (good[0].problem) |p| std.debug.print("smoke: {s}\n", .{p});

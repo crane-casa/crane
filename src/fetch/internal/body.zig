@@ -190,22 +190,26 @@ pub const Body = struct {
     /// - stream: A ReadableStream containing the bytes
     /// - source: The byte sequence
     /// - length: The byte sequence's length
+    ///
+    /// The body has a copy of them, and `source` is that copy.
     pub fn fromBytes(allocator: Allocator, bytes: []const u8) !*Self {
-        const body = try allocator.create(Self);
-        errdefer allocator.destroy(body);
+        const own = try allocator.dupe(u8, bytes);
+        errdefer allocator.free(own);
+        return fromOwned(allocator, own);
+    }
 
+    /// `fromBytes` of bytes that the body takes: `allocator`'s, and the body's
+    /// from here on, unless this fails.
+    pub fn fromOwned(allocator: Allocator, bytes: []u8) Allocator.Error!*Self {
+        const body = try allocator.create(Self);
         body.* = .{
             .allocator = allocator,
-            .data = .empty,
+            .data = .fromOwnedSlice(bytes),
             .source = .{ .bytes = bytes },
             .length = bytes.len,
             .used = false,
             .disturbed = false,
         };
-
-        // Copy the bytes into our data buffer
-        try body.data.appendSlice(allocator, bytes);
-
         return body;
     }
 
@@ -273,7 +277,11 @@ pub const Body = struct {
     /// whole body at once.
     pub fn settlePipe(self: *Self) !void {
         const pipe = self.pipe orelse return;
-        try self.data.appendSlice(self.allocator, pipe.buffered.items);
+        const same = pipe.allocator.ptr == self.allocator.ptr and pipe.allocator.vtable == self.allocator.vtable;
+        if (same and self.data.capacity == 0) {
+            self.data = pipe.buffered;
+            pipe.buffered = .empty;
+        } else try self.data.appendSlice(self.allocator, pipe.buffered.items);
         self.length = self.data.items.len;
         self.pipe = null;
         pipe.release();
@@ -352,7 +360,8 @@ pub const Body = struct {
         }
 
         // Clone the data
-        try new_body.data.appendSlice(allocator, self.data.items);
+        new_body.data = .fromOwnedSlice(try allocator.dupe(u8, self.data.items));
+        if (self.source == .bytes) new_body.source = .{ .bytes = new_body.data.items };
 
         return new_body;
     }
@@ -366,6 +375,14 @@ pub const Body = struct {
     /// that wants a whole body checks both first (lane blobsrc2, finding 3c).
     pub fn getBytes(self: *const Self) []const u8 {
         return self.data.items;
+    }
+
+    /// `getBytes` for one who keeps them when the body goes: they are the
+    /// caller's from here on, of the body's allocator, and the body has none.
+    pub fn takeBytes(self: *Self) Allocator.Error![]u8 {
+        const bytes = try self.data.toOwnedSlice(self.allocator);
+        self.source = .none;
+        return bytes;
     }
 
     /// Check if the body has been used/consumed.

@@ -23,8 +23,8 @@ pub const DataUrlResult = struct {
     /// The MIME type record, serialized to bytes (MIME Sniffing "serialize a
     /// MIME type to bytes"). OWNED.
     mime_type: []const u8,
-    /// The decoded body bytes
-    body: []const u8,
+    /// The decoded body bytes. OWNED.
+    body: []u8,
 
     pub fn deinit(self: *DataUrlResult) void {
         self.allocator.free(self.mime_type);
@@ -159,7 +159,7 @@ fn serializedMimeType(allocator: Allocator, mime_type: []const u8) error{OutOfMe
 
 /// Percent-decode a string.
 /// Converts %XX sequences to their byte values.
-fn percentDecode(allocator: Allocator, input: []const u8) ![]const u8 {
+fn percentDecode(allocator: Allocator, input: []const u8) ![]u8 {
     var result: std.ArrayListUnmanaged(u8) = .empty;
     errdefer result.deinit(allocator);
 

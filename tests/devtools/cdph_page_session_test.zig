@@ -387,7 +387,12 @@ test "setDeviceMetricsOverride emulates the device's screen, scale and orientati
     _ = try h.call("Emulation.setDeviceMetricsOverride", "{\"width\":390,\"height\":664,\"deviceScaleFactor\":3,\"mobile\":true,\"screenWidth\":390,\"screenHeight\":844,\"screenOrientation\":{\"type\":\"portraitPrimary\",\"angle\":0}}");
     const phone = try h.host.evaluate(h.allocator, h.tab, "[innerWidth, screen.width, screen.height, screen.availHeight, devicePixelRatio, screen.orientation.type, screen.orientation.angle, matchMedia('(resolution: 3dppx)').matches].join('|')", .{}, give_up.hostCall(give_up.default_ms));
     defer phone.deinit(h.allocator);
-    try testing.expectEqualStrings("{\"type\":\"string\",\"value\":\"390|390|844|844|3|portrait-primary|0|true\"}", phone.json);
+    // The page has no viewport tag, so it is laid out 980 pixels wide on a phone, whatever the screen's width; with one that asks for
+    // the device's width it has that (GitHub #1280; tests/devtools/evt657_phone_viewport_test.zig).
+    try testing.expectEqualStrings("{\"type\":\"string\",\"value\":\"980|390|844|844|3|portrait-primary|0|true\"}", phone.json);
+    const tagged = try h.host.evaluate(h.allocator, h.tab, "document.documentElement.append(Object.assign(document.createElement('meta'), { name: 'viewport', content: 'width=device-width' })); [innerWidth, screen.width].join('|')", .{}, give_up.hostCall(give_up.default_ms));
+    defer tagged.deinit(h.allocator);
+    try testing.expectEqualStrings("{\"type\":\"string\",\"value\":\"390|390\"}", tagged.json);
     // Puppeteer's: no screen size on a desktop device keeps the real screen.
     _ = try h.call("Emulation.setDeviceMetricsOverride", "{\"width\":800,\"height\":600,\"deviceScaleFactor\":2,\"mobile\":false}");
     // (screen.orientation's [[type]] follows in a task of its own: the

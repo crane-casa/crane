@@ -37,6 +37,8 @@ const BodyPipe = @import("../internal/body_pipe.zig").BodyPipe;
 const Body = @import("../internal/body.zig").Body;
 const main_fetch = @import("main_fetch.zig");
 const http_fetch = @import("http_fetch.zig");
+const told_headers = @import("told_headers.zig");
+const cookies = @import("cookies.zig");
 const orb = @import("orb.zig");
 const scheme_fetch = @import("scheme_fetch.zig");
 const service_worker_fetch = @import("../internal/service_worker_fetch.zig");
@@ -148,6 +150,9 @@ pub const FetchJob = struct {
     /// Whether `network_request` is a CORS-preflight fetch's: its answer
     /// decides whether the request itself goes out.
     network_request_is_preflight: bool = false,
+    /// That CORS-preflight request as the fetch's observer sees it, a request of
+    /// its own; null while there is none, and for one that nobody watches. OWNED.
+    preflight: ?*InternalRequest = null,
     /// Whether `network_request` is HTTP-network-or-cache fetch's own retry
     /// of the request it sent - with credentials (steps 15.4, 16.5) or on a
     /// new connection (17.2): the same request to its observer, which held
@@ -166,6 +171,9 @@ pub const FetchJob = struct {
     /// (`retryEmptyResponse`). 0: not told (an observer's answer, a request
     /// never sent).
     network_requests_sent: u32 = 0,
+    /// Why the client that held the waiting request, or its answer, failed it
+    /// (`failedByClient`), until the failure is read.
+    client_failure: ?internal_response.NetError = null,
     /// HTTP-network-or-cache fetch's use of the HTTP cache while the network
     /// answers `network_request` (steps 11.3-11.5 run on the answer).
     cache_transaction: ?cache_transaction.Transaction = null,
@@ -479,7 +487,9 @@ pub const FetchJob = struct {
     pub fn destroy(self: *FetchJob) void {
         const allocator = self.allocator;
         // A fetch its observer saw begin and never saw end: canceled (its
-        // client went, or it was aborted).
+        // client went, or it was aborted). And its preflight, if it waits for
+        // one.
+        self.observePreflightEnd(.{ .failed = .{ .text = "net::ERR_ABORTED", .canceled = true } });
         if (self.observed_start and !self.observed_end) {
             self.observed_end = true;
             if (self.observer()) |o| if (o.loading_failed) |failed| failed(o.context, self.request, "net::ERR_ABORTED", true);
@@ -648,87 +658,85 @@ pub const FetchJob = struct {
         return if (self.network_request) |*r| r else null;
     }
 
-    /// Change the waiting network request as its observer asked
+    /// The waiting network request goes on as its observer asked
     /// (Fetch.continueRequest's url, method, headers, postData): what the
-    /// network is sent, not what the page sees. The new strings are the
-    /// request's own (`owned_values`, freed with it).
+    /// network is sent, not what the page sees. Its headers are the client's
+    /// and the network's (told_headers.zig `continued`), its cookies those that
+    /// the jar has now - a held request may have waited for long - unless a
+    /// client gave some. The new strings are the request's own
+    /// (`owned_values`, freed with it). Out of memory, it is as it was.
     pub fn overrideNetworkRequest(self: *FetchJob, overrides: network.observer.Overrides) Allocator.Error!void {
         const request = &(self.network_request orelse return);
         const allocator = self.allocator;
         var owned: std.ArrayList([]const u8) = .empty;
         defer owned.deinit(allocator);
         errdefer for (owned.items) |v| allocator.free(v);
-        if (overrides.url) |url| {
-            const copy = try allocator.dupe(u8, url);
-            try owned.append(allocator, copy);
-            request.url = copy;
-        }
-        if (overrides.method) |method| {
-            const copy = try allocator.dupe(u8, method);
-            try owned.append(allocator, copy);
-            request.method = copy;
-        }
-        if (overrides.body) |body| {
-            const copy = try allocator.dupe(u8, body);
-            try owned.append(allocator, copy);
-            request.body = copy;
-        }
-        var new_headers: ?[]NetworkRequest.Header = null;
-        if (overrides.headers) |headers| {
-            const list = try allocator.alloc(NetworkRequest.Header, headers.len);
-            errdefer allocator.free(list);
-            for (headers, 0..) |h, i| {
-                const name = try allocator.dupe(u8, h.name);
-                try owned.append(allocator, name);
-                const value = try allocator.dupe(u8, h.value);
-                try owned.append(allocator, value);
-                list[i] = .{ .name = name, .value = value };
+        const url = if (overrides.url) |given| try ownedCopy(allocator, &owned, given) else request.url;
+        const method = if (overrides.method) |given| try ownedCopy(allocator, &owned, given) else request.method;
+        const body = if (overrides.body) |given| try ownedCopy(allocator, &owned, given) else request.body;
+
+        var headers: std.ArrayList(NetworkRequest.Header) = .empty;
+        defer headers.deinit(allocator);
+        var cookie_given = request.cookie_given;
+        if (overrides.headers) |given| {
+            const copies = try allocator.alloc(NetworkRequest.Header, given.len);
+            defer allocator.free(copies);
+            cookie_given = false;
+            for (given, copies) |header, *copy| {
+                copy.* = .{ .name = try ownedCopy(allocator, &owned, header.name), .value = try ownedCopy(allocator, &owned, header.value) };
+                if (std.ascii.eqlIgnoreCase(header.name, "Cookie")) cookie_given = true;
             }
-            new_headers = list;
+            headers = try told_headers.continued(allocator, self.watchedRequest() orelse self.request, request.headers, copies, overrides.body != null);
+        } else try headers.appendSlice(allocator, request.headers);
+        if (!cookie_given and !self.network_request_is_preflight) {
+            const cookies_now = if (http_fetch.httpNetworkFetchUsesCookies(self.request)) cookies.requestCookieHeaderTo(allocator, self.request, url) catch return error.OutOfMemory else null;
+            if (cookies_now) |value| {
+                try takeOwned(allocator, &owned, value);
+                try told_headers.set(allocator, &headers, .{ .name = "Cookie", .value = value });
+            } else told_headers.remove(&headers, "Cookie");
         }
-        errdefer if (new_headers) |list| allocator.free(list);
-        // A new body, or a new header list: Content-Length is measured again
-        // from the body that is sent - HTTP-network-or-cache fetch steps
-        // 8.5-8.9 on the request as the network gets it. Chrome computes it
-        // where it sends the request (net/http/http_network_transaction.cc
-        // BuildRequestHeaders: the upload data stream's size), after DevTools
-        // changed the request: a fetch POST of 'abc' continued with postData
-        // "hello world" reached the server with `Content-Length: 11`, and
-        // requestWillBeSentExtraInfo said 11 (lane netnav2 probe,
-        // 2026-11-28, Chrome 157.0.8103.51). A request with no body keeps
-        // what step 8.7 gave it.
-        if (request.body) |sent| if (overrides.body != null or overrides.headers != null) {
-            const base = new_headers orelse request.headers;
-            var kept: usize = 0;
-            for (base) |h| {
-                if (!std.ascii.eqlIgnoreCase(h.name, "Content-Length")) kept += 1;
-            }
-            const list = try allocator.alloc(NetworkRequest.Header, kept + 1);
-            errdefer allocator.free(list);
-            const value = try std.fmt.allocPrint(allocator, "{d}", .{sent.len});
-            errdefer allocator.free(value);
-            try owned.append(allocator, value);
-            var i: usize = 0;
-            for (base) |h| {
-                if (std.ascii.eqlIgnoreCase(h.name, "Content-Length")) continue;
-                list[i] = h;
-                i += 1;
-            }
-            list[i] = .{ .name = "Content-Length", .value = value };
-            if (new_headers) |old| allocator.free(old);
-            new_headers = list;
-        };
+        // Another body: Content-Length is measured again from the one that is
+        // sent - HTTP-network-or-cache fetch steps 8.5-8.9 on the request as
+        // the network gets it. Chrome computes it where it sends the request
+        // (net/http/http_network_transaction.cc BuildRequestHeaders: the upload
+        // data stream's size), after DevTools changed the request: a fetch
+        // POST of 'abc' continued with postData "hello world" reached the
+        // server with `Content-Length: 11`, and requestWillBeSentExtraInfo
+        // said 11 (lane netnav2 probe, 2026-11-28, Chrome 157.0.8103.51).
+        if (overrides.body) |sent| {
+            const length = try std.fmt.allocPrint(allocator, "{d}", .{sent.len});
+            try takeOwned(allocator, &owned, length);
+            try told_headers.set(allocator, &headers, .{ .name = "Content-Length", .value = length });
+        }
+
         // Every new string joins the request's owned values.
         const values = try allocator.alloc([]const u8, request.owned_values.len + owned.items.len);
+        errdefer allocator.free(values);
         @memcpy(values[0..request.owned_values.len], request.owned_values);
         @memcpy(values[request.owned_values.len..], owned.items);
-        allocator.free(request.owned_values);
-        request.owned_values = values;
+        const list = try headers.toOwnedSlice(allocator);
         owned.clearRetainingCapacity();
-        if (new_headers) |list| {
-            allocator.free(request.headers);
-            request.headers = list;
-        }
+        allocator.free(request.owned_values);
+        allocator.free(request.headers);
+        request.owned_values = values;
+        request.headers = list;
+        request.url = url;
+        request.method = method;
+        request.body = body;
+        request.cookie_given = cookie_given;
+    }
+
+    /// A copy of `text` that `owned` holds.
+    fn ownedCopy(allocator: Allocator, owned: *std.ArrayList([]const u8), text: []const u8) Allocator.Error![]const u8 {
+        const copy = try allocator.dupe(u8, text);
+        try takeOwned(allocator, owned, copy);
+        return copy;
+    }
+
+    /// `owned` holds `text` from now on; out of memory, `text` is freed.
+    fn takeOwned(allocator: Allocator, owned: *std.ArrayList([]const u8), text: []const u8) Allocator.Error!void {
+        errdefer allocator.free(text);
+        try owned.append(allocator, text);
     }
 
     /// The fetch's observer, if any: its agent's own (a worker's DevTools
@@ -737,8 +745,7 @@ pub const FetchJob = struct {
     /// every hook call; never kept.
     pub fn observer(self: *const FetchJob) ?*const network.observer.Observer {
         if (self.request.is_devtools_load) return null;
-        if (self.agent_observer) |slot| if (slot.*) |*o| return o;
-        return network.observer.of(self.request);
+        return network.observer.forAgent(self.request, self.agent_observer);
     }
 
     fn observeWillSend(self: *FetchJob) void {
@@ -759,6 +766,15 @@ pub const FetchJob = struct {
         self.observed_start = true;
     }
 
+    /// Whether the request is a navigation's to which `response` brings no
+    /// document (HTML "attempt to create navigation params by fetching"): a
+    /// download, which goes on by itself and is no request of the page's any more,
+    /// or a 204 or a 205 (step 27).
+    fn makesNoDocument(self: *const FetchJob, response: *const InternalResponse) bool {
+        if (self.request.makes_download) |makes| if (makes(response)) return true;
+        return self.request.mode == .navigate and (response.status == 204 or response.status == 205);
+    }
+
     /// A response handed over: response_received, and loading_finished when
     /// its body is all there already - else the driver reports the body's
     /// end (`observeBodyEnd`). A network error: loading_failed.
@@ -776,13 +792,16 @@ pub const FetchJob = struct {
         }
         if (o.response_received) |received| received(o.context, self.request, response);
         self.observed_handover = true;
-        // The download that a navigation turns into is no request of the page's
-        // any more: canceled, as in Chrome, however much of it is there.
-        if (self.request.makes_download) |makes| if (makes(response)) {
+        // A navigation that comes to no document is given up here, however much
+        // of its response is there, and Chrome's client hears that and not that
+        // it finished (NavigationRequest::OnRequestFailedInternal,
+        // net::ERR_ABORTED). One that waits for the page a link leads to waits no
+        // longer.
+        if (self.makesNoDocument(response)) {
             self.observed_end = true;
-            if (o.loading_failed) |failed| failed(o.context, self.request, "net::ERR_ABORTED", true);
+            if (o.loading_failed) |failed| failed(o.context, self.request, internal_response.NetError.aborted.text(), true);
             return;
-        };
+        }
         if (!bodyArriving(response)) {
             // A body whole at its handover (scheme fetch's, the HTTP cache's,
             // the blocking driver's, a fulfilled one): its bytes, unless the
@@ -797,10 +816,51 @@ pub const FetchJob = struct {
     }
 
     /// Whether the request the last `.network` step asked for is a
-    /// CORS-preflight request's (its observer hears nothing of it: Chrome
-    /// reports a preflight as no request of the page's).
+    /// CORS-preflight request.
     pub fn isPreflight(self: *const FetchJob) bool {
         return self.network_request_is_preflight;
+    }
+
+    /// The request that the one the last `.network` step asked for is, to the
+    /// fetch's observer: the fetch's own, or its CORS preflight; null for a
+    /// preflight that nobody watches.
+    pub fn watchedRequest(self: *const FetchJob) ?*const InternalRequest {
+        return if (self.network_request_is_preflight) self.preflight else self.request;
+    }
+
+    /// A CORS-preflight request is about to go out. Whoever hears what goes over
+    /// the network (Observer.request_sent) hears of it as of a request of its
+    /// own, which its holder may answer: Chrome's network service reports it to
+    /// the frame's NetworkHandler, and DevToolsURLLoaderInterceptor stands before
+    /// the loader that sends it (content/browser/devtools/). The count of a
+    /// document's requests alone (browser.FetchDispatch) has the request that it
+    /// is for.
+    fn observePreflight(self: *FetchJob) void {
+        const o = self.observer() orelse return;
+        if (o.request_sent == null) return;
+        const will_send = o.will_send_request orelse return;
+        const preflight = http_fetch.preflightRequest(self.allocator, self.request, &self.network_request.?) catch return;
+        preflight.request_id = will_send(o.context, preflight);
+        // Its client may go before it (AsyncFetch.keep), and nothing asks again.
+        preflight.traversable_for_user_prompts = .no_traversable;
+        preflight.user_agent_client = null;
+        self.preflight = preflight;
+    }
+
+    /// The CORS-preflight request is over, answered or not: its observer hears it.
+    fn observePreflightEnd(self: *FetchJob, end: union(enum) { answered: *const NetworkResponse, failed: struct { text: []const u8, canceled: bool = false } }) void {
+        const preflight = self.preflight orelse return;
+        self.preflight = null;
+        defer preflight.deinit();
+        const o = self.observer() orelse return;
+        switch (end) {
+            .answered => |answer| if (http_fetch.preflightResponse(self.allocator, preflight, answer)) |response| {
+                defer response.deinit();
+                if (o.response_received) |received| received(o.context, preflight, response);
+                if (o.loading_finished) |finished| finished(o.context, preflight, 0);
+            } else |_| if (o.loading_failed) |failed| failed(o.context, preflight, internal_response.NetError.failed.text(), false),
+            .failed => |why| if (o.loading_failed) |failed| failed(o.context, preflight, why.text, why.canceled),
+        }
     }
 
     /// Whether the waiting request is HTTP-network-or-cache fetch's retry
@@ -836,25 +896,33 @@ pub const FetchJob = struct {
         self.early_answer = early;
     }
 
+    /// `observeRequestSent` for a request that goes again with the password
+    /// that its observer gave (`answerPromptEarly`): to that one it is the
+    /// request that it has heard of (GitHub #1371).
+    pub fn requestSentAgain(self: *FetchJob) void {
+        if (self.network_request_is_preflight) return;
+        if (self.cache_transaction) |*transaction| transaction.requestSent();
+    }
+
     /// The driver hands the waiting network request to the network now:
     /// its observer hears the headers it goes with (request_sent).
     pub fn observeRequestSent(self: *FetchJob) void {
-        if (self.network_request_is_preflight) return;
         // From here a request for the same cache key waits for this one's
         // response (cache Transaction.requestSent) - after a DevTools hold
         // at the request stage, which the driver has asked by now.
-        if (self.cache_transaction) |*transaction| transaction.requestSent();
+        if (!self.network_request_is_preflight) if (self.cache_transaction) |*transaction| transaction.requestSent();
         const request = if (self.network_request) |*r| r else return;
+        const watched = self.watchedRequest() orelse return;
         const o = self.observer() orelse return;
-        if (o.request_sent) |sent| sent(o.context, self.request, request);
+        if (o.request_sent) |sent| sent(o.context, watched, request);
     }
 
     /// The network answered the waiting request with `head`, as it came:
     /// its observer hears it (response_head_received).
     pub fn observeResponseHead(self: *FetchJob, head: *const NetworkResponse) void {
-        if (self.network_request_is_preflight) return;
+        const watched = self.watchedRequest() orelse return;
         const o = self.observer() orelse return;
-        if (o.response_head_received) |received| received(o.context, self.request, head);
+        if (o.response_head_received) |received| received(o.context, watched, head);
     }
 
     /// More of the response's body, as the driver delivers it (the
@@ -890,6 +958,15 @@ pub const FetchJob = struct {
         self.network_requests_sent = count;
     }
 
+    /// The client that held the waiting request, or its answer, fails it for
+    /// `reason` (CDP's Fetch.failRequest): what the driver then hands to
+    /// `resumeNetwork`. It is no failure of the network's: no other proxy is
+    /// asked, and the request goes out no second time.
+    pub fn failedByClient(self: *FetchJob, reason: network.observer.FailReason) NetworkError {
+        self.client_failure = reason.netError();
+        return reason.networkError();
+    }
+
     /// Carry on from the network's answer to the request the last `.network`
     /// step asked for.
     pub fn resumeNetwork(self: *FetchJob, result: NetworkError!NetworkResponse) FetchError!Step {
@@ -901,7 +978,7 @@ pub const FetchJob = struct {
         // connection that closed with no response byte: the request once
         // more, on a new connection, when the browsers' majority would
         // (retryEmptyResponse).
-        if (result) |_| {} else |err| {
+        if (result) |_| {} else |err| if (self.client_failure == null) {
             if (self.fallBackToNextProxy(err) or self.retryEmptyResponse(err, requests_sent)) {
                 return .{ .network = .{ .request = &self.network_request.? } };
             }
@@ -1386,6 +1463,7 @@ pub const FetchJob = struct {
         self.network_request_is_preflight = true;
         self.empty_response_retried = false;
         self.network_start_time = http_fetch.getCurrentTimeMs();
+        self.observePreflight();
         // A CORS-preflight request never carries credentials: its
         // credentials mode is "same-origin" and its tainting "cors".
         return .{ .network = .{ .request = &self.network_request.? } };
@@ -1395,6 +1473,7 @@ pub const FetchJob = struct {
     /// preflight: a network error, or on to HTTP fetch step 4.3.
     fn corsPreflightAnswered(self: *FetchJob, network_response: *const NetworkResponse) FetchError!Step {
         self.network_request_is_preflight = false;
+        self.observePreflightEnd(.{ .answered = network_response });
         const allowed = http_fetch.corsPreflightFetchFinish(self.allocator, self.request, network_response) catch {
             return FetchError.OutOfMemory;
         };
@@ -1418,6 +1497,15 @@ pub const FetchJob = struct {
 
     fn httpNetworkOrCacheFetch(self: *FetchJob) FetchError!Step {
         const allocator = self.allocator;
+        // The proxy-authentication entry that step 8.22 sends: the one that a
+        // prompt of this fetch was answered with, or the one that the proxy
+        // took from an earlier one.
+        if (self.proxy_credentials == null) if (self.request.network) |context| {
+            if (try context.proxyPassword(allocator, self.request.currentUrl())) |kept| {
+                defer kept.deinit(allocator);
+                self.proxy_credentials = try OwnedCredentials.of(allocator, kept.username, kept.password);
+            }
+        };
         const network_start = http_fetch.httpNetworkOrCacheFetchStart(allocator, self.params, self.networkOrCacheOptions()) catch |err| {
             return self.httpFetchFailed(err);
         };
@@ -1500,6 +1588,15 @@ pub const FetchJob = struct {
 
     /// HTTP fetch, once HTTP-network-or-cache fetch has returned `response`.
     fn httpNetworkOrCacheFetchReturned(self: *FetchJob, network_response: *InternalResponse) FetchError!Step {
+        // A 407 to a request that had a password with it: that one is refused,
+        // and no other request is sent with it (Chromium's
+        // HttpAuthController::HandleAuthChallenge,
+        // INVALIDATE_HANDLER_AND_CACHED_CREDENTIALS).
+        if (network_response.status == 407) if (self.proxy_credentials) |refused| {
+            if (self.request.network) |context| context.forgetProxyPassword(self.request.currentUrl(), refused.username, refused.password);
+            refused.deinit(self.allocator);
+            self.proxy_credentials = null;
+        };
         // The rest of HTTP-network-or-cache fetch (steps 15-17: a 401, a
         // 407, a 421).
         const finished = http_fetch.httpNetworkOrCacheFetchFinish(self.allocator, self.params, self.networkOrCacheOptions(), network_response) catch |err| {
@@ -1530,6 +1627,10 @@ pub const FetchJob = struct {
                 const slot = if (prompt.source == .proxy) &self.proxy_credentials else &self.prompted;
                 if (slot.*) |old| old.deinit(allocator);
                 slot.* = owned;
+                // 16.4. "store the result as a proxy-authentication entry".
+                if (prompt.source == .proxy) if (self.request.network) |context| {
+                    context.keepProxyPassword(self.request.currentUrl(), owned.username, owned.password);
+                };
                 break :blk .{ .credentials = owned.borrowed() };
             },
         };
@@ -1665,6 +1766,13 @@ pub const FetchJob = struct {
             self.beginWholeBody(response) catch return self.orbOutOfMemory();
         }
         return self.wholeBodyReady(arrivingPipe(response));
+    }
+
+    /// Whether the `.opaque_response` step waits for the process to run one parse less. Nobody tells of that: the driver asks
+    /// (`opaqueResponseReady`) again by itself.
+    pub fn waitsForParsePlace(self: *const FetchJob) bool {
+        const whole = if (self.orb_whole) |*w| w else return false;
+        return whole.no_place and whole.result == null;
     }
 
     fn orbOutOfMemory(self: *FetchJob) bool {
@@ -1814,9 +1922,12 @@ pub const FetchJob = struct {
                 self.is_new_connection_fetch = false;
                 if (self.authentication_realm) |realm| self.allocator.free(realm);
                 self.authentication_realm = null;
-                // A prompt's answer was for that URL's challenge.
+                // A prompt's answer was for that URL's challenge, and a proxy's
+                // password for that URL's proxy.
                 if (self.prompted) |c| c.deinit(self.allocator);
                 self.prompted = null;
+                if (self.proxy_credentials) |c| c.deinit(self.allocator);
+                self.proxy_credentials = null;
                 // HTTP-redirect fetch steps 20-22: main fetch again, one deeper.
                 self.depth += 1;
                 // The same fetch goes on to the new URL.
@@ -1933,8 +2044,11 @@ pub const FetchJob = struct {
 
     fn transportFailed(self: *FetchJob, err: NetworkError) FetchError!Step {
         const response = try networkError(self.allocator);
-        if (!self.network_request_is_preflight) response.network_error_cause = .transport;
-        response.net_error = internal_response.NetError.fromNetwork(err);
+        response.net_error = self.client_failure orelse .fromNetwork(err);
+        self.client_failure = null;
+        if (self.network_request_is_preflight) {
+            self.observePreflightEnd(.{ .failed = .{ .text = response.net_error.text() } });
+        } else response.network_error_cause = .transport;
         return self.mainFetchFetched(response);
     }
 

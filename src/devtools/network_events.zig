@@ -28,11 +28,24 @@ pub const Head = struct {
     charset: []u8,
     /// The HTTP version it came over; null for a response that did not.
     http_version: ?fetch.network.HttpVersion = null,
+    /// What a service worker made it of; null where none answered.
+    worker: ?InternalResponse.ServiceWorkerSource = null,
+    /// The cache of the Cache API that it was found in. Empty: none.
+    cache_name: []u8 = &.{},
+    /// It came from the HTTP cache.
+    cached: bool = false,
+    /// When it came, in milliseconds since 1970.
+    received: f64 = 0,
 
     pub fn of(allocator: Allocator, response: *const InternalResponse) !Head {
         var headers: std.json.ObjectMap = .empty;
         errdefer freeHeaders(allocator, &headers);
-        for (response.header_list.entries.items) |h| try putHeader(allocator, &headers, h.name, h.value);
+        // The values of one name are one list, as script reads them (Blink's
+        // HTTPHeaderMap); a cookie is no part of a list, and stands on a line of
+        // its own.
+        for (response.header_list.entries.items) |h| {
+            try joinHeader(allocator, &headers, h.name, h.value, if (std.ascii.eqlIgnoreCase(h.name, "Set-Cookie")) "\n" else ", ");
+        }
         sortHeaders(&headers);
         const url = try allocator.dupe(u8, if (response.url_list.items.len > 0) response.url_list.items[response.url_list.items.len - 1] else "");
         errdefer allocator.free(url);
@@ -42,7 +55,35 @@ pub const Head = struct {
         const mime = try allocator.dupe(u8, if (content_type) |v| essence(v) else "");
         errdefer allocator.free(mime);
         const charset = try allocator.dupe(u8, if (content_type) |v| charsetOf(v) else "");
-        return .{ .url = url, .status = response.status, .status_text = status_text, .headers = headers, .mime_type = mime, .charset = charset, .http_version = response.http_version };
+        errdefer allocator.free(charset);
+        const of_worker = response.service_worker_timing_info != null;
+        const cache_name = try allocator.dupe(u8, if (of_worker) response.cache_name else "");
+        return .{
+            .url = url,
+            .status = response.status,
+            .status_text = status_text,
+            .headers = headers,
+            .mime_type = mime,
+            .charset = charset,
+            .http_version = response.http_version,
+            .worker = if (of_worker) response.service_worker_source else null,
+            .cache_name = cache_name,
+            .cached = response.cache_state == .local,
+            .received = wallSeconds() * std.time.ms_per_s,
+        };
+    }
+
+    /// Of the response that `request` is handed. One of a service worker's has the address that was asked for, whatever the worker
+    /// made it of and `response.url` says, as in Chrome.
+    pub fn answering(allocator: Allocator, request: *const InternalRequest, response: *const InternalResponse) !Head {
+        var head = try of(allocator, response);
+        errdefer head.deinit(allocator);
+        if (head.worker != null) {
+            const url = try allocator.dupe(u8, request.currentUrl());
+            allocator.free(head.url);
+            head.url = url;
+        }
+        return head;
     }
 
     pub fn deinit(self: *Head, allocator: Allocator) void {
@@ -50,6 +91,7 @@ pub const Head = struct {
         allocator.free(self.status_text);
         allocator.free(self.mime_type);
         allocator.free(self.charset);
+        allocator.free(self.cache_name);
         freeHeaders(allocator, &self.headers);
     }
 
@@ -66,6 +108,18 @@ pub const Head = struct {
             .encodedDataLength = encoded_length,
             .securityState = securityStateOf(self.url),
             .protocol = protocolOf(self.url, self.http_version),
+            .fromServiceWorker = self.worker != null,
+            .serviceWorkerResponseSource = if (self.worker) |source| switch (source) {
+                .script => .@"fallback-code",
+                .cache_storage => .@"cache-storage",
+                .http_cache => .@"http-cache",
+                .network => .network,
+            } else null,
+            .cacheStorageCacheName = if (self.cache_name.len != 0) self.cache_name else null,
+            // (Chrome's was_fetched_via_cache: from the store of a cache, whichever.)
+            .fromDiskCache = self.cached or self.worker == .cache_storage,
+            .fromPrefetchCache = false,
+            .responseTime = self.received,
         };
     }
 };
@@ -149,8 +203,12 @@ pub fn sortHeaders(headers: *std.json.ObjectMap) void {
 /// Headers as CDP's Network.Headers object: a name seen twice is joined
 /// with "\n", as Chrome's HeadersToDictionary joins them.
 pub fn putHeader(allocator: Allocator, headers: *std.json.ObjectMap, name: []const u8, value: []const u8) !void {
+    return joinHeader(allocator, headers, name, value, "\n");
+}
+
+fn joinHeader(allocator: Allocator, headers: *std.json.ObjectMap, name: []const u8, value: []const u8, between: []const u8) !void {
     if (headers.getPtr(name)) |existing| {
-        const joined = try std.mem.concat(allocator, u8, &.{ existing.string, "\n", value });
+        const joined = try std.mem.concat(allocator, u8, &.{ existing.string, between, value });
         allocator.free(existing.string);
         existing.* = .{ .string = joined };
         return;
@@ -199,6 +257,7 @@ pub fn resourceTypeOf(request: *const InternalRequest) N.ResourceType {
     // Chrome 157 reports both <link rel="icon"> and default /favicon.ico as
     // ResourceType "Other" (Blink RequestContextType::FAVICON -> InspectorPageAgent).
     if (request.is_favicon) return .Other;
+    if (request.is_event_source) return .EventSource;
     if (request.initiator_type) |t| switch (t) {
         .xmlhttprequest => return .XHR,
         // fetch() of a data: URL is "Other" in Chrome 157, an XHR of one
@@ -224,6 +283,34 @@ pub fn resourceTypeOf(request: *const InternalRequest) N.ResourceType {
     };
 }
 
+/// The type that `request` has in the Network events of its answer: a CORS
+/// preflight's is "Preflight", which its requestWillBeSent does not say yet
+/// (Chrome 160: preflight-chrome160.txt).
+pub fn answeredTypeOf(request: *const InternalRequest) N.ResourceType {
+    return if (request.preflight_of != null) .Preflight else resourceTypeOf(request);
+}
+
+/// Network.requestWillBeSent of the CORS preflight `request`, `request_id`, for
+/// the request that the client knows as `for_id`: it is no frame's and no
+/// document's, by which clients tell it from the page's own requests (Chrome:
+/// content/browser/devtools/protocol/network_handler.cc NetworkHandler::
+/// RequestSent, which the network service calls for it). In `arena`.
+pub fn preflightWillBeSent(arena: Allocator, request: *const InternalRequest, request_id: []const u8, for_id: []const u8) !N.requestWillBeSent.Params {
+    const n_request = try requestOf(arena, request, 0);
+    return .{
+        .requestId = request_id,
+        .loaderId = "",
+        .documentURL = n_request.url,
+        .request = n_request,
+        .timestamp = monotonicSeconds(),
+        .wallTime = wallSeconds(),
+        .initiator = .{ .type = .preflight, .url = n_request.url, .requestId = for_id },
+        .redirectHasExtraInfo = false,
+        .type = .Other,
+        .hasUserGesture = false,
+    };
+}
+
 pub fn isDataUrl(request: *const InternalRequest) bool {
     const url = request.getUrl();
     return url.len >= 5 and std.ascii.eqlIgnoreCase(url[0..5], "data:");
@@ -243,23 +330,46 @@ pub fn referrerPolicyOf(request: *const InternalRequest) @FieldType(N.Request, "
     };
 }
 
-/// The bytes of the request's body, when it has them (a stream body has
-/// none to report).
+/// The bytes of the request's body, when they are here: a form's, an
+/// XMLHttpRequest's, a fetch()'s. A stream's are still to come, and a file's to
+/// be read.
 pub fn postBytesOf(request: *const InternalRequest) ?[]const u8 {
     const body = request.body orelse return null;
     return switch (body) {
-        .body => |b| b.getBytes(),
-        else => null,
+        .bytes => |bytes| bytes,
+        .body => |b| if (b.pipe != null or b.lazy != null or b.source == .none) null else b.getBytes(),
     };
 }
 
-/// The Network.Request of `request`, its strings in `arena`. Its post data
-/// as Blink's BuildObjectForResourceRequest gives it: hasPostData for any
-/// body, postData (UTF-8, Latin-1 fallback) and postDataEntries for a body
-/// of bytes no longer than `max_post_data` (0: any).
+/// The Network.Request of `request` as its fetch begins, its strings in
+/// `arena`: its headers are those that it has by then
+/// (fetch/algorithms/told_headers.zig `asItBegins`).
 pub fn requestOf(arena: Allocator, request: *const InternalRequest, max_post_data: u64) !N.Request {
     var headers: std.json.ObjectMap = .empty;
-    for (request.header_list.entries.items) |h| try putHeader(arena, &headers, h.name, h.value);
+    for (try fetch.algorithms.told_headers.asItBegins(arena, request)) |h| try putHeader(arena, &headers, h.name, h.value);
+    return describedWith(arena, request, headers, max_post_data);
+}
+
+/// The Network.Request of `request` while a client holds it, before
+/// `waiting` goes to the network, and what a holder before this one changed
+/// (chained sessions) is of the request that this one sees: its headers are
+/// those that the client may change (told_headers.zig `isTold`), by name.
+pub fn heldRequestOf(arena: Allocator, request: *const InternalRequest, waiting: *const fetch.network.NetworkRequest) !N.Request {
+    var headers: std.json.ObjectMap = .empty;
+    for (waiting.headers) |h| if (fetch.algorithms.told_headers.isTold(request, h.name)) try putHeader(arena, &headers, h.name, h.value);
+    sortHeaders(&headers);
+    var result = try describedWith(arena, request, headers, network_resources.default_resource_buffer_size);
+    const hash = std.mem.indexOfScalar(u8, waiting.url, '#');
+    result.url = if (hash) |at| waiting.url[0..at] else waiting.url;
+    result.method = waiting.method;
+    return result;
+}
+
+/// The Network.Request of `request`, told with `headers`. Its post data as
+/// Blink's BuildObjectForResourceRequest gives it: hasPostData for any body,
+/// postData (UTF-8, Latin-1 fallback) and postDataEntries for a body of bytes
+/// no longer than `max_post_data`.
+fn describedWith(arena: Allocator, request: *const InternalRequest, headers: std.json.ObjectMap, max_post_data: u64) !N.Request {
     const url = request.currentUrl();
     const hash = std.mem.indexOfScalar(u8, url, '#');
     var result: N.Request = .{
@@ -271,14 +381,20 @@ pub fn requestOf(arena: Allocator, request: *const InternalRequest, max_post_dat
         .referrerPolicy = referrerPolicyOf(request),
         .hasPostData = if (request.body != null) true else null,
     };
-    if (postBytesOf(request)) |bytes| if (bytes.len > 0 and (max_post_data == 0 or bytes.len <= max_post_data)) {
-        const text = try network_resources.reportedBody(arena, bytes, "text/plain", "");
-        result.postData = text.text;
+    if (postBytesOf(request)) |bytes| if (bytes.len <= max_post_data) {
+        // An empty one is an entry of nothing, and no text.
+        if (bytes.len > 0) result.postData = (try network_resources.reportedBody(arena, bytes, "text/plain", "")).text;
         const entries = try arena.alloc(N.PostDataEntry, 1);
         entries[0] = .{ .bytes = try network_resources.base64(arena, bytes) };
         result.postDataEntries = entries;
     };
     return result;
+}
+
+/// Network.eventSourceMessageReceived of `message`, on the request that the
+/// client knows as `request_id`.
+pub fn messageReceived(request_id: []const u8, message: *const fetch.network.observer.EventSourceMessage) N.eventSourceMessageReceived.Params {
+    return .{ .requestId = request_id, .timestamp = monotonicSeconds(), .eventName = message.event_type, .eventId = message.last_event_id, .data = message.data };
 }
 
 /// A URL's host and port, as the Host header names them (RFC 9110 7.2).

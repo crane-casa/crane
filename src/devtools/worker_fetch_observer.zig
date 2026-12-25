@@ -193,11 +193,13 @@ pub fn observerFor(relay: *WorkerRelay) observer.Observer {
         .response_head_received = responseHeadReceived,
         .response_received = responseReceived,
         .data_received = dataReceived,
+        .event_source_message = eventSourceMessage,
         .loading_finished = loadingFinished,
         .loading_failed = loadingFailed,
         .bypass_cache = bypassCache,
         .bypass_service_worker = bypassServiceWorker,
         .refuses_request = refusesRequest,
+        .web_socket = webSocket,
     };
 }
 
@@ -266,6 +268,10 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
     info.response_seen = false;
     info.pending_data = 0;
 
+    if (request.preflight_of) |main| {
+        preflightStarts(relay, request, id, main) catch {};
+        return id;
+    }
     // Its owner's sessions heard of it (`scriptAsked`).
     if (mainScriptStarts(relay, request, id)) return id;
 
@@ -300,6 +306,28 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
         });
     }
     return id;
+}
+
+/// The CORS preflight `request`, by its id `id`, of the worker's request `main`
+/// begins.
+fn preflightStarts(relay: *WorkerRelay, request: *const InternalRequest, id: u64, main: u64) !void {
+    var arena_state = std.heap.ArenaAllocator.init(relay.allocator);
+    defer arena_state.deinit();
+    var id_buffer: [48]u8 = undefined;
+    var main_buffer: [48]u8 = undefined;
+    preflightEvent(relay, request, N.requestWillBeSent, try events.preflightWillBeSent(arena_state.allocator(), request, requestIdText(relay, id, &id_buffer), requestIdText(relay, main, &main_buffer)));
+}
+
+/// An event of a CORS preflight where Chrome sends it, which is where the
+/// ExtraInfo of its worker's requests goes: a dedicated worker's to its page
+/// (the network service reports it to the frame's handler: preflight2-
+/// chrome160.txt), a service worker's to its own sessions. And a shared
+/// worker's to its own too, where Chrome tells nobody: it is as much a request
+/// of the worker's as the one it is for.
+fn preflightEvent(relay: *WorkerRelay, request: *const InternalRequest, comptime E: type, params: E.Params) void {
+    if (relay.kind == .dedicated) return PageExtraInfo.post(relay, request.network, E.method, json_rpc.encodeParams(relay.allocator, E, params) catch return);
+    var buffer: [16]*WorkerSession = undefined;
+    for (sessionsOn(relay, &buffer)) |s| s.emit(E, params);
 }
 
 /// Whether `request` (its id `id`) is the start of the relay's main script:
@@ -426,7 +454,7 @@ fn givenHead(allocator: Allocator, script: inspection.Script) !events.Head {
     errdefer allocator.free(status_text);
     const mime_type = try allocator.dupe(u8, events.essence(script.mime_type));
     errdefer allocator.free(mime_type);
-    return .{ .url = url, .status = 200, .status_text = status_text, .headers = headers, .mime_type = mime_type, .charset = try allocator.dupe(u8, events.charsetOf(script.mime_type)) };
+    return .{ .url = url, .status = 200, .status_text = status_text, .headers = headers, .mime_type = mime_type, .charset = try allocator.dupe(u8, events.charsetOf(script.mime_type)), .received = events.wallSeconds() * std.time.ms_per_s };
 }
 
 /// The worker's thread: the debugger let the worker go, or nobody held it,
@@ -567,6 +595,20 @@ const OwnerEvent = struct {
     }
 };
 
+/// Of a WebSocket that the worker made (websocket_events.zig).
+fn webSocket(context: *anyopaque, id: u64, _: *anyopaque, event: observer.WebSocketEvent) u64 {
+    const relay = relayOf(context);
+    var named = id;
+    if (id == 0) {
+        named = relay.net.next_request;
+        relay.net.next_request += 1;
+    }
+    var buffer: [16]*WorkerSession = undefined;
+    var id_buffer: [48]u8 = undefined;
+    @import("websocket_events.zig").tell(relay.allocator, sessionsOn(relay, &buffer), requestIdText(relay, named, &id_buffer), event);
+    return named;
+}
+
 fn redirectReceived(context: *anyopaque, request: *const InternalRequest, response: *const InternalResponse) void {
     const relay = relayOf(context);
     const info = relay.net.requests.getPtr(request.request_id) orelse return;
@@ -657,15 +699,24 @@ fn responseReceived(context: *anyopaque, request: *const InternalRequest, respon
         if (relay.willBeHeld() and script.head == null) script.head = events.Head.of(relay.allocator, response) catch null;
         return;
     }
+    const preflight = request.preflight_of != null;
     var buffer: [16]*WorkerSession = undefined;
     const list = sessionsOn(relay, &buffer);
-    if (list.len == 0) return;
-    var head = events.Head.of(relay.allocator, response) catch return;
+    if (list.len == 0 and !preflight) return;
+    var head = events.Head.answering(relay.allocator, request, response) catch return;
     defer head.deinit(relay.allocator);
     var id_buffer: [48]u8 = undefined;
     const request_id = requestIdText(relay, request.request_id, &id_buffer);
     // A shared worker's request has no ExtraInfo (result-chrome-4.txt).
     const has_extra_info = relay.kind != .shared and if (info) |i| i.extra_info else false;
+    if (preflight) return preflightEvent(relay, request, N.responseReceived, .{
+        .requestId = request_id,
+        .loaderId = "",
+        .timestamp = events.monotonicSeconds(),
+        .type = events.answeredTypeOf(request),
+        .response = head.toResponse(0),
+        .hasExtraInfo = has_extra_info,
+    });
     const pending = if (info) |i| i.pending_data else 0;
     if (info) |i| i.pending_data = 0;
     const static_data = events.isStaticData(request);
@@ -704,6 +755,15 @@ fn dataReceived(context: *anyopaque, request: *const InternalRequest, bytes: []c
     }
 }
 
+/// Network.eventSourceMessageReceived, for each message of the worker's
+/// EventSource.
+fn eventSourceMessage(context: *anyopaque, _: *const InternalRequest, message: *const observer.EventSourceMessage) void {
+    const relay = relayOf(context);
+    var buffer: [16]*WorkerSession = undefined;
+    var id_buffer: [48]u8 = undefined;
+    for (sessionsOn(relay, &buffer)) |s| s.emit(N.eventSourceMessageReceived, events.messageReceived(requestIdText(relay, message.request_id, &id_buffer), message));
+}
+
 fn loadingFinished(context: *anyopaque, request: *const InternalRequest, encoded_length: u64) void {
     const relay = relayOf(context);
     endRequest(relay, request.request_id);
@@ -714,6 +774,11 @@ fn loadingFinished(context: *anyopaque, request: *const InternalRequest, encoded
     }
     var buffer: [16]*WorkerSession = undefined;
     var id_buffer: [48]u8 = undefined;
+    if (request.preflight_of != null) return preflightEvent(relay, request, N.loadingFinished, .{
+        .requestId = requestIdText(relay, request.request_id, &id_buffer),
+        .timestamp = events.monotonicSeconds(),
+        .encodedDataLength = 0,
+    });
     const reported_length: u64 = if (events.isStaticData(request)) 0 else encoded_length;
     for (sessionsOn(relay, &buffer)) |s| {
         if (s.network.resources) |*res| res.finished(request.request_id);
@@ -733,6 +798,13 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
     if (isMainScript(relay, request)) return tellOwnerItFailed(relay, if (canceled) "net::ERR_ABORTED" else error_text, canceled);
     var buffer: [16]*WorkerSession = undefined;
     var id_buffer: [48]u8 = undefined;
+    if (request.preflight_of != null) return preflightEvent(relay, request, N.loadingFailed, .{
+        .requestId = requestIdText(relay, request.request_id, &id_buffer),
+        .timestamp = events.monotonicSeconds(),
+        .type = events.answeredTypeOf(request),
+        .errorText = error_text,
+        .canceled = if (canceled) true else null,
+    });
     for (sessionsOn(relay, &buffer)) |s| {
         s.emit(N.loadingFailed, .{
             .requestId = requestIdText(relay, request.request_id, &id_buffer),
@@ -1066,6 +1138,9 @@ fn networkTypeOf(relay: *const WorkerRelay, request: *const InternalRequest) N.R
     if (relay.kind != .service and request.destination == .script) {
         if (request.initiator_type) |t| if (t == .other) return .Other;
     }
+    // A service worker's for a page's document: the request that it sends on
+    // itself, by fetch(), or the navigation preload, which the browser sends.
+    if (relay.kind == .service and request.mode == .navigate) return if (request.initiator_type == .fetch) .Fetch else .Other;
     return events.resourceTypeOf(request);
 }
 

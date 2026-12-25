@@ -7,8 +7,8 @@
 //! - the storage goes to an element of the same interface of the same document and to nothing else;
 //! - an element made in it is one as any other, whatever was done to the dead one;
 //! - it is free memory: neither the DOM's figure nor the count of live objects has it;
-//! - it goes: at the next safe point that frees many others if nobody took it (a few leave it: ins653_reused_copies_test.zig),
-//!   when the event loop is idle, at a critical memory-pressure event, and with the document.
+//! - it goes: at the next safe point that frees many others if the page made none (a few leave it, ins653_reused_copies_test.zig, and
+//!   so does a collection right behind another), when the event loop is idle, at a critical memory-pressure event, and with the document.
 const h = @import("refcount_holders_helpers.zig");
 const std = h.std;
 const testing = h.testing;
@@ -159,11 +159,16 @@ fn goes() !void {
     var hold: memory_release.HoldOff = .{};
     // A release of memory is held off throughout: the storage does not wait for one.
     hold.not_before_ns.store(std.math.maxInt(i64) / 2, .release);
-    loop.memory_gate = .{ .hold = &hold };
+    const gate: memory_release.Gate = .{ .hold = &hold };
+    // (A critical notice starts one all the same, on a thread that writes into the record when it is done.)
+    defer gate.settle();
+    loop.memory_gate = gate;
 
-    // The next safe point that frees as many of others, which no storage waits for.
+    // The next safe point that frees as many of others, which no storage waits for. Not one of a collection right behind the first.
     try page.run(round("document", "div"));
     try page.run("TestUtils.gc();");
+    try testing.expect(prepared_elements.resting(scope) >= round_size - 100);
+    try page.run("TestUtils.gc(); TestUtils.gc();");
     try testing.expect(prepared_elements.resting(scope) >= round_size - 100);
     try page.run("document.body.innerHTML = '<b></b>'.repeat(5000); for (const e of document.body.children) e.nodeType; document.body.textContent = ''; TestUtils.gc();");
     try testing.expectEqual(@as(usize, 0), prepared_elements.resting(scope));

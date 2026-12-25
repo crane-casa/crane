@@ -87,6 +87,8 @@ const Recorder = struct {
     };
     seen: std.ArrayListUnmanaged(Seen) = .empty,
     held: ?u64 = null,
+    /// Where its navigation waits.
+    where: observer.Hold = .before_fetch,
 
     fn deinit(self: *Recorder) void {
         for (self.seen.items) |s| testing.allocator.free(s.url);
@@ -134,9 +136,9 @@ const Recorder = struct {
         self.seen.append(testing.allocator, seen) catch {};
     }
 
-    fn hold(context: *anyopaque, navigable_id: u64) bool {
+    fn hold(context: *anyopaque, navigable_id: u64) observer.Hold {
         const self: *Recorder = @ptrCast(@alignCast(context));
-        return self.held == navigable_id;
+        return if (self.held == navigable_id) self.where else .none;
     }
 
     fn observe(self: *Recorder, browser: *browser_mod.Browser) !void {
@@ -420,6 +422,14 @@ test "the frames of a document that goes for good are told of, children first, w
 }
 
 fn heldUntilReleased() !void {
+    // Its request has started (Chrome's DidStartNavigation comes before the
+    // TargetHandler throttle that holds it at WillStartRequest), its fetch not.
+    try heldAt(.before_fetch, &.{ .started, .request_started });
+    // A tab that a page opened waits with nothing of it begun (GitHub #1245).
+    try heldAt(.before_start, &.{});
+}
+
+fn heldAt(where: observer.Hold, first: []const Tag) !void {
     const browser = try startBrowser();
     defer browser.deinit();
     const page = try loadedPage(browser);
@@ -429,15 +439,13 @@ fn heldUntilReleased() !void {
     defer recorder.stop(browser);
     const tab = browser.hostTraversableId() orelse return error.NoTab;
 
-    // The tab is paused (CDP waitForDebuggerOnStart): its navigation starts,
-    // and waits before its fetch.
+    // The tab is paused (CDP waitForDebuggerOnStart).
     recorder.held = tab;
+    recorder.where = where;
     try browser.navigateInPlace("data:text/html,<title>released</title>");
     _ = try browser.runEventLoopBlocking(100);
     var buffer: [16]Tag = undefined;
-    // Its request has started (Chrome's DidStartNavigation comes before the
-    // TargetHandler throttle that holds it at WillStartRequest), its fetch not.
-    try testing.expectEqualSlices(Tag, &.{ .started, .request_started }, recorder.tagsOf(tab, &buffer));
+    try testing.expectEqualSlices(Tag, first, recorder.tagsOf(tab, &buffer));
     try expectEval(page, "document.title", "one");
     // Released (Runtime.runIfWaitingForDebugger): it goes on.
     recorder.held = null;
@@ -447,7 +455,7 @@ fn heldUntilReleased() !void {
     try testing.expectEqualSlices(Tag, &.{ .started, .request_started, .ready_to_commit, .committed, .dom_content_loaded, .load, .stopped_loading }, recorder.tagsOf(tab, &buffer));
 }
 
-test "a held navigation waits before its fetch until the observer releases it" {
+test "a held navigation waits where the observer says until the observer releases it" {
     try onFreshThread(heldUntilReleased);
 }
 

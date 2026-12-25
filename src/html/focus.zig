@@ -279,10 +279,28 @@ fn isBeingRendered(element: *Instance) bool {
     return dom.style.engine.isRenderedForFocus(element) catch false;
 }
 
-/// Whether `element` is a focusable area (6.6.2's first row): its tabindex
-/// value is non-null or it is focusable by default, it is not actually
-/// disabled, not inert, and being rendered.
+/// Whether `element` is a focusable area: one of 6.6.2's first row
+/// (`isFocusableElement`), or the DOM anchor of its scrollable region.
 pub fn isFocusableArea(element: *Instance) bool {
+    return isFocusableElement(element) or isScrollRegion(element);
+}
+
+/// 6.6.2, "the scrollable regions of elements that are being rendered and are
+/// not inert": a box that its user may scroll and that has more than it shows, so
+/// that the keyboard can (GitHub #1278). It is the element that has the focus and
+/// that the keys scroll.
+///
+/// Chrome 160 and Firefox 162 have the same regions but two: a disabled fieldset is
+/// none in Chrome, and none here (wpt-results/lanes/parse2/evidence/
+/// focusable-scrollers-chrome-firefox-linux1.txt). Safari has none.
+fn isScrollRegion(element: *Instance) bool {
+    if (!isElement(element) or !@import("user_scroll.zig").scrolls(element)) return false;
+    return delegatingShadowRoot(element) == null and !isActuallyDisabled(element) and !isHostInert(element) and isBeingRendered(element);
+}
+
+/// 6.6.2's first row: its tabindex value is non-null or it is focusable by
+/// default, it is not actually disabled, not inert, and being rendered.
+fn isFocusableElement(element: *Instance) bool {
     if (!isElement(element)) return false;
     if (element.stateAs(interfaces.HTMLAreaElement.State) != null) return isImageMapAreaFocusable(element);
     if (tabindexValue(element) == null and !isFocusableByDefault(element)) return false;
@@ -303,15 +321,20 @@ pub fn isFocusableArea(element: *Instance) bool {
 }
 
 /// Whether `element` is click focusable: every focusable area (as in Blink
-/// and Gecko on non-Mac platforms).
+/// and Gecko on non-Mac platforms) but a scrollable region, which a press
+/// scrolls and does not focus, as in both.
 pub fn isClickFocusable(element: *Instance) bool {
-    return isFocusableArea(element);
+    return isFocusableElement(element);
 }
 
 /// Whether `element` is sequentially focusable: a focusable area whose
 /// tabindex value is not negative.
+///
+/// A scrollable region is one where nothing in it is, as in Chrome (Blink's
+/// Element::IsKeyboardFocusableScroller): what is in it brings the region along.
+/// (Firefox stops at the region first.)
 pub fn isSequentiallyFocusable(element: *Instance) bool {
-    if (!isFocusableArea(element)) return false;
+    if (!isFocusableElement(element)) return isScrollRegion(element) and !hasFocusableInside(element);
     if (element.stateAs(interfaces.HTMLOptionElement.State) != null) {
         const picker = @import("forms/select_picker.zig");
         if (picker.ownerSelect(element)) |select| {
@@ -320,6 +343,36 @@ pub fn isSequentiallyFocusable(element: *Instance) bool {
     }
     if ((tabindexValue(element) orelse 0) < 0) return false;
     return @import("forms/radio_focus.zig").isSequentialRepresentative(element);
+}
+
+/// Whether Tab stops at anything that `region` shows, in the shadow trees and behind the slots in it too. (Another region in it is a stop, or
+/// has one.)
+fn hasFocusableInside(region: *Instance) bool {
+    const allocator = region.ctx.allocator;
+    var trees: std.ArrayList(*Instance) = .empty;
+    defer trees.deinit(allocator);
+    trees.append(allocator, region) catch return false;
+    while (trees.pop()) |tree| {
+        var at = following(tree, tree);
+        while (at) |node| : (at = following(node, tree)) {
+            if (!isElement(node)) continue;
+            if (stopsTab(node)) return true;
+            if (dom.shadow_hosts.rootForHost(node)) |shadow| trees.append(allocator, shadow) catch return false;
+            if (node.stateAs(interfaces.HTMLSlotElement.State) == null) continue;
+            const assigned = dom.shadow_dom_algorithms.assignedNodes(allocator, node, false, true) catch return false;
+            defer allocator.free(assigned);
+            for (assigned) |child| {
+                if (stopsTab(child)) return true;
+                trees.append(allocator, child) catch return false;
+                if (dom.shadow_hosts.rootForHost(child)) |shadow| trees.append(allocator, shadow) catch return false;
+            }
+        }
+    }
+    return false;
+}
+
+fn stopsTab(element: *Instance) bool {
+    return if (isFocusableElement(element)) isSequentiallyFocusable(element) else isScrollRegion(element);
 }
 
 // ============================================================================
@@ -980,8 +1033,8 @@ pub fn getFocusableArea(focus_target: *Instance, trigger: Trigger) ?*Instance {
         // Step 3.
         return focusDelegate(focus_target, trigger);
     }
-    // Area focusability is handled by isFocusableArea; scrollable regions
-    // still require layout-backed focus areas.
+    // Area focusability is handled by isFocusableArea, and an element's own
+    // scrollable region too. (The first one in it, step 2, is no browser's.)
     return null;
 }
 

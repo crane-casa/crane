@@ -303,7 +303,7 @@ pub const Coordinates = struct {
         const point = pointer.point orelse return .{};
         const document = nodeDocument(target) orelse return .{};
         return .{
-            .client = point.minus(pointer_point.viewportOrigin(document)).pixel(),
+            .client = pointer_point.fromPage(document, point).pixel(),
             .screen = point.plus(pointer_point.screenOrigin(document)).pixel(),
             .movement = pointer.movement,
         };
@@ -385,7 +385,26 @@ fn firePointerEventOnly(target: *Instance, comptime event_type: []const u8, poin
         @import("popover.zig").lightDismiss(target, comptime std.mem.eql(u8, event_type, "pointerdown"));
         @import("dialog.zig").lightDismiss(target, pointer.point, comptime std.mem.eql(u8, event_type, "pointerdown"));
     };
+    // The middle button opens the link that it is released over, unless a listener has
+    // canceled its auxclick: in no step of HTML's, and in every browser (GitHub #1260).
+    if (comptime std.mem.eql(u8, event_type, "auxclick")) if (button == 1 and result) followLinkOf(target, event);
     return result;
+}
+
+/// Follow the hyperlink that `target` is in, if it is in one, as `event` asks.
+fn followLinkOf(target: *Instance, event: *Instance) void {
+    var current: ?*Instance = target;
+    while (current) |element| : (current = form_associated.flatParentOf(element)) {
+        if (!isHyperlink(element)) continue;
+        // A link that the user edits has none.
+        const behavior = dom.activation.of(element) orelse continue;
+        return behavior.run(element, event, target);
+    }
+}
+
+/// Whether `element` is a link, as `:any-link` has it.
+fn isHyperlink(element: *Instance) bool {
+    return dom.element_data.isHyperlink(dom.element_data.of(element) orelse return false);
 }
 
 /// HTML "fire a synthetic pointer event named click" at `target`, with the
@@ -600,11 +619,9 @@ pub const Position = struct {
     /// The position in the page's viewport, or null when the origin has no box.
     pub fn point(self: Position) ?pointer_point.Point {
         const origin = self.origin.get() orelse return null;
-        const start = if (self.from_viewport)
-            pointer_point.viewportOrigin(nodeDocument(origin) orelse return null)
-        else
-            pointer_point.centreOf(origin) orelse return null;
-        return start.plus(.{ .x = self.x, .y = self.y });
+        const from: pointer_point.Point = .{ .x = self.x, .y = self.y };
+        if (self.from_viewport) return pointer_point.toPage(nodeDocument(origin) orelse return null, from);
+        return (pointer_point.centreOf(origin) orelse return null).plus(from);
     }
 };
 
@@ -956,7 +973,7 @@ pub fn hitTest(element: *Instance, x: f64, y: f64) *Instance {
     if (form_associated.isElementNamed(element, "iframe") or form_associated.isElementNamed(element, "frame") or form_associated.isElementNamed(element, "object")) {
         if (focus.contentDocumentOf(element)) |document| {
             if (pointer_point.centreOf(element)) |centre| {
-                const at = centre.plus(.{ .x = x, .y = y }).minus(pointer_point.viewportOrigin(document));
+                const at = pointer_point.fromPage(document, centre.plus(.{ .x = x, .y = y }));
                 if (pointer_point.elementAt(document, at)) |inner| return inner;
             }
             if (interfaces.Document.get_documentElement(document) catch null) |root| return root;
@@ -967,12 +984,21 @@ pub fn hitTest(element: *Instance, x: f64, y: f64) *Instance {
     const map = imageMapOf(element) orelse return element;
     const size = imageSize(element, map);
     const point = [2]f64{ size[0] / 2 + x, size[1] / 2 + y };
+    return areaOf(map, point, size) orelse element;
+}
+
+/// The area of `map` that has `point`, which is from the corner of an image of
+/// `size`: the first in tree order whose shape has it. One that has the whole
+/// image comes after every other, wherever it stands (docs/deviations.md).
+pub fn areaOf(map: *Instance, point: [2]f64, size: [2]f64) ?*Instance {
+    var whole: ?*Instance = null;
     var node = form_associated.nextInTree(map, map, false);
     while (node) |n| : (node = form_associated.nextInTree(n, map, false)) {
-        if (!form_associated.isElementNamed(n, "area")) continue;
-        if (areaContains(n, point, size[0], size[1])) return n;
+        if (!form_associated.isElementNamed(n, "area") or !areaContains(n, point, size[0], size[1])) continue;
+        if (!std.ascii.eqlIgnoreCase(dom.image_maps.attribute(n, "shape") orelse "", "default")) return n;
+        if (whole == null) whole = n;
     }
-    return element;
+    return whole;
 }
 
 /// What of `element` is at that point: the button of a row, the rectangle of a
@@ -985,7 +1011,7 @@ fn insideAt(element: *Instance, x: f64, y: f64) ?*Instance {
     if (form_associated.isSelect(element)) return null;
     const document = nodeDocument(element) orelse return null;
     const centre = pointer_point.centreOf(element) orelse return null;
-    const at = centre.plus(.{ .x = x, .y = y }).minus(pointer_point.viewportOrigin(document));
+    const at = pointer_point.fromPage(document, centre.plus(.{ .x = x, .y = y }));
     const hit = pointer_point.elementAt(document, at) orelse return null;
     var above: ?*Instance = hit;
     while (above) |one| {
@@ -1019,10 +1045,9 @@ fn imageSize(img: *Instance, map: *Instance) [2]f64 {
     var node = form_associated.nextInTree(map, map, false);
     while (node) |n| : (node = form_associated.nextInTree(n, map, false)) {
         if (!form_associated.isElementNamed(n, "area")) continue;
-        const text = (form_associated.attributeValue(allocator, n, "coords") catch null) orelse continue;
-        defer allocator.free(text);
-        var coords: [256]f64 = undefined;
-        const count = parseCoords(text, &coords);
+        const coords = parseCoords(allocator, dom.image_maps.attribute(n, "coords") orelse continue) catch continue;
+        defer allocator.free(coords);
+        const count = coords.len;
         const shape = form_associated.attributeValue(allocator, n, "shape") catch null;
         defer if (shape) |v| allocator.free(v);
         const is_circle = if (shape) |v| std.ascii.eqlIgnoreCase(v, "circle") or std.ascii.eqlIgnoreCase(v, "circ") else false;
@@ -1048,7 +1073,7 @@ fn imageSize(img: *Instance, map: *Instance) [2]f64 {
 /// first "#". A document's from its image maps at this tree version
 /// (dom.image_maps, GitHub #624); a shadow tree's or a detached tree's by
 /// a walk of it.
-fn imageMapOf(img: *Instance) ?*Instance {
+pub fn imageMapOf(img: *Instance) ?*Instance {
     const name = dom.image_maps.hashName(dom.image_maps.attribute(img, "usemap") orelse return null) orelse return null;
     const root = form_associated.rootOf(img);
     if (root.stateAs(interfaces.Document.State) != null) {
@@ -1065,29 +1090,31 @@ fn imageMapOf(img: *Instance) ?*Instance {
     return null;
 }
 
-/// HTML "rules for parsing a list of floating-point numbers", as far as an
-/// area's coords need: numbers separated by commas, spaces or semicolons.
-fn parseCoords(text: []const u8, out: []f64) usize {
-    var count: usize = 0;
-    var it = std.mem.tokenizeAny(u8, text, ", ;\t\n\r");
-    while (it.next()) |token| {
-        if (count == out.len) break;
-        out[count] = std.fmt.parseFloat(f64, token) catch 0;
-        count += 1;
+/// HTML "rules for parsing a list of floating-point numbers", which an area's
+/// coords are. OWNED by `allocator`.
+fn parseCoords(allocator: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]f64 {
+    var numbers: std.ArrayList(f64) = .empty;
+    errdefer numbers.deinit(allocator);
+    // Steps 4 and 5.6: between two numbers is any number of delimiters.
+    var tokens = std.mem.tokenizeAny(u8, text, " \t\n\x0c\r,;");
+    while (tokens.next()) |token| {
+        // Steps 5.1 to 5.5: past the garbage before a number, and zero where
+        // there is none.
+        const number = token[std.mem.indexOfAny(u8, token, "0123456789.-") orelse token.len ..];
+        try numbers.append(allocator, dom.reflection.parseFloatingPoint(number) orelse 0);
     }
-    return count;
+    return numbers.toOwnedSlice(allocator);
 }
 
-/// Whether `area`'s shape, in an image `width` by `height`, contains `point`.
+/// Whether `area`'s shape, in an image `width` by `height`, contains `point`,
+/// which on the shape's edge it does, as in Chrome 160 and as WPT's
+/// the-area-element/support/hit-test.js has it.
 fn areaContains(area: *Instance, point: [2]f64, width: f64, height: f64) bool {
     const allocator = area.ctx.allocator;
-    const shape = (form_associated.attributeValue(allocator, area, "shape") catch null);
-    defer if (shape) |v| allocator.free(v);
-    const kind = shape orelse "rect";
-    var coords: [256]f64 = undefined;
-    const coords_text = (form_associated.attributeValue(allocator, area, "coords") catch null);
-    defer if (coords_text) |v| allocator.free(v);
-    const n = if (coords_text) |t| parseCoords(t, &coords) else 0;
+    const kind = dom.image_maps.attribute(area, "shape") orelse "rect";
+    const coords = parseCoords(allocator, dom.image_maps.attribute(area, "coords") orelse "") catch return false;
+    defer allocator.free(coords);
+    const n = coords.len;
     const px = point[0];
     const py = point[1];
     if (std.ascii.eqlIgnoreCase(kind, "default")) return px >= 0 and py >= 0 and px < width and py < height;
@@ -1108,6 +1135,8 @@ fn areaContains(area: *Instance, point: [2]f64, width: f64, height: f64) bool {
             const yi = coords[2 * i + 1];
             const xj = coords[2 * j];
             const yj = coords[2 * j + 1];
+            if ((xj - xi) * (py - yi) == (yj - yi) * (px - xi) and
+                px >= @min(xi, xj) and px <= @max(xi, xj) and py >= @min(yi, yj) and py <= @max(yi, yj)) return true;
             if ((yi > py) != (yj > py) and px < (xj - xi) * (py - yi) / (yj - yi) + xi) inside = !inside;
             j = i;
         }
@@ -1119,7 +1148,7 @@ fn areaContains(area: *Instance, point: [2]f64, width: f64, height: f64) bool {
     const right = @max(coords[0], coords[2]);
     const top = @min(coords[1], coords[3]);
     const bottom = @max(coords[1], coords[3]);
-    return px >= left and px < right and py >= top and py < bottom;
+    return px >= left and px <= right and py >= top and py <= bottom;
 }
 
 /// The button number's bit in `buttons` (UI Events: primary 1, auxiliary
@@ -1470,7 +1499,12 @@ fn pointerDownSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
 /// a Mac, wpt-results/lanes/str652/996-evidence/labels-macos.txt). On Windows the release
 /// asks: that is for its platform to say, when Crane has one (GitHub #133).
 fn asksForMenu(button: u3, modifiers: Modifiers) bool {
-    return button == 2 or (button == 0 and modifiers.ctrl and isMac(@import("platform").identity.navigator_platform.slice()));
+    return button == 2 or (button == 0 and modifiers.ctrl and commandKeyIsMeta());
+}
+
+/// Whether the platform's command key is Meta, as on a Mac, and not Control.
+pub fn commandKeyIsMeta() bool {
+    return isMac(@import("platform").identity.navigator_platform.slice());
 }
 
 fn isMac(platform: []const u8) bool {
@@ -1529,7 +1563,7 @@ fn askForMenuByKey(key_target: *Instance) void {
     if (isElement(focus.designatedFocusedArea(document))) {
         at.place(.{ .origin = Weak.of(target), .x = 0, .y = 0 });
     } else {
-        const corner = pointer_point.viewportOrigin(document).plus(.{ .x = 1, .y = 1 });
+        const corner = pointer_point.toPage(document, .{ .x = 1, .y = 1 });
         target = pointer_point.elementAt(focus.topLevelDocumentOf(document), corner) orelse key_target;
         at.place(.{ .origin = Weak.of(target), .x = corner.x, .y = corner.y, .from_viewport = true });
     }
@@ -1649,12 +1683,10 @@ const CaretStep = union(enum) {
 fn moveSelectionByKey(target: *Instance, right: bool, extend: bool, step: CaretStep) bool {
     const document = nodeDocument(target) orelse return false;
     const selection = (interfaces.Document.call_getSelection(document) catch return false) orelse return false;
-    if ((interfaces.Selection.get_rangeCount(selection) catch 0) == 0) return false;
-    const was_collapsed = interfaces.Selection.get_isCollapsed(selection) catch false;
-    const caret_node = interfaces.Selection.get_focusNode(selection) catch null;
-    const caret_offset = interfaces.Selection.get_focusOffset(selection) catch 0;
+    const before = dom.selection.endsOf(selection) orelse return false;
     const page = modifySelection(selection, extend, right, step);
-    const is_collapsed = interfaces.Selection.get_isCollapsed(selection) catch true;
+    const after = dom.selection.endsOf(selection);
+    const is_collapsed = if (after) |ends| ends.isCollapsed() else true;
     // Extending a caret into a range starts a selection: the Selection API's
     // selectstart, at the caret's container, and a cancelled one leaves the
     // caret where it was. Only when the extension moved something: Blink's
@@ -1662,15 +1694,12 @@ fn moveSelectionByKey(target: *Instance, right: bool, extend: bool, step: CaretS
     // it did not move, then DispatchSelectStart at the extent's container
     // (selection/onselectstart-on-key-in-contenteditable.html: no
     // selectstart at the host's start or end).
-    if (extend and was_collapsed and !is_collapsed) {
-        const node = caret_node orelse return false;
-        interfaces.Selection.call_collapse(selection, node, .passed(caret_offset)) catch return false;
-        if (!@import("execcommand/root.zig").fireSelectStart(node)) return true;
-        if ((interfaces.Selection.get_rangeCount(selection) catch 0) == 0) return true;
+    if (extend and before.isCollapsed() and !is_collapsed) {
+        dom.selection.collapse(selection, before.focus.node, before.focus.offset) catch return false;
+        if (!@import("execcommand/root.zig").fireSelectStart(before.focus.node)) return true;
+        if (dom.selection.endsOf(selection) == null) return true;
         _ = modifySelection(selection, extend, right, step);
-    } else if (is_collapsed == was_collapsed and (interfaces.Selection.get_focusNode(selection) catch null) == caret_node and (interfaces.Selection.get_focusOffset(selection) catch 0) == caret_offset) {
-        return false;
-    }
+    } else if (after) |ends| if (is_collapsed == before.isCollapsed() and std.meta.eql(ends.focus, before.focus)) return false;
     if (!extend and page != 0) caret_view.goAlong(document, page);
     caret_view.moved(document);
     return true;
@@ -1678,19 +1707,13 @@ fn moveSelectionByKey(target: *Instance, right: bool, extend: bool, step: CaretS
 
 /// How far down a page took the caret.
 fn modifySelection(selection: *Instance, extend: bool, right: bool, step: CaretStep) f64 {
-    const Opt = webidl.Opt(runtime.DOMString);
     switch (step) {
-        .by => |granularity| interfaces.Selection.call_modify(
-            selection,
-            Opt.passed(runtime.DOMString.initInterned(if (extend) "extend" else "move")),
-            Opt.passed(runtime.DOMString.initInterned(if (right) "right" else "left")),
-            Opt.passed(runtime.DOMString.initInterned(granularity)),
-        ) catch {},
+        .by => |granularity| dom.selection.modify(selection, extend, right, granularity) catch {},
         .page => |by| {
             var from = dom.selection.caretOf(selection) orelse return 0;
             // From the end of what is selected that the key goes to, as in a text area.
-            if (!extend and !(interfaces.Selection.get_isCollapsed(selection) catch true)) {
-                const range = interfaces.Selection.call_getRangeAt(selection, 0) catch return 0;
+            if (!extend and !dom.selection.isCollapsed(selection)) {
+                const range = dom.selection.rangeOf(selection) orelse return 0;
                 const ends = dom.range_boundaries.of(range) orelse return 0;
                 from = .{ .position = if (right) .{ .node = ends.end_container, .offset = ends.end_offset } else .{ .node = ends.start_container, .offset = ends.start_offset } };
             }
@@ -3257,7 +3280,7 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         return;
     }
     // A link: Enter follows it.
-    if (form_associated.isElementNamed(target, "a") and form_associated.hasAttribute(target, "href") and isKey(key, "Enter")) {
+    if (isKey(key, "Enter") and isHyperlink(target)) {
         fireSyntheticClick(target, modifiers);
         return;
     }
@@ -4342,10 +4365,21 @@ fn moveSelection(select: *Instance, direction: focus.Direction) void {
 }
 
 test "an area's coords parse as a list of numbers" {
-    var coords: [8]f64 = undefined;
-    try std.testing.expectEqual(@as(usize, 4), parseCoords("0,0, 50 ;50", &coords));
-    try std.testing.expectEqual(@as(f64, 50), coords[3]);
-    try std.testing.expectEqual(@as(usize, 0), parseCoords("", &coords));
+    // As in WPT the-area-element/area-coords.html.
+    const cases = [_]struct { []const u8, []const f64 }{
+        .{ "0,0, 50 ;50", &.{ 0, 0, 50, 50 } },
+        .{ "", &.{} },
+        .{ ",, ;", &.{} },
+        .{ "2\x0c2\r\n10\t10", &.{ 2, 2, 10, 10 } },
+        // A line tabulation is no delimiter, and ends the number.
+        .{ "2\x0b2,3", &.{ 2, 3 } },
+        .{ "='2a2b20,-3.5px,.4,1e1' abc,%7%", &.{ 2, -3.5, 0.4, 10, 0, 7 } },
+    };
+    for (cases) |case| {
+        const coords = try parseCoords(std.testing.allocator, case[0]);
+        defer std.testing.allocator.free(coords);
+        try std.testing.expectEqualSlices(f64, case[1], coords);
+    }
 }
 
 test "button bits follow UI Events' buttons" {

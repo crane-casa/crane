@@ -229,14 +229,8 @@ pub fn mainFetchStart(
 
     // Step 8: "If request's referrer policy is the empty string, then set
     // request's referrer policy to request's policy container's referrer
-    // policy." A container's policy can be the empty string too (a response
-    // that named none), and so can a request no client populated: Referrer
-    // Policy 3.9 - "falling back to the default referrer policy" when no
-    // higher-level policy is available.
-    if (request.referrer_policy == .empty) {
-        request.referrer_policy = request.policyContainerReferrerPolicy();
-        if (request.referrer_policy == .empty) request.referrer_policy = .strict_origin_when_cross_origin;
-    }
+    // policy."
+    request.referrer_policy = referrerPolicyOf(request);
 
     // Step 9: If request's referrer is not "no-referrer", set request's
     // referrer to the result of invoking determine request's referrer.
@@ -379,7 +373,7 @@ pub fn wouldUpgradeToPotentiallyTrustworthyUrl(request: *const InternalRequest) 
 
 /// Fetch "navigation request": "a request whose destination is "document",
 /// "embed", "frame", "iframe", or "object"".
-fn isNavigationDestination(destination: internal_request.Destination) bool {
+pub fn isNavigationDestination(destination: internal_request.Destination) bool {
     return switch (destination) {
         .document, .embed, .frame, .iframe, .object => true,
         else => false,
@@ -402,6 +396,17 @@ fn needsCorsPreflight(allocator: Allocator, request: *const InternalRequest) !bo
 /// A CORS-safelisted method: `GET`, `HEAD` or `POST`.
 pub fn isCorsSafelistedMethod(method: []const u8) bool {
     return std.mem.eql(u8, method, "GET") or std.mem.eql(u8, method, "HEAD") or std.mem.eql(u8, method, "POST");
+}
+
+/// The referrer policy that `request` is sent under (main fetch step 8): its
+/// own, or its policy container's. A container's policy can be the empty string
+/// too (a response that named none), and so can a request no client populated:
+/// Referrer Policy 3.9 - "falling back to the default referrer policy" when no
+/// higher-level policy is available.
+pub fn referrerPolicyOf(request: *const InternalRequest) internal_request.ReferrerPolicy {
+    if (request.referrer_policy != .empty) return request.referrer_policy;
+    const inherited = request.policyContainerReferrerPolicy();
+    return if (inherited == .empty) .strict_origin_when_cross_origin else inherited;
 }
 
 /// Referrer Policy "determine request's referrer" for a request whose
