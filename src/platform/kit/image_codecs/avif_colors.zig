@@ -16,6 +16,7 @@
 //! (decision 19).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const invariant = @import("invariant");
 
 const Allocator = std.mem.Allocator;
@@ -205,7 +206,7 @@ pub const Rows = struct {
         const planes = &self.planes;
         const width = planes.width;
         const luma = self.samples(Sample, planes.luma, y, width, self.pad(u8, 2));
-        const chroma = planes.chroma orelse return convertRow(depth, fixed, luma, null, null, out);
+        const chroma = planes.chroma orelse return convertRow(depth, 1, fixed, .{luma}, out);
         var full: [2][]const Sample = undefined;
         for (&full, chroma, 0..) |*to, plane, i| {
             const own = y >> planes.shift_y;
@@ -231,7 +232,7 @@ pub const Rows = struct {
                 (if (y + 1 == planes.height) null else own + 1);
             widen(Sample, near, if (far) |row| self.samples(Sample, plane, row, near.len, self.pad(u8, 5 + i)) else null, into);
         }
-        convertRow(depth, fixed, luma, full[0], full[1], out);
+        convertRow(depth, 3, fixed, .{ luma, full[0], full[1] }, out);
     }
 
     fn alphaRow(self: *const Rows, y: u32, out: []u8) void {
@@ -341,47 +342,52 @@ fn toFullRange(depth: u8, sample: u16) u16 {
 }
 
 const lanes = 16;
-const Wide = @Vector(lanes, u16);
+
+/// LLVM's names for x86's instructions, which it does not find in what stands
+/// here in their place for every other target.
+const x86 = struct {
+    const named = builtin.cpu.arch == .x86_64 and builtin.zig_backend == .stage2_llvm;
+    extern fn @"llvm.x86.sse2.pmulhu.w"(@Vector(8, u16), @Vector(8, u16)) @Vector(8, u16);
+    extern fn @"llvm.x86.sse2.packuswb.128"(@Vector(8, i16), @Vector(8, i16)) @Vector(16, u8);
+};
 
 /// A row of half the width as one of the whole: each pixel has 3 parts of its own
 /// sample and 1 of the next, and with `far` 3 parts of that and 1 of `far`'s.
 fn widen(comptime Sample: type, near: []const Sample, far: ?[]const Sample, out: []Sample) void {
-    const last = near.len - 1;
-    out[0] = edge(near[0], if (far) |f| f[0] else null);
+    if (far) |row| widenRows(Sample, 2, .{ near, row }, out) else widenRows(Sample, 1, .{near}, out);
+}
+
+fn widenRows(comptime Sample: type, comptime count: usize, rows: [count][]const Sample, out: []Sample) void {
+    const last = rows[0].len - 1;
+    out[0] = edge(rows[0][0], if (count == 2) rows[1][0] else null);
     const pairs = (out.len - 1) / 2;
     var x: usize = 0;
-    while (x + lanes <= pairs) : (x += lanes) {
-        const a: Wide = @as(@Vector(lanes, Sample), near[x..][0..lanes].*);
-        const b: Wide = @as(@Vector(lanes, Sample), near[x + 1 ..][0..lanes].*);
-        const three: Wide = @splat(3);
-        var left = a *% three +% b;
-        var right = b *% three +% a;
-        if (far) |f| {
-            const c: Wide = @as(@Vector(lanes, Sample), f[x..][0..lanes].*);
-            const d: Wide = @as(@Vector(lanes, Sample), f[x + 1 ..][0..lanes].*);
-            left = (left *% three +% (c *% three +% d) +% @as(Wide, @splat(8))) >> @splat(4);
-            right = (right *% three +% (d *% three +% c) +% @as(Wide, @splat(8))) >> @splat(4);
-        } else {
-            left = (left +% @as(Wide, @splat(2))) >> @splat(2);
-            right = (right +% @as(Wide, @splat(2))) >> @splat(2);
-        }
-        const l: @Vector(lanes, Sample) = @truncate(left);
-        const r: @Vector(lanes, Sample) = @truncate(right);
-        out[1 + 2 * x ..][0 .. 2 * lanes].* = std.simd.interlace(.{ l, r });
-    }
-    while (x < pairs) : (x += 1) {
-        const left = @as(u32, near[x]) * 3 + near[x + 1];
-        const right = @as(u32, near[x + 1]) * 3 + near[x];
-        if (far) |f| {
-            out[1 + 2 * x] = @intCast((left * 3 + @as(u32, f[x]) * 3 + f[x + 1] + 8) >> 4);
-            out[2 + 2 * x] = @intCast((right * 3 + @as(u32, f[x + 1]) * 3 + f[x] + 8) >> 4);
-        } else {
-            out[1 + 2 * x] = @intCast((left + 2) >> 2);
-            out[2 + 2 * x] = @intCast((right + 2) >> 2);
-        }
-    }
+    while (x + lanes <= pairs) : (x += lanes) out[1 + 2 * x ..][0 .. 2 * lanes].* = between(Sample, count, lanes, rows, x);
+    if (x < pairs and pairs >= lanes) {
+        // The last ones, with some of those before them again.
+        x = pairs - lanes;
+        out[1 + 2 * x ..][0 .. 2 * lanes].* = between(Sample, count, lanes, rows, x);
+    } else while (x < pairs) : (x += 1) out[1 + 2 * x ..][0..2].* = between(Sample, count, 1, rows, x);
     // A width that is odd ends in the middle of a pair, which this undoes.
-    out[out.len - 1] = edge(near[last], if (far) |f| f[last] else null);
+    out[out.len - 1] = edge(rows[0][last], if (count == 2) rows[1][last] else null);
+}
+
+/// The two pixels between each of `n` samples, from `x` on, and the next one.
+inline fn between(comptime Sample: type, comptime count: usize, comptime n: usize, rows: [count][]const Sample, x: usize) [2 * n]Sample {
+    const Words = @Vector(n, u16);
+    var left: Words = undefined;
+    var right: Words = undefined;
+    inline for (rows, 0..) |row, i| {
+        const a: Words = @as(@Vector(n, Sample), row[x..][0..n].*);
+        const b: Words = @as(@Vector(n, Sample), row[x + 1 ..][0..n].*);
+        const three: Words = @splat(3);
+        // Of 10 bits 16 times a sample is no more than 16 bits hold.
+        left = if (i == 0) a *% three +% b else left *% three +% (a *% three +% b);
+        right = if (i == 0) b *% three +% a else right *% three +% (b *% three +% a);
+    }
+    const shift = 2 * count;
+    const half: Words = @splat(1 << (shift - 1));
+    return std.simd.interlace(.{ @as(@Vector(n, Sample), @truncate((left +% half) >> @splat(shift))), @as(@Vector(n, Sample), @truncate((right +% half) >> @splat(shift))) });
 }
 
 fn edge(near: anytype, far: ?@TypeOf(near)) @TypeOf(near) {
@@ -392,47 +398,97 @@ fn SampleOf(comptime depth: u8) type {
     return if (depth == 8) u8 else u16;
 }
 
-/// One row of luma, with Cb and Cr a sample a pixel, as opaque RGBA.
-fn convertRow(comptime depth: u8, fixed: *const Fixed, luma: []const SampleOf(depth), blue: ?[]const SampleOf(depth), red: ?[]const SampleOf(depth), out: []u8) void {
+/// One row of luma, and Cb and Cr with a sample a pixel for a picture that is not
+/// in grey, as opaque RGBA.
+fn convertRow(comptime depth: u8, comptime planes: usize, fixed: *const Fixed, rows: [planes][]const SampleOf(depth), out: []u8) void {
+    const many: Convert(depth, lanes) = .of(fixed);
+    const count = rows[0].len;
     var x: usize = 0;
-    while (x + lanes <= luma.len) : (x += lanes) {
-        out[x * 4 ..][0 .. lanes * 4].* = convert(depth, lanes, fixed, luma[x..][0..lanes].*, if (blue) |b| b[x..][0..lanes].* else null, if (red) |r| r[x..][0..lanes].* else null);
-    }
-    while (x < luma.len) : (x += 1) {
-        out[x * 4 ..][0..4].* = convert(depth, 1, fixed, luma[x..][0..1].*, if (blue) |b| b[x..][0..1].* else null, if (red) |r| r[x..][0..1].* else null);
-    }
+    while (x + lanes <= count) : (x += lanes) many.at(planes, rows, x, out);
+    // The last ones, with some of those before them again.
+    if (x < count and count >= lanes) return many.at(planes, rows, count - lanes, out);
+    const one: Convert(depth, 1) = .of(fixed);
+    while (x < count) : (x += 1) one.at(planes, rows, x, out);
 }
 
-inline fn convert(comptime depth: u8, comptime n: usize, fixed: *const Fixed, luma: @Vector(n, SampleOf(depth)), cb: ?@Vector(n, SampleOf(depth)), cr: ?@Vector(n, SampleOf(depth))) [n * 4]u8 {
-    const Signed = @Vector(n, i16);
-    const Long = @Vector(n, u32);
-    // As 16 bits, the highest ones again in the lowest.
-    const wide: @Vector(n, u16) = luma;
-    const filled = if (depth == 8) wide *% @as(@Vector(n, u16), @splat(0x0101)) else wide << @splat(16 - depth) | wide >> @splat(2 * depth - 16);
-    const scaled: @Vector(n, u16) = @truncate((@as(Long, filled) *% @as(Long, @splat(fixed.luma))) >> @splat(16));
-    const light = @as(Signed, @bitCast(scaled)) +% @as(Signed, @splat(fixed.bias));
-    var r = light;
-    var g = light;
-    var b = light;
-    if (cb) |blue| {
-        const u = centred(depth, n, blue);
-        const v = centred(depth, n, cr.?);
-        b = light +| u *% @as(Signed, @splat(fixed.blue));
-        g = light -| (u *% @as(Signed, @splat(fixed.green[0])) +% v *% @as(Signed, @splat(fixed.green[1])));
-        r = light +| v *% @as(Signed, @splat(fixed.red));
-    }
-    const opaque_: @Vector(n, u8) = @splat(255);
-    return std.simd.interlace(.{ narrow(n, r), narrow(n, g), narrow(n, b), opaque_ });
-}
+/// `n` pixels at once.
+fn Convert(comptime depth: u8, comptime n: usize) type {
+    return struct {
+        const Self = @This();
+        const Samples = @Vector(n, SampleOf(depth));
+        const Signed = @Vector(n, i16);
+        const Long = @Vector(n, u32);
+        const Pairs = @Vector(n, u16);
 
-/// A chroma sample of 8 bits, around zero.
-inline fn centred(comptime depth: u8, comptime n: usize, sample: @Vector(n, SampleOf(depth))) @Vector(n, i16) {
-    const byte: @Vector(n, u16) = if (depth == 8) sample else @min(sample >> @splat(depth - 8), @as(@Vector(n, u16), @splat(255)));
-    return @as(@Vector(n, i16), @bitCast(byte)) -% @as(@Vector(n, i16), @splat(128));
-}
+        luma: Pairs,
+        bias: Signed,
+        blue: Signed,
+        green: [2]Signed,
+        red: Signed,
 
-inline fn narrow(comptime n: usize, value: @Vector(n, i16)) @Vector(n, u8) {
-    return @min(@max(value >> @splat(6), @as(@Vector(n, i16), @splat(0))), @as(@Vector(n, i16), @splat(255)));
+        fn of(fixed: *const Fixed) Self {
+            return .{
+                .luma = @splat(fixed.luma),
+                .bias = @splat(fixed.bias),
+                .blue = @splat(fixed.blue),
+                .green = .{ @splat(fixed.green[0]), @splat(fixed.green[1]) },
+                .red = @splat(fixed.red),
+            };
+        }
+
+        inline fn at(self: *const Self, comptime planes: usize, rows: [planes][]const SampleOf(depth), x: usize, out: []u8) void {
+            var samples: [planes]Samples = undefined;
+            inline for (&samples, rows) |*some, row| some.* = row[x..][0..n].*;
+            out[x * 4 ..][0 .. n * 4].* = self.pixels(planes, samples);
+        }
+
+        inline fn pixels(self: *const Self, comptime planes: usize, samples: [planes]Samples) [n * 4]u8 {
+            // As 16 bits, the highest ones again in the lowest.
+            const wide: Pairs = samples[0];
+            const filled: Pairs = if (depth == 8) @bitCast(std.simd.interlace(.{ samples[0], samples[0] })) else wide << @splat(16 - depth) | wide >> @splat(2 * depth - 16);
+            const light = @as(Signed, @bitCast(upper(filled, self.luma))) +% self.bias;
+            if (planes == 1) return woven(narrow(light), narrow(light), narrow(light));
+            const u = centred(samples[1]);
+            const v = centred(samples[2]);
+            return woven(
+                narrow(light +| v *% self.red),
+                narrow(light -| (u *% self.green[0] +% v *% self.green[1])),
+                narrow(light +| u *% self.blue),
+            );
+        }
+
+        /// A chroma sample of 8 bits, around zero.
+        inline fn centred(sample: Samples) Signed {
+            const byte: Pairs = if (depth == 8) sample else @min(sample >> @splat(depth - 8), @as(Pairs, @splat(255)));
+            return @as(Signed, @bitCast(byte)) -% @as(Signed, @splat(128));
+        }
+
+        /// The upper halves of the products.
+        inline fn upper(a: Pairs, b: Pairs) Pairs {
+            if (x86.named and n == lanes) return std.simd.join(
+                x86.@"llvm.x86.sse2.pmulhu.w"(std.simd.extract(a, 0, n / 2), std.simd.extract(b, 0, n / 2)),
+                x86.@"llvm.x86.sse2.pmulhu.w"(std.simd.extract(a, n / 2, n / 2), std.simd.extract(b, n / 2, n / 2)),
+            );
+            return @truncate((@as(Long, a) *% @as(Long, b)) >> @splat(16));
+        }
+
+        inline fn narrow(value: Signed) @Vector(n, u8) {
+            const whole = value >> @splat(6);
+            if (x86.named and n == lanes) return x86.@"llvm.x86.sse2.packuswb.128"(std.simd.extract(whole, 0, n / 2), std.simd.extract(whole, n / 2, n / 2));
+            return @min(@max(whole, @as(Signed, @splat(0))), @as(Signed, @splat(255)));
+        }
+
+        /// By twos and not by four, which LLVM would do byte by byte, as it does two
+        /// for x86 where one of them is the same everywhere.
+        inline fn woven(red: @Vector(n, u8), green: @Vector(n, u8), blue: @Vector(n, u8)) [n * 4]u8 {
+            const red_green: Pairs = @bitCast(std.simd.interlace(.{ red, green }));
+            const blue_opaque: Pairs = if (x86.named)
+                @as(Pairs, blue) | @as(Pairs, @splat(0xff00))
+            else
+                @bitCast(std.simd.interlace(.{ blue, @as(@Vector(n, u8), @splat(255)) }));
+            return @as(@Vector(4 * n, u8), @bitCast(std.simd.interlace(.{ red_green, blue_opaque })));
+        }
+    };
 }
 
 const testing = std.testing;
@@ -486,7 +542,7 @@ test "a pixel of each matrix and range is the one that its equations give, withi
                 blue[i] = @intCast(((value >> 5) & 31) * 4 + 66);
                 red[i] = @intCast((value >> 10) * 4 + 66);
             }
-            convertRow(8, &fixed, &luma, &blue, &red, &out);
+            convertRow(8, 3, &fixed, .{ &luma, &blue, &red }, &out);
             for (0..32) |i| {
                 const black: f32 = if (full) 0 else 16;
                 const light = (@as(f32, @floatFromInt(luma[i])) - black) / @as(f32, if (full) 255 else 219);
@@ -520,9 +576,9 @@ test "one pixel alone and sixteen at once are the same, 8 bits, 10 and 12" {
             for (&planes) |*plane| for (plane) |*sample| {
                 sample.* = random.int(@Int(.unsigned, depth));
             };
-            const all = convert(depth, 16, &fixed, planes[0], planes[1], planes[2]);
+            const all = Convert(depth, 16).of(&fixed).pixels(3, .{ planes[0], planes[1], planes[2] });
             for (0..16) |i| {
-                const one = convert(depth, 1, &fixed, planes[0][i..][0..1].*, planes[1][i..][0..1].*, planes[2][i..][0..1].*);
+                const one = Convert(depth, 1).of(&fixed).pixels(3, .{ planes[0][i..][0..1].*, planes[1][i..][0..1].*, planes[2][i..][0..1].* });
                 try testing.expectEqualSlices(u8, &one, all[i * 4 ..][0..4]);
             }
         }
