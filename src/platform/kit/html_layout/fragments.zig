@@ -342,6 +342,7 @@ fn clientBox(tree: *const Tree, frame: Frame, index: Index) Rect {
 /// client box `client`.
 fn scrollSize(tree: *Tree, index: Index, client: Rect) struct { f64, f64 } {
     if (control_text.isControl(tree.get(index))) return controlScrollSize(tree, index, client);
+    if (index == tree.root) return pageSize(tree, client);
     const overflow_width, const overflow_height = overflow(tree, index);
     return .{ @max(client.width, overflow_width), @max(client.height, overflow_height) };
 }
@@ -484,7 +485,6 @@ pub fn offsetParent(tree: *const Tree, index: Index) ?Index {
 pub fn overflow(tree: *Tree, index: Index) struct { f64, f64 } {
     const contents_right, const contents_bottom = extent(tree, index);
     const box = tree.get(index);
-    if (index == tree.root and box.style.holdsContents()) return rootOverflow(tree);
     const flat_right, const flat_bottom = if (box.more.flat_reaches) flatReach(tree, index) else nowhere;
     const border = box.border();
     return .{
@@ -499,17 +499,32 @@ pub fn overflow(tree: *Tree, index: Index) struct { f64, f64 } {
     };
 }
 
-/// `overflow` of a root element that holds its contents: its scroll size is
-/// the viewport's, to which the root's box is a box like any other - it lets
-/// nothing out past its overflow clip edge, with layout containment nothing at
-/// all. (Safari 27.3 has no such edge.)
-noinline fn rootOverflow(tree: *Tree) struct { f64, f64 } {
-    const own_right, const own_bottom = reach(tree, tree.root, extent(tree, tree.root));
-    const root = tree.get(tree.root);
-    const border = root.border();
-    const to_right = @max(0, own_right - border[left]);
-    const to_left = if (tree.keeps_lefts and scrollsTo(.left, tree, tree.root)) root.width - border[right] - @min(border[left], ownNear(.left, tree, tree.root, tree.lefts.items[tree.root])) else null;
-    return .{ @max(0, to_left orelse to_right), @max(0, own_bottom - border[top]) };
+/// How large the page is in its window, `client`: the scroll size of the root
+/// element is the window's, to which that element's box is one like any other (CSS
+/// Overflow 3 3.3). It is where its margins and its own position have it, shows what it
+/// lets out (with layout containment nothing at all; Safari 27.3 has it all), and is as
+/// large as a transform makes it; its margins at the end count while it is in the flow
+/// (Chrome; Firefox leaves them out here, and in no other scroller). A fixed one is not
+/// scrolled, nor what is in it. (The root's `extent` has what is positioned in the
+/// initial containing block.)
+noinline fn pageSize(tree: *Tree, client: Rect) struct { f64, f64 } {
+    const index = tree.root;
+    const contents = extent(tree, index);
+    const root = tree.get(index);
+    if (root.out_of_flow == .fixed) return .{ client.width, client.height };
+    const moved = tree.relativeOffsetOf(index);
+    const own_right, const own_bottom = if (root.isTransformed()) endOf(seenFrom(tree, .{ 0, 0 }, index, null)) else reach(tree, index, contents);
+    const flat_right, const flat_bottom = if (root.more.flat_reaches and !root.style.holdsContents()) flatReach(tree, index) else nowhere;
+    const in_flow = !root.out_of_flow.isPositioned();
+    const asked = style_mod.margins(root.style, client.width);
+    const bottom_end = @max(root.y + moved.y + @max(own_bottom, flat_bottom), if (in_flow) root.y + root.height + (asked[bottom] orelse 0) else nothing);
+    if (tree.keeps_lefts and scrollsTo(.left, tree, index)) {
+        const own_left = if (root.isTransformed()) seenFrom(tree, .{ 0, 0 }, index, .left).x else ownNear(.left, tree, index, tree.lefts.items[index]);
+        const left_end = @min(root.x + moved.x + own_left, if (in_flow) root.x - (asked[left] orelse 0) else no_near);
+        return .{ @max(client.width, client.width - left_end), @max(client.height, bottom_end) };
+    }
+    const right_end = @max(root.x + moved.x + @max(own_right, flat_right), if (in_flow) root.x + root.width + (asked[right] orelse 0) else nothing);
+    return .{ @max(client.width, right_end), @max(client.height, bottom_end) };
 }
 
 /// Whether `index`'s box is scrolled to the left from its right edge, or up from its
@@ -984,15 +999,19 @@ noinline fn reachAroundBlocks(tree: *const Tree, index: Index, contents: Reach) 
 /// kept in a tree alone in which something is scrolled there (`Tree.lefts`, `tops`),
 /// for that: read here they would have two layouts of one page say two things, after
 /// such a box was in one of them.
-noinline fn seenOn(tree: *const Tree, parent: Index, index: Index, comptime near: ?Near) Rect {
+fn seenOn(tree: *const Tree, parent: Index, index: Index, comptime near: ?Near) Rect {
+    return seenFrom(tree, childOrigin(tree, parent), index, near);
+}
+
+/// The same of a box whose place is from `origin`.
+noinline fn seenFrom(tree: *const Tree, origin: Reach, index: Index, comptime near: ?Near) Rect {
     const c = tree.get(index);
     const own_right, const own_bottom = reach(tree, index, .{ c.extent_right, c.extent_bottom });
     if (own_right == nothing) return unseen;
     const own_left = if (near == .left) @min(0, ownNear(.left, tree, index, tree.lefts.items[index])) else 0;
     const own_top = if (near == .up) @min(0, ownNear(.up, tree, index, tree.tops.items[index])) else 0;
-    const child_x, const child_y = childOrigin(tree, parent);
     const moved = tree.relativeOffsetOf(index);
-    const rect = moved_mod.reachOf(tree, index, child_x + c.x + moved.x, child_y + c.y + moved.y, .{ .x = own_left, .y = own_top, .width = own_right - own_left, .height = own_bottom - own_top });
+    const rect = moved_mod.reachOf(tree, index, origin[0] + c.x + moved.x, origin[1] + c.y + moved.y, .{ .x = own_left, .y = own_top, .width = own_right - own_left, .height = own_bottom - own_top });
     return if (rect.width > 0 and rect.height > 0) rect else unseen;
 }
 
