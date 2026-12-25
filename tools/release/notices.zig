@@ -165,6 +165,7 @@ pub const linked = [_]Dependency{
 /// its build scripts, for tests, or for what it tells the build, with its reason.
 pub const not_linked = [_]NotLinked{
     .{ .zon = "counted_profile", .why = "Crane's own: how often each block of it ran, which the optimizer reads (docs/releasing.md, \"The counted profile\")" },
+    .{ .zon = "test262", .why = "ECMA-262's own tests, which the step test262 runs in the release crane (tools/test262/)" },
 };
 
 /// The package names under build.zig.zon's `.dependencies`, in order: each

@@ -249,6 +249,14 @@ Three places depend on more than V8's API. Look at them before anything else is 
 2. **What those reads answer.** Run `tests/v8/bind621_layout_test.zig` first (`zig build test -Dspec=v8 -Dtest-file=bind621_layout_test.zig -j2`). It compares every read with the header function it repeats, for each kind of value and receiver. Every Debug build makes the same comparison at each read.
 3. **The order of a collection's keys.** Run `tests/v8/bind621_collection_keys_test.zig` next, alone (`-Dtest-file=bind621_collection_keys_test.zig`). WebIDL puts an `HTMLCollection`'s names before script's own properties, and V8 asks its interceptors for names after them, so the indexed enumerator answers the indices and then the names. That leans on what `src/objects/keys.cc` does with an indexed enumerator's answer (`KeyAccumulator::CollectInterceptorKeys` and `FilterForEnumerableProperties`): a V8 that expects only numbers there ends the process with a failed check. The test reaches it through every reader of keys, each by name. If one fails, read those two functions in the new version before changing the enumerator.
 
+**Then ECMA-262's own tests**, 52,000 in some 100,000 runs, in half a minute:
+
+```bash
+zig build test262 -Dtest262 -j2
+```
+
+It runs each in a realm of its own of a page of the release crane, in sloppy and in strict code, and holds what comes to [`tools/test262/known.txt`](../tools/test262/known.txt), the runs that are known not to pass. What V8 itself gets right is V8's to test. What a page changes is Crane's: its realms, modules, `import()`, `document.all`, the queue of promise jobs, and the flags that V8 starts with. So it runs at each change of V8, of those flags (`RUNTIME_V8_FLAGS`), and of one of those hooks, and the tests are those of the revision that the linked V8 pins (`test/test262/data` in its DEPS; `build.zig.zon`). Most tests run their code once, so V8's compilers see little of it: `-Dv8-extra-flags=--jit-fuzzing` has them compile at once. `-- --out=<dir>` keeps every outcome, to compare two programs.
+
 ## Installed Directory Layout (Static)
 
 ```text
