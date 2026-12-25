@@ -92,7 +92,7 @@ test "a sheet arriving for a link that loads none is taken by no owner hook" {
     try interfaces.Element.call_setAttribute(link, str("rel"), .{ .domstring = str("icon") });
     try interfaces.Element.call_setAttribute(link, str("media"), .{ .domstring = str("screen") });
     _ = try interfaces.Node.call_appendChild(page.body, link);
-    dom.style.hooks.linkSheetArrived(link, "p { color: red }", "http://example.test/a.css", true);
+    dom.style.hooks.linkSheetArrived(link, &.{ .text = "p { color: red }", .url = "http://example.test/a.css", .origin_clean = true });
     try testing.expect(dom.style.hooks.sheetOf(link) == null);
 }
 
@@ -148,7 +148,7 @@ test "the PI's sheet hooks check the brand: a link, style or div whose bytes at 
             try expectOwnSheetOrNone(el, true);
         }
         fn arrives(_: void, el: *runtime.Instance) anyerror!void {
-            dom.style.hooks.linkSheetArrived(el, "p { color: red }", "http://example.test/a.css", true);
+            dom.style.hooks.linkSheetArrived(el, &.{ .text = "p { color: red }", .url = "http://example.test/a.css", .origin_clean = true });
             try testing.expect(dom.style.hooks.sheetOf(el) == null);
         }
     };
