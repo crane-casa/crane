@@ -387,7 +387,12 @@ fn Like(comptime Interface: type) type {
 /// figure yet, which is the caller's to do, once for as many as it makes (`make`). Null without memory. `State` is the
 /// interface's, or another of its size: it is copied as bytes, and a node's NodeBase is at one place in every State.
 inline fn another(comptime State: type, prepared: *const Prepared, elements: *const PreparedElements, document: *const NodeBase) ?*NodeBase {
-    const storage = prepared.storage orelse storageForCopies(keeperOf(document), prepared.vtable) orelse return null;
+    return anotherIn(State, prepared, elements, document, null);
+}
+
+/// `another` for one who knows whose storage it is written into, `keeper`'s (`keeperOf`).
+inline fn anotherIn(comptime State: type, prepared: *const Prepared, elements: *const PreparedElements, document: *const NodeBase, keeper: ?*const NodeBase) ?*NodeBase {
+    const storage = prepared.storage orelse storageForCopies(keeper orelse keeperOf(document), prepared.vtable) orelse return null;
     const instance = storage.take(State) orelse prepared.fresh(storage.slab) orelse return null;
     instance.ctx = elements.realm;
     const Bytes = [@sizeOf(State)]u8;
@@ -577,7 +582,9 @@ pub fn makeContents(document: *const NodeBase) ?*NodeBase {
     const inert = inertOf(document) orelse return null;
     const elements = of(inert) orelse return null;
     const prepared = elements.fragment orelse return null;
-    const node = another(interfaces.DocumentFragment.State, prepared, elements, inert) orelse return null;
+    // Its storage is with the document that had the inert one made, a live one: this.
+    const node = anotherIn(interfaces.DocumentFragment.State, prepared, elements, inert, if (inert == document) null else document) orelse return null;
+    if (comptime builtin.mode == .debug) invariant.assert(inert == document or keeperOf(inert) == document, @src());
     node.rc_flags.foreign = false;
     instance_bridge.registerCopies(elements.bridge, elements.scope, 1, prepared.bytes);
     refcount.copiesMade(elements.counts, 1);

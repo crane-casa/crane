@@ -468,6 +468,9 @@ const Counts = packed struct(u64) {
 /// below it.
 const lone_counts: u64 = @bitCast(Counts{ .rc = NodeBase.rc_one, .subtree_holds = 1 });
 
+/// The counts of a template that is a whole tree, and that nothing holds but what holds its contents.
+const counts_of_contents_alone: u64 = @bitCast(Counts{ .rc = 0, .subtree_holds = 1 });
+
 /// Everything of the counts but the parent bit: no reference on the node, no held node below it.
 const counts_mask: u64 = @bitCast(Counts{ .rc = ~@as(u32, NodeBase.rc_parent_bit), .subtree_holds = std.math.maxInt(u32) });
 
@@ -758,6 +761,7 @@ pub const Slice = struct {
     /// free it (DeferredTeardown.freesHere).
     pub inline fn freeLone(self: *Slice, node: *NodeBase, instance: *runtime.Instance) bool {
         if (!self.allowed or countsOf(node) != lone_counts or node.firstChild() != null) return false;
+        if (node.rc_flags.hosted) return self.freeWithItsTemplate(node, instance);
         // The rest is asked of the node with that reference gone.
         const holds = countsOf(node);
         setCounts(node, 0);
@@ -790,6 +794,40 @@ pub const Slice = struct {
         if (self.leaveStorage(instance)) return true;
         self.alike = .no;
         self.freeNode(instance);
+        return true;
+    }
+
+    /// `freeLone` of `contents`, a template's that nothing is in: they go with it, when it is a detached tree of its own that nothing
+    /// else holds and nothing hangs from. A page asked a new template for its contents, and let go of both; its own wrapper went
+    /// where the collection found it (refcount.wrapperLeaves), for its contents held it still. As a tree of two that nobody holds
+    /// any more they were weighed, walked and asked what they had made: 820 instructions of 3,200 (GitHub #963).
+    noinline fn freeWithItsTemplate(self: *Slice, contents: *NodeBase, instance: *runtime.Instance) bool {
+        const template = @import("template_contents.zig").hostOf(contents, instance) orelse return false;
+        if (countsOf(template) != counts_of_contents_alone or template.parent_node != null or template.firstChild() != null) return false;
+        const owner = template.registeredInstance() orelse return false;
+        if (SlabAllocator.generationOf(owner) < self.oldest) return false;
+        const plain = Plain.of(owner) orelse return false;
+        const of_contents = Plain.of(instance) orelse return false;
+        const with_contents = plain.flags | @as(u64, @bitCast(Flags{ .live = plain.contents.live }));
+        if (plain.contents.live == 0 or flagsOf(template) & root_mask != with_contents or flagsOf(contents) & flags_mask != of_contents.flags | a_hosted) return false;
+        // The rest is asked of the two with what held them gone.
+        setCounts(contents, 0);
+        setCounts(template, 0);
+        if (!hasNothingElse(template, owner, plain) or !hasNothingElse(contents, instance, of_contents)) {
+            setCounts(contents, lone_counts);
+            setCounts(template, counts_of_contents_alone);
+            return false;
+        }
+        if (builtin.mode == .debug) invariant.assert(contents.wrapper.isEmpty() and template.wrapper.isEmpty(), @src());
+        refcount.hostedGoes(contents);
+        plain.contents.gone(template);
+        if (builtin.mode == .debug) invariant.assert(refusedBy(template).count() == 0 and refusedBy(contents).count() == 0, @src());
+        if (!self.leaveBeside(contents, instance, of_contents.storage_bytes + releaseContent(contents, of_contents, self.scope))) self.freeNode(instance);
+        self.owe(template, plain.storage_bytes + releaseContent(template, plain, self.scope));
+        self.trees += 1;
+        self.lone += @intFromBool(template.rc_flags.foreign);
+        self.alike = .no;
+        if (!self.leaveStorage(owner)) self.freeNode(owner);
         return true;
     }
 
