@@ -5021,6 +5021,12 @@ static constexpr int kObservableArrayFieldCount = kObservableArrayFirstItem + kO
 static_assert(kPlatformAnchorLinkOffset == kNodeAnchorSlotOffset && sizeof(PlatformAnchor::link_) == sizeof(NodeAnchor::slot_),
               "an anchor's first own word says which kind it is (NodeWrapperRootsHandler::namesCell)");
 
+/// THE V8 THAT WAS READ. Some of what the adapter leans on no header of V8's says: which
+/// wrappers a young collection drops, what a map's words are, what a frame looks like.
+/// Each such place names the files it was read of, and stops the build with a V8 that
+/// nobody has read them of again (GitHub #1354: with 16.0.141.32 on December 25, 2026).
+#define CRANE_READ_OF_V8(major, minor) (V8_MAJOR_VERSION == major && V8_MINOR_VERSION == minor)
+
 /// FunctionCallbackInfo's frame indexes are a private enum. The names in an
 /// explicit instantiation's arguments are not access-checked ([temp.spec.general]),
 /// so each is checked by one: `Name` only keeps the instantiations apart.
@@ -6824,9 +6830,9 @@ uint32_t v8_Isolate_PlainArrayMap(Isolate* isolate) {
 
 /// Where V8 keeps the items of `array` one behind the other, each a value of its own (PACKED_ELEMENTS and HOLEY_ELEMENTS: no accessor is
 /// among them, but there may be a hole, which is no value of script's): compressed, `*length` of them. Null for an Array that keeps them
-/// another way, small integers and doubles among those. 15.7.112.43: src/objects/map.h (Map's bytes after its instance type; Bits2),
+/// another way, small integers and doubles among those. 16.0.141.32: src/objects/map.h (Map's bytes after its instance type; Bits2),
 /// src/objects/elements-kind.h, src/objects/js-array.h (JSArray: map, properties, elements, length), src/objects/fixed-array.h.
-static_assert(V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7, "re-read src/objects/map.h, js-array.h and elements-kind.h before upgrading");
+static_assert(CRANE_READ_OF_V8(16, 0), "re-read src/objects/map.h, js-array.h and elements-kind.h before upgrading");
 static const uint32_t* packedItemsOf(Local<Array> array, uint32_t* length) {
     using internal::Internals;
     const internal::Address object = internal::ValueHelper::ValueAsAddress(*array);
@@ -8825,9 +8831,12 @@ void NodeWrapperRegistry::ProcessWeak(const cppgc::LivenessBroker& broker) {
 // (v8_test_NodeWrappers_TryResetRootCalls), and TryResetRoot, asked from
 // another thread, answers no. A
 // V8 upgrade re-reads TracedHandles::ProcessWeakYoungObjects and every
-// caller of TryResetRoot before this compiles again.
-static_assert(V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7,
-              "the young-generation EmbedderRootsHandler contract was read from V8 15.7.112.43: re-read "
+// caller of TryResetRoot before this compiles again. (16.0.141.32: as above, the
+// line numbers aside. New is that V8 forbids to make, copy, move or destroy a
+// TracedReference while the C++ heap's weak callbacks run, CppHeap::
+// FinishMarkingAndProcessWeakness; ours do none of it, they only sever anchors.)
+static_assert(CRANE_READ_OF_V8(16, 0),
+              "the young-generation EmbedderRootsHandler contract was read from V8 16.0.141.32: re-read "
               "TracedHandles::ProcessWeakYoungObjects / TryResetRoot before upgrading");
 
 /// The running thread, by a name no other running thread has. Every dropped
@@ -9980,15 +9989,16 @@ extern "C" void v8_WrapperCell_Detach(Isolate* isolate, CraneWrapperCell* cell, 
 // A V8 upgrade re-reads the two citations before this compiles again: the
 // rule the cache's choice rests on is V8's, and tests/v8/
 // wrap1_platform_anchor_test.zig asks V8 for it template by template.
-static_assert(V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7,
-              "which wrappers V8 drops in a young collection was read from 15.7.112.43 "
+static_assert(CRANE_READ_OF_V8(16, 0),
+              "which wrappers V8 drops in a young collection was read from 16.0.141.32 "
               "(js-objects.cc IsUnmodifiedApiObject, api-natives.cc InstantiateObject): re-read both before upgrading");
 
-static_assert(V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7,
-              "a record's weak handle has no callback: V8 15.7.112.43 empties it in the collection that finds the "
+static_assert(CRANE_READ_OF_V8(16, 0),
+              "a record's weak handle has no callback: V8 16.0.141.32 empties it in the collection that finds the "
               "wrapper dead (global-handles.cc ResetPhantomHandle), on the isolate's thread, before the epilogue "
-              "callbacks (heap.cc:1621), and processes the C++ heap's weakness, where an anchor is read last, before "
-              "its sweep (mark-compact.cc:543, heap.cc:2354): re-read them before upgrading");
+              "callbacks (heap.cc Heap::PerformGarbageCollection), and processes the C++ heap's weakness, where an "
+              "anchor is read last, before its sweep (mark-compact.cc MarkLiveObjects, heap.cc Heap::MarkCompact): "
+              "re-read them before upgrading");
 
 /// The realm's cache takes the wrapper in `box` by a WEAK HANDLE: `cell`'s one
 /// word becomes a v8::Global of the wrapper, made in place and weak at
@@ -11759,10 +11769,10 @@ extern "C" void v8_test_Isolate_FinishConcurrentCompiles(Isolate* isolate) {
 // sets (src/init/v8.cc:179).
 //
 // The declarations below are written by hand, because V8's archive ships
-// only include/. They were checked against V8 15.7.112.43's
-// synchronization-point-support.h and its time.h (TimeDelta is one int64_t of
-// microseconds and trivially copyable, so it is passed in a register). `nm`
-// on the 15.7.112.43 macOS libv8_monolith.a lists them as global symbols:
+// only include/. They were checked against V8 16.0.141.32's
+// src/base/synchronization-point-support.h (v8::internal's until 15.7) and its
+// time.h (TimeDelta is one int64_t of microseconds and trivially copyable, so it
+// is passed in a register). `nm` on the archive lists them as global symbols:
 // T RequestBlockAt(std::__Cr::string, v8::base::TimeDelta), T
 // WaitUntilBlocked(std::__Cr::string_view, TimeDelta), T
 // Resume(std::__Cr::string_view), S instance_. A V8 UPDATE MUST RE-VERIFY
@@ -11774,16 +11784,14 @@ class TimeDelta final {
  public:
     int64_t delta_;  // microseconds (src/base/platform/time.h)
 };
-}  // namespace base
-namespace internal {
 class SynchronizationPointSupport {
  public:
     static SynchronizationPointSupport* instance_;
-    void RequestBlockAt(std::string synchronization_point, base::TimeDelta timeout);
+    void RequestBlockAt(std::string synchronization_point, TimeDelta timeout);
     bool Resume(std::string_view synchronization_point);
-    bool WaitUntilBlocked(std::string_view synchronization_point, base::TimeDelta timeout);
+    bool WaitUntilBlocked(std::string_view synchronization_point, TimeDelta timeout);
 };
-}  // namespace internal
+}  // namespace base
 }  // namespace v8
 
 static v8::base::TimeDelta syncPointMilliseconds(uint32_t milliseconds) {
@@ -11797,7 +11805,7 @@ static v8::base::TimeDelta syncPointMilliseconds(uint32_t milliseconds) {
 /// path afterwards: every later synchronization point of the process takes a
 /// lock and a map lookup, and none blocks.
 extern "C" void v8_test_CompileSyncPoint_BlockAt(const char* name, uint32_t timeout_ms) {
-    auto* points = v8::internal::SynchronizationPointSupport::instance_;
+    auto* points = v8::base::SynchronizationPointSupport::instance_;
     if (!points || !name) return;
     points->RequestBlockAt(std::string(name), syncPointMilliseconds(timeout_ms));
 }
@@ -11807,7 +11815,7 @@ extern "C" void v8_test_CompileSyncPoint_BlockAt(const char* name, uint32_t time
 /// waits, so a collection on another thread can go on. False when the point is
 /// not armed, or when nothing arrived in time; V8 prints why to stderr.
 extern "C" bool v8_test_CompileSyncPoint_WaitUntilBlocked(const char* name, uint32_t timeout_ms) {
-    auto* points = v8::internal::SynchronizationPointSupport::instance_;
+    auto* points = v8::base::SynchronizationPointSupport::instance_;
     if (!points || !name) return false;
     return points->WaitUntilBlocked(std::string_view(name), syncPointMilliseconds(timeout_ms));
 }
@@ -11815,7 +11823,7 @@ extern "C" bool v8_test_CompileSyncPoint_WaitUntilBlocked(const char* name, uint
 /// tests/v8: disarm the point `name` and wake every thread blocked there.
 /// False when it was not armed; V8 prints that to stderr.
 extern "C" bool v8_test_CompileSyncPoint_Resume(const char* name) {
-    auto* points = v8::internal::SynchronizationPointSupport::instance_;
+    auto* points = v8::base::SynchronizationPointSupport::instance_;
     if (!points || !name) return false;
     return points->Resume(std::string_view(name));
 }
@@ -15016,9 +15024,9 @@ const uint8_t* v8_FunctionCallbackInfo_ArgumentCharacters(const FunctionCallback
 static constexpr size_t kMostOnHeap = 64;
 
 /// Where the `length` bytes of `array` are, which V8 made on its heap: its `elements`, a ByteArray, whose bytes follow its map and its length
-/// (15.7.112.43 src/objects/js-array-buffer-inl.h JSTypedArray::DataPtr; src/objects/fixed-array.h ByteArray). Null where that object does not
+/// (16.0.141.32 src/objects/js-array-buffer-inl.h JSTypedArray::DataPtr; src/objects/fixed-array.h ByteArray). Null where that object does not
 /// say that it has as many.
-static_assert(V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7, "re-read src/objects/js-array-buffer-inl.h JSTypedArray::DataPtr before upgrading");
+static_assert(CRANE_READ_OF_V8(16, 0), "re-read src/objects/js-array-buffer-inl.h JSTypedArray::DataPtr before upgrading");
 static uint8_t* bytesOnHeap(Local<Object> array, size_t length) {
     const internal::Address elements = internal::Internals::ReadTaggedPointerField(internal::ValueHelper::ValueAsAddress(*array), 2 * internal::kApiTaggedSize);
     if (internal::Internals::ReadRawField<uint32_t>(elements, internal::kApiTaggedSize) != length) return nullptr;
@@ -15461,10 +15469,10 @@ static constexpr int kFewMembers = 8;
 
 /// Where the map of an object keeps what the API has no call for: how many
 /// properties of the object's own it describes, and whether they are in a
-/// dictionary of the object's instead (15.7.112.43 src/objects/map.h:204-231 "Map
-/// layout" and :391-404 Bits3: bit_field3 is the word after the instance type and
+/// dictionary of the object's instead (16.0.141.32 src/objects/map.h "Map
+/// layout" and Bits3: bit_field3 is the word after the instance type and
 /// the two bit fields). `readsMapFacts` asks V8 itself before either is believed.
-static_assert(V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7, "re-read src/objects/map.h Bits3 before upgrading");
+static_assert(CRANE_READ_OF_V8(16, 0), "re-read src/objects/map.h Bits3 before upgrading");
 struct MapFacts {
     uint32_t bits;
 
@@ -31380,7 +31388,7 @@ namespace {
 
 /// The V8 whose frames readStack reads (src/execution/frames.h, frame-constants.h,
 /// x64/ and arm64/frame-constants-*.h, thread-local-top.h).
-constexpr bool kFramesRead = V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7 && V8_BUILD_NUMBER == 112 && V8_PATCH_LEVEL == 43;
+constexpr bool kFramesRead = CRANE_READ_OF_V8(16, 0) && V8_BUILD_NUMBER == 141 && V8_PATCH_LEVEL == 32;
 
 // What lies where in a frame, from its frame pointer: the frame pointer of the one that
 // called it (0) and where that one goes on; its kind, or for a JavaScript function's the
