@@ -783,12 +783,12 @@ pub fn Reads(comptime moved: ?Moved) type {
             const tag = placed("node_anchor_tag");
             const wrapped: Wrapped = wrapped: {
                 if (!isApiObject(object)) break :wrapped .none;
-                const handle = anchorHandle(object);
-                if (comptime young_objects.enabled) if (handle == 0) {
-                    const link = youngLink(isolate, object);
+                const index = anchorIndex(object);
+                if (comptime young_objects.enabled) if (index == 0) {
+                    const link = namedLink(isolate, object);
                     break :wrapped if (link.word != 0) .{ .object = link } else .none;
                 };
-                const entry = entryAt(isolate, handle);
+                const entry = entryAt(isolate, index);
                 if (entryPointer(entry, tag, tag)) |node| break :wrapped .{ .node = load(?*NodeSlot, node, placed("node_anchor_slot_offset")) };
                 const anchor = entryPointer(entry, placed("platform_anchor_first_tag"), placed("platform_anchor_last_tag")) orelse break :wrapped .none;
                 break :wrapped .{ .object = .{ .word = load(usize, anchor, placed("platform_anchor_link_offset")) } };
@@ -903,16 +903,16 @@ pub fn Reads(comptime moved: ?Moved) type {
         /// `wrapperEntry` of an object that is known to have been made from an interface's template, so that its type is one of
         /// those two: a receiver V8 checked, an interceptor's holder, a wrapper the adapter keeps.
         inline fn ownEntry(isolate: *Isolate, object: Tagged) usize {
-            return entryAt(isolate, anchorHandle(object));
+            return entryAt(isolate, anchorIndex(object));
         }
 
-        /// The API object `object`'s handle of its anchor; 0 for one that has none.
-        inline fn anchorHandle(object: Tagged) u32 {
-            return load(u32, object, placed("object_cpp_heap_pointer_offset") - heap_object_tag);
+        /// Where the anchor of `object`, an API object, is in the isolate's table of pointers into the C++ heap: its handle there is
+        /// this, shifted. 0 for one that has none.
+        inline fn anchorIndex(object: Tagged) u32 {
+            return load(u32, object, placed("object_cpp_heap_pointer_offset") - heap_object_tag) >> placed("cpp_heap_pointer_index_shift");
         }
 
-        inline fn entryAt(isolate: *Isolate, handle: u32) usize {
-            const index: usize = handle >> placed("cpp_heap_pointer_index_shift");
+        inline fn entryAt(isolate: *Isolate, index: u32) usize {
             const table = load([*]const usize, @intFromPtr(isolate), placed("isolate_cpp_heap_pointer_table_offset"));
             return @atomicLoad(usize, &table[index], .monotonic);
         }
@@ -984,19 +984,25 @@ pub fn Reads(comptime moved: ?Moved) type {
 
         /// `signedReceiverPlatformLink` of the object itself.
         pub inline fn signedPlatformLink(isolate: *Isolate, object: Tagged) PlatformLink {
-            const handle = anchorHandle(object);
-            if (comptime young_objects.enabled) if (handle == 0) return youngLink(isolate, object);
-            return platformLinkOfEntry(isolate, object, entryAt(isolate, handle));
+            const index = anchorIndex(object);
+            if (comptime young_objects.enabled) if (index == 0) return namedLink(isolate, object);
+            return platformLinkOfEntry(isolate, object, entryAt(isolate, index));
         }
 
         /// What `object`, an API object with no anchor, names: a young object its record, by the name in its last field
-        /// (young_objects.zig), and any other nothing.
-        ///
-        /// Out of line: it is in every member of every interface whose objects are no nodes.
-        noinline fn youngLink(isolate: *Isolate, object: Tagged) PlatformLink {
-            const link: PlatformLink = .{ .word = if (young_objects.recordAsked(isolate, object)) |record| @intFromPtr(record) + PlatformLink.main_bit else 0 };
+        /// (young_objects.zig), and any other nothing. The object that was asked last - most reads are of a loop over one - is known
+        /// by its address, in half the instructions of an anchor.
+        inline fn namedLink(isolate: *Isolate, object: Tagged) PlatformLink {
+            const link: PlatformLink = .{ .word = young_objects.askedLast(isolate, object) orelse askedByName(isolate, object) };
             if (comptime compared) agree(ffi.v8_Debug_PlatformLink(isolate, object) == link.word, @src());
             return link;
+        }
+
+        /// Out of line: it is in every member of every interface whose objects are no nodes. A number, not a PlatformLink: that one
+        /// is given back in memory, and a member with a place on its stack for it has the compiler's guard of that place around it,
+        /// six instructions for every caller.
+        noinline fn askedByName(isolate: *Isolate, object: Tagged) usize {
+            return young_objects.askedByName(isolate, object, PlatformLink.main_bit);
         }
 
         /// What `object`, whose entry `entry` is, names.
