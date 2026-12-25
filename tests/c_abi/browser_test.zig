@@ -22,6 +22,7 @@ extern fn crane_c_case_browser_back_forward_cache_ttl(why: [*]u8, len: usize) c_
 extern fn crane_c_case_browser_back_forward_cache_older_options_struct(why: [*]u8, len: usize) c_int;
 extern fn crane_c_case_browser_enable_test_utils(why: [*]u8, len: usize) c_int;
 extern fn crane_c_case_browser_enable_automation(why: [*]u8, len: usize) c_int;
+extern fn crane_c_case_browser_local_network(why: [*]u8, len: usize) c_int;
 extern fn crane_c_version() [*:0]const u8;
 
 test "crane_process_init, crane_version and crane_process_shutdown, from C" {
@@ -94,4 +95,8 @@ test "enable_test_utils: TestUtils is exposed only with the switch, and an older
 
 test "enable_automation: navigator.webdriver is true only with the switch, and an older options struct keeps it false (GitHub #165)" {
     try run(&crane_c_case_browser_enable_automation);
+}
+
+test "allow_local_network and address_space_overrides: what a public page gets of this machine, and an older options struct has neither (GitHub #1168)" {
+    try run(&crane_c_case_browser_local_network);
 }

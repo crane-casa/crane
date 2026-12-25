@@ -24,14 +24,19 @@ Who changes it (the user, 2026-11-01): the integrator adds any file that meets
 the scope line - in a merged or ratified spec, shipped by at least one browser,
 not tentative, and asserting no geometry - and removes any listed file that turns
 out not to meet it, without asking first, reporting the headline change. Files
-that do not fit the line cleanly go to the user.
+that do not fit the line cleanly go to the user. "Asserting no geometry" was for
+an engine without a layout. Crane has one since December 2026 (GitHub #53), and a
+file that asks where something is belongs in the list like any other, unless it
+needs what the layout has not yet: those stand at the end of EXCLUDE, each with
+what it needs.
 
 Scope decisions this encodes (updated 2026-10-22):
   * Headless. No iOS build. WPT compliance gates the iOS move.
   * A file blocks when its harness is not OK or its nonempty subtest set has
     no passes (tools/wpt_progress.py gate_status).
-  * Style parsing, cascade, computed values and CSSOM are in scope. Layout,
-    paint and hardware APIs are out. Geometry-only files are excluded below.
+  * Style parsing, cascade, computed values and CSSOM are in scope, and what
+    script asks of the layout. The tests of layout and paint themselves
+    (reftests, check-layout) and hardware APIs are out.
   * Custom elements fully supported.
   * iframe per spec, minus rendering.
   * All networking through libcurl, cookie store included.
@@ -73,8 +78,8 @@ INCLUDE = [
     ('html/dom/',             'Document/Element interfaces, attribute reflection'),
     ('html/syntax/',          'HTML parsing'),
     ('html/the-xhtml-syntax/', 'XHTML parsing and named character references'),
-    ('html/interaction/focus/', 'logical focus, autofocus and sequential DOM navigation; geometry exceptions below'),
-    ('html/semantics/interactive-elements/', 'dialog, details and summary DOM behavior, excluding geometry'),
+    ('html/interaction/focus/', 'focus, autofocus and sequential navigation; the tentative files that depend on a grid or a visual order are out below'),
+    ('html/semantics/interactive-elements/', 'dialog, details and summary'),
 
     # --- Accessibility and MathML DOM (rows 111/112, 2026-10-21). ------------
     ('accname/',              'accessible-name computation from DOM and style'),
@@ -136,8 +141,8 @@ INCLUDE = [
 
     # --- Style system, not box construction (the user, 2026-10-20). ---------
     ('css/css-syntax/',       'CSS tokenization and declaration/rule parsing'),
-    ('css/cssom/',            'CSSOM rules, stylesheets and resolved style; geometry exceptions below'),
-    ('css/selectors/',        'selector syntax, matching and style invalidation; geometry exceptions below'),
+    ('css/cssom/',            'CSSOM rules, stylesheets and resolved style; what needs a grid or a box in a line is out below'),
+    ('css/selectors/',        'selector syntax, matching and style invalidation'),
     ('css/compositing/parsing/', 'compositing property syntax and computed values, not compositing pixels'),
     ('css/css-align/parsing/', 'alignment property syntax and computed values, not alignment layout'),
     ('css/css-anchor-position/parsing/', 'anchor property syntax and computed values, not anchor geometry'),
@@ -182,6 +187,7 @@ INCLUDE = [
     ('css/css-position/parsing/', 'position property syntax and computed values, not box coordinates'),
     ('css/css-pseudo/parsing/', 'pseudo-element property syntax and computed values'),
     ('css/css-rhythm/parsing/', 'rhythm property syntax and computed values, not line layout'),
+    ('css/css-rhythm/computedstyle/inline-level-replaced-elements-not-affected-by-block-step-size.html', 'the margins of the pictures and controls in a line; no text is measured'),
     ('css/css-ruby/parsing/', 'ruby property syntax and computed values, not ruby layout'),
     ('css/css-scroll-anchoring/parsing/', 'scroll anchoring property syntax and computed values'),
     ('css/css-scroll-snap/parsing/', 'scroll snap property syntax and computed values, not scroll behavior'),
@@ -234,16 +240,15 @@ INCLUDE = [
     ('css/css-images/image-orientation/image-orientation-from-image-computed-style.html', 'image-orientation computed keyword'),
     ('css/css-images/image-orientation/image-orientation-none-computed-style.html', 'image-orientation computed keyword'),
     # CSS Variables and the Properties and Values API, whole directories (the
-    # user, 2026-10-25, lane vars1): every testharness file except the
-    # geometry-dependent ones excluded below. Animation and transition files
-    # are in: their offset* reads are bare style flushes, not assertions.
+    # user, 2026-10-25, lane vars1): every testharness file, with
+    # the animations and transitions.
     ('css/css-variables/', 'custom properties, var() substitution, cycles and CSSOM serialization'),
     ('css/css-properties-values-api/', 'registered custom properties: @property, registerProperty, typed computation'),
     # The user, 2026-10-29 ("yes add web-animations to 0.1"): Web Animations Level 1
     # (CSS WG Working Draft 2023-06-05, shipped by Chrome, Firefox and Safari) - the
     # Animation/KeyframeEffect API, the timing model, keyframe and effect combination,
     # responsive animations. Its tentative files (animation-trigger/, scroll-timeline)
-    # stay out by the blanket tentative rule; viewport-resize geometry is excluded below.
+    # stay out by the blanket tentative rule.
     ('web-animations/', 'Web Animations: the animation API, timing model and effect values'),
     # The user, 2026-10-25: typed attr() files for Codex row 122's attr() work.
     # Not attr-invalidation-after-view-transition.html or the four
@@ -295,9 +300,10 @@ INCLUDE = [
     ('css/css-values/sin-cos-tan-computed.html', 'computed trigonometric functions'),
     ('css/css-values/calc-size/interpolate-size-computed.html', 'computed interpolate-size keyword'),
     ('css/css-values/urls/url-request-modifiers-computed.sub.html', 'computed URL request modifier serialization'),
-    # minmax-percentage-computed and minmax-length-percent-computed use
-    # test_math_used's margin-left and require containing-block width. They
-    # are deliberately outside these computation-only file entries.
+    # test_math_used reads margin-left in the two files with percentages: they are of the width of the
+    # containing block, which the layout answers since December 2026.
+    ('css/css-values/minmax-length-percent-computed.html', 'min/max of lengths and percentages, of the width of the containing block'),
+    ('css/css-values/minmax-percentage-computed.html', 'min/max of percentages, of the width of the containing block'),
 
     # --- CSS outside parsing directories (proposal group f, row 114 Q10). --
     # Reviewed by assertions and helpers, not inferred from file names.
@@ -368,6 +374,7 @@ INCLUDE = [
     ('css/css-borders/corner-shape/corner-shape-computed.html', 'borders computed style and inheritance; no rendered box assertions'),
     ('css/css-borders/corner-shape/corner-top-computed.html', 'borders computed style and inheritance; no rendered box assertions'),
     ('css/css-borders/corner-shape/corner-top-left-computed.html', 'borders computed style and inheritance; no rendered box assertions'),
+    ('css/css-box/margin-trim/computed-margin-values/block-container-style-change-triggers-layout-block.html', 'the margins that a box is laid out with; no text is measured'),
     ('css/css-box/margin-trim/margin-trim-computed-value.html', 'margin resolved values with mixed measured trimming assertions'),
     ('css/css-cascade/at-scope-parsing.html', 'cascade syntax and value parsing outside the parsing directory'),
     ('css/css-color/color-mix-currentcolor-visited-getcomputedstyle.html', 'color computed style and inheritance; no rendered box assertions'),
@@ -553,8 +560,16 @@ INCLUDE = [
     ('css/css-viewport/zoom/matrix-zoom-anim-computed.html', 'viewport computed style and inheritance; no rendered box assertions'),
     ('css/css-viewport/zoom/svg-computed-style.html', 'viewport computed style and inheritance; no rendered box assertions'),
     ('css/css-viewport/zoom/text-indent-computed.html', 'viewport computed style and inheritance; no rendered box assertions'),
+    ('css/css-viewport/zoom/translate-zoom-anim-computed.html', 'transform animation with percentage translations of the box; viewport zoom'),
     ('css/css-viewport/zoom/translate-matrix-zoom-anim-accumulated-computed.html', 'transform animation accumulation with mixed percentage-translation geometry'),
     ('css/css-viewport/zoom/word-spacing-inherited-computed.html', 'viewport computed style and inheritance; no rendered box assertions'),
+    ('css/css-writing-modes/forms/button-appearance-native-computed-style.html', 'the logical and the physical size of a control in each writing mode'),
+    ('css/css-writing-modes/forms/color-input-appearance-native-computed-style.html', 'the logical and the physical size of a control in each writing mode'),
+    ('css/css-writing-modes/forms/date-input-appearance-native-computed-style.html', 'the logical and the physical size of a control in each writing mode'),
+    ('css/css-writing-modes/forms/file-input-computed-style.html', 'the logical and the physical size of a control in each writing mode'),
+    ('css/css-writing-modes/forms/meter-appearance-native-computed-style.optional.html', 'the logical and the physical size of a control in each writing mode'),
+    ('css/css-writing-modes/forms/progress-appearance-native-computed-style.optional.html', 'the logical and the physical size of a control in each writing mode'),
+    ('css/css-writing-modes/forms/select-appearance-native-computed-style.html', 'the logical and the physical size of a control in each writing mode'),
     ('css/css-writing-modes/text-combine-upright-parsing-digits-001.html', 'writing modes syntax and value parsing outside the parsing directory'),
     ('css/css-writing-modes/text-combine-upright-parsing-digits-002.html', 'writing modes syntax and value parsing outside the parsing directory'),
     ('css/css-writing-modes/text-combine-upright-parsing-invalid-001.html', 'writing modes syntax and value parsing outside the parsing directory'),
@@ -577,8 +592,8 @@ INCLUDE = [
     # DOMPoint, DOMRect, DOMQuad and DOMMatrix value objects, their arithmetic, parsing and
     # serialization. A ratified-track CSS WG spec all three browsers ship (DOMMatrix, DOMPoint,
     # DOMQuad, DOMRect, WebKitCSSMatrix), not tentative, no layout: the files compute on numbers.
-    # DOMRectList.html alone is out (it reads getClientRects() of a laid-out element and expects
-    # one box; an exclusion below).
+    # DOMRectList.html reads getClientRects() of a laid-out element and expects one box: in since the
+    # layout answers it (December 2026).
     ('css/geometry/', 'Geometry Interfaces 1: DOMPoint, DOMRect, DOMQuad and DOMMatrix value objects, their arithmetic, parsing and serialization; no layout'),
     ('css/mediaqueries/aspect-ratio-serialization.html', 'mediaqueries value or rule serialization; no rendered boxes'),
     ('css/mediaqueries/at-custom-media-parsing.html', 'mediaqueries syntax and value parsing outside the parsing directory'),
@@ -601,7 +616,7 @@ INCLUDE = [
     ('css/mediaqueries/dynamic-range.html', 'MQ5 6.5 dynamic-range through matchMedia (lane icon2)'),
 
     # --- Editing and syntax quirks, without caret/box geometry. ------------
-    ('editing/',              'editing commands, DOM mutations and input events; geometry exceptions below'),
+    ('editing/',              'editing commands, DOM mutations and input events'),
     ('quirks/classname-query-after-sibling-adoption.html', 'quirks-mode class-name matching after adoption'),
     ('quirks/hashless-hex-color/', 'quirks-mode CSS color parsing'),
     ('quirks/unitless-length/', 'quirks-mode CSS length parsing'),
@@ -616,7 +631,7 @@ INCLUDE = [
     # 5 query-encoding geometry+decoder files and 3 WebCodecs/MSE transfer files excluded
     # below; the 1 .xhtml file is in since 2026-12-24).
     ('html/infrastructure/',
-     'HTML infrastructure: common DOM collections, structured clone / SharedArrayBuffer, URL resolution and base URLs (geometry/decoder/WebCodecs/MSE exclusions below)'),
+     'HTML infrastructure: common DOM collections, structured clone / SharedArrayBuffer, URL resolution and base URLs (decoder/WebCodecs/MSE exclusions below)'),
     ('html/webappapis/scripting/',                'onX handlers, error reporting'),
     ('html/webappapis/atob/',                     'base64'),
     ('html/webappapis/dynamic-markup-insertion/', 'innerHTML, document.write'),
@@ -636,8 +651,8 @@ INCLUDE = [
     ('html/semantics/embedded-content/media-elements/',
      'audio/video: resource selection, loading, the media timeline, and text tracks (TextTrack, TextTrackCue, VTTCue, <track>)'),
     # Surveyed and approved by the integrator (2026-11-25 4:46 PM ET, lane media1): 39 testharness files
-    # across both directories (reftests and crashtests are not testharness); 20 viewport/IntersectionObserver
-    # lazy-loading files are excluded below as geometry; 1 needs-renderer and 5 needs-decoder in exemptions.
+    # across both directories (reftests and crashtests are not testharness); 1 needs-renderer and 5 needs-decoder in
+    # exemptions. The 20 files that load lazily by the viewport joined in December 2026, with the layout.
     ('html/semantics/embedded-content/the-audio-element/',
      'audio element: Audio() constructor and eager/deferred loading'),
     ('html/semantics/embedded-content/the-video-element/',
@@ -647,8 +662,8 @@ INCLUDE = [
     # Lane ifr1 b1 (the integrator, 2026-11-14): Fullscreen is a WHATWG Living
     # Standard all three browsers ship; Crane keeps its state functional (the
     # fullscreen flag, the fullscreen element, its events, :fullscreen), nothing
-    # drawn. Geometry, screen-size and reftest-only files are excluded below.
-    ('fullscreen/', 'Fullscreen API: requestFullscreen/exitFullscreen, the fullscreen element and events, :fullscreen; geometry exceptions below'),
+    # drawn. The size of the screen and the reftests are out.
+    ('fullscreen/', 'Fullscreen API: requestFullscreen/exitFullscreen, the fullscreen element and events, :fullscreen'),
     # Pointer Lock 2.0 (the integrator, 2026-12-24, with the feature, #1095): all three browsers ship it. The lock is state
     # and events, nothing drawn. The files that fewer than two browsers pass are excluded below.
     ('pointerlock/', 'Pointer Lock 2.0: the request and its conditions, the events of a mouse whose pointer is locked, the ends of a lock'),
@@ -661,11 +676,8 @@ INCLUDE = [
     ('page-visibility/', 'Page Visibility (HTML 6.2): visibilityState, hidden, visibilitychange, through minimize/restore and unload'),
     ('screen-orientation/', 'Screen Orientation API: ScreenOrientation reading, change events, lock/unlock argument and state checks; device-lock files excluded below'),
     # Lane tpw (the integrator, 2026-11-22 2:56 AM ET): Resize Observer 1 (W3C, all three browsers ship it); Crane
-    # implements it (lane tpf 227027b88: the gather/broadcast steps at the rendering steps, sizes from the renderer
-    # protocol, 0x0 with none). The first observation fires at 0x0 too (lastReportedSizes starts (-1,-1)), so
-    # callback, observe/unobserve/disconnect, error and IDL files are in; files whose every subtest needs a box
-    # size or a size change are excluded below (measured on a runner of lane/tpf d68a3ec18).
-    ('resize-observer/', 'Resize Observer: observe/unobserve/disconnect, the first observation, callbacks, errors, IDL; geometry files excluded below'),
+    # implements it (lane tpf 227027b88: the gather/broadcast steps at the rendering steps, the sizes from the layout).
+    ('resize-observer/', 'Resize Observer: observe/unobserve/disconnect, the first observation, callbacks, errors, IDL; vertical writing modes and zoom are out below'),
 
     # --- iframe needs real browsing contexts; navigation needs the rest. ----
     ('html/browsers/windows/',           'nested browsing contexts, contentWindow'),
@@ -676,8 +688,9 @@ INCLUDE = [
                                          'navigate to a URL and load a document'),
     ('html/browsers/browsing-the-web/history-traversal/',  'back / forward'),
     ('html/browsers/browsing-the-web/unloading-documents/', 'beforeunload, unload'),
-    ('html/browsers/browsing-the-web/back-forward-cache/', 'history document preservation and restoration; geometry exceptions below'),
+    ('html/browsers/browsing-the-web/back-forward-cache/', 'history document preservation and restoration'),
     ('html/browsers/browsing-the-web/overlapping-navigations-and-traversals/', 'ordering and cancellation of concurrent navigations'),
+    ('html/browsers/browsing-the-web/scroll-to-fragid/', 'the scroll to the fragment of a URL; the layout says where that is'),
     ('html/cross-origin-', 'cross-origin policies, isolation and navigation; COOP/COEP implementation is separately queued'),
 
     # --- Networking. All of it through libcurl. ----------------------------
@@ -1038,9 +1051,6 @@ EXCLUDE = [
     # Lane evt657 (GitHub #58; [ruling evt657-67], 2026-12-24): two files of longtask-timing/ that no browser passes at this pin.
     ('longtask-timing/idlharness.window.js', 'fetches /interfaces/longtasks.idl, which upstream took out of interfaces/ before the pin of 2026-11-14'),
     ('longtask-timing/longtask-in-childiframe-crossorigin.html', "asks for an empty container of a frame of another origin, where Long Tasks 4.1 step 6.4.6 gives the frame's own (Chrome 159 times out on it)"),
-    # DOMRectList.html: getClientRects() of a <div> must answer one DOMRect, a layout box (needs-renderer;
-    # the other css/geometry/ files compute on numbers) - lane smalls4, queue 117.
-    ('css/geometry/DOMRectList.html', 'asserts getClientRects() answers one laid-out box: geometry, needs a renderer'),
     # DOMMatrix2DInit-validate-fixup.html: every subtest drives CanvasRenderingContext2D (setTransform and
     # addPath with a DOMMatrix2DInit) and canvas is 0.2 (the user's 2026-11-21 ruling, canvas pixels and
     # layout in 0.2; main's ruling smalls4-2). The DOMMatrix2DInit validate-and-fixup itself is pinned
@@ -1091,9 +1101,6 @@ EXCLUDE = [
     # supplies pixels.
     ('html/rendering/',                         'rendering'),
     ('/canvas/',                                'graphics'),
-    ('dom/events/scrolling/',                   'needs layout'),
-    ('dom/events/non-cancelable-when-passive/', 'scroll/touch, needs layout'),
-    ('html/browsers/browsing-the-web/scroll-to-fragid/', 'needs layout'),
 
     # 2026-10-21 proposal: exclude measured boxes and coordinate hit-testing,
     # not style reads used only to flush. Mixed files retain their functional
@@ -1101,29 +1108,16 @@ EXCLUDE = [
     # The accname alt_counter files are in since 2026-11-24 (lane a11y1, the integrator): Crane's result
     # equals Firefox 160's and Safari 27.2's subtest by subtest (follows-majority in
     # tools/wpt_gate_exemptions.txt); only Chrome names an alt counter.
-    ('css/cssom/caretPositionFromPoint', 'asserts caret offsets from hit-tested viewport coordinates'),
     # css/css-properties-values-api/animation/ is back in (2026-11-01): it was out
     # from 2026-10-25 only until an animation engine was planned, and the user
     # put web-animations/ in 0.1 on 2026-10-29. Its files animate registered
     # custom properties with element.animate() and read getComputedStyle - no
     # geometry. Its tentative files stay out by the blanket rule.
-    ('css/css-variables/variable-reference-perspective-origin.html', 'every case asserts perspective-origin percentages resolved against the used 200px box'),
-    ('css/css-variables/variable-animation-guaranteed-invalid.html', 'check-layout-th asserts each animated box offsetWidth (the invalid case stretches to its container)'),
-    ('web-animations/responsive/fill-forwards-viewport-units.html', 'every assertion resolves vw against an iframe viewport resized through its laid-out width'),
-    ('css/css-properties-values-api/at-property-viewport-units.html', 'asserts viewport units against the laid-out 400x200 iframe viewport'),
-    ('css/css-properties-values-api/at-property-viewport-units-dynamic.html', 'asserts viewport units after resizing the laid-out iframe viewport'),
     ('css/cssom/caretRangeFromPoint', 'asserts caret ranges from hit-tested viewport coordinates'),
-    ('css/cssom/computed-style-002.html', 'asserts percentage width resolved against iframe width'),
-    ('css/cssom/computed-style-003.html', 'asserts percentage width after iframe display/layout changes'),
-    ('css/cssom/computed-style-004.html', 'asserts percentage width after nested iframe resizing'),
-    ('css/cssom/getComputedStyle-layout-dependent-', 'asserts used percentage width after inline/block box reconstruction'),
     ('css/cssom/getComputedStyle-insets-relpos-inline.html', 'asserts inset pixels resolved against inline containing-block width'),
     ('css/cssom/getComputedStyle-insets-grid.html', 'asserts auto inset pixels resolved against grid-area edges'),
-    ('css/cssom/getComputedStyle-sticky-pos-percent.html', 'asserts sticky top resolves to 250px from container height'),
-    ('css/cssom/getComputedStyle-dynamic-subdoc.html', 'asserts media-query color after changing the laid-out iframe viewport width'),
     ('fetch/metadata/generated/element-video-poster.', 'every case waits for rendered video clientWidth to equal the poster width'),
     ('fetch/metadata/generated/element-img-environment-change.', 'every case waits for srcset selection after changing the laid-out iframe viewport width'),
-    ('css/selectors/i18n/css3-selectors-lang-', 'selector matches are asserted solely through measured offsetWidth'),
     ('css/css-grid/parsing/grid-template-columns-computed-implicit-track.html', 'all resolved track lists assert a leading implicit track sized from grid item width'),
     ('css/css-grid/parsing/grid-template-rows-computed-implicit-track.html', 'all resolved track lists assert a leading implicit track sized from grid item height'),
     ('css/css-grid/parsing/grid-template-repeat-auto-computed-withcontent-', 'all resolved track lists assert auto-fit track collapse and auto-fill counts from grid placement and size'),
@@ -1134,30 +1128,11 @@ EXCLUDE = [
     ('css/css-grid/parsing/grid-template-rows-intrinsic-auto-repeat-computed-withcontent.tentative.html', 'all resolved track counts/sizes require intrinsic grid-lanes layout'),
     ('css/css-grid/parsing/grid-template-rows-intrinsic-auto-repeat-computed-implicit-track.tentative.html', 'all resolved track lists assert a leading implicit track sized from grid item height'),
     # Computed-looking files reviewed with group (f), but asserting boxes.
-    ('css/css-box/margin-trim/computed-margin-values/', 'checkLayout asserts used trimmed margins and laid-out container sizes'),
-    ('css/css-grid/placement/grid-auto-flow-sparse-001.html', 'checkLayout asserts sparse grid item offsets and sizes'),
     ('css/css-pseudo/marker-computed-size.html', 'asserts resolved marker width/height from generated text and image boxes'),
-    ('css/css-rhythm/computedstyle/block-level-replaced-elements-affected-by-block-step-size.html', 'checkLayout asserts replaced-element used margins and container heights'),
-    ('css/css-rhythm/computedstyle/inline-level-replaced-elements-not-affected-by-block-step-size.html', 'checkLayout asserts replaced-element used margins and container heights'),
-    ('css/css-values/minmax-length-percent-computed.html', 'test_math_used resolves percentage margins against the containing block width'),
-    ('css/css-values/minmax-percentage-computed.html', 'test_math_used resolves percentage margins against the containing block width'),
-    ('css/css-viewport/zoom/translate-zoom-anim-computed.html', 'asserted transform matrices resolve percentage translations against used element height'),
-    ('css/css-writing-modes/forms/button-appearance-native-computed-style.html', 'asserts nonzero native widget used block/inline sizes and physical dimensions'),
     ('css/css-writing-modes/forms/checkbox-switch-input-computed-style.tentative.html', 'asserts nonzero native widget used block/inline sizes and physical dimensions'),
-    ('css/css-writing-modes/forms/color-input-appearance-native-computed-style.html', 'asserts nonzero native widget used block/inline sizes and physical dimensions'),
-    ('css/css-writing-modes/forms/date-input-appearance-native-computed-style.html', 'asserts nonzero native widget used block/inline sizes and physical dimensions'),
-    ('css/css-writing-modes/forms/file-input-computed-style.html', 'asserts nonzero native widget used block/inline sizes and physical dimensions'),
-    ('css/css-writing-modes/forms/meter-appearance-native-computed-style.optional.html', 'asserts nonzero native widget used block/inline sizes and physical dimensions'),
-    ('css/css-writing-modes/forms/progress-appearance-native-computed-style.optional.html', 'asserts nonzero native widget used block/inline sizes and physical dimensions'),
-    ('css/css-writing-modes/forms/select-appearance-native-computed-style.html', 'asserts nonzero native widget used block/inline sizes and physical dimensions'),
 
-    ('mathml/relations/html5-tree/attribute-overflow.html', 'asserts MathML child getBoundingClientRect coordinates'),
     ('mathml/relations/html5-tree/canvas-visited-privacy.html', 'asserts rendered canvas getImageData pixels'),
-    ('mathml/relations/html5-tree/content-editable.html', 'asserts fraction numerator/denominator getBoundingClientRect sizes'),
-    ('mathml/relations/html5-tree/display-1.html', 'asserts MathML block/inline getBoundingClientRect positions'),
     ('mathml/relations/html5-tree/dynamic-childlist-', 'asserts MathML layout feature detection and getBoundingClientRect sizes'),
-    ('mathml/relations/html5-tree/integration-point-4.html', 'asserts MathML fraction getBoundingClientRect sizes and alignment'),
-    ('mathml/relations/html5-tree/integration-point-5.html', 'asserts MathML fraction getBoundingClientRect sizes and alignment'),
     # The integrator's ruling (2026-11-12 08:36 UTC) under the 11-01 scope line (a file stays only when a
     # browser ships its feature): rel/relList on MathMLAnchorElement are in no spec - MathML Core's IDL (the
     # editor's draft of 2026-11-12) has href, target and HyperlinkElementUtils only - and ship in no stable
@@ -1166,9 +1141,6 @@ EXCLUDE = [
     # or an engine ships them.
     ('mathml/relations/html5-tree/a-rel-getter-setter.html', 'rel/relList IDL on MathMLAnchorElement: in no spec, shipped by no browser'),
 
-    ('html/interaction/focus/processing-model/preventScroll', 'asserts scroll positions before/after focus'),
-    ('html/interaction/focus/processing-model/textarea-scroll-selection.html', 'asserts textarea scrollTop after selection changes'),
-    ('html/interaction/focus/the-autofocus-attribute/update-the-rendering.html', 'asserts a scroll event caused by focusing an input beyond the laid-out viewport (row 111 Q14)'),
     # Keep non-table.html and css-table-not-focusgroup.html: they assert that
     # directional keys do not create focusgroup behavior, without box metrics.
     ('html/interaction/focus/focusgroup/tentative/grid-navigation/col-', 'keyboard focus target depends on rendered table column geometry'),
@@ -1190,39 +1162,11 @@ EXCLUDE = [
     ('html/interaction/focus/focusgroup/tentative/reading-flow-navigation/partial-reordering.html', 'keyboard focus target depends on visual layout order'),
     ('html/interaction/focus/focusgroup/tentative/reading-flow-navigation/simple-mixed.html', 'keyboard focus target depends on visual flex layout order'),
     # Upstream moved these out of tentative/ (WPT 2358bd4835, the 2026-11-14 update): the same files.
-    ('shadow-dom/focus-navigation/reading-flow/grid-', 'keyboard focus target depends on grid visual layout order'),
-    ('shadow-dom/focus-navigation/reading-flow/flex-', 'keyboard focus target depends on flex visual layout order'),
-    ('shadow-dom/focus-navigation/reading-flow/carousel-grid-order.html', 'keyboard focus target depends on grid/carousel visual layout order'),
     ('shadow-dom/focus-navigation/tentative/focus-navigation-scroller-', 'focus target depends on a scrollable box'),
     ('shadow-dom/focus-navigation/tentative/focus-scroller-layout-update.html', 'focus target changes when layout creates a scrollable box'),
-    ('shadow-dom/focus/focus-scroll-under-delegatesFocus.html', 'waits for and asserts scrolling caused by focus'),
-    ('shadow-dom/focus/text-selection-with-delegatesFocus', 'pointer drag places a text selection using hit-testing'),
 
     ('html/semantics/interactive-elements/the-details-element/closed-details-layout-apis.tentative.html', 'asserts closed-details getBoundingClientRect geometry'),
-    ('html/semantics/interactive-elements/the-dialog-element/abspos-dialog-layout.html', 'asserts dialog getBoundingClientRect and viewport dimensions'),
-    ('html/semantics/interactive-elements/the-dialog-element/centering.html', 'asserts dialog getBoundingClientRect centering'),
-    ('html/semantics/interactive-elements/the-dialog-element/multiple-centered-dialogs.html', 'asserts centered getBoundingClientRect positions against clientHeight'),
-    ('html/semantics/interactive-elements/the-dialog-element/non-modal-dialog-layout.html', 'asserts non-modal dialog getBoundingClientRect positions'),
-    ('html/semantics/interactive-elements/the-dialog-element/modal-dialog-scroll-height.html', 'asserts modal dialog scrollHeight'),
-    ('html/semantics/interactive-elements/the-dialog-element/modal-dialog-selection.html', 'pointer drag places a text selection using hit-testing'),
-    ('html/semantics/interactive-elements/the-dialog-element/inert-svg-hittest.html', 'asserts pointer hit-testing on SVG geometry'),
-    ('html/semantics/interactive-elements/the-dialog-element/dialog-inert.html', 'asserts dialog elementFromPoint hit-testing at viewport coordinates'),
-    ('html/semantics/interactive-elements/the-dialog-element/backdrop-receives-element-events.html', 'asserts dialog backdrop hit-testing at viewport pointer coordinates'),
-    ('html/semantics/interactive-elements/the-dialog-element/dialog-closedby-bounds-clicking.html', 'asserts light-dismiss inside/outside rendered bounds at viewport pointer coordinates'),
-    ('html/semantics/interactive-elements/the-dialog-element/dialog-light-dismiss-pointer-capture.html', 'asserts light-dismiss by hit-testing viewport pointer coordinates'),
-    ('html/semantics/interactive-elements/the-dialog-element/dialog-light-dismiss-touch.html', 'asserts touch light-dismiss by hit-testing viewport pointer coordinates'),
-    ('html/semantics/interactive-elements/the-dialog-element/closed-dialog-does-not-block-mouse-events.html', 'targets viewport pointer clicks using offsetLeft/Top/Width/Height'),
-    ('html/semantics/interactive-elements/the-dialog-element/inert-inlines.html', 'asserts inert inline hit-testing using measured offset coordinates'),
-    ('html/semantics/interactive-elements/the-dialog-element/inert-label-focus.html', 'targets an inert label by measured offset coordinates'),
-    ('html/semantics/interactive-elements/the-dialog-element/inert-node-is-uneditable.html', 'targets editable text by measured offset coordinates'),
-    ('html/semantics/interactive-elements/the-dialog-element/modal-dialog-ancestor-is-inert.html', 'asserts pointer targets at measured getBoundingClientRect centers'),
-    ('html/semantics/interactive-elements/the-dialog-element/modal-dialog-blocks-mouse-events.html', 'asserts pointer targets at measured getBoundingClientRect centers'),
-    ('html/semantics/interactive-elements/the-dialog-element/popover-dialog-does-not-block-mouse-events.html', 'targets viewport pointer clicks using measured offset coordinates'),
 
-    ('fullscreen/api/element-request-fullscreen-screen-size.https.html', 'asserts screen and window sizes during fullscreen'),
-    ('fullscreen/api/fullscreen-reordering.html', 'asserts the topmost element through elementFromPoint hit-testing'),
-    ('fullscreen/rendering/fullscreen-root-block-scroll.html', 'asserts the fullscreen root\'s scrollTop over laid-out overflow'),
-    ('fullscreen/rendering/fullscreen-root-block-size.html', 'asserts the fullscreen root\'s laid-out block size'),
     # Screen Orientation files whose every subtest needs lock() to succeed - a device that can lock the screen
     # orientation (hardware): on wpt.fyi's aligned stable run a3830cd8f7, Chrome 158 and Firefox 160 reject
     # lock() with NotSupportedError ("not available on this device") and Safari 27.2 has no lock(), so all
@@ -1245,40 +1189,9 @@ EXCLUDE = [
     ('pointerlock/pointerlock_unadjustedMovement.html', 'Safari alone passes it: a request with unadjustedMovement'),
     ('pointerlock/pointerlock_unadjustedMovement_update.html', 'no browser passes it (0/2 three times): a request that changes unadjustedMovement while the lock is held'),
     ('pointerlock/pointerlock_wheel_event_outside_target.html', 'no browser passes both subtests (Chrome 1/2, Firefox 0/2, Safari 0/2): a wheel over another element than the locked one'),
-    # Resize Observer files whose every subtest asserts a laid-out box size or waits for a notification that only
-    # a size change brings (0/N on a production runner of lane/tpf d68a3ec18 with no renderer, 2026-11-22; all
-    # three browsers pass them) - lane tpw.
-    ('resize-observer/change-layout-in-error.html', 'needs a box size change to reach the loop limit: TIMEOUT 0/1 with 0x0 boxes'),
-    ('resize-observer/fragments.html', 'asserts laid-out fragment inline/block sizes: 0/5'),
-    ('resize-observer/observe-001.html', 'asserts the observed box size ("target width expected 5 but got 0")'),
-    ('resize-observer/observe-006.html', 'waits for the img box size the decoded image gives'),
-    ('resize-observer/observe-009.html', 'asserts content-box sizes ("target width expected 100 but got 0")'),
-    ('resize-observer/observe-010.html', 'asserts content-box sizes ("target width expected 100 but got 0")'),
-    ('resize-observer/observe-011.html', 'asserts border-box sizes ("target width expected 100 but got 0")'),
-    ('resize-observer/observe-012.html', 'asserts vertical writing-mode box sizes ("target width expected 50 but got 0")'),
-    ('resize-observer/observe-013.html', 'asserts box sizes across a writing-mode change ("target width expected 50 but got 0")'),
-    ('resize-observer/observe-014.html', 'asserts box sizes across a writing-mode change ("target width expected 50 but got 0")'),
-    ('resize-observer/observe-015.html', 'asserts box sizes per observed box ("target width expected 100 but got 0")'),
-    ('resize-observer/observe-016.html', 'asserts a laid-out size before display changes ("target width expected 50 but got 0")'),
-    ('resize-observer/observe-018.html', 'asserts box-sizing sizes ("target width expected 40 but got 0")'),
-    ('resize-observer/observe-019.html', 'asserts device-pixel-content-box sizes ("target width expected 50 but got 0")'),
-    ('resize-observer/observe-020.html', 'waits for device-pixel-content-box size changes'),
-    ('resize-observer/observer-in-cross-origin-frame.sub.html', 'asserts the frame\'s laid-out size ("expected 200 but got 0")'),
-    ('resize-observer/scrollbars.html', 'asserts content-box sizes minus scrollbar widths'),
-    ('resize-observer/scrollbars-2.html', 'asserts a scroll container\'s content-box size beside its scrollbars ("expected 120 but got 0")'),
-    ('resize-observer/zoom.html', 'asserts zoom-scaled content rects ("content-rect top should be scaled by zoom expected 5 but got 0")'),
 
     ('editing/other/double-click-range-selection-in-', 'double-click selection requires text-position hit-testing'),
-    ('editing/other/password-bidi-dblclick.html', 'double-click selection requires bidi text-position hit-testing'),
-    ('editing/run/caret-navigation-around-line-break.html', 'asserts caret navigation after offsetWidth-based pointer placement'),
-    ('dom/nodes/moveBefore/child-style-preserve.html', 'asserts moved child getBoundingClientRect width'),
-    ('dom/nodes/moveBefore/moveBefore-from-light-to-shadow.html', 'asserts moved/slotted getBoundingClientRect width'),
-    ('dom/nodes/moveBefore/moveBefore-shadow-inside.html', 'asserts shadow descendant getBoundingClientRect width after a move'),
-    ('dom/nodes/moveBefore/moveBefore-size-query.html', 'asserts color selected by a query on laid-out container width'),
     ('dom/nodes/moveBefore/selection-preserve.html', 'pointer drag sets a visual text selection using clientWidth/clientHeight coordinates'),
-    ('dom/nodes/moveBefore/continue-css-transition-left.html', 'asserts transition progress solely through getBoundingClientRect().x'),
-    ('dom/nodes/moveBefore/css-transition-cross-shadow.html', 'asserts transition progress solely through getBoundingClientRect().x'),
-    ('dom/nodes/moveBefore/css-transition-trigger.html', 'asserts transition progress solely through getBoundingClientRect().x'),
     ('dom/ranges/tentative/OpaqueRange-geometry-', 'asserts text range getClientRects/getBoundingClientRect geometry'),
     ('dom/ranges/tentative/OpaqueRange-highlightsFromPoint.html', 'asserts range hit-testing using getBoundingClientRect coordinates'),
     ('shadow-dom/Document-caretPositionFromPoint.tentative.html', 'asserts caretPositionFromPoint from measured coordinates'),
@@ -1557,39 +1470,6 @@ EXCLUDE = [
     # tests/wpt/crane/cp1-non-ascii-codepoints.html, is the real test.
     ('css/css-syntax/non-ascii-codepoints.html',
      'broken upstream (missing comma in its code point range table; all three browsers ERROR) - the corrected copy is crane/cp1-non-ascii-codepoints.html'),
-    # Selection placed by the pointer: every assertion follows a pointer press or
-    # drag whose caret/selection position comes from hit-testing a point into
-    # laid-out text (Ahem metrics or a coordinate move). Crane has no layout, so
-    # these are geometry (the user's 2026-10-16 rule, confirmed 2026-10-27 after
-    # the per-file evidence in Codex row 129's D9). Clicks that name an element
-    # stay in scope and are supported.
-    ('selection/anonymous/details-ancestor.html',
-     'drag from a point inside <details> to (50,50): the selection anchor comes from hit testing'),
-    ('selection/textcontrols/focus.html',
-     'drag across Ahem text to (50,50): the caret and selection extension come from hit testing laid-out text'),
-    ('selection/selection-direction-on-single-click.html',
-     'click at a text node\'s start: the caret offset comes from hit testing laid-out text'),
-    ('selection/user-select-on-input-and-contenteditable.html',
-     'click at each field\'s centre must move the caret to the clicked character: needs text layout'),
-    # The used size of an <img> with no width/height: each file first asserts
-    # getComputedStyle(img).width/height = 100px/50px, the layout size taken from
-    # the decoded image's EXIF-rotated dimensions, before its image-orientation
-    # check. Crane has no layout, so these are geometry (the user's 2026-10-16
-    # rule, confirmed 2026-11-01 after Codex row 131's Q74 evidence; Crane returns
-    # `auto`, all three browsers pass 1/1). image-orientation parsing and computed
-    # values stay in scope (css/css-images/parsing/image-orientation-*).
-    ('css/css-images/image-orientation/image-orientation-from-image-computed-style.html',
-     'asserts the img used width/height from the EXIF-rotated natural size: needs layout'),
-    ('css/css-images/image-orientation/image-orientation-none-computed-style.html',
-     'asserts the img used width/height from the natural size: needs layout'),
-    # Two more (the user's ruling 2026-10-27, after Codex row 129's Q25/Q26).
-    ('selection/fire-selectionchange-event-on-pressing-backspace.html',
-     'click at the centre of a one-glyph <i>: wor|ld vs worl|d comes from which half of the laid-out glyph is hit'),
-    ('selection/caret-position-should-be-correct-while-moveup-movedown.html',
-     'Selection.modify by line/paragraph must keep the caret\'s inline position across laid-out lines (horizontal and vertical writing modes)'),
-    # Box geometry (the user's ruling 2026-10-27, after Codex row 127's Q52).
-    ('css/selectors/has-focus-display-change.html',
-     'asserts a nonzero getBoundingClientRect().height before Tab: box geometry'),
     # Outside the user's 0.1 line (a ratified spec and >= 1 shipping browser): it
     # asserts document.permissionsPolicy.features(), which no browser ships
     # (wpt.fyi 0/1 in Chrome, Firefox and Safari; Chrome exposes only the old
@@ -1618,8 +1498,6 @@ EXCLUDE = [
 
     # Inside the tier 1 and tier 2 suites: what needs layout, a feature excluded
     # elsewhere, or a human.
-    ('selection/caret/',             'caret position needs layout'),
-    ('selection/bidi/',              'bidi selection needs layout'),
     ('content-security-policy/webrtc/', 'WebRTC is out of scope'),
     ('content-security-policy/xslt/',   'XSLT is out of scope (as dom/xslt/)'),
     ('content-security-policy/plugin-types/', 'plugins do not exist'),
@@ -1694,207 +1572,6 @@ EXCLUDE = [
      'filesystem: URLs are an abandoned W3C Note, not ratified (the integrator, 2026-11-18)'),
     ('workers/non-automated/',       'requires a human'),
 
-    # Geometry (the user, 2026-10-16): Crane builds a style system - cascade and
-    # computed style - and no layout, so a file that can pass only with boxes is
-    # out: it reads a scroll position, measures a box (offset*), hit-tests a
-    # point or drags a pointer across text, or loads lazily by viewport. Listed
-    # file by file, each confirmed from its FAILING subtests (generation 148's
-    # failure messages and the assertions they come from), not from the file
-    # merely mentioning scrollY. A file that fails for a functional reason stays,
-    # even when it also reads geometry: where every box is 0 its geometry
-    # assertions compare equal (the customizable-select Home/End and arrow-key
-    # files), or its subject is not a box (ShadowRoot elementFromPoint with
-    # negative coordinates; autofocus before the resize steps).
-    ('FileAPI/url/url-in-tags.window.js',
-     'reads a scroll position, needs layout'),
-    ('html/browsers/browsing-the-web/history-traversal/persisted-user-state-restoration/scroll-restoration-fragment-scrolling-cross-origin.html',
-     'reads a scroll position, needs layout'),
-    ('html/browsers/browsing-the-web/history-traversal/persisted-user-state-restoration/scroll-restoration-fragment-scrolling-samedoc.html',
-     'reads a scroll position, needs layout'),
-    ('html/browsers/browsing-the-web/history-traversal/persisted-user-state-restoration/scroll-restoration-navigation-samedoc.html',
-     'reads a scroll position, needs layout'),
-    ('html/browsers/browsing-the-web/history-traversal/scroll-restoration-order.html',
-     'reads a scroll position, needs layout'),
-    ('html/browsers/history/the-location-interface/same-hash.html',
-     'reads a scroll position, needs layout'),
-    ('html/semantics/forms/the-input-element/radio-focused-and-scrolled-into-view.html',
-     'reads a scroll position, needs layout'),
-    ('html/semantics/forms/the-select-element/select-multiple-resize-does-not-autoscroll.html',
-     'reads a scroll position, needs layout'),
-    ('html/webappapis/scripting/event-loops/new-scroll-event-dispatched-at-next-updating-rendering-time.html',
-     'reads a scroll position, needs layout'),
-    ('navigation-api/scroll-behavior/after-transition-basic.html',
-     'reads a scroll position, needs layout'),
-    ('navigation-api/scroll-behavior/after-transition-change-history-scroll-restoration-during-promise.html',
-     'reads a scroll position, needs layout'),
-    ('navigation-api/scroll-behavior/after-transition-explicit-scroll.html',
-     'reads a scroll position, needs layout'),
-    ('navigation-api/scroll-behavior/after-transition-push.html',
-     'reads a scroll position, needs layout'),
-    ('navigation-api/scroll-behavior/after-transition-reject.html',
-     'reads a scroll position, needs layout'),
-    ('navigation-api/scroll-behavior/after-transition-reload-no-scroll-anchoring.html',
-     'reads a scroll position, needs layout'),
-    ('navigation-api/scroll-behavior/after-transition-reload.html',
-     'reads a scroll position, needs layout'),
-    ('navigation-api/scroll-behavior/after-transition-replace.html',
-     'reads a scroll position, needs layout'),
-    ('navigation-api/scroll-behavior/after-transition-skips-restore-when-scrolled.html',
-     'reads a scroll position, needs layout'),
-    ('navigation-api/scroll-behavior/after-transition-timing.html',
-     'reads a scroll position, needs layout'),
-    ('navigation-api/scroll-behavior/manual-basic.html',
-     'reads a scroll position, needs layout'),
-    ('navigation-api/scroll-behavior/manual-immediate-scroll.html',
-     'reads a scroll position, needs layout'),
-    ('navigation-api/scroll-behavior/manual-scroll-after-dispatch.html',
-     'reads a scroll position, needs layout'),
-    ('navigation-api/scroll-behavior/manual-scroll-after-resolve.html',
-     'reads a scroll position, needs layout'),
-    ('navigation-api/scroll-behavior/manual-scroll-fragment-does-not-exist.html',
-     'reads a scroll position, needs layout'),
-    ('navigation-api/scroll-behavior/manual-scroll-in-precommit-handler.html',
-     'reads a scroll position, needs layout'),
-    ('navigation-api/scroll-behavior/manual-scroll-push.html',
-     'reads a scroll position, needs layout'),
-    ('navigation-api/scroll-behavior/manual-scroll-reload-no-scroll-anchoring.html',
-     'reads a scroll position, needs layout'),
-    ('navigation-api/scroll-behavior/manual-scroll-reload.html',
-     'reads a scroll position, needs layout'),
-    ('navigation-api/scroll-behavior/manual-scroll-repeated.html',
-     'reads a scroll position, needs layout'),
-    ('navigation-api/scroll-behavior/manual-scroll-replace.html',
-     'reads a scroll position, needs layout'),
-    ('navigation-api/scroll-behavior/manual-scroll-resets-when-no-fragment.html',
-     'reads a scroll position, needs layout'),
-    ('shadow-dom/scroll-restore-shadow.html',
-     'reads a scroll position, needs layout'),
-    ('html/dom/elements/global-attributes/the-lang-attribute-001.html',
-     'measures a box (offset*), needs layout'),
-    ('html/dom/elements/global-attributes/the-lang-attribute-002.html',
-     'measures a box (offset*), needs layout'),
-    ('html/dom/elements/global-attributes/the-lang-attribute-003.html',
-     'measures a box (offset*), needs layout'),
-    ('html/dom/elements/global-attributes/the-lang-attribute-004.html',
-     'measures a box (offset*), needs layout'),
-    ('html/dom/elements/global-attributes/the-lang-attribute-005.html',
-     'measures a box (offset*), needs layout'),
-    ('html/dom/elements/global-attributes/the-lang-attribute-006.html',
-     'measures a box (offset*), needs layout'),
-    ('html/dom/elements/global-attributes/the-lang-attribute-007.html',
-     'measures a box (offset*), needs layout'),
-    ('html/dom/elements/global-attributes/the-lang-attribute-008.html',
-     'measures a box (offset*), needs layout'),
-    ('html/dom/elements/global-attributes/the-lang-attribute-009.html',
-     'measures a box (offset*), needs layout'),
-    ('html/dom/elements/global-attributes/the-lang-attribute-010.html',
-     'measures a box (offset*), needs layout'),
-    ('html/dom/elements/global-attributes/the-lang-attribute-011.html',
-     'measures a box (offset*), needs layout'),
-    ('html/semantics/document-metadata/the-meta-element/the-lang-attribute-012.html',
-     'measures a box (offset*), needs layout'),
-    ('html/semantics/forms/the-fieldset-element/fieldset-intrinsic-size.html',
-     'measures a box (offset*), needs layout'),
-    ('html/semantics/forms/the-select-element/customizable-select/select-accessibility-minimum-target-size.html',
-     'measures a box (offset*), needs layout'),
-    ('html/syntax/parsing-html-fragments/the-input-byte-stream-001.html',
-     'measures a box (offset*), needs layout'),
-    ('html/syntax/parsing-html-fragments/the-input-byte-stream-007.html',
-     'measures a box (offset*), needs layout'),
-    ('html/syntax/parsing-html-fragments/the-input-byte-stream-009.html',
-     'measures a box (offset*), needs layout'),
-    ('html/syntax/parsing-html-fragments/the-input-byte-stream-016.html',
-     'measures a box (offset*), needs layout'),
-    ('html/syntax/parsing-html-fragments/the-input-byte-stream-018.html',
-     'measures a box (offset*), needs layout'),
-    ('html/syntax/parsing-html-fragments/the-input-byte-stream-030.html',
-     'measures a box (offset*), needs layout'),
-    ('html/syntax/parsing-html-fragments/the-input-byte-stream-034.html',
-     'measures a box (offset*), needs layout'),
-    ('html/syntax/parsing-html-fragments/the-input-byte-stream-037.html',
-     'measures a box (offset*), needs layout'),
-    ('html/syntax/parsing-html-fragments/the-input-byte-stream-038.html',
-     'measures a box (offset*), needs layout'),
-    ('shadow-dom/imperative-slot-initial-fallback.html',
-     'measures a box (offset*), needs layout'),
-    ('shadow-dom/offsetTop-offsetLeft-across-shadow-boundaries.html',
-     'measures a box (offset*), needs layout'),
-    ('shadow-dom/untriaged/styles/test-001.html',
-     'measures a box (offset*), needs layout'),
-    ('shadow-dom/untriaged/styles/test-005.html',
-     'measures a box (offset*), needs layout'),
-    ('shadow-dom/untriaged/styles/test-008.html',
-     'measures a box (offset*), needs layout'),
-    ('html/semantics/forms/the-select-element/customizable-select/selectedcontent-list-box-pick.html',
-     'hit-tests a point or drags a pointer across text, needs layout'),
-    ('selection/anchor-removal.html',
-     'hit-tests a point or drags a pointer across text, needs layout'),
-    ('selection/canvas-drag.html',
-     'hit-tests a point or drags a pointer across text, needs layout'),
-    ('selection/drag-disabled-textarea-shadow-dom.html',
-     'hit-tests a point or drags a pointer across text, needs layout'),
-    ('selection/drag-out-of-floated-content.html',
-     'hit-tests a point or drags a pointer across text, needs layout'),
-    ('selection/drag-selection-contenteditable-to-out-of-flow-user-select-none.html',
-     'hit-tests a point or drags a pointer across text, needs layout'),
-    ('selection/drag-selection-extend-to-user-select-none.html',
-     'hit-tests a point or drags a pointer across text, needs layout'),
-    ('selection/extend-selection-in-shadow-tree.html',
-     'hit-tests a point or drags a pointer across text, needs layout'),
-    ('shadow-dom/DocumentOrShadowRoot-prototype-elementFromPoint.html',
-     'hit-tests a point or drags a pointer across text, needs layout'),
-    ('shadow-dom/MouseEvent-prototype-offsetX-offsetY.html',
-     'hit-tests a point or drags a pointer across text, needs layout'),
-    ('shadow-dom/execcommand-insertList-in-shadow.html',
-     'hit-tests a point or drags a pointer across text, needs layout'),
-    ('shadow-dom/wheel-event-related-target.html',
-     'hit-tests a point or drags a pointer across text, needs layout'),
-    ('xhr/formdata/constructor-submitter-coordinate.html',
-     'hit-tests a point or drags a pointer across text, needs layout'),
-    ('html/semantics/embedded-content/the-iframe-element/cross-site/iframe-loading-lazy-multiple-queued-navigations-cross-site.sub.html',
-     'lazy loading by viewport, needs layout'),
-    ('html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-base-url-2.html',
-     'lazy loading by viewport, needs layout'),
-    ('html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-base-url.html',
-     'lazy loading by viewport, needs layout'),
-    ('html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-multiple-queued-navigations.html',
-     'lazy loading by viewport, needs layout'),
-    ('html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-multiple-times.html',
-     'lazy loading by viewport, needs layout'),
-
-    # Found after the geometry pass (Codex row 62, 2026-10-17): every one of its
-    # 330 subtests (six variants x 55) fails with "unsupported operation:
-    # Crane has no layout: a pointer moves onto an element origin only" - the
-    # test drives clicks by viewport point (test_driver Actions), which needs
-    # boxes. Chrome, Firefox and Safari pass each variant 55/55.
-    ('html/semantics/the-button-element/command-and-commandfor/invalid-element-types.html',
-     'hit-tests a point (pointer actions at viewport coordinates), needs layout'),
-    # Geometry (the user's 0.1 scope line: no layout; lane anim1 batch 4's gap analysis, 2026-11-07): its one
-    # subtest compares the resolved transform matrix of translateX(100%) against translateX(100px) on a
-    # 100px-wide div, which needs the transform reference box (the element's border box) from layout.
-    ('web-animations/animation-model/combining-effects/applying-interpolated-transform.html',
-     'resolves translateX(100%) against the transform reference box (the border box), needs layout'),
-    # Geometry (the user's 0.1 scope line and the 2026-10-27 pointer ruling; lane forms1 batch 1's gap
-    # analysis, tmp/plans/forms1-design.md C11, 2026-11-07). None had a passing subtest in generation 208.
-    # Every subtest clicks through popover-utils' clickOn: the centre of getBoundingClientRect, then a
-    # viewport pointerMove - the runner's no-layout hit test answers <html>, so the select never opens.
-    ('html/semantics/forms/the-select-element/customizable-select/select-inside-top-layer.html',
-     'clicks at a getBoundingClientRect centre by viewport point, needs layout'),
-    # A pointer drag from one <span>'s centre to another: the selection's anchor must land in the Text
-    # node under the point (Ahem font) - hit-testing into laid-out text, as the excluded
-    # selection/selection-direction-on-single-click.html.
-    ('html/semantics/forms/the-input-element/selection-pointer.html',
-     'hit-tests into laid-out text under a pointer drag, needs layout'),
-    # PageUp/PageDown move to the "last visible option"; the test checks scrollTop and
-    # getBoundingClientRect (8 calls) - viewport geometry.
-    ('html/semantics/forms/the-select-element/customizable-select-listbox/select-listbox-home-end-pagedown-pageup.optional.html',
-     'PageUp/PageDown by the visible options, checks scrollTop and getBoundingClientRect, needs layout'),
-    # Geometry (the user's 0.1 scope line; lane move1 batch 1's gap analysis, tmp/plans/move1-design.md, 2026-11-07):
-    # after the moved element's transform transition continues, its one subtest checks
-    # getBoundingClientRect().x == 200 - the transformed box's position, from layout. Its siblings that check
-    # only the transition events (continue-css-transition-left, -transform-pseudo) stay.
-    ('dom/nodes/moveBefore/continue-css-transition-transform.html',
-     'checks getBoundingClientRect().x of the transformed box after a move, needs layout'),
     # COOP access reports that need the Report-To header (the integrator's ruling, 2026-11-05, lane coi2):
     # each file reaches its reports only through Report-To (reportToHeaders, resources/test-access-property.js:28
     # for the property-* files). The Reporting spec replaced Report-To with Reporting-Endpoints for documents
@@ -1978,10 +1655,6 @@ EXCLUDE = [
      'link-parameters (Link Parameters draft): 0/12 in all three'),
     ('css/css-properties-values-api/registered-property-ident-function.html',
      'ident() (CSS Values 5): 0/1 in all three'),
-    ('css/css-ruby/parsing/ruby-merge-valid.html',
-     'ruby-merge: 0/3 in all three (ruby-align, ruby-overhang and ruby-position ship)'),
-    ('css/css-scroll-snap/parsing/scroll-snap-stop-before.html',
-     'scroll-snap-stop: before: 0/1 in all three'),
     ('css/css-sizing/parsing/size-shorthand.html',
      'size as a width/height shorthand (CSS Sizing 4): 0/12 in all three'),
     # The integrator, 2026-11-12 03:05 UTC: size-valid tests the same Sizing 4
@@ -2009,8 +1682,6 @@ EXCLUDE = [
      'not ratified: WICG Secure Curves draft (X448/Ed448); re-check when it enters the Web Cryptography spec'),
     # Focus order from layout (the reading-flow geometry entries above); its siblings
     # normal.html and source-order-{valid,invalid}.html need no layout and stay.
-    ('shadow-dom/focus-navigation/reading-flow/simplified-layout.html',
-     'keyboard focus target depends on visual layout order: 0/1 in all three'),
     # MathML Core 3.6 (w3c/mathml-core#307, #330, #335) gives <a> the referrerpolicy content
     # attribute but no referrerPolicy IDL attribute (MathMLAnchorElement has href, target and
     # HyperlinkElementUtils only), so the getter/setter has no spec text. The navigation tests
@@ -2044,40 +1715,6 @@ EXCLUDE = [
      'white-space-trim: 0/11 in all three (run 2358bd4835)'),
     # Harness infrastructure, not tests.
     ('/support/',                      'support files'),
-    # Lane media1 (2026-11-25): media loading="lazy" files whose EVERY subtest
-    # needs geometry - a box below the viewport (class below-viewport, a 1000vh
-    # spacer), scrollIntoView, offsetWidth - which no renderer answers; Crane's
-    # layout-less answer is that a rendered element intersects the viewport
-    # (src/dom/lazy_load_observer.zig). Lane gate2 (2026-11-27, audit report-D
-    # H6) restored the 8 media1 excluded whose subtests need none: disconnected
-    # (never intersects), not-rendered (no controls / hidden / display:none:
-    # the style engine's answer), in-viewport and in-scroller (they assert only
-    # that the load finishes, after the window's load event) - files fail there
-    # for other reasons (an engine queue item, or needs-decoder), never geometry.
-    ('html/semantics/embedded-content/the-audio-element/audio-loading-autoplay-deferred.html',
-     'viewport visibility geometry for loading=lazy autoplay deferral'),
-    ('html/semantics/embedded-content/the-audio-element/audio-loading-lazy-autoplay-when-visible.html',
-     'viewport visibility geometry for loading=lazy autoplay'),
-    ('html/semantics/embedded-content/the-audio-element/audio-loading-lazy-source-deferred.html',
-     'offscreen viewport geometry for loading=lazy audio <source>'),
-    ('html/semantics/embedded-content/the-audio-element/audio-loading-lazy-to-eager.html',
-     'offscreen viewport geometry for loading=lazy to eager audio'),
-    ('html/semantics/embedded-content/the-video-element/video-loading-autoplay-deferred.html',
-     'viewport visibility geometry for loading=lazy autoplay deferral'),
-    ('html/semantics/embedded-content/the-video-element/video-loading-lazy-autoplay-when-visible.html',
-     'viewport visibility geometry for loading=lazy autoplay'),
-    ('html/semantics/embedded-content/the-video-element/video-loading-lazy-load-when-visible.html',
-     'viewport visibility geometry and video box width for loading=lazy video'),
-    ('html/semantics/embedded-content/the-video-element/video-loading-lazy-poster-when-visible.html',
-     'viewport visibility geometry for loading=lazy video poster'),
-    ('html/semantics/embedded-content/the-video-element/video-loading-lazy-resume-on-loading-attribute-change.html',
-     'offscreen viewport geometry for loading=lazy video attribute change'),
-    ('html/semantics/embedded-content/the-video-element/video-loading-lazy-source-poster-deferred.html',
-     'offscreen viewport geometry for loading=lazy video <source> poster'),
-    ('html/semantics/embedded-content/the-video-element/video-loading-lazy-to-eager.html',
-     'offscreen viewport geometry for loading=lazy to eager video'),
-    ('html/semantics/embedded-content/the-video-element/video-loading-poster-deferred.html',
-     'offscreen viewport geometry for loading=lazy video poster deferral'),
 
     # html/infrastructure/ exclusions (surveyed 2026-11-26, lane sab1):
     # - 3 WebCodecs / MSE transfer tests (0.2 media/codecs; MediaSourceHandle is also Safari-only: C 0/1, F 0/1, S 1/1).
@@ -2097,6 +1734,67 @@ EXCLUDE = [
     ('/resources/',                    'harness resources'),
     ('-manual.',                       'requires a human'),
     ('html/browsers/browsing-the-web/remote-context-helper', 'test infrastructure'),
+
+    # Files that ask where something is, and that Crane cannot answer yet: each with what it needs. The others of
+    # their kind joined in December 2026 (GitHub #53, #1167, #1246): a layout answers them.
+    ('css/css-grid/placement/grid-auto-flow-sparse-001.html', 'the layout of a grid (GitHub #512)'),
+    ('css/css-images/image-orientation/image-orientation-none-computed-style.html', 'the turn that a picture says of itself (EXIF)'),
+    ('css/css-rhythm/computedstyle/block-level-replaced-elements-affected-by-block-step-size.html', 'no browser passes it: 0 of 14'),
+    ('css/css-ruby/parsing/ruby-merge-valid.html', 'no browser passes it: 0 of 3'),
+    ('css/css-scroll-snap/parsing/scroll-snap-stop-before.html', 'no browser passes it: 0 of 1'),
+    ('dom/events/scrolling/scrollend-event-for-user-scroll.html', 'a scroll container that takes the focus (GitHub #1278)'),
+    ('dom/events/scrolling/scrollend-event-fired-for-mandatory-snap-point-after-load.html', 'scroll snap (CSS Scroll Snap): nothing snaps'),
+    ('dom/events/scrolling/scrollend-event-fires-on-visual-viewport.html', 'a pinch that zooms the page: only Chrome passes any of it, 2 of 3'),
+    ('dom/events/scrolling/scrollend-event-fires-to-iframe-window.html', 'a press on a scroll bar, and Crane has none'),
+    ('dom/events/scrolling/scrollend-with-snap-on-fractional-offset.html', 'scroll snap (CSS Scroll Snap): nothing snaps'),
+    ('dom/events/scrolling/wheel-event-transactions-basic.html', 'a wheel that keeps its first target from one action of the driver to the next, which only Firefox does in each case'),
+    ('dom/events/scrolling/wheel-event-transactions-target-elements.html', 'a wheel that keeps its first target from one action of the driver to the next, which only Firefox does in each case'),
+    ('dom/events/scrolling/wheel-event-transactions-target-resize.html', 'a wheel that keeps its first target from one action of the driver to the next, which only Firefox does in each case'),
+    ('dom/nodes/moveBefore/continue-css-transition-transform.html', 'the transforms of a box in its client rectangles (GitHub #513)'),
+    ('html/browsers/browsing-the-web/scroll-to-fragid/html-fragment-in-svg-foreign-object-scrolls-ancestors.html', 'the layout of HTML in a foreignObject (GitHub #1117)'),
+    ('html/browsers/browsing-the-web/scroll-to-fragid/scroll-position-vertical-lr.html', 'the lines of a vertical writing mode, which the layout has not'),
+    ('html/browsers/browsing-the-web/scroll-to-fragid/scroll-position-vertical-rl.html', 'the lines of a vertical writing mode, which the layout has not'),
+    ('html/semantics/embedded-content/the-video-element/video-loading-lazy-load-when-visible.html', 'the natural size of a video (GitHub #1291), and a decoder for WebM'),
+    ('html/semantics/forms/the-select-element/customizable-select-listbox/select-listbox-home-end-pagedown-pageup.optional.html', 'the parts of a customizable select, which only Chrome has whole'),
+    ('html/semantics/forms/the-select-element/customizable-select/select-accessibility-minimum-target-size.html', 'the parts of a customizable select, which only Chrome has whole'),
+    ('html/semantics/forms/the-select-element/customizable-select/selectedcontent-list-box-pick.html', 'a press on a row of a list box, and the layout has no rows of one; only Safari passes it'),
+    ('html/semantics/forms/the-select-element/select-multiple-resize-does-not-autoscroll.html', 'the rows of a list box, which only Chrome passes'),
+    ('mathml/relations/html5-tree/content-editable.html', 'the layout of MathML'),
+    ('mathml/relations/html5-tree/display-1.html', 'the layout of MathML'),
+    ('mathml/relations/html5-tree/integration-point-4.html', 'the layout of MathML'),
+    ('mathml/relations/html5-tree/integration-point-5.html', 'the layout of MathML'),
+    ('navigation-api/scroll-behavior/after-transition-reload.html', 'scroll anchoring (CSS Scroll Anchoring), which Safari has not either'),
+    ('navigation-api/scroll-behavior/manual-scroll-reload.html', 'scroll anchoring (CSS Scroll Anchoring), which Safari has not either'),
+    ('resize-observer/observe-012.html', 'the block and inline sizes of a vertical writing mode, which the layout has not'),
+    ('resize-observer/observe-013.html', 'the block and inline sizes of a vertical writing mode, which the layout has not'),
+    ('resize-observer/observe-014.html', 'the block and inline sizes of a vertical writing mode, which the layout has not'),
+    ('resize-observer/scrollbars.html', 'the room that a scroll bar takes'),
+    ('selection/drag-out-of-floated-content.html', 'only Chrome passes it'),
+    ('shadow-dom/execcommand-insertList-in-shadow.html', 'a br between the lines of a list that is toggled off, as in Chrome and Firefox; here each is a div, as the specification and editing/run/insertunorderedlist.html have it'),
+    ('shadow-dom/focus-navigation/reading-flow/carousel-grid-order.html', 'reading-flow, which only Chrome has'),
+    ('shadow-dom/focus-navigation/reading-flow/flex-visual-order.html', 'reading-flow of a reversed row, which only Chrome has'),
+    ('shadow-dom/focus-navigation/reading-flow/grid-columns-fragmentation.html', 'reading-flow over grid lanes or columns, which the layout has not; no browser or only Chrome passes it'),
+    ('shadow-dom/focus-navigation/reading-flow/grid-columns.html', 'reading-flow over a grid (GitHub #512), which only Chrome has'),
+    ('shadow-dom/focus-navigation/reading-flow/grid-lanes-column-reading-flow-003.html', 'reading-flow over grid lanes or columns, which the layout has not; no browser or only Chrome passes it'),
+    ('shadow-dom/focus-navigation/reading-flow/grid-lanes-column-reading-flow-004.html', 'reading-flow over grid lanes or columns, which the layout has not; no browser or only Chrome passes it'),
+    ('shadow-dom/focus-navigation/reading-flow/grid-lanes-column-reading-flow-006.html', 'reading-flow over grid lanes or columns, which the layout has not; no browser or only Chrome passes it'),
+    ('shadow-dom/focus-navigation/reading-flow/grid-lanes-column-reading-flow-007.html', 'reading-flow over grid lanes or columns, which the layout has not; no browser or only Chrome passes it'),
+    ('shadow-dom/focus-navigation/reading-flow/grid-lanes-column-reading-flow-008.html', 'reading-flow over grid lanes or columns, which the layout has not; no browser or only Chrome passes it'),
+    ('shadow-dom/focus-navigation/reading-flow/grid-lanes-column-reading-flow-010.html', 'reading-flow over grid lanes or columns, which the layout has not; no browser or only Chrome passes it'),
+    ('shadow-dom/focus-navigation/reading-flow/grid-lanes-column-reading-flow-011.html', 'reading-flow over grid lanes or columns, which the layout has not; no browser or only Chrome passes it'),
+    ('shadow-dom/focus-navigation/reading-flow/grid-lanes-column-reading-flow-013.html', 'reading-flow over grid lanes or columns, which the layout has not; no browser or only Chrome passes it'),
+    ('shadow-dom/focus-navigation/reading-flow/grid-lanes-row-reading-flow-001.html', 'reading-flow over grid lanes or columns, which the layout has not; no browser or only Chrome passes it'),
+    ('shadow-dom/focus-navigation/reading-flow/grid-lanes-row-reading-flow-002.html', 'reading-flow over grid lanes or columns, which the layout has not; no browser or only Chrome passes it'),
+    ('shadow-dom/focus-navigation/reading-flow/grid-lanes-row-reading-flow-003.html', 'reading-flow over grid lanes or columns, which the layout has not; no browser or only Chrome passes it'),
+    ('shadow-dom/focus-navigation/reading-flow/grid-lanes-row-reading-flow-004.html', 'reading-flow over grid lanes or columns, which the layout has not; no browser or only Chrome passes it'),
+    ('shadow-dom/focus-navigation/reading-flow/grid-order-across-scopes.html', 'reading-flow over a grid (GitHub #512), which only Chrome has'),
+    ('shadow-dom/focus-navigation/reading-flow/grid-order-on-shadow-host.html', 'reading-flow over a grid (GitHub #512), which only Chrome has'),
+    ('shadow-dom/focus-navigation/reading-flow/grid-order-with-position-absolute.html', 'reading-flow over a grid (GitHub #512), which only Chrome has'),
+    ('shadow-dom/focus-navigation/reading-flow/grid-order-with-position-fixed.html', 'reading-flow over a grid (GitHub #512), which only Chrome has'),
+    ('shadow-dom/focus-navigation/reading-flow/grid-order-with-slots.html', 'reading-flow over a grid (GitHub #512), which only Chrome has'),
+    ('shadow-dom/focus-navigation/reading-flow/grid-rows.html', 'reading-flow over a grid (GitHub #512), which only Chrome has'),
+    ('shadow-dom/focus-navigation/reading-flow/simplified-layout.html', 'reading-flow, which only Chrome has'),
+    ('shadow-dom/wheel-event-related-target.html', 'no browser passes it: 0 of 1'),
 ]
 
 

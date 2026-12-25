@@ -596,6 +596,7 @@ pub const protocol = struct {
         // is the renderer's (6.9), and an embedder without one builds with
         // -Dplatform-without=pdf_viewer.
         c.pdf_viewer = .native;
+        c.downloads = .native;
         // The HTML headless renderer's approximate layout (kit/html_layout,
         // GitHub #511; the user, 2026-12-15: on everywhere). Deviations: an
         // approximation - block and inline layout with per-face advance
@@ -793,6 +794,11 @@ pub const protocol = struct {
     pub const readFilePrivate = posix.readFilePrivate;
     pub const realPath = posix.realPath;
     pub const tempDirectory = posix.tempDirectory;
+    pub const createFile = posix.createFile;
+    pub const appendToFile = posix.appendToFile;
+    pub const closeFile = posix.closeFile;
+    pub const renameFile = posix.renameFile;
+    pub const makePrivateDirectory = posix.makePrivateDirectory;
     pub const deleteFile = posix.deleteFile;
     pub const deleteTree = posix.deleteTree;
     pub const fileInfo = posix.fileInfo;
@@ -866,6 +872,8 @@ pub const protocol = struct {
     pub const clipAround = layout_ops.clipAround;
     pub const textPlace = layout_ops.textPlace;
     pub const textRects = layout_ops.textRects;
+    pub const textMetrics = layout_ops.textMetrics;
+    pub const measureText = layout_ops.measureText;
     pub const clientRects = layout_ops.clientRects;
     pub const scrollPosition = layout_ops.scrollPosition;
     pub const setScrollPosition = layout_ops.setScrollPosition;
@@ -1223,6 +1231,12 @@ pub const protocol = struct {
     /// a box reads changed.
     pub fn layoutStyleRechecks(browser: *platform.BrowserPlatform) html_layout.Rechecks {
         return State.of(browser).extra.layout.rechecks;
+    }
+
+    /// Test control: how often the metrics of a font were asked for: never for a
+    /// page that has no length in a unit of one (GitHub #1207).
+    pub fn textMetricsAsked(browser: *platform.BrowserPlatform) u64 {
+        return State.of(browser).extra.layout.metrics_asked;
     }
 
     /// Test control: how often the text of a text area or a field of this Browser

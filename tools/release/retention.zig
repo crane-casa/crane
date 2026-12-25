@@ -1,4 +1,4 @@
-//! What the nightly keeps, and what it deletes: pure decisions over names and
+//! What the nightly keeps, and what it deletes: decisions over names and
 //! sizes, so each rule is a test (tests/release/retention_test.zig) and the
 //! nightly (tools/release/main.zig) only carries them out.
 //!
@@ -6,12 +6,14 @@
 //!   keeping the previous two nights" - tonight's and the two before it, on
 //!   GitHub and in ~/crane-release-assets/builds/ alike (`keep_nightlies`;
 //!   main relayed the count, 5:10 PM ET 2026-11-27).
-//! - The per-target Zig caches (~/crane-release-assets/caches/<target>):
-//!   kept warm between nightlies, as the user asked (2026-11-27, "keep
-//!   separate copies on linux-1 of our compiled v8 and compiled crane ... so
-//!   that we don't need to do full rebuilds every release"), but a Zig cache
-//!   only grows - each night's crane compile adds its objects - so one over
-//!   `cache_cap_bytes` is deleted whole and the next build fills it again.
+//! - The Zig caches of the release root (<root>/cache/<target>, and the
+//!   package check's): kept warm between nightlies, as the user asked
+//!   (2026-11-27, "keep separate copies on linux-1 of our compiled v8 and
+//!   compiled crane ... so that we don't need to do full rebuilds every
+//!   release"), but a Zig cache only grows - each night's crane compile adds
+//!   its objects - so one over `cache_cap_bytes` is deleted whole and the next
+//!   build fills it again (`keepUnderCap`). The package check's had no cap
+//!   until 2026-12-24, and was 124 GB.
 //!   Whole, never entry by entry: Zig trusts a cache hit without checking
 //!   its outputs, so a manifest whose object was deleted is a "hit" with
 //!   files missing (.claude/rules/build-and-toolchain.md, the /tmp lesson).
@@ -20,11 +22,12 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const Io = std.Io;
 
 /// Tonight's nightly and the two nights before it.
 pub const keep_nightlies: usize = 3;
 
-/// A per-target Zig cache past this is deleted before the night's build. A
+/// A Zig cache past this is deleted before the night's build. A
 /// warm cache after one release build is 2.5-5.4 GB a target (linux-1,
 /// 2026-11-27: linux-arm64 2.5 GB, linux-x86_64 5.4 GB), so this keeps
 /// about two to four nights' growth.
@@ -60,10 +63,40 @@ pub fn nightliesToPrune(allocator: Allocator, tags: []const []const u8, keep: us
     return allocator.dupe([]const u8, nightlies.items[keep..]);
 }
 
-/// Whether a per-target cache of `size` bytes is deleted before tonight's
-/// build.
+/// Whether a cache of `size` bytes is deleted before tonight's build.
 pub fn cacheOverCap(size: u64, cap: u64) bool {
     return size > cap;
+}
+
+/// The bytes of all files below `path`; nought when it is not there.
+pub fn treeSize(allocator: Allocator, io: Io, path: []const u8) !u64 {
+    var dir = Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return 0,
+        else => return err,
+    };
+    defer dir.close(io);
+    var walker = try dir.walk(allocator);
+    defer walker.deinit();
+    var total: u64 = 0;
+    while (try walker.next(io)) |entry| {
+        if (entry.kind != .file) continue;
+        const stat = entry.dir.statFile(io, entry.basename, .{}) catch continue;
+        total += stat.size;
+    }
+    return total;
+}
+
+/// A cache as tonight's build finds it: how large it was, and whether that was
+/// over the cap, so that it is empty now.
+pub const Kept = struct { size: u64, emptied: bool };
+
+/// The cache at `path`, deleted whole when it is over `cap`. Before a build
+/// that uses it, never beside one.
+pub fn keepUnderCap(allocator: Allocator, io: Io, path: []const u8, cap: u64) !Kept {
+    const size = try treeSize(allocator, io, path);
+    const over = cacheOverCap(size, cap);
+    if (over) try Io.Dir.cwd().deleteTree(io, path);
+    return .{ .size = size, .emptied = over };
 }
 
 /// Tonight's nightly tag for a US Eastern date.

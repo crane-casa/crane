@@ -847,6 +847,29 @@ test "a node moved into a parent whose list is read again anyway, which then lea
     }
 }
 
+test "a box that is in another one now has the baseline that this one asks for, though it changes itself: the last line's in an inline-block, the first one's in a grid in it (GitHub #1276)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const line = try f.tree.element(body, "div", test_tree.block());
+    // It stands on the line with its bottom edge.
+    _ = try f.tree.element(line, "span", sized(test_tree.inlineBlock(), 10, 30));
+    const block = try f.tree.element(line, "span", sized(test_tree.inlineBlock(), 30, null));
+    const passes = try f.tree.element(block, "div", test_tree.contents());
+    const text = try f.tree.text(try f.tree.element(passes, "p", test_tree.block()), "XX XX");
+    try f.start();
+    // Two lines of 10 px, whose baselines are 2 px above their ends.
+    try testing.expectEqual(@as(f64, 20), (try f.rect(block)).height);
+    try testing.expectEqual(@as(f64, 32), (try f.rect(line)).height);
+    f.tree.at(passes).style = test_tree.block();
+    f.tree.at(passes).style.display.inner = .grid;
+    f.restyled(passes);
+    f.tree.at(text).text = "AB AB";
+    f.mutated(text, .text);
+    try testing.expectEqual(@as(f64, 42), (try f.rect(line)).height);
+    try f.expectWhole();
+}
+
 test "a node that went to another document and came back has the boxes of what is in it then, which nobody told: where it was, elsewhere, or a child of it alone" {
     for ([_]enum { box, contents }{ .box, .contents }) |makes| for ([_]enum { back, last, new_parent, child }{ .back, .last, .new_parent, .child }) |place| {
         var f = try Fixture.init();
@@ -1615,6 +1638,33 @@ test "display: none to block generates the element's boxes; back to none frees t
     try f.expectWhole();
     try testing.expectEqual(@as(f64, 0), (try f.rect(after)).y);
     try testing.expectEqual(full, f.layout.full_passes);
+}
+
+test "a text is named at a point where the element around it has no box, and not where that has one, whatever others have or had (GitHub #1271)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const link = try f.tree.element(body, "a", test_tree.contents());
+    const in_link = try f.tree.text(link, "XX");
+    const other = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
+    _ = try f.tree.text(other, "XX");
+    try f.start();
+    const at_link: platform.Point = .{ .x = 5, .y = 5 };
+    const Named = struct {
+        fn at(fixture: *Fixture, point: platform.Point) !u64 {
+            const hits = try fixture.layout.hitTest(TestTree.document, point, .all, testing.allocator);
+            defer testing.allocator.free(hits);
+            return if (hits.len == 0) 0 else hits[0].id;
+        }
+    };
+    try testing.expectEqual(in_link, try Named.at(&f, at_link));
+    try testing.expectEqual(other, try Named.at(&f, .{ .x = 5, .y = (try f.rect(other)).y + 5 }));
+    // The link has a box now, and nothing in the page is without one.
+    f.tree.at(link).style = test_tree.inlineBox();
+    f.restyled(link);
+    try testing.expectEqual(link, try Named.at(&f, at_link));
+    f.points = .{ at_link, .{ .x = -1, .y = 0 }, .{ .x = -1, .y = 0 } };
+    try f.expectWhole();
 }
 
 test "a block in an inline box follows the block container around them: its direction, its width and its lines" {
