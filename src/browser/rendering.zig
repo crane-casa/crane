@@ -1221,9 +1221,12 @@ fn updateTheRendering(frames: *Frames) void {
     // The update's cost for the load's pacing, on the loop's clock (a
     // virtual clock gives an update no cost: `recordUpdate`).
     const update_start = task_start;
+    var timed: ?*dom_mod.long_tasks.Current = null;
+    defer dom_mod.long_tasks.over(timed);
     for (documents.items) |document| {
         if (!document.current()) continue;
         dom_mod.frame_timing.recordTaskStartTime(document.document, task_start);
+        timed = dom_mod.long_tasks.taskBegins(document.document, task_start);
         // Its frame is in its update-the-rendering phase until step 21: a
         // promise resolved there opens no script entry point (Chrome's
         // single-shipper behaviour - dom.script_timing
