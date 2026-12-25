@@ -1858,6 +1858,12 @@ EXCLUDE = [
     ('css/mediaqueries/at-custom-media-cssom.html', 'no browser passes it: 0 of 10: the CSSOM of @custom-media'),
     ('css/css-text/wrap-inside/wrap-inside-computed.html', 'wrap-inside (CSS Text 4), which no browser ships'),
     ('css/css-ui/accent-color-keyword-resolution.html', 'asks the pixels of a canvas'),
+    # A choice of Crane's: its scroll bars take no room, as those of a phone and of macOS.
+    ('css/css-overflow/scrollbar-gutter-propagation-001.html', 'a scroll bar that takes room, and Crane\'s take none'),
+    ('css/css-overflow/scrollbar-gutter-propagation-002.html', 'a scroll bar that takes room, and Crane\'s take none'),
+    ('css/css-overflow/scrollbar-gutter-propagation-003.html', 'a scroll bar that takes room, and Crane\'s take none'),
+    ('css/css-overflow/scrollbar-gutter-propagation-007.html', 'a scroll bar that takes room, and Crane\'s take none'),
+    ('css/css-values/viewport-units-scrollbars-compute.html', 'a scroll bar that takes room, and Crane\'s take none'),
 ]
 
 
