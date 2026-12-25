@@ -1338,6 +1338,15 @@ pub fn parseHTMLWithScripting(
         parser.release();
         initiating_owner = false;
     }
+    // What is there of the document is parsed in this task, and its scripts
+    // run in it: a page's, a frame's, a popup's. The task names no document,
+    // for the one that a navigation's last task is of when it is queued goes
+    // in it (navigation/apply_history_step.zig `JobTask`). From here it is
+    // the new one's, and its time is taken as any other task's is (HTML
+    // 8.1.7.3 steps 2.4 and 4.4; GitHub #1212). Nothing, inside a task whose
+    // time is taken.
+    const task = dom.script_timing.beginDocumentTask(document);
+    defer dom.script_timing.endDocumentTask(task);
     parser.pump() catch return error.TreeBuilderError;
     parser.finishIfPossible() catch return error.TreeBuilderError;
     // What of the body arrived before the parser existed.

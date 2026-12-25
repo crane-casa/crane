@@ -7,6 +7,6 @@
 
 **What Happened**: A page with a `srcdoc` frame whose script takes 60 ms had a long animation frame with that script in it and `blockingDuration` 0, where Chrome says 12 (GitHub #1212). A script that runs while no animation frame is open records its own time, so the same frame gave the right number in a page that had changed nothing, and in the first two tests that were written for this. Only a page with an update of the rendering still to come showed it.
 
-**Fix**: `script_timing.beginDocumentTask(document)` and `endDocumentTask`, which an input event had for the same reason, around the parse that the task does for the new document (HTMLIFrameElement.zig `parseHtmlForIframe`).
+**Fix**: `script_timing.beginDocumentTask(document)` and `endDocumentTask`, which an input event had for the same reason, around the parse that the task does for the new document (src/html/scripted_parser.zig `parseHTMLWithScripting`, which a page, a frame and a popup go through). The page's own document had the same gap: with 70 ms of its scripts in one task, a page was told of nothing in 11 launches of 12, and of all of it in the one where its bytes came later.
 
 **Takeaway**: **When a task is queued without its document, look for everything that the loop does for a task's document, and do it where the document is known. And see that the red fails in the case that the issue describes, not only in one beside it: here it did that at the third attempt.**

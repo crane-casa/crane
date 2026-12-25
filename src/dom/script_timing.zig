@@ -265,8 +265,9 @@ pub const DocumentTask = struct {
 /// document of: "record task start time" given the unsafe shared current
 /// time and `document`. Such a task is an input event's, whose document is
 /// the hit target's node document, and the one in which a navigation makes
-/// its document and parses what of it has come (HTMLIFrameElement
-/// `parseHtmlForIframe`; GitHub #1212).
+/// its document and parses what of it has come (html.scripted_parser
+/// `parseHTMLWithScripting`, HTMLIFrameElement `parseXmlForIframe`; GitHub
+/// #1212).
 ///
 /// The user agent queues each input event as a task of its own on
 /// the user interaction task source, owned by the target's document, so the
