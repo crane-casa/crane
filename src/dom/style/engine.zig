@@ -11210,7 +11210,8 @@ pub fn fontStyleForText(selection: ?*ResourceSelection, node: *NodeBase) Error!?
         .element => |element| instanceOf(element) orelse return null,
         .root, .none => return null,
     };
-    if (!try isCssImageResourceOriginIn(selection, parent) or !try renderedInFlatTree(selection, parent, true, false)) return null;
+    // (What is rendered has nothing above it that is not: `isCssImageResourceOriginIn` holds for it too.)
+    if (!try renderedInFlatTree(selection, parent, true, false)) return null;
     ResourceSelection.noteRead(selection);
     const style = (try resolvedStyle(parent, null)) orelse return null;
     return if (contentsSkipped(parent, style)) null else held_style.hold(parent.ctx, style);
@@ -11220,7 +11221,7 @@ pub fn fontStyleForText(selection: ?*ResourceSelection, node: *NodeBase) Error!?
 /// first-available-font metrics request fonts, including empty controls.
 /// HELD, as `computedStyle` holds.
 pub fn fontStyleForControl(selection: ?*ResourceSelection, element: *runtime.Instance) Error!?HeldStyle {
-    if (!try isCssImageResourceOriginIn(selection, element) or !try renderedInFlatTree(selection, element, false, false)) return null;
+    if (!try renderedInFlatTree(selection, element, false, false)) return null;
     ResourceSelection.noteRead(selection);
     const style = (try resolvedStyle(element, null)) orelse return null;
     return if (contentsSkipped(element, style)) null else held_style.hold(element.ctx, style);
@@ -11231,7 +11232,7 @@ pub fn fontStyleForControl(selection: ?*ResourceSelection, element: *runtime.Ins
 /// eligibility, while font matching reads the pseudo-element's style (the
 /// caller's, held).
 pub fn generatedTextSelectsFonts(selection: ?*ResourceSelection, element: *runtime.Instance) Error!bool {
-    if (!try isCssImageResourceOriginIn(selection, element) or !try renderedInFlatTree(selection, element, true, false)) return false;
+    if (!try renderedInFlatTree(selection, element, true, false)) return false;
     ResourceSelection.noteRead(selection);
     const origin = (try resolvedStyle(element, null)) orelse return false;
     return !contentsSkipped(element, origin);
@@ -11274,6 +11275,11 @@ pub fn resourceEligibilityAgreesForTest(document: *runtime.Instance) !usize {
                 std.debug.print("{s} differs on <{s}>: shared {} fresh {}\n", .{ which, local, shared, fresh });
                 return error.EligibilityDiffers;
             }
+        }
+        // What the fonts' eligibility leaves out, since a rendered element has nothing above it that keeps an image from being asked for.
+        if (try eligibilityForTest("delegating", null, instance) and !try eligibilityForTest("origin", null, instance)) {
+            std.debug.print("<{s}> is rendered, and no image is asked for there\n", .{local});
+            return error.EligibilityDiffers;
         }
         const shared = try fontStyleForControl(&selection, instance);
         defer if (shared) |held| held.release();

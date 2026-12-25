@@ -1090,10 +1090,20 @@ fn documentFaces(state: *State) !?*font_loading.Set {
     return set;
 }
 
-/// Q5's browser-majority image policy differs from font eligibility.
-fn eligibleOrigin(selection: *ResourceSelection, element: *runtime.Instance) Allocator.Error!bool {
-    return @import("engine.zig").isCssImageResourceOriginIn(selection, element);
-}
+/// Whether the element whose styles are looked at is where its images are asked for (Q5's browser-majority image policy differs from font eligibility): asked
+/// for the first thing that one of them names, which most never do.
+const Shown = struct {
+    selection: *ResourceSelection,
+    element: *runtime.Instance,
+    known: ?bool = null,
+
+    fn is(self: *Shown) Allocator.Error!bool {
+        if (self.known) |known| return known;
+        const answer = try @import("engine.zig").isCssImageResourceOriginIn(self.selection, self.element);
+        self.known = answer;
+        return answer;
+    }
+};
 
 /// Those of `root` and of everything in it.
 fn selectResourcesIn(state: *State, selection: *ResourceSelection, root: *NodeBase) Allocator.Error!void {
@@ -1109,14 +1119,15 @@ pub fn isElementIn(node: *NodeBase, document: *runtime.Instance) bool {
 /// references name.
 fn selectElementResources(state: *State, selection: *ResourceSelection, node: *NodeBase) Allocator.Error!void {
     const element: *runtime.Instance = @ptrCast(@alignCast(instance_bridge.getInstance(node) orelse return));
-    if (!try eligibleOrigin(selection, element)) return;
+    var shown: Shown = .{ .selection = selection, .element = element };
     selection.style_reads += 1;
     const style_hold = (try @import("engine.zig").computedStyle(element, null)) orelse return;
     defer style_hold.release();
     const style = style_hold.style;
+    if (style.display().box == .none) return;
     if (style.display().box != .contents) {
-        try selectStyleResources(state, style);
-        try selectSvgReferences(state, element, style);
+        try selectStyleResources(state, style, &shown);
+        try selectSvgReferences(state, element, style, &shown);
     }
     // CSS Pseudo 4: before/after generate a box only for non-normal,
     // non-none content. Their originating display:contents element
@@ -1124,6 +1135,8 @@ fn selectElementResources(state: *State, selection: *ResourceSelection, node: *N
     for ([_][]const u8{ "before", "after" }) |pseudo| {
         // No rule makes it: no box, no image (engine.pseudoMayGenerate).
         if (!@import("engine.zig").pseudoMayGenerate(element, pseudo)) continue;
+        // (Whose style nobody makes where its element is not shown.)
+        if (!try shown.is()) return;
         selection.style_reads += 1;
         const generated_hold = (try @import("engine.zig").computedStyle(element, pseudo)) orelse continue;
         defer generated_hold.release();
@@ -1131,7 +1144,7 @@ fn selectElementResources(state: *State, selection: *ResourceSelection, node: *N
         if (generated.display().box == .none or generated.display().box == .contents) continue;
         const content = generated.get(.content);
         if (content != .content or content.content.items.len == 0) continue;
-        try selectStyleResources(state, generated);
+        try selectStyleResources(state, generated, &shown);
     }
 }
 
@@ -1149,15 +1162,15 @@ pub fn backgroundImageText(value: css.style_values.Value) ?[]const u8 {
     return if (kept) |text| text.bytes else null;
 }
 
-fn selectStyleResources(state: *State, style: *const css.computed_style.ComputedStyle) Allocator.Error!void {
-    try fetchStyleImage(state, style.get(.background_image), .no_cors, .include);
+fn selectStyleResources(state: *State, style: *const css.computed_style.ComputedStyle, shown: *Shown) Allocator.Error!void {
+    try fetchStyleImage(state, style.get(.background_image), .no_cors, .include, shown);
     // CSS Shapes 1 §6.1 shape-outside: an <image> is fetched "potentially
     // CORS-enabled", in the Anonymous state - mode "cors", credentials
     // "same-origin" (HTML's CORS settings attribute mapping). Chrome 157,
     // Firefox 160 and Safari 27.2 fetch it whether or not the element floats
     // (service-workers/service-worker/fetch-request-css-images.https.html,
     // wpt.fyi at 2358bd4835: 4/4 each).
-    try fetchStyleImage(state, style.get(.shape_outside), .cors, .same_origin);
+    try fetchStyleImage(state, style.get(.shape_outside), .cors, .same_origin, shown);
     // CSS Backgrounds 3 §6.1 border-image-source (all elements), CSS Lists 3
     // §3.2 list-style-image (list items: a display of list-item), and CSS UI
     // 4 §5.1.1 cursor's image alternatives: each an <image> fetched as
@@ -1165,11 +1178,11 @@ fn selectStyleResources(state: *State, style: *const css.computed_style.Computed
     // Firefox 160 and Safari 27.2 fetch all three: query-encoding/
     // utf-8.html?include=css's border-image-source, list-style-image and
     // cursor rows pass in each (wpt.fyi 2358bd4835).
-    try fetchStyleImage(state, style.get(.border_image_source), .no_cors, .include);
-    if (style.display().list_item) try fetchStyleImage(state, style.get(.list_style_image), .no_cors, .include);
+    try fetchStyleImage(state, style.get(.border_image_source), .no_cors, .include, shown);
+    if (style.display().list_item) try fetchStyleImage(state, style.get(.list_style_image), .no_cors, .include, shown);
     const cursor = style.get(.cursor);
     if (cursor == .cursor) for (cursor.cursor.candidates) |candidate| {
-        try fetchStyleImage(state, candidate.image, .no_cors, .include);
+        try fetchStyleImage(state, candidate.image, .no_cors, .include, shown);
     };
     const content = style.get(.content);
     if (content == .content) {
@@ -1179,7 +1192,7 @@ fn selectStyleResources(state: *State, style: *const css.computed_style.Computed
         for (content.content.items[0..visual_end]) |item| {
             if (item.kind != .image) continue;
             for (item.resource_urls) |occurrence| {
-                if (isSimpleImageOccurrence(item.text, occurrence.range)) try fetchImage(state, occurrence);
+                if (isSimpleImageOccurrence(item.text, occurrence.range)) try fetchImage(state, occurrence, shown);
             }
         }
     }
@@ -1214,13 +1227,13 @@ fn selectStyleResources(state: *State, style: *const css.computed_style.Computed
 /// document's policy - which is Firefox's behaviour (the integrator,
 /// 2026-11-12). The source of each value carries both
 /// (css.style_values.ResourceSource).
-fn selectSvgReferences(state: *State, element: *runtime.Instance, style: *const css.computed_style.ComputedStyle) Allocator.Error!void {
+fn selectSvgReferences(state: *State, element: *runtime.Instance, style: *const css.computed_style.ComputedStyle, shown: *Shown) Allocator.Error!void {
     const data = element_data.of(element) orelse return;
     const is_svg = std.mem.eql(u8, data.namespaceSlice() orelse "", svg_resources.svg_namespace);
     const shape_properties = [_]css.properties.Longhand{ .fill, .stroke, .marker_start, .marker_mid, .marker_end };
     const box_properties = [_]css.properties.Longhand{ .clip_path, .filter, .mask_image };
     if (is_svg) for (shape_properties) |property| {
-        for (style.get(property).resourceUrls()) |occurrence| try fetchSvgDocument(state, occurrence);
+        for (style.get(property).resourceUrls()) |occurrence| try fetchSvgDocument(state, occurrence, shown);
     };
     for (box_properties) |property| {
         const value = style.get(property);
@@ -1234,11 +1247,11 @@ fn selectSvgReferences(state: *State, element: *runtime.Instance, style: *const 
                 const text = backgroundImageText(value) orelse continue;
                 if (!isSimpleImageOccurrence(text, occurrence.range)) continue;
                 if (std.mem.indexOfScalar(u8, occurrence.url, '#') == null) {
-                    try fetchImageWith(state, occurrence, .cors, .same_origin);
+                    try fetchImageWith(state, occurrence, .cors, .same_origin, shown);
                     continue;
                 }
             }
-            try fetchSvgDocument(state, occurrence);
+            try fetchSvgDocument(state, occurrence, shown);
         }
     }
 }
@@ -1303,8 +1316,8 @@ pub fn fetchFeImageReference(element: *runtime.Instance) void {
 
 /// SVG 2 §16.1.7.2 for one reference: the document it names, through the
 /// document's cache of SVG resource documents.
-fn fetchSvgDocument(state: *State, occurrence: css.style_values.ResourceUrl) Allocator.Error!void {
-    if (!occurrence.valid or occurrence.local_fragment) return;
+fn fetchSvgDocument(state: *State, occurrence: css.style_values.ResourceUrl, shown: *Shown) Allocator.Error!void {
+    if (!occurrence.valid or occurrence.local_fragment or !try shown.is()) return;
     if (state.document.ctx.documentUrl()) |document_url| {
         if (svg_resources.sameDocument(occurrence.url, document_url)) return;
     }
@@ -1324,18 +1337,18 @@ fn fetchSvgDocument(state: *State, occurrence: css.style_values.ResourceUrl) All
     _ = try state.svg.getOrStart(state.document, key);
 }
 
-fn fetchImage(state: *State, occurrence: css.style_values.ResourceUrl) Allocator.Error!void {
-    return fetchImageWith(state, occurrence, .no_cors, .include);
+fn fetchImage(state: *State, occurrence: css.style_values.ResourceUrl, shown: *Shown) Allocator.Error!void {
+    return fetchImageWith(state, occurrence, .no_cors, .include, shown);
 }
 
 /// The images an <image> value (or a layer list of them) names, each
 /// fetched in `mode` with `credentials`: a url() standing alone, and the
 /// chosen candidate of each image-set() (`fetchChosenCandidates`).
-fn fetchStyleImage(state: *State, value: css.style_values.Value, mode: fetch.internal.RequestMode, credentials: fetch.internal.CredentialsMode) Allocator.Error!void {
+fn fetchStyleImage(state: *State, value: css.style_values.Value, mode: fetch.internal.RequestMode, credentials: fetch.internal.CredentialsMode, shown: *Shown) Allocator.Error!void {
     if (backgroundImageText(value)) |text| for (value.resourceUrls()) |occurrence| {
-        if (isSimpleImageOccurrence(text, occurrence.range)) try fetchImageWith(state, occurrence, mode, credentials);
+        if (isSimpleImageOccurrence(text, occurrence.range)) try fetchImageWith(state, occurrence, mode, credentials, shown);
     };
-    try fetchChosenCandidates(state, value, mode, credentials);
+    try fetchChosenCandidates(state, value, mode, credentials, shown);
 }
 
 /// CSS Images 4 §2.4: an image-set() "represents" the one image its
@@ -1344,15 +1357,15 @@ fn fetchStyleImage(state: *State, value: css.style_values.Value, mode: fetch.int
 /// decode - so that candidate alone is fetched, never every candidate
 /// (css.image_values.select: Blink's and WebKit's scale choice). A chosen
 /// candidate that is itself an image-set() selects again.
-fn fetchChosenCandidates(state: *State, value: css.style_values.Value, mode: fetch.internal.RequestMode, credentials: fetch.internal.CredentialsMode) Allocator.Error!void {
+fn fetchChosenCandidates(state: *State, value: css.style_values.Value, mode: fetch.internal.RequestMode, credentials: fetch.internal.CredentialsMode, shown: *Shown) Allocator.Error!void {
     switch (value) {
-        .layers => |layers| for (layers.items) |item| try fetchChosenCandidates(state, item, mode, credentials),
+        .layers => |layers| for (layers.items) |item| try fetchChosenCandidates(state, item, mode, credentials, shown),
         .image => |image| switch (image.data) {
             .image_set => |set| {
                 const scale = hooks.mediaValues(state.document).resolution;
                 if (!(std.math.isFinite(scale) and scale > 0)) return;
                 const chosen = css.image_values.select(set.candidates, scale, platform_image_types) orelse return;
-                try fetchStyleImage(state, set.candidates[chosen].image, mode, credentials);
+                try fetchStyleImage(state, set.candidates[chosen].image, mode, credentials, shown);
             },
             else => {},
         },
@@ -1376,8 +1389,8 @@ fn platformSupportsImageType(_: *const anyopaque, mime: []const u8) bool {
 
 /// CSS Values 4 §4.5.4 "fetch a style resource" for an image, in `mode`
 /// with `credentials` (step 4: "no-cors" takes "include").
-fn fetchImageWith(state: *State, occurrence: css.style_values.ResourceUrl, mode: fetch.internal.RequestMode, credentials: fetch.internal.CredentialsMode) Allocator.Error!void {
-    if (!occurrence.valid or occurrence.local_fragment) return;
+fn fetchImageWith(state: *State, occurrence: css.style_values.ResourceUrl, mode: fetch.internal.RequestMode, credentials: fetch.internal.CredentialsMode, shown: *Shown) Allocator.Error!void {
+    if (!occurrence.valid or occurrence.local_fragment or !try shown.is()) return;
     const source = occurrence.source;
     // CSS Values 4 §4.5.4 steps 2–8. Step 1's resolution is already in
     // the parsed occurrence: never resolve against a later document base.
