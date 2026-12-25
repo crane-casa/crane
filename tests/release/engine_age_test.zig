@@ -110,8 +110,8 @@ test "the verdict: the newest, a few patches short, time for the next branch, an
     for ([_]Case{
         .{ .missing = none, .today = "2026-12-25", .verdict = .newest, .said = "V8 16.0.141.32 (Chrome 160's) is the newest of its branch. The branch gets repairs until Chrome 164 is out on March 2, 2027." },
         .{ .missing = two, .today = "2027-01-05", .verdict = .lacks, .said = "V8 16.0.141.32 (Chrome 160's) lacks 2 patches of its branch: the first came 1 day ago, the newest is 16.0.141.34. The branch gets repairs until Chrome 164 is out on March 2, 2027." },
-        .{ .missing = two, .today = "2027-02-01", .verdict = .lacks, .said = "V8 16.0.141.32 (Chrome 160's) lacks 2 patches of its branch: the first came 28 days ago, the newest is 16.0.141.34. The branch gets repairs until Chrome 164 is out on March 2, 2027." },
-        .{ .missing = two, .today = "2027-02-02", .verdict = .late, .said = "V8 16.0.141.32 (Chrome 160's) lacks 2 patches of its branch: the first came 29 days ago, the newest is 16.0.141.34. The branch gets repairs until Chrome 164 is out on March 2, 2027. Build 16.0.141.34." },
+        .{ .missing = two, .today = "2027-01-18", .verdict = .lacks, .said = "V8 16.0.141.32 (Chrome 160's) lacks 2 patches of its branch: the first came 14 days ago, the newest is 16.0.141.34. The branch gets repairs until Chrome 164 is out on March 2, 2027." },
+        .{ .missing = two, .today = "2027-01-19", .verdict = .late, .said = "V8 16.0.141.32 (Chrome 160's) lacks 2 patches of its branch: the first came 15 days ago, the newest is 16.0.141.34. The branch gets repairs until Chrome 164 is out on March 2, 2027. Build 16.0.141.34." },
         .{ .missing = none, .today = "2027-02-02", .verdict = .ending, .said = "V8 16.0.141.32 (Chrome 160's) is the newest of its branch. The branch gets repairs until Chrome 164 is out on March 2, 2027. Time to build V8 16.4." },
         .{ .missing = none, .today = "2027-03-02", .verdict = .late, .said = "V8 16.0.141.32 (Chrome 160's) is the newest of its branch. The branch has had no repairs since Chrome 164 came out on March 2, 2027. Build V8 16.4." },
     }) |case| {

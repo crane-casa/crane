@@ -16,8 +16,9 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 /// The most days that a patch of the branch may be out before the archives are
-/// built again with it.
-pub const most_days_behind = 28;
+/// built again with it: what it repairs is public from its first day, and to
+/// build them is a night's work.
+pub const most_days_behind = 14;
 /// So many days before the branch ends it is time to build the next one.
 pub const notice_days = 28;
 

@@ -128,7 +128,7 @@ gh release view toolchain-zig-0.17.1-dev.77c319a0f0 --repo crane-casa/crane --js
 A page needs nothing but its own script to reach V8, and a flaw there is public with the change that repairs it. So Crane links a V8 whose branch is still repaired, and does not stay long behind it (GitHub #1354):
 
 - **The V8 of Chrome's extended stable milestone**, which is every fourth (156, 160, 164). Its branch is repaired for eight weeks, that of any other milestone for two or three. V8 16.0 is Chrome 160's. Crane moves on when the next one is out, and starts four weeks before.
-- **At most 28 days behind a patch of its branch.** Then the archives are built again from the newest one, a new number of V8's own and so a new directory and release. A flaw that Chrome says is used against people is not left for 28 days. A release of Crane always has the newest.
+- **At most 14 days behind a patch of its branch.** A repair that is out shows an attacker where the flaw was, and to build the archives again is a night's work. They are built from the newest patch, a new number of V8's own and so a new directory and release. A flaw that Chrome says is used against people is not left for 14 days either. A release of Crane always has the newest.
 
 `crane_release engine-age` asks V8's log of the branch and Chrome's schedule and says where Crane stands. The nightly asks each night, writes the answer into its log and raises an ALERT when V8 is late by these rules (the limits: [`tools/release/engine_age.zig`](../tools/release/engine_age.zig)).
 
