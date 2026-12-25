@@ -1178,7 +1178,15 @@ const TestHooks = struct {
             @export(&releaseEngineTaskRunner, .{ .name = "crane_test_release_engine_task_runner" });
             @export(&postEngineTask, .{ .name = "crane_test_post_engine_task" });
             @export(&nextEngineTaskDelay, .{ .name = "crane_test_next_engine_task_delay" });
+            @export(&holdScriptStreams, .{ .name = "crane_test_hold_script_streams" });
         }
+    }
+
+    /// Every streaming parse that `agent` starts from now on calls `hold` on its own thread before it parses anything; null: none does.
+    /// On the agent's thread. `hold` is copied.
+    fn holdScriptStreams(agent: *anyopaque, hold: ?*const runtime.task_sink.Hold) callconv(.c) void {
+        const record = recordOf(@ptrCast(@alignCast(agent))) orelse return;
+        record.script_streams.probe.before_run = if (hold) |h| h.* else null;
     }
 
     fn dropNothing(_: ?*anyopaque) callconv(.c) void {}
