@@ -99,3 +99,12 @@ globalThis.smallClips = () => {
   }
   return said.join('\n');
 };
+// A registered property whose value counts the element's siblings, in a rule and in the keyframes of an animation, before and after one of them goes, and of a part of a shadow tree, whose rule
+// from outside may not count (CSS Values 5 10: it "returns 0". Chrome 160 and Firefox 162 count it in a registered property all the same, 7 for 5, and in no other; Firefox does not look at the
+// keyframes again when a sibling goes).
+globalThis.smallCounts = () => {
+  const at = smallAt('<style>@property --smallN { syntax: "<integer>"; inherits: false; initial-value: 0 } @property --smallL { syntax: "<length>"; inherits: false; initial-value: 0px } @keyframes smallCount { from, to { --smallN: sibling-index(); --smallL: calc(7px * sibling-count()) } } .rule { --smallN: calc(10 * sibling-index()); --smallL: calc(1px * sibling-count()) } .frames { animation: smallCount 100s paused } div::part(it) { --smallN: calc(5 + sibling-index()) }</style><i></i><i></i><i class=rule></i><i class=frames></i><div></div>');
+  const shadow = at.lastChild.attachShadow({ mode: 'open' }); shadow.innerHTML = '<u></u><u part=it></u>'; const said = [];
+  const now = (name) => said.push(`${name}: ${['.rule', '.frames'].map((s) => { const c = getComputedStyle(at.querySelector(s)); return `${c.getPropertyValue('--smallN')} ${c.getPropertyValue('--smallL')}`; }).join(', ')}, ${getComputedStyle(shadow.lastChild).getPropertyValue('--smallN')}`);
+  now('first'); at.querySelector('i').remove(); now('one less'); at.append(document.createElement('i')); now('one more'); at.remove(); return said.join('\n');
+};

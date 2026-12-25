@@ -219,3 +219,15 @@ fn window() !void {
 test "a script makes a window no smaller than 100 px" {
     try helpers.onFreshThread(window);
 }
+
+fn counts() !void {
+    try answers("smallCounts()",
+        \\first: 40 6px, 5 42px, 5
+        \\one less: 30 5px, 4 35px, 5
+        \\one more: 30 6px, 4 42px, 5
+    );
+}
+
+test "sibling-index() and sibling-count() count in a registered property, in a rule and in keyframes, but in no rule from outside of a shadow tree" {
+    try helpers.onFreshThread(counts);
+}
