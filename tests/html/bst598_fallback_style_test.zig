@@ -13,6 +13,7 @@
 //! parent of its fallback whatever it shows (Node::parentElementInComposedTree), so Safari gives a style (read in its code).
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");
 
 const page_script =
@@ -111,4 +112,43 @@ fn animations() !void {
 
 test "bst598 fallback: the CSS animations of what is in no flat tree end, and begin when it is in one" {
     try helpers.onFreshThread(animations);
+}
+
+/// Turn the page's loop until `condition` holds.
+fn pumpUntil(page: helpers.Page, condition: []const u8) !void {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
+        _ = try page.browser.runEventLoopBlocking(5);
+        const value = try page.evaluate(condition);
+        defer testing.allocator.free(value);
+        if (std.mem.eql(u8, value, "true")) return;
+    }
+    const value = try page.evaluate("events.join()");
+    defer testing.allocator.free(value);
+    std.debug.print("never so: {s}; the events: {s}\n", .{ condition, value });
+    return error.NeverSo;
+}
+
+fn events() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    // No script asks for a style or an animation after the first lines: the page's own frames find what the slot shows.
+    try page.run(
+        \\globalThis.events = []; globalThis.host = document.body.appendChild(document.createElement('div')); const root = host.attachShadow({ mode: 'open' });
+        \\root.innerHTML = '<style>@keyframes k { to { left: 9px } } b { animation: k 100s infinite } i { transition: opacity 100s }</style><slot><b><i></i></b></slot>';
+        \\for (const type of ['animationstart', 'animationcancel', 'transitionrun', 'transitioncancel']) root.addEventListener(type, (e) => events.push(type + ' ' + e.target.localName));
+        \\const i = root.querySelector('i'); getComputedStyle(i).opacity; i.style.opacity = '0.5'; getComputedStyle(i).opacity;
+    );
+    try pumpUntil(page, "events.length >= 2");
+    try page.run("host.textContent = 'text'");
+    try pumpUntil(page, "events.length >= 4");
+    try page.run("host.textContent = ''");
+    try pumpUntil(page, "events.length >= 5");
+    const all = try page.evaluate("[events.slice(0, 2).sort(), events.slice(2, 4).sort(), events.slice(4)].join('; ')");
+    defer testing.allocator.free(all);
+    try testing.expectEqualStrings("animationstart b,transitionrun i; animationcancel b,transitioncancel i; animationstart b", all);
+}
+
+test "bst598 fallback: the page hears that what ran in the fallback was cancelled, and that it began again" {
+    try helpers.onFreshThread(events);
 }
