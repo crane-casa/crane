@@ -574,10 +574,10 @@ test "a token list with no element yet holds its own value; association lets it 
     try testing.expect(try interfaces.DOMTokenList.call_toggle(list, str("z"), no_force));
     try testing.expectEqual(@as(u32, 3), try interfaces.DOMTokenList.get_length(list));
     const own = page.table().find("x y z").?;
-    try testing.expect(page.table().get(own).references > 0);
+    try testing.expect(page.table().get(own).count() > 0);
     // Associated: the set is the attribute's, and the own value is let go.
     try dom.token_lists.associate(list, el, "class");
     try testing.expectEqual(@as(u32, 2), try interfaces.DOMTokenList.get_length(list));
     try testing.expect(try interfaces.DOMTokenList.call_contains(list, str("attribute")));
-    try testing.expectEqual(@as(u32, 0), page.table().get(own).references);
+    try testing.expectEqual(@as(u32, 0), page.table().get(own).count());
 }

@@ -232,6 +232,11 @@ pub const Value = extern struct {
         return self.references >= parked_bit;
     }
 
+    /// How many attributes and holders have it.
+    pub fn count(self: *const Value) u32 {
+        return if (self.isParked()) 0 else self.references;
+    }
+
     inline fn retain(self: *Value) void {
         if (self.references >= parked_bit - 1) @panic("an attribute value record's count overflowed, or nobody has it");
         self.references += 1;
