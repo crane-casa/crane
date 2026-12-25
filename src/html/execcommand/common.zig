@@ -1080,6 +1080,23 @@ pub fn editingHostOf(node: *Instance) !?*Instance {
     return null;
 }
 
+/// Whether the active range begins in an editing host in the plaintext-only
+/// state. In design mode the whole document is rich text: a plaintext-only
+/// element inside still takes the HTML (editing/plaintext-only/
+/// plaintext-only-in-designMode.html "should not suppress style of inserting
+/// HTML": Chrome 156, Firefox 158 and Safari 27 pass).
+pub fn hostIsPlaintextOnly(edit: *Edit) !bool {
+    var mode = try interfaces.Document.get_designMode(edit.document);
+    defer mode.deinit(edit.document.ctx.allocator);
+    if (std.mem.eql(u8, mode.asSlice(), "on")) return false;
+    const start = (try edit.rangeStart()) orelse return false;
+    const host = (try editingHostOf(start.node)) orelse return false;
+    if (!try isHtmlElement(host)) return false;
+    var state = try interfaces.HTMLElement.get_contentEditable(host);
+    defer state.deinit(host.ctx.allocator);
+    return std.mem.eql(u8, state.asSlice(), "plaintext-only");
+}
+
 /// "in the same editing host".
 pub fn inSameEditingHost(a: *Instance, b: *Instance) !bool {
     const host = (try editingHostOf(a)) orelse return false;
