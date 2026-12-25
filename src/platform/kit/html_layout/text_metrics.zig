@@ -156,17 +156,21 @@ pub fn transformed(allocator: std.mem.Allocator, data: []const u8, transform: pl
 }
 
 fn unitsOf(face: *const Face, cp: u21) u16 {
-    if (face.square) return if (isZeroWidth(cp)) 0 else 2048;
-    if (cp >= 0x20 and cp <= 0xFF) return face.advances[cp - 0x20];
     if (isZeroWidth(cp)) return 0;
+    if (face.square) return 2048;
+    if (cp >= 0x20 and cp <= 0xFF) return face.advances[cp - 0x20];
     if (isWide(cp)) return 2048;
     // Anything else: the face's lowercase 'n', a typical letter.
     return face.advances['n' - 0x20];
 }
 
-/// Combining marks and format characters advance nothing.
+/// Combining marks and format characters advance nothing: those are the ones that Unicode calls default ignorable, a soft hyphen where no line
+/// ends (none does, there: APPROXIMATION) and the controls of bidirectional text among them.
 fn isZeroWidth(cp: u21) bool {
-    return (cp >= 0x0300 and cp <= 0x036F) or cp == 0x200B or cp == 0x200C or cp == 0x200D or cp == 0xFEFF or (cp >= 0xFE00 and cp <= 0xFE0F);
+    return switch (cp) {
+        0xAD, 0x0300...0x036F, 0x061C, 0x180E, 0x200B...0x200F, 0x202A...0x202E, 0x2060...0x206F, 0xFE00...0xFE0F, 0xFEFF => true,
+        else => false,
+    };
 }
 
 /// CJK and full-width forms (East Asian Wide/Fullwidth's main blocks): 1 em.

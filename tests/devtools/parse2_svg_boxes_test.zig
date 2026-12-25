@@ -1,5 +1,6 @@
 //! What an agent does with a chart: it asks where a bar or an icon is, and clicks it (GitHub #1096). DOM.getContentQuads and
-//! DOM.getBoxModel said that nothing inside an svg element has a box, and a click there reached the svg element.
+//! DOM.getBoxModel said that nothing inside an svg element has a box, and a click there reached the svg element. A label is its letters
+//! (GitHub #1167).
 const std = @import("std");
 const testing = std.testing;
 const cdp = @import("cdp_client.zig");
@@ -10,12 +11,12 @@ const markup =
     \\<!doctype html><style>body { margin: 0 } svg { display: block; margin: 10px 0 0 20px }</style>
     \\<svg id=chart width=400 height=200 viewBox="0 0 100 50"><g id=bars transform="translate(10 0)"><rect id=low x=0 y=30 width=10 height=20 />
     \\<rect id=high x=20 y=10 width=10 height=40 /></g><a id=link href="#next"><path id=icon d="M60 10h20v20h-20z" fill=none stroke=red stroke-width=8 /></a>
-    \\<circle id=under cx=70 cy=20 r=5 /></svg><div style="height: 2000px"></div><svg id=far width=50 height=50><rect id=button width=50 height=50 /></svg>
+    \\<circle id=under cx=70 cy=20 r=5 /><text id=label x=40 y=45 font-size=5 font-family=Ahem>mid</text></svg><div style="height: 2000px"></div><svg id=far width=50 height=50><rect id=button width=50 height=50 /></svg>
 ;
 
 /// Each element, the middle of its box on the page once it is scrolled into view, and what a click there reached. The path's middle is the
 /// circle's: only its stroke is painted, and the circle is above.
-const said = "bars: 120,130 chart; low: 80,170 low; high: 160,130 high; icon: 300,90 under; under: 300,90 under; button: 45,575 button";
+const said = "bars: 120,130 chart; low: 80,170 low; high: 160,130 high; icon: 300,90 under; under: 300,90 under; label: 210,184 label; button: 45,575 button";
 
 fn clicks(rec: *replay.Recorder, allocator: std.mem.Allocator) !void {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
@@ -41,7 +42,7 @@ fn clicks(rec: *replay.Recorder, allocator: std.mem.Allocator) !void {
     _ = try page.call("Emulation.setDeviceMetricsOverride", "{{\"width\":800,\"height\":600,\"deviceScaleFactor\":1,\"mobile\":false}}", .{});
     _ = try page.run(try std.fmt.allocPrint(arena, "document.open(); document.write({f}); document.close(); globalThis.reached = []; addEventListener('click', e => reached.push(e.target.id)); 1", .{std.json.fmt(markup, .{})}));
     var out: std.Io.Writer.Allocating = .init(arena);
-    for ([_][]const u8{ "bars", "low", "high", "icon", "under", "button" }, 0..) |id, i| {
+    for ([_][]const u8{ "bars", "low", "high", "icon", "under", "label", "button" }, 0..) |id, i| {
         const object = try arena.dupe(u8, (cdp.at(try page.run(try std.fmt.allocPrint(arena, "document.getElementById('{s}')", .{id})), "result.objectId") orelse return error.NoObject).string);
         _ = try page.call("DOM.scrollIntoViewIfNeeded", "{{\"objectId\":\"{s}\"}}", .{object});
         const quads = (cdp.at(try page.call("DOM.getContentQuads", "{{\"objectId\":\"{s}\"}}", .{object}), "quads") orelse return error.NoQuads).array;

@@ -1859,6 +1859,19 @@ pub const TextPlace = extern struct {
     last: usize,
 };
 
+/// How high the letters of a style stand, and how far a text of them goes
+/// (`measureText`; GitHub #1167), in CSS px.
+pub const TextMeasure = extern struct {
+    /// Of the style's font, over and under the alphabetic baseline, whatever letters
+    /// there are.
+    ascent: f64,
+    descent: f64,
+    /// How high its small letters are (CSS Values 4 6.1.1 `ex`).
+    x_height: f64,
+    /// The advances of all the letters.
+    width: f64,
+};
+
 /// A box's CSSOM View metrics (offset*, client*, scroll*).
 pub const BoxMetrics = extern struct {
     offset: Rect,
@@ -2657,6 +2670,21 @@ pub inline fn clipAround(browser: *BrowserPlatform, document: LayoutNode, node: 
 pub inline fn textPlace(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, at: TextAt) ?TextPlace {
     comptime gate(.layout, "textPlace");
     return impl.textPlace(browser, document, node, at);
+}
+
+/// How far each letter of `text` (UTF-8) goes in `style`, on one line with nothing
+/// beside it (GitHub #1167): what SVG's own layout of a text begins with (SVG 2 11.5: "the
+/// position of the corresponding typographic character as determined by the CSS
+/// renderer"), which no box of a document answers. `advances` is as long as `text` and is
+/// written: at the first byte of a letter - a character with the marks that stand on it -
+/// how far the next one is, `letter-spacing` and `word-spacing` with it, and NaN at every
+/// other byte. Of `style` the font, the two spacings and `text-transform` count; the white
+/// space of `text` is as it is to be shown. Null: the renderer measures no text. Blink's
+/// and Gecko's SVG text has a line of the page's own layout to ask, WebKit's a TextRun of
+/// each letter (SVGTextMetrics).
+pub inline fn measureText(browser: *BrowserPlatform, style: *const LayoutStyle, text: []const u8, advances: []f64) ?TextMeasure {
+    comptime gate(.layout, "measureText");
+    return impl.measureText(browser, style, text, advances);
 }
 
 /// scrollTop/Left; the viewport's when `node` is the document.

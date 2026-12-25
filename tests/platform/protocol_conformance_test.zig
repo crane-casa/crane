@@ -121,8 +121,9 @@ test "conformance: the bound platform matches every operation" {
     // that shows only a part of what is in it; GitHub #640); 277 since
     // endProcess (6.1: a program ends at once; GitHub #1106); 278 since textPlace
     // (6.9: where a caret stands in a text, and its line; GitHub #1067); 279 since
-    // textRects (6.9: where some letters of a text are; GitHub #1145).
-    try testing.expectEqual(@as(usize, 279), count);
+    // textRects (6.9: where some letters of a text are; GitHub #1145); 280 since
+    // measureText (6.9: how far the letters of a style go; GitHub #1167).
+    try testing.expectEqual(@as(usize, 280), count);
 }
 
 test "address space (6.11): this platform reserves, commits, decommits and releases" {
