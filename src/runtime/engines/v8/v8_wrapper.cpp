@@ -30961,6 +30961,18 @@ V8_INLINE uintptr_t wordAt(uintptr_t address, int offset) {
     return word;
 }
 
+/// Where the frame that called the one at `frame` goes on.
+V8_INLINE uintptr_t placeAt(uintptr_t frame) {
+    uintptr_t place = wordAt(frame, kCallerPlace);
+#if defined(__aarch64__) && !defined(__APPLE__)
+    // V8's code for arm64 Linux signs a return address, by its place on the stack too: without that it is the address that V8 gives a
+    // profiler, and the one that says the interpreter (src/execution/arm64/pointer-authentication-arm64.h, StripPAC). `xpaclri`, by the
+    // number that a processor with no signatures passes over.
+    asm("mov x16, x30\n\tmov x30, %[place]\n\thint #7\n\tmov %[place], x30\n\tmov x30, x16" : [place] "+r"(place) : : "x16", "x30");
+#endif
+    return place;
+}
+
 /// V8's address of the context that is entered: of the function that was called, a realm's.
 V8_INLINE uintptr_t contextNow(Isolate* isolate) {
     return wordAt(reinterpret_cast<uintptr_t>(isolate), internal::Internals::kIsolateThreadLocalTopOffset + kCurrentContext);
@@ -31024,7 +31036,7 @@ V8_INLINE bool readStack(Isolate* isolate, uintptr_t interpreter, uintptr_t* wor
                 continue;
             }
         }
-        place = wordAt(frame, kCallerPlace);
+        place = placeAt(frame);
         frame = wordAt(frame, 0);
     }
     return false;
