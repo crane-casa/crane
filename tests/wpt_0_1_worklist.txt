@@ -6337,13 +6337,9 @@ css/css-overflow/scrollable-overflow-with-nested-elements-004.html
 css/css-overflow/scrollable-overflow-with-nested-elements-005.html
 css/css-overflow/scrollable-overflow-zero-one-axis.html
 css/css-overflow/scrollbar-gutter-001.html
-css/css-overflow/scrollbar-gutter-propagation-001.html
-css/css-overflow/scrollbar-gutter-propagation-002.html
-css/css-overflow/scrollbar-gutter-propagation-003.html
 css/css-overflow/scrollbar-gutter-propagation-004.html
 css/css-overflow/scrollbar-gutter-propagation-005.html
 css/css-overflow/scrollbar-gutter-propagation-006.html
-css/css-overflow/scrollbar-gutter-propagation-007.html
 css/css-overflow/scrollbar-gutter-rtl-001.html
 css/css-overflow/scrollbar-gutter-vertical-lr-001.html
 css/css-overflow/scrollbar-gutter-vertical-rl-001.html
@@ -8277,7 +8273,6 @@ css/css-values/viewport-units-keyframes.html
 css/css-values/viewport-units-media-queries.html
 css/css-values/viewport-units-modify.html
 css/css-values/viewport-units-parsing.html
-css/css-values/viewport-units-scrollbars-compute.html
 css/css-values/viewport-units-scrollbars-crash.html
 css/css-values/viewport-units-scrollbars-mq-001.html
 css/css-values/viewport-units-writing-mode.html
@@ -10007,6 +10002,7 @@ dom/events/scrolling/scrollend-event-fired-to-document.html
 dom/events/scrolling/scrollend-event-fired-to-element-with-overscroll-behavior.html
 dom/events/scrolling/scrollend-event-fired-to-window.html
 dom/events/scrolling/scrollend-event-fires-for-repeat-key-ending-after-scroll-container-end-is-reached.html
+dom/events/scrolling/scrollend-event-for-user-scroll.html
 dom/events/scrolling/scrollend-event-handler-content-attributes.html
 dom/events/scrolling/scrollend-event-not-fired-on-no-scroll.html
 dom/events/scrolling/scrollend-fires-to-text-input.html
@@ -10843,6 +10839,8 @@ editing/other/delete-in-shadow-hosted-in-body.html
 editing/other/delete-object-fallback.html
 editing/other/delete-without-unwrapping-first-line-of-child-block.html
 editing/other/delete.html
+editing/other/double-click-range-selection-in-floating-list-item.html
+editing/other/double-click-range-selection-in-list-item.html
 editing/other/editing-div-outside-body.html
 editing/other/editing-host-with-only-out-of-flow-child.html
 editing/other/empty-elements-insertion-padding.html
@@ -11455,6 +11453,8 @@ fetch/metadata/generated/element-picture.https.sub.html
 fetch/metadata/generated/element-picture.sub.html
 fetch/metadata/generated/element-script.https.sub.html
 fetch/metadata/generated/element-script.sub.html
+fetch/metadata/generated/element-video-poster.https.sub.html
+fetch/metadata/generated/element-video-poster.sub.html
 fetch/metadata/generated/element-video.https.sub.html
 fetch/metadata/generated/element-video.sub.html
 fetch/metadata/generated/fetch-via-serviceworker.https.sub.html

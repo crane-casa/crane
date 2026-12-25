@@ -104,13 +104,11 @@ pub fn caretOnFocus(element: *Instance) void {
     if (!(dom.style.engine.isRenderedForFocus(element) catch false)) return;
     const document = interfaces.Node.get_ownerDocument(element) catch return;
     const selection = (interfaces.Document.call_getSelection(document orelse return) catch return) orelse return;
-    if ((interfaces.Selection.get_rangeCount(selection) catch 0) > 0) {
-        if (interfaces.Selection.get_anchorNode(selection) catch null) |anchor| {
-            if (rootEditable(anchor) == element) return;
-        }
+    if (dom.selection.endsOf(selection)) |ends| {
+        if (rootEditable(ends.anchor.node) == element) return;
     }
     const first = firstCaretPosition(element);
-    interfaces.Selection.call_collapse(selection, first.node, .passed(first.offset)) catch {};
+    dom.selection.collapse(selection, first.node, first.offset) catch {};
 }
 
 /// Sequential focus navigation's side (Tab, Shift+Tab): a root editable
@@ -131,7 +129,7 @@ pub fn caretOnSequentialFocus(element: *Instance) void {
     const document = interfaces.Node.get_ownerDocument(element) catch return;
     const selection = (interfaces.Document.call_getSelection(document orelse return) catch return) orelse return;
     const first = firstCaretPosition(element);
-    interfaces.Selection.call_collapse(selection, first.node, .passed(first.offset)) catch {};
+    dom.selection.collapse(selection, first.node, first.offset) catch {};
 }
 
 /// The focus comes to `element`. When it is a text control the selection goes into it, whatever
@@ -241,7 +239,7 @@ pub fn caretAtHit(hit: *Instance) void {
     if ((interfaces.Node.get_firstChild(hit) catch return) != null) return;
     const document = (interfaces.Node.get_ownerDocument(hit) catch return) orelse return;
     const selection = (interfaces.Document.call_getSelection(document) catch return) orelse return;
-    interfaces.Selection.call_collapse(selection, hit, .passed(0)) catch {};
+    dom.selection.collapse(selection, hit, 0) catch {};
 }
 
 pub fn focusPosition(node: *Instance, offset: u32) void {

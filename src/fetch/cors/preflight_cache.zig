@@ -3,6 +3,7 @@
 //! https://fetch.spec.whatwg.org/#cors-preflight-cache
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const origins = @import("../internal/origins.zig");
 
 pub const CacheKey = struct {
     network_partition_key: []const u8,
@@ -98,6 +99,9 @@ pub const PreflightCache = struct {
     /// between inserts, and `evict` finishes its walk before the insert.
     guard: @import("infra").tombstones.TombstoneGuard = .{},
     entry_count: std.atomic.Value(usize) = .init(0),
+    /// Goes up when an origin's entries are cleared, or all: a preflight that
+    /// was asked before that keeps nothing (`store`'s caller).
+    clearings: std.atomic.Value(u32) = .init(0),
     /// Chromium 154: kMaxCacheEntries=1024, kMaxTimeout=2h. Fetch permits
     /// implementation-defined caps and early eviction (codex-xhr D6).
     max_entries: usize = 1024,
@@ -194,7 +198,28 @@ pub const PreflightCache = struct {
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
         self.remove(key);
     }
+    /// What pages of the serialized `origin` were permitted, and what it
+    /// permitted others, in every partition: Clear Site Data's "cache" type
+    /// (4.2.3, "it MUST remove all entries from those caches which match
+    /// origin"; GitHub #1214). An entry has two origins, and either matches: a
+    /// server takes its permissions back, and a site that a person has left
+    /// leaves nothing that its pages learned. Chrome 160 goes by the pages'
+    /// alone (services/network/cors/preflight_cache.cc ClearCache, whose
+    /// filter gets the initiator), so that there the permission stays that the
+    /// answering server gave; Firefox 162 leaves both (ClearDataService's
+    /// PreflightCacheCleaner clears for a person's request only). The price of
+    /// clearing more is one preflight.
+    pub fn clearOrigin(self: *PreflightCache, origin: []const u8) void {
+        _ = self.clearings.fetchAdd(1, .acq_rel);
+        if (self.count() == 0) return;
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        // A removal moves no other entry (tombstones.zig).
+        var keys = self.entries.keyIterator();
+        while (keys.next()) |key| if (std.mem.eql(u8, key.origin, origin) or origins.serializedUrlIsOf(key.url, origin)) self.remove(key.*);
+    }
     pub fn clearAll(self: *PreflightCache) void {
+        _ = self.clearings.fetchAdd(1, .acq_rel);
         if (self.count() == 0) return;
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
