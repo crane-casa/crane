@@ -249,7 +249,15 @@ pub const BrowserConfig = struct {
     /// one guess Crane leaves out: a remote debugging port of 0, or a pipe,
     /// is ChromeDriver's to Chrome, and here any launcher's.
     enable_automation: bool = false,
+    /// The host's folder for what the pages download, and how much it may have
+    /// (html.downloads.Store.Own): crane's `--download-path`. What a client
+    /// says of downloads (CDP Browser.setDownloadBehavior) comes before it.
+    /// Null, the default: a download that no client has a folder for is
+    /// canceled, once its headers are there. A Profile keeps the first that a
+    /// Browser of it brings. Copied.
+    downloads: ?DownloadFolder = null,
 
+    pub const DownloadFolder = @import("html").downloads.Store.Own;
     pub const HttpCacheConfig = @import("fetch").network.NetworkContext.HttpCacheConfig;
 
     /// `focus`: every tab has system focus, or only the active one.
@@ -819,7 +827,7 @@ pub const Browser = struct {
         // milestone out to the host's listeners (host_events) and answers
         // the hold point for paused tabs.
         const navigables = try scope.table(.navigables, html_mod.Navigables);
-        navigables.observer = .{ .context = browser, .notify = notifyMilestone, .hold_first_navigation = holdsNavigation };
+        navigables.observer = .{ .context = browser, .notify = notifyMilestone, .hold_first_navigation = holdsNavigation, .takes_downloads = takesDownloads };
         // And its document-start hook (html.navigation.document_start): the
         // host's scripts for each new document, fanned out the same way.
         navigables.document_start = .{ .context = browser, .run = runDocumentStart };
@@ -828,6 +836,10 @@ pub const Browser = struct {
         navigables.user_prompts = .{ .context = browser, .opening = dialogOpening, .closed = dialogClosed };
         // And its new-window hook (html.navigation.window_open).
         navigables.window_open = .{ .context = browser, .opened = windowOpened };
+        // And its download hook (html.navigation.download_events), with the
+        // host's own folder for them.
+        navigables.downloads = .{ .context = browser, .changed = downloadChanged };
+        if (config.downloads) |own| try (try scope.of(html_mod.downloads.Store)).setOwn(own, null);
         // And its file chooser hook (html.navigation.file_chooser).
         navigables.file_chooser = .{ .context = browser, .opening = fileChooserOpening };
         // And its first-touch hook for frames on their initial about:blank.
@@ -918,6 +930,9 @@ pub const Browser = struct {
             self.allocator.destroy(ctx);
             self.current_context = null;
         }
+        // The downloads on their way, which outlive the page that asked, are
+        // canceled, and nothing is left of their files.
+        @import("html").downloads.cancelAll(self.scope);
         // The page's fetches still in flight release what they hold - a
         // promise, and through it the realm - while the isolate lives.
         _ = self.agent_host.fetches.sweep();
@@ -2796,6 +2811,20 @@ pub const Browser = struct {
     fn windowOpened(context: *anyopaque, opened: *const html_mod.navigation.window_open.Opened) void {
         const self: *Browser = @ptrCast(@alignCast(context));
         self.listeners.emit(.{ .window_open = opened });
+    }
+
+    /// html.navigation.download_events: a download began, went on or ended.
+    fn downloadChanged(context: *anyopaque, change: *const html_mod.navigation.download_events.Change) void {
+        const self: *Browser = @ptrCast(@alignCast(context));
+        self.listeners.emit(.{ .download = change });
+    }
+
+    /// Whether a listener is the software that a download is handed to
+    /// (host_events.Listener.takes_downloads).
+    fn takesDownloads(context: *anyopaque) bool {
+        const self: *Browser = @ptrCast(@alignCast(context));
+        for (self.listeners.items.items) |listener| if (listener) |one| if (one.takes_downloads) return true;
+        return false;
     }
 
     /// html.navigation.file_chooser: an `<input type="file">` is opening a

@@ -1778,7 +1778,7 @@ const DumpRun = struct {
     pages: []DumpPage,
 
     fn listener(self: *DumpRun) browser_mod.host_events.Listener {
-        return .{ .context = self, .on_event = onEvent };
+        return .{ .context = self, .on_event = onEvent, .takes_downloads = true };
     }
 
     fn pageOf(self: *DumpRun, navigable: u64) ?*DumpPage {

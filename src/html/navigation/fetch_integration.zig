@@ -19,6 +19,7 @@ const Allocator = std.mem.Allocator;
 
 // Fetch module for HTTP(S) requests - now available via html_core_mod.addImport("fetch")
 const fetch = @import("fetch");
+const document_type = @import("document_type.zig");
 
 /// The response `resultFromResponse` takes, as Fetch hands it over.
 pub const InternalResponse = fetch.internal.InternalResponse;
@@ -594,6 +595,7 @@ pub fn navigationRequest(
 
     // The navigation this fetch is (the fetch observer's name for it).
     internal_request.navigation_id = options.navigation_id;
+    internal_request.makes_download = &makesDownload;
 
     // Set destination based on navigation options
     internal_request.destination = switch (options.destination) {
@@ -840,6 +842,21 @@ pub fn extractedContentType(allocator: Allocator, headers: *const fetch.internal
     defer extracted.deinit();
     const bytes = try mimesniff.serializeMimeTypeToBytes(allocator, extracted);
     return @constCast(bytes);
+}
+
+/// What `response` makes of the navigable that it is for
+/// (document_type.ofResponse).
+pub fn outcomeOf(response: *const InternalResponse) !document_type.Outcome {
+    const allocator = response.allocator;
+    const disposition = try response.header_list.get(allocator, "Content-Disposition");
+    defer if (disposition) |value| allocator.free(value);
+    const content_type = try extractedContentType(allocator, &response.header_list);
+    defer if (content_type) |value| allocator.free(value);
+    return document_type.ofResponse(allocator, response.status, disposition, content_type);
+}
+
+fn makesDownload(response: *const InternalResponse) bool {
+    return (outcomeOf(response) catch return false) == .download;
 }
 
 /// A network error, as a navigation sees one: no response to show.
