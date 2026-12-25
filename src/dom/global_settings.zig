@@ -139,7 +139,9 @@ pub const Settings = struct {
     top_level_site: ?*const fn (global: *runtime.Instance) error{OutOfMemory}!?[]u8 = null,
     /// Permissions 5.1's key input: the settings object's top-level origin,
     /// serialized and OWNED by the caller (global.ctx.allocator). Null when
-    /// absent or opaque. A site or the requesting origin cannot replace it.
+    /// absent or opaque. A site or the requesting origin cannot replace it, but
+    /// for a shared or a service worker, whose is its own (WorkerGlobalScope's
+    /// settingsTopLevelOrigin).
     top_level_origin: ?*const fn (global: *runtime.Instance) error{OutOfMemory}!?[]u8 = null,
     /// Storage "obtain a storage key for non-storage purposes" for the
     /// settings object, as `storage.StorageKey.serialize` writes it: its
