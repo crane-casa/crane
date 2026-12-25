@@ -399,7 +399,8 @@ pub const State = struct {
     /// good for.
     every_image: bool = true,
     /// And at every text for the faces it needs: then, and where the set has a
-    /// face that nobody asked for yet, or one of a family could not be had.
+    /// face that nobody asked for yet, or one of a family could not be had, and
+    /// some text names its family.
     every_text: bool = true,
     /// Sheets of the document brought @font-face rules, or took some: its font
     /// set is gone over before anything is looked at.
