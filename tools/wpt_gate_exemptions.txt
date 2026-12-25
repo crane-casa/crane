@@ -2410,3 +2410,35 @@ kind      = needs-decoder
 why       = all three subtests wait for loadedmetadata of a WebM whose load goes on when its loading attribute is no longer lazy; the default platform decodes no video, so the resource fails with MEDIA_ERR_SRC_NOT_SUPPORTED and loadedmetadata never fires
 media     = /media/A4.webm (video/webm)
 assertion = TIMEOUT: Deferred loading=lazy video resumes when the loading attribute is eager - Test timed out (the other two likewise)
+
+# Lane parse2, 2026-12-25 (the integrator's [ruling parse2-113], 8:12 AM ET): three files whose one subtest Crane fails
+# with the browsers that it follows, or with all three.
+
+[html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-to-eager-srcdoc.html]
+kind            = follows-majority
+why             = Crane loads a loading=lazy frame lazily only when its URL is http(s), as Chrome does (html_frame_owner_element.cc IsFrameLazyLoadable): a frame with a srcdoc has no fetch to save, so it loads at once and its image is there before the window's load event ("Img in iframe_1 should not load before the window load event"); Firefox and Safari have such a frame wait
+chrome.result   = wpt.fyi run 5894267609022464: 0/1 (Chrome 159, 378208ebc4)
+firefox.result  = wpt.fyi run 6233913085919232: 1/1 (Firefox 162, 378208ebc4)
+safari.result   = wpt.fyi run 5932233467363328: 1/1 (Safari 27.3, 378208ebc4)
+matches         = chrome
+ruling          = the user, 2026-12-19 6:02 AM ET: "match chrome" ([ruling lazy635-2]; this file accepted under [ruling lazy635-14]); the integrator's [ruling parse2-113], 2026-12-25, for the entry (docs/deviations.md, "HTML lazy-loading iframes")
+revisit         = when Chrome, Firefox or Safari changes its result on a newer aligned wpt.fyi run, or Crane's result moves
+
+[html/semantics/embedded-content/the-iframe-element/iframe_javascript_url_loading_lazy.htm]
+kind            = follows-majority
+why             = Crane loads a loading=lazy frame lazily only when its URL is http(s), as Chrome does (html_frame_owner_element.cc IsFrameLazyLoadable): a frame with a javascript: URL has no fetch to save, so its load event comes while it is hidden still ("Got unexpected load event on iframe while still hidden"); Firefox and Safari have such a frame wait
+chrome.result   = wpt.fyi run 5894267609022464: 0/1 (Chrome 159, 378208ebc4)
+firefox.result  = wpt.fyi run 6233913085919232: 1/1 (Firefox 162, 378208ebc4)
+safari.result   = wpt.fyi run 5932233467363328: 1/1 (Safari 27.3, 378208ebc4)
+matches         = chrome
+ruling          = the user, 2026-12-19 6:02 AM ET: "match chrome" ([ruling lazy635-2]; this file accepted under [ruling lazy635-14]); the integrator's [ruling parse2-113], 2026-12-25, for the entry (docs/deviations.md, "HTML lazy-loading iframes")
+revisit         = when Chrome, Firefox or Safari changes its result on a newer aligned wpt.fyi run, or Crane's result moves
+
+[domparsing/innerhtml-05.xhtml]
+kind            = test-bug
+why             = the test reads the document of a frame whose src is a data: URL; the origin of such a document is opaque (HTML 7.1.1, determine the origin: a data: URL has an opaque origin), so the read throws a SecurityError before anything is assigned to innerHTML: its one subtest fails there in Chrome, Firefox, Safari and Crane alike
+upstream        = https://github.com/web-platform-tests/wpt/issues/16826
+chrome.result   = wpt.fyi run 5894267609022464: 0/1 (Chrome 159, 378208ebc4)
+firefox.result  = wpt.fyi run 6233913085919232: 0/1 (Firefox 162, 378208ebc4)
+safari.result   = wpt.fyi run 5932233467363328: 0/1 (Safari 27.3, 378208ebc4)
+revisit         = when https://github.com/web-platform-tests/wpt/issues/16826 is resolved
