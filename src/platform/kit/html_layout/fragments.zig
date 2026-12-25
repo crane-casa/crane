@@ -96,15 +96,8 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
     const box = tree.get(index);
     const parent = offsetParent(tree, index);
     var offset: Rect = .{ .width = box.width, .height = box.height };
-    var x, var y = tree.absolute(index);
-    // An inline box is where its first line has it, though a later one begins
-    // further left (offsetLeft step 3: "the first CSS layout box associated
-    // with the element"); it is as large as its lines together.
-    if (box.fragment_count > 1) {
-        const first = tree.fragmentsOf(box)[0];
-        x += first.x - box.x;
-        y += first.y - box.y;
-    }
+    // (It is as large as its lines together.)
+    const x, const y = firstCorner(tree, index);
     if (box.html_role == .body) {
         // offsetTop and offsetLeft step 1: zero for the body.
     } else if (parent) |p| {
@@ -122,8 +115,12 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
             offset.x = x;
             offset.y = y;
         } else {
-            const px, const py = tree.absolute(p);
-            const p_border = pb.border();
+            const px, const py = firstCorner(tree, p);
+            // DEPARTURE from the same step for an inline offsetParent: from its
+            // border edge, as Chrome and Safari have it and WPT css/cssom-view/
+            // offsetTopLeft-inline-offsetParent.html asks; Firefox has the
+            // padding edge (docs/deviations.md).
+            const p_border: [4]f64 = if (pb.kind == .inline_box) @splat(0) else pb.border();
             offset.x = x - (px + p_border[left]);
             offset.y = y - (py + p_border[top]);
         }
@@ -148,6 +145,17 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
         .scroll_left_max = if (scroll_container) @max(0, scroll_width - client.width) else 0,
         .scroll_top_max = if (scroll_container) @max(0, scroll_height - client.height) else 0,
     };
+}
+
+/// The corner of the border box of `index`, where the layout has it; of an inline
+/// box where its first line has it, though a later one begins further left ("the
+/// first CSS box associated with the element", CSSOM View 7).
+fn firstCorner(tree: *const Tree, index: Index) struct { f64, f64 } {
+    const box = tree.get(index);
+    const x, const y = tree.absolute(index);
+    if (box.fragment_count <= 1) return .{ x, y };
+    const first = tree.fragmentsOf(box)[0];
+    return .{ x + first.x - box.x, y + first.y - box.y };
 }
 
 /// The node's sizes (protocol 6.9 boxSize; GitHub #585): what `metrics`

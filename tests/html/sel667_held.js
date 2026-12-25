@@ -48,7 +48,9 @@ globalThis.held = () => {
     const all = [...box.querySelector('#a').getClientRects()], c = box.querySelector('#c'), r = c.getBoundingClientRect(), found = [r.left, r.top, r.width, r.height], wanted = expected(all[0], all.at(-1), box.querySelector('#a').parentNode.getClientRects()[0]);
     if (wanted.some((n, i) => n !== null && Math.abs(n - found[i]) > 0.03)) off.push(`${content}: ${found.map(to)} for ${wanted.map((n) => n === null ? '' : to(n))}`);
     // It says so itself, and is hit there.
-    const holder = c.offsetParent, o = holder?.getBoundingClientRect(), middle = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    // (An offset is counted from the first piece, in Firefox from inside of its border.)
+    const a = c.offsetParent, middle = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    if (a?.id === 'a' && !content.includes('border') && (Math.abs(c.offsetLeft - r.left + all[0].left) > 0.52 || Math.abs(c.offsetTop - r.top + all[0].top) > 0.52)) off.push(`${content}: ${c.offsetLeft} ${c.offsetTop} from the element for ${to(r.left - all[0].left)} ${to(r.top - all[0].top)}`);
     if (r.width && middle !== c && !c.contains(middle)) off.push(`${content}: a point on it is on ${middle?.id || middle?.localName}`);
   }
   box.remove(); return off.length ? off.join('\n') : 'ok';
