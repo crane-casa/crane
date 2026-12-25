@@ -910,7 +910,7 @@ fn uploadSymbols(c: *Context, dir: []const u8, tag: []const u8, chosen: []const 
     Io.Dir.cwd().deleteTree(io, unpacked) catch {};
     try Io.Dir.cwd().createDirPath(io, unpacked);
     defer Io.Dir.cwd().deleteTree(io, unpacked) catch {};
-    var files: std.ArrayList([]const u8) = .empty;
+    var files: std.ArrayList(sentry.DebugFile) = .empty;
     for (chosen) |t| {
         const asset = try std.fmt.allocPrint(a, "{s}/{s}.tar.gz", .{ dir, try package.assetName(a, .symbols, tag, t.name) });
         try c.exec(null, &.{ "tar", "-xzf", asset, "-C", unpacked });
@@ -927,11 +927,17 @@ fn uploadSymbols(c: *Context, dir: []const u8, tag: []const u8, chosen: []const 
         };
         const report = try c.capture(null, try sentry.checkArgv(a, cli, file));
         c.log.line("symbols: {s}: {s}", .{ t.name, report[0..@min(report.len, 400)] });
-        try files.append(a, file);
+        try files.append(a, .{ .target = t.name, .path = file, .bytes = (try Io.Dir.cwd().statFile(io, file, .{})).size });
     }
+    const argv = switch (try sentry.delivery(a, cli, project, files.items, c.dry_run)) {
+        .upload => |argv| argv,
+        .only_say => |lines| {
+            for (lines) |l| c.log.line("symbols: {s}", .{l});
+            return;
+        },
+    };
     var env = try c.env.clone(a);
     try env.put(sentry.token_variable, token);
-    const argv = try sentry.uploadArgv(a, cli, project, files.items);
     c.log.line("$ {s} (the token in its environment)", .{try std.mem.join(a, " ", argv)});
     const result = try std.process.run(a, io, .{ .argv = argv, .environ_map = &env });
     var lines = std.mem.splitScalar(u8, std.mem.trim(u8, result.stdout, " \t\r\n"), '\n');

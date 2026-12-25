@@ -57,11 +57,27 @@ pub fn checkArgv(a: Allocator, cli: []const u8, file: []const u8) Allocator.Erro
     return a.dupe([]const u8, &.{ cli, "debug-files", "check", "--json", file });
 }
 
+/// A target's debug file, unpacked and checked.
+pub const DebugFile = struct { target: []const u8, path: []const u8, bytes: u64 };
+
 /// `sentry-cli debug-files upload --org O --project P --wait <files...>`:
 /// the upload, waiting until Sentry has processed every file. No token.
-pub fn uploadArgv(a: Allocator, cli: []const u8, project: Project, files: []const []const u8) Allocator.Error![]const []const u8 {
+pub fn uploadArgv(a: Allocator, cli: []const u8, project: Project, files: []const DebugFile) Allocator.Error![]const []const u8 {
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(a, &.{ cli, "debug-files", "upload", "--org", project.org, "--project", project.project, "--wait" });
-    try argv.appendSlice(a, files);
+    for (files) |f| try argv.append(a, f.path);
     return argv.items;
+}
+
+/// What a run does with its debug files.
+pub const Delivery = union(enum) {
+    /// This command sends them.
+    upload: []const []const u8,
+    /// Nothing is sent; these lines of the log say what would have been.
+    only_say: []const []const u8,
+};
+
+pub fn delivery(a: Allocator, cli: []const u8, project: Project, files: []const DebugFile, dry_run: bool) Allocator.Error!Delivery {
+    _ = dry_run;
+    return .{ .upload = try uploadArgv(a, cli, project, files) };
 }
