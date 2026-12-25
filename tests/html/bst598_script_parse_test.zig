@@ -68,7 +68,7 @@ const Page = struct {
     }
 
     fn said(self: Page) ![]u8 {
-        return (self.browser.current_context orelse return error.NoPage).evaluateScriptToString("seen.join('\n')", testing.allocator);
+        return (self.browser.current_context orelse return error.NoPage).evaluateScriptToString("seen.join('\\n')", testing.allocator);
     }
 };
 
