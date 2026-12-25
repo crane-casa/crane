@@ -133,3 +133,55 @@ test "a cell's border has the color of its table's bordercolor, and not the one 
     try page.run("at('t').removeAttribute('bordercolor');");
     try page.expect("cs('c','borderTopColor')", "rgb(7, 7, 7)");
 }
+
+test "a body's link, vlink and alink are the document's LinkText, VisitedText and ActiveText (HTML 15.3.2; GitHub #1374)" {
+    // Firefox 162 answers the same. (Chrome 160 gives the first to links alone, and keeps it when the attribute changes.)
+    const page = try Page.open(
+        \\<!doctype html><style>.sys { color: LinkText } .vis { color: VisitedText } .act { color: ActiveText } .red { color: red } .rev { color: revert } .uns { color: unset } @layer x { .lay { color: green } }</style>
+        \\<body id=body link=#00ff00 vlink=112233 alink="#445566"><a id=a href=#x>x</a><p id=p class=sys>x</p><p id=v class=vis>x</p><p id=t class=act>x</p><a id=noh>x</a>
+        \\<a id=red class=red href=#>x</a><a id=lay class=lay href=#>x</a><a id=rev class=rev href=#>x</a><a id=uns class=uns href=#>x</a><a id=dark href=# style="color-scheme: dark">x</a>
+        \\<a href=#><b id=b>x</b></a><p id=border class=sys style="border: 1px solid">x</p><div id=host></div>
+    );
+    defer page.close();
+    try page.expect("['a', 'p', 'rev', 'dark', 'b'].map(id => cs(id, 'color')).join(' ')", "rgb(0, 255, 0) rgb(0, 255, 0) rgb(0, 255, 0) rgb(0, 255, 0) rgb(0, 255, 0)");
+    try page.expect("cs('v', 'color') + ' ' + cs('t', 'color') + ' ' + cs('border', 'borderTopColor')", "rgb(17, 34, 51) rgb(68, 85, 102) rgb(0, 255, 0)");
+    // They are colors of the user agent's: any of the page's own stands over them.
+    try page.expect("['noh', 'red', 'lay', 'uns'].map(id => cs(id, 'color')).join(' ')", "rgb(0, 0, 0) rgb(255, 0, 0) rgb(0, 128, 0) rgb(0, 0, 0)");
+    try page.expect("(at('host').attachShadow({ mode: 'open' }).innerHTML = '<a href=#>x</a>', getComputedStyle(at('host').shadowRoot.firstChild).color)", "rgb(0, 255, 0)");
+    // They follow the attribute, whoever writes it, and an error is no color.
+    try page.expect("(at('body').setAttribute('link', 'blue1'), cs('a', 'color') + ' ' + cs('p', 'color'))", "rgb(176, 14, 16) rgb(176, 14, 16)");
+    try page.expect("(at('body').removeAttribute('link'), cs('a', 'color') + ' ' + cs('v', 'color'))", "rgb(0, 0, 238) rgb(17, 34, 51)");
+    try page.expect("(document.linkColor = '#010203', cs('a', 'color') + ' ' + at('body').getAttribute('link'))", "rgb(1, 2, 3) #010203");
+    try page.expect("['transparent', ''].map(v => (at('body').setAttribute('link', v), cs('a', 'color'))).join(' ')", "rgb(0, 0, 238) rgb(0, 0, 238)");
+    // Without the three the document has none, and an element that is made then has the user agent's.
+    try page.expect("['link', 'vlink', 'alink'].forEach(n => at('body').removeAttribute(n)), at('p').innerHTML = '<a id=late href=#>x</a>', cs('late', 'color') + ' ' + cs('v', 'color')", "rgb(0, 0, 238) rgb(85, 26, 139)");
+}
+
+test "each document has the colors of its own body (HTML 15.3.2; GitHub #1374)" {
+    const page = try Page.open("<!doctype html><body link=red><a id=a href=#>x</a><iframe id=f></iframe>");
+    defer page.close();
+    try page.expect("cs('a', 'color')", "rgb(255, 0, 0)");
+    try page.run("globalThis.inner = id => { const d = at(id).contentDocument, a = d.createElement('a'); a.href = '#'; d.body.append(a); return d.defaultView.getComputedStyle(a).color; }");
+    try page.expect("inner('f')", "rgb(0, 0, 238)");
+    // A body that comes later than the document's first styles.
+    try page.expect("{ const d = at('f').contentDocument, b = d.createElement('body'); b.setAttribute('link', '#0000ff'); d.body.replaceWith(b); inner('f') }", "rgb(0, 0, 255)");
+    try page.expect("cs('a', 'color')", "rgb(255, 0, 0)");
+}
+
+test "the body element alone names them, wherever another one stands (HTML 15.3.2, whatwg/html#13306; GitHub #1374)" {
+    const page = try Page.open(
+        \\<!doctype html><style>html { color: LinkText }</style><script>const early = getComputedStyle(document.documentElement).color;</script>
+        \\<body id=body link=red><a id=a href=#>x</a>
+    );
+    defer page.close();
+    // A document's first style may be read before its body is there.
+    try page.expect("early + ' ' + getComputedStyle(document.documentElement).color", "rgb(0, 0, 238) rgb(255, 0, 0)");
+    try page.run("globalThis.add = (link, put) => { const b = document.createElement('body'); if (link) b.setAttribute('link', link); put(b); return b; }");
+    // One that is in no document, one that is in the page and one behind the first have no say;
+    try page.expect("add('lime', () => {}), add('lime', b => at('a').append(b)), globalThis.second = add('blue', b => document.documentElement.append(b)), cs('a', 'color')", "rgb(255, 0, 0)");
+    // one before it has, and this one names none.
+    try page.expect("globalThis.first = add(null, b => at('body').before(b)), cs('a', 'color')", "rgb(0, 0, 238)");
+    try page.expect("first.remove(), cs('a', 'color')", "rgb(255, 0, 0)");
+    try page.expect("document.documentElement.moveBefore(second, at('body')), cs('a', 'color')", "rgb(0, 0, 255)");
+    try page.expect("second.remove(), at('body').remove(), getComputedStyle(document.documentElement).color", "rgb(0, 0, 238)");
+}
