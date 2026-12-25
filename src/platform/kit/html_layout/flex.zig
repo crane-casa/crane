@@ -840,11 +840,13 @@ const Flex = struct {
     }
 
     /// The largest height of the container's content box, null for none. `basis`: what
-    /// a percentage is of.
+    /// a percentage is of. (No less than its least one, which has the last word: CSS 2
+    /// 10.7.)
     fn largestHeight(self: *const Flex, basis: ?f64) ?f64 {
         const box = self.ctx.tree.get(self.index);
         const most = style_mod.resolve(box.style, box.style.max_height, basis) orelse return null;
-        return @max(0, most - style_mod.sizingExtra(box.style, box.padding, box.border(), false));
+        const least = style_mod.resolve(box.style, box.style.min_height, basis) orelse 0;
+        return @max(0, @max(most, least) - style_mod.sizingExtra(box.style, box.padding, box.border(), false));
     }
 
     fn basisOf(self: *const Flex, style: *const LayoutStyle) LayoutLength {
