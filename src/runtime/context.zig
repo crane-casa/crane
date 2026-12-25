@@ -964,6 +964,10 @@ pub const RealmObjectKind = enum {
     /// flight, from the read method to the read's end - its global's
     /// teardown terminates each and ends its pending activity.
     file_reader_reads,
+    /// html.script_parse: scripts that the speculative parser fetched and
+    /// another thread parses, until an element's fetch takes one or the
+    /// document has been parsed.
+    scripts_parsed_ahead,
 };
 /// How many kinds of object list a realm keeps.
 const object_kind_count = @typeInfo(RealmObjectKind).@"enum".field_names.len;

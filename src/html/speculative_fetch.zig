@@ -48,6 +48,7 @@ const fetch = @import("fetch");
 const csp = @import("csp");
 const speculative_parser = @import("speculative_parser.zig");
 const script_request = @import("script_request.zig");
+const script_execution = @import("script_execution.zig");
 const script_encodings = @import("html_core").parser.encoding_sniffing;
 const AsyncFetch = fetch.algorithms.AsyncFetch;
 const Scanner = speculative_parser.Scanner;
@@ -222,11 +223,16 @@ pub const Speculation = struct {
         if (!resources.beginSpeculativeFetch(url, request)) return;
         request.speculative_preload = true;
         const client = try Detached.create(allocator, document.ctx);
+        const encoding: ?script_encodings.Encoding = if (found.kind == .classic_script) request.no_cors_javascript_fallback_encoding else null;
         // The fetch owns the request from here, even when it fails to start.
         request_owned = false;
-        _ = AsyncFetch.start(allocator, request, .{}, dom.agent_fetches.of(document.ctx), client.client()) catch |err| {
+        const started = AsyncFetch.start(allocator, request, .{}, dom.agent_fetches.of(document.ctx), client.client()) catch |err| {
             client.destroy();
             return err;
+        };
+        // (Its response is a task's to bring, not this call's.)
+        if (encoding) |fallback| if (started.job.document_registration) |entry| {
+            client.script = .{ .document = document, .document_generation = self.document_generation, .entry = entry.retain(), .fallback = fallback };
         };
     }
 
@@ -331,11 +337,22 @@ fn setUpScriptRequest(request: *fetch.internal.InternalRequest, found: *const Fo
 }
 
 /// A speculative fetch's client: nobody reads its response but the document's
-/// entry the fetch fills (FetchJob.keepForDocument). It ends with the fetch,
-/// or with the document's realm.
+/// entry the fetch fills (FetchJob.keepForDocument), and another thread, which
+/// parses a classic script's (script_parse.Ahead). It ends with the fetch, or
+/// with the document's realm.
 const Detached = struct {
     allocator: std.mem.Allocator,
     realm: runtime.Context,
+    script: ?Script = null,
+
+    const Script = struct {
+        document: *runtime.Instance,
+        document_generation: u64,
+        /// The document's entry for the response, a reference.
+        entry: *fetch.internal.document_resources.Entry,
+        /// Prepare step 23's encoding, for a response that names none.
+        fallback: script_encodings.Encoding,
+    };
 
     fn create(allocator: std.mem.Allocator, realm: runtime.Context) !*Detached {
         const self = try allocator.create(Detached);
@@ -344,6 +361,7 @@ const Detached = struct {
     }
 
     fn destroy(self: *Detached) void {
+        if (self.script) |script| script.entry.release();
         self.allocator.destroy(self);
     }
 
@@ -351,9 +369,13 @@ const Detached = struct {
         return .{ .context = self, .done = done, .alive = alive, .gone = ended, .finished = ended };
     }
 
-    fn done(_: *anyopaque, outcome: fetch.algorithms.FetchError!fetch.algorithms.FetchResult) void {
+    fn done(context: *anyopaque, outcome: fetch.algorithms.FetchError!fetch.algorithms.FetchResult) void {
         var result = outcome catch return;
-        result.deinit();
+        defer result.deinit();
+        const self: *Detached = @ptrCast(@alignCast(context));
+        const script = self.script orelse return;
+        if (runtime.SlabAllocator.generationOf(script.document) != script.document_generation) return;
+        script_execution.parseAhead(script.document, script.entry, script.fallback);
     }
 
     fn alive(context: *anyopaque) bool {

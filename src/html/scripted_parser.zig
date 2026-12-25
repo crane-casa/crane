@@ -946,6 +946,7 @@ pub const DocumentParser = struct {
             self.stopSpeculation();
             if (dom.document_resources.of(self.document)) |resources| resources.dropSpeculative();
         }
+        @import("script_parse.zig").Ahead.dropLeft(self.document);
         // The parse is over: the document's shared attribute blocks start
         // their 10 s (dom.attribute_block_cache).
         self.adapter.finishedParsing();

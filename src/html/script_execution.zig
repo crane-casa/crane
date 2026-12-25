@@ -32,8 +32,10 @@ const engine = @import("engine");
 // Module script loading: the module map, graph fetching, linking, running.
 const module_script = @import("module_script.zig");
 
-// A large classic script's text, parsed by another thread.
+// A large classic script's text, parsed by another thread, and one whose
+// element has not come yet.
 const ScriptParse = @import("script_parse.zig").Parse;
+const ScriptAhead = @import("script_parse.zig").Ahead;
 
 // The request the script fetches build.
 const script_request = @import("script_request.zig");
@@ -3324,6 +3326,12 @@ fn documentEncoding(document: ?*runtime.Instance) script_encodings.Encoding {
 /// WebKit ScriptElement::requestClassicScript likewise captures charset at
 /// preparation and hands it to its script resource's text decoder.
 pub fn decodeClassicScript(allocator: std.mem.Allocator, bytes: []const u8, headers: *const fetch.internal.HeaderList, fallback: script_encodings.Encoding) ![]u8 {
+    return script_encodings.decode(allocator, bytes, try responseEncoding(allocator, headers, fallback));
+}
+
+/// What a classic script's response is decoded with, unless it begins with a
+/// byte order mark: the encoding that its Content-Type names, else `fallback`.
+fn responseEncoding(allocator: std.mem.Allocator, headers: *const fetch.internal.HeaderList, fallback: script_encodings.Encoding) !script_encodings.Encoding {
     var encoding = fallback;
     if (try fetch.internal.mime.extractMimeType(allocator, headers)) |mime_value| {
         var mime = mime_value;
@@ -3341,7 +3349,28 @@ pub fn decodeClassicScript(allocator: std.mem.Allocator, bytes: []const u8, head
             if (ascii) encoding = script_encodings.lookup(label) orelse fallback;
         }
     }
-    return script_encodings.decode(allocator, bytes, encoding);
+    return encoding;
+}
+
+/// The speculative parser's fetch of a classic script has its response, which
+/// `document` keeps in `entry` for the element's fetch: a large one's text is
+/// parsed by another thread from here on (script_parse.Ahead), as "create a
+/// classic script" would when the element comes. `fallback`: prepare step 23's
+/// encoding, by the attributes that the speculative parser read.
+pub fn parseAhead(document: *runtime.Instance, entry: *fetch.internal.document_resources.Entry, fallback: script_encodings.Encoding) void {
+    const response = entry.response orelse return;
+    if (response.response_type == .@"error" or response.status < 200 or response.status >= 300) return;
+    // The parser has come to it meanwhile, and waits (`isAwaitedByParser`).
+    if (pendingParsingBlockingScript(document)) |script| if (script_element_state.of(script)) |state| if (state.request_url) |url| {
+        if (response.url_list.items.len != 0 and std.mem.eql(u8, url, response.url_list.items[0])) return;
+    };
+    const bytes: []const u8 = if (response.body) |body| body.getBytes() else return;
+    const allocator = document.ctx.allocator;
+    const encoding = responseEncoding(allocator, &response.header_list, fallback) catch return;
+    const text = script_encodings.decode(allocator, bytes, encoding) catch return;
+    // The parse has its own copy of it.
+    defer allocator.free(text);
+    ScriptAhead.begin(document, entry, encoding, text);
 }
 
 /// HTML "fetch a classic script" for `element`, synchronously: Crane's
@@ -3487,6 +3516,8 @@ const ClassicScriptFetch = struct {
     body: ?[]u8 = null,
     /// The parse of the body on another thread, whose end queues the task.
     parse: ?ScriptParse = null,
+    /// The one that began with the speculative parser's fetch, until it ends.
+    ahead: ?*ScriptAhead = null,
     muted: bool = false,
     credentials_mode: fetch.internal.CredentialsMode = .same_origin,
     /// Prepare step 23's encoding, captured before async fetching. A later
@@ -3623,6 +3654,7 @@ fn fetchDone(context: *anyopaque, outcome: fetch.algorithms.FetchError!fetch.alg
     const self: *ClassicScriptFetch = @ptrCast(@alignCast(context));
     dom.reporting.reportScriptFetch(self.realm, self.fetch, outcome);
     self.fetch = null;
+    var ahead: ?*ScriptAhead = null;
     if (outcome) |result_value| {
         var result = result_value;
         defer result.deinit();
@@ -3632,7 +3664,10 @@ fn fetchDone(context: *anyopaque, outcome: fetch.algorithms.FetchError!fetch.alg
         // response's own status, as `fetchClassicScript` reads it.
         if (response.response_type != .@"error" and response.status >= 200 and response.status < 300) {
             const bytes: []const u8 = if (response.body) |b| b.getBytes() else "";
-            self.body = decodeClassicScript(self.allocator, bytes, &response.header_list, self.encoding) catch null;
+            if (responseEncoding(self.allocator, &response.header_list, self.encoding)) |encoding| {
+                self.body = script_encodings.decode(self.allocator, bytes, encoding) catch null;
+                if (self.body != null and self.documentIsLive()) ahead = .of(self.document, bytes, encoding);
+            } else |_| {}
             // Step 5.5: muted errors for a CORS-cross-origin response.
             self.muted = response.response_type == .@"opaque" or response.response_type == .opaqueredirect;
             // Fetch-classic step 5.6: the result's base URL is the response's.
@@ -3659,11 +3694,28 @@ fn fetchDone(context: *anyopaque, outcome: fetch.algorithms.FetchError!fetch.alg
     // Step 5.6, "create a classic script", begins here for a large one: another
     // thread parses it, and the page's thread, whose task is queued once that
     // is over, finishes it when it runs (script_parse.zig).
-    if (self.body) |body| if (!isAwaitedByParser(self.element, self.document)) {
-        self.parse = ScriptParse.begin(self.element.ctx, body, .{ .context = self, .steps = bodyParsed });
-        if (self.parse != null) return;
-    };
+    //
+    // Or began when the speculative parser fetched it. One that is needed now
+    // waits for no parse: where that has not ended, it is compiled as a small
+    // one is.
+    if (self.body) |body| {
+        const awaited = isAwaitedByParser(self.element, self.document);
+        if (ahead) |parsed| {
+            if (parsed.ended) self.parse = parsed.take() else if (awaited) parsed.drop() else return parsed.give(.{ .place = &self.ahead, .context = self, .steps = aheadParsed });
+        } else if (!awaited) {
+            self.parse = ScriptParse.begin(self.element.ctx, body, .{ .context = self, .steps = bodyParsed });
+            if (self.parse != null) return;
+        }
+    }
     queueFetchedTask(self);
+}
+
+/// The parse that began ahead of the element has ended (script_parse.Ahead):
+/// it is this fetch's.
+fn aheadParsed(context: *anyopaque) void {
+    const self: *ClassicScriptFetch = @ptrCast(@alignCast(context));
+    if (self.ahead) |ahead| self.parse = ahead.take();
+    bodyParsed(self);
 }
 
 /// Whether a parser stands still until `element`'s script has run: the pending
@@ -3765,6 +3817,7 @@ fn abortPreparedFetches(document: *runtime.Instance) void {
     discardMarkedScriptList(&lists.scripts_to_execute_asap);
     discardMarkedScriptList(&lists.scripts_to_execute_in_order_asap);
     discardMarkedScriptList(&lists.scripts_to_execute_when_parsing_finished);
+    ScriptAhead.dropLeft(document);
 }
 
 fn markScriptForAbort(script: *runtime.Instance) void {
@@ -3806,6 +3859,7 @@ fn discardRealmFetches(realm: runtime.Context) void {
         }
         cancelFetch(fetchesIn(realm)[index]);
     }
+    ScriptAhead.dropAll(realm);
 }
 
 fn cancelFetch(owner: *ClassicScriptFetch) void {
@@ -3838,6 +3892,7 @@ fn finishFetch(self: *ClassicScriptFetch, ending: FetchEnding) void {
     if (ending == .teardown)
         discardUndeliveredScript(self.element, self.element_generation, self.document, self.document_generation);
     self.hold.release();
+    if (self.ahead) |ahead| ahead.drop();
     if (self.parse) |parse| parse.release();
     if (self.body) |b| self.allocator.free(b);
     const document = self.document;
