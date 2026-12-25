@@ -211,6 +211,8 @@ noinline fn asked() usize {
 }
 
 test "an address of this very program: its function, this file, the line of the call" {
+    // It reads ELF files, as the programs of the hosts that build it are.
+    if (comptime builtin.object_format != .elf) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     var symbolizer: Symbolizer = .{ .arena = arena.allocator(), .io = testing.io };
