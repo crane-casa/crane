@@ -25,6 +25,8 @@ const pages = [_]events.Page{
     page("/unused", "<style>@font-face { font-family: f; src: url(/held) } p { font-family: f }</style><div>x</div>"),
     // Used after the page has loaded.
     page("/after", "<div id=d>x</div><script>addEventListener('load', () => { d.style.background = 'url(/held)' })</script>"),
+    // The page has these bytes.
+    page("/data", "<div style='background: url(data:image/gif;base64,R0lGODlhAQABAAAAACw=)'>x</div><script>document.addEventListener('DOMContentLoaded', () => setTimeout(() => { early = loaded }))</script>"),
     page("/missing", "<style>div { background: url(/nowhere) }</style><div>x</div>"),
     .{ "/held", "x", "Content-Type: image/png\r\n" },
     .{ "/sheet.css", "div { background: url(/held) }", "Content-Type: text/css\r\n" },
@@ -81,4 +83,13 @@ test "a page's load waits for no image or font that is not used, is not there, o
         _ = try it.tab.hears("Page.loadEventFired", try it.go(path), &.{});
         try it.tab.expect("complete 1", "document.readyState + ' ' + loaded");
     }
+}
+
+test "a page's load does not wait for an image that the page has in it" {
+    var it: Page = .{};
+    try it.start();
+    defer it.stop();
+    // In the task of the parser, as without it: before a timer that the end of the parser set.
+    _ = try it.tab.hears("Page.loadEventFired", try it.go("/data"), &.{});
+    try it.tab.expect("1", "new Promise(f => setTimeout(() => f(early), 0))");
 }

@@ -1,5 +1,6 @@
 //! How often the styles of a page are made as it loads (GitHub #1378): once before its `load` event, and not again for its first frame, which
-//! finds them as they are; and never where nothing of the page may start a transition or an animation, which nobody could tell.
+//! finds them as they are; and never where nothing of the page may start a transition or an animation, or name an image or a font (GitHub
+//! #1418), which nobody could tell. The images and the fonts are looked for once as well.
 
 const std = @import("std");
 const testing = std.testing;
@@ -48,4 +49,21 @@ fn never() !void {
 
 test "the styles of a page that declares no transition and no animation are made by nobody as it loads" {
     try helpers.onFreshThread(never);
+}
+
+fn lookedForOnce() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try load(page, "<!doctype html><style>div { background: url(data:image/gif;base64,R0lGODlhAQABAAAAACw=) } p { color: red }</style><div id=box><p>one<p>two</div>");
+    const document = page.browser.current_context.?.document_instance.?;
+    const reads = dom.style.engine.resource_loading.selectionReadsForTest(document) orelse return error.NothingLookedFor;
+    try testing.expect(reads != 0);
+    try testing.expectEqual(Updates{ .full = 1 }, updates(page));
+    try page.settle();
+    try testing.expectEqual(reads, dom.style.engine.resource_loading.selectionReadsForTest(document));
+    try testing.expectEqual(Updates{ .full = 1 }, updates(page));
+}
+
+test "the images of a page are looked for once for its load and its first frame" {
+    try helpers.onFreshThread(lookedForOnce);
 }

@@ -258,6 +258,35 @@ pub const KeyContext = struct {
     }
 };
 
+/// What the fetch of an image, or of an SVG document, that a document's styles
+/// use holds back: the document's load event, if it was still to come as the
+/// fetch began, until the fetch has ended (GitHub #1418). As for an img, and as
+/// a font's (font_loading, `FaceLoad.beginLoadEventDelay`): in Blink a request of
+/// the document's ResourceFetcher, in Gecko one of its load group. One that a
+/// frame of a loaded page finds holds nothing, nor does a data: URL, whose bytes
+/// the page has (Blink's ResourceFetcher makes it at once,
+/// CreateResourceForStaticData).
+pub const LoadDelay = struct {
+    /// Null when nothing is held back.
+    document: ?*runtime.Instance = null,
+    generation: u64 = 0,
+
+    pub fn begin(self: *LoadDelay, document: *runtime.Instance, url: []const u8) void {
+        const lifecycle = @import("../document_lifecycle.zig");
+        if (self.document != null or std.mem.startsWith(u8, url, "data:") or lifecycle.isReadyForPostLoadTasks(document)) return;
+        self.* = .{ .document = document, .generation = runtime.SlabAllocator.generationOf(document) };
+        lifecycle.delayLoadEvent(document);
+    }
+
+    /// On every path that the fetch ends by. A document that is gone is skipped.
+    pub fn end(self: *LoadDelay) void {
+        const document = self.document orelse return;
+        self.document = null;
+        if (document_activity.activity(document, self.generation) == .gone) return;
+        @import("../document_lifecycle.zig").undelayLoadEvent(document);
+    }
+};
+
 /// A cache entry is address-stable while an asynchronous fetch refers to it.
 pub const Entry = struct {
     key: RequestKey,
@@ -268,6 +297,7 @@ pub const Entry = struct {
     document: ?*runtime.Instance = null,
     document_generation: u64 = 0,
     abort_marked: bool = false,
+    delay: LoadDelay = .{},
 
     /// CSS Values 4 §4.5.4, fetch a style resource, steps 2–8. URL
     /// resolution (step 1) already happened while computing the value.
@@ -297,6 +327,8 @@ pub const Entry = struct {
         // sheet's referrer and response policy. The empty policy defers to
         // the client's policy container, as for stylesheet @imports.
         if (self.key.referrer) |referrer| try request.setReferrerUrl(referrer);
+        self.delay.begin(document, self.key.url);
+        errdefer self.delay.end();
         owned = false;
         self.handle = try fetch.algorithms.AsyncFetch.start(allocator, request, .{}, @import("../agent_fetches.zig").of(document.ctx), .{
             .context = self,
@@ -317,10 +349,13 @@ pub const Entry = struct {
         const self: *Entry = @ptrCast(@alignCast(context));
         self.handle = null;
         self.status = .failed;
+        self.delay.end();
     }
 
     fn done(context: *anyopaque, outcome: fetch.algorithms.FetchError!fetch.algorithms.FetchResult) void {
         const self: *Entry = @ptrCast(@alignCast(context));
+        // Last: it may be all that the load event waited for.
+        defer self.delay.end();
         var result = outcome catch {
             self.status = .failed;
             return;
@@ -341,6 +376,7 @@ pub const Entry = struct {
             handle.terminate();
             self.status = .failed;
         }
+        self.delay.end();
     }
 
     fn deinit(self: *Entry, allocator: Allocator) void {

@@ -110,6 +110,7 @@ pub const Resource = struct {
     parsed: @import("../node_holds.zig").RefHold = .{},
     clients: std.ArrayList(*UseLoad) = .empty,
     abort_marked: bool = false,
+    delay: resource_loading.LoadDelay = .{},
 
     fn ownerLive(self: *const Resource) bool {
         return self.realm.hasEngine() and runtime.SlabAllocator.generationOf(self.owner) == self.owner_generation;
@@ -139,6 +140,7 @@ pub const Resource = struct {
         // Thus all mechanisms follow Firefox (liaison Q29); aligned WPT
         // runs C5348835735109632/F5199781143248896/S5944045691207680.
         if (self.key.referrer) |referrer| try request.setReferrerUrl(referrer);
+        self.delay.begin(self.owner, self.key.url);
         owned = false;
         self.handle = try fetch.algorithms.AsyncFetch.start(self.allocator, request, .{}, @import("../agent_fetches.zig").of(self.realm), .{
             .context = self,
@@ -159,6 +161,7 @@ pub const Resource = struct {
         self.handle = null;
         self.cancelClients();
         self.status = .failed;
+        self.delay.end();
     }
 
     fn finished(context: *anyopaque) void {
@@ -222,6 +225,7 @@ pub const Resource = struct {
             client.resource = null;
             client.deliver(valid and self.lookup(client.fragment, .use) != null);
         }
+        self.delay.end();
     }
 
     pub fn lookup(self: *const Resource, fragment: []const u8, kind: TargetKind) ?*runtime.Instance {
@@ -251,6 +255,7 @@ pub const Resource = struct {
         }
         self.cancelClients();
         if (self.status == .pending) self.status = .failed;
+        self.delay.end();
     }
 
     fn destroy(self: *Resource) void {

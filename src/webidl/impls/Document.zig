@@ -5144,7 +5144,7 @@ fn domContentLoadedSteps(data: ?*anyopaque) void {
 fn completeLoadUnlessDelayed(document: *runtime.Instance) void {
     const internal = getInternal(document) orelse return;
     const scripts_pending = internal.scripts.scripts_to_execute_asap.items.len > 0 or internal.scripts.scripts_to_execute_in_order_asap.items.len > 0;
-    if (scripts_pending or lifecycleDelaysLoadEvent(document)) {
+    if (scripts_pending or lifecycleDelaysLoadEvent(document) or stylesHoldLoad(document)) {
         internal.load_waiting_on_delay = true;
         traceLoadDelay(document, "the end waits at the parse's end (step 8)");
         return;
@@ -6446,6 +6446,7 @@ fn lifecycleTaskSteps(data: ?*anyopaque) void {
                 }
                 if (internal.pending_load_token == task.load_token) internal.pending_load_token = 0;
             }
+            if (stylesHoldLoad(task.target)) return;
             completeLoading(task.target);
         },
 
@@ -6469,6 +6470,32 @@ fn isShownByItsWindow(document: *runtime.Instance) bool {
     const window = (get_defaultView(document) catch null) orelse return true;
     const shown = interfaces.Window.get_document(window) catch return true;
     return shown == document;
+}
+
+/// Nothing delays the load event of `document` any more ("the end" step 8), and it
+/// is about to come. Its styles are made, and what they use is asked for
+/// (dom.update_the_rendering.styleAsItLoads): an image or a font that is on its
+/// way since then holds the load back again. True then: the load is asked for
+/// anew as the last of them ends (`lifecycleLoadDelayMayHaveEnded`).
+///
+/// Asked at the end of the parser and in the load's own task, and not where a
+/// delay ends (`queueLoadUnlessDelayed`): that is inside whatever ended it, a
+/// fetch's completion or a walk through the document's fetches.
+fn stylesHoldLoad(document: *runtime.Instance) bool {
+    const internal = getInternal(document) orelse return false;
+    // A navigation of the page's ended it: no load event is to come (`completeLoading`).
+    if (internal.load_aborted) return false;
+    // Until the load is decided a fetch delays it (`resource_loading.LoadDelay`).
+    internal.ready_for_post_load_tasks = false;
+    const held = internal.load_event_delay_count;
+    styleAsItLoads(document);
+    if (internal.load_event_delay_count > held) {
+        internal.load_waiting_on_delay = true;
+        traceLoadDelay(document, "the end waits for what the styles use (step 8)");
+        return true;
+    }
+    internal.ready_for_post_load_tasks = true;
+    return false;
 }
 
 /// The styles of `document` as it loads, where a window shows it
@@ -6509,6 +6536,7 @@ fn completeLoadingWithChild(container: *runtime.Instance) void {
     if (!isShownByItsWindow(document)) return;
     internal.early_load_token = internal.pending_load_token;
     internal.pending_load_token = 0;
+    if (stylesHoldLoad(document)) return;
     completeLoading(document);
 }
 
@@ -6553,9 +6581,6 @@ fn completeLoading(document: *runtime.Instance) void {
         return;
     };
     traceLoadDelay(document, "load (step 9)");
-    // What was loaded since the parser ended has its part in the page's styles
-    // before the page hears of it.
-    styleAsItLoads(document);
     @import("dom").long_tasks.another(document);
     // Step 9.1: "Update the current document readiness to "complete"."
     updateReadiness(document, ._complete_);
