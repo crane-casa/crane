@@ -66,5 +66,8 @@ fn deepOutOfTheDocument() !void {
 }
 
 test "a change deep in a tree that is out of the document costs what one at its top does, where no select was laid out" {
+    // The audits go up from the node.
+    const no_audit = @import("dom").node_steps.overrideAuditForTest(false);
+    defer no_audit.restore();
     try helpers.onFreshThread(deepOutOfTheDocument);
 }

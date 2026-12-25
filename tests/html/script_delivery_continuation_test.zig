@@ -149,16 +149,16 @@ test "a document has one continuation queued at a time, and another once that ha
     dropped.drop.?(dropped.context);
     dom.document_lifecycle.loadDelayMayHaveEnded(fixture.document);
     try std.testing.expectEqual(@as(usize, 1), fixture.task_count);
-    // One for a blocker that was removed says more than the one that waits.
+    // One for a blocker that was removed says more than the one that waits, and then none is needed for either.
     dom.document_lifecycle.scriptDeliveryDiscarded(fixture.document, true);
     dom.document_lifecycle.scriptDeliveryDiscarded(fixture.document, true);
-    const with_blocker: usize = if (internal.active_parser != null) 2 else 1;
-    try std.testing.expectEqual(with_blocker, fixture.task_count);
+    dom.document_lifecycle.loadDelayMayHaveEnded(fixture.document);
+    try std.testing.expectEqual(@as(usize, 2), fixture.task_count);
     // Another parser's: the one that waits is not of it.
     internal.parser_epoch += 1;
     dom.document_lifecycle.loadDelayMayHaveEnded(fixture.document);
     dom.document_lifecycle.loadDelayMayHaveEnded(fixture.document);
-    try std.testing.expectEqual(with_blocker + 1, fixture.task_count);
+    try std.testing.expectEqual(@as(usize, 3), fixture.task_count);
     // And the end goes on when the script is there.
     while (fixture.task_count > 0) fixture.runFirst();
     try std.testing.expect(internal.parsing_end_waiting_on_scripts);

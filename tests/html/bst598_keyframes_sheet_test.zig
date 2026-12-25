@@ -29,7 +29,7 @@ const counted = [_]struct { what: []const u8, script: []const u8 }{
     .{ .what = "a sheet with keyframes comes", .script = "put('@keyframes fresh { from { top: 0 } } .none { color: red }')" },
     .{ .what = "it goes", .script = "own.remove()" },
     .{ .what = "one with keyframes for an element of its own comes", .script = "put('@keyframes own { from { top: 0 } } .own { animation: own 1s infinite }'); box.innerHTML = '<p class=\"own\">x</p>'; if (box.firstChild.getAnimations().length !== 1) throw new Error('no animation')" },
-    .{ .what = "a style element's text gets others", .script = "const s = document.head.lastChild; s.textContent = '@keyframes other { to { top: 1px } } .none { top: 0 }'" },
+    .{ .what = "a style element's text gets others", .script = "put('@keyframes first { from { top: 0 } }'); readAll(); own.textContent = '@keyframes other { to { top: 1px } } .none { top: 0 }'" },
 };
 
 fn countStyles() !void {
