@@ -18,6 +18,8 @@ test "every advertised testing image MIME type has a working decoder" {
         .{ .essence = "image/x-bmp", .path = "tests/platform/fixtures/image-py-28.bmp" },
         .{ .essence = "image/x-ms-bmp", .path = "tests/platform/fixtures/image-py-28.bmp" },
         .{ .essence = "image/gif", .path = "tests/wpt/images/anim-gr.gif" },
+        .{ .essence = "image/x-icon", .path = "tests/wpt/css/css-ui/support/green.ico" },
+        .{ .essence = "image/vnd.microsoft.icon", .path = "tests/wpt/css/css-ui/support/cursors/woolly-64.cur" },
         .{ .essence = "image/jpeg", .path = "tests/wpt/html/semantics/embedded-content/the-img-element/3.jpg" },
         .{ .essence = "image/webp", .path = "tests/platform/fixtures/webp/lossy.webp" },
         .{ .essence = "image/avif", .path = "tests/platform/fixtures/avif/420.avif" },
