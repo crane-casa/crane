@@ -5,8 +5,14 @@ const std = @import("std");
 const testing = std.testing;
 const smoke = @import("release_smoke");
 
-test "the smoke page is a one-line page whose script logs ran 42" {
-    try testing.expectEqualStrings("data:text/html,<script>console.log(\"ran\", 6*7)</script>", smoke.page);
+test "the smoke page logs ran 42 behind the collection that takes a removed frame's window, and is one argument with no line break" {
+    const line = std.mem.indexOf(u8, smoke.page, "console.log(\"ran\",6*7)").?;
+    const waits = std.mem.indexOf(u8, smoke.page, "while(!taken)").?;
+    const told = std.mem.indexOf(u8, smoke.page, "told.register(f.contentWindow)").?;
+    try testing.expect(told < waits and waits < line);
+    try testing.expect(std.mem.startsWith(u8, smoke.page, "data:text/html,"));
+    // A `#` would end the page, and a `%` begin an escape.
+    try testing.expectEqual(null, std.mem.indexOfAny(u8, smoke.page, "#%\n"));
 }
 
 test "the page ran when its console line is in the output; the banner is the version line" {
