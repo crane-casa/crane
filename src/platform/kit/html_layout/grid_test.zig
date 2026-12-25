@@ -2730,3 +2730,128 @@ test "a grid that is as wide as what is in it and whose items go down its column
         },
     });
 }
+
+test "a field, a box to tick and any other control is as large as its area, as an element is and no picture (CSS Grid 2 6.2)" {
+    // (Chrome 160 and Firefox 162.)
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "a field",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><input t=a style="margin:0;padding:0;border:0;width:auto;height:auto"></div>
+            ,
+            .browser = "g=0,0,400,80 | a=0,0,200,80",
+        },
+        .{
+            .what = "a box to tick",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><input t=a type=checkbox style="margin:0;padding:0;border:0;width:auto;height:auto"></div>
+            ,
+            .browser = "g=0,0,400,80 | a=0,0,200,80",
+        },
+        .{
+            .what = "one of several",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><input t=a type=radio style="margin:0;padding:0;border:0;width:auto;height:auto"></div>
+            ,
+            .browser = "g=0,0,400,80 | a=0,0,200,80",
+        },
+        .{
+            .what = "a slider",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><input t=a type=range style="margin:0;padding:0;border:0;width:auto;height:auto"></div>
+            ,
+            .browser = "g=0,0,400,80 | a=0,0,200,80",
+        },
+        .{
+            .what = "a date",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><input t=a type=date style="margin:0;padding:0;border:0;width:auto;height:auto"></div>
+            ,
+            .browser = "g=0,0,400,80 | a=0,0,200,80",
+        },
+        .{
+            .what = "a file",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><input t=a type=file style="margin:0;padding:0;border:0;width:auto;height:auto"></div>
+            ,
+            .browser = "g=0,0,400,80 | a=0,0,200,80",
+        },
+        .{
+            .what = "a color",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><input t=a type=color style="margin:0;padding:0;border:0;width:auto;height:auto"></div>
+            ,
+            .browser = "g=0,0,400,80 | a=0,0,200,80",
+        },
+        .{
+            .what = "a button",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><input t=a type=button value=B style="margin:0;padding:0;border:0;width:auto;height:auto"></div>
+            ,
+            .browser = "g=0,0,400,80 | a=0,0,200,80",
+        },
+        .{
+            .what = "a text of several lines",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><textarea t=a style="margin:0;padding:0;border:0;width:auto;height:auto"></textarea></div>
+            ,
+            .browser = "g=0,0,400,80 | a=0,0,200,80",
+        },
+        .{
+            .what = "a list of choices",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><select t=a style="margin:0;padding:0;border:0;width:auto;height:auto"></select></div>
+            ,
+            .browser = "g=0,0,400,80 | a=0,0,200,80",
+        },
+        .{
+            .what = "a gauge",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><meter t=a style="margin:0;padding:0;border:0;width:auto;height:auto"></meter></div>
+            ,
+            .browser = "g=0,0,400,80 | a=0,0,200,80",
+        },
+        .{
+            .what = "how far it is",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><progress t=a style="margin:0;padding:0;border:0;width:auto;height:auto"></progress></div>
+            ,
+            .browser = "g=0,0,400,80 | a=0,0,200,80",
+        },
+        .{
+            .what = "a button element",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><button t=a style="margin:0;padding:0;border:0;width:auto;height:auto"></button></div>
+            ,
+            .browser = "g=0,0,400,80 | a=0,0,200,80",
+        },
+        .{
+            .what = "a field beside a higher item",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:1fr 1fr"><input t=a style="margin:0;padding:0;border:0;width:auto;height:auto;min-width:0"><div t=b style="height:50px"></div></div>
+            ,
+            .browser = "g=0,0,400,50 | a=0,0,200,50 | b=200,0,200,50",
+        },
+        .{
+            .what = "... within its largest height, with margins",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:1fr 1fr"><input t=a style="margin:0;padding:0;border:0;width:auto;height:auto;min-width:0;margin:5px 10px;max-height:30px;box-sizing:border-box;padding:3px"><div t=b style="height:50px"></div></div>
+            ,
+            .browser = "g=0,0,400,50 | a=10,5,180,30 | b=200,0,200,50",
+        },
+        .{
+            .what = "a field at the start of its area, within its least width",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><input t=a style="margin:0;padding:0;border:0;width:auto;height:auto;justify-self:start;min-width:90px;width:0"></div>
+            ,
+            .browser = "g=0,0,400,80 | a=0,0,90,80",
+        },
+        .{
+            .what = "a text of several lines there",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><textarea t=a style="margin:0;padding:0;border:0;width:auto;height:auto;justify-self:start;min-width:90px;width:0"></textarea></div>
+            ,
+            .browser = "g=0,0,400,80 | a=0,0,90,80",
+        },
+    });
+}
