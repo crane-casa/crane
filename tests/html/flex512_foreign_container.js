@@ -16,3 +16,15 @@ globalThis.foreignContainer = () => {
   said.push(width());
   return said.join(' ');
 };
+// A drawing in a size container is asked what it shows before the change of its own style is read, where something in no container changed too: it is as wide as
+// that says all the same. (A rule's change, which only the style tells of: an attribute has the drawing's box made again.)
+globalThis.drawingInContainer = () => {
+  document.body.innerHTML = `<style>#drawing { display: block; width: 200px; height: 50px }</style><div style="container-type: inline-size; width: 400px"><svg id=drawing>
+    <foreignObject id=shown width=100 height=50></foreignObject></svg></div><p id=beside style="height: 10px; margin: 0"></p>`;
+  const width = () => drawing.getBoundingClientRect().width;
+  const said = [width()];
+  beside.style.height = '20px';
+  document.querySelector('style').sheet.cssRules[0].style.width = '300px';
+  said.push(width());
+  return said.join(' ');
+};

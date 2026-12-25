@@ -1327,8 +1327,9 @@ const HeardOf = struct {
         var at = foreign_object;
         while (true) {
             if (element_data.ofNode(at)) |data| counts.boxReads(data.name);
-            if (element_style.existingOfNode(at)) |state| state.layout.answered(.{});
+            // (That has a box, and is asked for its style apart: a change of it that the layout has not read yet is still to be read.)
             if (at == svg) return;
+            if (element_style.existingOfNode(at)) |state| state.layout.answered(.{});
             at = at.parent_node orelse return;
         }
     }
