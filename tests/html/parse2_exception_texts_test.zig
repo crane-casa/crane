@@ -7,6 +7,7 @@ const testing = std.testing;
 const browser_mod = @import("browser");
 const loop_settle = @import("loop_settle.zig");
 const helpers = @import("edges_node_holders_helpers.zig");
+const give_up = @import("give_up");
 
 /// A call, and what it throws.
 const Row = struct { []const u8, []const u8 };
@@ -158,6 +159,60 @@ const rows_of_opaque = [_]Row{
     .{ "sessionStorage", "SecurityError: Failed to read the 'sessionStorage' property from 'Window': A document of an opaque origin has no storage." },
 };
 
+/// A module that cannot be had: a page's import(), what a module of the page imports, and a worker's import(). The address stands whole behind
+/// Chrome's words: programs take it from there to ask again.
+const rows_of_modules = [_]Row{
+    .{ "import('/none.js?a=1')", "TypeError: Failed to fetch dynamically imported module: https://parse2-texts.test/none.js?a=1" },
+    .{ "import('none')", "TypeError: Failed to resolve module specifier 'none'. A relative one starts with '/', './' or '../'." },
+    .{ "import('https://[')", "TypeError: Failed to resolve module specifier 'https://['." },
+    .{ "import('/none.js', { with: { type: 'x' } })", "TypeError: 'x' is not a type of module that can be imported here." },
+    .{ "ofModule(\"import 'none';\")", "TypeError: Failed to resolve module specifier 'none'. A relative one starts with '/', './' or '../'." },
+    .{ "ofModule(\"import '/none.js' with { type: 'x' };\")", "TypeError: 'x' is not a type of module that can be imported here." },
+    .{ "ofWorker(\"import('https://parse2-texts.test/none.js')\")", "TypeError: Failed to fetch dynamically imported module: https://parse2-texts.test/none.js" },
+    .{ "ofWorker(\"import('none')\")", "TypeError: Failed to resolve module specifier 'none'. A relative one starts with '/', './' or '../'." },
+    .{ "ofWorker(\"import('https://parse2-texts.test/none.css', { with: { type: 'css' } })\")", "TypeError: 'css' is not a type of module that can be imported here." },
+};
+
+const ask_modules =
+    \\globalThis.answers = [];
+    \\// One after another: the report of a module's error is the window's.
+    \\let last = Promise.resolve();
+    \\globalThis.ask = (index, f) => { last = last.then(f).then(() => 'no exception', (e) => e.name + ': ' + e.message).then((said) => answers[index] = said); };
+    \\globalThis.ofModule = (source) => new Promise((_, fail) => { addEventListener('error', (e) => fail(e.error), { once: true }); document.body.append(Object.assign(document.createElement('script'), { type: 'module', textContent: source })); });
+    \\globalThis.ofWorker = (source) => new Promise((_, fail) => { new Worker(URL.createObjectURL(new Blob([source + '.catch((e) => postMessage([e.name, e.message]))']))).onmessage = (e) => fail({ name: e.data[0], message: e.data[1] }); });
+;
+
+fn textsOfModules() !void {
+    const url = "https://parse2-texts.test/page";
+    const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "" });
+    defer browser.deinit();
+    try browser.navigateWithOptions(url, .window, .{ .skip_load = true });
+    const page = browser.current_context orelse return error.NoPage;
+    try page.loadHTML("<!doctype html><body></body>", .{ .base_url = url });
+    try loop_settle.settle(browser);
+    try page.runScript(ask_modules);
+    var wrong: usize = 0;
+    for (rows_of_modules, 0..) |row, index| {
+        const source = try std.fmt.allocPrint(testing.allocator, "ask({d}, () => {s});", .{ index, row[0] });
+        defer testing.allocator.free(source);
+        try page.runScript(source);
+        const answer = try std.fmt.allocPrint(testing.allocator, "answers[{d}] ?? ''", .{index});
+        defer testing.allocator.free(answer);
+        const waiting = give_up.Deadline.default();
+        const said = while (true) {
+            const said = try page.evaluateScriptToString(answer, testing.allocator);
+            if (said.len != 0 or waiting.expired()) break said;
+            testing.allocator.free(said);
+            _ = try browser.runEventLoopBlocking(20);
+        };
+        defer testing.allocator.free(said);
+        if (std.mem.eql(u8, row[1], said)) continue;
+        wrong += 1;
+        std.debug.print("{s}\n   wanted {s}\n   got    {s}\n", .{ row[0], row[1], said });
+    }
+    try testing.expectEqual(0, wrong);
+}
+
 fn expectRows(comptime url: []const u8, comptime expected: []const Row) !void {
     const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "" });
     defer browser.deinit();
@@ -192,4 +247,8 @@ test "parse2_exception_texts: an exception of the platform says which member fai
 
 test "parse2_exception_texts: a document of an opaque origin says why it has no storage" {
     try helpers.onFreshThread(textsOfOpaque);
+}
+
+test "parse2_exception_texts: a module that cannot be had says which one" {
+    try helpers.onFreshThread(textsOfModules);
 }
