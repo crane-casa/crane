@@ -741,7 +741,16 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
         return allocator.alloc(*runtime.Instance, 0);
     } else {
         const browser = shownDocument(document, .place) orelse return allocator.alloc(*runtime.Instance, 0);
-        const nodes = try platform.hitTest(browser, dom.layout_source.nodeId(document), .{ .x = x, .y = y }, targets, allocator);
+        const nodes = nodes: {
+            const id = dom.layout_source.nodeId(document);
+            // The layout asks for the round corners of each box at the point (GitHub #1199), which are in its element's style: one reader for all of them
+            // looks once at what the styles depend on. A layout that is to be made first has a reader of its own.
+            var reader: dom.style.engine.TreeStyleReader = .init(allocator);
+            defer reader.deinit();
+            const scope: ?dom.style.engine.ReadScope = if (platform.currentLayout(browser, id) != 0) reader.open(document) else null;
+            defer if (scope) |open| open.close();
+            break :nodes try platform.hitTest(browser, id, .{ .x = x, .y = y }, targets, allocator);
+        };
         defer allocator.free(nodes);
         var out: std.ArrayList(*runtime.Instance) = .empty;
         errdefer out.deinit(allocator);

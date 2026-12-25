@@ -79,23 +79,13 @@ fn fullscreenAnElement(element: *Instance, document: *Instance) !void {
     // immediately given element", "add to the top layer given element".
     const state = (try layer.ofDocument(document, true)) orelse return error.NotSupported;
     _ = try state.addFullscreen(element);
-    displayMoved(document);
-}
-
-/// `document` shows an element fullscreen, or no longer: `display-mode` has
-/// another answer in the tab's media queries (Media Queries 5 section 4.9), and
-/// the rules behind them another part in its styles.
-fn displayMoved(document: *Instance) void {
-    const window = dom.global_settings.liveGlobalOf(document.ctx) orelse return;
-    const bc = dom.browser_state.browsingContextOf(window) orelse return;
-    bc.getTop().layoutInputsMoved();
 }
 
 /// "Unfullscreen an element": unset its fullscreen, iframe fullscreen and
 /// keyboard lock flags, and remove it from the top layer immediately.
 fn unfullscreenElement(element: *Instance) void {
     const state = (layer.ofElement(element, false) catch null) orelse return;
-    if (state.removeFullscreen(element)) if (interfaces.Node.get_ownerDocument(element) catch null) |document| displayMoved(document);
+    _ = state.removeFullscreen(element);
 }
 
 /// "Unfullscreen a document": unfullscreen every element within its top
@@ -103,7 +93,6 @@ fn unfullscreenElement(element: *Instance) void {
 fn unfullscreenDocument(document: *Instance) void {
     const state = (layer.ofDocument(document, false) catch null) orelse return;
     while (state.fullscreenElement()) |element| _ = state.removeFullscreen(element);
-    displayMoved(document);
 }
 
 /// "Fully exit fullscreen" a document.

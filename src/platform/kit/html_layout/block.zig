@@ -1255,7 +1255,7 @@ pub const Midway = struct {
         }
         try tree.setContentShift(ctx.allocator, index, shift);
         if (no_baseline) box.baseline = std.math.nan(f64);
-        const ends: box_tree.ContentEnd = .{ .all = content_end, .lines = level.lines_end orelse content_end };
+        const ends: box_tree.ContentEnd = .{ .all = content_end, .lines = level.lines_end orelse content_end, .cut = style.line_clamp != 0 and level.cutOff(index) != null };
         try tree.setContentEnd(ctx.allocator, index, if (box.replaced == .no and content_end > content_height) ends else null);
         box.height = content_height + frame_v;
         if (style_mod.isScrollContainer(style) and box.replaced == .no and !std.math.isNan(box.baseline)) box.baseline = onItself(box, box.baseline);

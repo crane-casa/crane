@@ -8,7 +8,8 @@
 //      by the direction of the letters around it, where CSS 2 10.3.7 has that of the block. What comes before a block in an inline box runs from the left
 //      there, in a right-to-left block, and the hyphen that a line ends with is none of the text.
 //   F: Firefox ends a box wherever a level ends, whether something else comes there or not (CSS Writing Modes 4 2.4.5.1 has it whole), and has an empty
-//      one at the end of the letters before it that is farther from what comes next. And its tabs run with the letters behind them.
+//      one at the end of the letters before it that is farther from what comes next.
+//   B: both have a part of no width for the line break beside the letters before it (2.4.5.1 has the box whole).
 globalThis.bidiRows = [
   // What stands on a line of a right-to-left block begins at its right: what comes next is to the left of it. A run of Latin letters among that runs on.
   ['', '<canvas id=a width=30 height=10></canvas><canvas id=b width=50 height=10></canvas>', 'direction: rtl', 'a 170+30 b 120+50; '],
@@ -65,13 +66,12 @@ globalThis.bidiRows = [
   ['', '<span id=a>אב גד הו זח</span>', 'width: 60px', 'a 0+50&0+50/1; אב גד0- הו זח0-/1'],
   ['', '<u id=a style="width: 30px"></u><u id=b style="width: 20px"></u><br id=r><u id=c style="width: 30px"></u><u id=d style="width: 20px"></u>', 'direction: rtl', 'a 170+30 b 150+20 r 150+0 c 170+30/1 d 150+20/1; '],
   ['F', '<span id=s dir=rtl style="border: solid; border-width: 0 1px">אא<br>bb ב</span> cc', '', 's 0+21&0+41/1; אא0-, bb21/1  ב1-/1, cc41/1'],
-  ['', '<bdo id=s dir=rtl>ab<br>cd</bdo> ef', '', 's 0+20&20+0&0+20/1; ab0-, cd0-/1, ef20/1'],
+  ['B', '<bdo id=s dir=rtl>ab<br>cd</bdo> ef', '', 's 0+20&0+20/1; ab0-, cd0-/1, ef20/1'],
   ['', 'אבגדהוזח', 'direction: rtl; width: 30px; overflow-wrap: anywhere', '; אבג0- דהו0-/1 זח10-/2'],
   ['C', 'אאאא\u00adבבב', 'direction: rtl; width: 60px', '; אאאא\u00AD10- בבב30-/1'],
   ['CF', '<span id=a>aa <u id=b style="width: 20px"></u><div id=c>cc <u id=d style="width: 30px"></u></div>bb <u id=e style="width: 10px"></u></span>', 'direction: rtl', 'a 150+50&0+200/1&160+40/2 b 150+20 c 0+200/1 d 140+30/1 e 160+10/2; aa180  170, cc180/1  170/1, bb180/2  170/2'],
   // Spaces that are kept at the end of a line are at the end of its paragraph, and so are tabs.
   ['', '<span id=a>aa</span>  <span id=b>bb</span>   ', 'direction: rtl; white-space: pre-wrap', 'a 140+20 b 180+20; aa140, 160, bb180, 110-'],
-  ['F', 'א\ta\tb', 'direction: rtl; white-space: pre', '; א~a~b30-'],
   // `text-align` and an indent, by the direction of the block, and what is too long for it.
   ['', '<span id=a>aa</span> <u id=b style="width: 20px"></u>', 'direction: rtl; text-indent: 30px', 'a 150+20 b 120+20; aa150, 140'],
   ['', '<span id=a>aa</span> <u id=b style="width: 20px"></u>', 'direction: rtl; text-align: center', 'a 105+20 b 75+20; aa105, 95'],

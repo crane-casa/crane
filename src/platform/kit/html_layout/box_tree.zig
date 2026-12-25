@@ -194,7 +194,13 @@ pub const Cache = struct {
 /// How far down the content of a box goes in the flow, from its content box's
 /// top: all of it, the margins that end it too, and its last line, which none
 /// of the blocks in its inline boxes is.
-pub const ContentEnd = struct { all: f64, lines: f64 };
+pub const ContentEnd = struct {
+    all: f64,
+    lines: f64,
+    /// It is a line-clamp container that cuts off some: that is what it can be
+    /// scrolled to, the last margin with it, whether it scrolls or not.
+    cut: bool = false,
+};
 
 pub const Flags = packed struct(u16) {
     /// Laid out at least once: `cache` holds what it was laid out in.
