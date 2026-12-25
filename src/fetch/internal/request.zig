@@ -767,6 +767,11 @@ pub const InternalRequest = struct {
     /// 157 does (Blink `RequestContextType::FAVICON` / `InspectorPageAgent`).
     is_favicon: bool = false,
 
+    /// The request of an EventSource (HTML 9.2.2): what CDP's Network domain
+    /// calls it, and so what clients leave out when they wait for a page to
+    /// have nothing left to load - it stays open.
+    is_event_source: bool = false,
+
     /// Fetch "fetch" step 12 appended this request's `Accept` (its value is
     /// the user agent's default for the destination), and step 13 its
     /// `Accept-Language`. Chrome sends a default it adds in another place
@@ -1321,6 +1326,7 @@ pub const InternalRequest = struct {
             .document_resources = self.document_resources,
             .link_preload = self.link_preload,
             .is_favicon = self.is_favicon,
+            .is_event_source = self.is_event_source,
             .speculative_preload = self.speculative_preload,
             .integrity_violation_reporter = self.integrity_violation_reporter,
             .coep_violation_reporter = self.coep_violation_reporter,

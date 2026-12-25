@@ -155,7 +155,7 @@ fn sendObserved(allocator: Allocator, job: *FetchJob, needed: FetchJob.NetworkSt
             .@"continue" => |overrides| job.overrideNetworkRequest(overrides) catch return NetworkError.OutOfMemory,
             .auth => {},
             .fulfill => |f| return network.observer.fulfilledResponse(allocator, job.request.currentUrl(), f) catch NetworkError.OutOfMemory,
-            .fail => |reason| return reason.networkError(),
+            .fail => |reason| return job.failedByClient(reason),
         }
         chain += 1;
     }
@@ -205,7 +205,7 @@ fn sendObserved(allocator: Allocator, job: *FetchJob, needed: FetchJob.NetworkSt
         },
         .fail => |reason| {
             if (answer) |*response| response.deinit() else |_| {}
-            return reason.networkError();
+            return job.failedByClient(reason);
         },
     }
 }

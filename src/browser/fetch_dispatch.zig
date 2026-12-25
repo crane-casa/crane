@@ -53,6 +53,7 @@ pub const FetchDispatch = struct {
         if (l.response_head_received != null) o.response_head_received = responseHeadReceived;
         if (l.response_received != null) o.response_received = responseReceived;
         if (l.data_received != null) o.data_received = dataReceived;
+        if (l.event_source_message != null) o.event_source_message = eventSourceMessage;
         if (l.intercept_request != null) o.intercept_request = interceptRequest;
         if (l.intercept_response != null) o.intercept_response = interceptResponse;
         if (l.intercept_auth != null) o.intercept_auth = interceptAuth;
@@ -150,6 +151,12 @@ pub const FetchDispatch = struct {
         const l = of(context).listener orelse return;
         const call = l.data_received orelse return;
         call(l.context, request, bytes);
+    }
+
+    fn eventSourceMessage(context: *anyopaque, request: *const InternalRequest, message: *const network.observer.EventSourceMessage) void {
+        const l = of(context).listener orelse return;
+        const call = l.event_source_message orelse return;
+        call(l.context, request, message);
     }
 
     fn interceptRequest(context: *anyopaque, request: *const InternalRequest, network_request: *const network.NetworkRequest, interception: network.observer.Interception) bool {

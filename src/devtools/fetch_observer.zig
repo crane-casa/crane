@@ -195,6 +195,7 @@ pub fn observerFor(side: *BrowserSide) observer.Observer {
         .response_head_received = responseHeadReceived,
         .response_received = responseReceived,
         .data_received = dataReceived,
+        .event_source_message = eventSourceMessage,
         .loading_finished = loadingFinished,
         .loading_failed = loadingFailed,
         .intercept_request = fetch_interception.interceptRequest,
@@ -636,6 +637,18 @@ fn dataReceived(context: *anyopaque, request: *const InternalRequest, bytes: []c
             .dataLength = @intCast(bytes.len),
             .encodedDataLength = 0,
         });
+    }
+}
+
+/// Network.eventSourceMessageReceived, for each message of a page's
+/// EventSource, whose Window stands: the connection's request may be over.
+fn eventSourceMessage(context: *anyopaque, request: *const InternalRequest, message: *const observer.EventSourceMessage) void {
+    const side = sideOf(context) orelse return;
+    const who = attribute(side, request) orelse return;
+    var buffer: [16]*PageSession = undefined;
+    var id_buffer: [48]u8 = undefined;
+    for (sessionsWith(side, who.tab, "Network", &buffer)) |s| {
+        s.emit(N.eventSourceMessageReceived, events.messageReceived(requestIdText(s, message.request_id, &id_buffer), message));
     }
 }
 

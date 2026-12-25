@@ -158,6 +158,7 @@ pub fn observerFor(relay: *WorkerRelay) observer.Observer {
         .response_head_received = responseHeadReceived,
         .response_received = responseReceived,
         .data_received = dataReceived,
+        .event_source_message = eventSourceMessage,
         .loading_finished = loadingFinished,
         .loading_failed = loadingFailed,
         .bypass_cache = bypassCache,
@@ -490,6 +491,15 @@ fn dataReceived(context: *anyopaque, request: *const InternalRequest, bytes: []c
             .encodedDataLength = 0,
         });
     }
+}
+
+/// Network.eventSourceMessageReceived, for each message of the worker's
+/// EventSource.
+fn eventSourceMessage(context: *anyopaque, _: *const InternalRequest, message: *const observer.EventSourceMessage) void {
+    const relay = relayOf(context);
+    var buffer: [16]*WorkerSession = undefined;
+    var id_buffer: [48]u8 = undefined;
+    for (sessionsOn(relay, &buffer)) |s| s.emit(N.eventSourceMessageReceived, events.messageReceived(requestIdText(relay, message.request_id, &id_buffer), message));
 }
 
 fn loadingFinished(context: *anyopaque, request: *const InternalRequest, encoded_length: u64) void {

@@ -664,6 +664,13 @@ pub const AsyncFetch = struct {
         }
     }
 
+    /// What the fetch's observer calls its request (Observer.
+    /// will_send_request, which was asked as the fetch began); 0 for one that it
+    /// does not name.
+    pub fn observedId(self: *const AsyncFetch) u64 {
+        return self.job.request.request_id;
+    }
+
     /// Hand the waiting request to the network now: the observer hears
     /// what is sent (Network.requestWillBeSentExtraInfo), and the transfer
     /// starts.
@@ -805,7 +812,7 @@ pub const AsyncFetch = struct {
                 };
                 self.advance(self.job.resumeNetwork(response));
             },
-            .fail => |reason| self.advance(self.job.resumeNetwork(reason.networkError())),
+            .fail => |reason| self.advance(self.job.resumeNetwork(self.job.failedByClient(reason))),
         }
     }
 
@@ -858,7 +865,7 @@ pub const AsyncFetch = struct {
                 };
                 self.advance(self.job.resumeNetwork(response));
             },
-            .fail => |reason| self.advance(self.job.resumeNetwork(reason.networkError())),
+            .fail => |reason| self.advance(self.job.resumeNetwork(self.job.failedByClient(reason))),
             .@"continue", .auth => unreachable, // kept the body above
         }
     }

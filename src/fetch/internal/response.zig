@@ -460,6 +460,13 @@ pub const NetError = enum(u8) {
     blocked_by_orb,
     /// The host refused the request (Observer.refuses_request).
     blocked_by_client,
+    /// A client that held the request failed it (Observer.FailReason) for what
+    /// the network never says itself.
+    blocked_by_response,
+    access_denied,
+    connection_closed,
+    connection_aborted,
+    connection_failed,
 
     /// The reason of a network failure the backend reports (Chromium's
     /// MapSystemError: ENETUNREACH is ERR_INTERNET_DISCONNECTED, EHOSTUNREACH
@@ -515,6 +522,11 @@ pub const NetError = enum(u8) {
             .invalid_chunked_encoding => "net::ERR_INVALID_CHUNKED_ENCODING",
             .blocked_by_orb => "net::ERR_BLOCKED_BY_ORB",
             .blocked_by_client => "net::ERR_BLOCKED_BY_CLIENT",
+            .blocked_by_response => "net::ERR_BLOCKED_BY_RESPONSE",
+            .access_denied => "net::ERR_ACCESS_DENIED",
+            .connection_closed => "net::ERR_CONNECTION_CLOSED",
+            .connection_aborted => "net::ERR_CONNECTION_ABORTED",
+            .connection_failed => "net::ERR_CONNECTION_FAILED",
         };
     }
 };

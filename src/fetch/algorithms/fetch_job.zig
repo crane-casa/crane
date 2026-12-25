@@ -171,6 +171,9 @@ pub const FetchJob = struct {
     /// (`retryEmptyResponse`). 0: not told (an observer's answer, a request
     /// never sent).
     network_requests_sent: u32 = 0,
+    /// Why the client that held the waiting request, or its answer, failed it
+    /// (`failedByClient`), until the failure is read.
+    client_failure: ?internal_response.NetError = null,
     /// HTTP-network-or-cache fetch's use of the HTTP cache while the network
     /// answers `network_request` (steps 11.3-11.5 run on the answer).
     cache_transaction: ?cache_transaction.Transaction = null,
@@ -738,8 +741,7 @@ pub const FetchJob = struct {
     /// (network/observer.zig, on the Browser's thread only). Asked again at
     /// every hook call; never kept.
     pub fn observer(self: *const FetchJob) ?*const network.observer.Observer {
-        if (self.agent_observer) |slot| if (slot.*) |*o| return o;
-        return network.observer.of(self.request);
+        return network.observer.forAgent(self.request, self.agent_observer);
     }
 
     fn observeWillSend(self: *FetchJob) void {
@@ -769,6 +771,16 @@ pub const FetchJob = struct {
         }
         if (o.response_received) |received| received(o.context, self.request, response);
         self.observed_handover = true;
+        // A 204 or 205 brings no document (HTML "attempt to create navigation
+        // params by fetching" step 27): the navigation is over, and Chrome's
+        // client hears that it was given up, not that it finished
+        // (NavigationRequest::OnRequestFailedInternal, net::ERR_ABORTED). One
+        // that waits for the page a link leads to waits no longer.
+        if (self.request.mode == .navigate and (response.status == 204 or response.status == 205)) {
+            self.observed_end = true;
+            if (o.loading_failed) |failed| failed(o.context, self.request, internal_response.NetError.aborted.text(), true);
+            return;
+        }
         if (!bodyArriving(response)) {
             // A body whole at its handover (scheme fetch's, the HTTP cache's,
             // the blocking driver's, a fulfilled one): its bytes, unless the
@@ -917,6 +929,15 @@ pub const FetchJob = struct {
         self.network_requests_sent = count;
     }
 
+    /// The client that held the waiting request, or its answer, fails it for
+    /// `reason` (CDP's Fetch.failRequest): what the driver then hands to
+    /// `resumeNetwork`. It is no failure of the network's: no other proxy is
+    /// asked, and the request goes out no second time.
+    pub fn failedByClient(self: *FetchJob, reason: network.observer.FailReason) NetworkError {
+        self.client_failure = reason.netError();
+        return reason.networkError();
+    }
+
     /// Carry on from the network's answer to the request the last `.network`
     /// step asked for.
     pub fn resumeNetwork(self: *FetchJob, result: NetworkError!NetworkResponse) FetchError!Step {
@@ -928,7 +949,7 @@ pub const FetchJob = struct {
         // connection that closed with no response byte: the request once
         // more, on a new connection, when the browsers' majority would
         // (retryEmptyResponse).
-        if (result) |_| {} else |err| {
+        if (result) |_| {} else |err| if (self.client_failure == null) {
             if (self.fallBackToNextProxy(err) or self.retryEmptyResponse(err, requests_sent)) {
                 return .{ .network = .{ .request = &self.network_request.? } };
             }
@@ -1958,7 +1979,8 @@ pub const FetchJob = struct {
 
     fn transportFailed(self: *FetchJob, err: NetworkError) FetchError!Step {
         const response = try networkError(self.allocator);
-        response.net_error = internal_response.NetError.fromNetwork(err);
+        response.net_error = self.client_failure orelse .fromNetwork(err);
+        self.client_failure = null;
         if (self.network_request_is_preflight) {
             self.observePreflightEnd(.{ .failed = .{ .text = response.net_error.text() } });
         } else response.network_error_cause = .transport;
