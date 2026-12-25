@@ -445,14 +445,15 @@ test "what was parsed for a script that never comes, or that comes otherwise, is
     const script = try libraryThen(60_000, "ran('large \u{e9}');");
     defer testing.allocator.free(script);
     const add = "const s = document.createElement('script'); s.src = '/large.js'; ";
-    const Case = struct { what: []const u8, first: []const u8, says: []const u8, begun: u32 };
+    // `first`: what the script does that the parser waits for; `above`: and what the page above does before that.
+    const Case = struct { what: []const u8, first: []const u8, above: []const u8 = "", says: []const u8, begun: u32 };
     const cases = [_]Case{
         .{ .what = "it never comes", .first = "document.write('<plaintext>');", .says = "", .begun = 1 },
         .{ .what = "it comes in another encoding", .first = "document.write('<plaintext>'); " ++ add ++ "s.charset = 'windows-1252'; document.head.append(s);", .says = "large \u{c3}\u{a9}", .begun = 2 },
         .{ .what = "with an integrity that it has not", .first = "document.write('<plaintext>'); " ++ add ++ "s.integrity = 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='; document.head.append(s);", .says = "", .begun = 1 },
         .{ .what = "as a module", .first = "document.write('<plaintext>'); " ++ add ++ "s.type = 'module'; document.head.append(s);", .says = "large \u{e9}", .begun = 1 },
         .{ .what = "the frame goes", .first = "frameElement.remove();", .says = "gone", .begun = 1 },
-        .{ .what = "the document is opened again", .first = "setTimeout(() => { const s = seen, r = ran; document.open(); document.write('<p>x'); document.close(); globalThis.seen = s; globalThis.ran = r; });", .says = "large \u{e9}", .begun = 1 },
+        .{ .what = "the document is opened again", .first = "ran('first');", .above = "const d = frames[0].document; d.open(); d.write('<p>x</p>'); d.close();", .says = "", .begun = 1 },
     };
     for (cases) |case| for ([_]bool{ false, true }) |held| {
         errdefer std.debug.print("{s}, {s}\n", .{ case.what, if (held) "while it is being parsed" else "once it has been" });
@@ -472,6 +473,7 @@ test "what was parsed for a script that never comes, or that comes otherwise, is
         try page.browser.current_context.?.runScript("const f = document.createElement('iframe'); f.src = '/frame.html'; document.body.append(f);");
         try waiting.turnUntilHandedOver(1);
         if (!held) try waiting.turnUntilEnded();
+        if (case.above.len != 0) try page.browser.current_context.?.runScript(case.above);
         page.server.release("/first.js");
         if (held) {
             // As far as the page goes while the parse is held.

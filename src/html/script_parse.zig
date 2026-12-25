@@ -18,6 +18,7 @@
 //! What it costs: V8 keeps a copy of the text for as long as it parses, and the text is needed after that, where V8 has found an error or where the script is
 //! made: twice the text while a parse runs, once until the script has run, nothing then (`script_element.State.takeSource`).
 const std = @import("std");
+const dom = @import("dom");
 const engine = @import("engine");
 const fetch = @import("fetch");
 const runtime = @import("runtime");
@@ -61,6 +62,7 @@ pub const Ahead = struct {
     realm: runtime.Context,
     /// The document that keeps the response: compared, never read.
     document: *runtime.Instance,
+    document_generation: u64,
     /// The response, a reference.
     entry: *Entry,
     /// What it was decoded with.
@@ -68,14 +70,14 @@ pub const Ahead = struct {
     parse: Parse,
     /// The parse has ended.
     ended: bool = false,
-    /// The element's fetch that waits for that.
+    /// The element's fetch, once it has begun.
     taker: ?Taker = null,
 
     pub const Taker = struct {
         /// Where it has this: null again once this has gone.
         place: *?*Ahead,
         context: *anyopaque,
-        /// The parse has ended: it takes it (`take`).
+        /// The parse has ended.
         steps: *const fn (context: *anyopaque) void,
     };
 
@@ -90,6 +92,7 @@ pub const Ahead = struct {
             .allocator = allocator,
             .realm = realm,
             .document = document,
+            .document_generation = runtime.SlabAllocator.generationOf(document),
             .entry = entry,
             .encoding = encoding,
             .parse = Parse.begin(realm, text, .{ .context = self, .steps = parseEnded }) orelse return allocator.destroy(self),
@@ -108,25 +111,19 @@ pub const Ahead = struct {
         return @ptrCast(realm.objects(.scripts_parsed_ahead).items);
     }
 
-    fn bytes(self: *const Ahead) []const u8 {
-        const response = self.entry.response orelse return "";
-        return if (response.body) |body| body.getBytes() else "";
+    /// One of `document` that no element's fetch has.
+    fn isFree(self: *const Ahead, document: *runtime.Instance) bool {
+        return self.taker == null and self.document == document and self.document_generation == runtime.SlabAllocator.generationOf(document);
     }
 
-    /// The parse of a script of `document` whose response is `response`, decoded with `encoding`, if there is one that no fetch has: that of the same bytes, whoever
-    /// fetched them, is one of the same text.
-    pub fn of(document: *runtime.Instance, response: []const u8, encoding: Encoding) ?*Ahead {
-        for (in(document.ctx)) |self| {
-            if (self.document != document or self.taker != null or self.encoding != encoding) continue;
-            if (std.mem.eql(u8, self.bytes(), response)) return self;
-        }
-        return null;
-    }
-
-    /// `taker` waits for the parse, which has not ended.
-    pub fn give(self: *Ahead, taker: Taker) void {
-        self.taker = taker;
-        taker.place.* = self;
+    /// The fetch of a script element of `document` has begun: `taker` has the parse of the response that it took from the document's preloaded resources, if there
+    /// is one, whether it has ended or not.
+    pub fn giveTo(document: *runtime.Instance, taker: Taker) void {
+        for (in(document.ctx)) |self| if (self.isFree(document) and !isPreloaded(document, self.entry)) {
+            self.taker = taker;
+            taker.place.* = self;
+            return;
+        };
     }
 
     /// The parse is the caller's from here, and this is gone.
@@ -150,7 +147,7 @@ pub const Ahead = struct {
         while (index < in(document.ctx).len) {
             const self = in(document.ctx)[index];
             // (Another one comes to its place: the list has no order.)
-            if (self.document == document and self.taker == null) self.drop() else index += 1;
+            if (self.isFree(document)) self.drop() else index += 1;
         }
     }
 
@@ -159,3 +156,10 @@ pub const Ahead = struct {
         while (in(realm).len != 0) in(realm)[0].drop();
     }
 };
+
+/// Whether `entry` is one of `document`'s preloaded resources: no element has come for it, and one may.
+pub fn isPreloaded(document: *runtime.Instance, entry: *const Entry) bool {
+    const resources = dom.document_resources.of(document) orelse return false;
+    for (resources.preloads.items) |item| if (item.entry == entry) return true;
+    return false;
+}

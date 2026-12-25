@@ -605,6 +605,7 @@ pub const DocumentParser = struct {
         // HTML "abort a parser" step 4: "Stop the speculative HTML parser for
         // this HTML parser."
         self.stopSpeculation();
+        @import("script_parse.zig").Ahead.dropLeft(self.document);
         // HTML "abort a document": any further data received from the
         // network is discarded - the body's transfer stops.
         self.releaseNetworkInput();
