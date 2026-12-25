@@ -16,6 +16,7 @@ const Session = @import("session.zig").Session;
 const tools = @import("tools.zig");
 const paths = @import("paths.zig");
 const url_policy = @import("url_policy.zig");
+const Watcher = @import("watcher.zig").Watcher;
 const outbound = @import("../outbound.zig");
 const platform = @import("platform");
 
@@ -129,6 +130,9 @@ pub const McpServer = struct {
     roots_timeout_ms: i64 = protocol.roots_timeout_ms,
     /// Options.clock.
     clock: TickClock = .{},
+    /// The server's one lock, and who brings the session up to date between
+    /// two messages.
+    watcher: Watcher,
 
     pub fn create(allocator: Allocator, devtools: *DevtoolsServer) !*McpServer {
         return createWith(allocator, devtools, .{});
@@ -195,14 +199,18 @@ pub const McpServer = struct {
                 .info = .{ .name = server_name, .version = server_version },
                 .roots = .{ .context = session, .set = setClientRoots },
             },
+            .watcher = .{ .session = session, .link = link },
         };
         self.protocol.handler.tools_json = self.tools_json;
         self.roots_timeout_ms = options.roots_timeout_ms;
         self.clock = options.clock;
+        try self.watcher.start();
         return self;
     }
 
+    /// No message is being handled, and none comes.
     pub fn destroy(self: *McpServer) void {
+        self.watcher.stop();
         self.session.destroy();
         self.link.close();
         self.allocator.free(self.tools_json);
@@ -211,6 +219,8 @@ pub const McpServer = struct {
 
     /// Answer one message; the answer (null: none) lives in `arena`.
     pub fn handle(self: *McpServer, arena: Allocator, message: []const u8) !?[]u8 {
+        self.watcher.acquire();
+        defer self.watcher.release();
         return self.protocol.handle(arena, message);
     }
 

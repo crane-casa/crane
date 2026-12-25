@@ -789,6 +789,12 @@ pub const Session = struct {
         try self.client.post("Runtime.runIfWaitingForDebugger", "{}", worker_session);
     }
 
+    /// Everything that the pages have said so far is recorded, and each new one is set up.
+    pub fn catchUp(self: *Session) !void {
+        _ = try self.client.pump(0);
+        try self.initPages();
+    }
+
     fn onEvent(context: *anyopaque, method: []const u8, params: std.json.Value, session_id: []const u8) void {
         const self: *Session = @ptrCast(@alignCast(context));
         self.event(method, params, session_id) catch |err| log.warn("mcp: event {s}: {t}", .{ method, err });

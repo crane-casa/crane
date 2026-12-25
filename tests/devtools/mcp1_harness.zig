@@ -74,7 +74,11 @@ pub const Harness = struct {
     /// between two calls).
     pub fn settle(self: *Harness, ms: u32) !void {
         var waited: u32 = 0;
-        while (waited < ms) : (waited += 10) _ = try self.mcp_server.session.client.pump(10 * std.time.ns_per_ms);
+        while (waited < ms) : (waited += 10) {
+            self.mcp_server.watcher.acquire();
+            defer self.mcp_server.watcher.release();
+            _ = try self.mcp_server.session.client.pump(10 * std.time.ns_per_ms);
+        }
     }
 
     /// Evaluate `expression` in the first page's main world over the MCP
@@ -83,6 +87,8 @@ pub const Harness = struct {
     /// opens stays open), at a point the test orders after the last call
     /// rather than at a wall-clock delay that bets the call's waits are over.
     pub fn evaluateBetweenCalls(self: *Harness, expression: []const u8) !void {
+        self.mcp_server.watcher.acquire();
+        defer self.mcp_server.watcher.release();
         const session = self.mcp_server.session;
         const page = session.pages.items[0];
         const params = try std.fmt.allocPrint(self.arena.allocator(), "{{\"expression\":{f}}}", .{std.json.fmt(expression, .{})});
