@@ -857,7 +857,8 @@ const TransactionTask = struct {
     }
     fn abortWith(self: *TransactionTask, reason: anyerror) !void {
         const internal = (self.instance.stateAs(State) orelse return).own._internal orelse return;
-        if (self.backend.state == .finished) return;
+        // A commit that was begun is past aborting, whatever failed since.
+        if (self.backend.state == .finished or self.backend.commitBegun()) return;
         const exception = try makeException(self.instance, reason);
         keepException(self.instance, internal, exception, self.realm) catch |err| {
             runtime.gc.releaseOwned(exception);
