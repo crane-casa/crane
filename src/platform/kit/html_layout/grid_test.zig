@@ -2494,3 +2494,149 @@ test "as many repeated tracks as there is room for in the largest size of a grid
         },
     });
 }
+
+test "as many repeated tracks as its limits have room for: the largest is no less than the least, and one in percent is of what the grid is in (CSS Grid 2 7.2.3.2, CSS 2 10.4, 10.7)" {
+    // (Chrome 160 and Firefox 162.)
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "rows, with a least height that is more than the largest",
+            .page =
+            \\<div t=g style="display:grid;grid-template-rows:repeat(auto-fill,20px);grid-auto-flow:column;max-height:30px;min-height:70px"><div t=a>A</div><div t=b>B</div><div t=d>D</div><div t=e>E</div></div>
+            ,
+            .browser = "g=0,0,400,70 | a=0,0,200,20 | b=0,20,200,20 | d=0,40,200,20 | e=200,0,200,20",
+        },
+        .{
+            .what = "... and gaps",
+            .page =
+            \\<div t=g style="display:grid;grid-template-rows:repeat(auto-fill,20px);grid-auto-flow:column;max-height:30px;min-height:70px;row-gap:5px"><div t=a>A</div><div t=b>B</div><div t=d>D</div><div t=e>E</div></div>
+            ,
+            .browser = "g=0,0,400,70 | a=0,0,200,20 | b=0,25,200,20 | d=0,50,200,20 | e=200,0,200,20",
+        },
+        .{
+            .what = "... of which the least is in percent",
+            .page =
+            \\<div style="height:100px"><div t=g style="display:grid;grid-template-rows:repeat(auto-fill,20px);grid-auto-flow:column;min-height:50%;max-height:30px"><div t=a>A</div><div t=b>B</div><div t=d>D</div><div t=e>E</div></div></div>
+            ,
+            .browser = "g=0,0,400,50 | a=0,0,200,20 | b=0,20,200,20 | d=200,0,200,20 | e=200,20,200,20",
+        },
+        .{
+            .what = "a largest height in percent",
+            .page =
+            \\<div style="height:100px"><div t=g style="display:grid;grid-template-rows:repeat(auto-fill,20px);grid-auto-flow:column;max-height:50%"><div t=a>A</div><div t=b>B</div><div t=d>D</div><div t=e>E</div></div></div>
+            ,
+            .browser = "g=0,0,400,40 | a=0,0,200,20 | b=0,20,200,20 | d=200,0,200,20 | e=200,20,200,20",
+        },
+        .{
+            .what = "a least height in percent",
+            .page =
+            \\<div style="height:100px"><div t=g style="display:grid;grid-template-rows:repeat(auto-fill,20px);grid-auto-flow:column;min-height:50%"><div t=a>A</div><div t=b>B</div><div t=d>D</div><div t=e>E</div></div></div>
+            ,
+            .browser = "g=0,0,400,60 | a=0,0,200,20 | b=0,20,200,20 | d=0,40,200,20 | e=200,0,200,20",
+        },
+        .{
+            .what = "... of nothing that is known",
+            .page =
+            \\<div t=g style="display:grid;grid-template-rows:repeat(auto-fill,20px);grid-auto-flow:column;max-height:50%"><div t=a>A</div><div t=b>B</div><div t=d>D</div><div t=e>E</div></div>
+            ,
+            .browser = "g=0,0,400,20 | a=0,0,100,20 | b=100,0,100,20 | d=200,0,100,20 | e=300,0,100,20",
+        },
+        .{
+            .what = "a grid that floats, with a largest width in percent",
+            .page =
+            \\<div t=g style="float:left;display:grid;grid-template-columns:repeat(auto-fill,50px);max-width:50%"><div t=a>A</div><div t=b>B</div><div t=d>D</div><div t=e>E</div><div t=f>F</div></div>
+            ,
+            .browser = "g=0,0,200,20 | a=0,0,50,10 | b=50,0,50,10 | d=100,0,50,10 | e=150,0,50,10 | f=0,10,50,10",
+        },
+        .{
+            .what = "... and one that is as wide as its contents",
+            .page =
+            \\<div t=g style="display:grid;width:min-content;grid-template-columns:repeat(auto-fill,50px);max-width:50%"><div t=a>A</div><div t=b>B</div><div t=d>D</div><div t=e>E</div><div t=f>F</div></div>
+            ,
+            .browser = "g=0,0,200,20 | a=0,0,50,10 | b=50,0,50,10 | d=100,0,50,10 | e=150,0,50,10 | f=0,10,50,10",
+        },
+        .{
+            .what = "... in a box that floats",
+            .page =
+            \\<div t=o style="float:left"><div t=g style="display:grid;grid-template-columns:repeat(auto-fill,50px);max-width:50%"><div t=a>A</div><div t=b>B</div><div t=d>D</div><div t=e>E</div><div t=f>F</div></div></div>
+            ,
+            .browser = "o=0,0,50,50 | g=0,0,25,50 | a=0,0,50,10 | b=0,10,50,10 | d=0,20,50,10 | e=0,30,50,10 | f=0,40,50,10",
+        },
+        .{
+            .what = "... in the area of another grid: its height",
+            .page =
+            \\<div t=o style="display:grid;height:100px;grid-template-columns:200px"><div t=g style="display:grid;align-self:start;grid-template-rows:repeat(auto-fill,20px);grid-auto-flow:column;max-height:50%"><div t=a>A</div><div t=b>B</div><div t=d>D</div><div t=e>E</div></div></div>
+            ,
+            .browser = "o=0,0,400,100 | g=0,0,200,40 | a=0,0,100,20 | b=0,20,100,20 | d=100,0,100,20 | e=100,20,100,20",
+        },
+        .{
+            .what = "... and its width",
+            .page =
+            \\<div t=o style="display:grid;height:100px;grid-template-columns:200px"><div t=g style="display:grid;justify-self:start;grid-template-columns:repeat(auto-fill,50px);max-width:50%"><div t=a>A</div><div t=b>B</div><div t=d>D</div><div t=e>E</div></div></div>
+            ,
+            .browser = "o=0,0,400,100 | g=0,0,100,100 | a=0,0,50,50 | b=50,0,50,50 | d=0,50,50,50 | e=50,50,50,50",
+        },
+    });
+}
+
+test "what an item that is aligned by its baseline is moved by is a part of the least that it takes of a row (CSS Grid 2 12.5 step 1)" {
+    // (Chrome 160. Firefox 162 has a row 100 px high in the second one, and 5 px more where the last lines are aligned. The two with a least height are
+    // Firefox's: Chrome does not count there what the item is moved by, 30 and 60 px, and it goes past its row.)
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "a row that is to be 0 high at the most",
+            .page =
+            \\<div t=g style="display:grid;position:relative;font-size:0;height:0;width:0;grid-template-columns:50px 50px;align-items:baseline;grid-template-rows:minmax(auto,0px)"><div t=a style="padding-top:25px"><span style="display:inline-block;width:25px;height:25px;vertical-align:bottom"></span></div><div t=b style="padding-bottom:25px"><span style="display:inline-block;width:25px;height:25px;vertical-align:top"></span></div><div t=z style="position:absolute;left:0;right:0;top:0;bottom:0;grid-column:1/3;grid-row:1/2"></div></div>
+            ,
+            .browser = "g=0,0,0,0 | a=0,0,50,50 | b=50,50,50,50 | z=0,0,100,75",
+        },
+        .{
+            .what = "60",
+            .page =
+            \\<div t=g style="display:grid;position:relative;font-size:0;height:0;width:0;grid-template-columns:50px 50px;align-items:baseline;grid-template-rows:minmax(auto,60px)"><div t=a style="padding-top:25px"><span style="display:inline-block;width:25px;height:25px;vertical-align:bottom"></span></div><div t=b style="padding-bottom:25px"><span style="display:inline-block;width:25px;height:25px;vertical-align:top"></span></div><div t=z style="position:absolute;left:0;right:0;top:0;bottom:0;grid-column:1/3;grid-row:1/2"></div></div>
+            ,
+            .browser = "g=0,0,0,0 | a=0,0,50,50 | b=50,50,50,50 | z=0,0,100,75",
+        },
+        .{
+            .what = "as high as its items",
+            .page =
+            \\<div t=g style="display:grid;position:relative;font-size:0;height:0;width:0;grid-template-columns:50px 50px;align-items:baseline;grid-template-rows:auto"><div t=a style="padding-top:25px"><span style="display:inline-block;width:25px;height:25px;vertical-align:bottom"></span></div><div t=b style="padding-bottom:25px"><span style="display:inline-block;width:25px;height:25px;vertical-align:top"></span></div><div t=z style="position:absolute;left:0;right:0;top:0;bottom:0;grid-column:1/3;grid-row:1/2"></div></div>
+            ,
+            .browser = "g=0,0,0,0 | a=0,0,50,50 | b=50,50,50,50 | z=0,0,100,100",
+        },
+        .{
+            .what = "margins",
+            .page =
+            \\<div t=g style="display:grid;position:relative;font-size:0;grid-template-columns:50px 50px;align-items:baseline;grid-template-rows:minmax(auto,30px)"><div t=a style="padding-top:25px"><span style="display:inline-block;width:25px;height:25px;vertical-align:bottom"></span></div><div t=b style="padding-bottom:25px;margin:3px 0 4px"><span style="display:inline-block;width:25px;height:25px;vertical-align:top"></span></div><div t=z style="position:absolute;left:0;right:0;top:0;bottom:0;grid-column:1/3;grid-row:1/2"></div></div>
+            ,
+            .browser = "g=0,0,400,79 | a=0,0,50,50 | b=50,50,50,50 | z=0,0,100,79",
+        },
+        .{
+            .what = "the last baseline",
+            .page =
+            \\<div t=g style="display:grid;position:relative;font-size:0;grid-template-columns:50px 50px;align-items:last baseline;grid-template-rows:minmax(auto,30px)"><div t=a style="padding-top:25px"><span style="display:inline-block;width:25px;height:25px;vertical-align:bottom"></span></div><div t=b style="padding-bottom:25px;"><span style="display:inline-block;width:25px;height:25px;vertical-align:top"></span></div><div t=z style="position:absolute;left:0;right:0;top:0;bottom:0;grid-column:1/3;grid-row:1/2"></div></div>
+            ,
+            .browser = "g=0,0,400,75 | a=0,-25,50,50 | b=50,25,50,50 | z=0,0,100,75",
+        },
+        .{
+            .what = "... and margins",
+            .page =
+            \\<div t=g style="display:grid;position:relative;font-size:0;grid-template-columns:50px 50px;align-items:last baseline;grid-template-rows:minmax(auto,30px)"><div t=a style="padding-top:25px"><span style="display:inline-block;width:25px;height:25px;vertical-align:bottom"></span></div><div t=b style="padding-bottom:25px;margin:3px 0 4px"><span style="display:inline-block;width:25px;height:25px;vertical-align:top"></span></div><div t=z style="position:absolute;left:0;right:0;top:0;bottom:0;grid-column:1/3;grid-row:1/2"></div></div>
+            ,
+            .browser = "g=0,0,400,79 | a=0,-25,50,50 | b=50,25,50,50 | z=0,0,100,79",
+        },
+        .{
+            .what = "a least height of 0",
+            .page =
+            \\<div t=g style="display:grid;position:relative;font-size:0;grid-template-columns:50px 50px;align-items:baseline;grid-template-rows:minmax(auto,30px)"><div t=a style="padding-top:25px"><span style="display:inline-block;width:25px;height:25px;vertical-align:bottom"></span></div><div t=b style="padding-bottom:25px;min-height:0"><span style="display:inline-block;width:25px;height:25px;vertical-align:top"></span></div><div t=z style="position:absolute;left:0;right:0;top:0;bottom:0;grid-column:1/3;grid-row:1/2"></div></div>
+            ,
+            .browser = "g=0,0,400,75 | a=0,0,50,50 | b=50,50,50,50 | z=0,0,100,75",
+        },
+        .{
+            .what = "a least height",
+            .page =
+            \\<div t=g style="display:grid;position:relative;font-size:0;grid-template-columns:50px 50px;align-items:baseline;grid-template-rows:minmax(auto,30px)"><div t=a style="padding-top:25px"><span style="display:inline-block;width:25px;height:25px;vertical-align:bottom"></span></div><div t=b style="padding-bottom:25px;min-height:60px;box-sizing:border-box"><span style="display:inline-block;width:25px;height:25px;vertical-align:top"></span></div><div t=z style="position:absolute;left:0;right:0;top:0;bottom:0;grid-column:1/3;grid-row:1/2"></div></div>
+            ,
+            .browser = "g=0,0,400,110 | a=0,0,50,50 | b=50,50,50,60 | z=0,0,100,110",
+        },
+    });
+}
