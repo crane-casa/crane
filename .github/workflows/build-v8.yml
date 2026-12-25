@@ -1,11 +1,11 @@
 name: Build Prebuilt V8
 
-# Builds V8 15.7.112.43 (with ICU, Chromium libc++, and Temporal Rust) in static
-# and dynamic link modes across all 4 targets using scripts/build-v8-15.7.sh -
+# Builds V8 16.0.141.32 (with ICU, Chromium libc++, and Temporal Rust) in static
+# and dynamic link modes across all 4 targets using scripts/build-v8.sh -
 # the static ones, which Crane's releases link, with the profiles that Chromium
 # publishes and link-time optimization, the script's default -
 # verifies every tarball, and uploads them with a merged SHA256SUMS to the
-# v8-prebuilt-15.7.112.43-3 GitHub pre-release. V8_BUILD is the number that the
+# v8-prebuilt-16.0.141.32-1 GitHub pre-release. V8_BUILD is the number that the
 # script gives this way of building; another way is another number and release.
 
 on:
@@ -31,9 +31,9 @@ permissions:
   contents: write
 
 env:
-  V8_VERSION: 15.7.112.43
-  V8_BUILD: 3
-  V8_RELEASE_TAG: v8-prebuilt-15.7.112.43-3
+  V8_VERSION: 16.0.141.32
+  V8_BUILD: 1
+  V8_RELEASE_TAG: v8-prebuilt-16.0.141.32-1
 
 jobs:
   plan:
@@ -105,7 +105,7 @@ jobs:
           echo "Selected matrix: $matrix"
 
   build:
-    name: Build V8 15.7 (${{ matrix.target }}, ${{ matrix.link }})
+    name: Build V8 16.0 (${{ matrix.target }}, ${{ matrix.link }})
     needs: plan
     runs-on: ${{ matrix.os }}
     timeout-minutes: 360
@@ -143,7 +143,7 @@ jobs:
       - name: Setup Zig (the pinned 0.17)
         uses: ./.github/actions/setup-zig-pinned
 
-      - name: Build and verify V8 via scripts/build-v8-15.7.sh
+      - name: Build and verify V8 via scripts/build-v8.sh
         shell: bash
         env:
           V8_BUILD_TARGET: ${{ matrix.target }}
@@ -165,13 +165,13 @@ jobs:
           mkdir -p "$CRANE_V8"
 
           if [ "$V8_LINK" = "dynamic" ]; then
-            bash scripts/build-v8-15.7.sh --dynamic all
+            bash scripts/build-v8.sh --dynamic all
           else
-            bash scripts/build-v8-15.7.sh all
+            bash scripts/build-v8.sh all
           fi
 
-          # scripts/build-v8-15.7.sh installs static into $CRANE_V8/15.7.112.43-3/
-          # and dynamic into $CRANE_V8/15.7.112.43-3/out/dynamic/ so both layouts
+          # scripts/build-v8.sh installs static into $CRANE_V8/16.0.141.32-1/
+          # and dynamic into $CRANE_V8/16.0.141.32-1/out/dynamic/ so both layouts
           # match src/runtime/engines/v8/build/archives.zig (-Dv8-dir=<root>).
           install_dir="$CRANE_V8/${V8_VERSION}-${V8_BUILD}"
           if [ ! -d "$install_dir" ]; then
@@ -252,7 +252,7 @@ jobs:
           # Free build intermediates before tarring so the runner has ample disk space.
           rm -rf "$V8_ROOT"
 
-          # Package under top-level directory v8-15.7.112.43-3-<target>-<link>/.
+          # Package under top-level directory v8-16.0.141.32-1-<target>-<link>/.
           pkg_name="v8-${V8_VERSION}-${V8_BUILD}-${V8_BUILD_TARGET}-${V8_LINK}"
           tarball="${pkg_name}.tar.gz"
           stage="$RUNNER_TEMP/v8-stage"
@@ -349,8 +349,8 @@ jobs:
               extra_link=("-L$meta" "-Wl,-rpath,$meta")
             fi
 
-            # Extract smoke_source from scripts/build-v8-15.7.sh and compile+run natively.
-            awk '/cat <<'\''CC'\''$/{flag=1;next}/^CC$/{flag=0}flag' scripts/build-v8-15.7.sh > "$work/smoke.cc"
+            # Extract smoke_source from scripts/build-v8.sh and compile+run natively.
+            awk '/cat <<'\''CC'\''$/{flag=1;next}/^CC$/{flag=0}flag' scripts/build-v8.sh > "$work/smoke.cc"
             test -s "$work/smoke.cc"
             flags=()
             while IFS= read -r line; do
@@ -381,7 +381,7 @@ jobs:
             # checks fails, and the reader of Crane's crash log finds it in checks.tsv.
             if [[ "$tb" == *-static.tar.gz ]]; then
               V8_SMOKE="$work/smoke" V8_CHECKS="$root/checks.tsv" V8_ROOT="$work" ZIG="$(command -v zig)" \
-                bash scripts/build-v8-15.7.sh failed-check
+                bash scripts/build-v8.sh failed-check
             fi
             rm -rf "$work"
           done
@@ -473,7 +473,7 @@ jobs:
               --repo "$GITHUB_REPOSITORY" \
               --prerelease \
               --title "Prebuilt V8 ${V8_VERSION}, build ${V8_BUILD}" \
-              --notes "Prebuilt V8 ${V8_VERSION} archives (with ICU, Chromium libc++, and Temporal Rust) built by scripts/build-v8-15.7.sh for Crane CI and releases. The static ones are compiled with Chromium's published profiles and optimized at link time; checks.tsv in them says what stands at each place where a check of V8's ends the process. Static and dynamic tarballs across macos-arm64, macos-x86_64, linux-x86_64, and linux-arm64. Verify downloads against SHA256SUMS." \
+              --notes "Prebuilt V8 ${V8_VERSION} archives (with ICU, Chromium libc++, and Temporal Rust) built by scripts/build-v8.sh for Crane CI and releases. The static ones are compiled with Chromium's published profiles and optimized at link time; checks.tsv in them says what stands at each place where a check of V8's ends the process. Static and dynamic tarballs across macos-arm64, macos-x86_64, linux-x86_64, and linux-arm64. Verify downloads against SHA256SUMS." \
               dist/*.tar.gz dist/SHA256SUMS
           else
             gh release upload "$V8_RELEASE_TAG" dist/*.tar.gz dist/SHA256SUMS \

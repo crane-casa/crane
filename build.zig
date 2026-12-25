@@ -3878,6 +3878,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "release_pool_slot", .module = b.createModule(.{ .root_source_file = b.path("tools/release/pool_slot.zig"), .target = target, .optimize = optimize, .link_libc = true }) },
             .{ .name = "release_remote", .module = b.createModule(.{ .root_source_file = b.path("tools/release/remote.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_nightly_hold", .module = b.createModule(.{ .root_source_file = b.path("tools/release/nightly_hold.zig"), .target = target, .optimize = optimize }) },
+            .{ .name = "release_engine_age", .module = b.createModule(.{ .root_source_file = b.path("tools/release/engine_age.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_phases", .module = b.createModule(.{ .root_source_file = b.path("tools/release/phases.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_bundle_archive", .module = b.createModule(.{ .root_source_file = b.path("tools/release/bundle_archive.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_sentry", .module = b.createModule(.{ .root_source_file = b.path("tools/release/sentry.zig"), .target = target, .optimize = optimize }) },
@@ -5915,6 +5916,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "release_workflows", .module = b.createModule(.{ .root_source_file = b.path("tools/release/workflows.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_remote", .module = b.createModule(.{ .root_source_file = b.path("tools/release/remote.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_nightly_hold", .module = b.createModule(.{ .root_source_file = b.path("tools/release/nightly_hold.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
+                .{ .name = "release_engine_age", .module = b.createModule(.{ .root_source_file = b.path("tools/release/engine_age.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_phases", .module = b.createModule(.{ .root_source_file = b.path("tools/release/phases.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_sentry", .module = b.createModule(.{ .root_source_file = b.path("tools/release/sentry.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_notes", .module = b.createModule(.{ .root_source_file = b.path("tools/release/notes.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
@@ -6843,6 +6845,27 @@ pub fn build(b: *std.Build) void {
     fw_matrix_test_step.dependOn(&run_fw_matrix_tests.step);
     fw_matrix_test_step.dependOn(&run_crane_cdp_tests.step);
     fw_matrix_test_step.dependOn(&fw_matrix_check.step);
+
+    // ECMA-262's own tests in the release crane, beside the list of those that
+    // are known not to pass (tools/test262/; GitHub #1355). A tool: std only, on
+    // the host. Only this step needs the tests, 60,000 files, so nothing fetches
+    // them unasked.
+    const test262_module = b.createModule(.{ .root_source_file = b.path("tools/test262/main.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = test262_module }), "tools-test262", null).step);
+    const test262_step = b.step("test262", "Run ECMA-262's own tests in the release crane, beside the list of those known not to pass (needs -Dtest262; -- [--part=<text in a path>]... [--out=<dir>] [--update]; tools/test262/main.zig)");
+    if (b.option(bool, "test262", "Fetch ECMA-262's own tests, which the step test262 runs (default: false)") orelse false) {
+        // Null once: the package is fetched, and the build configured again.
+        if (b.lazyDependency("test262", .{})) |tests| {
+            const run = b.addRunArtifact(b.addExecutable(.{ .name = "test262", .root_module = test262_module }));
+            run.setCwd(b.path("."));
+            run.has_side_effects = true;
+            run.addPrefixedDirectoryArg("--tests=", tests.path("."));
+            run.addPrefixedArtifactArg("--crane=", crane_release.exe);
+            run.addArg("--known=tools/test262/known.txt");
+            run.addPassthruArgs();
+            test262_step.dependOn(&run.step);
+        }
+    } else test262_step.dependOn(&b.addFail("-Dtest262 fetches the tests, which only this step needs: zig build test262 -Dtest262").step);
 
     // The MCP differential suite's harness (tools/mcp_diff/, lane mcp1;
     // tmp/plans/mcp1-design.md 8): Google's chrome-devtools-mcp under Node

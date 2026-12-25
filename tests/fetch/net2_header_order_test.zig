@@ -100,7 +100,7 @@ test "a navigation leaves in Chrome 157's order: the hints and Upgrade-Insecure-
     defer started.job.destroy();
     try expectNames(started, &.{ "Connection", "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform", "Upgrade-Insecure-Requests", "User-Agent", "Accept", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest", "Accept-Encoding", "Accept-Language" });
     try testing.expectEqualStrings(user_agent.default_user_agent, started.value("User-Agent").?);
-    try testing.expectEqualStrings("\"Not-A.Brand\";v=\"99\", \"Crane\";v=\"0\", \"Chromium\";v=\"157\"", started.value("sec-ch-ua").?);
+    try testing.expectEqualStrings("\"Chromium\";v=\"160\", \"Crane\";v=\"0\", \"Not)A;Brand\";v=\"99\"", started.value("sec-ch-ua").?);
     try testing.expectEqualStrings("text/html,application/xhtml+xml,application/xml;q=0.9,image/apng,*/*;q=0.8", started.value("Accept").?);
     try testing.expectEqualStrings("gzip, deflate, br, zstd", started.value("Accept-Encoding").?);
 }

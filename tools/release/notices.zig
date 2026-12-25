@@ -128,28 +128,27 @@ pub const linked = [_]Dependency{
     .{ .name = "LLVM libc's math", .licenses = &.{ l.llvm, l.llvm_libc_legacy }, .v8 = &.{"third_party/llvm-libc"} },
     .{ .name = "CPython's list sort", .licenses = &.{l.python}, .v8 = &.{"third_party/v8/builtins"} },
     .{ .name = "libc++ and libc++abi", .licenses = &.{l.llvm}, .v8 = &.{ "third_party/libc++", "third_party/libc++abi" } },
+    .{ .name = "compiler-rt", .licenses = &.{l.llvm}, .v8 = &.{"llvm/compiler-rt"} },
     // librust_v8.a: Temporal's Rust, ICU4X and Rust's standard library.
     .{ .name = "Temporal", .licenses = &.{l.apache}, .v8 = &.{ "third_party/rust/temporal_rs/v0_2", "third_party/rust/temporal_capi/v0_2", "third_party/rust/timezone_provider/v0_2" } },
     .{ .name = "ICU4X", .licenses = &.{ l.unicode, l.apache }, .v8 = &.{
-        "third_party/rust/icu_calendar/v2",               "third_party/rust/icu_calendar_data/v2", "third_party/rust/icu_collections/v2",
-        "third_party/rust/icu_locale/v2",                 "third_party/rust/icu_locale_core/v2",   "third_party/rust/icu_locale_data/v2",
-        "third_party/rust/icu_provider/v2",               "third_party/rust/ixdtf/v0_6",           "third_party/rust/litemap/v0_8",
-        "third_party/rust/potential_utf/v0_1",            "third_party/rust/resb/v0_1",            "third_party/rust/tinystr/v0_8",
-        "third_party/rust/writeable/v0_6",                "third_party/rust/yoke/v0_8",            "third_party/rust/zerofrom/v0_1",
-        "third_party/rust/zerotrie/v0_2",                 "third_party/rust/zerovec/v0_11",        "third_party/rust/zoneinfo64/v0_3",
-        "third_party/rust/calendrical_calculations/v0_2",
+        "third_party/rust/icu_calendar/v2", "third_party/rust/icu_locale_core/v2",            "third_party/rust/icu_locale_fallback/v2",
+        "third_party/rust/icu_provider/v2", "third_party/rust/icu4x_data",                    "third_party/rust/ixdtf/v0_6",
+        "third_party/rust/litemap/v0_8",    "third_party/rust/potential_utf/v0_1",            "third_party/rust/resb/v0_1",
+        "third_party/rust/tinystr/v0_8",    "third_party/rust/writeable/v0_6",                "third_party/rust/yoke/v0_8",
+        "third_party/rust/zerofrom/v0_1",   "third_party/rust/zerotrie/v0_2",                 "third_party/rust/zerovec/v0_11",
+        "third_party/rust/zoneinfo64/v0_3", "third_party/rust/calendrical_calculations/v0_2",
     } },
     .{ .name = "Rust crates Temporal uses", .licenses = &.{ l.apache, l.core_maths, l.libm }, .v8 = &.{
-        "third_party/rust/diplomat_runtime/v0_15", "third_party/rust/either/v1",       "third_party/rust/num_traits/v0_2",
-        "third_party/rust/serde/v1",               "third_party/rust/serde_core/v1",   "third_party/rust/stable_deref_trait/v1",
-        "third_party/rust/utf8_iter/v1",           "third_party/rust/core_maths/v0_1", "third_party/rust/libm/v0_2",
+        "third_party/rust/diplomat_runtime/v0_16", "third_party/rust/either/v1",     "third_party/rust/num_traits/v0_2",
+        "third_party/rust/serde/v1",               "third_party/rust/serde_core/v1", "third_party/rust/stable_deref_trait/v1",
+        "third_party/rust/core_maths/v0_1",        "third_party/rust/libm/v0_2",
     } },
     .{ .name = "The Rust standard library", .licenses = &.{ l.apache, l.llvm, l.unicode, l.unlicense, l.chromium }, .v8 = &.{
         "rust-std/std",         "rust-std/core",      "rust-std/alloc",                    "rust-std/panic_abort",
         "rust-std/std_detect",  "rust-std/unwind",    "rust-std/profiler_builtins",        "rust-std/compiler_builtins",
         "rust-std/cfg_if",      "rust-std/hashbrown", "rust-std/libc",                     "rust-std/rustc_demangle",
-        "rust-std/gimli",       "rust-std/addr2line", "rust-std/object",                   "rust-std/miniz_oxide",
-        "rust-std/adler2",      "rust-std/memchr",    "rust-std/rustc_std_workspace_core", "rust-std/rustc_std_workspace_alloc",
+        "rust-std/object",      "rust-std/memchr",    "rust-std/rustc_std_workspace_core", "rust-std/rustc_std_workspace_alloc",
         "build/rust/allocator",
     } },
     // What the Zig toolchain links into every program.
@@ -165,6 +164,7 @@ pub const linked = [_]Dependency{
 /// its build scripts, for tests, or for what it tells the build, with its reason.
 pub const not_linked = [_]NotLinked{
     .{ .zon = "counted_profile", .why = "Crane's own: how often each block of it ran, which the optimizer reads (docs/releasing.md, \"The counted profile\")" },
+    .{ .zon = "test262", .why = "ECMA-262's own tests, which the step test262 runs in the release crane (tools/test262/)" },
 };
 
 /// The package names under build.zig.zon's `.dependencies`, in order: each
@@ -318,7 +318,7 @@ pub fn check(gpa: Allocator, zon: []const u8, notices: []const u8, out: *std.Io.
 // ---- V8's license manifest (GitHub #493) ----
 //
 // What V8's static archives bundle was listed here by hand. The V8 build
-// script's `licenses` step (scripts/build-v8-15.7.sh, its "LICENSES" header)
+// script's `licenses` step (scripts/build-v8.sh, its "LICENSES" header)
 // now writes it - each component, its version, its license and the full text
 // of its license files - and Crane commits it as tools/release/engine_licenses.txt.
 // `checkV8` holds THIRD_PARTY_NOTICES.md to it: every component is claimed by
@@ -459,7 +459,7 @@ pub fn checkV8With(gpa: Allocator, notices: []const u8, manifest: []const u8, de
     const m = parseV8Manifest(arena.allocator(), manifest) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.V8Manifest => {
-            try out.print("tools/release/engine_licenses.txt: not a V8 license manifest (scripts/build-v8-15.7.sh licenses writes one)\n", .{});
+            try out.print("tools/release/engine_licenses.txt: not a V8 license manifest (scripts/build-v8.sh licenses writes one)\n", .{});
             return 1;
         },
     };

@@ -3782,14 +3782,6 @@ pub extern fn v8_Value_IsTypedArray(value: *Value) bool;
 /// Check if a Value is a DataView
 pub extern fn v8_Value_IsDataView(value: *Value) bool;
 
-/// Get the underlying ArrayBuffer from a TypedArray
-///
-/// Returns a new Global<ArrayBuffer>* that must be disposed with v8_ArrayBuffer_Dispose.
-///
-/// @param typed_array - The TypedArray Value
-/// @return ArrayBuffer handle, or null if not a TypedArray
-pub extern fn v8_TypedArray_Buffer(typed_array: *Value) ?*ArrayBuffer;
-
 /// Get the byte length of a TypedArray view
 ///
 /// @param typed_array - The TypedArray Value

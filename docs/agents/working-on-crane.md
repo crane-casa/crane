@@ -81,6 +81,15 @@ collected figure as well as by its levels), then `perf_bench cost --default=<D>
 --memory=<M>`. Its verdict is AGENTS.md's 3% rule, and its table, with every
 launch of every row above the bar, goes into the merge report.
 
+**A change of what the engine does with the language runs ECMA-262's own
+tests** (GitHub #1355): another V8, a flag that it starts with
+(`RUNTIME_V8_FLAGS`), or a hook that the adapter or the DOM gives it - modules,
+`import()`, realms, `document.all`, the queue of promise jobs. `zig build test262
+-Dtest262 -j2` runs all of them in the release crane, half a minute once that is
+built, beside the list of the runs that are known not to pass
+(tools/test262/known.txt). A run that is new on it needs its reason in the
+commit; one that passes now comes off it in the same commit (`-- --update`).
+
 ## Doing a task: batching the gates
 
 ### Batch the expensive gates (the user, 2026-11-01)

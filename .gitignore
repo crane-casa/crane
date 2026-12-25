@@ -44,7 +44,7 @@ src/webidl/impls_tmp/
 erl_crash.dump
 wpt.fyi/
 
-# V8: the archives scripts/build-v8-15.7.sh installs (jsengines/v8/<version>/); depot_tools from an older build step
+# V8: the archives scripts/build-v8.sh installs (jsengines/v8/<version>/); depot_tools from an older build step
 jsengines/depot_tools/
 jsengines/v8/
 

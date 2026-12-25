@@ -1001,8 +1001,8 @@ The V8 adapter's build file declares:
 
 | Option | What it does |
 |---|---|
-| `-Dv8-build=<static\|official>` | Which build of the V8 to link. `official` has none for 15.7: `resolve` answers `unavailable`. |
-| `-Dv8=<version>` | Which V8 to link: 15.7 (15.7.112.43 with ICU, jsengines/v8/15.7.112.43-3, the default). 13.1 is refused: `unavailable`. |
+| `-Dv8-build=<static\|official>` | Which build of the V8 to link. There is no `official` one: `resolve` answers `unavailable`. |
+| `-Dv8=<version>` | Which V8 to link: 16.0 (16.0.141.32 with ICU, jsengines/v8/16.0.141.32-1, the default), the one that the adapter compiles against. |
 | `-Djitless` | V8 without its JIT compilers: required on iOS (its default there), a large slowdown elsewhere. |
 | `-Dv8-compilation-cache` | A measurement switch: start V8 WITH its compilation cache (default off). |
 | `-Dv8-extra-flags="<flags>"` | A measurement route: V8 flags appended to the set V8 starts with. |
@@ -1013,10 +1013,10 @@ The V8 adapter's build file declares:
 | `-Dsnapshot-generator-optimize=<mode>` | The snapshot generator's optimize mode, for a diagnosis. Not given: Debug, whatever `-Doptimize` says - the blob is a function of the source, not of the optimizer (src/runtime/engines/v8/build/snapshot_generator_mode.zig). |
 | `-Dsnapshot-generator-strip=<bool>` | The snapshot generator without debug information, or with it. Not given: without, but in a `-Dsanitize-thread` build, whose race reports name lines. The generator runs once per build and is thrown away, most of its compile was its debug information, and the blob is the same byte for byte either way; `false` gives a generator that fails its line numbers back (src/runtime/engines/v8/build/snapshot_generator_mode.zig `strips`, with the measurements). |
 
-(Since the build migration's batch E2, `-Dv8` takes 15.7 alone: 13.1, which
-the adapter no longer compiles against, is not a value of the option any
-more, so `zig build` itself refuses `-Dv8=13.1` as it refuses any value an
-option does not list; nothing answers `unavailable` for it.)
+(`-Dv8` takes one value: a version that the adapter no longer compiles
+against is not one of the option's any more, so `zig build` itself refuses
+`-Dv8=15.7` as it refuses any value an option does not list; nothing answers
+`unavailable` for it.)
 
 Every value an engine's code reads at compile time is in its adapter's own
 `adapter_options` - for V8 the young generation, the navigation collection,
