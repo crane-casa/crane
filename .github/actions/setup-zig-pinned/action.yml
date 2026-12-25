@@ -1,10 +1,9 @@
 name: Pinned Zig
 description: >-
-  The Zig that builds Crane - 0.17.1-dev+77c319a0f0, a build of the 0.17.x branch at 77c319a0f00a
-  (AGENTS.md "The toolchain is Zig 0.17, pinned") - from this repository's toolchain release,
-  verified by SHA-256 and put on PATH. setup-zig cannot fetch it: the pin is not a ziglang.org
-  build, and build.zig refuses 0.17.0 (tools/zig_toolchain.zig). Zig 0.16 was retired on
-  2026-11-21 (roadmap zig-017).
+  The Zig that builds Crane - 0.17.1 (AGENTS.md "The toolchain is Zig 0.17, pinned"), the archive that
+  ziglang.org publishes, unchanged - from this repository's copy of it, checked against ziglang.org's
+  SHA-256 and put on PATH. A copy, because ziglang.org asks automated systems not to download from it.
+  build.zig refuses an older Zig (tools/zig_toolchain.zig).
 
 runs:
   using: composite
@@ -13,48 +12,30 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
-        # The toolchain release (a GitHub release of crane-casa/crane holding Zig's own build, not a
-        # Crane release). Each asset's directory holds bin/zig, lib/zig/, LICENSE and BUILD-INFO.txt.
+        # A GitHub release of crane-casa/crane that holds the four archives, and no Crane release.
         ZIG_RELEASE_REPO: crane-casa/crane
-        ZIG_RELEASE_TAG: toolchain-zig-0.17.1-dev.77c319a0f0
-        ZIG_VERSION: 0.17.1-dev+77c319a0f0
+        ZIG_RELEASE_TAG: toolchain-zig-0.17.1
+        ZIG_VERSION: 0.17.1
       run: |
         set -euo pipefail
-        # One asset per supported runner platform. Linux-X64 and macOS-ARM64 keep their exact
-        # hardcoded SHA-256 pins; Linux-ARM64 and macOS-X64 verify against SHA256SUMS downloaded
-        # from the toolchain release so publishing those two tarballs via build-zig-toolchain.yml
-        # works without editing this action.
-        pinned_sha256=""
+        # The sums of https://ziglang.org/download/index.json.
         case "${RUNNER_OS}-${RUNNER_ARCH}" in
           Linux-X64)
-            asset=zig-x86_64-linux-0.17.1-dev.77c319a0f0
-            pinned_sha256=dcf70dae0e5610b68078be3d01b08cc2b616c34f976c2cfcb9e04a3a052594c8 ;;
+            asset=zig-x86_64-linux-0.17.1
+            sha256=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a ;;
           Linux-ARM64)
-            asset=zig-aarch64-linux-0.17.1-dev.77c319a0f0 ;;
+            asset=zig-aarch64-linux-0.17.1
+            sha256=a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795 ;;
           macOS-ARM64)
-            asset=zig-aarch64-macos-0.17.1-dev.77c319a0f0
-            pinned_sha256=17597e3de81369810b1adfed3b43d5d5f66bd256b639754dbf149e7fe882eca3 ;;
+            asset=zig-aarch64-macos-0.17.1
+            sha256=75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d ;;
           macOS-X64)
-            asset=zig-x86_64-macos-0.17.1-dev.77c319a0f0 ;;
+            asset=zig-x86_64-macos-0.17.1
+            sha256=9af07b20319fbd0c92ee46ad23e81d6a782b1aaea2cfb8dcbff35f1d2c7ddbb7 ;;
           *)
-            echo "::error::no pinned Zig toolchain for ${RUNNER_OS} ${RUNNER_ARCH}: the toolchain release ${ZIG_RELEASE_TAG} supports Linux x86_64/aarch64 and macOS arm64/x86_64"
+            echo "::error::no pinned Zig for ${RUNNER_OS} ${RUNNER_ARCH}: Crane builds on Linux x86_64/aarch64 and macOS arm64/x86_64"
             exit 1 ;;
         esac
-
-        if [ -n "$pinned_sha256" ]; then
-          sha256="$pinned_sha256"
-        else
-          gh release download "$ZIG_RELEASE_TAG" --repo "$ZIG_RELEASE_REPO" \
-            --pattern "SHA256SUMS" --dir "$RUNNER_TEMP" --clobber
-          sha256="$(awk -v f="${asset}.tar.xz" '
-            $2 == f || $2 == ("*" f) { print $1; exit }
-          ' "$RUNNER_TEMP/SHA256SUMS")"
-          rm -f "$RUNNER_TEMP/SHA256SUMS"
-          if ! [[ "$sha256" =~ ^[0-9a-fA-F]{64}$ ]]; then
-            echo "::error::no valid SHA-256 entry for ${asset}.tar.xz in ${ZIG_RELEASE_TAG} SHA256SUMS (run build-zig-toolchain.yml to publish ${RUNNER_OS}-${RUNNER_ARCH})"
-            exit 1
-          fi
-        fi
 
         gh release download "$ZIG_RELEASE_TAG" --repo "$ZIG_RELEASE_REPO" \
           --pattern "${asset}.tar.xz" --dir "$RUNNER_TEMP" --clobber
@@ -69,10 +50,10 @@ runs:
         tar -xJf "$RUNNER_TEMP/${asset}.tar.xz" -C "$RUNNER_TEMP"
         rm -f "$RUNNER_TEMP/${asset}.tar.xz"
 
-        got="$("$RUNNER_TEMP/$asset/bin/zig" version)"
+        got="$("$RUNNER_TEMP/$asset/zig" version)"
         if [ "$got" != "$ZIG_VERSION" ]; then
           echo "::error::$asset reports zig version '$got', not the pinned $ZIG_VERSION"
           exit 1
         fi
-        echo "$RUNNER_TEMP/$asset/bin" >> "$GITHUB_PATH"
+        echo "$RUNNER_TEMP/$asset" >> "$GITHUB_PATH"
         echo "Zig $got from $ZIG_RELEASE_REPO $ZIG_RELEASE_TAG (${asset}.tar.xz, sha256 $sha256)"

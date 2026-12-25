@@ -207,8 +207,13 @@ pub const Speculation = struct {
         // with - as the element's own request does (script_execution.zig).
         // The element consumes this response: decoded otherwise, a
         // cross-origin script in a legacy encoding would be blocked here and
-        // run when fetched by the element.
-        if (found.kind == .classic_script) request.no_cors_javascript_fallback_encoding = classicScriptEncoding(found.charset, document);
+        // run when fetched by the element. A style sheet's carries its
+        // environment encoding, as its link's own does (style_sheet_loading.zig).
+        if (found.kind != .module_script and found.kind != .modulepreload) switch (request.destination) {
+            .script => request.no_cors_javascript_fallback_encoding = encodingOf(found.charset, document),
+            .style => request.environment_encoding = encodingOf(found.charset, document),
+            else => {},
+        };
         try script_request.populateRequestFromClient(request, document.ctx);
         // The element's own fetch reports what it violates.
         request.csp_violation_reporter = null;
@@ -314,8 +319,9 @@ fn buildRequest(request: *fetch.internal.InternalRequest, found: *const Found) !
 
 /// HTML "prepare the script element" step 23's encoding, from the scanned
 /// charset attribute: its encoding, else the document's (as
-/// script_execution.zig's classicScriptEncoding reads it).
-fn classicScriptEncoding(charset: ?[]const u8, document: *runtime.Instance) script_encodings.Encoding {
+/// script_execution.zig's classicScriptEncoding reads it). A style sheet's
+/// environment encoding is the same of its link.
+fn encodingOf(charset: ?[]const u8, document: *runtime.Instance) script_encodings.Encoding {
     if (charset) |label| if (script_encodings.lookup(label)) |encoding| return encoding;
     var name = interfaces.Document.get_characterSet(document) catch return script_encodings.utf_8;
     defer name.deinit(document.ctx.allocator);

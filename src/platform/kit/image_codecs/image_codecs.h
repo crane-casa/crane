@@ -11,7 +11,8 @@ int crane_jpeg_decode(struct crane_jpeg *, unsigned char *, uint32_t *);
 unsigned char crane_jpeg_orientation(struct crane_jpeg *);
 void crane_jpeg_close(struct crane_jpeg *);
 struct crane_svg;
-struct crane_svg *crane_svg_open(const unsigned char *, size_t, double *, double *, int *);
+/* The size, and the ratio of a drawing that gives none: 0 with no viewBox, and less than 0 for one that gives a size. */
+struct crane_svg *crane_svg_open(const unsigned char *, size_t, double *, double *, double *, int *);
 int crane_svg_render(struct crane_svg *, unsigned char *, int, int);
 void crane_svg_close(struct crane_svg *);
 /* A WebP's canvas, and its picture or the first frame of its animation: where

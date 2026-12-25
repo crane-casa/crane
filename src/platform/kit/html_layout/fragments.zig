@@ -5,9 +5,11 @@ const std = @import("std");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
+const flex = @import("flex.zig");
 const style_mod = @import("style.zig");
 const scroll_mod = @import("scroll.zig");
 const control_text = @import("control_text.zig");
+const moved_mod = @import("moved.zig");
 
 const Box = box_tree.Box;
 const Index = box_tree.Index;
@@ -51,8 +53,19 @@ pub const Frame = struct {
 
 /// getClientRects (CSSOM View 6): the border box of each fragment of the
 /// node's box, in viewport coordinates; an inline box's fragments, one per
-/// line; empty with no box.
+/// line; empty with no box. Where they are seen: "the transforms that apply to
+/// the element and its ancestors" with them.
 pub fn clientRects(tree: *const Tree, frame: Frame, index: Index, allocator: Allocator) Allocator.Error![]Rect {
+    const rects = try placesOf(tree, frame, index, allocator);
+    if (tree.any_moved) {
+        const matrices: moved_mod.Matrices = .{ .tree = tree, .frame = frame };
+        for (rects) |*rect| rect.* = matrices.seen(index, rect.*);
+    }
+    return rects;
+}
+
+/// `clientRects` as the layout has them.
+fn placesOf(tree: *const Tree, frame: Frame, index: Index, allocator: Allocator) Allocator.Error![]Rect {
     const box = tree.get(index);
     const scroll = frame.scrolledBy(tree, index);
     if (box.kind == .inline_box or box.kind == .text) {
@@ -76,6 +89,14 @@ pub fn clientRects(tree: *const Tree, frame: Frame, index: Index, allocator: All
     return out;
 }
 
+/// The corner of `index`'s border box as the layout has it, in viewport
+/// coordinates: of an inline box's first line.
+pub fn cornerOf(tree: *const Tree, frame: Frame, index: Index) platform.Point {
+    const x, const y = firstCorner(tree, index);
+    const by = frame.scrolledBy(tree, index);
+    return .{ .x = x - by.x, .y = y - by.y };
+}
+
 /// Whether `index` or one of its ancestors is a fixed box of the viewport's.
 pub fn inFixedSubtree(tree: *const Tree, index: Index) bool {
     var at = index;
@@ -96,15 +117,8 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
     const box = tree.get(index);
     const parent = offsetParent(tree, index);
     var offset: Rect = .{ .width = box.width, .height = box.height };
-    var x, var y = tree.absolute(index);
-    // An inline box is where its first line has it, though a later one begins
-    // further left (offsetLeft step 3: "the first CSS layout box associated
-    // with the element"); it is as large as its lines together.
-    if (box.fragment_count > 1) {
-        const first = tree.fragmentsOf(box)[0];
-        x += first.x - box.x;
-        y += first.y - box.y;
-    }
+    // (It is as large as its lines together.)
+    const x, const y = firstCorner(tree, index);
     if (box.html_role == .body) {
         // offsetTop and offsetLeft step 1: zero for the body.
     } else if (parent) |p| {
@@ -122,8 +136,12 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
             offset.x = x;
             offset.y = y;
         } else {
-            const px, const py = tree.absolute(p);
-            const p_border = pb.border();
+            const px, const py = firstCorner(tree, p);
+            // DEPARTURE from the same step for an inline offsetParent: from its
+            // border edge, as Chrome and Safari have it and WPT css/cssom-view/
+            // offsetTopLeft-inline-offsetParent.html asks; Firefox has the
+            // padding edge (docs/deviations.md).
+            const p_border: [4]f64 = if (pb.kind == .inline_box) @splat(0) else pb.border();
             offset.x = x - (px + p_border[left]);
             offset.y = y - (py + p_border[top]);
         }
@@ -148,6 +166,17 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
         .scroll_left_max = if (scroll_container) @max(0, scroll_width - client.width) else 0,
         .scroll_top_max = if (scroll_container) @max(0, scroll_height - client.height) else 0,
     };
+}
+
+/// The corner of the border box of `index`, where the layout has it; of an inline
+/// box where its first line has it, though a later one begins further left ("the
+/// first CSS box associated with the element", CSSOM View 7).
+fn firstCorner(tree: *const Tree, index: Index) struct { f64, f64 } {
+    const box = tree.get(index);
+    const x, const y = tree.absolute(index);
+    if (box.fragment_count <= 1) return .{ x, y };
+    const first = tree.fragmentsOf(box)[0];
+    return .{ x + first.x - box.x, y + first.y - box.y };
 }
 
 /// The node's sizes (protocol 6.9 boxSize; GitHub #585): what `metrics`
@@ -176,7 +205,7 @@ pub fn contentOf(tree: *const Tree, index: Index) platform.ContentBox {
 pub fn usedBox(tree: *const Tree, frame: Frame, index: Index) platform.UsedBox {
     const box = tree.get(index);
     const style = box.style;
-    const inline_box = isInline(box) or box.kind == .line_break;
+    const inline_box = isInline(box);
     const around = basisOf(tree, frame.viewport, index);
     const content = contentBox(box);
     // A margin has no effect on the boxes in a table (CSS 2 8.3).
@@ -205,14 +234,14 @@ fn basisOf(tree: *const Tree, viewport: platform.Size, index: Index) Basis {
         return .{ .width = room.width, .height = room.height };
     }
     // What it was laid out in; an inline box keeps none.
-    if (!isInline(box) and box.kind != .line_break) return .{ .width = box.cache.width, .height = given(box.cache.height) };
+    if (!isInline(box)) return .{ .width = box.cache.width, .height = given(box.cache.height) };
     const around = tree.frameOf(index);
     if (around == box_tree.none) return .{ .width = viewport.width, .height = viewport.height };
     const container = tree.get(around);
     const content = contentBox(container);
     const definite: ?f64 = if (container.kind == .anonymous_block)
         given(container.cache.height)
-    else if (!style_mod.isAuto(container.style, container.style.height, given(container.cache.height)) or (container.out_of_flow.isPositioned() and fillsDown(container)))
+    else if (!style_mod.isAuto(container.style, container.style.height, given(container.cache.height)) or (container.out_of_flow.isPositioned() and fillsDown(tree, viewport, around)))
         content.height
     else
         null;
@@ -225,8 +254,9 @@ fn given(height: f64) ?f64 {
 }
 
 /// Whether the insets of an absolutely positioned box make its height.
-fn fillsDown(box: *const Box) bool {
-    return box.style.inset[top].kind != .auto and box.style.inset[bottom].kind != .auto and block.fillsInsets(box);
+fn fillsDown(tree: *const Tree, viewport: platform.Size, index: Index) bool {
+    const style = tree.get(index).style;
+    return style.inset[top].kind != .auto and style.inset[bottom].kind != .auto and block.fillsDown(tree, viewport, index);
 }
 
 fn usedInsets(tree: *const Tree, viewport: platform.Size, index: Index, around: Basis) [4]f64 {
@@ -267,10 +297,13 @@ fn usedInsets(tree: *const Tree, viewport: platform.Size, index: Index, around: 
     return used;
 }
 
-/// Whether the box is a non-replaced inline element's or a text's
+/// Whether the box is a non-replaced inline element's, a line break's or a text's
 /// (`BoxFlags.inline_box`).
 fn isInline(box: *const Box) bool {
-    return box.kind == .inline_box or box.kind == .text;
+    return switch (box.kind) {
+        .inline_box, .text, .line_break => true,
+        .block, .anonymous_block, .atomic_inline => false,
+    };
 }
 
 fn contentBox(box: *const Box) Rect {
@@ -312,6 +345,7 @@ fn clientBox(tree: *const Tree, frame: Frame, index: Index) Rect {
 /// client box `client`.
 fn scrollSize(tree: *Tree, index: Index, client: Rect) struct { f64, f64 } {
     if (control_text.isControl(tree.get(index))) return controlScrollSize(tree, index, client);
+    if (index == tree.root) return pageSize(tree, client);
     const overflow_width, const overflow_height = overflow(tree, index);
     return .{ @max(client.width, overflow_width), @max(client.height, overflow_height) };
 }
@@ -413,7 +447,11 @@ pub fn propagatesToViewport(tree: *const Tree, index: Index) bool {
 pub fn offsetParent(tree: *const Tree, index: Index) ?Index {
     const box = tree.get(index);
     if (box.html_role == .root or box.html_role == .body or box.out_of_flow == .fixed or box.style.top_layer) return null;
-    if (box.node_kind != .element) return null;
+    // (A pseudo-element's too, for a DevTools client.)
+    switch (box.node_kind) {
+        .element, .before, .after, .marker, .backdrop => {},
+        else => return null,
+    }
     var at = box.parent;
     while (at != box_tree.none) : (at = tree.get(at).parent) {
         const a = tree.get(at);
@@ -444,60 +482,88 @@ pub fn offsetParent(tree: *const Tree, index: Index) ?Index {
 /// A right-to-left box is scrolled from its right edge to the left, and the
 /// area past that edge is the "unreachable scrollable overflow region" (CSS
 /// Overflow 3 2.3): its width is up to what reaches out farthest to the left
-/// (`lefts`). A child with no area is as the note has it on that side.
+/// (`lefts`). So it is with a flex container whose main or cross axis begins at
+/// its right, or at its bottom edge, which is scrolled up (`tops`). A child with no
+/// area is as the note has it on that side.
 pub fn overflow(tree: *Tree, index: Index) struct { f64, f64 } {
     const contents_right, const contents_bottom = extent(tree, index);
     const box = tree.get(index);
-    if (index == tree.root and box.holdsFixed()) return rootOverflow(tree);
     const flat_right, const flat_bottom = if (box.more.flat_reaches) flatReach(tree, index) else nowhere;
     const border = box.border();
     return .{
-        if (tree.has_rtl and scrollsToTheLeft(tree, index))
+        if (tree.keeps_lefts and scrollsTo(.left, tree, index))
             @max(0, box.width - border[right] - @min(border[left], tree.lefts.items[index]))
         else
             @max(0, @max(box.width - border[right], contents_right, flat_right) - border[left]),
-        @max(0, @max(box.height - border[bottom], contents_bottom, flat_bottom) - border[top]),
+        if (tree.keeps_tops and scrollsTo(.up, tree, index))
+            @max(0, box.height - border[bottom] - @min(border[top], tree.tops.items[index]))
+        else
+            @max(0, @max(box.height - border[bottom], contents_bottom, flat_bottom) - border[top]),
     };
 }
 
-/// `overflow` of a root element that holds its contents: its scroll size is
-/// the viewport's, to which the root's box is a box like any other - it lets
-/// nothing out past its overflow clip edge, with layout containment nothing at
-/// all. (Safari 27.3 has no such edge.)
-noinline fn rootOverflow(tree: *Tree) struct { f64, f64 } {
-    const own_right, const own_bottom = reach(tree, tree.root, extent(tree, tree.root));
-    const root = tree.get(tree.root);
-    const border = root.border();
-    const to_right = @max(0, own_right - border[left]);
-    const to_left = if (tree.has_rtl and scrollsToTheLeft(tree, tree.root)) root.width - border[right] - @min(border[left], ownLeft(tree, tree.root, tree.lefts.items[tree.root])) else null;
-    return .{ @max(0, to_left orelse to_right), @max(0, own_bottom - border[top]) };
+/// How large the page is in its window, `client`: the scroll size of the root
+/// element is the window's, to which that element's box is one like any other (CSS
+/// Overflow 3 3.3). It is where its margins and its own position have it, shows what it
+/// lets out (with layout containment nothing at all; Safari 27.3 has it all), and is as
+/// large as a transform makes it; its margins at the end count while it is in the flow
+/// (Chrome; Firefox leaves them out here, and in no other scroller). A fixed one is not
+/// scrolled, nor what is in it. (The root's `extent` has what is positioned in the
+/// initial containing block.)
+noinline fn pageSize(tree: *Tree, client: Rect) struct { f64, f64 } {
+    const index = tree.root;
+    const contents = extent(tree, index);
+    const root = tree.get(index);
+    if (root.out_of_flow == .fixed) return .{ client.width, client.height };
+    const moved = tree.relativeOffsetOf(index);
+    const own_right, const own_bottom = if (root.isTransformed()) endOf(seenFrom(tree, .{ 0, 0 }, index, null)) else reach(tree, index, contents);
+    const flat_right, const flat_bottom = if (root.more.flat_reaches and !root.style.holdsContents()) flatReach(tree, index) else nowhere;
+    const in_flow = !root.out_of_flow.isPositioned();
+    const asked = style_mod.margins(root.style, client.width);
+    const bottom_end = @max(root.y + moved.y + @max(own_bottom, flat_bottom), if (in_flow) root.y + root.height + (asked[bottom] orelse 0) else nothing);
+    if (tree.keeps_lefts and scrollsTo(.left, tree, index)) {
+        const own_left = if (root.isTransformed()) seenFrom(tree, .{ 0, 0 }, index, .left).x else ownNear(.left, tree, index, tree.lefts.items[index]);
+        const left_end = @min(root.x + moved.x + own_left, if (in_flow) root.x - (asked[left] orelse 0) else no_near);
+        return .{ @max(client.width, client.width - left_end), @max(client.height, bottom_end) };
+    }
+    const right_end = @max(root.x + moved.x + @max(own_right, flat_right), if (in_flow) root.x + root.width + (asked[right] orelse 0) else nothing);
+    return .{ @max(client.width, right_end), @max(client.height, bottom_end) };
 }
 
-/// Whether `index`'s box is scrolled to the left from its right edge: its own
-/// direction is right-to-left, or - for the root element, whose scrolling is
-/// the viewport's (CSS Overflow 3 2.3: the root viewport "uses the principal
-/// writing mode for determining its scroll origin") - its body's is: the
-/// direction "on root element are taken from the computed writing-mode and
-/// direction of the first such child element instead of from the root element's
-/// own values", but for containment (CSS Writing Modes 4 8). Chrome and Firefox
-/// do so; Safari reads the root's own. An inline box scrolls nowhere, and the
-/// tree is not told of one's direction (`Tree.keepLefts`).
+/// Whether `index`'s box is scrolled to the left from its right edge, or up from its
+/// bottom edge.
+///
+/// A flex container is, where its main axis or its cross axis begins there: its
+/// scroll origin is "the main-start cross-start corner" (CSS Overflow 3 2.3; Chrome
+/// and Firefox). The root element's axes say nothing of the viewport.
+///
+/// Any other box is scrolled to the left where its own direction is right-to-left,
+/// or - for the root element, whose scrolling is the viewport's (CSS Overflow 3
+/// 2.3: the root viewport "uses the principal writing mode for determining its
+/// scroll origin") - its body's is: the direction "on root element are taken from
+/// the computed writing-mode and direction of the first such child element instead
+/// of from the root element's own values", but for containment (CSS Writing Modes 4
+/// 8). Chrome and Firefox do so; Safari reads the root's own. An inline box scrolls
+/// nowhere, and the tree is not told of one's direction (`Tree.keepNear`).
 ///
 /// A direction is along the lines, so it says left and right of horizontal ones
-/// alone. (A vertical box is scrolled to the right, as before: `vertical-rl`
-/// goes to the left, but vertical writing modes are not laid out yet. And a flex
-/// container's reversed main axis turns the side round, which LayoutStyle does
-/// not say.)
-pub fn scrollsToTheLeft(tree: *const Tree, index: Index) bool {
+/// alone. (A vertical box that is no flex container is scrolled to the right:
+/// `vertical-rl` goes to the left, but vertical writing modes are not laid out yet.)
+pub fn scrollsTo(side: Near, tree: *const Tree, index: Index) bool {
     const box = tree.get(index);
-    if (index == tree.root and box.html_role == .root and !box.style.contained) {
-        var it = tree.children(index);
-        while (it.next()) |child| {
-            const c = tree.get(child);
-            if (c.html_role == .body and !c.style.contained) return isRightToLeft(c.style);
+    if (index == tree.root) {
+        if (box.html_role == .root and !box.style.contained) {
+            var it = tree.children(index);
+            while (it.next()) |child| {
+                const c = tree.get(child);
+                if (c.html_role == .body and !c.style.contained) return side == .left and isRightToLeft(c.style);
+            }
         }
+    } else if (box.isFlexContainer()) {
+        const from = flex.scrollsFrom(box.style);
+        return if (side == .left) from.right else from.bottom;
     }
-    return isRightToLeft(box.style) and takesOverflow(box);
+    return side == .left and isRightToLeft(box.style) and takesOverflow(box);
 }
 
 fn isRightToLeft(style: *const platform.LayoutStyle) bool {
@@ -571,10 +637,12 @@ const nowhere: Reach = .{ nothing, nothing };
 pub fn extent(tree: *Tree, index: Index) Reach {
     const box = tree.get(index);
     if (box.flags.overflow_valid) return .{ box.extent_right, box.extent_bottom };
-    if (box.style.content_visibility_hidden) {
-        // Paint containment: what is skipped is drawn nowhere (CSS Contain 2 3.4, 4).
+    if (box.style.content_visibility_hidden or box.isDrawing()) {
+        // Paint containment: what is skipped is drawn nowhere (CSS Contain 2 3.4, 4). And
+        // a drawing scrolls nothing, whatever it holds (Chrome, Firefox).
         box.extent_right, box.extent_bottom = nowhere;
-        if (tree.has_rtl) tree.lefts.items[index] = no_left;
+        if (tree.keeps_lefts) tree.lefts.items[index] = no_near;
+        if (tree.keeps_tops) tree.tops.items[index] = no_near;
         box.more.flat_reaches = false;
         box.flags.overflow_valid = true;
         box.flags.escapes = false;
@@ -591,6 +659,7 @@ pub fn extent(tree: *Tree, index: Index) Reach {
     // The root's is the initial containing block's.
     const holds_fixed = box.holdsFixed();
     const held: Held = .{ .absolute = holds_fixed or box.style.position != .static or box.parent == box_tree.none, .fixed = holds_fixed, .page = box.parent == box_tree.none };
+    const begins: ?Beginning = .of(tree, index, scrolls);
     var escapes = false;
     const child_x, const child_y = childOrigin(tree, index);
     var child = box.first_child;
@@ -599,9 +668,12 @@ pub fn extent(tree: *Tree, index: Index) Reach {
         const c = tree.get(child);
         const x = child_x + c.x;
         const y = child_y + c.y;
-        const moved = tree.offsetOf(child);
+        const moved = tree.relativeOffsetOf(child);
         if (!c.out_of_flow.isPositioned() or held.counts(c.out_of_flow)) {
-            const own_right, const own_bottom = reach(tree, child, contents);
+            var own_right, var own_bottom = if (c.isTransformed()) endOf(seenOn(tree, index, child, null)) else reach(tree, child, contents);
+            if (begins) |*from| if ((scrolls or c.out_of_flow.isPositioned()) and from.isAfter(tree, index, child, x + moved.x, y + moved.y, .{ own_right, own_bottom })) {
+                own_right, own_bottom = nowhere;
+            };
             const flow_right, const flow_bottom = inFlowReach(tree, child, c, contents);
             max_right = @max(max_right, x + @max(moved.x + own_right, flow_right));
             max_bottom = @max(max_bottom, y + @max(moved.y + own_bottom, flow_bottom));
@@ -615,7 +687,7 @@ pub fn extent(tree: *Tree, index: Index) Reach {
         } else if (c.out_of_flow != .fixed) escapes = true;
         if (c.flags.escapes) {
             if (held.absolute) {
-                const escaped_right, const escaped_bottom = escaped(tree, child, held);
+                const escaped_right, const escaped_bottom = escaped(tree, child, held, if (begins) |from| from.within(x + moved.x, y + moved.y) else null);
                 max_right = @max(max_right, x + moved.x + escaped_right);
                 max_bottom = @max(max_bottom, y + moved.y + escaped_bottom);
             }
@@ -627,10 +699,11 @@ pub fn extent(tree: *Tree, index: Index) Reach {
         }
         child = c.next_sibling;
     }
-    if ((scrolls or holds_lines) and takesOverflow(box)) if (tree.contentEnd(index)) |below| {
+    if ((scrolls or holds_lines or box.style.line_clamp != 0) and takesOverflow(box)) if (tree.contentEnd(index)) |below| {
         // Of a box that is no scroll container, the margins under the last
         // child are no content; its lines are.
         if (holds_lines) max_bottom = @max(max_bottom, child_y + below.lines);
+        if (below.cut) max_bottom = @max(max_bottom, child_y + below.all);
         end_bottom = @max(end_bottom, child_y + below.all);
     };
     if (scrolls) {
@@ -647,98 +720,187 @@ pub fn extent(tree: *Tree, index: Index) Reach {
         break :flat flat_right + kept.padding[right] > @max(max_right, kept.width - border[right]) or
             flat_bottom + kept.padding[bottom] > @max(max_bottom, kept.height - border[bottom]);
     };
-    if (tree.has_rtl) tree.lefts.items[index] = leftReach(tree, index, scrolls, held);
+    if (tree.keeps_lefts) tree.lefts.items[index] = nearReach(.left, tree, index, scrolls, held, begins);
+    if (tree.keeps_tops) tree.tops.items[index] = nearReach(.up, tree, index, scrolls, held, begins);
     kept.flags.overflow_valid = true;
     kept.flags.escapes = escapes;
     return .{ max_right, max_bottom };
 }
 
-/// Where nothing reaches: right of everything.
-const no_left = std.math.inf(f64);
+/// Where a scroll container begins, from some box's origin: what is wholly before that
+/// on one axis is in "the unreachable scrollable overflow region", and counts for
+/// nothing in how far the container scrolls on the other one (CSS Overflow 3 3.3). So
+/// it is in Chrome; Firefox counts it. What the flow put there counts in both, as the
+/// container's content (`flowEnd`).
+const Beginning = struct {
+    x: f64,
+    y: f64,
+    /// It is scrolled to the left from its right edge, or up from its bottom one.
+    from_right: bool = false,
+    from_bottom: bool = false,
 
-/// How far left the contents of `index`'s box reach, from its border box's
-/// origin: `extent` to the other side, read of the same boxes at the same
-/// places, in a tree that has a right-to-left box (`Tree.lefts`). `scrolls`:
-/// the box is a scroll container, and its content ends at its left side when it
-/// is right-to-left, its left padding after it; `held`: the positioned boxes
-/// in it that it is the containing block of. The children's are known.
-noinline fn leftReach(tree: *const Tree, index: Index, scrolls: bool, held: Held) f64 {
+    /// Of the box `index`, from its border box's origin: null where it is none.
+    /// `scrolls`: it is a scroll container.
+    fn of(tree: *const Tree, index: Index, scrolls: bool) ?Beginning {
+        if (!scrolls and index != tree.root) return null;
+        const box = tree.get(index);
+        const from_right = scrollsTo(.left, tree, index);
+        // The page begins at the window's corner, for what is positioned there.
+        // APPROXIMATION: a right-to-left one, which begins at the window's right edge,
+        // as if there were nothing beyond that.
+        if (!scrolls) return if (box.holdsPositioned()) null else .{ .x = if (from_right) nothing else -box.x, .y = -box.y };
+        const border = box.border();
+        const from_bottom = scrollsTo(.up, tree, index);
+        return .{
+            .x = if (from_right) box.width - border[right] else border[left],
+            .y = if (from_bottom) box.height - border[bottom] else border[top],
+            .from_right = from_right,
+            .from_bottom = from_bottom,
+        };
+    }
+
+    /// The same from a box's origin that is `x` and `y` from here.
+    fn within(self: Beginning, x: f64, y: f64) Beginning {
+        var out = self;
+        out.x -= x;
+        out.y -= y;
+        return out;
+    }
+
+    /// Whether this is after all of child `child` of `parent`'s box, whose origin is at
+    /// `x` and `y`, and which reaches as far as `ends` from there.
+    fn isAfter(self: *const Beginning, tree: *const Tree, parent: Index, child: Index, x: f64, y: f64, ends: Reach) bool {
+        if (if (self.from_right) x + begins(.left, tree, parent, child) >= self.x else x + ends[0] <= self.x) return true;
+        return if (self.from_bottom) y + begins(.up, tree, parent, child) >= self.y else y + ends[1] <= self.y;
+    }
+
+    fn begins(comptime side: Near, tree: *const Tree, parent: Index, child: Index) f64 {
+        return if (tree.get(child).isTransformed()) side.startOf(seenOn(tree, parent, child, side)) else ownNear(side, tree, child, side.contentsOf(tree, child));
+    }
+};
+
+/// Where nothing reaches: right of everything, and below it.
+const no_near = std.math.inf(f64);
+
+/// The sides that a box is scrolled to whose scroll origin is at the other one: to
+/// its left from its right edge, and up from its bottom one.
+pub const Near = enum {
+    left,
+    up,
+
+    /// The box's edge on this side, among those of a margin or a border.
+    fn edge(comptime self: Near) usize {
+        return if (self == .left) left else top;
+    }
+
+    fn of(comptime self: Near, x: f64, y: f64) f64 {
+        return if (self == .left) x else y;
+    }
+
+    fn startOf(comptime self: Near, rect: Rect) f64 {
+        return if (self == .left) rect.x else rect.y;
+    }
+
+    fn sizeOf(comptime self: Near, box: *const Box) f64 {
+        return if (self == .left) box.width else box.height;
+    }
+
+    fn contentsOf(comptime self: Near, tree: *const Tree, index: Index) f64 {
+        return if (self == .left) tree.lefts.items[index] else tree.tops.items[index];
+    }
+};
+
+/// How far left, or up, the contents of `index`'s box reach, from its border box's
+/// origin: `extent` to the other side, read of the same boxes at the same places,
+/// in a tree that keeps it (`Tree.lefts`, `tops`). `scrolls`: the box is a scroll
+/// container, and its content ends at this side when it is scrolled to it, its
+/// padding there after it; `held`: the positioned boxes in it that it is the
+/// containing block of; `begins`: as `extent` has it. The children's are known.
+noinline fn nearReach(comptime side: Near, tree: *const Tree, index: Index, scrolls: bool, held: Held, begins: ?Beginning) f64 {
     const box = tree.get(index);
-    const ends_left = scrolls and isRightToLeft(box.style);
-    var min_left = no_left;
-    var end_left = no_left;
-    const child_x, _ = childOrigin(tree, index);
+    const ends_there = scrolls and scrollsTo(side, tree, index);
+    var nearest = no_near;
+    var end = no_near;
+    const child_x, const child_y = childOrigin(tree, index);
     var it = tree.children(index);
     while (it.next()) |child| {
         const c = tree.get(child);
-        const x = child_x + c.x;
-        const moved = x + tree.offsetOf(child).x;
+        const at = side.of(child_x + c.x, child_y + c.y);
+        const offset = tree.relativeOffsetOf(child);
+        const moved = at + side.of(offset.x, offset.y);
         if (held.counts(c.out_of_flow)) {
-            const contents = tree.lefts.items[child];
-            min_left = @min(min_left, moved + ownLeft(tree, child, contents), x + inFlowLeft(tree, child, c, contents));
-            if (ends_left) end_left = @min(end_left, x + flowEndLeft(tree, box, child));
+            const contents = side.contentsOf(tree, child);
+            const own = if (c.isTransformed()) side.startOf(seenOn(tree, index, child, side)) else ownNear(side, tree, child, contents);
+            const counts = if (begins) |*from| !((scrolls or c.out_of_flow.isPositioned()) and
+                from.isAfter(tree, index, child, child_x + c.x + offset.x, child_y + c.y + offset.y, knownReach(tree, index, child))) else true;
+            nearest = @min(nearest, if (counts) moved + own else no_near, at + inFlowNear(side, tree, child, c, contents));
+            if (ends_there) end = @min(end, at + flowEndNear(side, tree, box, child));
         }
-        if (held.absolute and c.flags.escapes) min_left = @min(min_left, moved + escapedLeft(tree, child, held));
+        if (held.absolute and c.flags.escapes) nearest = @min(nearest, moved + escapedNear(side, tree, child, held, if (begins) |from| from.within(child_x + c.x + offset.x, child_y + c.y + offset.y) else null));
     }
-    return @min(min_left, end_left - box.padding[left]);
+    return @min(nearest, end - box.padding[side.edge()]);
 }
 
-/// `escaped` to the left.
-fn escapedLeft(tree: *const Tree, index: Index, up: Held) f64 {
+/// How far child `child` of `parent`'s box reaches, whose extent is known.
+fn knownReach(tree: *const Tree, parent: Index, child: Index) Reach {
+    const c = tree.get(child);
+    return if (c.isTransformed()) endOf(seenOn(tree, parent, child, null)) else reach(tree, child, .{ c.extent_right, c.extent_bottom });
+}
+
+/// `escaped` to this side.
+fn escapedNear(comptime side: Near, tree: *const Tree, index: Index, up: Held, begins: ?Beginning) f64 {
     const held = up.past(tree.get(index));
-    var min_left = no_left;
-    const child_x, _ = childOrigin(tree, index);
+    var nearest = no_near;
+    const child_x, const child_y = childOrigin(tree, index);
     var it = tree.children(index);
     while (it.next()) |child| {
         const c = tree.get(child);
-        const x = child_x + c.x + tree.offsetOf(child).x;
-        if (c.out_of_flow.isPositioned() and held.counts(c.out_of_flow)) min_left = @min(min_left, x + ownLeft(tree, child, tree.lefts.items[child]));
-        if (c.flags.escapes) min_left = @min(min_left, x + escapedLeft(tree, child, held));
+        const offset = tree.relativeOffsetOf(child);
+        const x = child_x + c.x + offset.x;
+        const y = child_y + c.y + offset.y;
+        const at = side.of(x, y);
+        if (c.out_of_flow.isPositioned() and held.counts(c.out_of_flow) and !(if (begins) |*from| from.isAfter(tree, index, child, x, y, knownReach(tree, index, child)) else false))
+            nearest = @min(nearest, at + if (c.isTransformed()) side.startOf(seenOn(tree, index, child, side)) else ownNear(side, tree, child, side.contentsOf(tree, child)));
+        if (c.flags.escapes) nearest = @min(nearest, at + escapedNear(side, tree, child, held, if (begins) |from| from.within(x, y) else null));
     }
-    return min_left;
+    return nearest;
 }
 
-/// `reach` to the left: the box's left edge, 0, and its `contents` as far as it
+/// `reach` to this side: the box's edge there, 0, and its `contents` as far as it
 /// lets them out.
-fn ownLeft(tree: *const Tree, index: Index, contents: f64) f64 {
+fn ownNear(comptime side: Near, tree: *const Tree, index: Index, contents: f64) f64 {
     const box = tree.get(index);
-    const in_left = if (letsAllOut(box.style)) contents else clippedLeft(tree, index, contents);
+    const inside = if (letsAllOut(box.style)) contents else clippedNear(side, tree, index, contents);
     if (box.flags.block_line) {
-        const own = linesOf(tree, index, box) orelse return in_left;
-        return @min(own.x, in_left);
+        const own = linesOf(tree, index, box) orelse return inside;
+        return @min(side.of(own.x, own.y), inside);
     }
-    if (in_left == no_left and !hasArea(box)) return no_left;
-    return @min(0, in_left);
+    if (inside == no_near and !hasArea(box)) return no_near;
+    return @min(0, inside);
 }
 
-/// `clippedContents` to the left.
-fn clippedLeft(tree: *const Tree, index: Index, contents: f64) f64 {
+/// `clippedContents` to this side.
+fn clippedNear(comptime side: Near, tree: *const Tree, index: Index, contents: f64) f64 {
     // The other sides' contents say whether the box lets out any.
     const let_right, _ = clippedContents(tree, index, .{ 0, 0 });
-    if (let_right == nothing) return no_left;
+    if (let_right == nothing) return no_near;
     const box = tree.get(index);
-    const clips_x, _ = clipsAt(tree, index);
-    return if (takesOverflow(box) and clips_x and contents != no_left) @max(contents, clipEdge(box).left) else contents;
+    const clips_x, const clips_y = clipsAt(tree, index);
+    if (!takesOverflow(box) or contents == no_near or !(if (side == .left) clips_x else clips_y)) return contents;
+    const edges = clipEdge(box);
+    return @max(contents, side.of(edges.left, edges.top));
 }
 
-/// `inFlowReach` to the left.
-fn inFlowLeft(tree: *const Tree, index: Index, box: *const Box, contents: f64) f64 {
-    if (box.out_of_flow.isPositioned()) return no_left;
+/// `inFlowReach` to this side. (Up, a line begins where the box around it does.)
+fn inFlowNear(comptime side: Near, tree: *const Tree, index: Index, box: *const Box, contents: f64) f64 {
+    if (box.out_of_flow.isPositioned()) return no_near;
     return switch (box.kind) {
-        .text => if (hasArea(box)) 0 else no_left,
-        .line_break => no_left,
-        .atomic_inline => if (box.margin[left] + box.width + box.margin[right] > 0) -box.margin[left] else no_left,
-        .inline_box => if (linesOf(tree, index, box)) |own| @min(own.x, inlineStart(tree, box), contents) else contents,
-        .block, .anonymous_block => no_left,
+        .text => if (hasArea(box)) 0 else no_near,
+        .line_break => no_near,
+        .atomic_inline => if (side == .up) 0 else if (box.margin[left] + box.width + box.margin[right] > 0) -box.margin[left] else no_near,
+        .inline_box => if (linesOf(tree, index, box)) |own| (if (side == .up) @min(own.y, contents) else @min(own.x, inlineSide(tree, box, false), contents)) else contents,
+        .block, .anonymous_block => no_near,
     };
-}
-
-/// Where inline box `box` starts on its lines, from its own origin: its first
-/// fragment has its start margin.
-fn inlineStart(tree: *const Tree, box: *const Box) f64 {
-    const own = tree.fragmentsOf(box);
-    if (own.len == 0) return 0;
-    return own[0].x - box.x - box.margin[left];
 }
 
 /// Where the lines of inline box `box` are, from its origin: its rectangle, but
@@ -752,28 +914,29 @@ fn linesOf(tree: *const Tree, index: Index, box: *const Box) ?Rect {
     return own;
 }
 
-/// `flowEnd` to the left, where the content of a right-to-left `container` ends.
-fn flowEndLeft(tree: *const Tree, container: *const Box, child: Index) f64 {
+/// `flowEnd` to this side, where the content of a `container` ends that is scrolled
+/// to it. (One that is scrolled up is a flex container, which has no lines.)
+fn flowEndNear(comptime side: Near, tree: *const Tree, container: *const Box, child: Index) f64 {
     const box = tree.get(child);
     switch (box.out_of_flow) {
-        .absolute, .fixed, .fixed_held, .page => return no_left,
-        .float_left, .float_right => return -box.margin[left],
+        .absolute, .fixed, .fixed_held, .page => return no_near,
+        .float_left, .float_right => return -box.margin[side.edge()],
         .no => {},
     }
-    if (box.isInlineLevel()) return lineStart(tree, child);
+    if (box.isInlineLevel()) return if (side == .left) lineStart(tree, child) else 0;
     const border = container.border();
     const room = container.width - border[left] - border[right] - container.padding[left] - container.padding[right];
-    return -style_mod.resolveOr(box.style, box.style.margin[left], room, 0);
+    return -style_mod.resolveOr(box.style, box.style.margin[side.edge()], room, 0);
 }
 
 /// `lineEnd` to the left.
 fn lineStart(tree: *const Tree, index: Index) f64 {
     const box = tree.get(index);
     switch (box.kind) {
-        .text => return if (hasArea(box)) 0 else no_left,
+        .text => return if (hasArea(box)) 0 else no_near,
         .atomic_inline => return -box.margin[left],
         .inline_box => {
-            var start = if (linesOf(tree, index, box)) |own| @min(own.x, inlineStart(tree, box)) else no_left;
+            var start = if (linesOf(tree, index, box)) |own| @min(own.x, inlineSide(tree, box, false)) else no_near;
             var it = tree.children(index);
             while (it.next()) |child| {
                 const c = tree.get(child);
@@ -781,7 +944,7 @@ fn lineStart(tree: *const Tree, index: Index) f64 {
             }
             return start;
         },
-        .line_break, .block, .anonymous_block => return no_left,
+        .line_break, .block, .anonymous_block => return no_near,
     }
 }
 
@@ -838,24 +1001,27 @@ noinline fn holdsPage(tree: *const Tree, index: Index) bool {
 /// How far right and down the positioned boxes of `index`'s subtree reach
 /// whose containing block is the box above it that asks (`flags.escapes`;
 /// `up`: those it holds), from `index`'s border box's origin. Once a computed
-/// extent of its own.
-fn escaped(tree: *Tree, index: Index, up: Held) Reach {
+/// extent of its own. `begins`: where that box above begins, from there.
+fn escaped(tree: *Tree, index: Index, up: Held, begins: ?Beginning) Reach {
     const held = up.past(tree.get(index));
     var max_right, var max_bottom = nowhere;
     const child_x, const child_y = childOrigin(tree, index);
     var it = tree.children(index);
     while (it.next()) |child| {
         const c = tree.get(child);
-        const moved = tree.offsetOf(child);
+        const moved = tree.relativeOffsetOf(child);
         const x = child_x + c.x + moved.x;
         const y = child_y + c.y + moved.y;
         if (c.out_of_flow.isPositioned() and held.counts(c.out_of_flow)) {
-            const own_right, const own_bottom = reach(tree, child, extent(tree, child));
-            max_right = @max(max_right, x + own_right);
-            max_bottom = @max(max_bottom, y + own_bottom);
+            const contents = extent(tree, child);
+            const own_right, const own_bottom = if (c.isTransformed()) endOf(seenOn(tree, index, child, null)) else reach(tree, child, contents);
+            if (!(if (begins) |*from| from.isAfter(tree, index, child, x, y, .{ own_right, own_bottom }) else false)) {
+                max_right = @max(max_right, x + own_right);
+                max_bottom = @max(max_bottom, y + own_bottom);
+            }
         }
         if (c.flags.escapes) {
-            const escaped_right, const escaped_bottom = escaped(tree, child, held);
+            const escaped_right, const escaped_bottom = escaped(tree, child, held, if (begins) |from| from.within(x, y) else null);
             max_right = @max(max_right, x + escaped_right);
             max_bottom = @max(max_bottom, y + escaped_bottom);
         }
@@ -886,6 +1052,38 @@ inline fn reach(tree: *const Tree, index: Index, contents: Reach) Reach {
 noinline fn reachAroundBlocks(tree: *const Tree, index: Index, contents: Reach) Reach {
     const own = linesOf(tree, index, tree.get(index)) orelse return contents;
     return .{ @max(own.x + own.width, contents[0]), @max(own.y + own.height, contents[1]) };
+}
+
+/// `reach` of transformed child `index` of `parent`'s box, whose extent is known, or
+/// `ownNear` of it to the `near` side: where it is seen on that box, from the corner
+/// of its own border box where the layout has it. Of no area, `unseen`.
+///
+/// APPROXIMATION: what reaches out of the box itself to its left, or up, counts from
+/// the box's corner, so that a turned one may reach farther than this says. Those are
+/// kept in a tree alone in which something is scrolled there (`Tree.lefts`, `tops`),
+/// for that: read here they would have two layouts of one page say two things, after
+/// such a box was in one of them.
+fn seenOn(tree: *const Tree, parent: Index, index: Index, comptime near: ?Near) Rect {
+    return seenFrom(tree, childOrigin(tree, parent), index, near);
+}
+
+/// The same of a box whose place is from `origin`.
+noinline fn seenFrom(tree: *const Tree, origin: Reach, index: Index, comptime near: ?Near) Rect {
+    const c = tree.get(index);
+    const own_right, const own_bottom = reach(tree, index, .{ c.extent_right, c.extent_bottom });
+    if (own_right == nothing) return unseen;
+    const own_left = if (near == .left) @min(0, ownNear(.left, tree, index, tree.lefts.items[index])) else 0;
+    const own_top = if (near == .up) @min(0, ownNear(.up, tree, index, tree.tops.items[index])) else 0;
+    const moved = tree.relativeOffsetOf(index);
+    const rect = moved_mod.reachOf(tree, index, origin[0] + c.x + moved.x, origin[1] + c.y + moved.y, .{ .x = own_left, .y = own_top, .width = own_right - own_left, .height = own_bottom - own_top });
+    return if (rect.width > 0 and rect.height > 0) rect else unseen;
+}
+
+/// To the right of everything, and ends to the left of it (`no_near`, `nowhere`).
+const unseen: Rect = .{ .x = no_near, .y = no_near, .width = nothing, .height = nothing };
+
+fn endOf(rect: Rect) Reach {
+    return if (rect.x == no_near) nowhere else .{ rect.x + rect.width, rect.y + rect.height };
 }
 
 /// Whether `overflow` applies to `box`: to "block containers, flex containers,
@@ -975,19 +1173,25 @@ inline fn inFlowReach(tree: *const Tree, index: Index, box: *const Box, contents
         .inline_box => {
             const in_right, const in_bottom = contents;
             const own = linesOf(tree, index, box) orelse return contents;
-            return .{ @max(own.x + own.width, inlineEnd(tree, box), in_right), @max(own.y + own.height, in_bottom) };
+            return .{ @max(own.x + own.width, inlineSide(tree, box, true), in_right), @max(own.y + own.height, in_bottom) };
         },
         .block, .anonymous_block => return nowhere,
     }
 }
 
-/// Where inline box `box` ends on its lines, from its own origin: its last
-/// fragment has its end margin, which those before it have not.
-fn inlineEnd(tree: *const Tree, box: *const Box) f64 {
+/// How far inline box `box` goes to its right side, or to its left one, with the
+/// margin that it has there, from its own origin: on the last line that it is on, or
+/// on the first one if it begins at that side (line_order.zig `Placing.openRange`).
+fn inlineSide(tree: *const Tree, box: *const Box, comptime to_right: bool) f64 {
     const own = tree.fragmentsOf(box);
-    if (own.len == 0) return nothing;
-    const last = own[own.len - 1];
-    return last.x - box.x + last.width + box.margin[right];
+    if (own.len == 0) return if (to_right) nothing else 0;
+    const begins_there = (box.style.direction == .rtl) == to_right;
+    const its = own[if (begins_there) 0 else own.len - 1];
+    var side = if (to_right) its.x + its.width else its.x;
+    for (own) |part| if (part.y == its.y) {
+        side = if (to_right) @max(side, part.x + part.width) else @min(side, part.x);
+    };
+    return side - box.x + if (to_right) box.margin[right] else -box.margin[left];
 }
 
 /// Where `child` ends the content of `container`, a scroll container, from the
@@ -1025,7 +1229,7 @@ fn lineEnd(tree: *const Tree, index: Index) f64 {
         .text => return if (hasArea(box)) box.width else nothing,
         .atomic_inline => return box.width + box.margin[right],
         .inline_box => {
-            var end = if (linesOf(tree, index, box)) |own| @max(own.x + own.width, inlineEnd(tree, box)) else nothing;
+            var end = if (linesOf(tree, index, box)) |own| @max(own.x + own.width, inlineSide(tree, box, true)) else nothing;
             var it = tree.children(index);
             while (it.next()) |child| {
                 const c = tree.get(child);

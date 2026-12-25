@@ -35,10 +35,9 @@ const crane_channel = @import("tools/crane_channel.zig");
 /// `crane_version`) - so a release bumps one line and nothing else.
 const package_version: []const u8 = @import("build.zig.zon").version;
 
-// Crane builds with a Zig from the 0.17.x branch pinned at 77c319a0f00a
-// (0.17.1-dev+77c319a0f0) until 0.17.1 ships, and refuses every other Zig by
-// name: anything older than 0.17 (0.16 was retired on 2026-11-21) and 0.17.0
-// itself (ziglang/zig#37061, #37142) - tools/zig_toolchain.zig `refusal`.
+// Crane builds with Zig 0.17.1 and refuses every older Zig by name: anything
+// before 0.17 (0.16 was retired on 2026-11-21) and 0.17.0 itself
+// (ziglang/zig#37061, #37142) - tools/zig_toolchain.zig `refusal`.
 // build.zig.zon's minimum_zig_version is not enforced.
 comptime {
     const builtin = @import("builtin");
@@ -7496,6 +7495,19 @@ pub fn build(b: *std.Build) void {
     b.step("line-break-tables", "Regenerate the pinned Unicode line breaking classes from local inputs").dependOn(&line_break_tables_run.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = line_break_tables_module }), "tools-line_break_tables", null).step);
 
+    // Which way a character runs in a line, for the same layout.
+    const bidi_tables_module = b.createModule(.{
+        .root_source_file = b.path("tools/unicode/generate_bidi_tables.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const bidi_tables_run = b.addRunArtifact(b.addExecutable(.{ .name = "bidi_tables", .root_module = bidi_tables_module }));
+    bidi_tables_run.setCwd(b.path("."));
+    bidi_tables_run.has_side_effects = true;
+    bidi_tables_run.addPassthruArgs();
+    b.step("bidi-tables", "Regenerate the pinned Unicode bidirectional classes from local inputs").dependOn(&bidi_tables_run.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = bidi_tables_module }), "tools-bidi_tables", null).step);
+
     const unicode_identifier_module = b.createModule(.{
         .root_source_file = b.path("tools/unicode/generate_identifier_tables.zig"),
         .target = b.graph.host,
@@ -11006,6 +11018,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         devtools_mod.addImport("engine", engine_mod);
         devtools_mod.addImport("fetch", fetch_mod);
         devtools_mod.addImport("infra", infra_mod);
+        devtools_mod.addImport("css", css_mod); // the encoding that a style sheet names (body_text.zig)
         devtools_mod.addImport("url", url_mod); // the MCP server's validateUrl (lane mcp1)
         devtools_mod.addImport("cookiestore", cookiestore_mod); // the CDP cookie commands (lane cookie1, GH #229)
         devtools_mod.addImport("credentials", credentials_mod); // the WebAuthn domain (lane webauthn1)

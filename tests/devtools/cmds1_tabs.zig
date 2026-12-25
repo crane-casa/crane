@@ -85,12 +85,27 @@ pub const Tab = struct {
         return error.NoPopup;
     }
 
-    /// The whole answer of `method`, an error among them.
-    pub fn ask(self: Tab, method: []const u8, params: anytype) !std.json.Value {
+    /// Send `method` and go on; its id, for `answerAt`.
+    pub fn tell(self: Tab, method: []const u8, params: anytype) !i64 {
         // An empty literal is a tuple, whose JSON is an array.
         const none = comptime @typeInfo(@TypeOf(params)).@"struct".field_names.len == 0;
         const text = if (none) "{}" else try self.format("{f}", .{std.json.fmt(params, .{ .emit_null_optional_fields = false })});
-        return self.fx.rec.at(try self.fx.rec.awaitResponse(try self.fx.rec.send(method, text, self.session)));
+        return self.fx.rec.send(method, text, self.session);
+    }
+
+    /// Where in the log the answer to the command `id` is, for as long as a test waits.
+    pub fn answerAt(self: Tab, id: i64) !usize {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("an answer")) {
+            if (self.fx.rec.responseIndex(id)) |index| return index;
+            try self.listen();
+        }
+        return error.NeverAnswered;
+    }
+
+    /// The whole answer of `method`, an error among them.
+    pub fn ask(self: Tab, method: []const u8, params: anytype) !std.json.Value {
+        return self.fx.rec.at(try self.fx.rec.awaitResponse(try self.tell(method, params)));
     }
 
     /// `method`'s result; an error fails the test, printed.
@@ -119,11 +134,16 @@ pub const Tab = struct {
         const waiting: give_up.Deadline = .default();
         while (waiting.on(method)) {
             if (self.fx.rec.eventIndex(method, self.session, from, checks)) |index| return index;
-            // Its answer comes after all that has been told until now.
-            _ = try browser(self.fx).ok("Browser.getVersion", .{});
-            std.Io.sleep(testing.io, .fromMilliseconds(2), .awake) catch {};
+            try self.listen();
         }
         return error.NeverTold;
+    }
+
+    /// Read all that the client has been told until now: an answer that needs no page
+    /// comes after it.
+    fn listen(self: Tab) !void {
+        _ = try browser(self.fx).ok("Browser.getVersion", .{});
+        std.Io.sleep(testing.io, .fromMilliseconds(2), .awake) catch {};
     }
 
     pub fn detach(self: Tab) !void {

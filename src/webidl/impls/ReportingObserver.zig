@@ -45,7 +45,7 @@ pub fn init(
     internal.* = .{ .allocator = allocator, .observer = .{
         .allocator = allocator,
         .instance = instance,
-        .exception_reporter = reportException,
+        .exception_reporter = @import("html").report_exception.reportForRealm,
     } };
     instance.getState(State).own._internal = internal;
     return instance;
@@ -112,18 +112,4 @@ pub fn call_takeRecords(instance: *runtime.Instance) anyerror!runtime.JSValue {
 fn observerOf(instance: *runtime.Instance) !*reporting.Observer {
     const internal = instance.getState(State).own._internal orelse return error.InvalidStateError;
     return &internal.observer;
-}
-
-fn reportException(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
-    const observer_realm: runtime.Context = @ptrCast(@alignCast(host orelse return));
-    const global = reporting.globalOf(info.realm orelse observer_realm) orelse return;
-    const extracted: runtime.ErrorInfo = .{
-        .message = info.message,
-        .filename = info.filename,
-        .lineno = info.lineno,
-        .colno = info.colno,
-        .error_value = if (info.error_value == .undefined) null else info.error_value,
-        .muted = info.muted,
-    };
-    _ = @import("html").report_exception.reportErrorInfo(global, &extracted, .{});
 }

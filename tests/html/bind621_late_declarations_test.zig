@@ -51,7 +51,20 @@ test "a rule that nobody asks for keeps its declarations in the sheet's text" {
     try testing.expect(again < 400);
 }
 
-/// The same rules in a sheet as long as they are and in one that is longer than most, `long` and `short`, and what a page may ask of each.
+test "nor in a component's sheet of a kilobyte or two" {
+    // GitHub #1129: a component has a sheet of its own, and few of its rules match in one instance.
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    const load = "globalThis.sheet ??= new CSSStyleSheet(); sheet.replaceSync('.a { transform: translate(1px, 2px) rotate(3deg); color: red }'.repeat(24)); sheet.cssRules.length === 24 ? 'ok' : 'no: ' + sheet.cssRules.length";
+    try fixture.expectOk(load);
+    const asked = try Asked.of(&fixture, load);
+    errdefer std.debug.print("{d} blocks for 24 rules in 1.5 KB\n", .{asked});
+    // A rule and its selector's text, and beside them the text, the list of the rules and what the sheet has once.
+    try testing.expect(asked < 24 * 2 + 20);
+}
+
+/// The same rules in a sheet as long as they are and in one that is longer than most, `long` and `short`, and what a page may ask of each. A sheet of all of
+/// them is long enough for its declarations to be read late, so that they are compared by halves, which are not.
 const both =
     \\globalThis.rules = `.a { color: red; margin: 1px 2px }
     \\  .b { transform: translate(1px, 2px); --x: 3px } .c, .d > .e:hover { width: calc(1px + var(--x)) !important; width: 5px }
@@ -62,10 +75,11 @@ const both =
     \\  @media all { .in-media { border: 1px solid green; & .f { top: 0 } } } @media print { .in-print { color: red } }
     \\  @layer x { .in-layer { all: unset; opacity: .5 } } @supports (color: red) { .in-supports { animation: spin 1s; transition: all 1s } }
     \\  .var { color: var(--c, "x"); background: var(--d) } .last-one { z-index: 3; bottom: 1px }`;
+    \\globalThis.halves = [rules.slice(0, rules.indexOf('\n  .nested')), rules.slice(rules.indexOf('\n  .nested'))];
     \\globalThis.sheets = (text = rules) => ['', ' '.repeat(5000)].map((more) => { const s = new CSSStyleSheet(); s.replaceSync(text + more); return s; });
     \\globalThis.each = (list, say) => { const out = []; const go = (l) => { for (const r of l) { out.push(say(r)); if (r.cssRules) go(r.cssRules); } }; go(list); return out.join('\n'); };
-    \\globalThis.same = (what, say, text) => { const [x, y] = sheets(text).map(say); return x === y ? '' : what + ': ' + y + '\nand not\n' + x + '\n'; };
-    \\'ok'
+    \\globalThis.same = (what, say) => halves.map((half) => { const [x, y] = sheets(half).map(say); return x === y ? '' : what + ': ' + y + '\nand not\n' + x + '\n'; }).join('');
+    \\halves.every((half) => half.length > 400 && half.length < 1000) ? 'ok' : 'halves of ' + halves.map((half) => half.length)
 ;
 
 test "whatever script asks of a rule, it is answered as if its declarations had been read with the sheet" {

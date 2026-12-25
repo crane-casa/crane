@@ -125,8 +125,12 @@ test "conformance: the bound platform matches every operation" {
     // file is written a piece at a time (6.5: createFile, appendToFile, closeFile,
     // renameFile, makePrivateDirectory; GitHub #707); 285 since measureText (6.9:
     // how far the letters of a style go; GitHub #1167); 286 since textMetrics (6.9:
-    // the metrics of the font that a text is measured with; GitHub #1207).
-    try testing.expectEqual(@as(usize, 286), count);
+    // the metrics of the font that a text is measured with; GitHub #1207); 287
+    // since webSocketHandshakeText (6.7: the two heads of a WebSocket's
+    // handshake as they were on the wire; GitHub #1300); 288 since mapRect (6.9:
+    // a part of the viewport in a box that is transformed, and back; GitHub #513);
+    // 289 since textBoxes (6.9: the pieces of a text on its lines; GitHub #1191).
+    try testing.expectEqual(@as(usize, 289), count);
 }
 
 test "address space (6.11): this platform reserves, commits, decommits and releases" {
@@ -885,6 +889,13 @@ test "every built-in platform lays out through the source it is handed: the HTML
     const rects = try platform.adapter.clientRects(browser, document, root, allocator);
     defer allocator.free(rects);
     try testing.expectEqual(@as(usize, 1), rects.len);
+    // mapRect: a part of the viewport from the box's corner, and back (GitHub #513).
+    for ([_]platform.BoxWay{ .into, .out_of }) |way| {
+        const mapped = platform.adapter.mapRect(browser, document, root, .{ .x = 7, .y = 4, .width = 2 }, way) orelse return error.NoBox;
+        const sign: f64 = if (way == .into) -1 else 1;
+        try testing.expectEqual(platform.Rect{ .x = 7 + sign * rects[0].x, .y = 4 + sign * rects[0].y, .width = 2 }, mapped);
+    }
+    try testing.expectEqual(@as(?platform.Rect, null), platform.adapter.mapRect(browser, document, .{ .id = 3 }, .{}, .into));
     const hits = try platform.adapter.hitTest(browser, document, .{ .x = 5, .y = 5 }, .pointer, allocator);
     defer allocator.free(hits);
     try testing.expectEqual(@as(usize, 1), hits.len);

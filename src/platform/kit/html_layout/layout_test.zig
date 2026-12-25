@@ -178,6 +178,86 @@ test "box-sizing, min and max width, and a percentage of a definite height (CSS 
     try testing.expectEqual(@as(f64, 0), (try f.rect(d)).height);
 }
 
+test "a point hits what is painted last: the boxes of the blocks, the floats over them, what stands on the lines over both, and a negative layer over its own box alone (CSS 2 Appendix E)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var floats = sized(test_tree.block(), 50, 50);
+    floats.float = .left;
+    const float = try f.tree.element(body, "div", floats);
+    const in_float = try f.tree.element(float, "div", sized(test_tree.block(), 80, 10));
+    const beside = try f.tree.element(body, "p", sized(test_tree.block(), 200, 60));
+    const on_line = try f.tree.element(beside, "i", sized(test_tree.inlineBlock(), 20, 20));
+    var over = sized(test_tree.block(), 200, 60);
+    over.margin[0] = LayoutLength.fixed(-50);
+    over.position = .relative;
+    over.z_index_auto = false;
+    const layer = try f.tree.element(body, "div", over);
+    var under = sized(test_tree.block(), 10, 10);
+    under.position = .absolute;
+    under.z_index_auto = false;
+    under.z_index = -1;
+    const negative = try f.tree.element(layer, "b", under);
+    // One that is positioned and no more is no context: what has a `z-index` in it is above the positioned box after it.
+    var hangs = sized(test_tree.block(), 100, 10);
+    hangs.position = .relative;
+    const around = try f.tree.element(body, "div", hangs);
+    var hanging = sized(test_tree.block(), 50, 40);
+    hanging.position = .absolute;
+    hanging.z_index_auto = false;
+    hanging.z_index = 1;
+    const hung = try f.tree.element(around, "ul", hanging);
+    hangs.height = LayoutLength.fixed(60);
+    const after = try f.tree.element(body, "div", hangs);
+    f.start();
+    try testing.expectEqual(@as(?u64, hung), try f.hit(5, 95));
+    try testing.expectEqual(@as(?u64, after), try f.hit(75, 95));
+    try testing.expectEqual(@as(?u64, in_float), try f.hit(75, 5));
+    try testing.expectEqual(@as(?u64, on_line), try f.hit(60, 5));
+    try testing.expectEqual(@as(?u64, beside), try f.hit(150, 5));
+    try testing.expectEqual(@as(?u64, negative), try f.hit(5, 15));
+    try testing.expectEqual(@as(?u64, layer), try f.hit(5, 40));
+}
+
+test "an absolutely positioned box in a positioned inline box is placed from where that one begins to where it ends (CSS 2 10.1, point 4)" {
+    var holds = test_tree.inlineBox();
+    holds.position = .relative;
+    var held = sized(test_tree.block(), 4, 4);
+    held.position = .absolute;
+    var stretched = test_tree.block();
+    stretched.position = .absolute;
+    stretched.inset = @splat(LayoutLength.fixed(0));
+    const Case = struct { before: []const u8, text: []const u8, border: f64 = 0, begin: [2]f64, end: [2]f64 };
+    for ([_]Case{
+        .{ .before = "XX ", .text = "XXX", .begin = .{ 30, 0 }, .end = .{ 60, 10 } },
+        .{ .before = "XX ", .text = "XXX", .border = 1, .begin = .{ 31, 0 }, .end = .{ 61, 10 } },
+        .{ .before = "XX ", .text = "XXX XXXXX", .begin = .{ 30, 0 }, .end = .{ 50, 20 } },
+        // It ends before it begins.
+        .{ .before = "XXXX ", .text = "XXXX XX", .begin = .{ 50, 0 }, .end = .{ 50, 20 } },
+    }) |case| {
+        errdefer std.debug.print("\"{s}\" \"{s}\"\n", .{ case.before, case.text });
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const p = try f.tree.element(body, "p", sized(test_tree.block(), 100, 20));
+        _ = try f.tree.text(p, case.before);
+        holds.border = @splat(case.border);
+        const span = try f.tree.element(p, "span", holds);
+        _ = try f.tree.text(span, case.text);
+        held.inset = .{ LayoutLength.fixed(0), .{}, .{}, LayoutLength.fixed(0) };
+        const at_begin = try f.tree.element(span, "b", held);
+        held.inset = .{ .{}, LayoutLength.fixed(0), LayoutLength.fixed(0), .{} };
+        const at_end = try f.tree.element(span, "b", held);
+        const all = try f.tree.element(span, "i", stretched);
+        f.start();
+        const width = case.end[0] - case.begin[0];
+        const height = case.end[1] - case.begin[1];
+        try expectRect(.{ .x = case.begin[0], .y = case.begin[1], .width = 4, .height = 4 }, try f.rect(at_begin));
+        try expectRect(.{ .x = case.end[0] - 4, .y = case.end[1] - 4, .width = 4, .height = 4 }, try f.rect(at_end));
+        try expectRect(.{ .x = case.begin[0], .y = case.begin[1], .width = width, .height = height }, try f.rect(all));
+    }
+}
+
 test "display: none generates nothing; display: contents gives its children to its parent (Display 4 2.5)" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -192,6 +272,50 @@ test "display: none generates nothing; display: contents gives its children to i
     try testing.expectError(error.NoBox, f.rect(contents));
     try expectRect(.{ .x = 0, .y = 0, .width = 800, .height = 10 }, try f.rect(child));
     try testing.expect(!f.layout.isRendered(TestTree.document, .{ .id = hidden }));
+}
+
+test "a line ends at a soft hyphen where it has room for a hyphen, which has a rectangle of its own, and at a <wbr> (CSS Text 3 5.3, HTML 4.5.28)" {
+    const Rects = []const [4]f64;
+    const Case = struct { text: []const u8, after: ?[]const u8 = null, hyphens: platform.LayoutStyle.Hyphens = .manual, wraps: bool = true, width: ?f64 = 40, box: Rects, letters: Rects };
+    for ([_]Case{
+        .{ .text = "XX\u{AD}XXXX", .box = &.{ .{ 0, 0, 30, 10 }, .{ 0, 10, 40, 10 } }, .letters = &.{ .{ 0, 0, 20, 10 }, .{ 20, 0, 10, 10 }, .{ 0, 10, 40, 10 } } },
+        .{ .text = "XX\u{AD}XXXX", .hyphens = .auto, .box = &.{ .{ 0, 0, 30, 10 }, .{ 0, 10, 40, 10 } }, .letters = &.{ .{ 0, 0, 20, 10 }, .{ 20, 0, 10, 10 }, .{ 0, 10, 40, 10 } } },
+        .{ .text = "XX\u{AD}XXXX", .hyphens = .none, .box = &.{.{ 0, 0, 60, 10 }}, .letters = &.{.{ 0, 0, 60, 10 }} },
+        .{ .text = "XX\u{AD}XXXX", .wraps = false, .box = &.{.{ 0, 0, 60, 10 }}, .letters = &.{.{ 0, 0, 60, 10 }} },
+        .{ .text = "XX\u{AD}XX", .box = &.{.{ 0, 0, 40, 10 }}, .letters = &.{.{ 0, 0, 40, 10 }} },
+        // As narrow as its longest part with its hyphen.
+        .{ .text = "XXX\u{AD}XX", .width = null, .box = &.{ .{ 0, 0, 40, 10 }, .{ 0, 10, 20, 10 } }, .letters = &.{ .{ 0, 0, 30, 10 }, .{ 30, 0, 10, 10 }, .{ 0, 10, 20, 10 } } },
+        // There is no room for the hyphen, and no better place.
+        .{ .text = "XXXX\u{AD}X", .box = &.{ .{ 0, 0, 50, 10 }, .{ 0, 10, 10, 10 } }, .letters = &.{ .{ 0, 0, 40, 10 }, .{ 40, 0, 10, 10 }, .{ 0, 10, 10, 10 } } },
+        .{ .text = "XXX", .after = "XX", .box = &.{ .{ 0, 0, 30, 10 }, .{ 0, 10, 20, 10 } }, .letters = &.{.{ 0, 0, 30, 10 }} },
+        .{ .text = "XXX", .after = "XX", .wraps = false, .box = &.{ .{ 0, 0, 30, 10 }, .{ 0, 10, 20, 10 } }, .letters = &.{.{ 0, 0, 30, 10 }} },
+    }) |case| {
+        errdefer std.debug.print("\"{s}\" {t}\n", .{ case.text, case.hyphens });
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var outer = sized(test_tree.block(), case.width, null);
+        if (case.width == null) outer.width = .{ .kind = .min_content };
+        outer.hyphens = case.hyphens;
+        if (!case.wraps) outer.text_wrap_mode = .nowrap;
+        const p = try f.tree.element(body, "p", outer);
+        var inner = test_tree.inlineBox();
+        inner.hyphens = outer.hyphens;
+        inner.text_wrap_mode = outer.text_wrap_mode;
+        const span = try f.tree.element(p, "span", inner);
+        const text = try f.tree.text(span, case.text);
+        if (case.after) |after| {
+            _ = try f.tree.element(span, "wbr", inner);
+            _ = try f.tree.text(span, after);
+        }
+        f.start();
+        for ([_]u64{ span, text }, [_]Rects{ case.box, case.letters }) |node, expected| {
+            const rects = try f.layout.clientRects(TestTree.document, .{ .id = node }, testing.allocator);
+            defer testing.allocator.free(rects);
+            try testing.expectEqual(expected.len, rects.len);
+            for (expected, rects) |want, rect| try expectRect(.{ .x = want[0], .y = want[1], .width = want[2], .height = want[3] }, rect);
+        }
+    }
 }
 
 test "text wraps at spaces into line boxes of the font's height; an inline box has a rect per line (CSS 2 10.8, CSS Text 3 5)" {
@@ -2709,6 +2833,7 @@ test "an inline-block stands on its last line, a flex container on its first (CS
         _ = try f.tree.text(beside, "X");
         var style = onALine(test_tree.inlineBlock());
         style.display.inner = inner;
+        style.flex_direction = .column;
         const two = try f.tree.element(line, "span", style);
         for (0..2) |_| {
             const one = try f.tree.element(two, "p", onALine(test_tree.block()));

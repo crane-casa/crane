@@ -100,13 +100,14 @@ pub fn jpegMetadata(bytes: []const u8, limits: platform.ImageLimits) platform.Im
 pub fn svgMetadata(bytes: []const u8, limits: platform.ImageLimits) platform.ImageError!platform.ImageMetadata {
     var width_f: f64 = 0;
     var height_f: f64 = 0;
+    var ratio: f64 = 0;
     var result: c_int = 0;
-    const codec = c.crane_svg_open(bytes.ptr, bytes.len, &width_f, &height_f, &result) orelse
+    const codec = c.crane_svg_open(bytes.ptr, bytes.len, &width_f, &height_f, &ratio, &result) orelse
         return if (result == c.CRANE_OOM) error.OutOfMemory else error.Corrupt;
     defer c.crane_svg_close(codec);
     const width, const height = try svgSize(width_f, height_f, limits);
     try checkLimits(width, height, limits);
-    return .{ .width = width, .height = height };
+    return .{ .width = width, .height = height, .sizeless = ratio >= 0, .ratio = @max(0, ratio) };
 }
 
 /// An SVG's size in whole pixels, checked as the rasterizer needs it.
@@ -124,8 +125,9 @@ fn svgSize(width_f: f64, height_f: f64, limits: platform.ImageLimits) platform.I
 pub fn svg(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.ImageLimits) platform.ImageError!platform.DecodedImage {
     var width_f: f64 = 0;
     var height_f: f64 = 0;
+    var ratio: f64 = 0;
     var result: c_int = 0;
-    const codec = c.crane_svg_open(bytes.ptr, bytes.len, &width_f, &height_f, &result) orelse
+    const codec = c.crane_svg_open(bytes.ptr, bytes.len, &width_f, &height_f, &ratio, &result) orelse
         return if (result == c.CRANE_OOM) error.OutOfMemory else error.Corrupt;
     defer c.crane_svg_close(codec);
     const width, const height = try svgSize(width_f, height_f, limits);

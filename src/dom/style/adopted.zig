@@ -135,11 +135,17 @@ fn changed(owner: *runtime.Instance, values: []const *runtime.Instance, first: u
     if (inspector_probes.active()) inspector_probes.didModifyAdoptedStyleSheets(owner);
     if (!others) return;
     const root = instance_bridge.getNodeBase(owner) orelse return;
-    if (root.node_type == NodeBase.DOCUMENT_NODE) return (hooks.engineOf(owner) orelse return).sheetsChangedIn(owner, root);
+    if (root.node_type == NodeBase.DOCUMENT_NODE) {
+        const styles = hooks.engineOf(owner) orelse return;
+        styles.sheetsAdopted(owner, adopted.records.items);
+        return styles.sheetsChangedIn(owner, root);
+    }
     const document = nodeDocumentOf(owner) orelse return;
     const some = adopted.records.items.len != 0;
     if (some) if (instance_bridge.getNodeBase(document)) |base| base.noteInDocument("adopting_roots_seen");
-    (hooks.engineOf(document) orelse return).adoptedSheetsChanged(document, root, some);
+    const styles = hooks.engineOf(document) orelse return;
+    if (root.is_connected) styles.sheetsAdopted(document, adopted.records.items);
+    styles.adoptedSheetsChanged(document, root, some);
 }
 
 /// DOM insertion steps for a shadow root, in a document where one adopted a
@@ -163,6 +169,7 @@ fn rootCameOrWent(node: *NodeBase) bool {
     if (adopted.records.items.len == 0) return false;
     const document = nodeDocumentOf(root) orelse return false;
     const e = hooks.engineOf(document) orelse return false;
+    if (node.is_connected) e.sheetsAdopted(document, adopted.records.items);
     e.adoptedSheetsChanged(document, node, true);
     return true;
 }

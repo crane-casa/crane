@@ -216,6 +216,8 @@ pub const Face = struct {
         for (self.memberships.items) |link| if (link.isLive()) {
             if (hooks.fontSetOf(link.instance)) |set| {
                 set.forgetDescribed();
+                // Its family may have been another one, whose texts lose it.
+                set.othersMayBeNeeded(null);
                 set.environmentChanged();
             }
         };
@@ -2250,7 +2252,7 @@ const Described = struct {
     /// The family that is `name` in some case (§5.1). It is mostly written as its rules write it.
     fn indexIn(families: []const Family, name: []const u8) ?usize {
         for (families, 0..) |*family, i| if (std.mem.eql(u8, family.name, name)) return i;
-        for (families, 0..) |*family, i| if (@import("infra").unicode_case.eqlFold(family.name, name)) return i;
+        for (families, 0..) |*family, i| if (sameFamily(family.name, name)) return i;
         return null;
     }
 
@@ -2333,12 +2335,136 @@ const Described = struct {
     }
 };
 
+fn sameFamily(one: []const u8, other: []const u8) bool {
+    return @import("infra").unicode_case.eqlFold(one, other);
+}
+
+/// The families that the texts of a set's document name, as they name them: a face of any other is for no text. A look at every text finds them, and each later
+/// one adds those of the texts that it looks at, which are all that may name another (resource_loading.State.touch). Blink marks the texts of the family of a
+/// face that comes (StyleEngine::FontsNeedUpdate, FontSelector); read for the design.
+const NamedFamilies = struct {
+    names: std.ArrayList([]const u8) = .empty,
+    /// None is missing, for as long as each text that comes is looked at (resource_loading.State.font_interested).
+    whole: bool = false,
+
+    /// A page that names more has a family for each element.
+    const most = 256;
+
+    fn add(self: *NamedFamilies, allocator: Allocator, name: []const u8) void {
+        for (self.names.items) |kept| if (std.mem.eql(u8, kept, name)) return;
+        if (self.names.items.len == most) return self.forget(allocator);
+        const kept = allocator.dupe(u8, name) catch return self.forget(allocator);
+        self.names.append(allocator, kept) catch {
+            allocator.free(kept);
+            self.forget(allocator);
+        };
+    }
+
+    fn has(self: *const NamedFamilies, name: []const u8) bool {
+        for (self.names.items) |kept| if (sameFamily(kept, name)) return true;
+        return false;
+    }
+
+    fn forget(self: *NamedFamilies, allocator: Allocator) void {
+        self.whole = false;
+        for (self.names.items) |name| allocator.free(name);
+        self.names.clearRetainingCapacity();
+    }
+
+    fn deinit(self: *NamedFamilies, allocator: Allocator) void {
+        self.forget(allocator);
+        self.names.deinit(allocator);
+    }
+};
+
 /// One selection of the faces that the rendered texts of a set's document need.
 const UsedFonts = struct {
+    set: *Set,
     /// Taken out of its set for as long as the selection runs.
     described: *Described,
+    /// The families that the texts before this one named, and which of `described` each is, if one: a page names a handful, for most of which it has no face, and
+    /// each was held against every family's name letter by letter for each text. OWNED by `room`.
+    names: std.ArrayList(Name) = .empty,
+    /// What the texts before this one asked for: the texts of a page have a handful of fonts. OWNED by `room`.
+    chosen: std.ArrayList(Chosen) = .empty,
+    room: std.heap.ArenaAllocator,
     /// Every face that is needed was started before (`Which.auditing`).
     auditing: bool = false,
+
+    const Name = struct { text: []const u8, family: ?usize };
+
+    /// The faces of a family that a request chooses, until one of them is asked for.
+    const Chosen = struct {
+        family: usize,
+        request: MatchRequest,
+        /// By their places in `Described.faces`, as `Described.choose` has them.
+        faces: []const usize,
+        /// None of them is left that nobody asked for.
+        all_asked: bool,
+        /// The letters of ASCII, by their numbers, that need none that is left: with `unicode-range`, as every web font service has it, a page
+        /// nearly always has some for letters that it does not use, and each letter of each text was held against every range.
+        quiet: u128,
+
+        /// Whether no letter of `text` needs one that is left.
+        fn isQuietFor(self: *const Chosen, text: []const u8) bool {
+            if (self.all_asked) return true;
+            var rest = text;
+            if (self.quiet == std.math.maxInt(u128)) while (rest.len >= 16) : (rest = rest[16..]) {
+                const bytes: @Vector(16, u8) = rest[0..16].*;
+                if (@reduce(.Max, bytes) >= 0x80) return false;
+            };
+            for (rest) |byte| if (byte >= 0x80 or !self.isQuiet(byte)) return false;
+            return true;
+        }
+
+        fn isQuiet(self: *const Chosen, codepoint: u21) bool {
+            return codepoint < 128 and self.quiet >> @intCast(codepoint) & 1 != 0;
+        }
+    };
+
+    fn deinit(self: *UsedFonts) void {
+        self.room.deinit();
+    }
+
+    /// Which of `described`'s families a text means by `name`.
+    fn familyOf(self: *UsedFonts, name: []const u8) Allocator.Error!?usize {
+        for (self.names.items) |*one| if (std.mem.eql(u8, one.text, name)) return one.family;
+        const named = &self.set.named;
+        if (!self.auditing) named.add(self.set.allocator, name) else if (named.whole and !named.has(name)) invariant.fail(@src(), "a text names a family that nobody noted: its element was not touched");
+        const arena = self.room.allocator();
+        if (self.names.items.len == 64) self.names.clearRetainingCapacity();
+        try self.names.append(arena, .{ .text = try arena.dupe(u8, name), .family = Described.indexIn(self.described.families, name) });
+        return self.names.items[self.names.items.len - 1].family;
+    }
+
+    fn chosenOf(self: *UsedFonts, index: usize, request: MatchRequest) Allocator.Error!*const Chosen {
+        for (self.chosen.items) |*one| if (one.family == index and std.meta.eql(one.request, request)) return one;
+        const described = self.described;
+        const arena = self.room.allocator();
+        const faces = try arena.dupe(usize, described.choose(&described.families[index], request));
+        // Fonts 4 §5.2 step 5: a letter's face is the last one whose ranges have it.
+        var undecided: u128 = std.math.maxInt(u128);
+        var needs: u128 = 0;
+        var all_asked = true;
+        var i = faces.len;
+        while (i > 0) {
+            i -= 1;
+            var has: u128 = 0;
+            for (described.faces[faces[i]].ranges) |range| if (range.first < 128) {
+                const past = @as(u128, std.math.maxInt(u128)) << @intCast(range.first);
+                has |= if (range.last >= 127) past else past & ~(@as(u128, std.math.maxInt(u128)) << @intCast(range.last + 1));
+            };
+            if (described.isUnasked(faces[i])) {
+                all_asked = false;
+                needs |= undecided & has;
+            }
+            undecided &= ~has;
+        }
+        // (A page that makes a font for each element is asked each time.)
+        if (self.chosen.items.len == 64) self.chosen.clearRetainingCapacity();
+        try self.chosen.append(arena, .{ .family = index, .request = request, .faces = faces, .all_asked = all_asked, .quiet = ~needs });
+        return &self.chosen.items[self.chosen.items.len - 1];
+    }
 
     /// The faces that what is shown in the element `node` needs: its own texts and generated ones and a control's value, and with
     /// `below` those of everything under it. A host shows its shadow root's texts, and a slot those that are assigned to it.
@@ -2486,17 +2612,14 @@ const UsedFonts = struct {
 
     fn selectFamily(self: *UsedFonts, name: []const u8, request: MatchRequest, text: []const u8) !void {
         const described = self.described;
-        const family = &described.families[Described.indexIn(described.families, name) orelse return];
-        const selected = described.choose(family, request);
-        // Where each of them was asked for, the text has no more to ask.
-        for (selected) |place| {
-            if (described.isUnasked(place)) break;
-        } else return;
+        const chosen = try self.chosenOf(try self.familyOf(name) orelse return, request);
+        if (chosen.isQuietFor(text)) return;
+        const selected = chosen.faces;
         const needed = described.marks[0..selected.len];
         @memset(needed, false);
         const view = std.unicode.Wtf8View.init(text) catch return;
         var codepoints = view.iterator();
-        while (codepoints.nextCodepoint()) |codepoint| {
+        while (codepoints.nextCodepoint()) |codepoint| if (!chosen.isQuiet(codepoint)) {
             // Fonts 4 §5.2 step 5: later rules win overlapping composite
             // ranges. A failed selected face is reconsidered next turn.
             var i = selected.len;
@@ -2509,15 +2632,18 @@ const UsedFonts = struct {
                 needed[i] = true;
                 break;
             }
-        }
+        };
+        var started = false;
         var i = selected.len;
         while (i > 0) {
             i -= 1;
             if (!needed[i]) continue;
             const face = described.faceAt(selected[i]) orelse continue;
             if (self.auditing and face.status == .unloaded and !face.binary) invariant.fail(@src(), "a text uses a font face that was not asked for: its element was not touched");
+            started = started or face.status == .unloaded;
             try face.start();
         }
+        if (started) self.chosen.clearRetainingCapacity();
         // §4.8.1 permits requesting a computed fallback family even when
         // a preceding installed font might cover the run. Q2 supplies no
         // character map yet; do not invent glyph/cluster coverage here.
@@ -2530,43 +2656,39 @@ const UsedFonts = struct {
 ///
 /// Which texts it reads. `touched`: those of the elements whose style, texts or
 /// value are others since the last complete one (resource_loading.State.touch);
-/// null for every text. `prior_members`: how many faces the set had then, and
-/// has from here on: once there are more, every text is read. `auditing`:
-/// nothing is found that an earlier selection did not find.
+/// null for every text. `auditing`: nothing is found that an earlier selection
+/// did not find.
 pub const Which = struct {
     touched: ?[]const @import("resource_loading.zig").State.Touched = null,
-    prior_members: ?*usize = null,
     auditing: bool = false,
 };
 
 pub fn selectUsedFonts(set: *Set, selection: ?*ResourceSelection, which: Which) !void {
     const document = set.liveDocument() orelse return;
     if (set.retired or set.members.items.len == 0) return;
-    const members = set.members.items.len;
-    const prior = if (which.prior_members) |p| p.* else 0;
-    if (which.prior_members) |p| p.* = members;
     const hold = engine.holdTeardowns(set.realm);
     defer hold.release();
-    var selector: UsedFonts = .{ .described = try set.takeDescribed(), .auditing = which.auditing };
+    var selector: UsedFonts = .{ .set = set, .described = try set.takeDescribed(), .auditing = which.auditing, .room = .init(set.allocator) };
+    defer selector.deinit();
     defer set.giveDescribed(selector.described);
     if (!selector.described.hasUnasked()) {
-        // Nothing that the page shows asks for one, until another face comes or one could not be had (`Set.environmentChanged`).
-        if (hooks.engineOf(document)) |style| if (style.resourceState()) |resources| {
+        // Nothing that the page shows asks for one, until another face comes or one could not be had (`Set.othersMayBeNeeded`).
+        if (!which.auditing) if (hooks.engineOf(document)) |style| if (style.resourceState()) |resources| {
             resources.font_interested = false;
         };
         return;
     }
-    if (members <= prior) if (which.touched) |touched| {
+    if (which.touched) |touched| {
         for (touched) |*one| if (one.nodeIn(document)) |node| try selector.selectTouched(selection, node, one.below);
-        // What an animation puts on its target is another at each frame.
-        var targets = @import("../animations/effect_stack.zig").targetsIn(document.ctx) orelse return;
-        while (targets.next()) |target| {
-            const node = @import("../instance_bridge.zig").getNodeBase(target) orelse continue;
-            if (node.is_connected and node.documentInstance() == document) try selector.selectTouched(selection, node, false);
-        }
         return;
-    };
-    var walk: ShadowIncludingWalk = .init(@import("../instance_bridge.zig").getNodeBase(document) orelse return);
+    }
+    const root = @import("../instance_bridge.zig").getNodeBase(document) orelse return;
+    if (!which.auditing) {
+        set.named.forget(set.allocator);
+        set.named.whole = true;
+    }
+    errdefer if (!which.auditing) set.named.forget(set.allocator);
+    var walk: ShadowIncludingWalk = .init(root);
     while (walk.next()) |node| try selector.selectNode(selection, node);
 }
 
@@ -2640,6 +2762,7 @@ pub const Set = struct {
     /// takes it out (`takeDescribed`), so that no change can free it under them.
     described: ?*Described = null,
     faces_version: u64 = 0,
+    named: NamedFamilies = .{},
     /// The active sheets that the CSS-connected members were made from (engine.fontRulesVersion), once `reconcile` has gone over
     /// all of their rules.
     reconciled: ?u64 = null,
@@ -2864,6 +2987,7 @@ pub const Set = struct {
         self.pending_loads.deinit(self.allocator);
         for (self.members.items) |member| self.endMember(member);
         self.forgetDescribed();
+        self.named.deinit(self.allocator);
         self.members.deinit(self.allocator);
         self.ready.deinit(self.owner, self.ownerLive());
     }
@@ -2902,11 +3026,14 @@ pub const Set = struct {
         face.memberships.appendAssumeCapacity(InstanceLink.to(self.owner));
         self.forgetDescribed();
         if (face.status == .loading) self.faceStatusChanged(face);
+        // (One that was asked for, or that a script had the bytes of, no text asks for.)
+        if (face.status == .unloaded and !face.binary) self.othersMayBeNeeded(face);
         self.facesChanged();
         if (face.metrics != null) self.figuresMoved();
     }
     fn endMember(self: *Set, member: Member) void {
         self.forgetDescribed();
+        self.othersMayBeNeeded(if (member.face.isLive()) hooks.fontFaceOf(member.face.instance) else null);
         if (member.face.isLive()) if (hooks.fontFaceOf(member.face.instance)) |face| {
             for (face.memberships.items, 0..) |link, index| if (link.instance == self.owner and link.generation == self.generation) {
                 _ = face.memberships.orderedRemove(index);
@@ -3080,22 +3207,55 @@ pub const Set = struct {
             }
             self.queueEvent(.loading);
         }
+        // The next family of the texts that chose it, or the next face of its own, may have been asked for by nobody.
+        if (face.status == .failure) {
+            self.othersMayBeNeeded(face);
+            self.environmentChanged();
+        }
         if (!self.anyLoading()) self.facesChanged();
     }
     /// The document may have become busy with its fonts again: its style sheets,
-    /// its styles. A worker's set has no document.
+    /// its styles. A worker's set has no document. The next frame says when it is
+    /// not (`environmentReady`), and looks at no text for it (`othersMayBeNeeded`).
     pub fn environmentChanged(self: *Set) void {
         if (self.retired) return;
         self.environment_pending = true;
         const document = self.liveDocument() orelse return;
-        const style = hooks.engineOf(document) orelse return;
-        const resources = style.ensureResourceState(document) catch return;
-        resources.font_set = self.owner;
-        resources.font_set_generation = self.generation;
-        resources.font_interested = self.members.items.len != 0;
-        resources.touchAll();
+        const resources = self.resourcesOf(document) orelse return;
+        resources.set_waits = true;
         resources.pending = true;
         @import("../window_documents.zig").requestRendering(document);
+    }
+
+    /// Some text may need a face that nobody has asked for: the set has others than it had, or one of them could not be had. (One that has loaded is asked for
+    /// already, and a style sheet that brings none says nothing here: each had every element of the page looked at, GitHub #1332.) `face`: the one that came, went
+    /// or failed, which the texts of its family need, or needed; null where it is not known.
+    fn othersMayBeNeeded(self: *Set, face: ?*const Face) void {
+        if (self.retired) return;
+        const resources = self.resourcesOf(self.liveDocument() orelse return) orelse return;
+        // Nobody looked at the texts that came since.
+        if (!resources.font_interested) self.named.forget(self.allocator);
+        resources.font_interested = self.members.items.len != 0;
+        if (face) |one| if (self.named.whole and !self.isNamed(one)) return;
+        resources.touchTexts();
+    }
+
+    /// Whether some text names the family of `face`.
+    fn isNamed(self: *const Set, face: *const Face) bool {
+        var room: std.heap.ArenaAllocator = .init(self.allocator);
+        defer room.deinit();
+        var stream = Stream.init(face.getDescriptor("font-family"));
+        const family = (readFamily(room.allocator(), &stream) catch return true) orelse return true;
+        return self.named.has(family.name);
+    }
+
+    /// What `document`, whose set this is, looks for its images and fonts with.
+    fn resourcesOf(self: *Set, document: *runtime.Instance) ?*@import("resource_loading.zig").State {
+        const style = hooks.engineOf(document) orelse return null;
+        const resources = style.ensureResourceState(document) catch return null;
+        resources.font_set = self.owner;
+        resources.font_set_generation = self.generation;
+        return resources;
     }
 
     /// The set has other faces, or one of its faces is no longer on its way.

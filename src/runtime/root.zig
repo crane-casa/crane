@@ -240,6 +240,7 @@ pub const MainThreadCallback = @import("engine_types.zig").MainThreadCallback;
 pub const PromiseFulfillCallback = @import("engine_types.zig").PromiseFulfillCallback;
 pub const PromiseRejectCallback = @import("engine_types.zig").PromiseRejectCallback;
 pub const ErrorInfo = @import("engine_types.zig").ErrorInfo;
+pub const ThrowSite = @import("engine_types.zig").ThrowSite;
 pub const ReportExceptionFn = @import("engine_types.zig").ReportExceptionFn;
 pub const RealmSteps = @import("engine_types.zig").RealmSteps;
 // Lane regions for re-exports of each lane's Engine types.

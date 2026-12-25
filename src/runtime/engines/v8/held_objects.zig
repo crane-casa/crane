@@ -301,10 +301,11 @@ noinline fn prepare(comptime Interface: type, comptime number: u8, isolate: *ffi
     if (!cache.in_realm_map or cache.detached_holder != null) return null;
     const context: *ffi.Context = @ptrCast(@alignCast(realm.engine_ctx orelse return null));
     const entry = context_manager.getEntry(context) orelse return null;
-    const own = template_registry.registeredOrMade(Interface.Meta.name, isolate) orelse return null;
+    const own = (template_registry.registeredOrMade(Interface.Meta.name, isolate) catch return null) orelse return null;
     template_registry.ensureInterfaceObjectBuilt(entry, own.index, Interface.Meta.name, isolate, context);
     const name = comptime templateName(kinds[placeOf(number)]);
     const held = template_registry.getRegisteredForIsolate(name, isolate) orelse made: {
+        template_registry.makeRoom(isolate, &.{name}) catch return null;
         template_registry.register(name, @import("interface.zig").V8Interface(Interface).createHeldTemplate(isolate, own.template, number), isolate);
         break :made template_registry.getRegisteredForIsolate(name, isolate) orelse return null;
     };
