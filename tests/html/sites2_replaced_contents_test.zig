@@ -80,3 +80,20 @@ fn text() !void {
 test "innerText has the contents of an object that shows them, and none of a progress or a meter" {
     try helpers.onFreshThread(text);
 }
+
+fn atOnce() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(script);
+    // What it represents is decided in a task of its own (4.8.7), which has not run where the markup is read by who has just written it.
+    // Chrome 160 answers the same; web-platform-tests' getter.html for innerText asks so.
+    try expect(page, "document.body.innerHTML = '<div id=x>a <object>b</object> c</div>', $('x').innerText.replace(/\\s+/g, ' ')", "a c");
+    try page.settle();
+    try expect(page, "$('x').innerText.replace(/\\s+/g, ' ')", "a b c");
+    // One that shows its contents shows them still where it is put next.
+    try expect(page, "document.body.prepend($('x')), $('x').innerText.replace(/\\s+/g, ' ')", "a b c");
+}
+
+test "the contents of an object are its page's once it is decided that it has nothing else to show" {
+    try helpers.onFreshThread(atOnce);
+}
