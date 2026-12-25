@@ -10,8 +10,8 @@ const std = @import("std");
 const testing = std.testing;
 const give_up = @import("give_up");
 const browser_mod = @import("browser");
-const dom = @import("dom");
 const runtime = @import("runtime");
+const loop_settle = @import("loop_settle.zig");
 
 /// A fresh thread has none of the per-thread state other tests of this executable left.
 pub fn onFreshThread(comptime exercise: fn () anyerror!void) !void {
@@ -82,16 +82,9 @@ pub const Page = struct {
         _ = try self.browser.runEventLoopBlocking(ms);
     }
 
-    /// Turn the event loop until the page's document has completely loaded, and the frames of its markup with it: a
-    /// document's load waits for theirs.
+    /// Turn the event loop until the page has completely loaded, its frames too (loop_settle.zig).
     pub fn waitForLoad(self: Page) !void {
-        const page = self.browser.current_context orelse return error.NoPage;
-        const waiting: give_up.Deadline = .default();
-        while (waiting.on("the page's load")) {
-            if (dom.document_lifecycle.isCompletelyLoaded(page.document_instance orelse return error.NoDocument)) return;
-            _ = try self.browser.runEventLoopBlocking(10);
-        }
-        return error.PageNotLoaded;
+        return loop_settle.waitForLoad(self.browser);
     }
 
     /// Turn the event loop until the page's global `state` is no longer 'pending', and expect `want`.
