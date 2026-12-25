@@ -2778,42 +2778,53 @@ fn isNone(value: Value) bool {
     return value == .keyword and value.keyword == .none;
 }
 
-/// The family list's named families before its first generic one, and that
-/// generic (LayoutStyle.font_family, font_generic).
+/// The family list up to the first generic family that every system has a font
+/// for, and that one (LayoutStyle.font_family, font_generic). One that a system
+/// may have none for is a name like any other.
 fn fontFamilies(value: Value, out: *LayoutStyle) void {
     out.font_family_len = 0;
     out.font_generic = .none;
     if (value != .font_family) return;
     var len: usize = 0;
-    for (value.font_family.items) |item| switch (item) {
-        .generic => |g| {
-            out.font_generic = switch (g) {
-                .serif => .serif,
-                .sans_serif => .sans_serif,
-                .cursive => .cursive,
-                .fantasy => .fantasy,
-                .monospace => .monospace,
-                .system_ui => .system_ui,
-                .math => .math,
-                .ui_serif => .ui_serif,
-                .ui_sans_serif => .ui_sans_serif,
-                .ui_monospace => .ui_monospace,
-                .ui_rounded => .ui_rounded,
-            };
-            break;
-        },
-        .named => |n| {
-            if (len > 0 and len < out.font_family.len) {
-                out.font_family[len] = ',';
-                len += 1;
-            }
-            for (n.name) |c| {
-                if (len >= out.font_family.len) break;
-                out.font_family[len] = std.ascii.toLower(c);
-                len += 1;
-            }
-        },
-    };
+    for (value.font_family.items) |item| {
+        const family = switch (item) {
+            .generic => |generic| switch (generic) {
+                .serif => {
+                    out.font_generic = .serif;
+                    break;
+                },
+                .sans_serif => {
+                    out.font_generic = .sans_serif;
+                    break;
+                },
+                .monospace => {
+                    out.font_generic = .monospace;
+                    break;
+                },
+                .system_ui => {
+                    out.font_generic = .system_ui;
+                    break;
+                },
+                .cursive => "cursive",
+                .fantasy => "fantasy",
+                .math => "math",
+                .ui_serif => "ui-serif",
+                .ui_sans_serif => "ui-sans-serif",
+                .ui_monospace => "ui-monospace",
+                .ui_rounded => "ui-rounded",
+            },
+            .named => |named| named.name,
+        };
+        if (len > 0 and len < out.font_family.len) {
+            out.font_family[len] = ',';
+            len += 1;
+        }
+        for (family) |c| {
+            if (len >= out.font_family.len) break;
+            out.font_family[len] = std.ascii.toLower(c);
+            len += 1;
+        }
+    }
     out.font_family_len = @intCast(len);
 }
 

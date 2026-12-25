@@ -2169,12 +2169,15 @@ pub const LayoutStyle = extern struct {
     z_index: i32 = 0,
     font_size: f64 = 16,
     line_height: LayoutLineHeight = .{},
-    /// The first generic family in the `font-family` list (`none`: the list
-    /// names none - the user agent's default font then).
+    /// The generic family that ends the `font-family` list: `serif`, `sans_serif`,
+    /// `monospace` or `system_ui`, which there is a font for everywhere (`none`:
+    /// the list has none of these - the user agent's default font then).
     font_generic: LayoutGenericFamily = .none,
-    /// The list's named families before its first generic one, ASCII-
-    /// lowercased and comma-separated (truncated to the buffer): which of
-    /// them is available is the renderer's to decide.
+    /// The list's families before that one, ASCII-lowercased and comma-separated
+    /// (truncated to the buffer): which of them is available is the renderer's to
+    /// decide. The other generic families are among them by their names
+    /// (`ui-sans-serif`, `cursive`): one without a font "must be treated as not
+    /// matching anything", and the next family counts (CSS Fonts 4 2.1.3).
     font_family: [64]u8 = @splat(0),
     font_family_len: u8 = 0,
     font_italic: bool = false,

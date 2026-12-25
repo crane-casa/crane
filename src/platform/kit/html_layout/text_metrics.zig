@@ -362,17 +362,25 @@ pub fn faceFor(families: []const u8, generic: platform.LayoutGenericFamily, bold
         const name = std.mem.trim(u8, raw, " \"'");
         if (named(name, bold)) |face| return face;
     }
+    return ofGeneric(generic, bold) orelse if (bold) &liberation_serif_bold else &liberation_serif;
+}
+
+/// The face of `generic`, null where Chrome has none on Linux: such a family "must be treated as not matching anything" (CSS Fonts 4 2.1.3). (Not a fault on
+/// another system: this kit measures as on Linux on each. A browser on a Mac has `system-ui` and `ui-*` in San Francisco, and one on Windows the first in Segoe
+/// UI. On Linux `system-ui` is what the system falls back to for a font that it has not, DejaVu Sans, in Chrome and in Firefox.)
+fn ofGeneric(generic: platform.LayoutGenericFamily, bold: bool) ?*const Face {
     return switch (generic) {
-        .sans_serif, .ui_sans_serif, .system_ui, .ui_rounded => if (bold) &liberation_sans_bold else &liberation_sans,
-        .monospace, .ui_monospace => &dejavu_sans_mono,
-        .cursive, .fantasy, .emoji, .fangsong => if (bold) &dejavu_sans_bold else &dejavu_sans,
-        .none, .serif, .ui_serif, .math => if (bold) &liberation_serif_bold else &liberation_serif,
+        .none, .serif => if (bold) &liberation_serif_bold else &liberation_serif,
+        .sans_serif => if (bold) &liberation_sans_bold else &liberation_sans,
+        .monospace => &dejavu_sans_mono,
+        .system_ui => if (bold) &dejavu_sans_bold else &dejavu_sans,
+        .cursive, .fantasy, .emoji, .fangsong, .math, .ui_serif, .ui_sans_serif, .ui_monospace, .ui_rounded => null,
     };
 }
 
-/// The metrics of the face for `family`, or of `generic`'s where it is empty (platform.textMetrics): null for a family that no table knows.
+/// The metrics of the face for `family`, or of `generic`'s where it is empty (platform.textMetrics): null for one that there is no face for.
 pub fn metricsOf(family: []const u8, generic: platform.LayoutGenericFamily, bold: bool) ?platform.FontMetrics {
-    const face = if (family.len != 0) named(family, bold) orelse return null else faceFor("", generic, bold);
+    const face = if (family.len != 0) named(family, bold) orelse return null else ofGeneric(generic, bold) orelse return null;
     return .{
         .units_per_em = 2048,
         .ascent = @floatFromInt(face.ascent),
@@ -394,6 +402,10 @@ fn named(name: []const u8, bold: bool) ?*const Face {
         .{ "times new roman", &liberation_serif, &liberation_serif_bold },
         .{ "times", &liberation_serif, &liberation_serif_bold },
         .{ "liberation serif", &liberation_serif, &liberation_serif_bold },
+        // (These three are as wide as Liberation's, which fontconfig has for them.)
+        .{ "tinos", &liberation_serif, &liberation_serif_bold },
+        .{ "arimo", &liberation_sans, &liberation_sans_bold },
+        .{ "cousine", &liberation_mono, &liberation_mono },
         .{ "arial", &liberation_sans, &liberation_sans_bold },
         .{ "helvetica", &liberation_sans, &liberation_sans_bold },
         .{ "liberation sans", &liberation_sans, &liberation_sans_bold },
@@ -403,7 +415,6 @@ fn named(name: []const u8, bold: bool) ?*const Face {
         .{ "dejavu serif", &dejavu_serif, &dejavu_serif_bold },
         .{ "dejavu sans", &dejavu_sans, &dejavu_sans_bold },
         .{ "dejavu sans mono", &dejavu_sans_mono, &dejavu_sans_mono },
-        .{ "verdana", &dejavu_sans, &dejavu_sans_bold },
     };
     for (table) |entry| {
         if (std.ascii.eqlIgnoreCase(entry[0], name)) return if (bold) entry[2] else entry[1];

@@ -78,7 +78,7 @@ pub fn lineOf(engine: *engine_mod.StyleEngine, document: *Instance, font: View, 
 fn readLine(document: *Instance, font: View) ?Line {
     const metrics = for (font.families) |family| switch (family) {
         .named => |named| if (hooks.textMetrics(document, named.name, .none, font)) |metrics| break metrics,
-        .generic => |generic| break hooks.textMetrics(document, "", layoutGeneric(generic), font),
+        .generic => |generic| if (hooks.textMetrics(document, "", layoutGeneric(generic), font)) |metrics| break metrics,
     } else hooks.textMetrics(document, "", .none, font);
     const own = metrics orelse return null;
     const em: f64 = @floatFromInt(own.units_per_em);
@@ -139,8 +139,8 @@ fn read(document: *Instance, font: View) Figures {
             if (set) |fonts| if (fonts.figuresOf(named.name, request) catch null) |loaded| return figuresOf(loaded.metrics, loaded.scale);
             if (hooks.textMetrics(document, named.name, .none, font)) |metrics| return figuresOf(metrics, 1);
         },
-        // What is behind a generic family in a list is never asked: there is a font for each.
-        .generic => |generic| return if (hooks.textMetrics(document, "", layoutGeneric(generic), font)) |metrics| figuresOf(metrics, 1) else .initFill(null),
+        // One that there is no font for "must be treated as not matching anything" (CSS Fonts 4 2.1.3).
+        .generic => |generic| if (hooks.textMetrics(document, "", layoutGeneric(generic), font)) |metrics| return figuresOf(metrics, 1),
     };
     return if (hooks.textMetrics(document, "", .none, font)) |metrics| figuresOf(metrics, 1) else .initFill(null);
 }
