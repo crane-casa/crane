@@ -43,7 +43,7 @@ fn countStyles() !void {
     try page.run(
         \\document.head.innerHTML = '<style>.runs { animation: runs 9s infinite }</style><style id="frames">@keyframes runs { from { left: 0 } }</style>';
         \\document.body.innerHTML = '<div id="box"><b>one</b> <i>two</i> <u>three</u></div><div class="stack"><b>x</b><i>y</i></div><main>' + '<div><b>one</b> <i>two</i></div>'.repeat(300) + '</main><p class="runs">x</p><section></section>';
-        \\globalThis.tree = document.querySelector('section').attachShadow({ mode: 'open' }); tree.innerHTML = '<div class="in"><b>x</b></div>' + '<p><b>y</b></p>'.repeat(100);
+        \\globalThis.tree = document.querySelector('section').attachShadow({ mode: 'open' }); tree.innerHTML = '<style>.in { top: 0 }</style><div class="in"><b>x</b></div>' + '<p><b>y</b></p>'.repeat(100);
         \\globalThis.frames = document.getElementById('frames'); globalThis.put = (text) => { globalThis.own = document.createElement('style'); own.textContent = text; document.head.append(own); };
         \\globalThis.readAll = () => { for (const e of [...document.querySelectorAll('*'), ...tree.querySelectorAll('*')]) getComputedStyle(e).color; document.body.offsetHeight; }; readAll();
     );
