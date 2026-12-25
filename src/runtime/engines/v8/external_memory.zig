@@ -195,6 +195,14 @@ pub fn releasesDone(isolate: *ffi.Isolate) void {
     _ = memory.settlePredictions();
 }
 
+/// `dead`, which collections found, wait to let go of their nodes for a later safe point than the one under way, a callback's end: what
+/// they hold is none of what the engine is told is alive (ExternalMemory.waits). Before `collectionOver`, which tells it the rest.
+pub fn stillToGo(isolate: *ffi.Isolate, dead: []const runtime.lifetime.DeadWrapper) void {
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return;
+    const memory = storage.external_memory orelse return;
+    memory.waits(runtime.lifetime.weigh(dead));
+}
+
 /// The agent's safe point after a collection, a young or a full one (v8_wrapper.cpp gcMinorPrologue, gcPausePrologue owe it):
 /// the references of the node wrappers it found dead are released, as far as they go here, and the finalizers that go here have
 /// run. What script made before that collection and still stands is told like any other from now on (ExternalMemory.

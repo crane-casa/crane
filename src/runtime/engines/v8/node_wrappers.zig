@@ -295,6 +295,8 @@ pub const Registry = struct {
     /// resets it; anything else that reorders the list resets it to 0 (look
     /// again).
     judged_old: usize = 0,
+    /// How many waited when what they hold was last told to the figure (`releaseFresh`).
+    weighed: usize = 0,
     /// How many of `released`, from its start, the step that last let go of
     /// some of it left (`letGoOf`): more now, and a collection has found
     /// those after them since.
@@ -459,6 +461,7 @@ pub const Registry = struct {
             return true;
         }
         self.judged_old = 0;
+        self.weighed = 0;
         self.shrinkReleased();
         @import("external_memory.zig").collectionOver(self.isolate, self);
         // Every recorded reference is released: what a collection's end of
@@ -565,6 +568,11 @@ pub const Registry = struct {
         // What is left of them waits for the next return here, or for the callback around this one if there is none; what of the
         // collection's still stands is told to the engine after the last.
         if (self.judged.fresh < self.released.items.len) return .{ .done = true, .waiting = innermost, .more = true };
+        // Those that wait for the end of a callback are as dead as those that went.
+        if (self.released.items.len != self.weighed) {
+            self.weighed = self.released.items.len;
+            @import("external_memory.zig").stillToGo(self.isolate, self.released.items);
+        }
         @import("external_memory.zig").collectionOver(self.isolate, self);
         return .{ .done = true, .waiting = self.judged.waiting };
     }
