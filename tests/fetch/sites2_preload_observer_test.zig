@@ -4,7 +4,8 @@
 const std = @import("std");
 const testing = std.testing;
 const fetch = @import("fetch");
-const FetchJob = fetch.algorithms.FetchJob;
+const fetch_job = fetch.algorithms.fetch_job;
+const FetchJob = fetch_job.FetchJob;
 const InternalRequest = fetch.internal.InternalRequest;
 const Entry = fetch.internal.document_resources.Entry;
 const NetworkResponse = fetch.network.NetworkResponse;
@@ -113,13 +114,13 @@ test "a request that a preload answers is not heard of, the preload is" {
     try testing.expectEqualStrings("S", heard.said.items);
 
     try testing.expect(try preload.resumeNetwork(try answer()) == .done);
-    var produced = preload.takeResult();
+    var produced: fetch_job.FetchError!fetch_job.FetchResult = preload.takeResult();
     preload.keepForDocument(&produced);
     if (produced) |*r| r.deinit() else |_| {}
     try testing.expectEqualStrings("SRF", heard.said.items);
 
     try testing.expect(try waiting.resumeDocumentResource() == .done);
-    var first = try waiting.takeResult();
+    var first = waiting.takeResult();
     defer first.deinit();
     try testing.expectEqual(@as(u16, 200), first.response.status);
     const late = try document.request();
@@ -130,7 +131,7 @@ test "a request that a preload answers is not heard of, the preload is" {
     var step = try after.start();
     if (step == .document_resource) step = try after.resumeDocumentResource();
     try testing.expect(step == .done);
-    var second = try after.takeResult();
+    var second = after.takeResult();
     defer second.deinit();
     try testing.expectEqual(@as(u16, 200), second.response.status);
     try testing.expectEqualStrings("SRF", heard.said.items);
@@ -159,7 +160,7 @@ test "a request whose preload went without an answer is heard of as it makes its
     try testing.expect(try job.resumeDocumentResource() == .network);
     try testing.expectEqualStrings("SXS", heard.said.items);
     try testing.expect(try job.resumeNetwork(try answer()) == .done);
-    var result = try job.takeResult();
+    var result = job.takeResult();
     defer result.deinit();
     try testing.expectEqualStrings("SXSRF", heard.said.items);
 }
