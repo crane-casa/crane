@@ -17,6 +17,7 @@ const testing = std.testing;
 const v8 = @import("v8");
 const ffi = v8.ffi;
 const loader = v8.snapshot_loader;
+const heap_growth = v8.heap_growth;
 const Page = @import("evt657_page.zig").Page;
 const ok = @import("evt657_page.zig").ok;
 
@@ -32,33 +33,26 @@ fn occurrences(text: []const u8, needle: []const u8) usize {
 }
 
 test "each value of -Dv8-heap-growth-ceiling is one V8 flag, and V8's own ceiling is none" {
-    if (!@hasDecl(v8, "heap_growth")) return error.TheAdapterHasNoHeapGrowthOption;
-    if (@hasDecl(v8, "heap_growth")) {
-        const flagFor = v8.heap_growth.flagFor;
-        try testing.expectEqualStrings("", flagFor(null));
-        // V8's is a factor, with a point; the build's a whole number of percent.
-        try testing.expectEqualStrings(" --sqrt-allocation-limits-max-growing-factor=1.10", flagFor(110));
-        try testing.expectEqualStrings(" --sqrt-allocation-limits-max-growing-factor=2.00", flagFor(200));
-        try testing.expectEqualStrings(" --sqrt-allocation-limits-max-growing-factor=4.05", flagFor(405));
-    }
+    const flagFor = heap_growth.flagFor;
+    try testing.expectEqualStrings("", flagFor(null));
+    // V8's is a factor, with a point; the build's a whole number of percent.
+    try testing.expectEqualStrings(" --sqrt-allocation-limits-max-growing-factor=1.10", flagFor(110));
+    try testing.expectEqualStrings(" --sqrt-allocation-limits-max-growing-factor=2.00", flagFor(200));
+    try testing.expectEqualStrings(" --sqrt-allocation-limits-max-growing-factor=4.05", flagFor(405));
 }
 
 test "how far a heap may grow is one constant, and what the build was given is what V8 starts with, once" {
-    if (!@hasDecl(v8, "heap_growth")) return error.TheAdapterHasNoHeapGrowthOption;
-    if (@hasDecl(v8, "heap_growth")) {
-        const heap_growth = v8.heap_growth;
-        // [ruling node650-93]: twice what lives.
-        try testing.expectEqual(@as(?u16, 200), heap_growth.default_ceiling);
-        try testing.expectEqualStrings(comptime heap_growth.flagFor(heap_growth.requested_ceiling orelse heap_growth.default_ceiling), heap_growth.flag);
-        const measurement = loader.measurement_v8_flags;
-        for ([_][]const u8{ loader.RUNTIME_V8_FLAGS, loader.SNAPSHOT_V8_FLAGS }) |flags| {
-            // The product's part of the set: the measurement flags are last.
-            const product = if (measurement.len != 0) flags[0..std.mem.lastIndexOf(u8, flags, measurement).?] else flags;
-            try testing.expectEqual(@as(usize, 1), occurrences(product, heap_growth.flag));
-            try testing.expectEqual(@as(usize, 1), occurrences(product, "sqrt-allocation-limits"));
-            // Before a flag whose effect a test sees (bind621_polymorphic_reads_test.zig): V8 stops at the first that it does not know.
-            try testing.expect(std.mem.indexOf(u8, product, heap_growth.flag).? < std.mem.indexOf(u8, product, "--max-valid-polymorphic-map-count").?);
-        }
+    // [ruling node650-93]: twice what lives.
+    try testing.expectEqual(@as(?u16, 200), heap_growth.default_ceiling);
+    try testing.expectEqualStrings(comptime heap_growth.flagFor(heap_growth.requested_ceiling orelse heap_growth.default_ceiling), heap_growth.flag);
+    const measurement = loader.measurement_v8_flags;
+    for ([_][]const u8{ loader.RUNTIME_V8_FLAGS, loader.SNAPSHOT_V8_FLAGS }) |flags| {
+        // The product's part of the set: the measurement flags are last.
+        const product = if (measurement.len != 0) flags[0..std.mem.lastIndexOf(u8, flags, measurement).?] else flags;
+        try testing.expectEqual(@as(usize, 1), occurrences(product, heap_growth.flag));
+        try testing.expectEqual(@as(usize, 1), occurrences(product, "sqrt-allocation-limits"));
+        // Before a flag whose effect a test sees (bind621_polymorphic_reads_test.zig): V8 stops at the first that it does not know.
+        try testing.expect(std.mem.indexOf(u8, product, heap_growth.flag).? < std.mem.indexOf(u8, product, "--max-valid-polymorphic-map-count").?);
     }
 }
 
@@ -81,7 +75,7 @@ fn keepUntilCollected(page: *Page, held: usize, most: usize) !usize {
 
 test "a heap that keeps all that it makes has its next full collection long before it holds four times as much" {
     // (Another build's ceiling is its own.)
-    if (@hasDecl(v8, "heap_growth")) if (v8.heap_growth.requested_ceiling != null) return error.SkipZigTest;
+    if (heap_growth.requested_ceiling != null) return error.SkipZigTest;
     var page = try Page.make();
     defer page.end();
     // 64 arrays of small integers to a megabyte, four bytes each.
