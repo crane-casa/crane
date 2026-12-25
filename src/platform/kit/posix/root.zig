@@ -658,7 +658,53 @@ pub fn writeFilePrivate(path: Str, bytes: Bytes) Error!void {
     const fd = std.c.open(z, flags, @as(c_uint, 0o600));
     if (fd < 0) return errnoError(lastErrno());
     defer _ = std.c.close(fd);
-    const data = bytes.slice();
+    return writeAll(fd, bytes.slice());
+}
+
+pub fn createFile(path: Str, readers: platform.FileReaders) Error!platform.FileWriter {
+    var path_buffer: [std.fs.max_path_bytes + 1]u8 = undefined;
+    const z = try pathZ(&path_buffer, path.slice());
+    // O_EXCL: a symbolic link is a name that is taken.
+    const flags: std.c.O = .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true };
+    const fd = std.c.open(z, flags, @as(c_uint, switch (readers) {
+        .owner => 0o600,
+        .others => 0o666,
+    }));
+    return if (fd < 0) errnoError(lastErrno()) else @fromBackingInt(fd);
+}
+
+pub fn appendToFile(file: platform.FileWriter, bytes: Bytes) Error!void {
+    return writeAll(@intCast(@backingInt(file)), bytes.slice());
+}
+
+pub fn closeFile(file: platform.FileWriter) Error!void {
+    // EINTR: the descriptor is closed all the same, on Linux and on macOS.
+    if (std.c.close(@intCast(@backingInt(file))) != 0) switch (lastErrno()) {
+        .INTR => {},
+        else => |e| return errnoError(e),
+    };
+}
+
+pub fn renameFile(from: Str, to: Str, existing: platform.ExistingFile) Error!void {
+    var from_buffer: [std.fs.max_path_bytes + 1]u8 = undefined;
+    var to_buffer: [std.fs.max_path_bytes + 1]u8 = undefined;
+    const from_z = try pathZ(&from_buffer, from.slice());
+    const to_z = try pathZ(&to_buffer, to.slice());
+    // The name is taken by a file of this one's own first, which nobody can have made in
+    // between: the rename has only that to replace.
+    if (existing == .keep) try closeFile(try createFile(to, .owner));
+    if (std.c.rename(from_z, to_z) == 0) return;
+    const e = lastErrno();
+    if (existing == .keep) _ = std.c.unlink(to_z);
+    return errnoError(e);
+}
+
+pub fn makePrivateDirectory(path: Str) Error!void {
+    var path_buffer: [std.fs.max_path_bytes + 1]u8 = undefined;
+    if (std.c.mkdir(try pathZ(&path_buffer, path.slice()), 0o700) != 0) return errnoError(lastErrno());
+}
+
+fn writeAll(fd: c_int, data: []const u8) Error!void {
     var written: usize = 0;
     while (written < data.len) {
         const n = std.c.write(fd, data.ptr + written, data.len - written);
