@@ -68,7 +68,7 @@
 //! 4. the others. While anyone waits, or the budget is overdrawn (`wanted`),
 //!    every agent gives what it has to spare back at its next collection, a
 //!    young one too, of which a busy agent has many in a second; an idle one
-//!    is nudged. The agent waits for them, `wait_ns` at most: its page stands
+//!    is nudged. The agent waits for them, `waitNs` at most: its page stands
 //!    still for that moment in the middle of its script, and goes on.
 //! An agent that gets nothing of all this is the asker that the budget cannot
 //! hold: what the others have, they use.
@@ -143,8 +143,8 @@ pub const reclaim_above: usize = 8;
 /// ... to this many times it.
 pub const reclaim_to: usize = 4;
 /// How long an admission waits for the budget before it refuses the agent,
-/// and an agent that needs more before it is ended.
-pub const wait_ns: u64 = 2 * std.time.ns_per_s;
+/// and an agent that needs more before it is ended (`Budget.waitNs`).
+pub const production_wait_ns: u64 = 2 * std.time.ns_per_s;
 /// How often the agents are nudged at most, and how long who waits leaves it to
 /// the collections that the others make by themselves.
 const between_nudges_ns: u64 = 100 * std.time.ns_per_ms;
@@ -312,6 +312,7 @@ pub fn idleAdmission(capacity: usize, max_young: usize) usize {
 /// a grant is one compare-and-swap; an admission waits on `changes`.
 pub const Budget = struct {
     capacity: std.atomic.Value(usize),
+    wait_ns: std.atomic.Value(u64) = .init(production_wait_ns),
     granted: std.atomic.Value(usize) = .init(0),
     /// Asks and admissions it could not answer in full, cumulative.
     refusals: std.atomic.Value(usize) = .init(0),
@@ -346,6 +347,11 @@ pub const Budget = struct {
 
     pub fn capacityBytes(self: *const Budget) usize {
         return self.capacity.load(.monotonic);
+    }
+
+    /// How long who needs more waits for what the others give back.
+    pub fn waitNs(self: *const Budget) u64 {
+        return self.wait_ns.load(.monotonic);
     }
 
     /// What the agents are to give back of what they have to spare, at their next
@@ -525,14 +531,17 @@ pub fn process() *Budget {
     return &budget;
 }
 
-// The test-build hook (the ruling's): two tests run the budget at a small
-// capacity, so they fill it without filling 4 GiB, and restore it after;
-// every other test, and every build that is not a test, keeps the production
+// The test-build hook (the ruling's): some tests run the budget at a small
+// capacity, so they fill it without filling 4 GiB, and with a wait that is only
+// a limit to give up at, so that what they see hangs on what the agents do and
+// not on how soon a busy machine lets them; they restore both after. Every
+// other test, and every build that is not a test, keeps the production
 // budget. C symbols, so a test of the Browser - which reaches no adapter
 // module - can call them; nothing but a test build has them.
 comptime {
     if (builtin.is_test) {
         @export(&testSetCapacity, .{ .name = "crane_test_set_cage_budget_capacity" });
+        @export(&testSetWait, .{ .name = "crane_test_set_cage_budget_wait" });
         @export(&testGranted, .{ .name = "crane_test_cage_budget_granted" });
         @export(&testIdleAdmission, .{ .name = "crane_test_cage_budget_idle_admission" });
         @export(&testAsks, .{ .name = "crane_test_cage_budget_asks" });
@@ -545,6 +554,12 @@ comptime {
 /// Set the budget's capacity; the one it had. 0: the production capacity.
 fn testSetCapacity(bytes: usize) callconv(.c) usize {
     return budget.capacity.swap(if (bytes == 0) production_capacity else bytes, .acq_rel);
+}
+
+/// Set how long who needs more waits for the others; the time it was. 0: the
+/// production one.
+fn testSetWait(ns: u64) callconv(.c) u64 {
+    return budget.wait_ns.swap(if (ns == 0) production_wait_ns else ns, .acq_rel);
 }
 
 /// What is granted now.
@@ -677,7 +692,7 @@ test "who finds nothing free takes of the overdraft at once, without a nudge; pa
         }
     };
     const thread = try std.Thread.spawn(.{}, Giver.run, .{&some});
-    try std.testing.expectEqual(@as(usize, 12 * mib), some.takeOfTheOthers(12 * mib, 12 * mib, others, wait_ns));
+    try std.testing.expectEqual(@as(usize, 12 * mib), some.takeOfTheOthers(12 * mib, 12 * mib, others, 60 * std.time.ns_per_s));
     thread.join();
     try std.testing.expectEqual(@as(usize, 0), some.missing.load(.monotonic));
     try std.testing.expectEqual(@as(usize, 320 * mib), some.grantedBytes());

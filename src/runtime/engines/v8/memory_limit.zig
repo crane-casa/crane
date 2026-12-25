@@ -198,7 +198,7 @@ pub const Grant = struct {
 /// and at least the floor (cage_budget.startOld). When the budget cannot
 /// give even the floor, the other agents are nudged (their collections give
 /// back what their ceilings hold above their live heaps) and the start
-/// waits for them, up to cage_budget.wait_ns; null after that -
+/// waits for them, up to cage_budget.Budget.waitNs; null after that -
 /// the agent is not made (createAgent's OutOfMemory). On the thread making
 /// the agent, outside any collection.
 pub fn grantAtStart(memory_limit: ?usize, young_max: usize) ?Grant {
@@ -216,7 +216,7 @@ pub fn grantAtStart(memory_limit: ?usize, young_max: usize) ?Grant {
         if (wait) |*it| {
             if (it.isOver()) break;
         } else {
-            wait = .begin(budget, floor + young, .{ .nudge = protocol_agents.nudgeAgents, .except = null }, cage_budget.wait_ns);
+            wait = .begin(budget, floor + young, .{ .nudge = protocol_agents.nudgeAgents, .except = null }, budget.waitNs());
             wait.?.nudge();
         }
         wait.?.forGive(seen);
@@ -292,7 +292,7 @@ fn chargeYoung(budget: *cage_budget.Budget, state: *State, semispace: usize, for
 /// another agent needs for its collection.
 fn takeOfTheOthers(state: *const State, isolate: *ffi.Isolate, want: usize, at_least: usize) usize {
     const budget = cage_budget.process();
-    const got = budget.takeOfTheOthers(want, at_least, .{ .nudge = protocol_agents.nudgeAgents, .except = isolate, .ended = &state.exceeded }, cage_budget.wait_ns);
+    const got = budget.takeOfTheOthers(want, at_least, .{ .nudge = protocol_agents.nudgeAgents, .except = isolate, .ended = &state.exceeded }, budget.waitNs());
     if (got == 0 and !state.isExceeded()) {
         var heap_size_limit: usize = 0;
         var used: usize = 0;
