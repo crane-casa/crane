@@ -324,7 +324,7 @@ fn preflightStarts(relay: *WorkerRelay, request: *const InternalRequest, id: u64
 /// worker's to its own too, where Chrome tells nobody: it is as much a request
 /// of the worker's as the one it is for.
 fn preflightEvent(relay: *WorkerRelay, request: *const InternalRequest, comptime E: type, params: E.Params) void {
-    if (relay.kind == .dedicated) return PageExtraInfo.post(relay, request, E.method, json_rpc.encodeParams(relay.allocator, E, params) catch return);
+    if (relay.kind == .dedicated) return PageExtraInfo.post(relay, request.network, E.method, json_rpc.encodeParams(relay.allocator, E, params) catch return);
     var buffer: [16]*WorkerSession = undefined;
     for (sessionsOn(relay, &buffer)) |s| s.emit(E, params);
 }
