@@ -588,6 +588,37 @@ fn testResolver(store: *anyopaque, allocator: Allocator, url: []const u8, access
     return .{ .bytes = try allocator.dupe(u8, "0123456789"), .content_type = try allocator.dupe(u8, "text/plain") };
 }
 
+/// A store that answers with one blob, and knows where it put the bytes.
+const OneBlob = struct {
+    given: ?[*]const u8 = null,
+
+    fn resolve(store: *anyopaque, allocator: Allocator, _: []const u8, _: BlobAccess) error{OutOfMemory}!?ResolvedBlob {
+        const self: *OneBlob = @ptrCast(@alignCast(store));
+        const bytes = try allocator.dupe(u8, "0123456789");
+        errdefer allocator.free(bytes);
+        self.given = bytes.ptr;
+        return .{ .bytes = bytes, .content_type = try allocator.dupe(u8, "text/plain") };
+    }
+};
+
+test "scheme fetch blob: the body has the very bytes that the blob URL store gave (GitHub #1175)" {
+    const allocator = std.testing.allocator;
+    const override = overrideBlobResolverForTest(&OneBlob.resolve);
+    defer override.restore();
+    var store: OneBlob = .{};
+    const request = try InternalRequest.init(allocator, "blob:http://a.test/1");
+    defer request.deinit();
+    try request.setBlobStorageKey(test_key);
+    request.blob_url_store = &store;
+    const response = (try schemeFetchRequest(allocator, request)).response;
+    defer response.deinit();
+    const body = response.body.?;
+    try std.testing.expectEqualStrings("0123456789", body.getBytes());
+    try std.testing.expectEqual(store.given, body.getBytes().ptr);
+    try std.testing.expectEqual(store.given, body.source.bytes.ptr);
+    try std.testing.expectEqual(10, body.length);
+}
+
 test "scheme fetch blob: the whole blob, or a range of it" {
     const allocator = std.testing.allocator;
     const override = overrideBlobResolverForTest(&testResolver);
