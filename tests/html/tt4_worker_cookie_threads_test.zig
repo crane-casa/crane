@@ -16,6 +16,9 @@ const Server = struct {
     listener: LoopbackListener,
     thread: ?std.Thread = null,
     id: u8,
+    /// Requests for the icon of the page, which the page makes by itself some
+    /// time after its load: their answer sets the cookie too.
+    icons: std.atomic.Value(u32) = .init(0),
 
     fn start(allocator: std.mem.Allocator, id: u8) !*Server {
         const self = try allocator.create(Server);
@@ -51,6 +54,7 @@ const Server = struct {
         const head = reader.interface.buffered();
         const line_end = std.mem.indexOf(u8, head, "\r\n") orelse return;
         const setter = std.mem.indexOf(u8, head[0..line_end], "/setter") != null;
+        if (std.mem.indexOf(u8, head[0..line_end], "/favicon.ico") != null) _ = self.icons.fetchAdd(1, .monotonic);
         var credential_script: [512]u8 = undefined;
         const body = if (std.mem.indexOf(u8, head[0..line_end], "/credentials.js") != null) blk: {
             var lines = std.mem.splitSequence(u8, head, "\r\n");
@@ -221,6 +225,10 @@ fn rootCredentials() !void {
             }
         }
     }
+    // The cookie came with the answers to the workers' scripts, and with no
+    // other: a late one would set it in a round that must not have it (GitHub
+    // #1447).
+    try std.testing.expectEqual(@as(u32, 0), server.icons.load(.monotonic));
 }
 
 test "worker root credentials: classic ignores the option, module honors omit for sending and storing" {
