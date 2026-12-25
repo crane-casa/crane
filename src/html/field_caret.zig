@@ -185,10 +185,10 @@ pub fn moved(field: *Instance) void {
     caret_view.moved(field);
 }
 
-/// Whether anybody may hear an event of `event_type` that is fired at `field` and does not bubble: a
-/// listener of its own, or one that captures around it. No is exact. (Most pages listen to their
-/// window's scroll: that is not this.)
-fn isHeard(field: *Instance, event_type: *const types.Key) bool {
+/// Whether anybody may hear an event of `event_type` that is fired at `field`, a field or any other
+/// element, and does not bubble: a listener of its own, or one that captures around it. No is exact.
+/// (Most pages listen to their window's scroll: that is not this.)
+pub fn isHeard(field: *Instance, event_type: *const types.Key) bool {
     if (types.hears(field, event_type)) return true;
     var node = dom.instance_bridge.getNodeBase(field) orelse return false;
     while (node.parent_node) |parent| {

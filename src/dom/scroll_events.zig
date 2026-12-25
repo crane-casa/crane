@@ -76,14 +76,16 @@ const Box = struct {
         return self.isLive() and self.document.instance == document;
     }
 
-    /// Whether somebody may hear of its scrolls.
+    /// Whether somebody may hear of its scrolls: an element's do not bubble.
     fn mayHear(self: Box) bool {
-        const target = switch (self.target) {
-            .document => self.document.instance,
-            .other => |link| link.instance,
-        };
-        const known = event_listener_types.known;
-        return event_path.mayHear(target, known("scroll")) or event_path.mayHear(target, known("scrollend"));
+        inline for (.{ "scroll", "scrollend" }) |event_type| {
+            const key = event_listener_types.known(event_type);
+            if (switch (self.target) {
+                .document => event_path.mayHear(self.document.instance, key),
+                .other => |link| @import("html").field_caret.isHeard(link.instance, key),
+            }) return true;
+        }
+        return false;
     }
 
     fn isAtItsOrigin(self: Box) bool {
