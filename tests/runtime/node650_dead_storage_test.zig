@@ -846,15 +846,18 @@ test "node650: where the maker makes less from period to period, what waited lon
     _ = try case.make(&made);
     _ = case.freeNodes(&made);
     // A thousand a period from here: after the third no more than those and the newest wait.
-    var some: [1000]*runtime.Instance = undefined;
+    var some = made[0..1000].*;
+    var newest: [900]*runtime.Instance = undefined;
+    try testing.expect(newest.len <= case.dead.leastAge());
     for (0..3) |_| {
+        newest = some[some.len - newest.len ..].*;
         try testing.expectEqual(some.len, try case.make(&some));
         _ = case.freeNodes(&some);
     }
     // (What the maker takes is counted by the run.)
     try testing.expect(case.dead.waiting() >= some.len and case.dead.waiting() <= mostFor(&case, some.len + DeadStorage.run_length));
-    // What came with the last collection is all there.
-    for (some) |inst| try testing.expect(SlabAllocator.isResting(inst));
+    // The newest of the second, which nobody could take in the third, are the youngest that waited when so many went.
+    for (newest) |inst| try testing.expect(SlabAllocator.isResting(inst));
     try testing.expectEqual(before, case.live());
     try testing.expectEqual(null, case.engine.takeViolation());
 }

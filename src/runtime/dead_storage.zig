@@ -57,10 +57,10 @@
 //! went through the heap: 1,500 to 2,200 instructions a text, for 1,180 where nothing came between; GitHub #1075.)
 //!
 //! A safe point that frees fewer than an eighth of what waits is in the middle of a period, not at its end: those few join
-//! the others (`openFor`; GitHub #758). What goes back to the heap is what waited longest. All of it goes at the first idle
-//! turn, with a release of memory, when the maker lets go (`letGo`), after which only what it makes from there leaves any,
-//! and when several collections came one after another and nobody took any or left any between them (`Busy.collectionOver`):
-//! the page does something else now.
+//! the others (`openFor`; GitHub #758). Of those that wait, what goes back to the heap is what waited longest. All of it goes at
+//! the first idle turn, with a release of memory, when the maker lets go (`letGo`), after which only what it makes from there
+//! leaves any, and when several collections came one after another and nobody took any or left any between them
+//! (`Busy.collectionOver`): the page does something else now.
 //!
 //! OBJECTS THAT ARE NO NODES leave theirs so too (`DeadObjectStorage`; dead_objects.zig): an Instance slot and a block of the
 //! engine's word and the State (SlabAllocator), kept side by side here, and each in the order of its own addresses when they
