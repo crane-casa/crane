@@ -1,5 +1,6 @@
 //! EventTarget's read-only event listener queries: whether a target holds a
-//! listener of a type (Service Workers), and snapshotting a target's active
+//! listener of a type (Service Workers), whether one of them is not passive,
+//! and snapshotting a target's active
 //! listeners for CDP `DOMDebugger.getEventListeners`.
 //! The list is EventTarget's state, so EventTarget installs the steps once, at
 //! process start (its installHooks), and every caller asks here.
@@ -45,10 +46,16 @@ pub const InspectorListener = struct {
 /// `JSEventHandlerForContentAttribute::GetListenerObject` does).
 pub const SnapshotListeners = *const fn (target: *runtime.Instance, allocator: std.mem.Allocator) error{OutOfMemory}![]InspectorListener;
 
+/// How many event listeners `instance` has, which may be no EventTarget.
+pub const CountListeners = *const fn (instance: *runtime.Instance) usize;
+
 pub const Implementation = struct {
     has_listeners_of_type: HasListenersOfType,
+    /// The same, of the listeners that are not passive.
+    has_blocking_listeners: HasListenersOfType,
     has_capturing_listeners_of_type: HasListenersOfType,
     snapshot_listeners: SnapshotListeners,
+    count_listeners: CountListeners,
 };
 
 // process-wide: a hook table EventTarget's installHooks writes once at process start, the same for every Browser
@@ -71,6 +78,13 @@ pub inline fn hears(target: *runtime.Instance, event_type: *const Key) bool {
     return impl.has_listeners_of_type(target, event_type);
 }
 
+/// Whether `target` has a listener of the type that may cancel its event: one
+/// whose passive is false.
+pub inline fn blocks(target: *runtime.Instance, event_type: *const Key) bool {
+    const impl = implementation.get() orelse return false;
+    return impl.has_blocking_listeners(target, event_type);
+}
+
 /// Whether one of `target`'s listeners of `event_type` captures: only those hear
 /// of an event that does not bubble and is fired at something in `target`.
 pub fn hasCapturingListenersOfType(target: *runtime.Instance, event_type: *const Key) bool {
@@ -90,6 +104,13 @@ pub inline fn known(comptime event_type: []const u8) *const Key {
 pub fn snapshotListeners(target: *runtime.Instance, allocator: std.mem.Allocator) error{OutOfMemory}![]InspectorListener {
     const impl = implementation.get() orelse return &.{};
     return impl.snapshot_listeners(target, allocator);
+}
+
+/// How many event listeners `instance` has, activated event handlers among them (CDP
+/// Performance.getMetrics); none for what is no EventTarget.
+pub fn countListeners(instance: *runtime.Instance) usize {
+    const impl = implementation.get() orelse return 0;
+    return impl.count_listeners(instance);
 }
 
 /// Release every owned type copy and engine handle in a snapshot returned by

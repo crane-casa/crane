@@ -247,6 +247,9 @@ fn independentLineHeight(value: Value) ?LineHeight {
     };
 }
 
+/// The initial font, of no family: what is taken where a list has none that is there.
+pub const initial: View = .{ .families = &.{}, .style = .normal, .weight = 400, .stretch_pct = 100, .size_px = 16 };
+
 /// The caller must not keep this view after releasing its ComputedStyle.
 /// Q59: default candidate filtering makes real computed values scalar; keep
 /// the typed checks defensive for callers rather than unwrapping that claim.

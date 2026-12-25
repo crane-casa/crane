@@ -227,11 +227,14 @@ const snapshot_only_flags = "--hash-seed=0 --predictable";
 ///   nothing orders the two: the isolate's record of its handles is wrong from then on;
 /// - it ends the process ("CALL_AND_RETRY_LAST"), if the agent's thread cannot collect
 ///   for that allocation: it is parked, waiting for a lock.
-/// Of the agents that reach their limit in a loop, one in eight came to the first.
+/// Of 800 agents that reached their limit in a loop, 91 came to the first.
 /// Chrome leaves V8's defaults, and its renderers end at the limit in any case
 /// (memory_limit.zig); V8 turns the three off itself for `--predictable` and
 /// `--single-threaded`. Pinned by tests/v8/v8_flags_test.zig, and by the callback's
-/// check of its thread in tests/v8/oom418_memory_limit_test.zig. @COST@
+/// check of its thread in tests/v8/oom418_memory_limit_test.zig. What they cost,
+/// counted on x86-64 Linux: the performance suite takes 0.998 of the instructions
+/// without them (389 rows, three launches each); a page that loads takes up to 0.6
+/// percent more on its own thread, and fewer in all.
 ///
 /// `measurement_v8_flags` come last: nothing in a default build.
 pub const RUNTIME_V8_FLAGS = "--harmony-shadow-realm" ++

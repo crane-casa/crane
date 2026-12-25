@@ -42,6 +42,7 @@ const fetch_observer = @import("fetch_observer.zig");
 const contexts = @import("contexts.zig");
 const log_domain = @import("domains/log.zig");
 const page_domain = @import("domains/page.zig");
+const downloads_domain = @import("domains/downloads.zig");
 const fetch_interception = @import("fetch_interception.zig");
 const held_commands = @import("held_commands.zig");
 const protocol = @import("protocol/root.zig");
@@ -55,7 +56,8 @@ const log = std.log.scoped(.devtools);
 
 /// What the devtools thread hears about a Browser's tabs.
 pub const TargetEvent = union(enum) {
-    tab_created: struct { tab: host_bridge.TabId, opener: ?host_bridge.TabId, opened_by_page: bool },
+    /// `has_opener`: it can reach who opened it, as `window.opener`.
+    tab_created: struct { tab: host_bridge.TabId, opened_by: ?host_bridge.OpenedBy, has_opener: bool },
     tab_destroyed: struct { tab: host_bridge.TabId },
     /// A navigable's URL changed (a commit, or a same-document navigation):
     /// the devtools thread updates the target whose tab it is
@@ -76,6 +78,8 @@ pub const TargetEvent = union(enum) {
     dialog_opening: struct { tab: host_bridge.TabId, answer: host_bridge.DialogAnswer },
     /// The tab's dialog closed (whoever answered it).
     dialog_closed: struct { tab: host_bridge.TabId },
+    /// A download of a page began, went on or ended. OWNED by the event.
+    download: *downloads_domain.Change,
     /// The Browser crashed (host_events `crashed`; GH #418): every tab of it
     /// is gone. The devtools thread marks its page targets crashed and tells
     /// their sessions and discoverers (Inspector.targetCrashed,
@@ -296,6 +300,10 @@ pub const BrowserSide = struct {
     /// guard; cleared on `uninstall`/`destroy`).
     style_starts: std.AutoArrayHashMapUnmanaged(usize, StyleStart) = .empty,
 
+    /// Any thread (locked): the streams that its tabs' commands made for a client to read
+    /// (IO.read, on the devtools thread).
+    streams: @import("streams.zig").Streams = .{},
+
     pub const StyleStart = struct {
         generation: u64,
         start_line: u32,
@@ -344,6 +352,7 @@ pub const BrowserSide = struct {
     fn free(self: *BrowserSide) void {
         invariant.assert(self.sessions.items.len == 0, @src());
         self.interceptions.deinit(self.allocator);
+        self.streams.deinit(self.allocator);
         self.sessions.deinit(self.allocator);
         self.dom_agents.deinit(self.allocator);
         self.ax_agents.deinit(self.allocator);
@@ -370,7 +379,7 @@ pub const BrowserSide = struct {
         const tabs = try host_bridge.listTabs(browser, self.allocator);
         defer host_bridge.freeTabs(self.allocator, tabs);
         for (tabs) |t| {
-            self.sink.post(self.sink.context, self, .{ .tab_created = .{ .tab = t.id, .opener = t.opener, .opened_by_page = t.opened_by_page } });
+            self.sink.post(self.sink.context, self, .{ .tab_created = .{ .tab = t.id, .opened_by = t.opened_by, .has_opener = t.has_opener } });
             // It has committed its document already: its URL and title.
             self.postNavigated(t.id, t.url, true);
             if (t.title.len > 0) self.postTitle(t.id, t.title);
@@ -429,14 +438,15 @@ pub const BrowserSide = struct {
         switch (event.*) {
             .tab_created => |created| self.sink.post(self.sink.context, self, .{ .tab_created = .{
                 .tab = created.tab,
-                .opener = created.opener,
-                .opened_by_page = openedByPage(created),
+                .opened_by = created.opened_by,
+                .has_opener = created.opener != null,
             } }),
             .tab_destroyed => |destroyed| {
                 log_domain.tabGone(self, destroyed.tab);
                 // A tab closed while it navigated: its navigations go with
                 // it (its sessions detach, dropping what they held).
                 self.navigations.forget(destroyed.tab);
+                self.streams.closeAllOf(self.allocator, destroyed.tab);
                 self.sink.post(self.sink.context, self, .{ .tab_destroyed = .{ .tab = destroyed.tab } });
             },
             .navigation => |milestone| self.fanOutNavigation(milestone),
@@ -472,18 +482,16 @@ pub const BrowserSide = struct {
             // Lane cdph's dialog events (named, so this compiles before they
             // exist): the devtools thread keeps the open dialog's answer.
             inline else => |payload, tag| {
-                if (comptime std.mem.eql(u8, @tagName(tag), "dialog_opening")) {
+                if (comptime std.mem.eql(u8, @tagName(tag), "download")) {
+                    const change = downloads_domain.Change.copy(self.allocator, payload) catch return;
+                    self.sink.post(self.sink.context, self, .{ .download = change });
+                } else if (comptime std.mem.eql(u8, @tagName(tag), "dialog_opening")) {
                     self.sink.post(self.sink.context, self, .{ .dialog_opening = .{ .tab = payload.tab, .answer = payload.answer } });
                 } else if (comptime std.mem.eql(u8, @tagName(tag), "dialog_closed")) {
                     self.sink.post(self.sink.context, self, .{ .dialog_closed = .{ .tab = payload.tab } });
                 }
             },
         }
-    }
-
-    fn openedByPage(created: anytype) bool {
-        if (@hasField(@TypeOf(created), "made_by")) return created.made_by == .page;
-        return created.opener != null;
     }
 
     /// Every attached page session's handlers hear the milestone, in order.

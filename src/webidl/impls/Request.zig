@@ -471,7 +471,8 @@ pub fn call_constructor(instance: *runtime.Instance, input: typedefs.RequestInfo
         // A member that exists - `{signal: null}` too - makes init non-empty.
         !init_opts.signal.wasPassed() and
         init_opts.duplex == null and
-        init_opts.priority == null);
+        init_opts.priority == null and
+        init_opts.targetAddressSpace == null);
 
     if (!init_is_empty) {
         // Step 13.1: If request's mode is "navigate", set it to "same-origin"
@@ -728,6 +729,14 @@ pub fn call_constructor(instance: *runtime.Instance, input: typedefs.RequestInfo
         } else base_request.priority = hint;
     }
 
+    // Local Network Access 3.1.2, "right before setting this's request to
+    // request": "public: Do nothing."
+    if (init_opts.targetAddressSpace) |space| switch (space) {
+        ._public_ => {},
+        ._local_ => base_request.target_address_space = .local,
+        ._loopback_ => base_request.target_address_space = .loopback,
+    };
+
     // The instance takes a clone, for the request it was made with.
     if (base_request_owned) {
         internal.request.deinit();
@@ -971,11 +980,15 @@ pub fn get_duplex(instance: *runtime.Instance) anyerror!enums.RequestDuplex {
     return ._half_;
 }
 
-/// Get targetAddressSpace
+/// Get targetAddressSpace (Local Network Access 3.1.2)
 pub fn get_targetAddressSpace(instance: *runtime.Instance) anyerror!enums.IPAddressSpace {
-    _ = instance;
-    // TODO (Option B): Implement target address space from InternalRequest
-    return ._public_; // Default to public
+    const internal = (instance.stateAs(State) orelse return error.TypeError).own._internal orelse return error.InvalidStateError;
+    // One that was not given is null in the text and has no name in the enum.
+    return switch (internal.request.target_address_space orelse .public) {
+        .public => ._public_,
+        .local => ._local_,
+        .loopback => ._loopback_,
+    };
 }
 
 // === Body Mixin Properties ===

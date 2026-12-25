@@ -99,7 +99,8 @@ event loop, since a multi handle is driven by one thread and every worker has it
 put these on the Browser before workers had threads). curl's global init is crane.Process's.
 BrowserConfig takes `user_agent`, `proxy` (explicit: system, direct, manual; a PAC file and
 auto-detection are NotSupported) and `accept_insecure_certs`, read by navigator and WorkerNavigator,
-fetch's `User-Agent`, the WebSocket handshake and report bodies.
+fetch's `User-Agent`, the WebSocket handshake and report bodies, and `local_network` with
+`address_space_overrides` (what of the local network a public page may ask, GitHub #1168).
 B2's rest (2026-10-12, lane inst6): the V8 adapter's per-isolate state is each isolate's own, kept
 where V8 keeps an embedder's per-isolate data (Blink's V8PerIsolateData): the template registry is
 a second map of the isolate's template storage (data slot 1) - no process-wide table, lock or
