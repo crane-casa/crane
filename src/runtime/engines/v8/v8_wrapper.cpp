@@ -11738,14 +11738,13 @@ extern "C" bool v8_test_Isolate_CppHeapIsMarking(Isolate* isolate) {
 /// tests/v8: `isolate`'s concurrent optimizing compiles have ended and are
 /// disposed when this returns - V8's test API Isolate::ClearCachesForTesting,
 /// AbortConcurrentOptimization(kBlock) over TurboFan's and Maglev's
-/// dispatchers (it clears the compilation cache too, which Crane starts V8
-/// without). A compile job in flight holds its function through persistent
-/// handles, and with it the function's context: a page left while one runs
-/// survives the collection that should take it (GitHub #542). The product
-/// waits the same way before a critical notice (endConcurrentCompiles, GitHub
-/// #546); a test calls this hook to end the compiles at other points, or after
-/// it lets a held job go. Never called from product code. On the isolate's
-/// thread, the isolate entered.
+/// dispatchers (it clears the compilation cache too). A compile job in flight
+/// holds its function through persistent handles, and with it the function's
+/// context: a page left while one runs survives the collection that should take
+/// it (GitHub #542). The product waits the same way before a critical notice
+/// (endConcurrentCompiles, GitHub #546); a test calls this hook to end the
+/// compiles at other points, or after it lets a held job go. Never called from
+/// product code. On the isolate's thread, the isolate entered.
 extern "C" void v8_test_Isolate_FinishConcurrentCompiles(Isolate* isolate) {
     if (!isolate) return;
     isolate->ClearCachesForTesting();

@@ -8,8 +8,8 @@
 //! (src/runtime/engines/v8/protocol_async_iterator.zig) reached the intrinsic
 //! by compiling and running "(async function* () {}).prototype" on EVERY
 //! call, beside the copy the realm already recorded when it was made
-//! (realm_v8.populateIntrinsics, runtime.Realm's intrinsics). V8 15.7 runs
-//! without its compilation cache (build.zig says why), so each call was a
+//! (realm_v8.populateIntrinsics, runtime.Realm's intrinsics). V8 ran without
+//! its compilation cache then (snapshot_loader.zig says why), so each call was a
 //! real compile: 21% of `new ReadableStream(...).values()` on the main
 //! thread, and the reason gc_bench's stream-values row ran 1.128 of main's
 //! time after the port. A browser never evaluates script for it: V8 names

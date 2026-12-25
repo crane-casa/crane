@@ -1004,7 +1004,6 @@ The V8 adapter's build file declares:
 | `-Dv8-build=<static\|official>` | Which build of the V8 to link. There is no `official` one: `resolve` answers `unavailable`. |
 | `-Dv8=<version>` | Which V8 to link: 16.0 (16.0.141.32 with ICU, jsengines/v8/16.0.141.32-1, the default), the one that the adapter compiles against. |
 | `-Djitless` | V8 without its JIT compilers: required on iOS (its default there), a large slowdown elsewhere. |
-| `-Dv8-compilation-cache` | A measurement switch: start V8 WITH its compilation cache (default off). |
 | `-Dv8-extra-flags="<flags>"` | A measurement route: V8 flags appended to the set V8 starts with. |
 | `-Dv8-young-generation-mb=<n>` | The most memory each isolate's young generation takes at rest - the window agent's and every worker's. Below. |
 | `-Dv8-navigation-collection-mb=<n>` | After a main frame's navigation, collect the page that was left when V8's heap holds at least `n` MB. Below. |
@@ -1022,7 +1021,7 @@ against is not one of the option's any more, so `zig build` itself refuses
 Every value an engine's code reads at compile time is in its adapter's own
 `adapter_options` - for V8 the young generation, the navigation collection,
 the wrapper walk's oracle, a heap's growth, the page pool, and since the build migration's
-batch E5 `-Djitless`, `-Dv8-compilation-cache` and `-Dv8-extra-flags`
+batch E5 `-Djitless` and `-Dv8-extra-flags`
 (snapshot_loader.zig reads them there). The shared `build_options` carries no
 engine value - its three engine facts (`engine_name`, `has_snapshot_support`,
 `has_isolate_per_thread`) had no reader and are gone; code asks `engine.name`

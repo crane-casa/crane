@@ -120,11 +120,20 @@ const snapshot_only_flags = "--hash-seed=0 --predictable";
 /// killed; interpreter-only is the only way to run at all. It is a build-time
 /// decision rather than runtime because it must be set before V8 initializes.
 ///
-/// `--no-compilation-cache`: Crane starts V8 without its compilation cache
-/// (the user's ruling, 2026-11-11; build.zig has the evidence): V8 15.7's
-/// eval cache answers `new Function(...)` by source text alone, with the
-/// first caller's base URL and nonce. -Dv8-compilation-cache leaves the flag
-/// out, for measurement only.
+/// V8's compilation cache is on, as Chrome's is. Crane started V8 without it
+/// (`--no-compilation-cache`) from 2026-11-11, the user's ruling, until 16.0: V8
+/// answered `new Function(text)` and an indirect eval by the text alone, so that a
+/// second script's import() went by the first one's base URL and nonce (WPT
+/// dynamic-import/code-cache-base-url.html and code-cache-nonce.html, which Chrome
+/// 157 failed). V8 goes by the function that asks as well since 636f0ae0213, and
+/// that ruling had the cache back on for the day when it would. Pinned by
+/// tests/v8/page_realm_operations_test.zig, "what two scripts make of one text".
+/// Two scripts of one text meet in the cache only where import() would go the same
+/// way from both: their host-defined options are the address of their record, and
+/// scripts share a record when they are of one document and agree on the base URL
+/// and on every fetch option that import() reads (html/script_execution.zig,
+/// classicScriptRecord). `-Dv8-extra-flags=--no-compilation-cache` measures V8
+/// without it.
 ///
 /// `--no-handle-weak-ref-weakly-in-minor-gc`: a FinalizationRegistry callback
 /// must not run for a node that is still in its document (the integrator's
@@ -251,7 +260,6 @@ const snapshot_only_flags = "--hash-seed=0 --predictable";
 ///
 /// `measurement_v8_flags` come last: nothing in a default build.
 pub const RUNTIME_V8_FLAGS = "--harmony-shadow-realm" ++
-    (if (compilation_cache_measurement) "" else " --no-compilation-cache") ++
     " --no-handle-weak-ref-weakly-in-minor-gc" ++
     heap_growth.flag ++ // -Dv8-heap-growth-ceiling (heap_growth.zig), before a flag whose effect a test sees
     " --scavenger-fast-growth" ++
@@ -271,10 +279,6 @@ pub const RUNTIME_V8_FLAGS = "--harmony-shadow-realm" ++
 /// environment variable the product reads. V8::SetFlagsFromString stops at
 /// the first flag it does not know, so they come after the product's.
 pub const measurement_v8_flags: []const u8 = adapter_options.v8_extra_flags;
-
-/// Whether this is a measurement build that starts V8 WITH its compilation
-/// cache (-Dv8-compilation-cache; off by default).
-pub const compilation_cache_measurement = adapter_options.v8_compilation_cache;
 
 /// Room for ICU's default locale tag at V8's start, NUL-terminated. A BCP 47
 /// tag a browser offers as its language ("en-US", "zh-Hant-TW",

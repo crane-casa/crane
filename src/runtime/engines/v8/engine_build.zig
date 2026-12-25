@@ -61,8 +61,6 @@ pub const Options = struct {
     link_mode: archives.LinkMode,
     /// `-Djitless`: V8 without its JIT compilers.
     jitless: bool,
-    /// `-Dv8-compilation-cache`: start V8 WITH its compilation cache.
-    compilation_cache: bool,
     /// `-Dv8-extra-flags`: V8 flags appended to the set V8 starts with.
     extra_flags: []const u8,
     /// `-Dv8-young-generation-mb`: megabytes of the WHOLE young generation of
@@ -170,32 +168,6 @@ pub fn declareOptions(b: *std.Build, target: std.Build.ResolvedTarget) Options {
             "jitless",
             "Run V8 without JIT (required on iOS; large JS slowdown elsewhere)",
         ) orelse (target.result.os.tag == .ios),
-        // Crane starts V8 WITHOUT its compilation cache (the user's ruling, 2026-11-11 16:12 UTC; lane v8up b4).
-        // V8 15.7's eval cache serves `new Function(...)` and eval by source text alone (EvalCacheKey: source, outer
-        // function, language mode, position - no host-defined options; compiler.cc LookupEval) and stores a compile
-        // on its FIRST sighting (13.1: on its second, behind a dummy entry), so a Function built from the same text
-        // by a second script imports with the FIRST script's base URL and nonce. WPT
-        // html/semantics/scripting-1/the-script-element/module/dynamic-import/code-cache-base-url.html ("beta -
-        // Function", "gamma - Function") and code-cache-nonce.html ("Second" and "Third dynamic import should use
-        // nonce=...") fail that way in Chrome 157 and pass in Firefox 160 and Safari 27.2 (wpt.fyi stable runs of
-        // 2026-11-11): golden rule 2, the majority and the spec. V8 15.7's public API has nothing narrower than the
-        // flag (ScriptCompiler::CompileOptions has no cache bypass; Isolate::ClearCachesForTesting is test-only;
-        // compilation-cache.h IsEnabledScriptAndEval reads v8_flags.compilation_cache), and the flag turns off the
-        // script cache too. Measured before the ruling, flag against no flag at 7ebd08c5001: all 9 subtests of the
-        // two files pass x3; the perf suite x5 on chat.local: time 0.9998, memory 0.9987; WPT dom/nodes + html/dom,
-        // 522 files x3 on server1: summed per-file time 0.997. Its cost is confined to the adapter's own internal
-        // compiles: a page's scripts each carry their own host-defined options, so V8's script cache never hit across
-        // them in Crane, but a script the adapter itself compiles more than once is now a real compile every time -
-        // which is why the adapter may evaluate a script of its own only where the adapter's script-compiles check,
-        // tests/infra/v8up_adapter_script_compiles_test.zig, lists it (lane v8up b8, 2026-11-13: the per-call
-        // compile behind ReadableStream's values() cost 21% of that row before it was removed).
-        // -Dv8-compilation-cache turns the cache back on, for measurement only (tmp/plans/feature-queue.md says
-        // when to re-measure).
-        .compilation_cache = b.option(
-            bool,
-            "v8-compilation-cache",
-            "Start V8 WITH its compilation cache (a measurement switch; default off: the cache answers Function() with another script's base URL and nonce)",
-        ) orelse false,
         // -Dv8-extra-flags="<flags>": V8 flags a MEASUREMENT build starts V8 with, after the product's (lane v8up
         // b5: the collector's cadence and the young generation's size cannot be read or changed any other way -
         // V8 freezes its flags when it starts). Empty by default, pinned by tests/v8/v8_flags_test.zig; never an
@@ -304,7 +276,6 @@ pub fn apply(options: Options, adapter_options: *std.Build.Step.Options) void {
     adapter_options.addOption(?u32, "memory_pool_timeout_s", options.memory_pool_timeout_s);
     adapter_options.addOption(?u16, "heap_growth_ceiling", options.heap_growth_ceiling);
     adapter_options.addOption(bool, "jitless", options.jitless);
-    adapter_options.addOption(bool, "v8_compilation_cache", options.compilation_cache);
     adapter_options.addOption([]const u8, "v8_extra_flags", std.mem.trim(u8, options.extra_flags, " "));
     // The V8 build's identity, which every snapshot stamp carries
     // (snapshot_loader.zig): the generator and every program that restores
