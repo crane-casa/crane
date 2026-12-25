@@ -15,6 +15,7 @@ const html = @import("html");
 const platform = @import("platform");
 const instruction_count = @import("instruction_count");
 const helpers = @import("edges_node_holders_helpers.zig");
+const give_up = @import("give_up");
 
 const a = std.testing.allocator;
 
@@ -175,7 +176,8 @@ fn eachCase() !void {
     try page.run("{ " ++ cases ++
         \\ globalThis.out = null; (async () => { const all = []; for (const [what, one] of Object.entries(cases)) { document.head.innerHTML = ''; document.body.innerHTML = ''; document.fonts.clear(); await rest(); const said = []; await one(async () => { await rest(); said.push(state()); }); all.push(what + ': ' + said.join(' | ')); } globalThis.out = all.join('\n'); })().catch((e) => { globalThis.out = 'threw ' + e; }); }
     );
-    for (0..4000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the last case")) {
         const done = try page.evaluate("String(out !== null)");
         defer a.free(done);
         if (std.mem.eql(u8, done, "true")) break;
