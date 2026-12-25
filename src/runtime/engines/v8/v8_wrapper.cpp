@@ -1398,6 +1398,16 @@ static bool namesMutedScript(Local<Message> message) {
     return message->IsOpaque() && !message->IsSharedCrossOrigin();
 }
 
+/// Where the exception that `try_catch` caught was thrown: the message that V8 made at the
+/// throw. There is none of an exception that the browser made ("AN EXCEPTION KNOWS WHERE IT
+/// WAS THROWN"), and V8 reads one off its calls here. Empty where nothing was caught that
+/// script could catch.
+static Local<Message> messageOf(Isolate* isolate, const TryCatch& try_catch) {
+    Local<Message> message = try_catch.Message();
+    if (!message.IsEmpty() || !try_catch.HasCaught() || !try_catch.CanContinue()) return message;
+    return Exception::CreateMessage(isolate, try_catch.Exception());
+}
+
 /// Extract exception information from a TryCatch
 ///
 /// This function extracts all available information from a V8 exception:
@@ -1430,7 +1440,7 @@ static V8ErrorInfo* extractException(Isolate* isolate, TryCatch* try_catch) {
     }
     
     // Extract detailed message information
-    Local<Message> message = try_catch->Message();
+    Local<Message> message = messageOf(isolate, *try_catch);
     if (!message.IsEmpty()) {
         Local<Context> ctx = isolate->GetCurrentContext();
         
@@ -5924,6 +5934,11 @@ struct IsolateData {
     /// The traces that exceptions of this isolate's scripts hold (ScriptTraces,
     /// "WHERE A SCRIPT MADE AN EXCEPTION"), and the stacks that are known.
     ScriptTraces script_traces;
+    /// Exceptions that were thrown with no v8::Message ("AN EXCEPTION KNOWS WHERE IT
+    /// WAS THROWN"; COUNT_FOR_TESTS).
+    uint64_t throws_with_no_message = 0;
+    /// The agent has an inspector (v8_Inspector_New): it has, or had, a DevTools client.
+    bool inspected = false;
     /// The interfaces whose objects have no state (stateless_objects.zig): how
     /// many there are, and the instance that stands for those of the one
     /// numbered `number`, from 1 on, in the realm registered as `realm_entry`.
@@ -28610,9 +28625,8 @@ static V8ErrorInfo* errorInfoOf(Isolate* isolate, Local<Context> ctx, Local<Mess
 /// v8::Exception::CreateMessage, asked after the call has returned, can only
 /// read a stack an Error object captured when it was made: a thrown string or
 /// number has none, and no frame is left to capture. `exception` is null.
-/// Null when the TryCatch has no message.
 static V8ErrorInfo* errorInfoAtThrowSite(Isolate* isolate, Local<Context> ctx, TryCatch& try_catch) {
-    Local<Message> message = try_catch.Message();
+    Local<Message> message = messageOf(isolate, try_catch);
     if (message.IsEmpty()) return nullptr;
     return errorInfoOf(isolate, ctx, message, try_catch.Exception());
 }
@@ -31664,6 +31678,76 @@ V8_NOINLINE static CraneScriptTrace* makeTrace(Isolate* isolate, IsolateData* re
     return &trace->held;
 }
 
+// ---- AN EXCEPTION KNOWS WHERE IT WAS THROWN (node650, GitHub #928) ----
+//
+// V8 makes a v8::Message of what is thrown, which says where that was: it goes over the
+// calls that are under way and makes an object for it (15.7.112.43 src/execution/
+// isolate.cc ThrowInternal, ComputeLocation). Whoever reports an exception that nobody
+// caught reads it, and a page that catches one drops it. An exception that the browser
+// makes for a member that it throws from has gone over the same calls a moment before,
+// for its `stack` (v8_PlatformWrapper_CaptureStack; Exception::TypeError): 3,000 of the
+// 14,300 instructions of a call that fails were for hearing it again. So such a one is
+// thrown with no message, and the report asks V8 for one of the calls that the exception
+// has (Exception::CreateMessage, messageOf): the first with a script's place is the one that
+// ComputeLocation finds.
+//
+// Not where the exception has no calls, since the page asked for none
+// (Error.stackTraceLimit). Nor for what a script throws, or throws again: that may be a
+// text, or an exception from elsewhere. Nor in an agent that has a DevTools client: V8's
+// inspector evaluates for it in a catch of its own, and what it answers of an exception is
+// what the message says (src/inspector/injected-script.cc createExceptionDetails).
+//
+// Blink throws with a message, always (platform/bindings/v8_throw_exception.cc). Gecko
+// keeps one place for both, the exception's (js/src/jsexn.cpp ErrorObject, from the saved
+// frame), and so does WebKit (JSC ErrorInstance).
+//
+// The message is not made when the innermost TryCatch around the script asks for none
+// (TryCatch::SetCaptureMessage), and that one is asked for the length of the throw. V8
+// knows which it is, and its header keeps the link to it private, and what it was told:
+// the names in an explicit instantiation's arguments are not access-checked
+// ([temp.spec.general]), as in V8FrameConstant.
+extern "C++" {
+using CatchLink = TryCatch* TryCatch::*;
+using CatchQuestion = bool (TryCatch::*)() const;
+struct OfACatch {
+    friend CatchLink theOneAround(OfACatch);
+    friend CatchQuestion wantsMessage(OfACatch);
+};
+template <typename Of, CatchLink kAround, CatchQuestion kWantsMessage>
+struct PrivateOfACatch {
+    friend CatchLink theOneAround(Of) { return kAround; }
+    friend CatchQuestion wantsMessage(Of) { return kWantsMessage; }
+};
+template struct PrivateOfACatch<OfACatch, &TryCatch::next_, &TryCatch::capture_message>;
+}  // extern "C++"
+
+/// Isolate::ThrowException of an exception that was made a moment ago, for the throw, in
+/// `isolate`'s current realm or another, by a member that the script called.
+extern "C" void v8_Isolate_ThrowMade(Isolate* isolate, Global<Value>* exception) {
+    HandleScope scope(isolate);
+    Local<Value> thrown = exception->Get(isolate);
+    IsolateData* record = isolateData(isolate);
+    TryCatch* around = nullptr;
+    Local<Context> its;
+    KeptMember kept;
+    if (record && !record->inspected && thrown->IsObject() && thrown.As<Object>()->GetCreationContext(isolate).ToLocal(&its) &&
+        stackTraceLimit(isolate, record, its, &kept) > 0) {
+        TryCatch here(isolate);
+        around = here.*theOneAround(OfACatch{});
+        // Nor is the message of an earlier exception left, which would be taken for this one's.
+        here.Reset();
+    }
+    // (A verbose one hears of all that passes it, by the message.)
+    if (!around || around->IsVerbose() || !(around->*wantsMessage(OfACatch{}))()) {
+        isolate->ThrowException(thrown);
+        return;
+    }
+    COUNT_FOR_TESTS(record->throws_with_no_message, 1);
+    around->SetCaptureMessage(false);
+    isolate->ThrowException(thrown);
+    around->SetCaptureMessage(true);
+}
+
 /// The calls that led to the construct call `info`, for the exception that it makes, whose
 /// COUNT they are given with. Null when there are none to tell of.
 extern "C" CraneScriptTrace* v8_FunctionCallbackInfo_TakeTrace(const FunctionCallbackInfo<Value>* info) {
@@ -31691,11 +31775,13 @@ extern "C" CraneScriptTrace* v8_FunctionCallbackInfo_TakeTrace(const FunctionCal
 }
 
 /// The traces that V8 made for exceptions of `isolate`'s scripts (0), the exceptions that took
-/// one that was there (1; both COUNT_FOR_TESTS), and the traces that live (2).
+/// one that was there (1), the traces that live (2), and the exceptions that the browser
+/// threw with no message (3; COUNT_FOR_TESTS, as the first two).
 extern "C" uint64_t v8_Debug_ScriptTraces(Isolate* isolate, int which) {
     IsolateData* record = isolateData(isolate);
     if (!record) return 0;
     const ScriptTraces& traces = record->script_traces;
+    if (which == 3) return record->throws_with_no_message;
     if (which != 2) return which == 0 ? traces.made : traces.shared;
     uint64_t alive = 0;
     for (const ScriptTraces::Trace* trace = traces.first; trace; trace = trace->next) alive++;
@@ -34265,12 +34351,15 @@ CraneInspector* v8_Inspector_New(Isolate* isolate) {
         delete inspector;
         return nullptr;
     }
+    if (IsolateData* record = isolateData(isolate)) record->inspected = true;
     return inspector;
 }
 
 /// Delete the inspector, every session of it deleted first. With the isolate
 /// entered, before it is disposed.
 void v8_Inspector_Delete(CraneInspector* inspector) {
+    IsolateData* record = inspector ? isolateData(inspector->isolate()) : nullptr;
+    if (record) record->inspected = false;
     delete inspector;
 }
 
