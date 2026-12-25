@@ -2192,6 +2192,7 @@ fn touchFrameSteps(points: []const *Pointer, modifiers: Modifiers) void {
                 point.touch_start = null;
                 point.not_a_tap = false;
                 point.compatibility_suppressed = false;
+                point.pan.ends();
                 point.pan = .{};
             },
             else => {},
@@ -2218,6 +2219,7 @@ fn touchPressed(point: *Pointer, modifiers: Modifiers) void {
     point.touch_start = Weak.of(target);
     point.press_position = point.position;
     point.not_a_tap = !point.is_primary;
+    point.pan.ends();
     point.pan = .begin(target, point.point);
     entry.buttons_active = true;
     if (nodeDocument(target)) |document| {

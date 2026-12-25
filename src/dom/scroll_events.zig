@@ -110,6 +110,8 @@ pub const Pending = struct {
     completed: std.ArrayListUnmanaged(Box) = .empty,
     /// What was scrolled, and was not found at its origin again since (`settle`).
     scrolled: std.ArrayListUnmanaged(Box) = .empty,
+    /// What a finger scrolls that has not lifted: its scroll is not completed (`gestureBegins`).
+    held: ?Box = null,
     /// How many scrolls there have been (`count`).
     scrolls: u64 = 0,
 
@@ -149,6 +151,11 @@ pub const Pending = struct {
                 item.target.eql(target)) return;
         }
         self.completed.append(self.allocator, .{ .document = doc, .target = target }) catch {};
+    }
+
+    fn isHeld(self: *const Pending, box: Box) bool {
+        const held = self.held orelse return false;
+        return held.isOf(box.document.instance) and box.document.isLive() and held.target.eql(box.target);
     }
 
     fn appendScrolled(self: *Pending, box: Box) void {
@@ -234,6 +241,23 @@ pub fn queueTargetScroll(document: *Instance, target: *Instance, completed: bool
     update_the_rendering.requestFrame(document);
 }
 
+/// A finger scrolls `target`, an element of `document` or the document itself for its page, until it lifts (`gestureEnds`). CSSOM View
+/// 5: "User gestures like touch panning or trackpad scrolling aren't complete until pointers or keys have released." So the box
+/// hears a `scroll` in each frame and one `scrollend`. A Browser has one finger that scrolls: with a second one the gesture is the page's.
+pub fn gestureBegins(document: *Instance, target: *Instance) void {
+    const state = runtime.BrowserScope.ofInstance(document).of(Pending) catch return;
+    state.held = .{ .document = same_object.Link.to(document), .target = if (target == document) .document else .{ .other = same_object.Link.to(target) } };
+}
+
+/// The finger has lifted, whose gesture began in the Browser of `node`.
+pub fn gestureEnds(node: *Instance) void {
+    const state = runtime.BrowserScope.ofInstance(node).existing(Pending) orelse return;
+    const held = state.held orelse return;
+    state.held = null;
+    if (!held.isLive()) return;
+    for (state.completed.items) |box| if (box.isOf(held.document.instance)) return update_the_rendering.requestFrame(held.document.instance);
+}
+
 /// How many times something has scrolled in the pages of `document`'s Browser:
 /// a number that is another one after a scroll.
 pub fn count(document: *Instance) u64 {
@@ -248,7 +272,7 @@ pub fn hasPending(document: *Instance) bool {
         if (item.document.instance == document and item.document.generation == gen) return true;
     }
     for (state.completed.items) |item| {
-        if (item.document.instance == document and item.document.generation == gen) return true;
+        if (item.document.instance == document and item.document.generation == gen and !state.isHeld(item)) return true;
     }
     return false;
 }
@@ -275,7 +299,7 @@ pub fn runScrollSteps(document: *Instance, frame: update_the_rendering.Frame) vo
             _ = state.completed.orderedRemove(ci);
             continue;
         }
-        if (box.document.instance == doc_link.instance and box.document.generation == doc_link.generation) {
+        if (box.document.instance == doc_link.instance and box.document.generation == doc_link.generation and !state.isHeld(box)) {
             _ = state.completed.orderedRemove(ci);
             state.appendEventUnique(doc_link, box.target, .scrollend);
             continue;
