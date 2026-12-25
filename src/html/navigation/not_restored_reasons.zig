@@ -105,7 +105,8 @@ pub const Reason = enum {
     /// kCacheLimitPrunedOnCriticalMemoryPressure).
     moderate_memory_pressure,
     critical_memory_pressure,
-    /// It was to answer an event: IndexedDB's versionchange
+    /// It was to answer an event, IndexedDB's versionchange, or to let go of
+    /// a store of IndexedDB's that another page or worker waits for
     /// (kIgnoreEventAndEvict).
     ignored_event,
     /// Its renderer crashed (kRendererProcessCrashed).
