@@ -72,7 +72,7 @@
         // Recorded once a day on the commit of the nightly; an asset is never
         // replaced, a new one has the next number. GitHub #790.
         .counted_profile = .{
-            .url = "https://github.com/crane-casa/crane/releases/download/counted-profile-2/counted-profile-2.tar.gz",
+            .url = "https://github.com/crane-casa/build-files/releases/download/counted-profile-2/counted-profile-2.tar.gz",
             .hash = "N-V-__8AAPB03gCIBR7U0DCbmsXIX6EC9r4AonzgxEWcb9LN",
             .lazy = true,
         },

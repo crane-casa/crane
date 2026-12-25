@@ -214,7 +214,11 @@ force-async script or a queued task did waits for the event loop to go idle
 time, which a loaded or starved host need not give the work at all, and
 test-verify on a quiet host never shows it. Prove such a fix red and green
 by starving the test ([lesson](../docs/lessons/testing-starve-a-test-of-cpu-to-reproduce-a-flake-that-needs-a-stalled-host.md);
-[lesson](../docs/lessons/testing-a-test-that-waits-one-turn-races-a-step-that-went-parallel.md)).
+[lesson](../docs/lessons/testing-a-test-that-waits-one-turn-races-a-step-that-went-parallel.md)),
+or without any load, on any machine, by a hold that takes the whole time of each
+call before its first turn, so that a wait of any length is one turn
+(`Browser.run_probe`, as `held_for_its_time` in
+tests/html/tl1_pending_timer_helpers.zig; GitHub #1414).
 
 **src/ inline tests run too, and a check holds that** (lane core1, 2026-11-24). Every src/ module with test blocks is the root of a test executable (`src-<module>`, through `addSuiteRun`). `zig build check-src-tests`, part of `test`, fails on any src/ test block that no executable lists (tools/AGENTS.md). Test-verify takes a src/ file too (`-Dverify-files=src/html/structured_clone/transfer.zig`): every src/ root whose directory holds the file verifies its own tests of that file, and says so when the file belongs to another module there (`--verify-may-miss`).
 
@@ -425,8 +429,12 @@ result its A/B changed (newly passing, newly failing, newly blocking), repeated
 10 times on the branch's ReleaseSafe runner, in one `crane-pool.sh wpt` job:
 
 ```bash
-./zig-out/bin/wpt_runner --repeat=10 --verify --from-file=<list> --wpt-root=tests/wpt --output=<dir>
+./zig-out/bin/wpt_runner --repeat=10 --verify --parallel=<runners> --from-file=<list> --wpt-root=tests/wpt --output=<dir>
 ```
+
+`--parallel` runs the files of each repetition beside each other, as a sweep does. The repetitions follow each
+other, because a file never runs twice at once against one server (file_lock.zig). Without `--parallel` one
+process runs the whole list: that is how a flake's rate is measured on a quiet host (GitHub #1415).
 
 It exits 1, and its tally (`<dir>/repeat-tally.txt`) says `verify: UNSTABLE`,
 naming each file, harness status and subtest with the statuses it had, when any
