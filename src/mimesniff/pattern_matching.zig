@@ -274,6 +274,33 @@ pub fn matchImageTypePattern(input: []const u8) ?MimeType {
     return null;
 }
 
+/// Whether `bytes` begin an AVIF: an ISO base media file, whose first box,
+/// `ftyp`, has the brand "avif" or "avis" as its major one or among the
+/// compatible ones, and is whole in `bytes`.
+///
+/// Not of the MIME Sniffing Standard, whose image type pattern matching
+/// algorithm knows no AVIF (https://mimesniff.spec.whatwg.org/#matching-an-image-type-pattern).
+/// All three browsers know one by these bytes: Chrome's image decoder is
+/// chosen by them alone (AVIFImageDecoder::MatchesAVIFSignature), Firefox's
+/// image sniffer has them (image/imgLoader.cpp, GetMimeTypeFromContent, through
+/// nsMediaSniffer's MatchesMP4), and so does Safari's
+/// (docs/deviations.md).
+pub fn isAvif(bytes: []const u8) bool {
+    if (bytes.len < 16 or !std.mem.eql(u8, bytes[4..8], "ftyp")) return false;
+    // The box: its size, "ftyp", the major brand, that one's version, and the
+    // compatible brands to its end.
+    const size = std.mem.readInt(u32, bytes[0..4], .big);
+    if (size < 16 or size > bytes.len or size % 4 != 0) return false;
+    if (isAvifBrand(bytes[8..12])) return true;
+    var at: usize = 16;
+    while (at < size) : (at += 4) if (isAvifBrand(bytes[at..][0..4])) return true;
+    return false;
+}
+
+fn isAvifBrand(brand: []const u8) bool {
+    return std.mem.eql(u8, brand, "avif") or std.mem.eql(u8, brand, "avis");
+}
+
 // ============================================================================
 // Audio/Video Patterns (WHATWG MIME Sniffing §4.2)
 // ============================================================================

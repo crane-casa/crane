@@ -12,8 +12,9 @@
 //! header region damaged, and under limits that refuse it: the place each
 //! format's dimensions become known - PNG at its first IDAT chunk, GIF at
 //! its first image descriptor, BMP after its headers, masks and colour
-//! table, JPEG at its frame header, WebP at the header of its first frame, SVG
-//! once its root element is parsed - is pinned on both sides at once.
+//! table, JPEG at its frame header, WebP at the header of its first frame, AVIF
+//! once its boxes are read, SVG once its root element is parsed - is pinned on
+//! both sides at once.
 
 const std = @import("std");
 const platform = @import("platform");
@@ -54,6 +55,9 @@ const fixtures = [_]Fixture{
     .{ .mime = "image/webp", .path = "webcodecs/four-colors.webp" },
     .{ .mime = "image/webp", .path = "html/canvas/element/manual/wide-gamut-canvas/resources/pattern-srgb.webp" },
     .{ .mime = "image/webp", .path = "html/canvas/element/manual/wide-gamut-canvas/resources/pattern-srgb-transparent.webp" },
+    .{ .mime = "image/avif", .path = "images/green.avif" },
+    .{ .mime = "image/avif", .path = "images/animated-avif.avif" },
+    .{ .mime = "image/avif", .path = "avif/resources/lsel-layer-id-ffff.avif" },
     .{ .mime = "image/svg+xml", .path = "images/green-100x100.svg" },
     .{ .mime = "image/svg+xml", .path = "images/pattern-nosize.svg" },
     .{ .mime = "image/svg+xml", .path = "images/red-zerosize.svg" },
