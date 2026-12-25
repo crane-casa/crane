@@ -404,7 +404,7 @@ const Item = struct {
 pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, available: *const block.Available) Allocator.Error!void {
     const scratch = try ctx.scratch.enter();
     defer scratch.leave();
-    const grid = try Grid.begin(ctx, index, scratch, level.child_available.width, level.child_available.height, level.child_available.baseline);
+    const grid = try Grid.begin(ctx, index, scratch, .{ level.child_available.width, level.child_available.height }, .{ available.width, available.height }, level.child_available.baseline);
     grid.level = level;
     grid.available = available;
     if (grid.sides[0].far or grid.sides[1].far) try ctx.tree.keepNear(ctx.allocator, grid.sides[0].far, grid.sides[1].far);
@@ -421,13 +421,22 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
 pub noinline fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!block.Intrinsic {
     const scratch = try ctx.scratch.enter();
     defer scratch.leave();
-    const grid = try Grid.begin(ctx, index, scratch, null, null, .first);
+    const grid = try Grid.begin(ctx, index, scratch, .{ null, null }, .{ if (ctx.known.box == index) ctx.known.around else null, null }, .first);
     grid.constraint = .least;
     while (true) switch (try grid.next()) {
         .widths => grid.answer = try block.intrinsicOuter(ctx, grid.current.box),
         .layout => _ = try block.layoutBlockLevel(ctx, grid.current.box, grid.offer, .shrink),
         .nothing => return grid.widths,
     };
+}
+
+/// Whether how wide the contents of grid container `box` are is of how wide the box is that it
+/// is in: as many columns as a limit in percent has room for (7.2.3.2). Who else asks for that
+/// width has none that this could be of.
+pub fn isByRoom(box: *const Box) bool {
+    const definition = (if (box.isGridContainer()) box.style.grid else null) orelse return false;
+    const columns = if (box.style.writing_mode == .horizontal_tb) &definition.columns else &definition.rows;
+    return columns.repeat_count != 0 and (box.style.min_width.has_percent or box.style.max_width.has_percent);
 }
 
 /// Whether `index` is an item that is as high as its area where nothing else says how high
@@ -468,6 +477,9 @@ const Grid = struct {
     style: *const LayoutStyle,
     definition: *const platform.LayoutGrid,
     sides: [2]Side,
+    /// The size of what it is in, which its own least and largest size in percent are of,
+    /// where that is known.
+    around: [2]?f64,
     /// In order-modified document order.
     items: []Item = &.{},
     /// Which baseline the container is asked for.
@@ -499,7 +511,7 @@ const Grid = struct {
     measuring: bool = false,
     measured_width: f64 = nan,
 
-    noinline fn begin(ctx: *block.Context, index: Index, scratch: block.Scratch.Level, width: ?f64, height: ?f64, asked: box_tree.AskedBaseline) Allocator.Error!*Grid {
+    noinline fn begin(ctx: *block.Context, index: Index, scratch: block.Scratch.Level, sizes: [2]?f64, around: [2]?f64, asked: box_tree.AskedBaseline) Allocator.Error!*Grid {
         const tree = ctx.tree;
         const allocator = scratch.allocator();
         const style = tree.get(index).style;
@@ -513,11 +525,12 @@ const Grid = struct {
             .style = style,
             .definition = definition,
             .sides = undefined,
+            .around = around,
             .asked = asked,
             .known_before = ctx.known,
             .offer = .{ .width = 0, .height = null },
         };
-        for (&self.sides, [_]?f64{ width, height }, 0..) |*side, size, i| {
+        for (&self.sides, sizes, 0..) |*side, size, i| {
             const axis: Axis = if ((i == 0) == horizontal) .columns else .rows;
             const gap = if (axis == .columns) style.column_gap else style.row_gap;
             side.* = .{
@@ -842,8 +855,9 @@ const Grid = struct {
         // possible positive integer that does not cause the grid to overflow the content box";
         // else for a definite minimum size "the smallest possible positive integer that
         // fulfills that minimum requirement".
-        const most = side.size orelse style_mod.contentSize(style, if (s == 0) style.max_width else style.max_height, null, extra);
-        const room = most orelse style_mod.contentSize(style, if (s == 0) style.min_width else style.min_height, null, extra) orelse return 1;
+        const least = style_mod.contentSize(style, if (s == 0) style.min_width else style.min_height, self.around[s], extra);
+        const most = side.size orelse if (style_mod.contentSize(style, if (s == 0) style.max_width else style.max_height, self.around[s], extra)) |length| @max(length, least orelse 0) else null;
+        const room = most orelse least orelse return 1;
         const template = side.template;
         var others: f64 = 0;
         var each: f64 = 0;
@@ -1218,7 +1232,8 @@ const Grid = struct {
             .last_baseline => item.line + along + (margins[top] orelse 0),
             else => measured.height + outside,
         };
-        const around = pad[top] + pad[bottom] + style.border[top] + style.border[bottom] + outside;
+        // (The shim is as a margin of it, whatever its least size is.)
+        const around = pad[top] + pad[bottom] + style.border[top] + style.border[bottom] + outer - measured.height;
         const extra = style_mod.sizingExtra(style, pad, style.border, false);
         item.takes[1] = .{ .least = self.leastOf(item, 1, outer, around, extra), .min = outer, .max = outer };
     }

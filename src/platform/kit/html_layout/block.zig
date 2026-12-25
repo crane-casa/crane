@@ -99,6 +99,8 @@ pub const Context = struct {
 pub const Known = struct {
     box: Index = box_tree.none,
     width: ?f64 = null,
+    /// How wide what `box` is in is (`grid.isByRoom`).
+    around: ?f64 = null,
     /// Where it is definite.
     height: ?f64 = null,
     /// What a percentage of its height is of in quirks mode (`Available.quirk_height`).
@@ -1029,7 +1031,7 @@ pub const Midway = struct {
         // (An anonymous box is ignored by a percentage in it, CSS 2 9.2.1.1: that is of
         // what the box is in.)
         const ignored = box.kind == .anonymous_block;
-        const known: Known = if (ignored) .{ .box = index, .height = available.height, .quirk_height = available.quirk_height } else .{ .box = index, .height = known_height, .quirk_height = known_height orelse if (passesQuirkHeight(box)) available.quirk_height else null };
+        const known: Known = if (ignored) .{ .box = index, .around = available.width, .height = available.height, .quirk_height = available.quirk_height } else .{ .box = index, .around = available.width, .height = known_height, .quirk_height = known_height orelse if (passesQuirkHeight(box)) available.quirk_height else null };
         const sizes: ?Intrinsic = if (box.replaced == .no and isHeldByContents(style) and (given_width == null or growsWithContents(style)))
             // (What its contents take where its height is known is what the ratio says.)
             (if (style.aspect_ratio > 0 and known_height != null) evenly(ratioWidth(style, known_height.?, extra_h, extra_v)) else bothByRatio(style, try widthsAs(ctx, known), height_basis, extra_h, extra_v))
@@ -2084,7 +2086,7 @@ pub fn evenly(width: f64) Intrinsic {
 fn widthsAs(ctx: *Context, known: Known) Allocator.Error!Intrinsic {
     const before = ctx.known;
     ctx.known = known;
-    const widths = try intrinsicContent(ctx, known.box);
+    const widths = if (grid.isByRoom(ctx.tree.get(known.box))) try grid.intrinsic(ctx, known.box) else try intrinsicContent(ctx, known.box);
     ctx.known = before;
     return widths;
 }
