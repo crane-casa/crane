@@ -38,3 +38,31 @@ test "a pointer on an element is over what the element has at that point" {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
     try helpers.onFreshThread(inside);
 }
+
+/// Open, a customizable select has its picker's options where the layout has room for them, which is not where a browser shows them.
+fn onSelect() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\document.head.innerHTML = '<style>* { margin: 0 } select, ::picker(select) { appearance: base-select } select, option { box-sizing: border-box; width: 200px; height: 40px; border: 0; padding: 0 }</style>';
+        \\document.body.innerHTML = '<select id=picks><option id=one>one</option><option id=two>two</option><option id=three>three</option></select>';
+    );
+    const document = (page.browser.current_context orelse return error.NoPage).document_instance orelse return error.NoDocument;
+    const select = (try interfaces.Document.call_getElementById(document, runtime.DOMString.initInterned("picks"))) orelse return error.NoElement;
+    var mouse: user_input.Pointer = .{ .stays = true };
+    defer user_input.pointerGone(&mouse);
+    user_input.pointerMove(&mouse, select, .{});
+    user_input.pointerDown(&mouse, 0, .{});
+    user_input.pointerUp(&mouse, 0, .{});
+    try page.settle();
+    const open = try page.evaluate("String(picks.matches(':open')) + ' ' + [one, two, three].some(o => { const r = o.getBoundingClientRect(), s = picks.getBoundingClientRect(); return r.top <= s.top + s.height / 2 && r.bottom > s.top + s.height / 2; })");
+    defer testing.allocator.free(open);
+    // An option is laid out in the middle of the select.
+    try testing.expectEqualStrings("true true", open);
+    try testing.expectEqual(select, user_input.hitTest(select, 0, 0));
+}
+
+test "a pointer on an open select is over the select, and not over an option" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    try helpers.onFreshThread(onSelect);
+}
