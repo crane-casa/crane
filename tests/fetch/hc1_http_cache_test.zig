@@ -158,6 +158,30 @@ test "hc1 cache: clearing an origin removes its responses in every partition" {
     store.lookup("p", "https://b.test/x", true).?.release();
 }
 
+test "hc1 cache: clearing it takes every response in every partition, and one that is on its way is not stored (GitHub #195)" {
+    const allocator = std.testing.allocator;
+    const store = try HttpCache.create(allocator, .{});
+    defer store.close();
+    store.publish(try entry(allocator, "p", "https://a.test/x", "1"));
+    store.publish(try entry(allocator, "q", "http://b.test/y", "2"));
+    const older = store.beginWrite("p", "https://a.test/z", true, 0x1).?;
+    const newer = store.beginWrite("p", "https://a.test/z", true, 0x2).?;
+    store.clear();
+    try std.testing.expectEqual(@as(usize, 0), store.entryCount());
+    try std.testing.expectEqual(@as(usize, 0), store.byteCount());
+    try std.testing.expect(store.lookup("p", "https://a.test/x", true) == null);
+    // Both writes of one key are doomed: neither's response is kept.
+    for ([_]@TypeOf(older){ older, newer }) |record| {
+        try std.testing.expect(record.isDoomed());
+        store.publishWrite(try entry(allocator, "p", "https://a.test/z", "3"), record);
+        store.endWrite(record);
+    }
+    try std.testing.expect(store.lookup("p", "https://a.test/z", true) == null);
+    // What is stored after it stays.
+    store.publish(try entry(allocator, "p", "https://a.test/x", "4"));
+    store.lookup("p", "https://a.test/x", true).?.release();
+}
+
 test "hc1 cache: a writer's reference outlives the owner's close, and its publish is dropped" {
     const allocator = std.testing.allocator;
     const store = try HttpCache.create(allocator, .{});

@@ -103,7 +103,7 @@ installer.
   installer's release channel, beside the nightlies (`--channel nightly`).
 - **Results at release**, measured at the release commit: Web Platform Tests
   generation 247 - 1,908,694 of
-  1,916,839 WPT subtests passing (99.58%) across
+  1,916,818 WPT subtests passing (99.58%) across
   15,158 WPT files, 0 files blocking the 0.1
   gate (408 exempt, each with its evidence), and Crane's own
   tests (2,545 files) with 0 blocking
