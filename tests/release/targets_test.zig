@@ -279,15 +279,15 @@ test "a release build is told the full commit, which CDP's Browser.getVersion re
 }
 
 test "what a target's builds take of a host's memory: two rounds are enough for the Linux host's four, and a Mac has room for two at once" {
-    const arm64 = targets.byName("linux-arm64").?.build_memory_gb;
-    const x86_64 = targets.byName("linux-x86_64").?.build_memory_gb;
+    const arm64 = targets.byName("linux-arm64").?.program_memory_gb;
+    const x86_64 = targets.byName("linux-x86_64").?.program_memory_gb;
     // 89 GB available at 2:09 AM ET on 2026-12-24, beside the lanes' builds:
     // the longest two and the package check at once, and when one of those two
     // is over, both that are left.
     try testing.expect(targets.package_check_memory_gb + 2 * arm64 <= 89);
     try testing.expect(arm64 + 2 * x86_64 <= 89);
     // A 64 GB Mac, less the 8 GB that the pool keeps free there.
-    for ([_][]const u8{ "macos-arm64", "macos-x86_64" }) |name| try testing.expect(2 * targets.byName(name).?.build_memory_gb <= 64 - 8);
+    for ([_][]const u8{ "macos-arm64", "macos-x86_64" }) |name| try testing.expect(2 * targets.byName(name).?.program_memory_gb <= 64 - 8);
 }
 
 test "the macOS builder's default host is macos-1.local, chat.local before the pool's host rename (the user, 2026-12-15)" {

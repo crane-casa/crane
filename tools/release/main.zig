@@ -1105,7 +1105,7 @@ const HostWork = struct {
     fn init(c: *Context, what: What) !HostWork {
         const a = c.arena;
         var work: std.ArrayList(TargetWork) = .empty;
-        var memory_mb: std.ArrayList(u64) = .empty;
+        var memory_of: std.ArrayList(phases.TargetMemory) = .empty;
         var unready: usize = 0;
         // What the builds install is made anew each time, each target's in a
         // directory of its own below this one.
@@ -1116,9 +1116,9 @@ const HostWork = struct {
                 unready += 1;
                 continue;
             });
-            try memory_mb.append(a, t.build_memory_gb * 1024);
+            try memory_of.append(a, .{ .program_mb = t.program_memory_gb * 1024, .library_mb = t.library_memory_gb * 1024 });
         }
-        const builds = try phases.buildsOf(a, if (what.package_check) targets.package_check_memory_gb * 1024 else null, memory_mb.items);
+        const builds = try phases.buildsOf(a, if (what.package_check) targets.package_check_memory_gb * 1024 else null, memory_of.items);
         const names = try a.alloc([]const u8, builds.len);
         const pids = try a.alloc(std.atomic.Value(i64), builds.len);
         for (builds, names, pids) |b, *name, *pid| {

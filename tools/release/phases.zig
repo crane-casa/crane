@@ -38,9 +38,12 @@ pub const Build = struct {
     /// The target's place in the host's list; null for the package check.
     target: ?usize = null,
     /// What it takes of the host's memory at its peak, in MB
-    /// (tools/release/targets.zig, `build_memory_gb`).
+    /// (tools/release/targets.zig, `program_memory_gb` and its neighbours).
     memory_mb: u64,
 };
+
+/// What the two builds of a target take of the host's memory at their peak.
+pub const TargetMemory = struct { program_mb: u64, library_mb: u64 };
 
 /// No host has more builds than this.
 const most_builds = 16;
@@ -48,14 +51,16 @@ const most_builds = 16;
 /// The builds of one host, in the order in which they start: the package
 /// check, where the host has it; then those that take the most memory, which
 /// take the most time as well (both are LLVM's work on the target's code), so
-/// that no long one is left for the end; a target's program before its library.
-pub fn buildsOf(arena: Allocator, package_check_mb: ?u64, target_mb: []const u64) Allocator.Error![]const Build {
+/// that no long one is left for the end; of two that take the same, a target's
+/// program before its library.
+pub fn buildsOf(arena: Allocator, package_check_mb: ?u64, memory_of: []const TargetMemory) Allocator.Error![]const Build {
     var list: std.ArrayList(Build) = .empty;
     if (package_check_mb) |mb| try list.append(arena, .{ .part = .package_check, .memory_mb = mb });
     const first = list.items.len;
-    for (target_mb, 0..) |mb, i| for ([_]Part{ .program, .library }) |part| {
-        try list.append(arena, .{ .part = part, .target = i, .memory_mb = mb });
-    };
+    for (memory_of, 0..) |m, i| {
+        try list.append(arena, .{ .part = .program, .target = i, .memory_mb = m.program_mb });
+        try list.append(arena, .{ .part = .library, .target = i, .memory_mb = m.library_mb });
+    }
     // Stable: a program stays before its library.
     std.mem.sort(Build, list.items[first..], {}, struct {
         fn before(_: void, a: Build, b: Build) bool {
