@@ -52,16 +52,14 @@ const Asked = struct {
         _ = try self.browser.ok("Browser.resetPermissions", .{ .browserContextId = self.context });
     }
 
-    /// The page has a frame of `url`, whose window is `frame`, and `ask` runs in it.
-    fn asksInFrame(self: Asked, url: []const u8, want: []const u8) !void {
+    /// The page has a frame with `attributes`, whose script runs `ask`.
+    fn asksInFrame(self: Asked, attributes: []const u8, want: []const u8) !void {
         const script = try self.page.format(
             \\new Promise(there => {{
             \\  addEventListener('message', e => there(e.data), {{ once: true }});
-            \\  document.body.innerHTML = '';
-            \\  const frame = document.body.appendChild(document.createElement('iframe'));
-            \\  frame.src = '{s}';
+            \\  document.body.innerHTML = '<iframe {s}></iframe>';
             \\}})
-        , .{url});
+        , .{attributes});
         try self.page.expect(want, script);
     }
 };
@@ -164,10 +162,12 @@ test "a frame of the page's own origin is as the page, and one of another origin
     try fx.start(.{}, &(pages ++ [_]events.Page{.{ "/frame", frame, "" }}));
     defer fx.stop();
     const it: Asked = try .open(&fx);
-    const own = try it.page.format("{s}/frame", .{fx.origin});
+    const own = try it.page.format("src={s}/frame", .{fx.origin});
     const other_origin = try it.page.format("http://localhost:{d}", .{fx.site.listener.port()});
-    const other = try it.page.format("{s}/frame", .{other_origin});
+    const other = try it.page.format("src={s}/frame", .{other_origin});
     try it.asksInFrame(other, denied);
+    // One that is sandboxed is of no page's origin.
+    try it.asksInFrame(try it.page.format("sandbox=allow-scripts {s}", .{own}), denied);
     // Its request is not the page's.
     try it.asksInFrame(own, nobody_asked);
     try it.page.expect(denied, "ask()");
@@ -178,6 +178,22 @@ test "a frame of the page's own origin is as the page, and one of another origin
     try second.setTo("granted", fx.origin);
     try second.asksInFrame(other, granted);
     try second.asksInFrame(own, granted);
+}
+
+test "a page of a file may ask as well: it is denied, and nothing is kept, for its origin is no other page's" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "page.html", .data = "<!doctype html><script>" ++ ask_js ++ "</script>" });
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const path = buffer[0..try tmp.dir.realPathFile(testing.io, "page.html", &buffer)];
+    var fx: events.Fixture = .{};
+    try fx.start(.{}, &pages);
+    defer fx.stop();
+    const it: Asked = try .open(&fx);
+    try it.page.go(try it.page.format("file://{s}", .{path}));
+    for (0..2) |_| try it.page.expect("default,asked,default,callback denied default,promise denied,default,prompt,prompt", "ask()");
+    // A frame that has the page's origin from it is as the page.
+    try it.page.expect("default", "document.body.appendChild(document.createElement('iframe')).contentWindow.Notification.permission");
 }
 
 test "the window of a frame that has gone still has its answer, and calls nobody" {
