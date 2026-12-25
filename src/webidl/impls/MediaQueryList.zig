@@ -102,8 +102,9 @@ pub fn installHooks() void {
     dom.event_listener_changes.installStep(&listenersChanged);
     // The global's end, not a document's: a page in the back/forward cache is
     // unloaded and hears of its changes when it is shown again, and a Window that
-    // the next document takes over is the same global (dom.unloading_cleanup).
-    dom.unloading_cleanup.installGlobalTeardown(&endKeepsInRealm);
+    // the next document takes over is the same global (dom.unloading_cleanup). A
+    // worker's end, on the worker's thread, has none of them.
+    dom.unloading_cleanup.installWindowTeardown(&endKeepsInRealm);
 }
 
 /// dom.event_listener_changes: the listeners of `target` are others. Kept while
@@ -131,7 +132,7 @@ fn endKeep(list: *runtime.Instance, internal: *InternalState) void {
     engine.releasePlatformObject(list);
 }
 
-/// A global teardown step (dom.unloading_cleanup): the lists of `realm` are kept
+/// A Window's teardown step (dom.unloading_cleanup): the lists of `realm` are kept
 /// no longer. None can hear of a change any more, and what their listeners hold
 /// would keep the realm.
 fn endKeepsInRealm(realm: runtime.Context) void {
