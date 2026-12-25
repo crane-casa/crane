@@ -1,6 +1,7 @@
 //! How often the styles of a page are made as it loads (GitHub #1378): once before its `load` event, and not again for its first frame, which
 //! finds them as they are; and never where nothing of the page may start a transition or an animation, or name an image or a font (GitHub
-//! #1418), which nobody could tell. The images and the fonts are looked for once as well.
+//! #1418), which nobody could tell. The images and the fonts are looked for once as well. Nearly every page of today has a var() in its sheets,
+//! and most of those stand for colours and lengths.
 
 const std = @import("std");
 const testing = std.testing;
@@ -49,6 +50,19 @@ fn never() !void {
 
 test "the styles of a page that declares no transition and no animation are made by nobody as it loads" {
     try helpers.onFreshThread(never);
+}
+
+fn neverForColours() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    // A var() brings nothing that is not written somewhere: no text of this page has an address, a picture or a face in it.
+    try load(page, "<!doctype html><style>:root { --red: red; --wide: 3px; --all: 0 var(--wide) } div { background: var(--red); margin: calc(2 * var(--wide)) } p { color: var(--none, var(--red)); padding: var(--all) } .dim { opacity: 0.5 }</style><div id=box style='border: var(--wide) solid var(--red)'><p>one<p>two</div><script>onload = () => box.className = 'dim'</script>");
+    try page.settle();
+    try testing.expectEqual(Updates{}, updates(page));
+}
+
+test "the styles of a page whose custom properties are colours and lengths are made by nobody as it loads" {
+    try helpers.onFreshThread(neverForColours);
 }
 
 fn lookedForOnce() !void {
