@@ -411,7 +411,8 @@ input[type=button i], input[type=submit i], input[type=reset i] {
  user-select: none;
 }
 
-input, button {
+/* (A textarea is one in the text's prose, 15.5.15, and in Chrome and Firefox.) */
+input, button, textarea {
  display: inline-block;
 }
 
@@ -504,7 +505,7 @@ input:is([type=checkbox i], [type=radio i], [type=range i], [type=file i],
 input[type=checkbox i] { margin: 3px 3px 3px 4px; }
 input[type=radio i] { margin: 3px 3px 0 5px; }
 input[type=range i] { margin: 2px; }
-input[type=file i] { color: inherit; }
+input[type=file i] { color: inherit; white-space: pre; }
 input[type=image i] { cursor: pointer; }
 select {
  font: -internal-auto-base(13.3333px Arial, inherit);
@@ -514,12 +515,19 @@ select {
  border: 1px solid light-dark(rgb(118, 118, 118), rgb(133, 133, 133));
  background-color: ButtonFace;
 }
+select:not(:-internal-list-box) {
+ overflow: -internal-auto-base(clip, revert-rule);
+ overflow-clip-margin: -internal-auto-base(content-box, revert-rule);
+}
 select:-internal-list-box {
  color: -internal-auto-base(FieldText, revert-rule);
  background-color: Field;
  vertical-align: text-bottom;
 }
 :is(button, input, select, textarea):disabled { color: GrayText; }
+/* Not in the text: a label has the pointer of the control that it is for, in Chrome
+ * and Firefox. */
+label { cursor: default; }
 
 /* 15.3.11 The hr element */
 @namespace "http://www.w3.org/1999/xhtml";
@@ -567,6 +575,15 @@ legend[align=right i] {
 iframe { border: 2px inset; }
 video { object-fit: contain; }
 
+/* CSS Overflow 4 3.1: "Host languages should define UA style sheet rules that apply a
+ * default value of clip to such elements and set their overflow-clip-margin to
+ * content-box." HTML has none yet; so it is of these in Chrome and Firefox, and in
+ * Chrome alone of iframe, object and embed. */
+img, canvas, video {
+ overflow: clip;
+ overflow-clip-margin: content-box;
+}
+
 /* Not a block of the spec's sheet: 15.4.1's prose, "When an audio element is
  * not exposing a user interface, the user agent is expected to force its
  * 'display' property to compute to 'none', irrespective of CSS rules", as all
@@ -606,6 +623,7 @@ marquee {
  display: inline-block;
  text-align: initial;
  overflow: hidden !important;
+ white-space: nowrap;
 }
 
 /* 15.5.14 The meter element */
@@ -637,6 +655,7 @@ progress {
 
 option {
  display: block;
+ white-space: nowrap;
 }
 
 optgroup {
