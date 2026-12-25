@@ -36,7 +36,8 @@ pub const Rules = struct {
     fn unitOf(rules: Rules, cp: u21) Unit {
         var unit = classes.of(cp);
         const loose = rules.strictness == .loose;
-        if (unit.class == .cj) unit.class = if (loose) .id else .ns;
+        const all = rules.words == .break_all;
+        if (unit.class == .cj) unit.class = if (loose or all) .id else .ns;
         switch (unit.loosens) {
             .no => {},
             .iteration => if (loose) {
@@ -45,13 +46,15 @@ pub const Rules = struct {
             .hyphen => if (rules.ideographic and (loose or rules.strictness == .normal)) {
                 unit.class = .id;
             },
-            .centred => if (rules.ideographic and loose) {
+            // (`loosened` has the suffixes and the prefixes.)
+            .centred => if (rules.ideographic and loose and unit.class != .po and unit.class != .pr) {
                 unit.class = .id;
             },
         }
         // "any typographic letter units (and any typographic character units resolving to the NU, AL, or SA line breaking classes) are instead
-        // treated as ID"
-        if (rules.words == .break_all and unit.letter) unit.class = .id;
+        // treated as ID". Those of Korean and of the Brahmic scripts have rules that keep a syllable whole, and break between two; and no line
+        // begins with an iteration mark, a letter too, in Chrome, Firefox and Safari either (docs/deviations.md).
+        if (all and (isLetter(unit.class) or unit.class == .nu)) unit.class = .id;
         return unit;
     }
 
@@ -86,7 +89,7 @@ pub const Before = struct {
         begins: bool = false,
         /// A hyphen behind a letter of Hebrew (LB21a).
         hebrew: bool = false,
-        /// A hyphen behind a letter or a digit: no minus sign (CSS Text 3 5.2).
+        /// A hyphen behind a letter or a digit of a word, which an ideograph is not: no minus sign (CSS Text 3 5.2).
         counts: bool = false,
         /// A digit, a sign within a number, or the closing bracket behind one (LB25).
         number: bool = false,
@@ -149,7 +152,7 @@ pub const Before = struct {
                 // ("--save-dev" begins with two.)
                 .begins = in(a, &.{ .start, .object, .bk, .cr, .lf, .nl, .sp, .zw, .cb, .gl }) or a == .hy and self.context.begins,
                 .hebrew = a == .hl,
-                .counts = if (self.cp < 0x80) std.ascii.isAlphanumeric(@intCast(self.cp)) else self.unit.letter,
+                .counts = if (self.cp < 0x80) std.ascii.isAlphanumeric(@intCast(self.cp)) else self.unit.letter and (isLetter(a) or a == .nu),
             },
             .nu => .{ .number = true },
             .sy, .is, .cl, .cp => .{ .number = self.context.number and in(a, &.{ .nu, .sy, .is }) },
@@ -197,7 +200,7 @@ pub const Before = struct {
             // as the dots of an ellipsis: before them too, behind an ideograph, as WPT's css-text/i18n has it and Gecko does. (A Japanese line
             // may begin with them: JLREQ 3.1.7 names the characters that none begins with, and they are not among those.)
             if (rules.strictness == .loose and (a == .id and (cp == 0x2010 or cp == 0x2013 or b == .in) or a == .in and b == .in)) return true;
-            if (self.cp < 0x80 and cp < 0x80) if (self.ascii(b)) |may| return may;
+            if (self.cp < 0x80 and cp < 0x80) if (self.ascii(rules, b, cp)) |may| return may;
         }
         // LB13.
         if (in(b, &.{ .cl, .cp, .ex, .sy })) return false;
@@ -234,6 +237,9 @@ pub const Before = struct {
         if (a == .sy and b == .hl) return false;
         // LB22.
         if (b == .in) return false;
+        // CSS Text 3 5.2, for `loose` in Chinese and Japanese: "breaks before suffixes" and "breaks after prefixes", those that are as wide as an
+        // ideograph there. What is on their other side stays with them.
+        if (own and rules.strictness == .loose and rules.ideographic and (next.loosens == .centred and b == .po or self.unit.loosens == .centred and a == .pr)) return true;
         // LB23, LB23a, LB24.
         if (isLetter(a) and b == .nu or a == .nu and isLetter(b)) return false;
         const affix = b == .po or b == .pr;
@@ -282,17 +288,22 @@ pub const Before = struct {
     }
 
     /// Between two signs of ASCII, or a sign and a letter or a digit, where a line ends in fewer places than the annex has: null for its rule.
-    fn ascii(self: *const Before, b: Class) ?bool {
+    /// Under `break-all`, which takes the words apart that this keeps whole, a sign of money or a closing bracket alone keeps what follows.
+    fn ascii(self: *const Before, rules: Rules, b: Class, cp: u21) ?bool {
+        const a = self.unit.class;
+        const affix = b == .pr or b == .po;
+        if (rules.words == .break_all) return if ((a == .pr or a == .po) and b == .op or (a == .cp or a == .cl) and affix) false else null;
         switch (self.cp) {
-            // "Not introducing a line break opportunity between" one of these "and a letter"; nor a digit or another sign: "/>", "!=", "}%".
+            // "Not introducing a line break opportunity between" one of these "and a letter"; nor a digit or another sign: "/>", "!=", "}%". One
+            // that opens something, a tag too, is behind a place for a line's end.
             '/' => return false,
-            '!', '|', '}' => return b == .op,
+            '!', '|', '}' => return b == .op or cp == '<',
             else => {},
         }
-        return switch (self.unit.class) {
+        return switch (a) {
             // "C++", "$(document)", "100%$", "C:\path".
-            .pr, .po => if (b == .pr or b == .po or b == .op) false else null,
-            .is, .cp => if (b == .pr or b == .po) false else null,
+            .pr, .po => if (affix or b == .op) false else null,
+            .is, .cp => if (affix) false else null,
             else => null,
         };
     }
@@ -440,7 +451,7 @@ test "between the signs of ASCII a line ends in fewer places" {
         "ABCD-÷1234-÷5678",
         "http://a.b/c?÷d=e&f=g",
         "<b>a</b><br/>",
-        "a!=b, ÷{a}b",
+        "a!=b, ÷{a}b ÷{a}÷<b> ÷a!÷<b",
         "C++ ÷C:\\path ÷$(document).ready()",
         "f(x)÷(y)÷[0]÷(1)",
         "100%$ ÷$5.00 ÷a,$5",
@@ -454,7 +465,7 @@ test "between the signs of ASCII a line ends in fewer places" {
         "/÷é",
         "é/÷é",
         "!÷日",
-        "日-÷1",
+        "日-1 ÷あ-1 ÷é-÷1",
     }) |line| try expectMarked(true, .{}, line);
 }
 
@@ -496,6 +507,7 @@ test "line-break: loose, normal and strict" {
         .{ "日・÷本：÷日！÷本？", "日・÷本：÷日！÷本？", "日÷・÷本÷：÷日÷！÷本÷？" },
         .{ "日…÷本‥…", "日…÷本‥…", "日÷…÷本÷‥÷…" },
         .{ "日％÷￥日", "日％÷￥日", "日÷％÷￥÷日" },
+        .{ "30℃÷日 ÷℃a ÷￥5 ÷a￥5", "30℃÷日 ÷℃a ÷￥5 ÷a￥5", "30÷℃÷日 ÷℃a ÷￥÷5 ÷a￥÷5" },
         .{ "日‐÷本–÷日", "日‐÷本–÷日", "日÷‐÷本÷–÷日" },
         // None of them lets a line begin with one of these, or end with an opening bracket.
         .{ "日。÷本、÷日）÷「本」", "日。÷本、÷日）÷「本」", "日。÷本、÷日）÷「本」" },
@@ -516,6 +528,9 @@ test "line-break: anywhere ends a line around every character that a reader sees
 test "word-break: keep-all and break-all" {
     for ([_][]const u8{ "日本語。÷日本語、÷日本", "한국어한국어", "窓ぎわの\u{200B}÷トットちゃん", "日本abc123", "日本-÷日本", "ニュースニュース" }) |line| try expectMarked(true, .{ .words = .keep_all }, line);
     for ([_][]const u8{ "a÷b÷c ÷d÷e", "a÷b,÷c÷d.", "(a÷b)÷c", "1÷2÷3.÷4", "日÷a÷本", "ก÷ข", "e\u{301}÷e", "ب÷ت" }) |line| try expectMarked(true, .{ .words = .break_all }, line);
+    // What keeps a path or a tag whole keeps no word whole here; a sign of money and a closing bracket have what follows them. A syllable of
+    // Korean letters is one, and no line begins with an iteration mark.
+    for ([_][]const u8{ "a!÷b ÷c/÷d ÷{e}÷f ÷g|÷h", "a/÷(b) ÷$(c) ÷(d)%", "人々ゝ÷人÷ッ", "\u{1100}\u{1161}\u{11A8}÷\u{1100}\u{1161}÷각" }) |line| try expectMarked(true, .{ .words = .break_all }, line);
 }
 
 test "beside an atomic inline a line may end but where the text is glued to it" {

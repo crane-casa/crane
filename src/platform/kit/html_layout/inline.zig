@@ -57,8 +57,9 @@ const Piece = struct {
     /// A preserved space that hangs at a line's end as far as it has no room
     /// there (`white-space: pre-wrap`).
     hangs: bool = false,
-    /// A letter of a word that is too long for a line, but not its last: a line
-    /// that has no better place breaks after it (`Collector.splitLongWords`).
+    /// A letter of a word that is too long for a line, but not the last of all
+    /// that is unbreakable: a line that has no better place breaks after it
+    /// (`Collector.splitLongWords`).
     splits: bool = false,
     /// Which bytes of its box's text a word, a space or a line break there is.
     from: u32 = 0,
@@ -316,7 +317,12 @@ const Collector = struct {
                         try self.emit(.{ .kind = .space, .box = index, .width = font.width(" "), .collapsible = true, .break_after = wrap, .from = @intCast(i), .len = @intCast(n) });
                         self.endsWith(font, ' ');
                         self.stands(box.parent);
-                    }
+                    } else if (wrap) if (self.last) |at| {
+                        // It collapses into one that may be of another element, which wraps nothing: it "retains its soft wrap opportunity"
+                        // (CSS Text 3 4.1.1).
+                        const before = &self.pieces.items[at];
+                        if (before.kind == .space) before.break_after = true;
+                    };
                     self.after_space = true;
                     self.place = .space;
                 } else {
@@ -398,7 +404,10 @@ const Collector = struct {
             end = @min(end + 1, old.len);
             if (run > room + grain) {
                 try fresh.appendSlice(self.allocator, old[kept..start]);
-                for (old[start..end]) |p| try self.appendLetters(&fresh, &letters, p);
+                // The sequence may go through several elements: a line may end behind the last letter of a word that another one goes on from.
+                var last = end;
+                while (last > start and old[last - 1].kind != .word and old[last - 1].kind != .atomic) last -= 1;
+                for (old[start..end], start..) |p, i| try self.appendLetters(&fresh, &letters, p, i + 1 < last);
                 kept = end;
             }
             room = width;
@@ -421,7 +430,9 @@ const Collector = struct {
         }
     };
 
-    fn appendLetters(self: *Collector, out: *std.ArrayList(Piece), letters: *Letters, piece: Piece) Allocator.Error!void {
+    /// `piece` in letters, which `goes_on` in the pieces behind it. The style of the text that a letter is in says whether a line may end behind
+    /// it, as in Blink; CSS Text 3 5.5 leaves open whose style that is.
+    fn appendLetters(self: *Collector, out: *std.ArrayList(Piece), letters: *Letters, piece: Piece, goes_on: bool) Allocator.Error!void {
         const style = self.ctx.tree.get(piece.box).style;
         if (piece.kind != .word or style.overflow_wrap == .normal or style.text_wrap_mode != .wrap) return out.append(self.allocator, piece);
         const font = Font.of(style);
@@ -436,7 +447,7 @@ const Collector = struct {
             rest = rest[len..];
         }
         const last = &out.items[out.items.len - 1];
-        last.splits = false;
+        last.splits = goes_on;
         last.break_after = piece.break_after;
     }
 };
@@ -1398,7 +1409,16 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
     // counts for nothing here (CSS Text 3 8.1).
     var indent = indentOf(collector.ctx.tree, index, 0);
     var letters: Collector.Letters = .{};
+    // The last thing on the line is a letter that a line may end behind.
+    var taken_apart = false;
     for (collector.pieces.items) |*p| {
+        if (taken_apart and p.kind != .close) {
+            if (p.kind != .space) {
+                out.min = @max(out.min, run);
+                run = 0;
+            }
+            taken_apart = false;
+        }
         switch (p.kind) {
             .forced_break, .block => {
                 indent = 0;
@@ -1447,6 +1467,7 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                         out.min = @max(out.min, run);
                         at += len;
                     }
+                    taken_apart = true;
                 } else run += if (p.kind == .atomic) p.x else p.width;
                 if (p.kind == .word or p.kind == .atomic) {
                     at_line_start = false;

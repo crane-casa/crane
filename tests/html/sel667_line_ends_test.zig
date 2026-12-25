@@ -26,6 +26,13 @@ fn ends() !void {
     );
     defer testing.allocator.free(tight);
     try testing.expectEqualStrings("2 3 2 2 3 3 3 3 3", tight);
+    // The smallest width of such a word is that of its widest letter, through its elements too; only `anywhere` has it so.
+    const smallest = try page.evaluate(
+        \\(() => { const p = document.createElement('p'); document.body.append(p); const wide = (html, style) => { p.innerHTML = html; p.style.cssText = 'font: 20px/20px "Courier New"; width: min-content; ' + style; return Math.round(p.getBoundingClientRect().width); };
+        \\  return [wide('<b>aa</b>bb', 'overflow-wrap: anywhere'), wide('a<b style="padding: 0 5px">b</b>', 'overflow-wrap: anywhere'), wide('<b>aa</b>bb', 'overflow-wrap: break-word'), wide('<b style="overflow-wrap: anywhere">aa</b>bb', '')].join(' '); })()
+    );
+    defer testing.allocator.free(smallest);
+    try testing.expectEqualStrings("12 22 48 24", smallest);
     // A page's text gets another language: its own, that of an element around it, or the one that the page says it is written in. And so does
     // what CSS writes there.
     const moved = try page.evaluate(

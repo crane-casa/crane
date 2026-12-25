@@ -33,6 +33,7 @@ const std = @import("std");
 const platform = @import("platform");
 const font_advances = @import("font_advances.zig");
 const font_kerning = @import("font_kerning.zig");
+const line_breaks = @import("line_breaks.zig");
 
 pub const units_per_em: f64 = 2048;
 
@@ -178,16 +179,16 @@ pub fn ends(text: []const u8) [2]u21 {
     return .{ first, decoded(text, &last) };
 }
 
-/// The first letter of `text`, which has one, in bytes: a code point with the
-/// marks that stand on it, between which there is no place for a caret or a line
-/// break. (The grapheme clusters of Unicode Standard Annex 29 are more than that:
-/// an emoji of several people is one.)
+/// The first letter of `text`, which has one, in bytes: what is one character for a reader (UAX #29's clusters), a code point with the marks that
+/// stand on it, a syllable of Korean letters, a flag, an emoji of several people. There is no place for a caret or a line break in it.
 pub fn letterLength(text: []const u8) usize {
+    if (text[0] < 0x80 and (text.len == 1 or text[1] < 0x80)) return 1;
+    var before: line_breaks.Before = .{};
     var at: usize = 0;
     while (at < text.len) {
         var next = at;
         const cp = decoded(text, &next);
-        if (at > 0 and !isZeroWidth(cp)) break;
+        if (before.takes(.{ .strictness = .anywhere }, cp, text[next..]) and !isZeroWidth(cp)) break;
         at = next;
     }
     return at;
