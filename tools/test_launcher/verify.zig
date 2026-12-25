@@ -394,6 +394,24 @@ test "verify: a crash in an alone run fails the test and the next runs go on in 
     try testing.expectEqual(@as(u32, 4), o.alone_ok);
 }
 
+test "the stand-in crashes in a run alone, also where two of them come before the batched process (GitHub #1232)" {
+    var fake: Fake = .{ .gpa = testing.allocator };
+    const exec = fake.executor();
+    var said: Io.Writer.Allocating = .init(testing.allocator);
+    defer said.deinit();
+    // Two runs alone, then the batched process's first: with three jobs a busy
+    // machine may order them so.
+    var got: [3]sched.Status = undefined;
+    for (&got, [_][]const u32{ &.{3}, &.{3}, &.{ 0, 3, 0, 3 } }, [_]u32{ 1, 2, 0 }) |*status, tests, w| {
+        try exec.vtable.start(exec.ptr, w, tests, &said.writer);
+        const result = try exec.vtable.run(exec.ptr, w, 3);
+        testing.allocator.free(result.output);
+        exec.vtable.stop(exec.ptr, w);
+        status.* = result.status;
+    }
+    try testing.expectEqualSlices(sched.Status, &.{ .pass, .crash, .pass }, &got);
+}
+
 test "verify under ThreadSanitizer: once, in one process, no alone runs" {
     var fake: Fake = .{ .gpa = testing.allocator };
     var v = try Verify.init(testing.allocator, testing.io, fake.executor(), &.{ 0, 1 }, &one_file, .{ .batched = 1, .alone = 0 });
