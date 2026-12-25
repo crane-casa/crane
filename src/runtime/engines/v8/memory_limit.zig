@@ -295,7 +295,8 @@ fn takeOfTheOthers(state: *const State, isolate: *ffi.Isolate, want: usize, at_l
         var heap_size_limit: usize = 0;
         var used: usize = 0;
         ffi.v8_Isolate_HeapSizeLimit(isolate, &heap_size_limit, &used);
-        log.info("the process's JavaScript heap budget has no {d} MiB more for an agent that uses {d} MiB; it has {d} MiB for its old generation and {d} MiB for its young one, and {d} of the process's {d} MiB are granted", .{ at_least >> 20, used >> 20, state.old_ceiling >> 20, state.young_charge >> 20, budget.grantedBytes() >> 20, budget.capacityBytes() >> 20 });
+        // (A warning, as a refused start is: it is the tabs beside it that this one is ended for.)
+        log.warn("the process's JavaScript heap budget has no {d} MiB more for an agent that uses {d} MiB; it has {d} MiB for its old generation and {d} MiB for its young one, and {d} of the process's {d} MiB are granted", .{ at_least >> 20, used >> 20, state.old_ceiling >> 20, state.young_charge >> 20, budget.grantedBytes() >> 20, budget.capacityBytes() >> 20 });
     }
     return got;
 }
