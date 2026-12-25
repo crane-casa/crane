@@ -185,9 +185,12 @@ pub const page_bytes: usize = 256 * 1024;
 /// worker killed at its start, its page stalled (lane oom422's four-Browser
 /// ABAB runs, 2026-12-14).
 ///
-/// THE KNOWN COST of an eighth ([ruling oom422-6]): a ceiling below V8's
-/// default changes V8's pacing - the next full collection's limit is the
-/// live heap times a growing factor whose most is 1.3 at a 256 MiB ceiling
+/// THE KNOWN COST of an eighth ([ruling oom422-6]) WAS V8 15.7's. In 16.0 an
+/// agent's ceiling no longer says how far its heap may grow until the next full
+/// collection: that is the same for every heap (heap_growth.zig). (These four
+/// Browsers have not been measured again.) In 15.7 a ceiling below V8's
+/// default changed V8's pacing - the next full collection's limit was the
+/// live heap times a growing factor whose most was 1.3 at a 256 MiB ceiling
 /// or less against 1.75 at the default 1400 MiB (15.7.112.43
 /// src/heap/heap-controller.cc:96-126 MaxGrowingFactor). Browsers after the
 /// first, at 254 to 326 MiB, churning a heap-heavy synthetic mix ran +40%

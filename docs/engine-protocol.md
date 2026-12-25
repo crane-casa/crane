@@ -1009,6 +1009,7 @@ The V8 adapter's build file declares:
 | `-Dv8-young-generation-mb=<n>` | The most memory each isolate's young generation takes at rest - the window agent's and every worker's. Below. |
 | `-Dv8-navigation-collection-mb=<n>` | After a main frame's navigation, collect the page that was left when V8's heap holds at least `n` MB. Below. |
 | `-Dv8-wrapper-trace-check` | A diagnosis build: the node wrapper walk's oracle (src/runtime/engines/v8/node_wrappers.zig `checkWalk`). In every major collection's weak processing it walks, unpruned, the trees every kept node wrapper and every keep holds and logs a `wrapper-trace-check` error for a wrapper in such a tree that the collection dropped, for a kept wrapper whose node the walk did not reach, and for a walked tree whose wrapper was dropped; `engine.diagnosticCounters`' `wrapper_trace_check_failures` counts them. Off by default: a walk of every live tree per collection. |
+| `-Dv8-heap-growth-ceiling=<percent>` | To how many percent of what lived after a full collection a heap may grow until the next. Not given: 200, where V8 16.0 has 400. Below. |
 | `-Dv8-memory-pool-timeout-s=<n>` | How many seconds V8's page pool keeps a page a collection freed before the operating system gets it back; 0 is no pool. Not given: V8's own, as Chrome ships. Below. |
 | `-Dsnapshot-generator-optimize=<mode>` | The snapshot generator's optimize mode, for a diagnosis. Not given: Debug, whatever `-Doptimize` says - the blob is a function of the source, not of the optimizer (src/runtime/engines/v8/build/snapshot_generator_mode.zig). |
 | `-Dsnapshot-generator-strip=<bool>` | The snapshot generator without debug information, or with it. Not given: without, but in a `-Dsanitize-thread` build, whose race reports name lines. The generator runs once per build and is thrown away, most of its compile was its debug information, and the blob is the same byte for byte either way; `false` gives a generator that fails its line numbers back (src/runtime/engines/v8/build/snapshot_generator_mode.zig `strips`, with the measurements). |
@@ -1020,7 +1021,7 @@ against is not one of the option's any more, so `zig build` itself refuses
 
 Every value an engine's code reads at compile time is in its adapter's own
 `adapter_options` - for V8 the young generation, the navigation collection,
-the wrapper walk's oracle, the page pool, and since the build migration's
+the wrapper walk's oracle, a heap's growth, the page pool, and since the build migration's
 batch E5 `-Djitless`, `-Dv8-compilation-cache` and `-Dv8-extra-flags`
 (snapshot_loader.zig reads them there). The shared `build_options` carries no
 engine value - its three engine facts (`engine_name`, `has_snapshot_support`,
@@ -1175,6 +1176,60 @@ engine Crane runs on could honour it. JavaScriptCore's public API has no heap
 sizing - JSBase.h offers `JSGarbageCollect` and nothing else about the heap,
 JSContextRef.h and JSVirtualMachine.h nothing; its eden size is the private
 JSC::Options - and QuickJS's collector has no generations.
+
+**How far V8 lets a heap grow between two full collections has a ceiling that
+is a V8 build option: `-Dv8-heap-growth-ceiling=<percent>`.** A full collection
+ends with a limit: the size at which V8 collects the whole heap the next time.
+V8 16.0 has a new rule for it (16.0.141.32 src/heap/heap-controller.cc
+ComputeSqrtLimit): what lives, and 80 times the square root of the page's
+allocation speed times what lives, at most four times what lives. The root is a
+paper's (M. Kirisame, P. Shenoy, P. Panchekha, "Optimal Heap Limits for Reducing
+Browser Memory Use", OOPSLA 2022, https://arxiv.org/abs/2204.10455), which
+leaves the price of memory to whoever ships. A page that makes much at a time
+comes to the ceiling at once, and V8 15.7's was 1.75 for a heap of the size that
+Crane allows an agent.
+
+| `-Dv8-heap-growth-ceiling` | V8 is started with | what it is |
+|---|---|---|
+| not given | `--sqrt-allocation-limits-max-growing-factor=2.00` | THE DEFAULT (`default_ceiling` in src/runtime/engines/v8/heap_growth.zig, ONE constant): 200, twice what lives |
+| `n` (110 and up) | the same flag, `n / 100` | at most `n` percent of what lives; 400 is V8's own, which Chrome ships |
+
+What it holds and what it costs (December 25, 2026, lane node650: x86-64 Linux,
+a quiet host, one release crane with V8's flags as arms, beside one with V8
+15.7 and the same code):
+
+| | one busy tab, MB | ten | keeps 400,000 | keeps 2 million | one `then()` |
+|---|---|---|---|---|---|
+| V8 15.7 | 69 | 608 | 2,059, 138 MB | 2,963, 347 MB | 2,455 |
+| 400, V8 16.0's own | 147 | 894 | 1,851, 206 MB | 1,787, 612 MB | 1,670 |
+| 200, the default | 91 | 719 | 2,860, 144 MB | 2,777, 338 MB | 1,969 |
+| 200 with a young generation of 48 MB | 104 | 789 | 2,731, 173 MB | 2,718, 370 MB | 1,804 |
+| 200 with a young generation of 96 MB | 128 | 853 | 2,930, 217 MB | 2,799, 444 MB | 794 |
+| Chrome 160 | 495 | 760 | 1,495 | 1,573 | 752 |
+
+"Busy" is a page that makes records of three small objects for two seconds and
+keeps the last 200,000 to 400,000 of them; the figure is the most that the
+process held. "Keeps" is a page that goes on making them and keeps the last
+400,000 or 2 million: instructions for one record, and the most that it held.
+A front page of nytimes.com, replayed, held 291 MB at its most on V8 15.7, 354
+with 400 and 310 with 200, and loaded in 2.7, 2.7 and 2.6 seconds. The suite
+says little of this: its instructions are the same with every ceiling, and of
+its memory rows one was far over the bar of 3 percent with V8's own.
+
+A record that a page keeps costs more than it did on V8 15.7 at the same memory,
+with every ceiling. V8 16.0 has no pretenuring by allocation site any more: what
+a place in the code makes for good was made in the old generation at once, and
+is made in the young one now and moved. A larger young generation does not pay
+for that.
+
+The factor of 80 is not the number to turn. With 10 in its place the smaller
+page held what it held on V8 15.7, and the larger one had a full collection for
+every 55 MB that it made, where 15.7 had one for 85, and paid 4,650 instructions
+for each record: a root leaves a large heap less room for its size than a small
+one.
+
+Not a protocol option for the reason the two above are not: it is one engine's
+collector, and V8 reads its flags once, when it starts.
 
 **V8's page pool is a V8 build option: `-Dv8-memory-pool-timeout-s=<n>`.**
 When a collection frees a page of V8's heap, V8 15.7 keeps it in a pool the

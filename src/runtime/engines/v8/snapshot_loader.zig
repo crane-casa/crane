@@ -53,6 +53,7 @@ const interfaces = @import("interfaces");
 /// The fields an interface's wrappers have for their edges, folded too.
 const lifetime = @import("runtime").lifetime;
 const host = @import("host");
+const heap_growth = @import("heap_growth.zig");
 const memory_pool = @import("memory_pool.zig");
 /// The platform protocol: its preferred languages, for ICU's default locale.
 const platform = @import("platform");
@@ -236,10 +237,24 @@ const snapshot_only_flags = "--hash-seed=0 --predictable";
 /// without them (389 rows, three launches each); a page that loads takes up to 0.6
 /// percent more on its own thread, and fewer in all.
 ///
+/// `--scavenger-fast-growth`: a young generation that its objects live in grows at once, and by twice as much ([ruling node650-94]; GitHub
+/// #1354). When most of a semispace lived through a young collection, V8 16.0 moves all that the next finds alive into the old generation
+/// at once (16.0.141.32 src/heap/scavenger.cc ShouldPromoteAllYoungObjects). What lives is counted once then, and not twice, toward the
+/// growth of the young generation (src/heap/heap.cc ShouldResizeNewSpace), and that comes later, or never for a page whose objects live no
+/// more once it has begun. A search through 22,000 elements by their text, whose wrappers fill 4 MB, took 157 to 165 million instructions
+/// in place of 136 in four launches of ten: a collection in the middle of each search. With the flag it takes 136 in every one, as it did on
+/// V8 15.7.
+/// - Chrome: off in V8, on in its field trial configuration (V8ScavengerFastGrowth, "Enabled_20261118", testing/variations/
+///   fieldtrial_testing_config.json at 160.0.8195.19; Chrome 160 prints it with --js-flags=--print-flag-values).
+/// What it costs is 2 MB of 90 in a tab that is busy with objects it keeps, at a young generation of 24 MB (and 36 of 128 at 96). Pinned by
+/// its effect, tests/v8/node650_fast_growth_test.zig.
+///
 /// `measurement_v8_flags` come last: nothing in a default build.
 pub const RUNTIME_V8_FLAGS = "--harmony-shadow-realm" ++
     (if (compilation_cache_measurement) "" else " --no-compilation-cache") ++
     " --no-handle-weak-ref-weakly-in-minor-gc" ++
+    heap_growth.flag ++ // -Dv8-heap-growth-ceiling (heap_growth.zig), before a flag whose effect a test sees
+    " --scavenger-fast-growth" ++
     " --max-valid-polymorphic-map-count=10" ++
     " --no-parallel-reclaim-unmodified-wrappers" ++
     " --no-maglev-build-code-on-background --no-maglev-deopt-data-on-background --no-concurrent-sparkplug" ++
