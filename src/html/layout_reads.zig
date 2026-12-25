@@ -115,6 +115,16 @@ pub fn drawingOf(element: *runtime.Instance, allocator: std.mem.Allocator) std.m
     return .{ .drawing = drawing, .node = node };
 }
 
+/// How wide and how high the reference box is that the transform of `element` is by, in
+/// a drawing that has a box (CSS Transforms 1 7): null of the svg element that this is
+/// the box of, and of any element that is in none.
+pub fn referenceBoxOf(element: *runtime.Instance) ?[2]f64 {
+    const inside = (drawingOf(element, element.ctx.allocator) catch return null) orelse return null;
+    defer inside.deinit();
+    if (inside.node == inside.drawing.svg) return null;
+    return inside.drawing.referenceSize(inside.node) catch null;
+}
+
 /// `drawingOf`, and also of an SVG element that no renderer places, in no
 /// document or not displayed: what an outline needs no place for.
 pub fn shapeOf(element: *runtime.Instance, allocator: std.mem.Allocator) std.mem.Allocator.Error!?Inside {

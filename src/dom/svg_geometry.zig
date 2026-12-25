@@ -75,12 +75,10 @@ pub fn clipPathHas(allocator: Allocator, element: *NodeBase, value: Value, size:
     const clip = Drawing.referenced(element, value, .clip_path) orelse return true;
     const drawing = (try Drawing.beginAlone(allocator, outermostOf(clip) orelse return true, &no_page)) orelse return true;
     defer drawing.end();
-    const units = svg_reflection.text(clip.instance(), "clipPathUnits", .animated) orelse "";
-    const boxed: Matrix = if (std.mem.eql(u8, units, "objectBoundingBox")) .{ .a = size.width, .d = size.height } else .identity;
-    const matrix = try drawing.withOwnTransform(clip, boxed, .{ size.width, size.height });
-    if (!try drawing.clipHas(clip, matrix, p, 0)) return false;
+    const box: Drawing.Clipped = .{ .box = .{ size.width, size.height } };
+    if (!try drawing.clipHas(clip, box, p, 0)) return false;
     var around: Bounds = .{};
-    try drawing.boundsInClip(clip, matrix, &around, 0);
+    try drawing.boundsInClip(clip, box, .identity, &around, 0);
     return around.isBeforeEnd(p);
 }
 
@@ -1122,6 +1120,14 @@ pub const Drawing = struct {
         return self.boxes.get(node) orelse .{};
     }
 
+    /// How wide and how high `referenceBox` is; null for an element that has no style.
+    pub fn referenceSize(self: *Drawing, node: *NodeBase) Error!?[2]f64 {
+        const held = (try self.styleOf(node)) orelse return null;
+        defer held.release();
+        const box = try self.referenceBox(node, held.style);
+        return .{ box.width, box.height };
+    }
+
     /// The parts of an element that `transform-box` has the box of, or null where it names the viewport's.
     fn ownBox(style: *const ComputedStyle) ?Parts {
         return switch (style.keyword(.transform_box)) {
@@ -1876,6 +1882,11 @@ pub const Drawing = struct {
     /// How deep clip paths may refer to one another: a page can write a circle of them.
     const clip_depth = 8;
 
+    /// What a clip path is for: an element of the drawing, or a CSS box, so wide and so high, whose coordinates begin in its corner. That of a clipPath
+    /// element is for the same as the element itself, in the coordinates of that and by its box, whatever `clipPathUnits` and `transform` the
+    /// element has (Chrome, Firefox).
+    const Clipped = union(enum) { node: *NodeBase, box: [2]f64 };
+
     /// Whether an element with a viewport shows nothing beyond it.
     fn clipsItself(self: *Drawing, node: *NodeBase) Error!bool {
         const held = (try self.styleOf(node)) orelse return false;
@@ -1895,7 +1906,7 @@ pub const Drawing = struct {
             const placed = (around.multiply((try self.own(node, kind)).multiply(view)).invert() orelse return false).apply(at);
             if (!(Box{ .left = 0, .top = 0, .right = size[0], .bottom = size[1] }).has(placed)) return false;
         }
-        return self.isInClip(node, held.style, own_point, depth);
+        return self.isInClip(node, held.style, .{ .node = node }, own_point, depth);
     }
 
     /// From an element's viewport to its `viewBox`: what `own` has last, undone.
@@ -1903,35 +1914,36 @@ pub const Drawing = struct {
         return self.viewBoxOf(node, size[0], size[1]).invert() orelse .identity;
     }
 
-    /// Whether `clip-path` leaves the point `p`, in the coordinates of `node`, to be seen.
-    fn isInClip(self: *Drawing, node: *NodeBase, style: *const ComputedStyle, p: Point, depth: u8) Error!bool {
+    /// Whether the `clip-path` of `node`, whose style is `style`, leaves the point `p` of `clipped` to be seen, in the coordinates of that.
+    fn isInClip(self: *Drawing, node: *NodeBase, style: *const ComputedStyle, clipped: Clipped, p: Point, depth: u8) Error!bool {
         const value = style.get(.clip_path);
         if (value == .keyword) return true;
         if (value == .shape) {
             var path: Path = .{};
             defer path.deinit(self.allocator);
-            const rule = try self.basicShape(node, value.shape, &path);
+            const rule = try self.basicShape(clipped, value.shape, &path);
             return canvas_path.contains(self.allocator, path.commands.items, p, rule);
         }
         // "A reference to an object that is not a clipPath element" clips nothing (5.1).
         const clip = referenced(node, value, .clip_path) orelse return true;
         if (depth == clip_depth) return false;
-        return self.clipHas(clip, (try self.clipMatrix(node, clip)) orelse return false, p, depth);
+        return self.clipHas(clip, clipped, p, depth);
     }
 
-    /// Whether the clipPath element `clip`, whose contents `matrix` takes to the coordinates of `p`, leaves that to be seen.
-    fn clipHas(self: *Drawing, clip: *NodeBase, matrix: Matrix, p: Point, depth: u8) Error!bool {
+    /// Whether the clipPath element `clip` leaves `p` of `clipped` to be seen.
+    fn clipHas(self: *Drawing, clip: *NodeBase, clipped: Clipped, p: Point, depth: u8) Error!bool {
+        const matrix = (try self.clipMatrix(clipped, clip)) orelse return false;
         const inner = (matrix.invert() orelse return false).apply(p);
         const clip_style = (try self.styleOf(clip)) orelse return false;
         defer clip_style.release();
-        if (!try self.isInClip(clip, clip_style.style, inner, depth + 1)) return false;
+        if (!try self.isInClip(clip, clip_style.style, clipped, p, depth + 1)) return false;
         var child = clip.firstChild();
         while (child) |one| : (child = one.next_sibling) {
             const drawn = (try self.clipChild(one)) orelse continue;
             if (one != drawn) if (try self.styleOf(one)) |use_style| {
                 defer use_style.release();
                 const at_use = ((try self.own(one, .use)).invert() orelse continue).apply(inner);
-                if (!try self.isInClip(one, use_style.style, at_use, depth + 1)) continue;
+                if (!try self.isInClip(one, use_style.style, .{ .node = one }, at_use, depth + 1)) continue;
             };
             const own_point = ((try self.childMatrix(one, drawn)).invert() orelse continue).apply(inner);
             const held = (try self.styleOf(drawn)) orelse continue;
@@ -1947,7 +1959,7 @@ pub const Drawing = struct {
                 const rule: canvas_path.FillRule = if (held.style.keyword(.clip_rule) == .evenodd) .evenodd else .nonzero;
                 if (!try canvas_path.contains(self.allocator, path.commands.items, own_point, rule)) continue;
             }
-            if (try self.isInClip(drawn, held.style, own_point, depth + 1)) return true;
+            if (try self.isInClip(drawn, held.style, .{ .node = drawn }, own_point, depth + 1)) return true;
         }
         return false;
     }
@@ -1969,21 +1981,26 @@ pub const Drawing = struct {
         return if (one == drawn) own_matrix else own_matrix.multiply(try self.own(drawn, self.kindOf(drawn)));
     }
 
-    /// From the coordinates of what is in the clipPath element `clip` to those of `node`, which it clips; null where its units are of a box
-    /// that `node` has not.
-    fn clipMatrix(self: *Drawing, node: *NodeBase, clip: *NodeBase) Error!?Matrix {
-        var matrix: Matrix = .identity;
+    /// From the coordinates of what is in the clipPath element `clip` to those of `clipped`, which it clips; null where its units are of a box
+    /// that this has not.
+    fn clipMatrix(self: *Drawing, clipped: Clipped, clip: *NodeBase) Error!?Matrix {
+        const size = switch (clipped) {
+            .node => |node| try self.viewportAround(node),
+            .box => |size| size,
+        };
         const units = svg_reflection.text(clip.instance(), "clipPathUnits", .animated) orelse "";
         if (std.mem.eql(u8, units, "objectBoundingBox")) {
-            const box = ((try self.bounds(node, .identity, .{})) orelse return null).rect();
-            matrix = matrix.translate(box.x, box.y).scale(box.width, box.height);
-        } else if (self.kindOf(node) == .use) {
-            // The coordinates of a use element that a clip path is in are those of what it shows, moved by its x and y (Chrome, and
-            // Firefox for a box; where a pointer is it finds nothing of such an element).
-            const at = try self.placeIn(node);
-            matrix = matrix.translate(at.x, at.y);
+            const box: Rect = switch (clipped) {
+                .node => |node| ((try self.bounds(node, .identity, .{})) orelse return null).rect(),
+                .box => .{ .x = 0, .y = 0, .width = size[0], .height = size[1] },
+            };
+            // Its own `transform` is of what this comes to, and not of the box (Chrome, Firefox).
+            return (try self.withOwnTransform(clip, .identity, size)).translate(box.x, box.y).scale(box.width, box.height);
         }
-        return try self.withOwnTransform(clip, matrix, try self.viewportAround(node));
+        // The coordinates of a use element that a clip path is in are those of what it shows, moved by its x and y (Chrome, and
+        // Firefox for a box; where a pointer is it finds nothing of such an element).
+        const at: Point = if (clipped == .node and self.kindOf(clipped.node) == .use) try self.placeIn(clipped.node) else .{ .x = 0, .y = 0 };
+        return try self.withOwnTransform(clip, Matrix.identity.translate(at.x, at.y), size);
     }
 
     /// `matrix`, to the coordinates that the clipPath element `clip` is in, with its own `transform` in them, the percentages of `size`.
@@ -2007,30 +2024,31 @@ pub const Drawing = struct {
             left = left.within(view.box orelse return null) orelse return null;
         }
         var clip: Bounds = .{};
-        if (!try self.clipBounds(node, held.style, matrix, &clip, 0)) return left;
+        if (!try self.clipBounds(node, held.style, .{ .node = node }, matrix, &clip, 0)) return left;
         return left.within(clip.box orelse return null);
     }
 
-    /// The box around what `clip-path` leaves of `node`, into `out`; false where it leaves all.
-    fn clipBounds(self: *Drawing, node: *NodeBase, style: *const ComputedStyle, matrix: Matrix, out: *Bounds, depth: u8) Error!bool {
+    /// The box around what the `clip-path` of `node` leaves of `clipped`, whose coordinates `matrix` takes to those of `out`; false where it leaves all.
+    fn clipBounds(self: *Drawing, node: *NodeBase, style: *const ComputedStyle, clipped: Clipped, matrix: Matrix, out: *Bounds, depth: u8) Error!bool {
         const value = style.get(.clip_path);
         if (value == .keyword) return false;
         if (value == .shape) {
             var path: Path = .{};
             defer path.deinit(self.allocator);
-            _ = try self.basicShape(node, value.shape, &path);
+            _ = try self.basicShape(clipped, value.shape, &path);
             path.transformBy(matrix);
             out.path(path.commands.items);
             return true;
         }
         const clip = referenced(node, value, .clip_path) orelse return false;
         if (depth == clip_depth) return true;
-        try self.boundsInClip(clip, matrix.multiply((try self.clipMatrix(node, clip)) orelse return true), out, depth);
+        try self.boundsInClip(clip, clipped, matrix, out, depth);
         return true;
     }
 
-    /// The box around what the clipPath element `clip` leaves of anything, into `out`: `inner` takes what is in it to the coordinates of that.
-    fn boundsInClip(self: *Drawing, clip: *NodeBase, inner: Matrix, out: *Bounds, depth: u8) Error!void {
+    /// The box around what the clipPath element `clip` leaves of `clipped`, into `out`: `matrix` as `clipBounds` has it.
+    fn boundsInClip(self: *Drawing, clip: *NodeBase, clipped: Clipped, matrix: Matrix, out: *Bounds, depth: u8) Error!void {
+        const inner = matrix.multiply((try self.clipMatrix(clipped, clip)) orelse return);
         var all: Bounds = .{};
         var child = clip.firstChild();
         while (child) |one| : (child = one.next_sibling) {
@@ -2040,27 +2058,31 @@ pub const Drawing = struct {
             const held = (try self.styleOf(drawn)) orelse continue;
             defer held.release();
             var own_clip: Bounds = .{};
-            if (try self.clipBounds(drawn, held.style, own_matrix, &own_clip, depth + 1)) box = box.within(own_clip.box orelse continue) orelse continue;
+            if (try self.clipBounds(drawn, held.style, .{ .node = drawn }, own_matrix, &own_clip, depth + 1)) box = box.within(own_clip.box orelse continue) orelse continue;
             if (one != drawn) if (try self.styleOf(one)) |use_style| {
                 defer use_style.release();
                 var use_clip: Bounds = .{};
-                if (try self.clipBounds(one, use_style.style, inner.multiply(try self.own(one, .use)), &use_clip, depth + 1)) box = box.within(use_clip.box orelse continue) orelse continue;
+                if (try self.clipBounds(one, use_style.style, .{ .node = one }, inner.multiply(try self.own(one, .use)), &use_clip, depth + 1)) box = box.within(use_clip.box orelse continue) orelse continue;
             };
             all.add(box);
         }
         const clip_style = (try self.styleOf(clip)) orelse return;
         defer clip_style.release();
         var of_clip: Bounds = .{};
-        if (try self.clipBounds(clip, clip_style.style, inner, &of_clip, depth + 1)) {
+        if (try self.clipBounds(clip, clip_style.style, clipped, matrix, &of_clip, depth + 1)) {
             const box = all.box orelse return;
             out.add(box.within(of_clip.box orelse return));
         } else out.add(all.box);
     }
 
-    /// A basic shape of `clip-path` in the coordinates of `node`, into `path`, and its fill rule (CSS Shapes 1 3). Its reference box is the
+    /// A basic shape of `clip-path` in the coordinates of `clipped`, into `path`, and its fill rule (CSS Shapes 1 3). Its reference box is the
     /// object bounding box unless it names another (CSS Masking 1 5.1: an SVG element's border box is its stroke box, which all three
-    /// browsers take where a box is named and none where nothing is).
-    fn basicShape(self: *Drawing, node: *NodeBase, shape: *const css.shape_values.Shape, path: *Path) Error!canvas_path.FillRule {
+    /// browsers take where a box is named and none where nothing is). (That of a clipPath element is in Chrome; Firefox has none there.)
+    fn basicShape(self: *Drawing, clipped: Clipped, shape: *const css.shape_values.Shape, path: *Path) Error!canvas_path.FillRule {
+        const node = switch (clipped) {
+            .node => |node| node,
+            .box => |size| return try clip_shapes.outline(self.allocator, shape, .{ .x = 0, .y = 0, .width = size[0], .height = size[1] }, path),
+        };
         const box: Rect = if (shape.box == .view_box) of: {
             const size = try self.viewportAround(node);
             // `clipMatrix` says the same of a use element.
