@@ -14,7 +14,7 @@ const markup =
 /// `back(f)`: 100 px down the page, on to #frag, which is 2,000 px down, and back again; `f` is what the page does meanwhile.
 const script =
     \\let handler;
-    \\navigation.onnavigate = e => { if (e.navigationType === 'traverse') e.intercept({ handler: () => handler(e) }); };
+    \\navigation.onnavigate = e => { if (e.navigationType === 'traverse' && handler) e.intercept({ handler: () => handler(e) }); };
     \\globalThis.ended = []; globalThis.failed = '';
     \\globalThis.back = async f => {
     \\  scrollTo(0, 100);
@@ -58,10 +58,15 @@ fn byThePage() !void {
         \\  // scroll() asks for the place of the entry, whatever the page did before; what it does after that stays.
         \\  await back(async e => { scrollTo(0, 50); e.scroll(); });
         \\  await back(async e => { e.scroll(); scrollTo(0, 50); });
+        \\  // One that nobody takes over, and a page that goes on as soon as it is there: the entry that it left has no say any more.
+        \\  const turn = () => new Promise(go => setTimeout(go));
+        \\  await back(null); await turn(); ended.push(scrollY);
+        \\  await back(null); await navigation.navigate('#frag').finished; await turn(); ended.push(scrollY);
         \\})().catch(e => failed = String(e));
     );
     try page.settle();
-    try expect(page, "ended.join() + failed", "100,50,60,1990,0,100,100,100,50");
+    // (Such a one is settled before the page is put back.)
+    try expect(page, "ended.join() + failed", "100,50,60,1990,0,100,100,100,50,2000,100,2000,2000");
 }
 
 test "a page that scrolled while it went back stays where it scrolled to" {
