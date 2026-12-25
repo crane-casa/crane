@@ -245,6 +245,21 @@ pub fn tagCommit(ls_remote: []const u8, tag: []const u8) ?[]const u8 {
     return direct;
 }
 
+/// The names of the tags that `git ls-remote --tags` listed.
+pub fn tagNames(a: std.mem.Allocator, ls_remote: []const u8) ![]const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.splitScalar(u8, ls_remote, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        const tab = std.mem.indexOfScalar(u8, line, '\t') orelse continue;
+        const ref = line[tab + 1 ..];
+        // `^{}`: the commit of an annotated tag, listed a line before by name.
+        if (!std.mem.startsWith(u8, ref, "refs/tags/") or std.mem.endsWith(u8, ref, "^{}")) continue;
+        try names.append(a, ref["refs/tags/".len..]);
+    }
+    return names.toOwnedSlice(a);
+}
+
 /// Where a release is built from when CRANE_RELEASE_ROOT does not say:
 /// a directory the release host's user owns (made once, by root:
 /// `sudo install -d -o <user> /opt/crane`), named for nothing on the

@@ -7,7 +7,7 @@
 //! are Zig").
 //!
 //!     crane_release nightly [--dry-run [--commit=<full sha>] [--tool=<full sha>]] [--targets=<t>,...]
-//!     crane_release changes <nightly tag> [--repo=<git dir>]
+//!     crane_release changes <tag> [--repo=<git dir>]
 //!     crane_release nightly-hold
 //!     crane_release nightly-end
 //!     crane_release build-target <target>,... --tag=<tag> --sha=<short> --out=<dir> [--repo=<dir>] [--hold [--dry-run]]
@@ -394,7 +394,7 @@ const SlotLog = struct {
 const usage =
     \\usage: crane_release nightly [--dry-run [--commit=<full sha>] [--tool=<full sha>]] [--targets=<target>,...]
     \\       crane_release release <vX.Y.Z> --commit=<full sha> [--dry-run] [--targets=<target>,...]
-    \\       crane_release changes <nightly tag> [--repo=<git dir>]
+    \\       crane_release changes <tag> [--repo=<git dir>]
     \\       crane_release nightly-hold
     \\       crane_release nightly-end
     \\       crane_release build-target <target>,... --tag=<tag> --sha=<short sha> --out=<dir> [--repo=<dir>] [--hold [--dry-run]]
@@ -677,6 +677,7 @@ fn publishRun(c: *Context, what: Run, target_list: ?[]const u8, ref: []const u8,
     // A release publishes only the tree that says it is that version
     // (build.zig.zon, the one version string) at the commit its pushed tag
     // names: main tags first, then runs the release.
+    var own_notes: ?ChangesText = null;
     if (what == .release) {
         const zon = try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(c.arena, &.{ c.paths.repo, "build.zig.zon" }), c.arena, .limited(1 << 20));
         const version = targets.releaseVersion(tag, zon) catch |err| {
@@ -694,6 +695,9 @@ fn publishRun(c: *Context, what: Run, target_list: ?[]const u8, ref: []const u8,
             return 1;
         }
         c.log.line("release {s}: version {s}, build.zig.zon's, at the tag's commit", .{ tag, version });
+        // Its notes are read before the builds, which take an hour: whatever
+        // is missing in them is found here (GitHub #1500).
+        own_notes = try releaseText(c, tag, c.paths.repo, listed) orelse return 1;
     }
 
     const staging = try std.fmt.allocPrint(c.arena, "{s}/{s}.staging", .{ c.paths.builds, tag });
@@ -809,11 +813,10 @@ fn publishRun(c: *Context, what: Run, target_list: ?[]const u8, ref: []const u8,
     var built_buffer: [40]u8 = undefined;
     const built_at = window_common.easternTime(&built_buffer, nowSeconds(io), true);
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(c.arena, &.{ staging, "SHA256SUMS.txt" }), .data = sums.items });
-    // The "Changes since" facts and their written summary; without them
-    // (no earlier nightly, GitHub or git failing) the notes are as before.
-    // A release's window is from the release before it; the first release
-    // points at its CHANGELOG.md section instead.
-    const since = changesFor(c, channel, tag, full_sha, null);
+    // A nightly's "Changes since" facts and their written summary; without
+    // them (no earlier nightly, GitHub or git failing) the notes are as
+    // before. A release's are its section of CHANGELOG.md.
+    const since = own_notes orelse changesFor(c, tag, full_sha, null);
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(c.arena, &.{ staging, "NOTES.md" }), .data = try notes_text.releaseNotesWith(c.arena, tag, short_sha, full_sha, entries.items, built_at, if (since) |s| s.section else null) });
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(c.arena, &.{ lib_staging, "SHA256SUMS.txt" }), .data = lib_sums.items });
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(c.arena, &.{ lib_staging, "NOTES.md" }), .data = try notes_text.libraryNotesWith(c.arena, lib_tag, short_sha, full_sha, lib_entries.items, built_at, if (since) |s| s.pointer else null) });
@@ -1266,16 +1269,39 @@ fn tonightTag(c: *Context) ![]const u8 {
     return c.arena.dupe(u8, try retention.nightlyTag(&tag_buffer, yd.year, md.month.numeric(), md.day_index + 1));
 }
 
-/// The notes' "Changes since" text for tonight's nightly (lane notes1): the
-/// section for the program's release and the one-line pointer for the
-/// library's.
+/// What is new, for the notes: tonight's nightly's "Changes since" (lane
+/// notes1), or a release's section of CHANGELOG.md. The section is for the
+/// program's release, the one-line pointer for the library's.
 const ChangesText = struct { section: []const u8, pointer: []const u8 };
+
+/// A release's own text for its notes, from CHANGELOG.md in `dir`
+/// (`changes.releaseSection`); `listed`: the tags of origin, as `git ls-remote
+/// --tags` lists them. Null when there is none to publish, and the log says
+/// what is missing.
+fn releaseText(c: *Context, tag: []const u8, dir: []const u8, listed: []const u8) !?ChangesText {
+    const a = c.arena;
+    const changelog = Io.Dir.cwd().readFileAlloc(c.io, try std.fs.path.join(a, &.{ dir, "CHANGELOG.md" }), a, .limited(16 << 20)) catch |err| {
+        c.log.line("release {s}: no notes: CHANGELOG.md: {t}", .{ tag, err });
+        return null;
+    };
+    const previous = changes.previousRelease(try targets.tagNames(a, listed), tag);
+    switch (try changes.releaseSection(a, repo_slug, tag, previous, changelog)) {
+        .refused => |why| {
+            c.log.line("release {s}: no notes: {s}", .{ tag, why });
+            return null;
+        },
+        .text => |text| {
+            c.log.line("release {s}: its notes say what is new in {d} characters, from CHANGELOG.md", .{ tag, text.len });
+            return .{ .section = text, .pointer = try changes.releasePointer(a, repo_slug, tag) };
+        },
+    }
+}
 
 /// `changesInner`, but a failure of any kind (GitHub, git, the writer) is
 /// logged and answers null: the notes publish without the section, and the
-/// release is never failed by it.
-fn changesFor(c: *Context, channel: Channel, this_tag: []const u8, this_sha: []const u8, history: ?[]const u8) ?ChangesText {
-    return changesInner(c, channel, this_tag, this_sha, history) catch |err| {
+/// nightly is never failed by it.
+fn changesFor(c: *Context, this_tag: []const u8, this_sha: []const u8, history: ?[]const u8) ?ChangesText {
+    return changesInner(c, this_tag, this_sha, history) catch |err| {
         c.log.line("changes: no \"Changes since\" section ({t}); the notes publish without it", .{err});
         return null;
     };
@@ -1287,24 +1313,14 @@ fn isFullSha(s: []const u8) bool {
     return true;
 }
 
-fn changesInner(c: *Context, channel: Channel, this_tag: []const u8, this_sha: []const u8, history: ?[]const u8) !?ChangesText {
+fn changesInner(c: *Context, this_tag: []const u8, this_sha: []const u8, history: ?[]const u8) !?ChangesText {
     const a = c.arena;
     const listed = try c.capture(null, &.{ c.gh, "release", "list", "--repo", repo_slug, "--limit", "100", "--json", "tagName" });
     const Release = struct { tagName: []const u8 };
     const releases = try std.json.parseFromSliceLeaky([]const Release, a, listed, .{ .ignore_unknown_fields = true });
     var tags: std.ArrayList([]const u8) = .empty;
     for (releases) |r| try tags.append(a, r.tagName);
-    const prev_tag = switch (channel) {
-        .nightly => changes.previousNightly(tags.items, this_tag),
-        .release => changes.previousRelease(tags.items, this_tag),
-    } orelse {
-        if (channel == .release) {
-            c.log.line("changes: no release before {s}: its notes point at CHANGELOG.md", .{this_tag});
-            return .{
-                .section = try changes.firstRelease(a, repo_slug, this_tag),
-                .pointer = try std.fmt.allocPrint(a, "**What Crane {s} delivers:** see the [program's release notes](https://github.com/{s}/releases/tag/{s}).\n\n", .{ this_tag[1..], repo_slug, this_tag }),
-            };
-        }
+    const prev_tag = changes.previousNightly(tags.items, this_tag) orelse {
         c.log.line("changes: no nightly before {s}: the notes carry no \"Changes since\" section", .{this_tag});
         return null;
     };
@@ -1397,6 +1413,10 @@ const CurlTransport = struct {
 /// section the nightly would put in that release's notes, printed (the
 /// dry run of the notes; nothing is published or edited). The window runs
 /// from the nightly before it to that release's commit.
+///
+/// `crane_release changes vX.Y.Z [--repo=<checkout>]`: what a release's notes
+/// will say is new, from that checkout's CHANGELOG.md (the current directory's
+/// without `--repo`), or what is missing there.
 fn changesCommand(c: *Context, args: []const []const u8) !u8 {
     var tag: ?[]const u8 = null;
     var history: ?[]const u8 = null;
@@ -1407,11 +1427,17 @@ fn changesCommand(c: *Context, args: []const []const u8) !u8 {
         }
     }
     const this_tag = tag orelse {
-        c.log.line("usage: crane_release changes <nightly tag> [--repo=<git dir>]", .{});
+        c.log.line("usage: crane_release changes <tag> [--repo=<git dir>]", .{});
         return 2;
     };
+    if (targets.channelOf(this_tag) == .release) {
+        const dir = history orelse ".";
+        const text = try releaseText(c, this_tag, dir, try c.capture(dir, &.{ "git", "ls-remote", "--tags", "origin" })) orelse return 1;
+        try Io.File.stdout().writeStreamingAll(c.io, text.section);
+        return 0;
+    }
     const sha = try c.capture(null, &.{ c.gh, "release", "view", this_tag, "--repo", repo_slug, "--json", "targetCommitish", "-q", ".targetCommitish" });
-    const text = changesFor(c, targets.channelOf(this_tag) orelse .nightly, this_tag, sha, history) orelse return 1;
+    const text = changesFor(c, this_tag, sha, history) orelse return 1;
     try Io.File.stdout().writeStreamingAll(c.io, text.section);
     return 0;
 }

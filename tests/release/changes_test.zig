@@ -728,13 +728,6 @@ test "a release's previous release: the highest vX.Y.Z below it, pre-releases an
     try testing.expect(changes.previousRelease(&tags, "v9.7.10") == null);
 }
 
-test "the first release's notes point at its changelog in place of a Changes since section" {
-    const a = testing.allocator;
-    const text = try changes.firstRelease(a, "crane-casa/crane", "v9.8.7");
-    defer a.free(text);
-    try testing.expectEqualStrings("## What Crane 9.8.7 delivers\n\nCrane's first release. What it delivers and its known limits are in [CHANGELOG.md](https://github.com/crane-casa/crane/blob/v9.8.7/CHANGELOG.md).\n\n", text);
-}
-
 // ---- a release's notes (GitHub #1500) -------------------------------------
 
 const changelog =
@@ -826,6 +819,13 @@ test "a release's notes are its version's section of CHANGELOG.md, with links th
         \\
         \\
     , try releaseText(arena.allocator(), "v9.8.7", null, changelog));
+}
+
+test "the library's release points at the program's for what is new" {
+    const a = testing.allocator;
+    const text = try changes.releasePointer(a, "crane-casa/crane", "v9.8.7");
+    defer a.free(text);
+    try testing.expectEqualStrings("**What is new in Crane 9.8.7:** see the [program's release notes](https://github.com/crane-casa/crane/releases/tag/v9.8.7).\n\n", text);
 }
 
 test "a release with nothing to say in CHANGELOG.md, or something left to fill in, has no notes: the log says what is missing (GitHub #1500)" {

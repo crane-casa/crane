@@ -136,8 +136,8 @@ pub fn previousNightly(tags: []const []const u8, this_tag: []const u8) ?[]const 
 }
 
 /// The newest release (`vX.Y.Z`, no pre-release) before `this_tag` among
-/// `tags`, by semantic version: a release's "Changes since" window. Null
-/// before the first release (`firstRelease` then stands in its place).
+/// `tags`, by semantic version: what a release's full diff is from. Null
+/// before the first release.
 pub fn previousRelease(tags: []const []const u8, this_tag: []const u8) ?[]const u8 {
     const this = releaseVersion(this_tag) orelse return null;
     var best: ?[]const u8 = null;
@@ -159,12 +159,6 @@ fn releaseVersion(tag: []const u8) ?std.SemanticVersion {
     return std.SemanticVersion.parse(tag[1..]) catch null;
 }
 
-/// The first release's notes, in place of a "Changes since" section: what
-/// it delivers is its CHANGELOG.md section, at its own tag.
-pub fn firstRelease(a: Allocator, repo_slug: []const u8, tag: []const u8) ![]u8 {
-    return std.fmt.allocPrint(a, "## What Crane {s} delivers\n\nCrane's first release. What it delivers and its known limits are in [CHANGELOG.md](https://github.com/{s}/blob/{s}/CHANGELOG.md).\n\n", .{ tag[1..], repo_slug, tag });
-}
-
 /// What GitHub takes as the notes of one release, in characters. The lengths
 /// here are in bytes, which a text has no fewer of.
 pub const github_most = 125_000;
@@ -182,11 +176,93 @@ pub const ReleaseNotes = union(enum) {
 };
 
 /// A release's own part of its notes: the section of its version in
-/// `changelog`, CHANGELOG.md at the released commit (GitHub #1500). Nothing
-/// makes it yet.
+/// `changelog`, CHANGELOG.md at the released commit, and the full diff from the
+/// release before it (GitHub #1500). A nightly's notes are made of its merges'
+/// (`section`); a release has hundreds, more than GitHub takes, and its readers
+/// ask what is new.
 pub fn releaseSection(a: Allocator, repo_slug: []const u8, tag: []const u8, previous: ?[]const u8, changelog: []const u8) !ReleaseNotes {
-    _ = .{ a, repo_slug, tag, previous, changelog };
-    return .{ .refused = "" };
+    const version = tag[1..];
+    const found = changelogSection(changelog, version) orelse
+        return .{ .refused = try std.fmt.allocPrint(a, "CHANGELOG.md has no section [{s}]", .{version}) };
+    // In its heading too, where the day of the release is filled in.
+    for ([_][]const u8{ found.heading, found.body }) |part| if (std.mem.indexOf(u8, part, "{{")) |at| {
+        const end = if (std.mem.indexOfPos(u8, part, at, "}}")) |e| e + 2 else part.len;
+        return .{ .refused = try std.fmt.allocPrint(a, "the section [{s}] of CHANGELOG.md has a placeholder left: {s}", .{ version, part[at..@min(end, at + 60)] }) };
+    };
+    if (found.body.len == 0) return .{ .refused = try std.fmt.allocPrint(a, "the section [{s}] of CHANGELOG.md is empty", .{version}) };
+
+    var out: std.ArrayList(u8) = .empty;
+    try out.print(a, "## What is new in Crane {s}\n\n", .{version});
+    const start = out.items.len;
+    try outwardLinks(a, &out, found.body, try std.fmt.allocPrint(a, "https://github.com/{s}/blob/{s}/", .{ repo_slug, tag }));
+    const length = out.items.len - start;
+    if (length > section_most) return .{ .refused = try std.fmt.allocPrint(a, "the section [{s}] of CHANGELOG.md has {d} characters: more than the {d} that leave the rest of the notes its room in the {d} that GitHub takes", .{ version, length, section_most, github_most }) };
+    try out.appendSlice(a, "\n\n");
+    if (previous) |p| try out.print(a, "**Full diff:** https://github.com/{s}/compare/{s}...{s}\n\n", .{ repo_slug, p, tag });
+    return .{ .text = try out.toOwnedSlice(a) };
+}
+
+/// The library release's one line, which points at the program release's notes.
+pub fn releasePointer(a: Allocator, repo_slug: []const u8, tag: []const u8) ![]u8 {
+    return std.fmt.allocPrint(a, "**What is new in Crane {s}:** see the [program's release notes](https://github.com/{s}/releases/tag/{s}).\n\n", .{ tag[1..], repo_slug, tag });
+}
+
+/// The section of `version`: its heading, `## [9.8.7] - 2026-12-15`, and what
+/// is below it, to the next heading of that rank or to the link definitions
+/// that end the file.
+fn changelogSection(changelog: []const u8, version: []const u8) ?struct { heading: []const u8, body: []const u8 } {
+    var heading: ?[]const u8 = null;
+    var start: usize = 0;
+    var end = changelog.len;
+    var fenced = false;
+    var at: usize = 0;
+    while (at < changelog.len) {
+        const line_end = std.mem.indexOfScalarPos(u8, changelog, at, '\n') orelse changelog.len;
+        const line = changelog[at..line_end];
+        const next = @min(line_end + 1, changelog.len);
+        if (std.mem.startsWith(u8, std.mem.trimStart(u8, line, " "), "```")) fenced = !fenced;
+        if (!fenced) {
+            if (heading == null) {
+                const rest = if (std.mem.startsWith(u8, line, "## [")) line["## [".len..] else "";
+                if (std.mem.startsWith(u8, rest, version) and std.mem.startsWith(u8, rest[version.len..], "]")) {
+                    heading = line;
+                    start = next;
+                }
+            } else if (std.mem.startsWith(u8, line, "## ") or isLinkDefinition(line)) {
+                end = at;
+                break;
+            }
+        }
+        at = next;
+    }
+    return .{ .heading = heading orelse return null, .body = std.mem.trim(u8, changelog[start..end], " \r\n") };
+}
+
+/// `[name]: address`, which Markdown shows nowhere.
+fn isLinkDefinition(line: []const u8) bool {
+    if (!std.mem.startsWith(u8, line, "[")) return false;
+    const close = std.mem.indexOfScalar(u8, line, ']') orelse return false;
+    return std.mem.startsWith(u8, line[close..], "]: ");
+}
+
+/// `text`, with each link to a file of the repository, or to a place in
+/// CHANGELOG.md itself, made to lead there from a release's page, which is no
+/// file of it. `base` is where the released commit's files are.
+fn outwardLinks(a: Allocator, out: *std.ArrayList(u8), text: []const u8, base: []const u8) !void {
+    var in_code = false;
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) {
+        try out.append(a, text[i]);
+        if (text[i] == '`') in_code = !in_code;
+        if (in_code or !std.mem.startsWith(u8, text[i..], "](")) continue;
+        i += 1;
+        try out.append(a, text[i]);
+        const rest = text[i + 1 ..];
+        const to = rest[0 .. std.mem.indexOfAny(u8, rest, ") \n") orelse rest.len];
+        if (std.mem.indexOf(u8, to, "://") != null or std.mem.startsWith(u8, to, "mailto:")) continue;
+        try out.appendSlice(a, base);
+        if (std.mem.startsWith(u8, to, "#")) try out.appendSlice(a, "CHANGELOG.md");
+    }
 }
 
 fn isNightlyTag(tag: []const u8) bool {

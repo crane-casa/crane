@@ -265,6 +265,13 @@ test "the commit a remote tag names: an annotated tag's peeled line wins, and on
     try testing.expect(targets.tagCommit("4444444444444444444444444444444444444444\trefs/tags/v9.8.70\n", "v9.8.7") == null);
 }
 
+test "the names of the tags a remote lists, an annotated one once" {
+    const listed = "1111111111111111111111111111111111111111\trefs/tags/v9.8.7\n2222222222222222222222222222222222222222\trefs/tags/v9.8.7^{}\n3333333333333333333333333333333333333333\trefs/tags/nightly-2026-12-25\r\nno tag\n";
+    const names = try targets.tagNames(testing.allocator, listed);
+    defer testing.allocator.free(names);
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "v9.8.7", "nightly-2026-12-25" }), names);
+}
+
 test "a release build is told the full commit, which CDP's Browser.getVersion revision states" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
