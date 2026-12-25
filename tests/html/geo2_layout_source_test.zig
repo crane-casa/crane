@@ -202,9 +202,15 @@ test "the revision's tree part moves with a mutation, its document part with a s
     var read: platform.LayoutRevision = .{};
     r.revision(r.context, document, &read);
     try testing.expectEqual(third, read);
-    // One with a face, which any text may be set in: the document part (the
+    // One with a face: no style has another value for it, and the boxes are made from the names of the
+    // families alone (GitHub #1332).
+    try page.run("document.head.lastChild.textContent = 'div { width: 10px } @font-face { font-family: other; src: local(other) }'");
+    var with_face: platform.LayoutRevision = .{};
+    r.revision(r.context, document, &with_face);
+    try testing.expectEqual(third.document, with_face.document);
+    // One with a registered property, which any style may have: the document part (the
     // whole document lays out).
-    try page.run("document.head.lastChild.textContent = '@font-face { font-family: other; src: local(other) }'");
+    try page.run("document.head.lastChild.textContent = '@property --n { syntax: \"*\"; inherits: false }'");
     var fourth: platform.LayoutRevision = .{};
     r.revision(r.context, document, &fourth);
     try testing.expect(fourth.document != third.document);
