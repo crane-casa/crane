@@ -1072,7 +1072,7 @@ fn storeCheck(ctx: Context, matched: []const Matched, style: *const ComputedStyl
     if (style.firstObservableDifference(fresh, ctx.allocator) catch return) |l| std.debug.panic("custom-property store hit differs from the cascade in {s} (serialized)", .{@tagName(l)});
     if (style.flags.used_color_scheme != fresh.flags.used_color_scheme or style.flags.box_context != fresh.flags.box_context or
         style.flags.subgrid_ineligible != fresh.flags.subgrid_ineligible or style.flags.in_base_appearance != fresh.flags.in_base_appearance or
-        style.flags.forced_colors_active != fresh.flags.forced_colors_active or style.flags.in_forced_colors_mode != fresh.flags.in_forced_colors_mode or
+        style.flags.font_size != fresh.flags.font_size or style.flags.forced_colors_active != fresh.flags.forced_colors_active or style.flags.in_forced_colors_mode != fresh.flags.in_forced_colors_mode or
         style.flags.forced_color != fresh.flags.forced_color or style.registered != fresh.registered)
         std.debug.panic("custom-property store hit differs from the cascade in its header flags", .{});
     const names = style.customNames(ctx.allocator) catch return;
@@ -1712,8 +1712,12 @@ const Builder = struct {
     fn ensureFontSize(self: *Builder) Allocator.Error!void {
         if (self.font_size_done) return;
         self.font_size_done = true;
-        _ = try self.computeAndStore(.font_size);
-        inline for (font_choice) |l| if (self.index.declared.contains(l)) {
+        if (self.index.declared.contains(.font_family)) {
+            // The size may be another one for it, an inherited one as well.
+            _ = try self.computeAndStore(.font_family);
+            _ = try self.computeAny(.font_size);
+        } else _ = try self.computeAndStore(.font_size);
+        inline for (font_choice) |l| if (l != .font_family and self.index.declared.contains(l)) {
             _ = try self.computeAndStore(l);
         };
     }
@@ -2888,6 +2892,7 @@ const Builder = struct {
                     used.retain();
                     return .{ .color = used };
                 }
+                if (l == .font_size and !self.ctx.highlight) return Value.px(self.inheritedFontSize());
                 // Explicit inheritance of a non-inherited property (Blink
                 // HasExplicitInheritance).
                 if (!l.inherited()) self.record("parent_non_inherited");
@@ -2899,7 +2904,7 @@ const Builder = struct {
             // element's color scheme (Chrome 151 and Safari 27.0.1 answer
             // white for `color: initial` under `only dark`; Firefox 144
             // black).
-            .initial => if (l == .color or l == .justify_items) l.info().initial else computed_mod.initialComputed(l),
+            .initial => if (l == .color or l == .justify_items or l == .font_size) l.info().initial else computed_mod.initialComputed(l),
             .value => |v| v.value,
         };
         const source: ValueSource = switch (spec) {
@@ -3348,30 +3353,91 @@ const Builder = struct {
         return self.mathContext(l).resolve(.{ .value = len.value, .unit = unit }).value;
     }
 
-    /// CSS Fonts 4 2.5 font-size, against the parent's computed size. The
-    /// absolute-size table is the browsers' (Chrome, Firefox and Safari all
-    /// answer 9/10/13/16/18/24/32/48px at a medium of 16px), and larger /
-    /// smaller scale by their 1.2.
+    /// CSS Fonts 4 2.5 font-size, against the parent's computed size. larger and
+    /// smaller scale by the browsers' 1.2.
+    ///
+    /// Text whose only family is `monospace` has a table of its own, with a
+    /// `medium` of 13px, in every browser; 2.5.1 allows one ("may fine-tune these
+    /// values for different fonts").
+    ///
+    /// STATED DEVIATION: a size relative to the parent's, and an inherited one, go
+    /// with the family too, unless the parent's is absolute (`scaled`). 2.5 has a
+    /// percentage and an em be of the parent's computed size, whatever the family.
+    /// Chrome, Firefox and Safari all do it (read in Blink
+    /// FontBuilder::CheckForGenericFamilyChange, WebKit
+    /// Style::BuilderState::updateFontForGenericFamilyChange and Gecko's
+    /// KeywordInfo, servo/components/style; measured in Chrome 160), and a `pre`
+    /// or a `code` is laid out by it on every page that has one.
     fn computeFontSize(self: *const Builder, v: Value) f64 {
-        const parent = self.parentValue(.font_size).length.value;
-        return switch (v) {
+        const origin = &self.style.flags.font_size;
+        const keyword: computed_mod.SizeKeyword = switch (v) {
             .keyword => |k| switch (k) {
-                .xx_small => 9,
-                .x_small => 10,
-                .small => 13,
-                .medium => 16,
-                .large => 18,
-                .x_large => 24,
-                .xx_large => 32,
-                .xxx_large => 48,
-                .larger => parent * 1.2,
-                .smaller => parent / 1.2,
-                else => 16,
+                .xx_small => .xx_small,
+                .x_small => .x_small,
+                .small => .small,
+                .large => .large,
+                .x_large => .x_large,
+                .xx_large => .xx_large,
+                .xxx_large => .xxx_large,
+                .larger, .smaller => .none,
+                else => .medium,
             },
+            else => .none,
+        };
+        if (keyword != .none) {
+            origin.* = .{ .keyword = keyword };
+            return keyword.size(isMonospace(self.style));
+        }
+        const parent = self.parentValue(.font_size).length.value;
+        const size = switch (v) {
+            .keyword => |k| if (k == .larger) parent * 1.2 else parent / 1.2,
             // "Percentages: refer to parent element's font size"; em and ex
             // likewise refer to the parent's font.
             .length => |len| self.absolute(len, .font_size),
             else => parent,
+        };
+        // A length of the parent's font goes with the family. One of the root's
+        // does not, nor math, which comes here as the pixels that it gives.
+        // (Chrome has 1rem stand alone, and shrinks 1rex and its like.)
+        const relative = v != .length or switch (v.length.unit) {
+            .em, .ex, .ch, .lh, .percent => true,
+            else => false,
+        };
+        if (!relative) {
+            origin.* = .{ .keyword = .none, .absolute = true };
+            return size;
+        }
+        origin.* = .{ .keyword = .none, .absolute = if (self.ctx.parent) |p| p.flags.font_size.absolute else false };
+        return self.scaled(size);
+    }
+
+    /// The inherited font-size: the parent's, but where the one has `monospace`
+    /// alone for its family and the other has not.
+    fn inheritedFontSize(self: *const Builder) f64 {
+        const parent = self.ctx.parent orelse return self.computeFontSize(Value.kw(.medium));
+        const origin = parent.flags.font_size;
+        self.style.flags.font_size = origin;
+        const size = parent.get(.font_size).length.value;
+        const own = isMonospace(self.style);
+        if (own == isMonospace(parent)) return size;
+        return if (origin.keyword != .none) origin.keyword.size(own) else self.scaled(size);
+    }
+
+    /// `size`, which comes from the parent's, in the element's own family.
+    fn scaled(self: *const Builder, size: f64) f64 {
+        if (self.ctx.highlight or self.style.flags.font_size.absolute) return size;
+        const own = isMonospace(self.style);
+        const around = if (self.ctx.parent) |p| isMonospace(p) else false;
+        if (own == around) return size;
+        const ratio = comptime computed_mod.SizeKeyword.size(.medium, true) / computed_mod.SizeKeyword.size(.medium, false);
+        return if (own) size * ratio else size / ratio;
+    }
+
+    /// Whether the generic family `monospace` is the only family of `style`.
+    fn isMonospace(style: *const ComputedStyle) bool {
+        return switch (style.get(.font_family)) {
+            .font_family => |families| families.items.len == 1 and families.items[0] == .generic and families.items[0].generic == .monospace,
+            else => false,
         };
     }
 
