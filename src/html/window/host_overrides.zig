@@ -188,6 +188,10 @@ pub const HostOverrides = struct {
     /// and where it is asked for. Null: the machine's.
     time_zone: ?TimeZoneName = null,
     time_zone_owner: Owner = 0,
+    /// How many clients of the tab bypass the Content Security Policies of its
+    /// documents (CDP Page.setBypassCSP): while one does, a document that is made has
+    /// none, and a `<meta>` gives it none.
+    csp_bypasses: u32 = 0,
     /// CSS Color Adjustment 1 section 5.1: "Each top-level traversable has
     /// an associated emulated forced colors theme data ... initially none".
     /// Set by CDP Emulation.setEmulatedMedia's forced-colors feature, as
