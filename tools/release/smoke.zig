@@ -104,9 +104,9 @@ pub const TraceProblem = enum {
 /// no frame over and over, and goes from the function that panicked
 /// (tools/crane.zig `crashInConsole`) to where Crane ran the script and down
 /// to `main`, in this order. All of the engine lies between the first two.
-/// Its own functions are not looked for: they have no debug information, and
-/// a stripped program on Linux gives them no name (GitHub #1103). Crane's
-/// have theirs from what the build leaves beside the program.
+/// Its own functions are not looked for: another version of it may call them
+/// something else. Crane's have their names, files and lines from what the
+/// build leaves beside the program.
 pub fn traceProblem(output: []const u8) ?TraceProblem {
     const crashed = std.mem.indexOf(u8, output, "Crane crashed unexpectedly!") orelse return .no_crash;
     const heading = "Stack trace:\n";
