@@ -24,12 +24,15 @@ const Kind = struct {
     global: []const u8,
     /// Its session attaches on the page's, else on the browser's.
     of_page: bool = false,
+    /// A page's session has the service workers of its origin too, and holds
+    /// them as well (Chrome's FrameAutoAttacher).
+    held_by_page_too: bool = false,
 };
 
 const kinds = [_]Kind{
     .{ .type = "worker", .source = "window.log = []; window.w = new Worker('/dw.js', { name: 'named' }); 0", .script = "/dw.js", .name = "named", .global = "DedicatedWorkerGlobalScope", .of_page = true },
     .{ .type = "shared_worker", .source = "window.sh = new SharedWorker('/shared.js', 'both'); sh.port.start(); 0", .script = "/shared.js", .name = "both", .global = "SharedWorkerGlobalScope" },
-    .{ .type = "service_worker", .source = "window.registered = navigator.serviceWorker.register('/sw.js'); 0", .script = "/sw.js", .global = "ServiceWorkerGlobalScope" },
+    .{ .type = "service_worker", .source = "window.registered = navigator.serviceWorker.register('/sw.js'); 0", .script = "/sw.js", .global = "ServiceWorkerGlobalScope", .held_by_page_too = true },
 };
 
 /// The session of the next worker of `kind`, copied into `buffer`: attached and
@@ -75,6 +78,12 @@ test "each kind of worker tells its session of its one context and runs what the
 
         try expectAnswer(&fx, session, "Runtime.evaluate", "{\"expression\":\"self.before = self.constructor.name\"}", "result.result.value", try std.fmt.bufPrint(buffer[session.len..], "\"{s}\"", .{kind.global}));
         try fx.ok("Runtime.runIfWaitingForDebugger", "{}", session);
+        if (kind.held_by_page_too) {
+            const event = try fx.awaitEvent("Target.attachedToTarget", fx.page_session, kind.type);
+            defer event.deinit();
+            var of_page: [64]u8 = undefined;
+            try fx.ok("Runtime.runIfWaitingForDebugger", "{}", try fixture.sessionOf(event.value, &of_page));
+        }
         const ran = try fx.awaitEvent("Inspector.workerScriptLoaded", session, null);
         ran.deinit();
         // What the session set before the script ran is there, and a promise

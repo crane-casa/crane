@@ -133,7 +133,7 @@ pub fn promiseJobHook(_: ?*anyopaque, realm: runtime.Context, info: *const engin
 /// V8ConsoleMessage::reportToFrontend). Nothing where the engine has no
 /// inspector protocol (-Dcdp=false) or the realm is registered with no
 /// inspector.
-fn reportToInspector(realm: runtime.Context, info: *const runtime.ErrorInfo, omit_error: bool) void {
+pub fn reportToInspector(realm: runtime.Context, info: *const runtime.ErrorInfo, omit_error: bool) void {
     if (engine.capabilities.inspector_protocol != .unsupported) {
         const value: runtime.JSValue = if (omit_error) runtime.JSValue.jsUndefined else info.error_value orelse runtime.JSValue.jsUndefined;
         const text = consoleText(realm, info.message);

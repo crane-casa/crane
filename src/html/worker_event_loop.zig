@@ -402,8 +402,9 @@ pub const WorkerEventLoop = struct {
     }
 
     /// Run what the inspector channel holds, in the order it was posted:
-    /// DevTools tasks, not the worker's (no microtask checkpoint follows -
-    /// none runs script). Whether any ran. Also the script fetch's hand pump,
+    /// DevTools tasks, not the worker's (no microtask checkpoint follows: the
+    /// one that runs script, a Runtime command, has run the microtasks of it -
+    /// engine.inspectorDispatch). Whether any ran. Also the script fetch's hand pump,
     /// before the loop's first turn (worker_host.zig fetchScript).
     pub fn runInspectorTasks(self: *WorkerEventLoop) bool {
         const channel = self.inspector orelse return false;
