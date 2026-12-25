@@ -2314,7 +2314,7 @@ fn childViewport(instance: *runtime.Instance, internal: *InternalState) [2]i32 {
     // #685): a geometry read asks them on every read.
     if (internal.browsing_context.parent == null) return default;
     const container = containerOf(instance) orelse return default;
-    const size = switch (containerRead(container)) {
+    const size = switch (containerRead(instance, container)) {
         .size => |size| size,
         .none => .{ 0, 0 },
         .unplaced => default,
@@ -2332,15 +2332,29 @@ fn childViewport(instance: *runtime.Instance, internal: *InternalState) [2]i32 {
     return size;
 }
 
-/// What a child navigable's container answers for its viewport: its
-/// content box's size; `.none` for a container with no box, whose document
-/// nobody sees; `.unplaced` for one that would have one, had a renderer laid
-/// it out (the default size, above); `.unknown` when the box could not be read
-/// (html.layout_reads.BoxRead.unknown: its layout ran out of memory part way).
-const ContainerRead = union(enum) { size: [2]i32, none, unplaced, unknown };
+/// What the container of `window`, a child navigable's, answers for its viewport:
+/// `.unplaced` is the default size, above, and `.unknown` a box that could not be
+/// read (html.layout_reads.BoxRead.unknown: its layout ran out of memory part way).
+///
+/// Once in a read, whoever asks in it: each of the questions here has the document
+/// of the container laid out for its own window, which asks the container of that
+/// (dom.frame_reads; GitHub #1373).
+fn containerRead(window: *runtime.Instance, container: *runtime.Instance) Viewport {
+    const read: @import("dom").frame_reads.Read = .begin(window);
+    defer read.end();
+    if (read.viewport()) |known| return known;
+    const found = readContainer(container);
+    read.keepViewport(found);
+    return found;
+}
 
-fn containerRead(container: *runtime.Instance) ContainerRead {
+const Viewport = @import("dom").frame_reads.Viewport;
+
+fn readContainer(container: *runtime.Instance) Viewport {
     const layout_reads = @import("html").layout_reads;
+    // In a document that has no boxes itself: no layout is made to say so.
+    const document = (interfaces.Node.get_ownerDocument(container) catch null) orelse return .none;
+    if (!@import("dom").style.documentHasBoxes(document)) return .none;
     const box = layout_reads.contentBox(container) orelse switch (layout_reads.readLayoutBox(container)) {
         .none => return if (layout_reads.isUnplaced(container)) .unplaced else .none,
         .unknown => return .unknown,
@@ -2416,7 +2430,7 @@ fn resizeViewport(window: *runtime.Instance, internal: *InternalState, heard: bo
     const default: [2]i32 = .{ internal.inner_width, internal.inner_height };
     const container = containerOf(window) orelse return default;
     if (!heard and !@import("html").layout_reads.documentLaidOut(container)) return null;
-    return switch (containerRead(container)) {
+    return switch (containerRead(window, container)) {
         .size => |size| size,
         .none => if (internal.resize_seen == null) .{ 0, 0 } else null,
         .unplaced => default,

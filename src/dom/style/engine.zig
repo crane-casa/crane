@@ -64,6 +64,7 @@ const slot_helpers = @import("../slot_helpers.zig");
 const custom_elements = @import("../custom_elements.zig");
 const tree_scope = @import("../tree_scope.zig");
 const navigable_container = @import("../navigable_container.zig");
+const frame_reads = @import("../frame_reads.zig");
 const container_sizes = @import("container_sizes.zig");
 const top_layer_mod = @import("../top_layer.zig");
 const svg_use_shadow = @import("../svg_use_shadow.zig");
@@ -10891,15 +10892,7 @@ const Asks = struct {
 /// What the contents that something skips are to who asks for an element in them:
 /// those of a closed details (dom.details_contents), and what `content-visibility`
 /// hides (CSS Contain 2 4).
-const Skipped = enum {
-    /// Not rendered.
-    hidden,
-    /// Those of a closed details as if it were open.
-    open,
-    /// As if nothing skipped any of them: they have styles, and boxes for who asks
-    /// for those.
-    boxed,
-};
+const Skipped = frame_reads.Skipped;
 
 /// `selection`: the resource selection asking, if one is (its count).
 fn renderedInFlatTree(selection: ?*ResourceSelection, element: *runtime.Instance, comptime asks: Asks) Error!bool {
@@ -10941,23 +10934,32 @@ fn renderedInFlatTreeWith(selection: ?*ResourceSelection, reader: ?*TreeStyleRea
 /// to the top (HTML: an element is "if it has any associated CSS layout boxes", and
 /// a document in a frame without one has none; GitHub #787).
 ///
-/// Each container's style is proven first, as its document's own reads are, and that
-/// proof has asked for the boxes of the frames around it (`frameHolds`).
+/// Each frame is asked once in a read (dom.frame_reads): what is asked of one has the
+/// document around it ask of its own (GitHub #1373).
 fn frameRendered(window: *runtime.Instance, comptime skipped: Skipped) Error!bool {
-    var at = window;
-    while (navigable_container.of(at)) |container| {
-        if (try provenStyle(container)) |style| {
-            // The proof validated the lineage, so its cached styles are current; and
-            // it holds only for a document with a view.
-            const box = style.display().box;
-            if (box == .none or box == .contents) return false;
-            if (!try ancestorsRendered(null, instance_bridge.getNodeBase(container) orelse return false, skipped)) return false;
-            if (skipped == .boxed) return true;
-        } else if (!try renderedInFlatTree(null, container, .{ .skipped = skipped, .in_document = true })) return false;
-        const document = (interfaces.Node.get_ownerDocument(container) catch null) orelse return false;
-        at = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
-    }
-    return true;
+    const container = navigable_container.of(window) orelse return true;
+    const read: frame_reads.Read = .begin(window);
+    defer read.end();
+    if (read.rendered(skipped)) |known| return known;
+    const found = try containerRendered(container, skipped);
+    read.keepRendered(skipped, found);
+    return found;
+}
+
+/// `frameRendered` of the frame of `container`. Its style is proven first, as its
+/// document's own reads are, and that proof has asked for the boxes of the frames
+/// around it (`frameHolds`).
+fn containerRendered(container: *runtime.Instance, comptime skipped: Skipped) Error!bool {
+    if (try provenStyle(container)) |style| {
+        // The proof validated the lineage, so its cached styles are current; and
+        // it holds only for a document with a view.
+        const box = style.display().box;
+        if (box == .none or box == .contents) return false;
+        if (!try ancestorsRendered(null, instance_bridge.getNodeBase(container) orelse return false, skipped)) return false;
+        if (skipped == .boxed) return true;
+    } else if (!try renderedInFlatTree(null, container, .{ .skipped = skipped, .in_document = true })) return false;
+    const document = (interfaces.Node.get_ownerDocument(container) catch null) orelse return false;
+    return frameRendered((interfaces.Document.get_defaultView(document) catch null) orelse return false, skipped);
 }
 
 /// Whether `document` has boxes at all: not that of a frame that has none, or is in
