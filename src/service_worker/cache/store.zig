@@ -20,6 +20,30 @@
 //!                                         (records.encode), in list order
 //!   0x03 cache id (u64 BE)                a cache deleted from its map while
 //!                                         a Cache object held it (empty)
+//!   0x04 cache id (u64 BE) seq (u64 BE)   the body of the entry's response,
+//!                                         when it has one
+//!   0x05 cache id (u64 BE) place (2 u64 BE) seq (u64 BE)
+//!                                         the entry by its request's URL
+//!                                         (`Place`; empty)
+//!   0x06 cache id (u64 BE)                each entry of the cache has its 0x05
+//!                                         (empty)
+//!
+//! So an operation reads the entries whose request has the URL it asks for, and
+//! a body for a response that it hands out, however much the cache holds
+//! (GitHub #1279) - as Chromium opens an entry of its disk cache by the URL and
+//! its body when that is read (content/browser/cache_storage/
+//! cache_storage_cache.cc, QueryCache), Firefox selects by an index of the
+//! URLs' hashes and keeps each body in a file (dom/cache/DBSchema.cpp,
+//! QueryCache; FileUtils.cpp), and WebKit keeps a map by URL in memory and a
+//! body apart from its record when it is large (Source/WebKit/NetworkProcess/
+//! storage/CacheStorageCache.cpp, findRecords; CacheStorageDiskStore.cpp). An
+//! index in the store is Firefox's way: right for a cache that many threads and
+//! later Browsers use, with nothing to keep in memory per cache.
+//!
+//! A profile of a version before that has records that hold their bodies
+//! (versions 1 and 2, which `records.decode` reads) and no index. A cache's is
+//! made at the first operation on it (`indexedIn`); its records stay as they
+//! are until they are replaced.
 //!
 //! A cache deleted from its map while Cache objects still represent it stays
 //! functional for them ("the existing DOM objects ... should remain
@@ -57,6 +81,8 @@ pub const Header = records.Header;
 
 const store_name = "cache_storage";
 
+const log = std.log.scoped(.service_worker);
+
 pub const Error = error{
     OutOfMemory,
     /// The store failed (platform.StoreError other than OutOfMemory).
@@ -74,6 +100,16 @@ pub const QueryOptions = struct {
     ignore_search: bool = false,
     ignore_method: bool = false,
     ignore_vary: bool = false,
+};
+
+/// Which responses of an answer come with their bodies: the others have
+/// `body_unread`.
+pub const Bodies = enum {
+    all,
+    /// The first one's: match() hands out no other.
+    first,
+    /// None: keys() hands out requests.
+    none,
 };
 
 /// What Query Cache matches against: a request's URL, method and headers.
@@ -110,6 +146,9 @@ pub const Storage = struct {
     handles: std.AutoHashMapUnmanaged(u64, u32) = .empty,
     /// Caches deleted from their map while objects still represent them.
     doomed: std.ArrayListUnmanaged(u64) = .empty,
+    /// The caches known to have their index (0x06), so that an operation does
+    /// not ask the store each time.
+    indexed: std.AutoHashMapUnmanaged(u64, void) = .empty,
     /// The Browser's storage sequence, which runs every operation of a
     /// Browser with a profile directory (`attachProfile`, before any realm).
     /// Null: they run on the caller's thread.
@@ -125,6 +164,7 @@ pub const Storage = struct {
     pub fn deinit(self: *Storage) void {
         self.handles.deinit(self.allocator);
         self.doomed.deinit(self.allocator);
+        self.indexed.deinit(self.allocator);
     }
 
     fn lock(self: *Storage) void {
@@ -187,8 +227,10 @@ pub const Storage = struct {
             return found.cache;
         }
         // 2.2-2.3. A new request response list, set at map[cacheName].
-        const cache = try nextId(&txn);
-        const order = try nextId(&txn);
+        var ids: Ids = .{ .txn = &txn };
+        const cache = try ids.take();
+        const order = try ids.take();
+        try ids.keep();
         const key = try nameKey(self.allocator, storage_key, order);
         defer self.allocator.free(key);
         const value = try self.allocator.alloc(u8, 8 + name.len);
@@ -196,7 +238,9 @@ pub const Storage = struct {
         std.mem.writeInt(u64, value[0..8], cache, .big);
         @memcpy(value[8..], name);
         try txn.put(key, value);
+        try txn.put(&keyOf(.indexed, .{cache}), "");
         try txn.commit();
+        self.hasIndex(cache);
         return cache;
     }
 
@@ -216,10 +260,10 @@ pub const Storage = struct {
         try txn.delete(found.key);
         if (self.isHeld(found.cache)) {
             try self.doomed.ensureUnusedCapacity(self.allocator, 1);
-            try txn.put(&doomedKey(found.cache), "");
+            try txn.put(&keyOf(.doomed, .{found.cache}), "");
             self.doomed.appendAssumeCapacity(found.cache);
         } else {
-            try deleteEntries(&txn, found.cache);
+            try self.deleteEntries(&txn, found.cache);
         }
         try txn.commit();
         return true;
@@ -248,17 +292,11 @@ pub const Storage = struct {
         return names.toOwnedSlice(allocator);
     }
 
-    /// The map's caches, as (name, id), in order. OWNED names.
-    pub fn caches(self: *Storage, browser: *platform.BrowserPlatform, allocator: Allocator, storage_key: []const u8) Error![]NamedCache {
-        self.lock();
-        defer self.unlock();
-        var txn = try Txn.begin(browser, .read, self.allocator);
-        defer txn.end();
-        var list: std.ArrayListUnmanaged(NamedCache) = .empty;
-        errdefer {
-            for (list.items) |c| allocator.free(c.name);
-            list.deinit(allocator);
-        }
+    /// The caches of `storage_key`'s map in order - the one named `name` alone,
+    /// when a name is given. OWNED.
+    fn cachesIn(self: *Storage, txn: *Txn, storage_key: []const u8, name: ?[]const u8) Error![]u64 {
+        var list: std.ArrayListUnmanaged(u64) = .empty;
+        errdefer list.deinit(self.allocator);
         const prefix = try namePrefix(self.allocator, storage_key);
         defer self.allocator.free(prefix);
         var cursor = try txn.prefixCursor(prefix);
@@ -266,15 +304,11 @@ pub const Storage = struct {
         while (try cursor.next(self.allocator)) |kv| {
             defer kv.free(self.allocator);
             if (kv.value.len < 8) return error.StoreFailed;
-            try list.append(allocator, .{
-                .cache = std.mem.readInt(u64, kv.value[0..8], .big),
-                .name = try allocator.dupe(u8, kv.value[8..]),
-            });
+            if (name) |only| if (!std.mem.eql(u8, kv.value[8..], only)) continue;
+            try list.append(self.allocator, std.mem.readInt(u64, kv.value[0..8], .big));
         }
-        return list.toOwnedSlice(allocator);
+        return list.toOwnedSlice(self.allocator);
     }
-
-    pub const NamedCache = struct { cache: u64, name: []u8 };
 
     // ------------------------------------------------------------------
     // A request response list (Cache, 5.4)
@@ -282,31 +316,94 @@ pub const Storage = struct {
 
     /// Query Cache with `query` and `options` over the cache `cache` - or,
     /// with no query, every entry of it (matchAll() and keys() with the
-    /// request omitted). Copies, in list order. OWNED.
+    /// request omitted). Copies, in list order, with every body. OWNED.
     pub fn query(self: *Storage, browser: *platform.BrowserPlatform, allocator: Allocator, cache: u64, request_query: ?Query, options: QueryOptions) Error![]Entry {
+        return self.queryWith(browser, allocator, cache, request_query, options, .all);
+    }
+
+    /// `query`, with the bodies that are asked for.
+    pub fn queryWith(self: *Storage, browser: *platform.BrowserPlatform, allocator: Allocator, cache: u64, request_query: ?Query, options: QueryOptions, bodies: Bodies) Error![]Entry {
         self.lock();
         defer self.unlock();
         var txn = try Txn.begin(browser, .read, self.allocator);
         defer txn.end();
-        var list = try loadEntries(&txn, allocator, cache);
-        defer {
-            for (list.items) |*item| item.deinit(allocator);
-            list.deinit(allocator);
+        const by_url = try self.indexedIn(browser, &txn, cache);
+        return queryIn(&txn, allocator, cache, request_query, options, bodies, by_url);
+    }
+
+    /// Query Cache over the caches of `storage_key`'s name to cache map, in
+    /// order - over the one named `cache_name` alone, when it is given - until
+    /// one has a match: its entries, or none. All of it one view of the store.
+    /// OWNED.
+    pub fn matchIn(self: *Storage, browser: *platform.BrowserPlatform, allocator: Allocator, storage_key: []const u8, cache_name: ?[]const u8, request_query: Query, options: QueryOptions, bodies: Bodies) Error![]Entry {
+        self.lock();
+        defer self.unlock();
+        var txn = try Txn.begin(browser, .read, self.allocator);
+        defer txn.end();
+        const map = try self.cachesIn(&txn, storage_key, cache_name);
+        defer self.allocator.free(map);
+        for (map) |cache| {
+            const by_url = try self.indexedIn(browser, &txn, cache);
+            const entries = try queryIn(&txn, allocator, cache, request_query, options, bodies, by_url);
+            if (entries.len != 0) return entries;
+            allocator.free(entries);
         }
-        var result: std.ArrayListUnmanaged(Entry) = .empty;
-        errdefer {
-            for (result.items) |*e| e.deinit(allocator);
-            result.deinit(allocator);
+        return allocator.alloc(Entry, 0);
+    }
+
+    /// `cache` has its index.
+    fn hasIndex(self: *Storage, cache: u64) void {
+        // Not kept: the store is asked again.
+        self.indexed.put(self.allocator, cache, {}) catch {};
+    }
+
+    /// Whether the entries of `cache` can be found by their URLs, in `txn`, a
+    /// read transaction. A cache of an earlier version's profile is given its
+    /// index now, for which `txn` begins anew; one that cannot be given it (a
+    /// disk that is full) has its whole list walked, as that version did.
+    fn indexedIn(self: *Storage, browser: *platform.BrowserPlatform, txn: *Txn, cache: u64) Error!bool {
+        if (self.indexed.contains(cache)) return true;
+        if (try txn.has(&keyOf(.indexed, .{cache}))) {
+            self.hasIndex(cache);
+            return true;
         }
-        for (list.items) |*item| {
-            const keep = if (request_query) |q| try requestMatchesCachedItem(allocator, q, &item.entry.request, &item.entry.response, options) else true;
-            if (!keep) continue;
-            try result.append(allocator, item.entry);
-            // The result has it now.
-            item.entry = undefined;
-            item.moved = true;
+        txn.end();
+        const made = self.makeIndex(browser, cache);
+        txn.* = try Txn.begin(browser, .read, self.allocator);
+        made catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                log.warn("a cache of an earlier version has no index yet ({s}): each of its entries is read", .{@errorName(err)});
+                return false;
+            },
+        };
+        return true;
+    }
+
+    /// The index of a cache that an earlier version filled. A cache with no
+    /// entry gets none here - it may be one that is no more - but with its
+    /// first put (`batch`).
+    fn makeIndex(self: *Storage, browser: *platform.BrowserPlatform, cache: u64) Error!void {
+        const allocator = self.allocator;
+        var txn = try Txn.begin(browser, .write, allocator);
+        errdefer txn.abort();
+        var keys: std.ArrayListUnmanaged([33]u8) = .empty;
+        defer keys.deinit(allocator);
+        {
+            var cursor = try txn.prefixCursor(&keyOf(.entry, .{cache}));
+            defer cursor.close();
+            while (try cursor.next(allocator)) |kv| {
+                defer kv.free(allocator);
+                var entry = try decoded(allocator, kv.value, .leave);
+                defer entry.deinit(allocator);
+                try keys.append(allocator, placeKey(cache, entry.request.url, try seqOf(kv.key)));
+            }
         }
-        return result.toOwnedSlice(allocator);
+        if (keys.items.len == 0) return txn.end();
+        for (keys.items) |*key| try txn.put(key, "");
+        try txn.put(&keyOf(.indexed, .{cache}), "");
+        try txn.commit();
+        self.hasIndex(cache);
     }
 
     /// Handle Fetch step 13.3.3.6-7, a router rule's cache source: for each
@@ -317,53 +414,39 @@ pub const Storage = struct {
     /// with none passes the walk on, as the browsers do (7.3, below). Null:
     /// the network (8). OWNED.
     pub fn routerMatch(self: *Storage, browser: *platform.BrowserPlatform, allocator: Allocator, storage_key: []const u8, cache_name: ?[]const u8, request_query: Query) Error!?Entry {
-        // 6. caches: the storage key's name to cache map.
-        const map = try self.caches(browser, allocator, storage_key);
-        defer {
-            for (map) |c| allocator.free(c.name);
-            allocator.free(map);
-        }
-        // 7.
-        for (map) |c| {
-            // 7.1.
-            if (cache_name) |name| if (!std.mem.eql(u8, name, c.name)) continue;
-            // 7.2. Query Cache.
-            const entries = try self.query(browser, allocator, c.cache, request_query, .{});
-            // 7.3 reads "If requestResponses is an empty list, return
-            // timingInfo": the network, from the first cache that lacks the
-            // request, whatever the caches after it hold. The browsers that
-            // ship static routing look on, to the first cache that has a
-            // match, and so does Crane (golden rule 2: no newer spec; the two
-            // shipping browsers agree against the text; integrator ruling
-            // 2026-11-05):
-            // - Chromium: ServiceWorkerCacheStorageMatcher::Run asks Cache
-            //   Storage's Match with MultiCacheQueryOptions and no cache name -
-            //   CacheStorage::MatchAllCachesImpl/MatchAllCachesDidMatchAll:
-            //   every cache in order, a not-found one skipped, the first match;
-            // - WebKit (Safari 27): CacheStorageManager::query with an empty
-            //   name, queryCaches: a cache with no match goes on to index + 1;
-            // - Firefox does not ship addRoutes (bug 1855580).
-            // The spec's editors describe the source so too (w3c/ServiceWorker
-            // #1797: "cache" matches against all cache storages); spec issue
-            // w3c/ServiceWorker#1853 asks for 7.3 to continue. A named
-            // source reaches only its own cache (7.1), as Chromium's MatchCache
-            // does, so it still ends at that cache's empty list (8).
-            // A literal 7.3 made a cache another page had left behind - first
-            // in the map - hide the one the rule's worker filled (lane flaky5:
-            // generation 203's static-router-no-fetch-handler loss, after
-            // resource-timing-cross-origin-server-timing's "test-cache").
-            if (entries.len == 0) {
-                allocator.free(entries);
-                continue;
-            }
-            // 7.4.1. The first one.
-            const first = entries[0];
-            for (entries[1..]) |*e| e.deinit(allocator);
-            allocator.free(entries);
-            return first;
-        }
+        // 6-7.2. The storage key's name to cache map, the caches in it that the
+        // source names (7.1), and Query Cache in each.
+        //
+        // 7.3 reads "If requestResponses is an empty list, return
+        // timingInfo": the network, from the first cache that lacks the
+        // request, whatever the caches after it hold. The browsers that
+        // ship static routing look on, to the first cache that has a
+        // match, and so does Crane (golden rule 2: no newer spec; the two
+        // shipping browsers agree against the text; integrator ruling
+        // 2026-11-05):
+        // - Chromium: ServiceWorkerCacheStorageMatcher::Run asks Cache
+        //   Storage's Match with MultiCacheQueryOptions and no cache name -
+        //   CacheStorage::MatchAllCachesImpl/MatchAllCachesDidMatchAll:
+        //   every cache in order, a not-found one skipped, the first match;
+        // - WebKit (Safari 27): CacheStorageManager::query with an empty
+        //   name, queryCaches: a cache with no match goes on to index + 1;
+        // - Firefox does not ship addRoutes (bug 1855580).
+        // The spec's editors describe the source so too (w3c/ServiceWorker
+        // #1797: "cache" matches against all cache storages); spec issue
+        // w3c/ServiceWorker#1853 asks for 7.3 to continue. A named
+        // source reaches only its own cache (7.1), as Chromium's MatchCache
+        // does, so it still ends at that cache's empty list (8).
+        // A literal 7.3 made a cache another page had left behind - first
+        // in the map - hide the one the rule's worker filled (lane flaky5:
+        // generation 203's static-router-no-fetch-handler loss, after
+        // resource-timing-cross-origin-server-timing's "test-cache").
+        const entries = try self.matchIn(browser, allocator, storage_key, cache_name, request_query, .{}, .first);
+        defer allocator.free(entries);
         // 8.
-        return null;
+        if (entries.len == 0) return null;
+        // 7.4.1. The first one.
+        for (entries[1..]) |*entry| entry.deinit(allocator);
+        return entries[0];
     }
 
     /// Batch Cache Operations on the cache `cache`: atomic - an error leaves
@@ -373,40 +456,34 @@ pub const Storage = struct {
         self.lock();
         defer self.unlock();
         const allocator = self.allocator;
-        var txn = try Txn.begin(browser, .write, self.allocator);
+        const by_url = self.indexed.contains(cache) or by_url: {
+            var view = try Txn.begin(browser, .read, allocator);
+            defer view.end();
+            break :by_url try self.indexedIn(browser, &view, cache);
+        };
+        // 1-2. cache, and its backup: the transaction's.
+        var txn = try Txn.begin(browser, .write, allocator);
         errdefer txn.abort();
         try self.purgeDoomed(&txn);
-        // 1-2. cache, and its backup: the transaction's.
-        var list = try loadEntries(&txn, allocator, cache);
-        defer {
-            for (list.items) |*item| item.deinit(allocator);
-            list.deinit(allocator);
-        }
-        // 3. addedItems: indexes into `list`.
-        var added: std.ArrayListUnmanaged(usize) = .empty;
-        defer added.deinit(allocator);
+        var ids: Ids = .{ .txn = &txn };
+        // 3. addedItems: the entries whose place in the list is this or later.
+        var added: ?u64 = null;
         var removed: usize = 0;
         for (operations) |operation| {
             // 4.2.1-2. Types (delete with a response).
             if (operation.kind == .delete and operation.response != null) return error.TypeError;
+            // What Query Cache finds, for 4.2.3 and for 4.2.5 or 4.2.6.6: a put
+            // has no options (4.2.6.5), so both ask the same.
+            var found = try find(&txn, allocator, cache, Query.of(operation.request), operation.options orelse .{}, by_url);
+            defer found.deinit(allocator);
             // 4.2.3. Query Cache with the request and options over
             // addedItems: not empty - InvalidStateError.
-            const options = operation.options orelse QueryOptions{};
-            for (added.items) |index| {
-                const item = &list.items[index];
-                if (item.deleted) continue;
-                if (try requestMatchesCachedItem(allocator, Query.of(operation.request), &item.entry.request, &item.entry.response, options)) return error.InvalidStateError;
-            }
+            if (added) |first| for (found.items) |item| if (item.seq >= first) return error.InvalidStateError;
             switch (operation.kind) {
                 // 4.2.5. Delete what Query Cache finds.
                 .delete => {
-                    for (list.items) |*item| {
-                        if (item.deleted) continue;
-                        if (!try requestMatchesCachedItem(allocator, Query.of(operation.request), &item.entry.request, &item.entry.response, options)) continue;
-                        item.deleted = true;
-                        removed += 1;
-                        if (item.key) |key| try txn.delete(key);
-                    }
+                    for (found.items) |*item| try item.delete(&txn, cache);
+                    removed += found.items.len;
                 },
                 .put => {
                     // 4.2.6.1. A put with no response.
@@ -418,52 +495,28 @@ pub const Storage = struct {
                     if (operation.options != null) return error.TypeError;
                     // 4.2.6.6-7. Remove what Query Cache finds for the
                     // request, default options.
-                    for (list.items) |*item| {
-                        if (item.deleted) continue;
-                        if (!try requestMatchesCachedItem(allocator, Query.of(operation.request), &item.entry.request, &item.entry.response, .{})) continue;
-                        item.deleted = true;
-                        if (item.key) |key| try txn.delete(key);
-                    }
+                    for (found.items) |*item| try item.delete(&txn, cache);
                     // 4.2.6.8. Append the request/response to the cache.
-                    var entry: Entry = .{
-                        .request = try operation.request.clone(allocator),
-                        .response = undefined,
-                    };
-                    entry.response = response.clone(allocator) catch |err| {
-                        entry.request.deinit(allocator);
-                        return err;
-                    };
-                    const seq = nextId(&txn) catch |err| {
-                        entry.deinit(allocator);
-                        return err;
-                    };
-                    const key = entryKey(allocator, cache, seq) catch |err| {
-                        entry.deinit(allocator);
-                        return err;
-                    };
-                    const bytes = records.encode(allocator, &entry) catch |err| {
-                        entry.deinit(allocator);
-                        allocator.free(key);
-                        return err;
-                    };
-                    defer allocator.free(bytes);
                     // 4.2.6.9. A write over the quota: QuotaExceededError.
-                    txn.put(key, bytes) catch |err| {
-                        entry.deinit(allocator);
-                        allocator.free(key);
-                        return err;
-                    };
-                    list.append(allocator, .{ .entry = entry, .key = key }) catch |err| {
-                        entry.deinit(allocator);
-                        allocator.free(key);
-                        return err;
-                    };
+                    const seq = try ids.take();
+                    const entry: Entry = .{ .request = operation.request.*, .response = response.* };
+                    const bytes = try records.encode(allocator, &entry);
+                    defer allocator.free(bytes);
+                    try txn.put(&keyOf(.entry, .{ cache, seq }), bytes);
+                    if (response.body) |body| try txn.put(&keyOf(.body, .{ cache, seq }), body);
+                    try txn.put(&placeKey(cache, operation.request.url, seq), "");
                     // 4.2.6.10. addedItems.
-                    try added.append(allocator, list.items.len - 1);
+                    if (added == null) added = seq;
                 },
             }
         }
+        // The first entry of a cache that an earlier version made: every one
+        // of its entries is in the index.
+        const first_of_earlier = added != null and by_url and !self.indexed.contains(cache);
+        if (first_of_earlier) try txn.put(&keyOf(.indexed, .{cache}), "");
+        try ids.keep();
         try txn.commit();
+        if (first_of_earlier) self.hasIndex(cache);
         return removed;
     }
 
@@ -477,8 +530,8 @@ pub const Storage = struct {
                 i += 1;
                 continue;
             }
-            try deleteEntries(txn, cache);
-            try txn.delete(&doomedKey(cache));
+            try self.deleteEntries(txn, cache);
+            try txn.delete(&keyOf(.doomed, .{cache}));
             _ = self.doomed.swapRemove(i);
         }
     }
@@ -524,7 +577,7 @@ pub const Storage = struct {
 
     fn clearNow(self: *Storage, browser: *platform.BrowserPlatform, storage_key: []const u8) void {
         self.deleteCaches(browser, storage_key) catch |err| {
-            std.log.scoped(.service_worker).err("a storage key's caches could not be cleared ({s})", .{@errorName(err)});
+            log.err("a storage key's caches could not be cleared ({s})", .{@errorName(err)});
         };
     }
 
@@ -559,7 +612,7 @@ pub const Storage = struct {
         try self.doomed.ensureUnusedCapacity(self.allocator, found.items.len);
         for (found.items) |name| {
             try txn.delete(name.key);
-            if (self.isHeld(name.cache)) try txn.put(&doomedKey(name.cache), "") else try deleteEntries(&txn, name.cache);
+            if (self.isHeld(name.cache)) try txn.put(&keyOf(.doomed, .{name.cache}), "") else try self.deleteEntries(&txn, name.cache);
         }
         try txn.commit();
         for (found.items) |name| if (self.isHeld(name.cache)) self.doomed.appendAssumeCapacity(name.cache);
@@ -588,7 +641,7 @@ pub const Storage = struct {
             const browser = self.browser;
             owner.allocator.destroy(self);
             owner.purgeEarlierBrowsers(browser) catch |err| {
-                std.log.scoped(.service_worker).err("the profile's deleted caches could not be purged ({s})", .{@errorName(err)});
+                log.err("the profile's deleted caches could not be purged ({s})", .{@errorName(err)});
             };
         }
 
@@ -622,7 +675,7 @@ pub const Storage = struct {
         var marked: std.ArrayListUnmanaged(u64) = .empty;
         defer marked.deinit(self.allocator);
         {
-            var cursor = try txn.prefixCursor(&.{0x03});
+            var cursor = try txn.prefixCursor(&keyOf(.doomed, .{}));
             defer cursor.close();
             while (try cursor.next(self.allocator)) |kv| {
                 defer kv.free(self.allocator);
@@ -631,70 +684,195 @@ pub const Storage = struct {
             }
         }
         for (marked.items) |cache| {
-            try deleteEntries(&txn, cache);
-            try txn.delete(&doomedKey(cache));
+            try self.deleteEntries(&txn, cache);
+            try txn.delete(&keyOf(.doomed, .{cache}));
         }
         try txn.commit();
     }
+
+    /// Everything that the store keeps of `cache`.
+    fn deleteEntries(self: *Storage, txn: *Txn, cache: u64) Error!void {
+        _ = self.indexed.remove(cache);
+        inline for (.{ Tag.entry, Tag.body, Tag.place }) |tag| {
+            try txn.deleteRange(&keyOf(tag, .{cache}), &keyOf(tag, .{cache + 1}));
+        }
+        try txn.delete(&keyOf(.indexed, .{cache}));
+    }
 };
 
-/// The mark of a cache deleted while held.
-fn doomedKey(cache: u64) [9]u8 {
-    var key: [9]u8 = undefined;
-    key[0] = 0x03;
-    std.mem.writeInt(u64, key[1..9], cache, .big);
+/// The first byte of a key: what it is of.
+const Tag = enum(u8) { next_id = 0x00, name = 0x01, entry = 0x02, doomed = 0x03, body = 0x04, place = 0x05, indexed = 0x06 };
+
+/// A key made of a tag and numbers, or, with fewer numbers, what the keys of a
+/// kind start with.
+fn keyOf(tag: Tag, numbers: anytype) [1 + 8 * numbers.len]u8 {
+    var key: [1 + 8 * numbers.len]u8 = undefined;
+    key[0] = @backingInt(tag);
+    inline for (numbers, 0..) |number, i| std.mem.writeInt(u64, key[1 + 8 * i ..][0..8], number, .big);
     return key;
 }
 
-/// A request response list's entry as it was loaded.
-const Loaded = struct {
-    entry: Entry,
-    /// Its key in the store. OWNED.
-    key: ?[]u8,
-    /// Removed from the list in this batch.
-    deleted: bool = false,
-    /// Its entry was handed to a result.
-    moved: bool = false,
+/// Where the entries of a URL are in a cache's index: at the hash of the URL
+/// without its query and fragment, then at the hash of its query, so that
+/// ignoreSearch asks with the first alone. The URLs themselves are compared
+/// when an entry is read, so two that share a hash are not taken for one.
+/// Firefox's index has these two columns (entries_request_match_index).
+const Place = struct {
+    path: u64,
+    query: u64,
 
-    fn deinit(self: *Loaded, allocator: Allocator) void {
-        if (!self.moved) self.entry.deinit(allocator);
-        if (self.key) |k| allocator.free(k);
+    fn of(url: []const u8) Place {
+        const path = comparableUrl(url, true);
+        return .{ .path = hash(path), .query = hash(comparableUrl(url, false)[path.len..]) };
+    }
+
+    /// XXH64: the values are on disk, and its specification does not change.
+    fn hash(bytes: []const u8) u64 {
+        return std.hash.XxHash64.hash(0, bytes);
     }
 };
 
-/// The cache's entries, in list order. OWNED (each entry and key).
-fn loadEntries(txn: *Txn, allocator: Allocator, cache: u64) Error!std.ArrayListUnmanaged(Loaded) {
-    var list: std.ArrayListUnmanaged(Loaded) = .empty;
-    errdefer {
-        for (list.items) |*item| item.deinit(allocator);
-        list.deinit(allocator);
-    }
-    var prefix: [9]u8 = undefined;
-    prefix[0] = 0x02;
-    std.mem.writeInt(u64, prefix[1..9], cache, .big);
-    var cursor = try txn.prefixCursor(&prefix);
-    defer cursor.close();
-    while (try cursor.next(allocator)) |kv| {
-        defer allocator.free(kv.value_owned);
-        errdefer allocator.free(kv.key_owned);
-        var entry = records.decode(allocator, kv.value) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.Corrupt => return error.StoreFailed,
-        };
-        errdefer entry.deinit(allocator);
-        try list.append(allocator, .{ .entry = entry, .key = kv.key_owned });
-    }
-    return list;
+/// The index's key of the entry `seq`, whose request has `url`.
+fn placeKey(cache: u64, url: []const u8, seq: u64) [33]u8 {
+    const place = Place.of(url);
+    return keyOf(.place, .{ cache, place.path, place.query, seq });
 }
 
-fn deleteEntries(txn: *Txn, cache: u64) Error!void {
-    var lower: [9]u8 = undefined;
-    lower[0] = 0x02;
-    std.mem.writeInt(u64, lower[1..9], cache, .big);
-    var upper: [9]u8 = undefined;
-    upper[0] = 0x02;
-    std.mem.writeInt(u64, upper[1..9], cache + 1, .big);
-    try txn.deleteRange(&lower, &upper);
+/// The entry that a key ends with.
+fn seqOf(key: []const u8) Error!u64 {
+    if (key.len < 17) return error.StoreFailed;
+    return std.mem.readInt(u64, key[key.len - 8 ..][0..8], .big);
+}
+
+/// The entry of a record. OWNED.
+fn decoded(allocator: Allocator, bytes: []const u8, inline_body: records.InlineBody) Error!Entry {
+    return records.decode(allocator, bytes, inline_body) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.Corrupt => error.StoreFailed,
+    };
+}
+
+/// The records of a cache that Query Cache has to look at, in list order: with
+/// a query and an index, those whose request has the URL; else every one.
+const Candidates = struct {
+    txn: *Txn,
+    allocator: Allocator,
+    cache: u64,
+    /// Every record.
+    cursor: ?Cursor = null,
+    /// The ones that the index gave, and the next of them. OWNED.
+    seqs: []u64 = &.{},
+    at: usize = 0,
+
+    const Record = struct {
+        seq: u64,
+        /// OWNED by the candidates' allocator.
+        bytes: []u8,
+    };
+
+    fn of(txn: *Txn, allocator: Allocator, cache: u64, request_query: ?Query, options: QueryOptions, by_url: bool) Error!Candidates {
+        var self: Candidates = .{ .txn = txn, .allocator = allocator, .cache = cache };
+        const asked = if (by_url) request_query else null;
+        const q = asked orelse {
+            self.cursor = try txn.prefixCursor(&keyOf(.entry, .{cache}));
+            return self;
+        };
+        const place = Place.of(q.url);
+        var seqs: std.ArrayListUnmanaged(u64) = .empty;
+        errdefer seqs.deinit(allocator);
+        var cursor = if (options.ignore_search)
+            try txn.prefixCursor(&keyOf(.place, .{ cache, place.path }))
+        else
+            try txn.prefixCursor(&keyOf(.place, .{ cache, place.path, place.query }));
+        defer cursor.close();
+        while (try cursor.next(allocator)) |kv| {
+            defer kv.free(allocator);
+            try seqs.append(allocator, try seqOf(kv.key));
+        }
+        // The index has the URLs of one path by their queries.
+        if (options.ignore_search) std.mem.sort(u64, seqs.items, {}, std.sort.asc(u64));
+        self.seqs = try seqs.toOwnedSlice(allocator);
+        return self;
+    }
+
+    fn next(self: *Candidates) Error!?Record {
+        if (self.cursor) |*cursor| {
+            const kv = (try cursor.next(self.allocator)) orelse return null;
+            defer self.allocator.free(kv.key_owned);
+            errdefer self.allocator.free(kv.value_owned);
+            return .{ .seq = try seqOf(kv.key), .bytes = kv.value_owned };
+        }
+        if (self.at == self.seqs.len) return null;
+        const seq = self.seqs[self.at];
+        self.at += 1;
+        const bytes = (try self.txn.getWith(self.allocator, &keyOf(.entry, .{ self.cache, seq }))) orelse return error.StoreFailed;
+        return .{ .seq = seq, .bytes = bytes };
+    }
+
+    fn end(self: *Candidates) void {
+        if (self.cursor) |*cursor| cursor.close();
+        self.allocator.free(self.seqs);
+    }
+};
+
+/// Query Cache in the view of `txn`, as `Storage.query`.
+fn queryIn(txn: *Txn, allocator: Allocator, cache: u64, request_query: ?Query, options: QueryOptions, bodies: Bodies, by_url: bool) Error![]Entry {
+    var candidates = try Candidates.of(txn, allocator, cache, request_query, options, by_url);
+    defer candidates.end();
+    var result: std.ArrayListUnmanaged(Entry) = .empty;
+    errdefer {
+        for (result.items) |*entry| entry.deinit(allocator);
+        result.deinit(allocator);
+    }
+    while (try candidates.next()) |record| {
+        defer allocator.free(record.bytes);
+        const with_body = switch (bodies) {
+            .all => true,
+            .first => result.items.len == 0,
+            .none => false,
+        };
+        var entry = try decoded(allocator, record.bytes, if (with_body) .read else .leave);
+        errdefer entry.deinit(allocator);
+        if (request_query) |q| if (!try requestMatchesCachedItem(allocator, q, &entry.request, &entry.response, options)) {
+            entry.deinit(allocator);
+            continue;
+        };
+        if (with_body and entry.response.body_unread) {
+            entry.response.body = (try txn.getWith(allocator, &keyOf(.body, .{ cache, record.seq }))) orelse return error.StoreFailed;
+            entry.response.body_unread = false;
+        }
+        try result.append(allocator, entry);
+    }
+    return result.toOwnedSlice(allocator);
+}
+
+/// An entry that a batch's operation matches.
+const Found = struct {
+    seq: u64,
+    place_key: [33]u8,
+
+    fn delete(self: *const Found, txn: *Txn, cache: u64) Error!void {
+        try txn.delete(&keyOf(.entry, .{ cache, self.seq }));
+        try txn.delete(&keyOf(.body, .{ cache, self.seq }));
+        try txn.delete(&self.place_key);
+    }
+};
+
+/// Query Cache in the view of `txn`, for what a batch does with the entries.
+/// OWNED.
+fn find(txn: *Txn, allocator: Allocator, cache: u64, request_query: Query, options: QueryOptions, by_url: bool) Error!std.ArrayListUnmanaged(Found) {
+    var candidates = try Candidates.of(txn, allocator, cache, request_query, options, by_url);
+    defer candidates.end();
+    var found: std.ArrayListUnmanaged(Found) = .empty;
+    errdefer found.deinit(allocator);
+    while (try candidates.next()) |record| {
+        defer allocator.free(record.bytes);
+        var entry = try decoded(allocator, record.bytes, .leave);
+        defer entry.deinit(allocator);
+        if (!try requestMatchesCachedItem(allocator, request_query, &entry.request, &entry.response, options)) continue;
+        try found.append(allocator, .{ .seq = record.seq, .place_key = placeKey(cache, entry.request.url, record.seq) });
+    }
+    return found;
 }
 
 const FoundName = struct { cache: u64, key: []u8 };
@@ -733,28 +911,31 @@ fn nameKey(allocator: Allocator, storage_key: []const u8, order: u64) Allocator.
     return key;
 }
 
-fn entryKey(allocator: Allocator, cache: u64, seq: u64) Allocator.Error![]u8 {
-    const key = try allocator.alloc(u8, 17);
-    key[0] = 0x02;
-    std.mem.writeInt(u64, key[1..9], cache, .big);
-    std.mem.writeInt(u64, key[9..17], seq, .big);
-    return key;
-}
+/// The store's ids, in a write transaction: each larger than all before it.
+const Ids = struct {
+    txn: *Txn,
+    /// Null until one is taken.
+    next: ?u64 = null,
 
-/// The store's next id. In a write transaction.
-fn nextId(txn: *Txn) Error!u64 {
-    const key = [_]u8{0x00};
-    var id: u64 = 1;
-    if (try txn.get(&key)) |bytes| {
-        defer txn.allocator.free(bytes);
-        if (bytes.len != 8) return error.StoreFailed;
-        id = std.mem.readInt(u64, bytes[0..8], .big);
+    fn take(self: *Ids) Error!u64 {
+        const id = self.next orelse blk: {
+            const bytes = (try self.txn.get(&keyOf(.next_id, .{}))) orelse break :blk 1;
+            defer self.txn.allocator.free(bytes);
+            if (bytes.len != 8) return error.StoreFailed;
+            break :blk std.mem.readInt(u64, bytes[0..8], .big);
+        };
+        self.next = id + 1;
+        return id;
     }
-    var next: [8]u8 = undefined;
-    std.mem.writeInt(u64, &next, id + 1, .big);
-    try txn.put(&key, &next);
-    return id;
-}
+
+    /// Before the commit: the next transaction goes on from here.
+    fn keep(self: *const Ids) Error!void {
+        const next = self.next orelse return;
+        var bytes: [8]u8 = undefined;
+        std.mem.writeInt(u64, &bytes, next, .big);
+        try self.txn.put(&keyOf(.next_id, .{}), &bytes);
+    }
+};
 
 fn isHttpScheme(url: []const u8) bool {
     return std.ascii.startsWithIgnoreCase(url, "http:") or std.ascii.startsWithIgnoreCase(url, "https:");
@@ -861,7 +1042,17 @@ const Txn = struct {
     }
 
     fn get(self: *Txn, key: []const u8) Error!?[]u8 {
-        return platform.storeGet(self.txn, self.allocator, platform.Bytes.from(key)) catch |err| return storeError(err);
+        return self.getWith(self.allocator, key);
+    }
+
+    /// `get`, OWNED by `allocator`.
+    fn getWith(self: *Txn, allocator: Allocator, key: []const u8) Error!?[]u8 {
+        return platform.storeGet(self.txn, allocator, platform.Bytes.from(key)) catch |err| return storeError(err);
+    }
+
+    fn has(self: *Txn, key: []const u8) Error!bool {
+        self.allocator.free((try self.get(key)) orelse return false);
+        return true;
     }
 
     fn put(self: *Txn, key: []const u8, value: []const u8) Error!void {
@@ -882,27 +1073,35 @@ const Txn = struct {
         }) catch |err| return storeError(err);
     }
 
-    /// A cursor over the keys that start with `prefix`.
+    /// A cursor over the keys that start with `prefix`. It ends at the first
+    /// key past them, whose value - a body, it may be - it does not read.
     fn prefixCursor(self: *Txn, prefix: []const u8) Error!Cursor {
-        const cursor = platform.openCursor(self.txn, .{ .lower = platform.Bytes.from(prefix), .has_lower = true }, .forward) catch |err| return storeError(err);
-        return .{ .cursor = cursor, .prefix = prefix };
+        const past = try self.allocator.dupe(u8, prefix);
+        defer self.allocator.free(past);
+        // The next byte string that does not start with it: one more in the
+        // last byte that has room, and nothing after that. A tag has room.
+        var last = past.len - 1;
+        while (past[last] == 0xff) last -= 1;
+        past[last] += 1;
+        const cursor = platform.openCursor(self.txn, .{
+            .lower = platform.Bytes.from(prefix),
+            .upper = platform.Bytes.from(past[0 .. last + 1]),
+            .has_lower = true,
+            .has_upper = true,
+            .upper_open = true,
+        }, .forward) catch |err| return storeError(err);
+        return .{ .cursor = cursor };
     }
 };
 
 const Cursor = struct {
     cursor: *platform.StoreCursor,
-    prefix: []const u8,
 
     /// The next pair under the prefix. OWNED.
     fn next(self: *Cursor, allocator: Allocator) Error!?KeyValue {
         const kv = (platform.cursorNext(self.cursor, allocator) catch |err| return storeError(err)) orelse return null;
         const key: []u8 = @constCast(kv.key.slice());
         const value: []u8 = @constCast(kv.value.slice());
-        if (!std.mem.startsWith(u8, key, self.prefix)) {
-            allocator.free(key);
-            allocator.free(value);
-            return null;
-        }
         return .{ .key = key, .value = value, .key_owned = key, .value_owned = value };
     }
 

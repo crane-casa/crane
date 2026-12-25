@@ -200,6 +200,46 @@ test "a match, a put and a delete read as much of a cache of 400 responses as of
     }
 }
 
+test "keys() reads no body and match() one: the others say that they have a body that was not read" {
+    const held = 40;
+    for ([_]Kind{ .memory, .profile }) |kind| {
+        errdefer std.debug.print("{s}\n", .{@tagName(kind)});
+        var counting: testing.FailingAllocator = .init(testing.allocator, .{});
+        var fx = try Fixture.init(kind, testing.allocator);
+        defer fx.deinit();
+        const cache = try fx.storage.openCache(fx.browser, "k", "c");
+        const body: [body_size]u8 = @splat('x');
+        const with_body = responseOf(200, &.{}, &body);
+        const without = responseOf(204, &.{}, null);
+        for (0..held) |i| {
+            const url = try std.fmt.allocPrint(testing.allocator, "https://a.test/a?{d}", .{i});
+            defer testing.allocator.free(url);
+            const request = requestOf(url, "GET", &.{});
+            // The last one's body is null.
+            _ = try fx.storage.batch(fx.browser, cache, &.{.{ .kind = .put, .request = &request, .response = if (i == held - 1) &without else &with_body }});
+        }
+        var read: [3]usize = undefined;
+        for ([_]store.Bodies{ .none, .first, .all }, &read) |bodies, *bytes| {
+            for ([_]?store.Query{ .{ .url = "https://a.test/a" }, null }) |query| {
+                const before = counting.allocated_bytes;
+                const entries = try fx.storage.queryWith(fx.browser, counting.allocator(), cache, query, .{ .ignore_search = true }, bodies);
+                defer records.freeEntries(counting.allocator(), entries);
+                bytes.* = counting.allocated_bytes - before;
+                try testing.expectEqual(held, entries.len);
+                for (entries, 0..) |*entry, i| {
+                    const has_body = i != held - 1;
+                    const asked = bodies == .all or (bodies == .first and i == 0);
+                    try testing.expectEqual(has_body and asked, entry.response.body != null);
+                    try testing.expectEqual(has_body and !asked, entry.response.body_unread);
+                    if (entry.response.body) |got| try testing.expectEqualStrings(&body, got);
+                }
+            }
+        }
+        try testing.expectEqual(read[0] + body_size, read[1]);
+        try testing.expectEqual(read[0] + (held - 1) * body_size, read[2]);
+    }
+}
+
 // ============================================================================
 // The answers: the specification's walk of the whole list
 // ============================================================================
