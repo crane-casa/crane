@@ -937,8 +937,10 @@ test "so it is in a size container whose children are read before what is in it,
     f.marks = true;
     _, const body = try test_tree.page(&f.tree);
     const container = try f.tree.element(body, "div", sizeContainer(200));
-    const away = try f.tree.element(container, "div", test_tree.block());
+    // Beside a block, so that it is in an anonymous one: as deep as it is in `around`.
+    const away = try f.tree.element(container, "span", test_tree.inlineBox());
     const text = try f.tree.text(away, "X");
+    _ = try f.tree.element(container, "p", sized(test_tree.block(), null, 5));
     const elsewhere = try f.tree.element(body, "div", test_tree.block());
     var others: [4]u64 = undefined;
     for (&others) |*other| other.* = try f.tree.element(body, "div", test_tree.block());
@@ -954,8 +956,12 @@ test "so it is in a size container whose children are read before what is in it,
     f.tree.at(text).text = "XX XX";
     f.mutated(text, .text);
     f.elsewhere = false;
-    try f.tree.insertBefore(container, away, 0);
-    f.inserted(container, away);
+    // In an element that was in no document before.
+    const around = try f.tree.create(.{ .kind = .element, .name = "div", .style = test_tree.block() });
+    try f.tree.insertBefore(around, away, 0);
+    f.inserted(around, away);
+    try f.tree.insertBefore(container, around, 0);
+    f.inserted(container, around);
     f.tree.remove(guest);
     f.removed(container, guest);
     try f.tree.insertBefore(elsewhere, guest, 0);
