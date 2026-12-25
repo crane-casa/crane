@@ -16,8 +16,13 @@ const Reader = struct {
     out: std.ArrayList(u8) = .empty,
 
     fn of(h: *Harness, page: []const u8) !Reader {
-        var self: Reader = .{};
         try h.load(page);
+        return shown(h);
+    }
+
+    /// Of the page that is there.
+    fn shown(h: *Harness) !Reader {
+        var self: Reader = .{};
         const nodes = (try h.call("Accessibility.getFullAXTree", "{}")).object.get("nodes").?;
         for (nodes.array.items) |node| try self.nodes.put(h.arena(), node.object.get("nodeId").?.string, node);
         try self.show(h.arena(), nodes.array.items[0], 0);
@@ -323,4 +328,42 @@ test "the text that a closed details or a hidden box keeps from view is not told
         \\  StaticText "s6"
         \\
     , read.out.items);
+}
+
+test "the generated text of a component's host, of what is in its slot and of its parts comes and goes with the width of the window" {
+    // What a sheet says of itself was kept from the window that it was first read for: a component whose rules for a phone hold in a window
+    // that has become narrow had none of these.
+    var h: Harness = undefined;
+    try h.init(testing.allocator);
+    defer h.deinit();
+    const wide =
+        \\paragraph ""
+        \\ StaticText "i"
+        \\paragraph ""
+        \\ StaticText "t"
+        \\paragraph ""
+        \\ StaticText "p"
+        \\
+    ;
+    const narrow =
+        \\paragraph ""
+        \\ StaticText "hosts"
+        \\ StaticText "i"
+        \\paragraph ""
+        \\ StaticText "slots"
+        \\ StaticText "t"
+        \\paragraph ""
+        \\ StaticText "parts"
+        \\ StaticText "p"
+        \\
+    ;
+    _ = try h.call("Emulation.setDeviceMetricsOverride", "{\"width\":1000,\"height\":800,\"deviceScaleFactor\":1,\"mobile\":false}");
+    try testing.expectEqualStrings(wide, (try Reader.of(&h, head ++ "<style>@media (max-width: 600px) { %23card::part(title)::before { content: 'parts' } }</style><p id=host></p><p id=slotted><b>t</b></p><p id=card></p><script>" ++
+        "host.attachShadow({ mode: 'open' }).innerHTML = `<style>@media (max-width: 600px) { :host::before { content: 'hosts' } }</style><i>i</i>`;" ++
+        "slotted.attachShadow({ mode: 'open' }).innerHTML = `<style>@media (max-width: 600px) { ::slotted(b)::before { content: 'slots' } }</style><slot></slot>`;" ++
+        "card.attachShadow({ mode: 'open' }).innerHTML = `<b part=title>p</b>`;</script>")).out.items);
+    _ = try h.call("Emulation.setDeviceMetricsOverride", "{\"width\":500,\"height\":800,\"deviceScaleFactor\":1,\"mobile\":false}");
+    try testing.expectEqualStrings(narrow, (try Reader.shown(&h)).out.items);
+    _ = try h.call("Emulation.setDeviceMetricsOverride", "{\"width\":1000,\"height\":800,\"deviceScaleFactor\":1,\"mobile\":false}");
+    try testing.expectEqualStrings(wide, (try Reader.shown(&h)).out.items);
 }
