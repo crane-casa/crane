@@ -6544,6 +6544,22 @@ pub fn fontFigureOf(element: *runtime.Instance, of_root: bool, metric: css.font_
     return font_figures.of(engine, document, css.font_request.fromComputed(held.style) orelse return null, metric);
 }
 
+/// How high a line of `element` is by its computed `line-height`, in px, or with `of_root` one of its document's root element: `lh` and `rlh` (CSS Values
+/// 4 6.1.1). Null for one without a style.
+pub fn lineHeightOf(element: *runtime.Instance, of_root: bool) ?f64 {
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return null;
+    const whose = if (of_root) (interfaces.Document.get_documentElement(document) catch null) orelse return null else element;
+    const engine = hooks.engineOf(document) orelse return null;
+    const held = (computedStyle(whose, null) catch return null) orelse return null;
+    defer held.release();
+    const size = held.style.get(.font_size).length.value;
+    return switch (held.style.get(.line_height)) {
+        .number => |count| count * size,
+        .length => |length| length.value,
+        else => font_figures.lineOf(engine, document, css.font_request.fromComputed(held.style) orelse return null, size),
+    };
+}
+
 /// The context of the cascade of `element`, or of a pseudo-element of it, below `parent`.
 inline fn contextOf(res: *Resolution, providers: *Providers, element: *runtime.Instance, pseudo: ?[]const u8, parent: ?*const ComputedStyle, is_root: bool) css.cascade.Context {
     return .{
