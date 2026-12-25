@@ -1525,9 +1525,9 @@ pub const Tree = struct {
     /// `content_ends` of `index`, which is laid out: `end` when its content is
     /// higher than its content box, else null. A box that never was laid out
     /// has none to drop.
-    pub fn setContentEnd(self: *Tree, allocator: Allocator, index: Index, end: ?ContentEnd) Allocator.Error!void {
+    pub inline fn setContentEnd(self: *Tree, allocator: Allocator, index: Index, end: ?ContentEnd) Allocator.Error!void {
         if (end) |below| return self.content_ends.put(allocator, index, below);
-        if (self.get(index).flags.laid_out) self.dropContentEnd(index);
+        if (self.content_ends.count() != 0 and self.get(index).flags.laid_out) self.dropContentEnd(index);
     }
 
     fn dropContentEnd(self: *Tree, index: Index) void {

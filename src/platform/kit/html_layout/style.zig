@@ -52,18 +52,25 @@ pub fn isAuto(style: *const LayoutStyle, length: LayoutLength, basis: ?f64) bool
     return resolve(style, length, basis) == null and length.kind != .min_content and length.kind != .max_content and length.kind != .fit_content and length.kind != .stretch;
 }
 
+/// `resolve` of a length where it is, which for most is what it says: a block asks
+/// this eight times and more each time that it is laid out.
+inline fn resolveAt(style: *const LayoutStyle, length: *const LayoutLength, basis: f64) f64 {
+    if (length.kind == .length and !length.has_percent) return length.px;
+    return resolveOr(style, length.*, basis, 0);
+}
+
 /// The used paddings: percentages of the containing block's width, even
 /// vertically (CSS 2 8.4); never negative.
 pub fn paddings(style: *const LayoutStyle, cb_width: f64) [4]f64 {
     var out: [4]f64 = undefined;
-    for (0..4) |i| out[i] = @max(0, resolveOr(style, style.padding[i], cb_width, 0));
+    for (&style.padding, &out) |*padding, *used| used.* = @max(0, resolveAt(style, padding, cb_width));
     return out;
 }
 
 /// The used margins, with `auto` as null (the formatting context decides).
 pub fn margins(style: *const LayoutStyle, cb_width: f64) [4]?f64 {
     var out: [4]?f64 = undefined;
-    for (0..4) |i| out[i] = if (style.margin[i].kind == .auto) null else resolveOr(style, style.margin[i], cb_width, 0);
+    for (&style.margin, &out) |*margin, *used| used.* = if (margin.kind == .auto) null else resolveAt(style, margin, cb_width);
     return out;
 }
 

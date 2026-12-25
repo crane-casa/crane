@@ -1286,7 +1286,7 @@ pub const Midway = struct {
         if (style_mod.isScrollContainer(style) and box.replaced == .no and !std.math.isNan(box.baseline)) box.baseline = onItself(box, box.baseline);
         if (box.height > 0 or frame_v > 0) result.collapses_through = false;
         box.flags.placed_floats = level.shares and available.floats.?.count > level.floats_before;
-        box.flags.beside_floats = (level.shares and (level.floats_before > 0 or level.child_available.clamp != null)) or tree.rooms.contains(index);
+        box.flags.beside_floats = (level.shares and (level.floats_before > 0 or level.child_available.clamp != null)) or (tree.rooms.count() != 0 and tree.rooms.contains(index));
         box.flags.bfc_floats = bfc and own_floats.count > 0;
         box.flags.laid_out = true;
         box.flags.needs_layout = false;
