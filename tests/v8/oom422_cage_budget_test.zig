@@ -627,3 +627,74 @@ test "busy agents whose budget is soon all promised, and would hold more than tw
     for (shared.results) |result| try result;
     try std.testing.expectEqual(before, crane_test_cage_budget_granted());
 }
+
+test "an agent that its host ends while it waits for the others' room waits no longer (GitHub #1243)" {
+    const Shared = struct {
+        idle_made: std.atomic.Value(bool) = .init(false),
+        asker: std.atomic.Value(?*engine.Agent) = .init(null),
+        asker_ended: std.atomic.Value(bool) = .init(false),
+        idle_result: anyerror!void = {},
+        asker_result: anyerror!void = {},
+
+        fn waitFor(flag: *const std.atomic.Value(bool)) void {
+            while (!flag.load(.acquire)) std.Thread.yield() catch {};
+        }
+    };
+    const Run = struct {
+        /// The first agent has half of the budget, and nobody is there to answer for it, as in a page that a dialog holds.
+        fn idle(shared: *Shared) void {
+            shared.idle_result = idleSteps(shared);
+            shared.idle_made.store(true, .release);
+        }
+
+        fn idleSteps(shared: *Shared) !void {
+            test_process.start();
+            var agent: Agent = undefined;
+            try agent.init();
+            defer agent.deinit();
+            shared.idle_made.store(true, .release);
+            Shared.waitFor(&shared.asker_ended);
+        }
+
+        fn asker(shared: *Shared) void {
+            shared.asker_result = askerSteps(shared);
+            shared.asker_ended.store(true, .release);
+        }
+
+        fn askerSteps(shared: *Shared) !void {
+            test_process.start();
+            Shared.waitFor(&shared.idle_made);
+            var agent: Agent = undefined;
+            try agent.init();
+            defer agent.deinit();
+            _ = crane_test_set_cage_budget_capacity(crane_test_cage_budget_granted());
+            shared.asker.store(agent.agent, .release);
+            var buffer: [256]u8 = undefined;
+            if (agent.run(try fillScript(&buffer, 60))) |value| {
+                std.testing.allocator.free(value);
+                return error.ScriptRanAfterItsHostEndedIt;
+            } else |_| {}
+            // Its host knows: it did it.
+            try std.testing.expectEqual(@as(u32, 0), agent.heard.limit_calls.load(.monotonic));
+        }
+    };
+    if (engine.capabilities.memory_limit == .unsupported) return error.SkipZigTest;
+    test_process.start();
+    const before = crane_test_cage_budget_granted();
+    var shared: Shared = .{};
+    const previous = crane_test_set_cage_budget_capacity(before + 200 * mb);
+    defer _ = crane_test_set_cage_budget_capacity(previous);
+    const nudges = crane_test_cage_budget_nudges();
+    const idle_thread = try std.Thread.spawn(.{ .stack_size = 16 * mb }, Run.idle, .{&shared});
+    const asker_thread = try std.Thread.spawn(.{ .stack_size = 16 * mb }, Run.asker, .{&shared});
+    // It has asked, and waits: the others are nudged ten times in each second of that.
+    while (crane_test_cage_budget_nudges() < nudges + 2 and !shared.asker_ended.load(.acquire)) std.Thread.yield() catch {};
+    engine.killAgent(shared.asker.load(.acquire) orelse return error.TheAgentWasNotMade);
+    const at_its_end = crane_test_cage_budget_nudges();
+    asker_thread.join();
+    idle_thread.join();
+    try shared.idle_result;
+    try shared.asker_result;
+    try std.testing.expect(crane_test_cage_budget_nudges() <= at_its_end + 2);
+    try std.testing.expectEqual(before, crane_test_cage_budget_granted());
+}
