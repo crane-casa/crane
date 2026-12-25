@@ -148,7 +148,7 @@ test "a default build starts V8 with the product's flags only; -Dv8-extra-flags 
     // fails here by name.
     var it = std.mem.tokenizeScalar(u8, loader.RUNTIME_V8_FLAGS, ' ');
     while (it.next()) |flag| {
-        const known = for ([_][]const u8{ "--harmony-shadow-realm", "--no-compilation-cache", "--no-handle-weak-ref-weakly-in-minor-gc", "--no-parallel-reclaim-unmodified-wrappers", "--max-valid-polymorphic-map-count=10", "--no-maglev-build-code-on-background", "--no-maglev-deopt-data-on-background", "--no-concurrent-sparkplug", "--sqrt-allocation-limits-max-growing-factor=2.00", "--jitless" }) |product| {
+        const known = for ([_][]const u8{ "--harmony-shadow-realm", "--no-compilation-cache", "--no-handle-weak-ref-weakly-in-minor-gc", "--no-parallel-reclaim-unmodified-wrappers", "--max-valid-polymorphic-map-count=10", "--no-maglev-build-code-on-background", "--no-maglev-deopt-data-on-background", "--no-concurrent-sparkplug", "--sqrt-allocation-limits-max-growing-factor=2.00", "--scavenger-fast-growth", "--jitless" }) |product| {
             if (std.mem.eql(u8, flag, product)) break true;
         } else false;
         if (!known) {
