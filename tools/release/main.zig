@@ -1512,7 +1512,7 @@ fn field(record: []const u8, key: []const u8) ?[]const u8 {
 }
 
 /// The pinned Zig on a macOS build host, as its shell names it.
-const mac_zig = "$HOME/crane-toolchains/zig-0.17.1-dev+77c319a0f0/bin/zig";
+const mac_zig = "$HOME/crane-toolchains/zig-0.17.1/bin/zig";
 
 /// A dry run's macOS host (nightly_hold.chooseMac): each host of `list`
 /// probed over ssh (nightly_hold.macProbeScript), every answer logged, the
