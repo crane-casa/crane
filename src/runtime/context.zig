@@ -356,6 +356,11 @@ pub const ContextData = struct {
     /// keeps this creation answer.
     secure_context: bool = true,
 
+    /// Whether the tab had touch when this realm was made for it
+    /// (WindowRealmOptions.touch): its objects have the touch events'
+    /// handlers, and `document.createEvent("TouchEvent")` makes one.
+    touch: bool = false,
+
     /// The URL this realm's settings object records as its document's (a
     /// Window) or its script's (a worker): the API base URL that fetch, XHR,
     /// WebSocket and module resolution resolve against. Realm state, not

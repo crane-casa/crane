@@ -25,6 +25,7 @@ const invariant = @import("invariant");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
+const event_handlers = @import("event_handlers.zig");
 const dictionaries = @import("dictionaries");
 const csp = @import("csp");
 const trusted_types = @import("trusted_types");
@@ -473,7 +474,7 @@ const event_handler_names = blk: {
         interfaces.HTMLMediaElement,
         interfaces.SVGAnimationElement,
     }) |Interface| {
-        for (Interface.Meta.properties) |property| {
+        for (Interface.Meta.properties ++ event_handlers.touchRows(Interface)) |property| {
             const name: []const u8 = property[0];
             if (name.len <= 2 or !std.mem.startsWith(u8, name, "on")) continue;
             var seen = false;

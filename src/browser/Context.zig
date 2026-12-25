@@ -1999,6 +1999,9 @@ pub const Context = struct {
             // keeps this creation answer; the Window's isSecureContext asks
             // its document each time.
             .secure_context = html_mod.secure_context.ofDocument(self.allocator, .{ .url = document_url, .parent = null, .creator = null }) catch false,
+            // Touch Events, "expose legacy touch event APIs": the tab's client
+            // emulates a touch screen.
+            .touch = if (self.browsing_context) |bc| bc.getTop().host_overrides.hasTouch() else false,
             // HTML "create a new realm" step 5: the agent cluster's
             // cross-origin isolation mode, its browsing context group's
             // ("obtain a similar-origin window agent" step 6.2). The page's

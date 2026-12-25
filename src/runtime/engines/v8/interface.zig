@@ -2443,6 +2443,12 @@ pub fn realmIsSecureContext(context: *v8.Context) bool {
     return realm.secure_context;
 }
 
+/// Whether `context`'s realm was made for a tab with touch (ContextData.touch).
+fn realmHasTouch(context: *v8.Context) bool {
+    const realm = @import("context_manager.zig").get(context) orelse return false;
+    return realm.touch;
+}
+
 /// Only codegen's scalar ByteString results use byte-to-code-unit
 /// conversion. With no table (or no entry), the existing conversion stays.
 /// Whether operation `fn_name` of `Interface` is [NewObject] (WebIDL 3.3.13:
@@ -3497,6 +3503,18 @@ pub fn V8Interface(comptime Interface: type) type {
                 }
             }
 
+            // The touch events' handlers of an interface that is no global's, in a realm whose tab has touch.
+            // hasdecl: codegen writes `touch_properties` pub into the interfaces that have the handlers, while their family is off the objects.
+            if (comptime @hasDecl(Interface, "touch_properties") and !members_on_global_object) if (realmHasTouch(context)) {
+                if (v8.v8_String_NewFromUtf8(isolate, "prototype", 9)) |key| {
+                    defer v8.v8_String_Dispose(key);
+                    if (v8.v8_Object_Get(@ptrCast(constructor), context, @ptrCast(key))) |prototype| {
+                        defer v8.v8_Value_Dispose(prototype);
+                        if (v8.v8_Value_IsObject(prototype)) installTouchProperties(context, @ptrCast(prototype));
+                    }
+                }
+            };
+
             return constructor;
         }
 
@@ -3684,6 +3702,19 @@ pub fn V8Interface(comptime Interface: type) type {
             if (comptime !@hasDecl(Meta, "secure_context_members")) return;
             if (realmIsSecureContext(context)) return;
             hideNames(isolate, context, object, Meta.secure_context_members);
+        }
+
+        /// The touch events' handlers (GitHub #145; codegen unshipped_members.zig, `touch_properties`), put on `object` - this interface's
+        /// prototype, or the global object of a Window - of a realm whose tab has touch. No template has them, so a page without touch does
+        /// nothing for them. Blink: [RuntimeEnabled=TouchEventFeatureDetection], installed as the context is made.
+        pub fn installTouchProperties(context: *v8.Context, object: *v8.Object) void {
+            // hasdecl: codegen writes `touch_properties` pub into the interfaces that have the handlers, while their family is off the objects.
+            if (comptime !@hasDecl(Interface, "touch_properties")) return;
+            inline for (Interface.touch_properties) |row| {
+                const getter = v8.MemberFunction.of(.{ .kind = .getter, .name = row[0], .callback = PropertyGetterCallback(interface_name, row[1]).callback });
+                const setter = v8.MemberFunction.of(.{ .kind = .setter, .name = row[0], .callback = makeSetterCallback(interface_name, row[2]), .length = 1 });
+                _ = v8.v8_Object_DefineAccessor(object, context, getter, setter, v8.PropertyAttribute.None);
+            }
         }
 
         /// Register interface properties as own properties on an existing V8 object

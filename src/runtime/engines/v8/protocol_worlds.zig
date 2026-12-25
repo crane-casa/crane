@@ -483,6 +483,7 @@ fn makeWorldRealm(worlds: *AgentWorlds, main: Context, facts: protocol_realms.Wi
     // ExecutionContext).
     realm.browser_scope = main.browser_scope;
     realm.secure_context = main.secure_context;
+    realm.touch = main.touch;
     realm.task_sink = main.task_sink;
     realm.principal_realm = main;
     realm.agent_cluster = facts.agent_cluster;
