@@ -231,3 +231,62 @@ test "a callback of an agent past its memory limit is not run" {
         }
     }.body);
 }
+
+/// `script`, which never ends by itself, in an agent with `memory_limit`: the agent is killed, once, and the process lives.
+///
+/// What it asks for when it reaches the limit is one piece that no small raise of the limit has room for (GitHub #1231). V8 calls
+/// the limit's callback once, collects, tries that allocation once more, and ends the process if it fails again
+/// (src/heap/heap-allocator.cc RetryCustomAllocateOrFail, "CALL_AND_RETRY_LAST"): a script is ended at its next interrupt check,
+/// so it has to get its piece first.
+fn expectKilledBy(comptime script: []const u8) !void {
+    try withRunaway(struct {
+        fn body(_: *engine.Agent, realm: runtime.Context, heard: *Heard) !void {
+            var notes: Notes = .{};
+            var note_function: runtime.BuiltinFunction = undefined;
+            try notes.define(realm, &note_function);
+            if (evaluate(realm, script)) |value| {
+                value.release();
+                return error.RunawayScriptReturnedAValue;
+            } else |_| {}
+            try std.testing.expectEqual(@as(u32, 1), heard.limit_calls.load(.monotonic));
+            try expectScriptRefused(realm, &notes);
+        }
+    }.body);
+}
+
+test "an agent whose script asks for arrays of 64 MB is killed at its limit, not the process" {
+    try expectKilledBy("const keep = []; for (;;) keep.push(new Array(1 << 24).fill(0));");
+}
+
+test "an agent whose one array grows without end is killed at its limit, not the process" {
+    // By half of itself each time.
+    try expectKilledBy("const keep = []; for (;;) keep.push(0);");
+}
+
+test "an agent whose script asks for arrays of 64 MB of doubles is killed at its limit, not the process" {
+    try expectKilledBy("const keep = []; for (;;) keep.push(new Array(1 << 23).fill(0.5));");
+}
+
+test "an agent whose script asks for texts of 64 MB is killed at its limit, not the process" {
+    // (repeat() makes a rope, charCodeAt() one flat text of it.)
+    try expectKilledBy("const keep = []; for (;;) { const text = String(10000000 + keep.length).repeat(1 << 23); text.charCodeAt(3); keep.push(text); }");
+}
+
+test "an agent whose Map grows without end is killed at its limit, not the process" {
+    // By twice its table each time.
+    try expectKilledBy("const map = new Map(); for (let i = 0; ; i++) map.set(i, i);");
+}
+
+test "an agent whose script asks for one text of a gigabyte is killed at its limit, not the process" {
+    // V8's largest object: 2^29 - 24 characters of two bytes each.
+    try expectKilledBy("const text = '\\u0100'.repeat((1 << 29) - 24); text.charCodeAt(3); for (;;) ;");
+}
+
+test "the callback of an agent's limit comes on the agent's own thread, whatever V8 compiles beside it" {
+    // V8 made the object of a function's compiled code on the thread that compiled it, on the agent's heap, and where that heap was
+    // at its limit it called the limit's callback there (src/heap/heap-allocator.cc RetryCustomAllocateLight), inside a handle scope
+    // of the agent's, whose own thread opens and closes such scopes meanwhile: the count of the open ones was wrong after that, and
+    // the process ended some time later ("Cannot create a handle without a HandleScope", GitHub #1231). One agent in eight, if the
+    // loop that reaches the limit is what V8 compiles. The callback checks its thread (memory_limit.zig).
+    for (0..40) |_| try expectKilledBy("const keep = []; for (;;) keep.push(new Array(8192).fill(0));");
+}
