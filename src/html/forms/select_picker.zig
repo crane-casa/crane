@@ -7,8 +7,10 @@ const dom = @import("dom");
 const options = @import("options.zig");
 const associated = @import("../form_associated.zig");
 const focus = @import("../focus.zig");
+const pointer_point = @import("../pointer_point.zig");
 const popover = @import("../popover.zig");
 const selected_content = @import("selected_content.zig");
+const Weak = @import("../user_input.zig").Weak;
 const Instance = runtime.Instance;
 
 pub fn ownerSelect(option: *Instance) ?*Instance {
@@ -151,19 +153,51 @@ pub const PressInput = struct {
     anchor: ?*Instance = null,
 };
 
+/// What a mousedown did.
+pub const Pressed = struct {
+    /// The option that it picked without Shift: the next range's anchor.
+    anchor: ?*Instance = null,
+    /// It opened the picker of a drop-down box.
+    opened: bool = false,
+};
+
 /// Called only after an uncanceled trusted primary mousedown and its
 /// normal focus default action. Opening then moves focus into the picker.
-/// In a native (appearance:auto) list box it picks the option pressed; the
-/// result is the option the press picked without Shift (the next range's
-/// anchor), if any.
-pub fn mouseDown(target: *Instance, button: u3, input: PressInput) ?*Instance {
-    if (button != 0) return null;
-    if (optionOfTarget(target)) |option| return nativeListboxPick(option, input);
-    const select = selectOfTarget(target) orelse return null;
-    if (target != select and buttonSelectOfTarget(target) != select) return null;
-    if (baseOptions(select) and !isListbox(select)) toggle(select);
-    return null;
+/// In a native (appearance:auto) list box it picks the option pressed.
+pub fn mouseDown(target: *Instance, button: u3, input: PressInput) Pressed {
+    if (button != 0) return .{};
+    if (optionOfTarget(target)) |option| return .{ .anchor = nativeListboxPick(option, input) };
+    const select = selectOfTarget(target) orelse return .{};
+    if (target != select and buttonSelectOfTarget(target) != select) return .{};
+    if (!baseOptions(select) or isListbox(select)) return .{};
+    const weak = Weak.of(select);
+    toggle(select);
+    // (The page has heard of it, and may have let go of the select.)
+    return .{ .opened = dom.form_controls.pickerOpen(weak.get() orelse return .{}) };
 }
+
+/// The press that opened a picker, until its button is up. An option of the
+/// picker may be under the pointer by then, which has not gone anywhere: the
+/// page has put the picker over the select, or the layout has. The release
+/// there picks nothing, or a click would open the picker and close it again.
+/// HTML 4.10.7 does not say so ("pick an option" takes any mouseup), and the
+/// three browsers have the same rule, by the place of the press: Blink's
+/// HTMLOptionElement::DefaultEventHandlerInternal with
+/// Document::PopoverPickerPointerdown(), WebKit's
+/// HTMLSelectElement::consumePickerOpeningPress (5 pixels in both), Gecko's
+/// HTMLSelectElement::HandleMouseUp (the threshold of a drag)
+/// (customizable-select/select-click-drag-option.optional.html).
+pub const OpeningPress = struct {
+    /// Null with no renderer: nothing is anywhere then, and an option is
+    /// under the pointer only because its embedder has moved it there.
+    at: ?pointer_point.Point,
+
+    /// Whether the pointer at `point` has not gone from where it was pressed.
+    pub fn holds(self: OpeningPress, point: ?pointer_point.Point) bool {
+        const by = (point orelse return false).minus(self.at orelse return false);
+        return std.math.hypot(by.x, by.y) < 5;
+    }
+};
 
 /// A press on `option` of a native (appearance:auto) list box. HTML 4.10.7
 /// leaves the interaction to the user agent ("the user agent should allow

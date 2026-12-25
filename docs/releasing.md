@@ -57,6 +57,7 @@ A patch release must rebuild from tags alone, years later, after any third-party
 | SQLite | `www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz` | the mirror |
 | zlib (Chromium's, packaged by Crane) | `git+https://github.com/crane-casa/zlib#<commit>` (`9628bb5222ed`), content hash: Chromium's zlib at `2ca6c6d74020` | tag `crane-X.Y.Z` on crane-casa/zlib |
 | curl's own packages - allyourcodebase's zlib, zstd, openssl, mbedtls and boringssl, and what those pull in (OpenSSL's source, nasm, patch, googletest) - which `--fetch=all` fetches though no build compiles one (Crane links its own zlib, BoringSSL and Mbed TLS) | curl's build.zig.zon | the mirror |
+| The counted profile ([below](#the-counted-profile)) | release asset of this repository, `counted-profile-1`, content hash; a build with `-Dcounted-profile=none` does without | that release, never replaced |
 | V8 15.7.112.43 with ICU (Chrome 157) | `jsengines/v8/15.7.112.43-3` on each host, `~/crane-release-assets/v8/15.7.112.43-3/<target>-static` on the release hosts; built by [`scripts/build-v8-15.7.sh`](../scripts/build-v8-15.7.sh) from tag 15.7.112.43 (`307108153d1e`), depot_tools pinned at `c4cdaeebba9b` | crane-casa/crane release `v8-prebuilt-15.7.112.43-3`, frozen: `build-v8.yml` refuses to replace an asset, so a rebuild is a new number (the script's `V8_BUILD`), tag and directory |
 | The profiles that V8's archives are compiled with (GitHub #51): V8's own of its builtins and Chrome's of the C++, below | names and SHA-256 in [`scripts/build-v8-15.7.sh`](../scripts/build-v8-15.7.sh); fetched from Google's public buckets by its `profile` step | not mirrored: counts that steer the compiler, of which no byte is in an archive, and which Crane does not pass on. The release hosts keep what they fetched; a file that Google has deleted ends the rebuilding of that archive, not its use |
 | Zig 0.17.1-dev+77c319a0f0 | [`tools/zig_toolchain.zig`](../tools/zig_toolchain.zig), `~/crane-toolchains/zig-0.17.1-dev+77c319a0f0` | crane-casa/crane release `toolchain-zig-0.17.1-dev.77c319a0f0`, frozen the same way (`build-zig-toolchain.yml`) |
@@ -153,7 +154,7 @@ T="$HOME/crane-release-assets/tool-release/bin/crane_release"
 "$T" release vX.Y.Z --commit=$SHA
 ```
 
-What it does (the nightly's run, `publishRun` in main.zig): it refuses a tag whose version is not build.zig.zon's at `<sha>`, or that origin's tag does not name `<sha>`; before anything builds it asks the signing host (`CRANE_MAC_HOST`, one ssh call: `checkSigningHost`, GitHub #494) for what a macOS release host needs ([Release host prerequisites](#release-host-prerequisites), Rosetta 2 among it) and what signing needs - the release keychain and its password file, one valid Developer ID Application identity in it (or the one `~/.crane-release/identity` names), the notarytool profile answering `notarytool history` - and refuses, naming each thing missing, as it does when a nightly or dry run holds that host (the two would share its release root's checkout); builds the four targets as `crane` (`-Dchannel=release -Dcrane-version=X.Y.Z -Dcrane-git-sha=<sha>`), each checked for its linkage and floors, smoke-run, and on macOS signed, notarized and smoke-run again; packages and scans each asset; runs the package check (crane-lib fetched by URL and hash, its Zig and C consumers print `ran 42`); uploads the debug files to Sentry and archives them (a release's are never pruned); then publishes:
+What it does (the nightly's run, `publishRun` in main.zig): it refuses a tag whose version is not build.zig.zon's at `<sha>`, or that origin's tag does not name `<sha>`; before anything builds it asks the signing host (`CRANE_MAC_HOST`, one ssh call: `checkSigningHost`, GitHub #494) for what a macOS release host needs ([Release host prerequisites](#release-host-prerequisites), Rosetta 2 among it) and what signing needs - the release keychain and its password file, one valid Developer ID Application identity in it (or the one `~/.crane-release/identity` names), the notarytool profile answering `notarytool history` - and refuses, naming each thing missing, as it does when a nightly or dry run holds that host (the two would share its release root's checkout); builds the four targets as `crane` (`-Dchannel=release -Dcrane-version=X.Y.Z -Dcrane-git-sha=<sha>`), each checked for its linkage and floors, smoke-run, crashed below a page's script to read its trace (`crane --smoke-crash=script`; a trace that says one frame over and over, or that does not come through the engine down to `main`, ends the build: `traceProblem` in [`tools/release/smoke.zig`](../tools/release/smoke.zig), GitHub #1102), and on macOS signed, notarized and both again; packages and scans each asset; runs the package check (crane-lib fetched by URL and hash, its Zig and C consumers print `ran 42`); uploads the debug files to Sentry and archives them (a release's are never pruned); then publishes:
 
 - **`vX.Y.Z`, "Crane X.Y.Z"**, the latest release (never a pre-release): `crane-vX.Y.Z-<target>.tar.gz`, `crane-vX.Y.Z-<target>-symbols.tar.gz` for each of linux-x86_64, linux-arm64, macos-arm64 and macos-x86_64, `crane-vX.Y.Z-macos-<arch>.notary.json` (Apple's notarization logs), `SHA256SUMS.txt` (the tarballs), and its notes: the assets with how each was checked, the install line pinned to the tag, and "Changes since" the previous release (`changes.previousRelease`) - for the first release, a pointer to its CHANGELOG.md section instead.
 - **`libcrane-vX.Y.Z`, "libcrane X.Y.Z"**: `libcrane-vX.Y.Z-<target>.tar.gz` and its `SHA256SUMS.txt`, never marked latest.
@@ -186,7 +187,7 @@ From the published assets, on machines with nothing of Crane on them: no toolcha
 **macOS** (a new user account on a Mac that did not build it - System Settings, Users & Groups - Apple silicon, and an Intel Mac or Rosetta for macos-x86_64):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/crane-casa/crane/main/install | bash -s -- --components=cli,lib,symbols --crash-reports=off
+curl -fsSL https://crane.casa/install | bash -s -- --components=cli,lib,symbols --crash-reports=off
 ~/.local/bin/crane --version                                    # crane X.Y.Z (<sha9>)
 ~/.local/bin/crane 'data:text/html,<script>console.log("ran", 6*7)</script>' --remote-debugging-port=0 --mcp-port=0
                                                                 # prints [console.log] ran 42; Ctrl-C stops it
@@ -202,7 +203,7 @@ spctl -a -vv -t open --context context:primary-signature ~/.crane/release/curren
 ```bash
 docker run --rm -it ubuntu:20.04 bash -c '
   apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null &&
-  curl -fsSL https://raw.githubusercontent.com/crane-casa/crane/main/install | bash -s -- --components=cli,lib,symbols --crash-reports=off &&
+  curl -fsSL https://crane.casa/install | bash -s -- --components=cli,lib,symbols --crash-reports=off &&
   ~/.local/bin/crane --version &&
   timeout -s INT 20 ~/.local/bin/crane "data:text/html,<script>console.log(\"ran\", 6*7)</script>" --remote-debugging-port=0 --mcp-port=0 | grep "ran 42"'
 ```
@@ -268,6 +269,8 @@ A build is for one channel, `-Dchannel=release|nightly` (default `release`; [`to
 
 The channel is fixed when the binary is built, never read from the name it was started by. The engine's startup snapshot is built into the binary and into `libcrane.a` (GitHub #211): the V8 adapter embeds the blob its generator wrote for the build's target - natively, or under Rosetta 2 or qemu-user for another architecture of the build machine's OS - and `browser` process.zig starts from it (`own_snapshot`). So a copied, moved or linked binary starts with it, and no asset ships a snapshot file; a target whose generator the build machine cannot run (another OS) carries none, and says why when it starts. The release smoke fails a program whose output says "starting without a snapshot" (`tools/release/smoke.zig`). The `snapshot` build step still writes the file, `zig-out/bin/crane_snapshot.bin`, for a host that passes one explicitly (`snapshot_path`, an override). The CLI keeps no profile on disk unless `--user-data-dir` names one; the default directory names are what a host gets from `platform.defaultDataDirectory`.
 
+**The installer's addresses** are <https://crane.casa/install> and <https://crane.casa/install-nightly>, which adds `--channel nightly` (GitHub #579): the installer's help, the release notes and the documents print them. The website (crane-casa/crane-www) keeps no copy of the installer. Each address is a few lines of shell that download `https://raw.githubusercontent.com/crane-casa/crane/main/install` and run it with the options given, so [`install`](../install) stays at the repository's root, and a change of it reaches users minutes after its push to main. The raw address goes on working: the notes of older releases print it.
+
 The one-line installer at the repository's root ([`install`](../install)) installs the newest release, or with `--channel nightly` the newest nightly, each channel in its own `~/.crane/<channel>/<tag>/`; `tests/release/install_test.zig` runs it against fixture releases, its menu on a pseudo-terminal (`script(1)`), and `tests/release/install_logo_test.zig` holds its mark to crane-www's (GitHub #215). It reads the three assets above as the release tool publishes them and puts them in one directory per nightly, `~/.crane/nightly/<tag>/`, so `current`, `previous`, `--rollback` and `--uninstall` cover every part:
 
 | part | from | into `<tag>/` |
@@ -277,6 +280,52 @@ The one-line installer at the repository's root ([`install`](../install)) instal
 | library (`lib`) | `libcrane-<tag>-<target>.tar.gz` (the `libcrane-<tag>` release, its own `SHA256SUMS.txt`) | `lib/libcrane.a` (its snapshot inside), `lib/crane-link.txt`, `include/crane.h`, and `lib/pkgconfig/crane.pc`, which the installer writes from `crane-link.txt` |
 
 A change to these asset names or layouts is a change to the installer too. On a terminal the installer's menu chooses the parts; `--components=cli,lib,symbols` (or `--cli`, `--lib`, `--symbols`) chooses them for CI and Docker; with neither, and no terminal for the menu, it installs nothing and prints the flags.
+
+### The counted profile
+
+The release crane is optimized with a count of how often each block of its own code runs while pages do what pages do (GitHub #790), as Chrome's release is. The optimizer then puts in line what is called often, keeps apart what never ran, and lays blocks and functions out by use. Nothing of a page's meaning depends on it: code that the profile does not know is compiled as if there were none. No safety check goes with it, and the release tool asks each program to prove that (`crane --smoke-crash=hot-check`: a check that no page ever failed, in a function that every page runs, ends the process).
+
+**Which builds have it.** The release crane and the production WPT runner, which is the release crane's build, on every target. The library has none: no archive is optimized at its link. Their modes say so: `crane.modes` ends its first line in `counted profile`. `-Dcounted-profile` chooses it:
+
+| Value | What the optimizer is told |
+| :--- | :--- |
+| `pinned` (the default) | The profile that `build.zig.zon` names, `counted_profile`: a release asset of this repository, held by its content hash as every other package is |
+| `none` | Nothing. **Both sides of a comparison of two builds take this**: a function that a change touches has lost its counts, and the change would be charged for them. `perf_bench window` refuses a side that has a profile |
+| a file | That profile: one just recorded, before it is published |
+
+**What it is recorded on.** The pages of [`tests/profile`](../tests/profile/README.md), the TodoMVC apps of the framework matrix, and a list of web platform tests. None of them is a page of the performance suite, so a published figure is what a page gets that nobody trained on.
+
+**Recording one**, on a host that runs the target's programs, from the commit it is for, with the flags that the release tool gives the target's build ([`tools/release/targets.zig`](../tools/release/targets.zig) `zigArgs`):
+
+```bash
+zig build record-profile -j2 -Dcpu=baseline -Dtarget=x86_64-linux-gnu.2.31 -- \
+  --commit=$(git rev-parse HEAD) --out=/tmp/x86_64-linux.profile \
+  --work=/dev/shm/crane-profile --frameworks-dir=$HOME/crane-frameworks
+```
+
+On the pool one command does it for every target at once, each on a host of its system (an Intel Mac's program on an Apple silicon Mac, by Rosetta 2), and packs them: `tmp/remote/counted-profile.sh <worktree> <n>`. A busy host changes nothing in a profile, which counts how often and never how long.
+
+It builds the recording program (the release crane, each of whose blocks counts itself), runs the training pages in it, and writes the profile: a text, a line for each function that ran, with its name, the shape it had, and its counts. Names and shapes, never addresses: a function that a later commit changes is compiled without counts, and every other keeps its own, whatever moved around it.
+
+**Publishing one.** All targets' profiles are one package, `counted-profile-<n>.tar.gz`: one directory of that name, with `<arch>-<os>.profile` in it for each.
+
+```bash
+tar -C /tmp -czf counted-profile-<n>.tar.gz counted-profile-<n>     # the directory that holds the profiles
+gh release create counted-profile-<n> --prerelease --latest=false --title "Counted profile <n>" --notes "How often each block of Crane ran, for the optimizer of a release (docs/releasing.md)" counted-profile-<n>.tar.gz
+zig fetch --save=counted_profile https://github.com/crane-casa/crane/releases/download/counted-profile-<n>/counted-profile-<n>.tar.gz
+```
+
+An asset is never replaced: another profile is another number. A release is then rebuilt from its commit alone, byte for byte. A target that has its first profile joins `counted_targets` in `src/platform/kit/kit_build.zig`.
+
+**When to record again: once a day, on the commit that the nightly builds.** The new package entry lands with the day's first merges. A release records one of its own, on its own commit, and pins that. A function that changed has lost its counts, and what the profile gives goes with them. Measured on x86-64 Linux over the whole performance suite, against the same program without a profile:
+
+| The profile is | Of its counts the program still has | Instructions |
+| :--- | ---: | ---: |
+| of the same tree | 100 % | 0.890 |
+| a day old, a dozen lanes' work | 91 % | 0.912 |
+| a week old | 41 % | 0.986 |
+
+Each release build writes how much of the profile its program still has beside it (`zig-out/bin/crane.counted`) and names the functions that weigh the most among those that lost their counts. Below 75 % it says so in capitals, and so do the daily performance check and the notes of a nightly built that way. It never stops a build, a merge or a nightly: an old profile costs speed and nothing else. `zig build check-counted-profile` is the same as a check: it fails below 75 %.
 
 ### The release notes
 

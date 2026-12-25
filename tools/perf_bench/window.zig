@@ -485,6 +485,7 @@ pub fn modesProblem(modes: []const u8) ?[]const u8 {
     var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, modes, "\n"), '\n');
     const optimize = lines.next() orelse return "the modes file is empty";
     if (journal.isCountingConsole(optimize)) return counting_problem;
+    if (journal.hasCountedProfile(optimize)) return counted_problem;
     const cpu = lines.next() orelse return "the modes file has no target_cpu line";
     if (lines.next() != null) return "the modes file has more than its two lines";
     if (!std.mem.startsWith(u8, optimize, "optimize=") or !std.mem.eql(u8, optimize["optimize=".len..], engines.craneModes(.crane))) return "the modes file is not the ReleaseSafe release build's";
@@ -509,6 +510,8 @@ pub fn buildInfoProblem(info: []const u8) ?[]const u8 {
 }
 
 const counting_problem = "a " ++ journal.counting_console ++ " (zig build crane-release -Dcounting-console): it counts a lane's own work between two builds of its own, and is never a cost pair, a release or a published number";
+
+const counted_problem = "a release with a " ++ journal.counted_profile ++ ": it was told how often the code of one tree runs, and a pair would charge a change for the counts that its own code no longer has; build both sides with -Dcounted-profile=none";
 
 /// The files a console's SHA256SUMS must cover: the crane binary and its
 /// modes (GitHub #549, the binary that ships is the one timed). Every other
@@ -2535,6 +2538,13 @@ test "a console dir: its sums, its modes and its BUILD_INFO are checked, and the
     // Sums that list no binary at all.
     try tmp.dir.writeFile(io, .{ .sub_path = "SHA256SUMS", .data = "" });
     try testing.expect(std.mem.indexOf(u8, (try checkConsole(a, io, dir, "635d7dfd6")).problem, "does not cover crane") != null);
+}
+
+test "a release with a counted profile is no side of a pair (#790)" {
+    const plain = "optimize=" ++ comptime engines.craneModes(.crane);
+    try testing.expectEqual(null, modesProblem(plain ++ "\ntarget_cpu=x86_64\n"));
+    const said = modesProblem(plain ++ ", counted profile\ntarget_cpu=x86_64\n") orelse return error.TestUnexpectedResult;
+    try testing.expect(std.mem.indexOf(u8, said, "-Dcounted-profile=none") != null);
 }
 
 test "a counting console is refused by its name, whether its modes or its BUILD_INFO say it (#805)" {

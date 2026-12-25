@@ -51,16 +51,20 @@ These are the user's (2026-11-02 and 2026-11-04) and the runner enforces what it
   `engine_headers_checked`), libc's malloc, V8
   linked statically (the production graph, `tests/wpt_runner/build_mode.zig`; `crane.modes` beside
   the binary names them), and Crane's own code optimized once more at link time as one program
-  (GitHub #746, build_mode.zig `linkTimeOptimization`) - on x86_64 Linux only (kit_build.zig
-  `linkTimeOptimization` lists the targets): the pinned toolchain has no link-time optimization for
-  macOS's Mach-O files and refuses the setting ("LTO requires using LLD"), and for arm64 Linux its
-  LLVM stops on an assertion of its own in the loop vectorizer ("VPlan cost model and legacy cost
-  model disagreed"). That optimization is a build step of its own, which begins when the compile has
+  (GitHub #746, build_mode.zig `linkTimeOptimization`) with a count of how often each block of it
+  runs (GitHub #790, [docs/releasing.md](releasing.md), "The counted profile"), on every target of the
+  release (kit_build.zig `linkTimeOptimization` lists them). For macOS too it is the toolchain's ELF
+  linker that optimizes, although it links no Mach-O file: the machine code that it makes on the way is
+  Mach-O's, and Zig's own linker takes that (kit_build.zig `optimizeAtLink`). On arm64
+  the link leaves the loops as the compile vectorized them, because LLVM's loop vectorizer stops there
+  on an assertion of its own ("VPlan cost model and legacy cost model disagreed", kit_build.zig
+  `vectorizesAtLink`). That optimization is a build step of its own, which begins when the compile has
   ended and given its memory back (GitHub #970, build.zig `addProgram`) and makes the machine code in
   eight parts at once (GitHub #805, kit_build.zig `optimizeAtLink`): 886 s for the release build alone on
   linux-1 where one thread took 1,048, and the same program to run - the suite's instructions 1.0000, its
   cycles 1.003, no more than two links of one program differ by. BUILD_INFO's `link=whole-8` says
-  so (`perf_bench toolchain`), and `link=plain` where there is none. Such a program's own crash traces are read by tools/crash_symbols.zig, because Zig std's
+  so (`perf_bench toolchain`; `whole-1` for an Intel Mac's program, which is made in one part), and
+  `link=plain` where there is none. Such a program's own crash traces are read by tools/crash_symbols.zig, because Zig std's
   reader cannot follow a function inlined from another compile unit. Never the correctness runner, whose Crane modules are Debug. Every
   headline compares this build (journal engine `crane`). Until #549's batch 3b the suite timed
   the console (`repl <url>`, `zig build repl-exe -Dwpt-runner-release`), one source over the same
@@ -1309,7 +1313,7 @@ min, 404 min of wait) become about 13 copies of under half a minute each where t
 ## Counting a change of your own: the counting console
 
 A lane that makes something cheaper counts its change many times a day, and the release console is the
-most expensive program in the tree to build: on x86-64 Linux Crane's code is optimized twice, the second
+most expensive program in the tree to build: Crane's code is optimized twice, the second
 time as one program at link time (GitHub #746). `-Dcounting-console` (GitHub #805) builds the release
 crane's code in its modes, with every check in place, WITHOUT that second optimization and without debug
 information:
@@ -1344,8 +1348,6 @@ instructions as any launch of the other. All rows are in `<out>/count.tsv`. It n
 - **What it does not show**: a change that only the optimization across modules sees - a function that
   link-time inlining takes in, or no longer does - reads differently in the two builds. Read the change
   in the release console's pair before you believe a row that matters.
-- On macOS and arm64 Linux the release console has no link-time optimization, so there the option leaves
-  out the debug information alone.
 
 ## A lane's cost pair
 
@@ -1356,8 +1358,16 @@ instructions as any launch of the other. All rows are in `<out>/count.tsv`. It n
 A lane that changes how an object is built, a hot path or what Crane holds measures its cost as a
 **pair**: its tip (`crane`) against the main it is based on (`crane_base`), both consoles built in
 the lane's own mirror on the timing host, alternating in one window. The bar is 3% (AGENTS.md,
-"The 3% memory bar reads what Crane holds"). The pair is two passes of `perf_bench run`, and one
-command reads them:
+"The 3% memory bar reads what Crane holds").
+
+**Both consoles are built with `-Dcounted-profile=none`** (GitHub #790). What ships is optimized with a
+count of how often each block of Crane runs, and the counts of a function are for the function as it was
+when it was counted. A change to it takes them away, so with a profile on both sides a pair would charge
+the change for what the next recording gives back. `perf_bench window` refuses a side that has a profile,
+and the frozen stores (`costbase.sh`, `freeze-console.sh`) are built without one. The published rounds and
+the daily report time what ships, which has it.
+
+The pair is two passes of `perf_bench run`, and one command reads them:
 
 ```bash
 # the default pass: time, CPU, instructions; steady and peak memory; the warm-up's floor in time
@@ -1785,7 +1795,7 @@ by <who> ...` - and the last such line is the current pin. Nothing else records 
 **The stores.** macos-2's console is the daily run's own build (or a `costbase-c3` build). macos-1.local's is built
 when the first lane needs it, once, under a lock (`costbase.sh ensure macos-1.local`), in the mirror `costbase-c`.
 Each store mirror is pinned to its host for good. A store is built as lanes freeze consoles (`zig build
-crane-release perf-bench -Dwpt-runner-release -Dcpu=apple_m1`; for a main whose perf_bench times the
+crane-release perf-bench -Dcounted-profile=none -Dcpu=apple_m1`; for a main whose perf_bench times the
 retired console, `repl-exe` in place of `crane-release`: "The change of program"), on its timing host, and refuses to freeze anywhere
 else. `costbase.sh gc --keep=3` deletes older stores, never the pin, never one a queued or running window
 names, and never on a host closed for a timed window.
@@ -2389,7 +2399,7 @@ in the code (`Options.linux_verdicts`) for the tests and for a spot check.
 #    crane, crane.modes, perf_bench, SHA256SUMS (sha256sum), BUILD_INFO with host=$(hostname -s) built_on=$(hostname -s)
 #    commit=<sha40> v8=<ver> and the line `./zig-out/bin/perf_bench toolchain --v8-dir=jsengines/v8/<root>` prints;
 #    --copy-to=linux-1 copies it there when the job passes ("Built once per machine type")
-crane-remote.sh --os linux --copy=<bins>/tip-<sha> --copy-to=linux-1 <wN-l> 'zig build crane-release perf-bench -j2 -Dcpu=baseline --summary line && <freeze>'
+crane-remote.sh --os linux --copy=<bins>/tip-<sha> --copy-to=linux-1 <wN-l> 'zig build crane-release perf-bench -j2 -Dcpu=baseline -Dcounted-profile=none --summary line && <freeze>'
 # 2. the base: the cost base of the day's Linux store (built once on linux-2, copied to linux-1)
 tmp/remote/costbase.sh ensure linux-2        # and `ensure linux-1` when the job goes there
 # 3. the server a job starts on first: a job waits only for a running window; both servers take lane builds

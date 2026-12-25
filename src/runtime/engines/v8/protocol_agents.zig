@@ -273,6 +273,9 @@ pub const ReadPathCounts = struct {
     kept_objects_made: DebugCount = debug_zero,
     /// Objects of numbers that became the wrapper of an instance (number_objects.zig `become`).
     number_objects_bound: DebugCount = debug_zero,
+    /// GitHub #650: how often a member looked an object with no anchor up by the name it has in its last field (young_objects.zig
+    /// `recordAsked`).
+    young_name_reads: DebugCount = debug_zero,
     /// GitHub #766: the CSS properties set through a kept object with a String
     /// the argument table had or took (interface.setKeptCssProperty).
     kept_property_writes: DebugCount = debug_zero,

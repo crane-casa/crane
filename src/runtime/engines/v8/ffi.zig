@@ -2268,20 +2268,15 @@ pub extern fn v8_WrapperCell_Attach(isolate: *Isolate, box: *Object, cell: *Wrap
 /// (severed). Nothing for an empty reference. On `isolate`'s thread; it is
 /// entered for the call if it is not current.
 pub extern fn v8_WrapperCell_Detach(isolate: *Isolate, cell: *WrapperCell, keep_link: bool) void;
-/// The object of `cell`, a young one's record (young_objects.zig), gets its
-/// handle, a weak one in the record's word. It has no anchor, and keeps its name.
-/// Nothing collects. On `isolate`'s thread; it is entered for the call if it is
-/// not current.
-pub extern fn v8_WrapperCell_Ground(isolate: *Isolate, cell: *WrapperCell) void;
-/// The object of `cell`, a record with no anchor, young or with its handle, gets
-/// one - which traces what it holds when `holds_nodes` - with its entry in V8's
+/// The object of `cell`, a young one's record (young_objects.zig), gets its anchor
+/// - which traces what it holds when `holds_nodes` - with its entry in V8's
 /// pointer table, and is held by a droppable traced reference (`traced`: the
-/// record is of that kind from here) or by a weak handle. As v8_WrapperCell_Ground
-/// for the rest.
+/// record is of that kind from here) or by a weak handle. Nothing collects. On
+/// `isolate`'s thread; it is entered for the call if it is not current.
 pub extern fn v8_WrapperCell_Settle(isolate: *Isolate, cell: *WrapperCell, holds_nodes: bool, traced: bool) void;
 /// `cell`, a record with a weak handle that names its wrapper's anchor, holds the
 /// wrapper by a droppable traced reference from here. False for an empty handle.
-/// As v8_WrapperCell_Ground for the rest.
+/// As v8_WrapperCell_Settle for the rest.
 pub extern fn v8_WrapperCell_ToTraced(isolate: *Isolate, cell: *WrapperCell) bool;
 /// `isolate`'s caches have young objects from here (young_objects.zig, whose
 /// structs these are): its collections ask `hooks`, and `shared` is filled with
