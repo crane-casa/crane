@@ -6221,10 +6221,9 @@ pub extern fn v8_InspectorSession_Delete(session: ?*InspectorSession) void;
 /// (BORROWED for the call).
 pub extern fn v8_InspectorSession_State(session: *InspectorSession, sink: *const fn (host: ?*anyopaque, bytes: [*]const u8, length: usize) callconv(.c) void, host: ?*anyopaque) void;
 pub extern fn v8_InspectorSession_Dispatch(session: *InspectorSession, json: [*]const u8, length: usize) void;
-/// `value` (BORROWED) of context `context_id` as the session's RemoteObject: the
-/// Runtime.evaluate response, a message like any other of the session's, to
-/// `sink`.
-pub extern fn v8_InspectorSession_Wrap(session: *InspectorSession, context_id: c_int, value: *Value, group: [*]const u8, group_length: usize, sink: InspectorSend, sink_host: ?*anyopaque) bool;
+/// `value` (BORROWED) of the entered context as the session's RemoteObject in
+/// `group`, in the protocol's binary form (inspector_json.zig), to `sink`.
+pub extern fn v8_InspectorSession_Wrap(session: *InspectorSession, value: *Value, group: [*]const u8, group_length: usize, sink: InspectorSend, sink_host: ?*anyopaque) bool;
 /// The value the object id names (a new Global the caller owns), and its
 /// context's Crane id in `context_key`; null when it names nothing.
 pub extern fn v8_InspectorSession_Unwrap(session: *InspectorSession, object_id: [*]const u8, length: usize, context_key: *?*anyopaque) ?*Value;

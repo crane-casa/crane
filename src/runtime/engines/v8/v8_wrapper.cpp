@@ -22,6 +22,7 @@
 #include <libplatform/libplatform.h>
 #include <v8-profiler.h>
 #include <v8-inspector.h>  // engine.evaluateReplScript (lane console1)
+#include <inspector/Runtime.h>  // the type of a wrapped object: engine.inspectorWrap (GitHub #1416)
 // Each agent's C++ heap (cppgc), the wrapper redesign's P3
 // (tmp/redesign/wrapper-redesign-design.md 4.12): build.zig compiles this file
 // with the archive's cppgc defines, so these headers agree with the library.
@@ -33956,20 +33957,6 @@ private:
     std::unordered_map<int, Known> contexts_;
 };
 
-/// A value handed to a session for the command line API's `$0`
-/// (V8InspectorSession::addInspectedObject): how a host wraps a value as a
-/// RemoteObject of that session without V8's generated protocol types,
-/// which the prebuilt does not ship.
-class CraneInspectable final : public v8_inspector::V8InspectorSession::Inspectable {
-public:
-    CraneInspectable(Isolate* isolate, Local<Value> value) : isolate_(isolate), value_(isolate, value) {}
-    Local<Value> get(Local<Context>) override { return value_.Get(isolate_); }
-
-private:
-    Isolate* isolate_;
-    Global<Value> value_;
-};
-
 /// A command of the inspector, whose script's microtasks are part of it
 /// (GitHub #803): while it runs, the isolate's microtask queues have the policy
 /// that Chrome's always have, kScoped. V8's inspector opens a
@@ -34171,34 +34158,22 @@ public:
         session_->dispatchProtocolMessage(CraneMessageView(utf8, length, wide));
     }
 
-    /// `value`, of the context known as `context_id`, as a Runtime.RemoteObject
-    /// of THIS session in `object_group`: the command line API's `$0`, which
-    /// Runtime.evaluate with includeCommandLineAPI answers with the session's
-    /// last inspected object. The whole response, as the channel gets one, goes
-    /// to `sink`; false when there is none.
-    bool Wrap(int context_id, Local<Value> value, const uint8_t* group, size_t group_length, Send sink, void* sink_host) {
+    /// `value`, of `context`, as a Runtime.RemoteObject of THIS session in
+    /// `object_group` (UTF-8), in the protocol's binary form, to `sink`; false
+    /// when the inspector does not know the context. Blink's ResolveNode
+    /// (core/inspector/resolve_node.cc): the value goes to the session itself,
+    /// and no name of the page's stands between the two (GitHub #1416).
+    bool Wrap(Local<Context> context, Local<Value> value, const uint8_t* group, size_t group_length, Send sink, void* sink_host) {
         if (!session_ || closing_) return false;
         CommandScope in_command(this);
-        session_->addInspectedObject(std::make_unique<CraneInspectable>(owner_->isolate(), value));
-        std::string request = "{\"id\":";
-        const int id = --next_internal_id_;
-        request += std::to_string(id);
-        request += ",\"method\":\"Runtime.evaluate\",\"params\":{\"expression\":\"$0\",\"includeCommandLineAPI\":true,\"silent\":true,\"generatePreview\":false,\"contextId\":";
-        request += std::to_string(context_id);
-        request += ",\"objectGroup\":\"";
-        for (size_t i = 0; i < group_length; ++i) {
-            const char c = static_cast<char>(group[i]);
-            if (c == '"' || c == '\\') request.push_back('\\');
-            request.push_back(c);
-        }
-        request += "\"}}";
-        capture_id_ = id;
-        captured_.clear();
-        captured_any_ = false;
-        DispatchAsStep(reinterpret_cast<const uint8_t*>(request.data()), request.size());
-        capture_id_ = 0;
-        if (!captured_any_) return false;
-        sink(sink_host, captured_.data(), captured_.size());
+        NativeStepScope native_step(owner_->isolate());
+        std::vector<uint16_t> wide;
+        std::unique_ptr<v8_inspector::protocol::Runtime::API::RemoteObject> object =
+            session_->wrapObject(context, value, CraneMessageView(group, group_length, wide), /*generatePreview=*/false);
+        if (!object) return false;
+        std::vector<uint8_t> bytes;
+        object->AppendSerialized(&bytes);
+        sink(sink_host, bytes.data(), bytes.size());
         return true;
     }
 
@@ -34228,12 +34203,6 @@ public:
 
     void sendResponse(int call_id, std::unique_ptr<v8_inspector::StringBuffer> message) override {
         if (closing_ || !message) return;
-        if (capture_id_ != 0 && call_id == capture_id_) {
-            const v8_inspector::StringView bytes = message->string();
-            captured_.assign(bytes.characters8(), bytes.characters8() + bytes.length());
-            captured_any_ = true;
-            return;
-        }
         Forward(message->string());
     }
     void sendNotification(std::unique_ptr<v8_inspector::StringBuffer> message) override {
@@ -34272,12 +34241,6 @@ private:
     /// The commands of this session on the stack: one whose script the
     /// debugger paused, and what the pause's loop ran inside it.
     int commands_ = 0;
-    /// The internal request whose response is captured (Wrap), never
-    /// forwarded: ids below zero, which a client never sends.
-    int capture_id_ = 0;
-    int next_internal_id_ = 0;
-    std::vector<uint8_t> captured_;
-    bool captured_any_ = false;
     std::shared_ptr<v8_inspector::V8InspectorSession> session_;
 };
 
@@ -34538,15 +34501,14 @@ void v8_InspectorSession_Dispatch(CraneInspectorSession* session, const uint8_t*
     if (session && json) session->Dispatch(json, length);
 }
 
-/// engine.inspectorWrap: `value` (BORROWED) of the context known as
-/// `context_id`, as this session's RemoteObject: the Runtime.evaluate
-/// response's JSON to `sink`.
-bool v8_InspectorSession_Wrap(CraneInspectorSession* session, int context_id, Global<Value>* value,
+/// engine.inspectorWrap: `value` (BORROWED) of the entered context as this
+/// session's RemoteObject, in the protocol's binary form, to `sink`.
+bool v8_InspectorSession_Wrap(CraneInspectorSession* session, Global<Value>* value,
                               const uint8_t* group, size_t group_length, CraneInspectorSession::Send sink, void* sink_host) {
     if (!session || !value || value->IsEmpty() || !sink) return false;
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
-    return session->Wrap(context_id, value->Get(isolate), group, group_length, sink, sink_host);
+    return session->Wrap(isolate->GetCurrentContext(), value->Get(isolate), group, group_length, sink, sink_host);
 }
 
 /// engine.inspectorUnwrap: the value (a new Global the caller owns) and its

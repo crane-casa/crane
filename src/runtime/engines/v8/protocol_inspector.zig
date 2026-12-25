@@ -32,10 +32,9 @@
 //!   operation of this file but the REPL's `inspectorOf` is referenced; the
 //!   C++ session machinery behind them is reached only from here, and the
 //!   linker drops it); the REPL's use of the inspector stays.
-//! - WRAP without V8's generated protocol types (the prebuilt does not ship
-//!   inspector/Runtime.h): the value is the session's inspected object, and
-//!   Runtime.evaluate of the command line API's `$0` in its context answers
-//!   its RemoteObject (v8_wrapper.cpp CraneInspectorSession::Wrap).
+//! - WRAP: a value becomes a remote object of a session as in Blink, by the
+//!   session's own wrapObject (v8_wrapper.cpp CraneInspectorSession::Wrap): no
+//!   script of the page's or of Crane's is asked for it (GitHub #1416).
 //! - CONSOLE: Crane's console is the Console Standard's namespace, not V8's,
 //!   so V8 never sees a console call. Each realm keeps V8's own console object
 //!   (interface_bindings.registerNamespacesGeneric, -Dcdp), and the Logger
@@ -663,9 +662,8 @@ const Captured = struct {
     }
 };
 
-/// engine.inspectorWrap: the value as the session's inspected object, its
-/// RemoteObject from Runtime.evaluate of `$0` in `realm`'s context - the
-/// response's `result.result`, re-serialized.
+/// engine.inspectorWrap: the value as a remote object of the session, of
+/// `realm`'s context and in `object_group`: its JSON, OWNED by `allocator`.
 pub fn inspectorWrap(opaque_session: *engine.InspectorSession, realm: Context, value: JSValue, object_group: []const u8, allocator: std.mem.Allocator) Error![]u8 {
     const session = sessionOf(opaque_session);
     const registered = session.inspector.registeredOf(realm) orelse return error.OperationFailed;
@@ -679,33 +677,15 @@ pub fn inspectorWrap(opaque_session: *engine.InspectorSession, realm: Context, v
     const native = session.native orelse return error.OperationFailed;
     var captured: Captured = .{ .allocator = allocator };
     defer if (captured.bytes) |bytes| allocator.free(bytes);
-    if (!ffi.v8_InspectorSession_Wrap(native, registered.id, held, object_group.ptr, object_group.len, Captured.sink, &captured)) return error.OperationFailed;
+    if (!ffi.v8_InspectorSession_Wrap(native, held, object_group.ptr, object_group.len, Captured.sink, &captured)) return error.OperationFailed;
     if (captured.failed) return error.OutOfMemory;
-    var response: std.ArrayList(u8) = .empty;
-    defer response.deinit(allocator);
-    inspector_json.write(allocator, &response, captured.bytes orelse return error.OperationFailed) catch |err| switch (err) {
+    var object: std.ArrayList(u8) = .empty;
+    errdefer object.deinit(allocator);
+    inspector_json.write(allocator, &object, captured.bytes orelse return error.OperationFailed) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Malformed => return error.OperationFailed,
     };
-    return remoteObjectOfResponse(allocator, response.items);
-}
-
-/// `result.result` of a Runtime.evaluate response, as JSON text OWNED by
-/// `allocator`; OperationFailed for an error response or an exception.
-fn remoteObjectOfResponse(allocator: std.mem.Allocator, response: []const u8) Error![]u8 {
-    var parsed = std.json.parseFromSlice(std.json.Value, allocator, response, .{}) catch return error.OperationFailed;
-    defer parsed.deinit();
-    const root = switch (parsed.value) {
-        .object => |o| o,
-        else => return error.OperationFailed,
-    };
-    const result = switch (root.get("result") orelse return error.OperationFailed) {
-        .object => |o| o,
-        else => return error.OperationFailed,
-    };
-    if (result.get("exceptionDetails") != null) return error.OperationFailed;
-    const remote = result.get("result") orelse return error.OperationFailed;
-    return std.json.Stringify.valueAlloc(allocator, remote, .{}) catch error.OutOfMemory;
+    return object.toOwnedSlice(allocator);
 }
 
 /// engine.inspectorUnwrap.
