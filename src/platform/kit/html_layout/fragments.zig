@@ -205,7 +205,7 @@ pub fn contentOf(tree: *const Tree, index: Index) platform.ContentBox {
 pub fn usedBox(tree: *const Tree, frame: Frame, index: Index) platform.UsedBox {
     const box = tree.get(index);
     const style = box.style;
-    const inline_box = isInline(box) or box.kind == .line_break;
+    const inline_box = isInline(box);
     const around = basisOf(tree, frame.viewport, index);
     const content = contentBox(box);
     // A margin has no effect on the boxes in a table (CSS 2 8.3).
@@ -234,7 +234,7 @@ fn basisOf(tree: *const Tree, viewport: platform.Size, index: Index) Basis {
         return .{ .width = room.width, .height = room.height };
     }
     // What it was laid out in; an inline box keeps none.
-    if (!isInline(box) and box.kind != .line_break) return .{ .width = box.cache.width, .height = given(box.cache.height) };
+    if (!isInline(box)) return .{ .width = box.cache.width, .height = given(box.cache.height) };
     const around = tree.frameOf(index);
     if (around == box_tree.none) return .{ .width = viewport.width, .height = viewport.height };
     const container = tree.get(around);
@@ -297,10 +297,13 @@ fn usedInsets(tree: *const Tree, viewport: platform.Size, index: Index, around: 
     return used;
 }
 
-/// Whether the box is a non-replaced inline element's or a text's
+/// Whether the box is a non-replaced inline element's, a line break's or a text's
 /// (`BoxFlags.inline_box`).
 fn isInline(box: *const Box) bool {
-    return box.kind == .inline_box or box.kind == .text;
+    return switch (box.kind) {
+        .inline_box, .text, .line_break => true,
+        .block, .anonymous_block, .atomic_inline => false,
+    };
 }
 
 fn contentBox(box: *const Box) Rect {
