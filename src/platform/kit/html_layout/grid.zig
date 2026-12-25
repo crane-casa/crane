@@ -61,6 +61,26 @@ const most_lines = 10_000;
 /// A container that says nothing of its tracks.
 const no_grid: platform.LayoutGrid = .{};
 
+/// How many grid containers may be around one that asks its items again once its rows are
+/// known (12.1 steps 3 and 4). Each of the two rounds asks what is in the grid, at widths and
+/// heights that the other one does not, so that no answer is kept that would do for both: of
+/// twenty such grids in one another the innermost would be laid out some million times. The
+/// text has no end for that. Nor has Chrome 160, where a page of them takes twice as long with
+/// each one more: 50 billion instructions for 16. No page is known that has more than four.
+const most_again = 8;
+
+/// Whether grid container `index` asks an item whose width is of its height again how wide
+/// it is, once it knows how high it makes it.
+fn goesAgain(tree: *const Tree, index: Index) bool {
+    var count: usize = 0;
+    var at = tree.get(index).parent;
+    while (at != box_tree.none) : (at = tree.get(at).parent) {
+        if (tree.get(at).isGridContainer()) count += 1;
+        if (count == most_again) return false;
+    }
+    return true;
+}
+
 /// Whether something is among the columns or among the rows of the container.
 pub const Axis = enum(u1) { columns, rows };
 
@@ -586,7 +606,7 @@ const Grid = struct {
                 const takes = self.takesAcross(item, self.answer);
                 if (self.step == .across) {
                     item.before = takes;
-                    item.by_height = self.isByHeight(item) and (self.depends or flex.goesAgain(self.ctx.tree, self.index));
+                    item.by_height = self.isByHeight(item) and (self.depends or goesAgain(self.ctx.tree, self.index));
                     self.depends = self.depends or item.by_height;
                 } else if (!takes.eql(item.takes[0])) self.moved = true;
                 item.takes[0] = takes;

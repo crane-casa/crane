@@ -779,6 +779,18 @@ renderer has from `corners`. Nothing reports that a path is another. A source th
 side: src/dom/layout_source.zig (`clipPathAt`), src/dom/clip_shapes.zig and, for a clipPath element,
 src/dom/svg_geometry.zig (`clipPathHas`).
 
+**What is in a drawing** (SVG 2 12.1; GitHub #1117). An svg element is one box, as an image is, and where its shapes are is
+SVG's arithmetic, which is Crane's (src/dom/svg_geometry.zig). The content of a foreignObject is laid out all the same: the
+source's optional `foreignObjects(svg, size, out, capacity)` lists those that a drawing with a content box of that size
+shows, each with its width and its height, in the units of the drawing, and the matrix that takes a point from its corner to
+the content box of the svg element. A renderer gives each a block container of that size in the box of the svg element,
+whatever elements of the drawing are around it, with what `children` lists in it, and sees that through the matrix as it
+sees a box through its `transform`. The elements between the two have no box, so that no report names one when what they say
+of a size or a place changes: the renderer asks for the list again at the end of each pass, of a document that says that it
+may have any. `hitTest` lists what is in one above the svg element, as far as the foreignObject's box shows it; what the
+drawing has over it and under it at the point Crane puts between (src/html/layout_reads.zig, `Drawings`). A source that
+leaves it null has no box for what is in one. Crane's side: src/dom/layout_source.zig (`foreignObjects`, `asForeign`).
+
 **A pass that ran out of memory is not kept** (GitHub #635, [ruling lazy635-20]). A read Crane cannot make
 for lack of memory answers as if its node had nothing: a style read answers "no style" (so no box), the
 generated text answers empty, the pseudo-elements answer none. The source's optional

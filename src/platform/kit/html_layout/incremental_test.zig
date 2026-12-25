@@ -2834,7 +2834,7 @@ const Fuzz = struct {
     pseudos: std.ArrayList(u64) = .empty,
     /// Version 20: what was taken out, to be put back.
     out: std.ArrayList(u64) = .empty,
-    /// Version 29: the grids that the styles have.
+    /// Version 30: the grids that the styles have.
     grids: std.heap.ArenaAllocator = .init(testing.allocator),
     body: u64,
     /// The generator's version: a seed that once differed replays under the
@@ -2880,8 +2880,10 @@ const Fuzz = struct {
     /// whose items have factors, bases, orders and alignments; 27: and the least or
     /// the largest size of some is what is in them, and the height of some a part of
     /// another's; 28: and positioned boxes are aligned in their containing blocks, in
-    /// grids too; 29: and half of those that were flex containers are grids, which say
-    /// something of their tracks, and some of the boxes say where they are to be in one).
+    /// grids too; 29: and a fifth of the elements are svg elements, in which half of the
+    /// others are foreignObjects, which the drawing makes larger, turns and moves; 30: and half of those that were
+    /// flex containers are grids, which say something of their tracks, and some of the boxes
+    /// say where they are to be in one).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -2937,6 +2939,7 @@ const Fuzz = struct {
     /// What a new element is called.
     fn newName(self: *Fuzz) []const u8 {
         if (!self.skipsContents()) return "div";
+        if (self.version >= 29 and self.rand.uintLessThan(u8, 5) == 0) return "svg";
         if (self.version >= 22 and self.rand.uintLessThan(u8, 5) == 0) return "wbr";
         if (self.version >= 19 and self.rand.uintLessThan(u8, 5) == 0) return "select";
         if (self.version >= 15 and self.rand.uintLessThan(u8, 3) == 0) return if (self.rand.uintLessThan(u8, 3) == 0) "input" else "button";
@@ -3151,7 +3154,7 @@ const Fuzz = struct {
             if (r.uintLessThan(u8, 4) != 0) s.justify_self = self.alignment();
             if (r.uintLessThan(u8, 4) != 0) s.align_self = self.alignment();
         }
-        if (self.version < 29) return s;
+        if (self.version < 30) return s;
         self.asGrid(&s) catch @panic("a grid of the fuzz is none");
         return s;
     }
@@ -3251,11 +3254,27 @@ const Fuzz = struct {
     /// What a new element of that name has besides a style.
     fn dress(self: *Fuzz, id: u64) !void {
         self.decide(id);
+        if (self.version >= 29) {
+            const n = self.f.tree.at(id);
+            if (std.mem.eql(u8, n.name, "svg")) n.namespace = .svg else if (self.rand.boolean()) self.draw(id);
+        }
         if (std.mem.eql(u8, self.f.tree.at(id).name, "select") and self.rand.uintLessThan(u8, 3) == 0) return self.f.tree.setAttribute(id, "size", "2");
         if (self.version < 15 or !std.mem.eql(u8, self.f.tree.at(id).name, "input")) return;
         if (self.rand.boolean()) return;
         self.f.tree.at(id).text = self.word();
         try self.f.tree.setAttribute(id, "type", "button");
+    }
+
+    /// How large foreignObject `id` is, and where, in a drawing.
+    fn draw(self: *Fuzz, id: u64) void {
+        const r = self.rand;
+        const own = self.moves().own;
+        self.f.tree.at(id).foreign = .{
+            .width = @floatFromInt(r.uintLessThan(u32, 200)),
+            .height = @floatFromInt(r.uintLessThan(u32, 120)),
+            .in_percent = r.uintLessThan(u8, 4) == 0,
+            .matrix = .{ .a = own[0], .b = own[1], .c = own[4], .d = own[5], .e = own[12], .f = own[13] },
+        };
     }
 
     /// Whether the container that `id` is in decides how wide it is.
@@ -3406,6 +3425,13 @@ const Fuzz = struct {
             f.note("transform {d}; ", .{element});
             _ = f.layout.invalidate(TestTree.document, .{ .id = element }, .transform, .none);
             return;
+        }
+        if (self.version >= 29 and self.elements.items.len != 0 and r.uintLessThan(u8, 4) == 0) {
+            // An attribute of a foreignObject, which has no box to report it of.
+            const element = self.elements.items[r.uintLessThan(usize, self.elements.items.len)];
+            if (f.tree.at(element).foreign == null) return;
+            self.draw(element);
+            return f.mutated(element, .attribute);
         }
         switch (r.uintLessThan(u8, if (self.version >= 2) 7 else 6)) {
             // A pseudo-element's content or style: its element's style
@@ -3657,6 +3683,7 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
     defer f.deinit();
     f.marks = model.marks;
     f.tells_options = version >= 26;
+    f.tree.draws = version >= 29;
     defer if (model.held_back) |count| {
         count.* += f.held_back;
     };
@@ -4037,6 +4064,15 @@ fn flexbox(direction: LayoutStyle.FlexDirection) LayoutStyle {
     return s;
 }
 
+/// A grid container with those columns, and with rows of that kind.
+fn gridbox(allocator: std.mem.Allocator, columns: []const u8, rows: []const u8) !LayoutStyle {
+    var s = test_tree.block();
+    s.display.inner = .grid;
+    _ = try test_grid.declare(allocator, &s, "grid-template-columns", columns);
+    _ = try test_grid.declare(allocator, &s, "grid-auto-rows", rows);
+    return s;
+}
+
 /// A block with the automatic least sizes that a page's have.
 fn itemStyle() LayoutStyle {
     var s = test_tree.block();
@@ -4078,6 +4114,16 @@ test "containers in one another cost each level as many layouts as the next, how
     var of_height = sized(test_tree.block(), null, null);
     of_height.height = LayoutLength.percentage(50);
     of_height.aspect_ratio = 1;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const grid = try gridbox(arena.allocator(), "auto 1fr", "auto");
+    var grid_by_baseline = grid;
+    grid_by_baseline.align_items = .{ .position = .baseline };
+    var grid_middle = grid;
+    grid_middle.align_items = .{ .position = .center };
+    grid_middle.justify_items = .{ .position = .center };
+    var grid_as_high = try gridbox(arena.allocator(), "1fr auto", "1fr");
+    grid_as_high.height = LayoutLength.percentage(100);
     var failed: usize = 0;
     for ([_]Nest{
         .{ .what = "rows", .twenty = 80, .outer = row },
@@ -4095,6 +4141,15 @@ test "containers in one another cost each level as many layouts as the next, how
         .{ .what = "a column that does so in a row that goes on below itself", .twenty = 100, .outer = going_on, .inner = column_by_baseline },
         .{ .what = "columns with something in them that is as wide as they are high", .twenty = 260, .outer = column_by_baseline, .height = 2000, .beside = of_height },
         .{ .what = "the same in columns that go on beside themselves", .twenty = 100, .outer = wrapping, .height = 2000, .fits = true, .beside = of_height },
+        .{ .what = "grids", .twenty = 60, .outer = grid },
+        .{ .what = "grids in a box that is as wide as they are", .twenty = 60, .outer = grid, .fits = true },
+        .{ .what = "grids that put their items in the middle", .twenty = 60, .outer = grid_middle },
+        .{ .what = "grids that align them by their baselines", .twenty = 60, .outer = grid_by_baseline },
+        .{ .what = "grids as high as what they are in", .twenty = 60, .outer = grid_as_high },
+        .{ .what = "a grid in a row in a grid", .twenty = 80, .outer = grid, .inner = row },
+        .{ .what = "a grid in a column in a grid", .twenty = 80, .outer = grid, .inner = column },
+        .{ .what = "grids with something in them that is as wide as they are high", .twenty = 480, .outer = grid, .beside = of_height },
+        .{ .what = "the same in a box that is as wide as they are", .twenty = 380, .outer = grid, .beside = of_height, .fits = true },
     }) |nest| {
         var counts: [3]u64 = undefined;
         for ([_]usize{ 10, 20, 40 }, &counts) |deep, *count| {
@@ -4508,9 +4563,20 @@ test "fuzz (version 28): positioned boxes that are aligned between their insets 
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 28, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
 }
 
-test "fuzz (version 29): grids among them, their tracks of every kind, their items placed by lines, names, spans or not at all: every box is where the whole layout has it (GitHub #512)" {
+test "fuzz rounds that once differed (version 29): a list in a drawing that changed twice between two layouts was told of no more; a box came to a drawing that had been elsewhere; a foreignObject's box is another one by its style; an svg element skipped what is in it; a foreignObject inherits from an element that has no box; an svg element, or what had a box and has none in a drawing, went into one out of a size container; a foreignObject was another box in a drawing that was elsewhere by then, which a later round read (GitHub #1117)" {
+    for ([_]u64{ 0x89b1c875884e4a0a, 0x7bc19054598930f7, 0x415fd371c4cb0303, 0x580209b9ec86fa51, 0x3ff6a7759df791c9, 0xe614a619116c0191, 0xe79fb0893352526b, 0x11fd07db3f479a19 }) |seed| try fuzzRoundWith(seed, 29, .{ .marks = true, .changes = 40 });
+    for ([_]u64{ 0x750dcd7b35cbd4bf, 0x4a6921cf33b01fed, 0x247b48296835577b }) |seed| try fuzzRoundWith(seed, 29, .{ .marks = true });
+    for ([_]u64{ 0x677879f870337a92, 0xcb3fbbfe616d54cc, 0x286c3cb717d8081e }) |seed| try fuzzRoundWith(seed, 29, .{ .changes = 40 });
+}
+
+test "fuzz (version 29): drawings whose foreignObjects come and go, grow, turn and move with anything in them: each box is where the whole layout has it, and is hit there (GitHub #1117)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1117);
+    for (0..90) |n| try fuzzRoundWith(prng.random().int(u64), 29, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
+}
+
+test "fuzz (version 30): grids among them, their tracks of every kind, their items placed by lines, names, spans or not at all: every box is where the whole layout has it (GitHub #512)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x3512);
-    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 29, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 30, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
 test "fuzz (version 26), of few changes: what a container keeps of its items is old once something in one of them is another one (GitHub #512)" {

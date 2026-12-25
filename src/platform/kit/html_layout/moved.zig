@@ -29,6 +29,7 @@
 const std = @import("std");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
+const foreign = @import("foreign.zig");
 const fragments = @import("fragments.zig");
 const style_mod = @import("style.zig");
 
@@ -283,6 +284,8 @@ fn transformsOf(tree: *const Tree, index: Index) ?platform.BoxTransforms {
     const moves = tree.moves orelse return null;
     if (moves.kept.get(index)) |known| return known;
     const src = moves.source orelse return null;
+    // Where a drawing has it.
+    if (box.html_role == .foreign_object) return foreignIn(tree, moves, src, index);
     const ask = src.transform orelse return null;
     const border = box.border();
     var content = fragments.contentOf(tree, index).content;
@@ -295,6 +298,28 @@ fn transformsOf(tree: *const Tree, index: Index) ?platform.BoxTransforms {
     moves.asking = outer;
     moves.keep(index, out);
     return out;
+}
+
+/// What moves the box of foreignObject `index`, and with it those of the others in
+/// its drawing, which are asked for together.
+noinline fn foreignIn(tree: *const Tree, moves: *Moves, src: platform.LayoutSource, index: Index) ?platform.BoxTransforms {
+    const allocator = moves.allocator orelse return null;
+    const Found = struct {
+        moves: *Moves,
+        index: Index,
+        out: ?platform.BoxTransforms = null,
+
+        fn keep(self: *@This(), child: Index, both: platform.BoxTransforms) void {
+            if (child == self.index) self.out = both;
+            self.moves.keep(child, both);
+        }
+    };
+    var found: Found = .{ .moves = moves, .index = index };
+    const outer = moves.asking;
+    moves.asking = true;
+    foreign.eachMatrix(tree, src, allocator, tree.get(index).parent, &found, Found.keep);
+    moves.asking = outer;
+    return found.out;
 }
 
 // ---------------------------------------------------------------------------
