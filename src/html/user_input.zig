@@ -963,6 +963,8 @@ pub fn hitTest(element: *Instance, x: f64, y: f64) *Instance {
     }
     if (!form_associated.isElementNamed(element, "img")) return insideAt(element, x, y) orelse element;
     const map = imageMapOf(element) orelse return element;
+    // The shapes are of an image that is shown, not of its text (HTML 4.8.14.3 "Image maps", the processing model; so it is in Chrome).
+    if (dom.layout_source.showsItsText(element)) return element;
     const size = imageSize(element, map);
     const point = [2]f64{ size[0] / 2 + x, size[1] / 2 + y };
     var node = form_associated.nextInTree(map, map, false);

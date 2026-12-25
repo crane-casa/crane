@@ -1723,7 +1723,7 @@ fn standsFor(instead: image_sources.Instead) platform.NaturalSize {
 }
 
 /// Whether `element`, an img or an image button, shows its text in the place of its picture (HTML 15.4.2; GitHub #1505).
-fn showsItsText(element: *Instance) bool {
+pub fn showsItsText(element: *Instance) bool {
     const data = element_data.of(element) orelse return false;
     if (data.name.is(.html, "img")) return image_sources.imageSize(element) == null and image_sources.imageInstead(element) == .text;
     if (data.name.is(.html, "input")) return image_sources.buttonPictureSize(element) == null and image_sources.buttonInstead(element) == .text;
@@ -1734,6 +1734,8 @@ fn showsItsText(element: *Instance) bool {
 /// width and height it is given (CSS 2 10.2 and 10.5: they do not apply to it), and has no ratio. In quirks mode one that has both of them
 /// is a box of that size.
 fn asItsText(element: *Instance, out: *LayoutStyle) void {
+    // (The sheet has the text of a field in the middle of it, and so that of every input; an image button's stands at its top, in Chrome too.)
+    out.align_content = .{};
     const display = out.display;
     if (display.box != .normal or display.outer != .inline_ or display.inner != .flow) return;
     if (out.width.kind != .auto and out.height.kind != .auto) if (bridge.getNodeBase(element)) |node| if (node.documentBase()) |document| {
