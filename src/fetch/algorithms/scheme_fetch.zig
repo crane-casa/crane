@@ -227,7 +227,8 @@ fn fileFetchRequest(allocator: Allocator, request: *const InternalRequest) Schem
         .file => |f| f,
         .not_found, .bad_host => return .{ .network_error = "file not found" },
     };
-    defer allocator.free(file.bytes);
+    var bytes = file.bytes;
+    defer allocator.free(bytes);
     defer allocator.free(file.path);
     const response = InternalResponse.init(allocator) catch return SchemeFetchError.OutOfMemory;
     errdefer response.deinit();
@@ -238,12 +239,8 @@ fn fileFetchRequest(allocator: Allocator, request: *const InternalRequest) Schem
     if (file_fetch.lastModified(&date_buffer, file.path)) |date| {
         response.header_list.append("Last-Modified", date) catch return SchemeFetchError.OutOfMemory;
     }
-    const body = Body.fromBytes(allocator, file.bytes) catch return SchemeFetchError.OutOfMemory;
-    // fromBytes copies the bytes but keeps `source` on the caller's slice,
-    // which is freed above: the source is the body's own copy (as
-    // http_fetch.zig and cache/transaction.zig repoint theirs).
-    body.source = .{ .bytes = body.data.items };
-    response.body = body;
+    response.body = Body.fromOwned(allocator, bytes) catch return SchemeFetchError.OutOfMemory;
+    bytes = &.{};
     return .{ .response = response };
 }
 
@@ -270,7 +267,7 @@ fn blobFetchRequest(allocator: Allocator, request: *const InternalRequest) error
     else
         .{ .environment = request.blob_storage_key orelse return .{ .network_error = "blob: no environment to obtain the blob for" } };
     // 1, 7-8. The blob URL entry, and the blob obtained from it.
-    const blob: ResolvedBlob = if (request.blob_url_captured) captured: {
+    var blob: ResolvedBlob = if (request.blob_url_captured) captured: {
         const entry = request.blob_url_entry orelse return .{ .network_error = "no captured blob for this URL" };
         const data = entry.read(allocator, switch (access) {
             .environment => |key| .{ .environment = key },
@@ -302,7 +299,8 @@ fn blobFetchRequest(allocator: Allocator, request: *const InternalRequest) error
         // 1-3. Its status message is `OK` and its body the blob's bytes.
         response.status = 200;
         try response.setStatusMessage("OK");
-        response.body = try Body.fromBytes(allocator, blob.bytes);
+        response.body = try Body.fromOwned(allocator, blob.bytes);
+        blob.bytes = &.{};
         // 4. Header list « (`Content-Length`, serializedFullLength),
         //    (`Content-Type`, type) ».
         var length_buf: [20]u8 = undefined;
@@ -399,9 +397,10 @@ fn dataFetch(allocator: Allocator, url: []const u8) SchemeFetchError!SchemeFetch
     };
 
     // Set body using Body abstraction
-    response.body = Body.fromBytes(allocator, data_result.?.body) catch {
+    response.body = Body.fromOwned(allocator, data_result.?.body) catch {
         return SchemeFetchError.OutOfMemory;
     };
+    data_result.?.body = &.{};
 
     return .{ .response = response };
 }

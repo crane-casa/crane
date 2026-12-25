@@ -45,20 +45,8 @@ const log = std.log.scoped(.available_images);
 /// a side and 2^26 pixels (256 MiB RGBA8).
 const image_limits: platform.ImageLimits = .{ .max_dimension = 1 << 15, .max_pixels = 1 << 26 };
 
-/// HTML image request data, through MIME Sniffing and the platform's
-/// metadata decode. Status codes do not decide image validity. AsyncFetch's
-/// unfiltered body remains usable by a no-CORS image; its opaque type
-/// preserves canvas taint. The image is `element`'s Browser's
-/// (runtime.allocatorOf: the general allocator its decode thread may use).
-pub fn decodeResponse(response: *const fetch.internal.InternalResponse, element: *runtime.Instance) ?*Image {
-    if (response.response_type == .@"error") return null;
-    const body = response.body orelse return null;
-    const cors_same_origin = response.response_type != .@"opaque" and response.response_type != .opaqueredirect;
-    return decodeBody(runtime.allocatorOf(element), &runtime.BrowserScope.ofInstance(element).dom_memory, &response.header_list, body.getBytes(), cors_same_origin);
-}
-
-/// The image `body` holds, as far as its header: its size and its encoded
-/// bytes, whose pixels are decoded when something needs them
+/// The image that `response` brought, as far as its header: its size and its
+/// encoded bytes, whose pixels are decoded when something needs them
 /// (`Image.decodeNow`, img.decode()'s job) [ruling imgdecode1-1]. HTML
 /// update the image data, step 30: "the user agent is able to determine
 /// image request's image's width and height" - or that "the image is
@@ -71,28 +59,45 @@ pub fn decodeResponse(response: *const fetch.internal.InternalResponse, element:
 /// notifyFinished dispatches load with no decode. The platform's
 /// decodeImageMetadata fails exactly where its decodeImage would, so an
 /// image this returns is one the decode returns, partial or whole.
-pub fn decodeBody(allocator: Allocator, memory: ?*runtime.gc.ExternalMemory, headers: *const fetch.internal.HeaderList, body: []const u8, cors_same_origin: bool) ?*Image {
+///
+/// The type is MIME Sniffing's; status codes do not decide image validity.
+/// AsyncFetch's unfiltered body remains usable by a no-CORS image; its opaque
+/// type preserves canvas taint. The image is `element`'s Browser's
+/// (runtime.allocatorOf: the general allocator its decode thread may use).
+///
+/// The response ends with this: the image has its body's bytes, and no copy
+/// of them, a photograph's being megabytes.
+pub fn decodeResponse(response: *const fetch.internal.InternalResponse, element: *runtime.Instance) ?*Image {
     if (platform.capabilities.image_decoding == .unsupported) return null;
-    var supplied = fetch.internal.mime.extractMimeType(allocator, headers) catch return null;
+    if (response.response_type == .@"error") return null;
+    const body = response.body orelse return null;
+    const allocator = runtime.allocatorOf(element);
+    var supplied = fetch.internal.mime.extractMimeType(allocator, &response.header_list) catch return null;
     defer if (supplied) |*mime| mime.deinit();
     // MIME Sniffing §5.2: inspect at most the resource header (1445 bytes).
-    const header = body[0..@min(body.len, 1445)];
+    const header = body.getBytes()[0..@min(body.getBytes().len, 1445)];
     var computed = (mimesniff.sniffInImageContext(allocator, supplied, header) catch return null) orelse return null;
     defer computed.deinit();
     const mime = mimesniff.serializeMimeTypeToBytes(allocator, computed) catch return null;
     defer allocator.free(mime);
-    const size = platform.decodeImageMetadata(platform.Str.from(mime), platform.Bytes.from(body), image_limits) catch return null;
-    const encoded = Encoded.create(allocator, body, mime) catch return null;
+    const size = platform.decodeImageMetadata(platform.Str.from(mime), platform.Bytes.from(body.getBytes()), image_limits) catch return null;
+    const encoded = if (runtime.isScopeAllocator(element, body.allocator)) taken: {
+        const bytes = body.takeBytes() catch return null;
+        break :taken Encoded.of(allocator, bytes, mime) catch {
+            allocator.free(bytes);
+            return null;
+        };
+    } else Encoded.create(allocator, body.getBytes(), mime) catch return null;
     defer encoded.release();
     return Image.create(allocator, .{
         .width = size.width,
         .height = size.height,
-        .cors_same_origin = cors_same_origin,
+        .cors_same_origin = response.response_type != .@"opaque" and response.response_type != .opaqueredirect,
         .encoded = encoded,
         // HTML decode() step 2.3: "decoding does not need to be performed
         // for this image (for example because it is a vector graphic)".
         .vector = std.mem.eql(u8, essenceOf(mime), "image/svg+xml"),
-        .memory = memory,
+        .memory = &runtime.BrowserScope.ofInstance(element).dom_memory,
     }) catch null;
 }
 
@@ -113,14 +118,20 @@ pub const Encoded = struct {
     bytes: []u8,
     mime: []u8,
 
-    /// Copies `bytes` and `mime`.
+    /// With copies of `bytes` and `mime`.
     pub fn create(allocator: Allocator, bytes: []const u8, mime: []const u8) Allocator.Error!*Encoded {
-        const owned_bytes = try allocator.dupe(u8, bytes);
-        errdefer allocator.free(owned_bytes);
-        const owned_mime = try allocator.dupe(u8, mime);
-        errdefer allocator.free(owned_mime);
+        const own = try allocator.dupe(u8, bytes);
+        errdefer allocator.free(own);
+        return of(allocator, own, mime);
+    }
+
+    /// With `bytes` themselves, which are `allocator`'s and the resource's from
+    /// here on, unless this fails, and a copy of `mime`.
+    pub fn of(allocator: Allocator, bytes: []u8, mime: []const u8) Allocator.Error!*Encoded {
+        const own_mime = try allocator.dupe(u8, mime);
+        errdefer allocator.free(own_mime);
         const self = try allocator.create(Encoded);
-        self.* = .{ .allocator = allocator, .bytes = owned_bytes, .mime = owned_mime };
+        self.* = .{ .allocator = allocator, .bytes = bytes, .mime = own_mime };
         return self;
     }
 
@@ -133,7 +144,8 @@ pub const Encoded = struct {
     /// Any thread.
     pub fn release(self: *Encoded) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
-        self.allocator.free(self.bytes);
+        // `free` would write what may be megabytes once more in a build that checks.
+        if (self.bytes.len != 0) self.allocator.rawFree(self.bytes, .of(u8), @returnAddress());
         self.allocator.free(self.mime);
         self.allocator.destroy(self);
     }
