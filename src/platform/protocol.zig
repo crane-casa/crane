@@ -1411,6 +1411,13 @@ pub const WebSocketNetworkOptions = extern struct {
     /// parsed once for the Browser. BORROWED until releaseWebSocket. Null:
     /// the CA bundle above, or the system's, as curl's CA file.
     trust_store: ?*anyopaque = null,
+    /// Whether the handshake may go out on a connection to `address`, at
+    /// `port`: asked once there is one, before a byte of it (Local Network
+    /// Access 3.3). Not asked of a connection to a proxy, whose address is no
+    /// server's. Null: every one may. The context is BORROWED until
+    /// releaseWebSocket; the answer comes on the caller's thread.
+    may_reach: ?*const fn (context: ?*anyopaque, address: Bytes, port: u16) callconv(.c) bool = null,
+    may_reach_context: ?*anyopaque = null,
     proxy_has_credentials: bool = false,
     has_no_proxy: bool = false,
     has_proxy: bool = false,
@@ -1898,6 +1905,19 @@ pub const TextPlace = extern struct {
     /// Which bytes are on it. A line break that ends it is none of them.
     first: usize = 0,
     last: usize,
+};
+
+/// How high the letters of a style stand, and how far a text of them goes
+/// (`measureText`; GitHub #1167), in CSS px.
+pub const TextMeasure = extern struct {
+    /// Of the style's font, over and under the alphabetic baseline, whatever letters
+    /// there are.
+    ascent: f64,
+    descent: f64,
+    /// How high its small letters are (CSS Values 4 6.1.1 `ex`).
+    x_height: f64,
+    /// The advances of all the letters.
+    width: f64,
 };
 
 /// A box's CSSOM View metrics (offset*, client*, scroll*).
@@ -2700,6 +2720,21 @@ pub inline fn textPlace(browser: *BrowserPlatform, document: LayoutNode, node: L
     return impl.textPlace(browser, document, node, at);
 }
 
+/// How far each letter of `text` (UTF-8) goes in `style`, on one line with nothing
+/// beside it (GitHub #1167): what SVG's own layout of a text begins with (SVG 2 11.5: "the
+/// position of the corresponding typographic character as determined by the CSS
+/// renderer"), which no box of a document answers. `advances` is as long as `text` and is
+/// written: at the first byte of a letter - a character with the marks that stand on it -
+/// how far the next one is, `letter-spacing` and `word-spacing` with it, and NaN at every
+/// other byte. Of `style` the font, the two spacings and `text-transform` count; the white
+/// space of `text` is as it is to be shown. Null: the renderer measures no text. Blink's
+/// and Gecko's SVG text has a line of the page's own layout to ask, WebKit's a TextRun of
+/// each letter (SVGTextMetrics).
+pub inline fn measureText(browser: *BrowserPlatform, style: *const LayoutStyle, text: []const u8, advances: []f64) ?TextMeasure {
+    comptime gate(.layout, "measureText");
+    return impl.measureText(browser, style, text, advances);
+}
+
 /// scrollTop/Left; the viewport's when `node` is the document.
 pub inline fn scrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) Point {
     comptime gate(.layout, "scrollPosition");
@@ -2715,6 +2750,10 @@ pub inline fn setScrollPosition(browser: *BrowserPlatform, document: LayoutNode,
 /// (viewport coordinates, CSS px), topmost first in painting order, OWNED; a
 /// hit on a text run or a pseudo-element's box answers its element. Empty
 /// with no layout, and for a point outside the viewport.
+///
+/// The id of a Text node may be among them, before that of the element whose box
+/// the text is in: it may be the child of one that has none (`display: contents`),
+/// which the renderer need not know. Crane finds it from the text.
 ///
 /// An svg element whose box is there is among them whatever its
 /// `pointer-events` and its `visibility` are: what is drawn in it may be seen

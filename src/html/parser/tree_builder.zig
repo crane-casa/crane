@@ -936,12 +936,6 @@ pub const TreeBuilder = struct {
     /// `RefPtr<Element> m_scriptToProcess` across that span. A structure, so
     /// each one is held.
     scripts_to_process: infra.List(*TreeNode),
-    /// An external SVG script whose end tag a nested invocation of the
-    /// parser met (a script's document.write()): parser-blocking, as an
-    /// external HTML script is - the end tag of the script that wrote it runs
-    /// it once that script returns, before the parser reads on
-    /// (`runPendingSvgScript`). A structure, so it is held.
-    pending_svg_script: ?*TreeNode = null,
     /// An attribute was added to an element the adapter already made: a
     /// second <html> or <body> start tag's attributes, which "in body" adds
     /// to the existing element. Called with `dom_adapter_context`.
@@ -2167,85 +2161,63 @@ pub const TreeBuilder = struct {
     }
 
     /// The "script" end tag steps for an SVG script, which is the current
-    /// node: pop it, and process it with the parser's script nesting level
-    /// raised - the callback runs it.
+    /// node: pop it, and process it as an HTML script.
+    ///
+    /// Deviation, stated (golden rule 2, no newer spec involved): the text
+    /// sets the parser pause flag here, so a document.write() from the SVG
+    /// script would only insert - its characters parsed after the script
+    /// returns - and says nothing of a script that blocks the parser. Chrome,
+    /// Firefox and Safari all process an SVG script at its end tag as an HTML
+    /// one (Blink's HTMLTreeBuilder hands it to the same
+    /// HTMLParserScriptRunner::ProcessScriptElement), and wpt.fyi stable
+    /// 2026-11-17 has all three 1/1 on both of these html/semantics/
+    /// scripting-1/the-script-element/execution-timing/ files:
+    /// - 141.html: a written inline SVG script runs during the write, before
+    ///   the writing SVG script's next statement;
+    /// - 142.html: a written EXTERNAL SVG script is parser-blocking, and the
+    ///   end tag of the script that wrote it runs it once that script
+    ///   returns, before the parser reads on.
     ///
     /// Spec: https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inforeign
     /// ("An end tag whose tag name is "script", if the current node is an SVG
     /// script element")
     fn processSvgScriptEndTag(self: *TreeBuilder) void {
         const script_element = self.currentNode() orelse return;
+        const processing = self.holdScriptToProcess(script_element);
+        defer if (processing) |script| self.finishProcessingScript(script);
         if (self.popCurrentNode() == null) return;
+        self.processScript(script_element);
+    }
 
+    /// What a script's end tag does once the script is popped, if scripting is
+    /// enabled for the Document:
+    /// - Let the old insertion point have the same value as the current
+    ///   insertion point; let the insertion point be just before the next
+    ///   input character.
+    /// - Increment script nesting level
+    /// - Prepare the script element (and, at this stage, run the pending
+    ///   parsing-blocking script - the callback's)
+    /// - Decrement script nesting level; at zero, unset the parser pause flag
+    /// - Restore the old insertion point.
+    fn processScript(self: *TreeBuilder, script: *TreeNode) void {
         if (!self.scripting_enabled) return;
         self.flushPendingText();
         const callback = self.script_execution_callback orelse return;
-        // Deviation, stated (golden rule 2, no newer spec involved): the
-        // spec sets the parser pause flag here, so a document.write() from
-        // the SVG script would only insert - its characters parsed after the
-        // script returns. Chrome, Firefox and Safari all process an SVG
-        // script at its end tag as an HTML one (Blink's HTMLTreeBuilder hands
-        // it to the same HTMLParserScriptRunner::ProcessScriptElement), and
-        // wpt.fyi stable 2026-11-17 has all three 1/1 on both of these
-        // html/semantics/scripting-1/the-script-element/execution-timing/
-        // files:
-        // - 141.html: a written inline SVG script runs during the write,
-        //   before the writing SVG script's next statement - so the flag is
-        //   left as the HTML script end tag leaves it;
-        // - 142.html: a written EXTERNAL SVG script is parser-blocking - "if
-        //   the script nesting level is not zero: set the parser pause flag
-        //   to true, and abort the processing of any nested invocations of
-        //   the tokenizer", and the end tag of the script that wrote it runs
-        //   it once that script returns, before the parser reads on.
-        if (self.script_nesting_level != 0 and self.pending_svg_script == null and isExternalSvgScript(script_element)) {
-            self.pending_svg_script = script_element;
-            self.holdNode(script_element);
-            self.parser_pause_flag = true;
-            return;
-        }
         if (self.input_stream_manager) |stream| stream.pushInsertionPoint();
         self.script_nesting_level += 1;
-        callback(script_element, self.script_execution_context);
-        self.runPendingSvgScript();
+        callback(script, self.script_execution_context);
         self.script_nesting_level -|= 1;
         if (self.script_nesting_level == 0 and !self.waiting_for_parser_blocking_script) self.parser_pause_flag = false;
         if (self.input_stream_manager) |stream| stream.popInsertionPoint();
     }
 
-    /// The end tag of a script at the outer level (its steps raised the
-    /// script nesting level to one), or the parser running a pending
-    /// parsing-blocking script, runs the external SVG script a
-    /// document.write() of that script left pending - HTML's "Otherwise:
-    /// while the pending parsing-blocking script is not null: ... let the
-    /// insertion point be just before the next input character ... execute
-    /// the script element", for an SVG script (`processSvgScriptEndTag`).
-    /// The end tag's steps restore the old insertion point after this.
-    pub fn runPendingSvgScript(self: *TreeBuilder) void {
-        if (self.script_nesting_level != 1) return;
-        const callback = self.script_execution_callback orelse return;
-        while (self.pending_svg_script) |script| {
-            self.pending_svg_script = null;
-            defer self.releaseNode(script);
-            if (self.input_stream_manager) |stream| {
-                if (stream.aborted) return;
-                stream.setInsertionPointAtNextInputCharacter();
-            }
-            // The pause the nested end tag set ends before the script runs,
-            // so its own document.write() parses at the insertion point.
-            if (!self.waiting_for_parser_blocking_script) self.parser_pause_flag = false;
-            callback(script, self.script_execution_context);
-        }
-    }
-
-    /// Whether `script`, an SVG script element the parser made, is external:
-    /// it has an `href` attribute, or the deprecated `xlink:href` (SVG 2
-    /// 15.2).
-    fn isExternalSvgScript(script: *const TreeNode) bool {
-        for (script.attributes.toSlice()) |attribute| {
-            if (!std.mem.eql(u8, attribute.name, "href")) continue;
-            if (attribute.namespace == null or attribute.namespace == .xlink) return true;
-        }
-        return false;
+    /// The script to process is held from its pop to the end of its execution
+    /// callback (WebKit's HTMLTreeBuilder `RefPtr<Element> m_scriptToProcess`):
+    /// its script can remove it. Null, and not held, out of memory.
+    fn holdScriptToProcess(self: *TreeBuilder, script: *TreeNode) ?*TreeNode {
+        self.scripts_to_process.append(script) catch return null;
+        self.holdNode(script);
+        return script;
     }
 
     // =========================================================================
@@ -3937,15 +3909,7 @@ pub const TreeBuilder = struct {
                     // HTML Standard §13.2.6.4.20: Script end tag processing
                     // 1. Pop the current node (script element)
                     const script_element = self.open_elements.get(self.open_elements.len - 1);
-                    // The script to process is held from its pop to the end
-                    // of its execution callback (WebKit's HTMLTreeBuilder
-                    // `RefPtr<Element> m_scriptToProcess`): its script can
-                    // remove it. Out of memory, it is not held.
-                    const processing: ?*TreeNode = if (script_element) |script| blk: {
-                        self.scripts_to_process.append(script) catch break :blk null;
-                        self.holdNode(script);
-                        break :blk script;
-                    } else null;
+                    const processing: ?*TreeNode = if (script_element) |script| self.holdScriptToProcess(script) else null;
                     defer if (processing) |script| self.finishProcessingScript(script);
                     _ = self.popCurrentNode();
 
@@ -3953,31 +3917,7 @@ pub const TreeBuilder = struct {
                     self.insertion_mode = self.original_insertion_mode;
 
                     // 3-4. Execute the script (via callback)
-                    // HTML Standard: If scripting is enabled for the Document, then:
-                    // - Let the old insertion point have the same value as
-                    //   the current insertion point; let the insertion point
-                    //   be just before the next input character.
-                    // - Increment script nesting level
-                    // - Prepare the script element (and, at this stage, run
-                    //   the pending parsing-blocking script - the callback's)
-                    // - Decrement script nesting level; at zero, unset the
-                    //   parser pause flag
-                    // - Restore the old insertion point.
-                    if (self.scripting_enabled) {
-                        if (script_element) |script| {
-                            self.flushPendingText();
-                            if (self.script_execution_callback) |callback| {
-                                if (self.input_stream_manager) |stream| stream.pushInsertionPoint();
-                                self.script_nesting_level += 1;
-                                callback(script, self.script_execution_context);
-                                self.runPendingSvgScript();
-                                self.script_nesting_level -|= 1;
-                                if (self.script_nesting_level == 0 and !self.waiting_for_parser_blocking_script)
-                                    self.parser_pause_flag = false;
-                                if (self.input_stream_manager) |stream| stream.popInsertionPoint();
-                            }
-                        }
-                    }
+                    if (script_element) |script| self.processScript(script);
                 } else {
                     const popped = self.open_elements.get(self.open_elements.len - 1);
                     _ = self.open_elements.remove(self.open_elements.len - 1) catch {};
@@ -4125,10 +4065,6 @@ pub const TreeBuilder = struct {
             const node = self.scripts_to_process.remove(self.scripts_to_process.len - 1) catch break;
             self.releaseNode(node);
         }
-        if (self.pending_svg_script) |node| {
-            self.pending_svg_script = null;
-            self.releaseNode(node);
-        }
     }
 
     /// Whether every tree node's `structure_refs` is the number of the
@@ -4154,7 +4090,6 @@ pub const TreeBuilder = struct {
         if (self.head_element) |node| if (!Named.add(&expected, self.allocator, node)) return true;
         if (self.form_element) |node| if (!Named.add(&expected, self.allocator, node)) return true;
         for (self.scripts_to_process.toSlice()) |node| if (!Named.add(&expected, self.allocator, node)) return true;
-        if (self.pending_svg_script) |node| if (!Named.add(&expected, self.allocator, node)) return true;
         var it = expected.iterator();
         while (it.next()) |entry| {
             if (entry.key_ptr.*.structure_refs != entry.value_ptr.*) return false;

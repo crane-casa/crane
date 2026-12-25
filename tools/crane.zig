@@ -197,6 +197,12 @@ pub const usage =
     \\  --proxy=system|direct|<url>      Proxy mode (default: system)
     \\  --proxy-server=<rules>           Chrome proxy rules
     \\  --proxy-bypass-list=<rules>      Chrome proxy bypass rules
+    \\  --disable-features=LocalNetworkAccessChecks
+    \\                                   Let public pages reach the local network and
+    \\                                   this machine without a permission
+    \\  --ip-address-space-overrides=<list>
+    \\                                   Say whether addresses are loopback, local or
+    \\                                   public: <ip>:<port>=<space>,<ip>/<bits>=<space>
     \\  --no-startup-window              Do not navigate the initial tab on startup
     \\  --disable-back-forward-cache     Keep no page in the back/forward cache (a
     \\                                   traversal back loads the page again)

@@ -63,6 +63,10 @@ pub const NavigationFetchResult = struct {
     /// probe C2).
     net_error: fetch.internal.response.NetError = .failed,
 
+    /// The IP address space of the server that sent it
+    /// (InternalResponse.address_space).
+    address_space: ?fetch.network.address_space.AddressSpace = null,
+
     /// HTML "was created via cross-origin redirects": a hop of the fetch's
     /// redirect chain went to a URL whose origin was not the previous URL's.
     has_cross_origin_redirects: bool = false,
@@ -727,6 +731,7 @@ pub fn resultFromResponse(
     // Check if this is a network error response
     result.is_network_error = response.response_type == .@"error";
     if (result.is_network_error) result.net_error = response.net_error;
+    result.address_space = response.address_space;
 
     // Get final URL from response URL list
     if (response.url()) |final_url| {
@@ -812,6 +817,8 @@ pub fn resultFromResponse(
         // (dom.document_rare_data.robots_tag; GitHub #465's page record,
         // [ruling md1-9] G2).
         "x-robots-tag",
+        // HTML 3.2.6.2: the document's language, where nothing in it says one.
+        "content-language",
     };
     for (security_headers) |header_name| {
         // Each header's values combined (Fetch "get" a header list value), as

@@ -1640,6 +1640,33 @@ test "display: none to block generates the element's boxes; back to none frees t
     try testing.expectEqual(full, f.layout.full_passes);
 }
 
+test "a text is named at a point where the element around it has no box, and not where that has one, whatever others have or had (GitHub #1271)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const link = try f.tree.element(body, "a", test_tree.contents());
+    const in_link = try f.tree.text(link, "XX");
+    const other = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
+    _ = try f.tree.text(other, "XX");
+    try f.start();
+    const at_link: platform.Point = .{ .x = 5, .y = 5 };
+    const Named = struct {
+        fn at(fixture: *Fixture, point: platform.Point) !u64 {
+            const hits = try fixture.layout.hitTest(TestTree.document, point, .all, testing.allocator);
+            defer testing.allocator.free(hits);
+            return if (hits.len == 0) 0 else hits[0].id;
+        }
+    };
+    try testing.expectEqual(in_link, try Named.at(&f, at_link));
+    try testing.expectEqual(other, try Named.at(&f, .{ .x = 5, .y = (try f.rect(other)).y + 5 }));
+    // The link has a box now, and nothing in the page is without one.
+    f.tree.at(link).style = test_tree.inlineBox();
+    f.restyled(link);
+    try testing.expectEqual(link, try Named.at(&f, at_link));
+    f.points = .{ at_link, .{ .x = -1, .y = 0 }, .{ .x = -1, .y = 0 } };
+    try f.expectWhole();
+}
+
 test "a block in an inline box follows the block container around them: its direction, its width and its lines" {
     var f = try Fixture.init();
     defer f.deinit();

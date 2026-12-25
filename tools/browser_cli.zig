@@ -122,6 +122,16 @@ pub const Options = struct {
     /// `navigator.webdriver` (BrowserConfig.enable_automation). Puppeteer and
     /// Playwright pass it to the browser that they launch.
     enable_automation: bool = false,
+    /// Chrome's `--disable-features=LocalNetworkAccessChecks` (GitHub #1168):
+    /// a page of the public web may ask the network around this machine, and
+    /// the machine itself, without a permission (BrowserConfig.local_network).
+    /// No other feature of Chrome's list is one of Crane's.
+    local_network_allowed: bool = false,
+    /// Chrome's `--ip-address-space-overrides=<ip:port=space,...>`
+    /// (network_switches.cc kIpAddressSpaceOverrides): addresses that are not
+    /// what the table of Local Network Access says
+    /// (BrowserConfig.address_space_overrides).
+    address_space_overrides: []const u8 = "",
     /// A leak-checking allocator (std's DebugAllocator; per-allocation stack
     /// traces with CRANE_LEAK_TRACES=1) instead of libc malloc; what leaked
     /// is reported at exit.
@@ -418,6 +428,9 @@ pub const OptionsError = error{
     InvalidViewport,
     /// `--renderer-process-limit` not a whole number from 1.
     InvalidRendererLimit,
+    /// `--ip-address-space-overrides` has an entry that is none; `bad` is its
+    /// value.
+    InvalidAddressSpaceOverrides,
     RefusedOption,
     /// `--maxNavigationSaved` outside 1..25; `bad` is its value.
     InvalidMaxNavigationSaved,
@@ -551,6 +564,7 @@ pub fn writeOptionsError(w: *std.Io.Writer, program: []const u8, err: OptionsErr
             error.InvalidPort => "not a port number (expected 0-65535 or off/none)",
             error.InvalidViewport => "expected <width>x<height> with positive integers",
             error.InvalidRendererLimit => "not a number of renderers (expected a whole number from 1)",
+            error.InvalidAddressSpaceOverrides => "expected <ip>:<port>=<space> or <ip>/<bits>=<space>, comma-separated, of the spaces loopback, local and public",
             error.InvalidTimeout => "not a number of milliseconds",
             error.InvalidHtmlDump => "not a dump format (expected html, markdown or links, comma-separated)",
             error.InvalidMaxBytes => "not a number of bytes (expected a whole number from 1)",
@@ -1041,6 +1055,18 @@ pub fn parse(args: []const []const u8, bad: *[]const u8) OptionsError!Options {
         if (try takeFlagValue(args, &index, "--proxy-bypass-list")) |value| {
             options.proxy_bypass_list = value;
             continue;
+        }
+        if (try takeFlagValue(args, &index, "--ip-address-space-overrides")) |value| {
+            bad.* = value;
+            if (!BrowserConfig.AddressSpaceOverride.valid(value)) return error.InvalidAddressSpaceOverrides;
+            options.address_space_overrides = value;
+            continue;
+        }
+        if (valueOf(arg, "--disable-features")) |features| {
+            if (namesFeature(features, "LocalNetworkAccessChecks")) {
+                options.local_network_allowed = true;
+                continue;
+            }
         }
         // A dump's wait (#465: "give up and dump what is there").
         if (valueOf(arg, "--timeout")) |value| {
@@ -1641,6 +1667,16 @@ fn trimCrashLog(allocator: std.mem.Allocator, path: []const u8) void {
 /// fetch.network.NetworkContext.ProxyRules, as BrowserConfig names it.
 pub const ProxyRules = @typeInfo(@FieldType(BrowserConfig.Proxy, "rules")).pointer.child;
 
+/// Whether the list of Chrome's --disable-features, whose entries may have
+/// parameters after "<" or ":", names `feature`.
+fn namesFeature(list: []const u8, feature: []const u8) bool {
+    var each = std.mem.tokenizeAny(u8, list, ", ");
+    while (each.next()) |entry| {
+        if (std.mem.eql(u8, entry[0 .. std.mem.indexOfAny(u8, entry, "<:") orelse entry.len], feature)) return true;
+    }
+    return false;
+}
+
 /// Chrome's `--proxy-server` and `--proxy-bypass-list`, parsed as Chrome
 /// parses them (fetch/network/proxy_rules.zig); null without
 /// --proxy-server. OWNED: `deinit`.
@@ -1674,6 +1710,8 @@ pub fn browserConfigWith(options: Options, rules: ?*ProxyRules, profile: ?*brows
         .profile = profile,
         .enable_test_utils = options.enable_test_utils,
         .enable_automation = options.enable_automation,
+        .local_network = if (options.local_network_allowed) .allow else .permission,
+        .address_space_overrides = options.address_space_overrides,
     };
     if (comptime @hasField(BrowserConfig, "profile_dir")) config.profile_dir = if (options.isolated) null else options.user_data_dir;
     if (options.disable_back_forward_cache) config.back_forward_cache_size = 0;

@@ -1,4 +1,4 @@
-//! What an IntersectionObserver and a ResizeObserver say of an element in a drawing, which had no box for them (GitHub #1096).
+//! What an IntersectionObserver and a ResizeObserver say of an element in a drawing, which had no box for them (GitHub #1096, #1167).
 //!
 //! The values are those of Chrome 160 and Firefox 162, which differ in three: the box of a line's stroke is Firefox's, exact; the box of an
 //! svg element in another is Chrome's, that of what is in it; and a clip path of the target's own hides nothing here, as in Firefox, where
@@ -39,6 +39,7 @@ const script =
     \\  S('of no size', '<rect X x=10 y=10 />'),
     \\  S('an image', '<image X x=10 y=10 width=20 height=10 />'),
     \\  S('in a view box', '<rect X x=1 y=1 width=2 height=3 stroke=red />', 'viewBox="0 0 20 10"'),
+    \\  S('a text', '<text X x=10 y=20 font-size=10 font-family=Ahem>hello</text>'),
     \\].join('');
     \\globalThis.targets = Object.fromEntries([...document.querySelectorAll('[data-name]')].map(e => [e.dataset.name, e]));
     \\Object.values(targets).forEach(e => { io.observe(e); ro.observe(e); });
@@ -69,6 +70,7 @@ const at_first =
     \\of no size: at 0 0 0 0, seen 0 0 0 0, 1; size 0 0 0 0, 0x0 0x0 0x0
     \\an image: at 10 10 20 10, seen 10 10 20 10, 1; size 0 0 20 10, 20x10 20x10 20x10
     \\in a view box: at 5 5 30 40, seen 5 5 30 40, 1; size 0 0 2 3, 2x3 2x3 2x3
+    \\a text: at 10 12 50 10, seen 10 12 50 10, 1; size 0 0 50 10, 50x10 50x10 50x10
 ;
 
 const changes =
@@ -80,6 +82,7 @@ const changes =
     \\targets['turned'].setAttribute('transform', 'scale(1.5)');
     \\targets['in a clip path'].parentNode.previousElementSibling.firstChild.setAttribute('x', 100);
     \\targets['not displayed'].removeAttribute('display');
+    \\targets['a text'].firstChild.data = 'hi';
 ;
 
 /// Only what changed: a transform changes no size, and what is seen as a whole still tells nobody.
@@ -90,6 +93,7 @@ const after_them =
     \\a use: size 0 0 30 10, 30x10 30x10 30x10
     \\in a clip path: at 10 10 20 10, seen nothing
     \\not displayed: at 10 10 20 10, seen 10 10 20 10, 1; size 0 0 20 10, 20x10 20x10 20x10
+    \\a text: size 0 0 20 10, 20x10 20x10 20x10
 ;
 
 fn expectSaid(page: helpers.Page, want: []const u8) !void {

@@ -210,5 +210,5 @@ pub fn goAlong(document: *Instance, distance: f64) void {
     }
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
     const before = layout_reads.viewportScrollPosition(document) orelse return;
-    dom.window_globals.performScroll(window, before.x, before.y + distance);
+    dom.window_globals.performScroll(window, before.x, before.y + distance, .user);
 }

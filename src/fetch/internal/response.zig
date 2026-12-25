@@ -8,6 +8,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const HttpVersion = @import("../network/backend.zig").HttpVersion;
+const AddressSpace = @import("../network/address_space.zig").AddressSpace;
 const header_list = @import("header_list.zig");
 const HeaderList = header_list.HeaderList;
 const body_mod = @import("body.zig");
@@ -73,6 +74,12 @@ pub const InternalResponse = struct {
     /// The HTTP version the response came over, when it came over HTTP
     /// (DevTools' Network.Response.protocol); null for any other response.
     http_version: ?HttpVersion = null,
+
+    /// Its "IP address" (Local Network Access 3.1.1), as far as it is read:
+    /// the IP address space of the server that it came from, over the
+    /// network now or when it was stored in the HTTP cache. Null for one
+    /// from no server that is known: a proxy's, a service worker's own.
+    address_space: ?AddressSpace = null,
 
     /// Aborted flag
     aborted: bool = false,
@@ -248,6 +255,7 @@ pub const InternalResponse = struct {
         kept.aborted = self.aborted;
         kept.net_error = self.net_error;
         kept.http_version = self.http_version;
+        kept.address_space = self.address_space;
         kept.cache_state = self.cache_state;
         kept.range_requested = self.range_requested;
         kept.request_includes_credentials = self.request_includes_credentials;
@@ -355,6 +363,7 @@ pub const InternalResponse = struct {
             .aborted = self.aborted,
             .net_error = self.net_error,
             .http_version = self.http_version,
+            .address_space = self.address_space,
             .url_list = .empty,
             .status = self.status,
             .status_message = status_message,
@@ -460,6 +469,9 @@ pub const NetError = enum(u8) {
     blocked_by_orb,
     /// The host refused the request (Observer.refuses_request).
     blocked_by_client,
+    /// The server is in an IP address space that the request may not reach
+    /// (network/address_space.zig `Reach`).
+    blocked_by_local_network_access_checks,
 
     /// The reason of a network failure the backend reports (Chromium's
     /// MapSystemError: ENETUNREACH is ERR_INTERNET_DISCONNECTED, EHOSTUNREACH
@@ -485,6 +497,7 @@ pub const NetError = enum(u8) {
             error.ContentLengthMismatch => .content_length_mismatch,
             error.IncompleteChunkedEncoding => .incomplete_chunked_encoding,
             error.InvalidChunkedEncoding => .invalid_chunked_encoding,
+            error.LocalNetworkAccess => .blocked_by_local_network_access_checks,
             error.OutOfMemory, error.Unknown => .failed,
         };
     }
@@ -515,6 +528,7 @@ pub const NetError = enum(u8) {
             .invalid_chunked_encoding => "net::ERR_INVALID_CHUNKED_ENCODING",
             .blocked_by_orb => "net::ERR_BLOCKED_BY_ORB",
             .blocked_by_client => "net::ERR_BLOCKED_BY_CLIENT",
+            .blocked_by_local_network_access_checks => "net::ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS",
         };
     }
 };

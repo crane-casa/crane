@@ -123,8 +123,9 @@ test "conformance: the bound platform matches every operation" {
     // (6.9: where a caret stands in a text, and its line; GitHub #1067); 279 since
     // textRects (6.9: where some letters of a text are; GitHub #1145); 284 since a
     // file is written a piece at a time (6.5: createFile, appendToFile, closeFile,
-    // renameFile, makePrivateDirectory; GitHub #707).
-    try testing.expectEqual(@as(usize, 284), count);
+    // renameFile, makePrivateDirectory; GitHub #707); 285 since measureText (6.9:
+    // how far the letters of a style go; GitHub #1167).
+    try testing.expectEqual(@as(usize, 285), count);
 }
 
 test "address space (6.11): this platform reserves, commits, decommits and releases" {

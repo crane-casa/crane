@@ -153,11 +153,10 @@ const descriptors: std.enums.EnumFieldStruct(PermissionType, []const PermissionD
     .speakerSelection = &.{.simple(.speaker_selection)},
     .wakeLockScreen = &.{.simple(.screen_wake_lock)},
     .windowManagement = &.{.simple(.window_management)},
-    // Nothing asks for these yet (GitHub #1168); localNetworkAccess is the older name, of
-    // both.
-    .localNetwork = &.{},
-    .loopbackNetwork = &.{},
-    .localNetworkAccess = &.{},
+    // Local Network Access (GitHub #1168); localNetworkAccess is the older name, of both.
+    .localNetwork = &.{.simple(.local_network)},
+    .loopbackNetwork = &.{.simple(.loopback_network)},
+    .localNetworkAccess = &.{ .simple(.local_network), .simple(.loopback_network) },
     .ar = &.{},
     .automaticFullscreen = &.{},
     .capturedSurfaceControl = &.{},

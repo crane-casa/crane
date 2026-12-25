@@ -571,18 +571,21 @@ pub const ActionsRun = struct {
 };
 
 /// Element Send Keys step 8: the caret at the end of the API value, for a
-/// control whose selection applies.
+/// control whose selection applies. The control shows it there, as after a key
+/// of its user's, for whom the client stands.
 fn moveCaretToEnd(element: *Instance) void {
     if (form_associated.isTextArea(element)) {
         var value = interfaces.HTMLTextAreaElement.get_value(element) catch return;
         defer value.deinit(element.ctx.allocator);
         const end = form_associated.utf16Length(value.asSlice());
         interfaces.HTMLTextAreaElement.call_setSelectionRange(element, end, end, .notPassed()) catch {};
+        html.field_caret.moved(element);
     } else if (form_associated.isInput(element)) {
         if ((interfaces.HTMLInputElement.get_selectionStart(element) catch null) == null) return;
         var value = interfaces.HTMLInputElement.get_value(element) catch return;
         defer value.deinit(element.ctx.allocator);
         const end = form_associated.utf16Length(value.asSlice());
         interfaces.HTMLInputElement.call_setSelectionRange(element, end, end, .notPassed()) catch {};
+        html.field_caret.moved(element);
     }
 }

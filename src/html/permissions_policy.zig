@@ -118,6 +118,11 @@ pub const Feature = enum {
     deferred_fetch,
     deferred_fetch_minimal,
 
+    // Local Network Access 2.6: default allowlist 'self'. Their name of
+    // before, "local-network-access", stands for both (`recognizedFeatures`).
+    local_network,
+    loopback_network,
+
     // HTML 7.1.4's "cross-origin-isolated" feature: a policy-controlled
     // feature whose default allowlist is 'self', which a window's
     // cross-origin isolated capability requires its document to be allowed
@@ -173,6 +178,8 @@ pub const Feature = enum {
             .deferred_fetch => "deferred-fetch",
             .deferred_fetch_minimal => "deferred-fetch-minimal",
             .cross_origin_isolated => "cross-origin-isolated",
+            .local_network => "local-network",
+            .loopback_network => "loopback-network",
         };
     }
 
@@ -517,8 +524,7 @@ pub const PermissionsPolicy = struct {
             else => return err,
         };
         defer dictionary.deinit(self.allocator);
-        for (dictionary.members.items) |member| {
-            const feature = recognizedFeature(member.key) orelse continue;
+        for (dictionary.members.items) |member| for (recognizedFeatures(member.key)) |feature| {
             // §9.2.3.3; §9.6.4 keeps reporting configuration even when the
             // feature is already disabled by inheritance.
             if (member.report_to) |endpoint| {
@@ -542,7 +548,7 @@ pub const PermissionsPolicy = struct {
             const entry = try self.declared_policy.getOrPut(feature);
             if (entry.found_existing) entry.value_ptr.deinit();
             entry.value_ptr.* = allowlist;
-        }
+        };
     }
     pub fn fromAllowAttribute(allocator: Allocator, value: []const u8, container_origin: []const u8, content_origin: []const u8) !Self {
         const container = try origins.OriginRecord.create(allocator, container_origin);
@@ -557,48 +563,51 @@ pub const PermissionsPolicy = struct {
         errdefer policy.deinit();
         var declarations = std.mem.splitScalar(u8, value, ';');
         while (declarations.next()) |declaration| {
-            var tokens = std.mem.tokenizeAny(u8, declaration, " \t\n\r\x0c");
-            const feature = recognizedFeature(tokens.next() orelse continue) orelse continue;
-            // 2.6: the FIRST declaration of a feature wins in an attribute.
-            if (policy.declared_policy.contains(feature)) continue;
-            var allowlist = Allowlist.init(allocator);
-            errdefer allowlist.deinit();
-            var probe = tokens;
-            while (probe.next()) |token| if (std.mem.eql(u8, token, "*")) {
-                allowlist.allow_all = true;
-                break;
-            };
-            if (!allowlist.allow_all) {
-                var any = false;
-                while (tokens.next()) |token| {
-                    any = true;
-                    if (std.ascii.eqlIgnoreCase(token, "'self'")) {
-                        allowlist.setSelfOrigin(container_origin);
-                    } else if (std.ascii.eqlIgnoreCase(token, "'src'")) {
-                        if (target_origin) |target| allowlist.setSrcOrigin(target);
-                    } else {
-                        // 2.10.2.3-7: parse a URL, reject blob and credentials,
-                        // and retain only its nonopaque origin serialization.
-                        var url = basic_parser.parse(allocator, token, null) catch |err| switch (err) {
-                            error.OutOfMemory => return error.OutOfMemory,
-                            else => continue,
-                        };
-                        defer url.deinit();
-                        if (std.mem.eql(u8, url.scheme(), "blob") or url.username().len != 0 or url.password().len != 0) continue;
-                        var parsed_origin = url_origin.getOrigin(allocator, &url) catch |err| switch (err) {
-                            error.OutOfMemory => return error.OutOfMemory,
-                            else => continue,
-                        };
-                        defer parsed_origin.deinit(allocator);
-                        const serialized = try parsed_origin.serialize(allocator);
-                        defer allocator.free(serialized);
-                        if (!std.mem.eql(u8, serialized, "null")) try allowlist.addExactOrigin(serialized);
+            var words = std.mem.tokenizeAny(u8, declaration, " \t\n\r\x0c");
+            const name = words.next() orelse continue;
+            for (recognizedFeatures(name)) |feature| {
+                var tokens = words;
+                // 2.6: the FIRST declaration of a feature wins in an attribute.
+                if (policy.declared_policy.contains(feature)) continue;
+                var allowlist = Allowlist.init(allocator);
+                errdefer allowlist.deinit();
+                var probe = tokens;
+                while (probe.next()) |token| if (std.mem.eql(u8, token, "*")) {
+                    allowlist.allow_all = true;
+                    break;
+                };
+                if (!allowlist.allow_all) {
+                    var any = false;
+                    while (tokens.next()) |token| {
+                        any = true;
+                        if (std.ascii.eqlIgnoreCase(token, "'self'")) {
+                            allowlist.setSelfOrigin(container_origin);
+                        } else if (std.ascii.eqlIgnoreCase(token, "'src'")) {
+                            if (target_origin) |target| allowlist.setSrcOrigin(target);
+                        } else {
+                            // 2.10.2.3-7: parse a URL, reject blob and credentials,
+                            // and retain only its nonopaque origin serialization.
+                            var url = basic_parser.parse(allocator, token, null) catch |err| switch (err) {
+                                error.OutOfMemory => return error.OutOfMemory,
+                                else => continue,
+                            };
+                            defer url.deinit();
+                            if (std.mem.eql(u8, url.scheme(), "blob") or url.username().len != 0 or url.password().len != 0) continue;
+                            var parsed_origin = url_origin.getOrigin(allocator, &url) catch |err| switch (err) {
+                                error.OutOfMemory => return error.OutOfMemory,
+                                else => continue,
+                            };
+                            defer parsed_origin.deinit(allocator);
+                            const serialized = try parsed_origin.serialize(allocator);
+                            defer allocator.free(serialized);
+                            if (!std.mem.eql(u8, serialized, "null")) try allowlist.addExactOrigin(serialized);
+                        }
                     }
+                    // 2.10.1: a missing allowlist means the target/src origin.
+                    if (!any) if (target_origin) |target| allowlist.setSrcOrigin(target);
                 }
-                // 2.10.1: a missing allowlist means the target/src origin.
-                if (!any) if (target_origin) |target| allowlist.setSrcOrigin(target);
+                try policy.declared_policy.put(feature, allowlist);
             }
-            try policy.declared_policy.put(feature, allowlist);
         }
         return policy;
     }
@@ -651,9 +660,16 @@ pub const PermissionsPolicy = struct {
     }
 };
 
-fn recognizedFeature(name: []const u8) ?Feature {
-    const feature = Feature.fromString(name) orelse return null;
-    return if (std.mem.eql(u8, name, feature.toString())) feature else null;
+/// The features that a declaration of `name` is of: one, or none. Local
+/// Network Access 2.6: "Chromium still supports [local-network-access] as an
+/// alias for the new fine-grained permission names, and for use as a
+/// policy-controlled feature name", and pages name it in their `allow`.
+fn recognizedFeatures(name: []const u8) []const Feature {
+    if (std.mem.eql(u8, name, "local-network-access")) return &.{ .local_network, .loopback_network };
+    const feature = Feature.fromString(name) orelse return &.{};
+    if (!std.mem.eql(u8, name, feature.toString())) return &.{};
+    const all = comptime std.enums.values(Feature);
+    return all[std.mem.indexOfScalar(Feature, all, feature).?..][0..1];
 }
 
 /// Borrowed response header values, parsed before a Document's scripts run.
