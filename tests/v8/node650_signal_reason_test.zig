@@ -191,6 +191,43 @@ test "node650: a page's read of a signal's reason is answered in the call" {
     }
 }
 
+test "node650: a page's read of a controller's signal is answered in the call, from the controller's wrapper, with the one signal" {
+    // In a Browser that has had an isolated world the one edge is a property of the wrapper's, and the field may have the reason of an
+    // abort() that came before the signal.
+    for ([_]bool{ false, true }) |world_first| {
+        errdefer std.debug.print("a world first: {}\n", .{world_first});
+        var page = try Page.make();
+        defer page.end();
+        const made_first = if (world_first) try page.world(9) else null;
+        // Each way that a signal comes to its controller: read first, aborted first, asked for by native code first, an heir's own.
+        try ok(page.realm,
+            \\globalThis.make = { read: () => new AbortController(), aborted: () => { const c = new AbortController(); c.abort('a'); return c; }, native: () => new AbortController(), heir: () => new TaskController() };
+            \\globalThis.all = {}; for (const how in make) all[how] = make[how]();
+            \\globalThis.native = all.native; globalThis.read = all.read;
+            \\'ok'
+        );
+        _ = try interfaces.AbortController.get_signal(try page_mod.platformObject(page.realm, "native"));
+        try ok(page.realm, "globalThis.first = {}; for (const how in all) { first[how] = all[how].signal; first[how].mine = how; } 'ok'");
+        const check = "(() => { for (let i = 0; i < 100; i++) for (const how in all) { const s = all[how].signal; if (s !== first[how] || s.mine !== how || !(s instanceof AbortSignal)) return how; } return 'ok'; })()";
+        const before = if (comptime builtin.mode == .debug) try answeredInTheCall(&page) else 0;
+        try ok(page.realm, check);
+        if (comptime builtin.mode == .debug) if (!world_first) try testing.expect(try answeredInTheCall(&page) - before >= 400);
+        collectYoung(&page);
+        try ok(page.realm, check);
+        collect(&page);
+        try ok(page.realm, check);
+        try ok(page.realm, "for (const how in all) all[how].abort('b'); all.aborted.signal.reason === 'a' && all.read.signal.reason === 'b' && all.heir.signal.reason === 'b' ? 'ok' : 'another reason'");
+        try ok(page.realm, check);
+        // Another world's wrapper of the controller has nothing in its field.
+        const world = made_first orelse try page.world(9);
+        const global: engine.Owned = .{ .value = .fromHandle(@ptrCast(try page_mod.global(world, "globalThis"))) };
+        defer global.release();
+        try engine.setProperty(world, global.value, "given", .{ .instance = try page_mod.platformObject(page.realm, "read") });
+        try page_mod.expect(world, "String(given.signal === given.signal) + given.signal.aborted + given.signal.mine", "truetrueundefined");
+        try ok(page.realm, check);
+    }
+}
+
 test "node650: native code and an isolated world read the reason that the page's signal has" {
     var page = try Page.make();
     defer page.end();
