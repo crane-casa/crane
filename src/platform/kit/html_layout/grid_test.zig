@@ -2715,11 +2715,11 @@ test "a grid that is as wide as what is in it and whose items go down its column
             .browser = "o=0,0,400,100 | g=0,0,20,60 | a=0,0,10,20 | b=0,20,10,20 | d=0,40,10,20 | e=10,0,10,20 | f=10,20,10,20",
         },
         .{
-            .what = "a least height in percent of an item of a grid",
+            .what = "a least height in percent of one that floats",
             .page =
-            \\<div t=o style="display:grid;height:100px;grid-template-columns:auto 1fr"><div t=g style="display:grid;grid-template-rows:repeat(auto-fill,20px);grid-auto-flow:column;min-height:50%"><div t=a>A</div><div t=b>B</div><div t=d>D</div><div t=e>E</div><div t=f>F</div></div></div>
+            \\<div t=o style="height:100px"><div t=g style="display:grid;float:left;grid-template-rows:repeat(auto-fill,20px);grid-auto-flow:column;min-height:50%"><div t=a>A</div><div t=b>B</div><div t=d>D</div><div t=e>E</div><div t=f>F</div></div></div>
             ,
-            .browser = "o=0,0,400,100 | g=0,0,50,100 | a=0,0,50,20 | b=0,20,50,20 | d=0,40,50,20 | e=0,60,50,20 | f=0,80,50,20",
+            .browser = "o=0,0,400,100 | g=0,0,20,60 | a=0,0,10,20 | b=0,20,10,20 | d=0,40,10,20 | e=10,0,10,20 | f=10,20,10,20",
         },
         .{
             .what = "a height of one in a box that is as wide as its contents",
