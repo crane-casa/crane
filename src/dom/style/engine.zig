@@ -4257,8 +4257,11 @@ fn provenRead(element: *runtime.Instance, comptime walk: bool) Error!?*const Com
     // The move a page makes between two reads, before the rest.
     if (state.refcounts.version.tree -% rare.invalidation.unread != stamp.dom_version) return null;
     if (!environment.holds(state, document.ctx)) return null;
-    // (A document whose frame was not shown looks whether it is now: `observeFrame`.)
-    if (environment.framed and (rare.frame == .hidden or !try frameHolds(environment.window, element, if (engine.active) |*a| a else return null))) return null;
+    if (environment.framed) {
+        // One that animates, and whose frame was not shown when that was looked at, or was not looked at yet: `observeFrame` does.
+        if (rare.animations.declares and rare.frame != .shown) return null;
+        if (!try frameHolds(environment.window, element, if (engine.active) |*a| a else return null)) return null;
+    }
     if (!engine.unmoved(rare, state, document, stamp, environment)) return null;
     const cached = if (own.cached) |*c| c else return null;
     if (cached.invalidated or cached.@"volatile") return null;
