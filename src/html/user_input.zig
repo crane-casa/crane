@@ -219,6 +219,19 @@ fn dispatch(target: *Instance, event: *Instance) bool {
     return dom.fire_event.dispatchTrusted(target, event) catch true;
 }
 
+/// Whether a listener may cancel the `event_type` event that `target` is about
+/// to get. DOM 2.8 "Observing event listeners": "code dispatching an event is
+/// able to observe the absence of non-passive listeners, and use that to clear
+/// the cancelable property of the event being dispatched", which it says of the
+/// events that hold up scrolling. As in Chrome 160 and Firefox 162; Safari 27.3
+/// does it of `wheel` (WPT dom/events/non-cancelable-when-passive/).
+fn mayBeCanceled(target: *Instance, comptime event_type: []const u8) bool {
+    const holds_up = comptime for ([_][]const u8{ "touchstart", "touchmove", "wheel" }) |name| {
+        if (std.mem.eql(u8, name, event_type)) break true;
+    } else false;
+    return !holds_up or dom.event_path.mayBeCanceled(target, dom.event_listener_types.known(event_type));
+}
+
 const Flags = struct { bubbles: bool, cancelable: bool, composed: bool };
 
 fn flagsOf(comptime event_type: []const u8) Flags {
@@ -1731,10 +1744,11 @@ pub const WheelDelta = struct {
 /// events and the compatibility mouse events, section 8; Blink's
 /// EventHandler::HandleWheelEvent hit-tests apart from
 /// EffectiveMouseEventTargetElement). One trusted `wheel` WheelEvent
-/// (12.3): bubbles, composed, and cancelable - a device that waits for its
-/// listeners, as Chrome's blocking wheel dispatch (content/browser/devtools/
-/// protocol/input_handler.cc: DispatchType::kBlocking for CDP's mouseWheel)
-/// - with the modifiers and the pressed buttons, relatedTarget null.
+/// (12.3): bubbles, composed, and cancelable where a listener may cancel it
+/// (`mayBeCanceled`) - a device that waits for its listeners, as Chrome's
+/// blocking wheel dispatch (content/browser/devtools/protocol/
+/// input_handler.cc: DispatchType::kBlocking for CDP's mouseWheel) - with
+/// the modifiers and the pressed buttons, relatedTarget null.
 /// Whether it was not canceled: then its default action scrolls the page
 /// (user_scroll.zig; with no layout, nothing scrolls either way). Nothing
 /// fires into a document that has gone (`inFullyActiveDocument`), and a wheel
@@ -1757,7 +1771,7 @@ pub fn wheel(pointer: *const Pointer, hit: *Instance, delta: WheelDelta, modifie
 
 fn wheelSteps(pointer: *const Pointer, target: *Instance, delta: WheelDelta, modifiers: Modifiers) bool {
     const init: dictionaries.WheelEventInit = .{
-        .base = mouseInit(target, .{ .bubbles = true, .cancelable = true, .composed = true }, modifiers, 0, pointer, 0, null),
+        .base = mouseInit(target, .{ .bubbles = true, .cancelable = mayBeCanceled(target, "wheel"), .composed = true }, modifiers, 0, pointer, 0, null),
         .deltaX = delta.x,
         .deltaY = delta.y,
         .deltaZ = delta.z,
@@ -2254,7 +2268,7 @@ fn fireTouchEvent(target: *Instance, comptime event_type: []const u8, points: []
         if (start == target) target_touches.append(allocator, touch) catch {};
     }
     // Not once the gesture has been decided (touch_pan.zig).
-    const cancelable = change != .cancelled and for (points) |point| {
+    const cancelable = change != .cancelled and mayBeCanceled(target, event_type) and for (points) |point| {
         if (point.touch_change == change and liveTarget(point.touch_start) == target and !point.pan.isCancelable()) break false;
     } else true;
     const init: dictionaries.TouchEventInit = .{
