@@ -327,6 +327,10 @@ test "a client that takes no page has none wait" {
     _ = try Tab.browser(&fx).ok("Target.setAutoAttach", .{ .autoAttach = true, .waitForDebuggerOnStart = true, .flatten = true, .filter = &[_]struct { type: []const u8 }{.{ .type = "service_worker" }} });
     try testing.expectEqualStrings("true", try result(page, try begins(page, "String(!!open('/popup'))")));
     try testing.expect(fx.site.awaitAsked("/popup"));
+    // Nor one that it makes itself (GitHub #1334).
+    const own = try page.opened("/page", null);
+    _ = try own.ok("Network.enable", .{});
+    try own.expect("page", "document.title");
 }
 
 test "a client reads a context's cookies while its page stands at a breakpoint" {
