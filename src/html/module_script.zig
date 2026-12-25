@@ -578,6 +578,35 @@ fn makeError(env: *const Environment, kind: ErrorKind, message: []const u8) ?eng
     }, message) catch null;
 }
 
+/// Why a module is not had, with the value that it is about (GitHub #1359). BORROWED.
+pub const Refusal = union(enum) {
+    /// A specifier that "resolve a module specifier" throws for.
+    unresolved: []const u8,
+    /// The `type` of an import attribute, where "module type allowed" is false.
+    wrong_type: []const u8,
+    /// The address of the module that an import() asked for. It stands whole behind Chrome's words (dynamic_module_resolver.cc):
+    /// programs take it from there to ask again.
+    not_fetched: []const u8,
+
+    /// The TypeError that the page gets, of `realm` (OWNED); null with no memory for it.
+    pub fn typeError(self: Refusal, realm: runtime.Context) ?engine.Owned {
+        const allocator = realm.allocator;
+        const text = switch (self) {
+            .unresolved => |specifier| std.fmt.allocPrint(allocator, "Failed to resolve module specifier '{s}'.{s}", .{ specifier, if (isBare(specifier)) " A relative one starts with '/', './' or '../'." else "" }),
+            .wrong_type => |attribute| std.fmt.allocPrint(allocator, "'{s}' is not a type of module that can be imported here.", .{attribute}),
+            .not_fetched => |url| std.fmt.allocPrint(allocator, "Failed to fetch dynamically imported module: {s}", .{url}),
+        } catch return null;
+        defer allocator.free(text);
+        return engine.createSimpleException(realm, .TypeError, text) catch null;
+    }
+
+    /// Whether `specifier` is a name that only an import map could explain.
+    fn isBare(specifier: []const u8) bool {
+        for ([_][]const u8{ "/", "./", "../" }) |start| if (std.mem.startsWith(u8, specifier, start)) return false;
+        return std.mem.indexOfScalar(u8, specifier, ':') == null;
+    }
+};
+
 // =============================================================================
 // Fetching
 // =============================================================================
@@ -1401,19 +1430,19 @@ pub const AsyncModuleLoader = struct {
             // before fetching any of them, in their source order.
             for (requests) |request| {
                 const url = resolveModuleSpecifier(env, request.specifier, script.base_url) orelse {
-                    script.validation_error = makeError(env, .type_error, "Failed to resolve module specifier");
+                    script.validation_error = Refusal.typeError(.{ .unresolved = request.specifier }, env.realm());
                     if (script.validation_error == null) self.failed = true;
                     return;
                 };
                 const module_type = moduleTypeFromAttribute(request.type_attribute) orelse {
                     env.context_instance.ctx.allocator.free(url);
-                    script.validation_error = makeError(env, .type_error, "Unsupported module type");
+                    script.validation_error = Refusal.typeError(.{ .wrong_type = request.type_attribute orelse "" }, env.realm());
                     if (script.validation_error == null) self.failed = true;
                     return;
                 };
                 if (!env.moduleTypeAllowed(module_type)) {
                     env.context_instance.ctx.allocator.free(url);
-                    script.validation_error = makeError(env, .type_error, "Unsupported module type");
+                    script.validation_error = Refusal.typeError(.{ .wrong_type = request.type_attribute orelse "" }, env.realm());
                     if (script.validation_error == null) self.failed = true;
                     return;
                 }
@@ -1835,17 +1864,17 @@ fn loadRequestedModules(env: *const Environment, script: *ModuleScript) ?LoadFai
     for (module_requests) |request| {
         // Steps 7.1.2-7.1.3: resolve a module specifier, or TypeError.
         const url = resolveModuleSpecifier(env, request.specifier, script.base_url) orelse
-            return failWith(env, .type_error, "Failed to resolve module specifier");
+            return refuse(env, .{ .unresolved = request.specifier });
 
         // Steps 7.1.4-7.1.5: module type from module request; "module type
         // allowed" admits javascript-or-wasm, css and json in a Window.
         const module_type = moduleTypeFromAttribute(request.type_attribute) orelse {
             env.context_instance.ctx.allocator.free(url);
-            return failWith(env, .type_error, "Unsupported module type");
+            return refuse(env, .{ .wrong_type = request.type_attribute orelse "" });
         };
         if (!env.moduleTypeAllowed(module_type)) {
             env.context_instance.ctx.allocator.free(url);
-            return failWith(env, .type_error, "Unsupported module type");
+            return refuse(env, .{ .wrong_type = request.type_attribute orelse "" });
         }
 
         requests.appendAssumeCapacity(.{ .specifier = request.specifier, .url = url, .module_type = module_type });
@@ -1892,9 +1921,8 @@ const Request = struct {
     module_type: ModuleType,
 };
 
-fn failWith(env: *const Environment, kind: ErrorKind, message: []const u8) LoadFailure {
-    const value = makeError(env, kind, message) orelse return .fetch_failed;
-    return .{ .rethrow = value };
+fn refuse(env: *const Environment, refusal: Refusal) LoadFailure {
+    return .{ .rethrow = refusal.typeError(env.realm()) orelse return .fetch_failed };
 }
 
 /// The graph a Link resolves in, for the host's resolve: the root the walk
