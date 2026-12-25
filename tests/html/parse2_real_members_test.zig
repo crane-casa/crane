@@ -21,6 +21,8 @@ const helper_script =
     \\globalThis.bytesOf = (chunk) => { const bytes = new Uint8Array(chunk.byteLength); chunk.copyTo(bytes); return bytes.join(); };
     \\globalThis.video = (more) => new EncodedVideoChunk({ type: 'key', timestamp: 1, data: new Uint8Array([1, 2, 3]), ...more });
     \\globalThis.audio = (more) => new EncodedAudioChunk({ type: 'key', timestamp: 1, data: new Uint8Array([1, 2, 3]), ...more });
+    \\globalThis.scroller = (style) => { document.body.innerHTML = `<div id=box style="${style}"><p>1</p></div>`; return { box: document.body.firstChild, p: document.querySelector('p') }; };
+    \\globalThis.sourceOf = (subject, axis = 'block') => { const source = new ViewTimeline({ subject, axis }).source; return source === null ? 'null' : source.id || source.localName; };
 ;
 
 const web_codecs = [_]Row{
@@ -106,6 +108,26 @@ const timelines = [_]Row{
     .{ "(() => { const t = new PointerTimeline({ source: document.body, axis: 'inline' }); return (t.source === document.body) + ' ' + t.axis; })()", "true inline" },
 };
 
+/// A view progress timeline's source is what its subject scrolls with, found when it is asked. So in Chrome 159, which has the timeline run (GitHub #277: here
+/// its current time is null); Firefox 162 has it behind a flag.
+const views = [_]Row{
+    .{ "(() => { const s = scroller('overflow: auto'), t = new ViewTimeline({ subject: s.p }); return [t.subject === s.p, t.source === s.box, t.axis, t.currentTime, t instanceof ScrollTimeline].join(' '); })()", "true true block  true" },
+    .{ "(() => { const s = scroller('overflow: hidden'); return new ViewTimeline({ subject: s.p, axis: 'y' }).axis + ' ' + sourceOf(s.p); })()", "y box" },
+    .{ "(() => { const s = scroller('overflow: clip'); return sourceOf(s.p) + ' ' + sourceOf(s.box) + ' ' + sourceOf(document.body) + ' ' + sourceOf(document.documentElement); })()", "html html html html" },
+    .{ "(() => { const s = scroller('overflow-x: clip; overflow-y: hidden'); return ['x', 'inline', 'y', 'block'].map((axis) => sourceOf(s.p, axis)).join(' '); })()", "html html box box" },
+    .{ "(() => { const s = scroller('overflow-x: clip; overflow-y: hidden; writing-mode: vertical-rl'); return ['x', 'inline', 'y', 'block'].map((axis) => sourceOf(s.p, axis)).join(' '); })()", "html box box html" },
+    // What it moves with, and not only what is around it.
+    .{ "(() => { const s = scroller('overflow: auto'); s.p.style.position = 'absolute'; return sourceOf(s.p); })()", "html" },
+    // One without a box has none, until it has a box.
+    .{ "(() => { const s = scroller('overflow: auto'); return sourceOf(document.createElement('p')); })()", "null" },
+    .{ "(() => { const s = scroller('overflow: auto'), t = new ViewTimeline({ subject: s.p }), seen = []; s.box.style.display = 'none'; seen.push(t.source); s.box.style.display = ''; seen.push(t.source.id); document.body.append(s.p); seen.push(t.source.localName); return seen.join(); })()", ",box,html" },
+    .{ "(() => { const p = document.createElement('p'); return ['auto', '10px', '10px 20%', 'auto 5px', '1em', 'calc(1px + 1%)', '-5px'].map((inset) => new ViewTimeline({ subject: p, inset }).axis).join(); })()", "block,block,block,block,block,block,block" },
+    .{ "(() => { const p = document.createElement('p'); return [[CSS.px(5)], [CSS.px(5), CSS.percent(5)], [new CSSKeywordValue('auto')], [new CSSKeywordValue('AUTO'), CSS.em(1)]].map((inset) => new ViewTimeline({ subject: p, inset }).axis).join(); })()", "block,block,block,block" },
+    .{ "new ViewTimeline({ subject: document.body, inset: 'none' })", "TypeError: Failed to construct 'ViewTimeline': An inset is one or two of 'auto', a length and a percentage." },
+    .{ "['', '10px 10px 10px', '10', '10deg', [], [CSS.px(5), CSS.px(5), CSS.px(5)], [new CSSKeywordValue('none')], [CSS.deg(5)], [CSS.number(5)]].map((inset) => { try { new ViewTimeline({ subject: document.body, inset }); return 'made'; } catch (e) { return e.name; } }).join()", "TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError" },
+    .{ "new ViewTimeline({ axis: 'x' })", "TypeError: Failed to construct 'ViewTimeline': The member 'subject' of ViewTimelineOptions is required." },
+};
+
 const bluetooth = [_]Row{
     .{ "(() => { const f = new BluetoothLEScanFilter({ name: 'a', namePrefix: '' }); return f.name + '|' + f.namePrefix; })()", "a|" },
     .{ "new BluetoothLEScanFilter({ namePrefix: 'b' }).name", "null" },
@@ -150,6 +172,10 @@ fn timelinesOfScrollAndPointer() !void {
     try expectRows(&timelines);
 }
 
+fn timelinesOfAView() !void {
+    try expectRows(&views);
+}
+
 fn bluetoothFilter() !void {
     try expectRows(&bluetooth);
 }
@@ -168,6 +194,10 @@ test "parse2_real_members: an error of WebTransport has what it was made with" {
 
 test "parse2_real_members: the timeline of a scroll or a pointer has a source and an axis" {
     try helpers.onFreshThread(timelinesOfScrollAndPointer);
+}
+
+test "parse2_real_members: the timeline of a view has a subject, and what that scrolls with" {
+    try helpers.onFreshThread(timelinesOfAView);
 }
 
 test "parse2_real_members: a Bluetooth scan's filter has the names it was made with" {
