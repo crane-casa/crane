@@ -3882,6 +3882,8 @@ pub fn convertNodesIntoNode(nodes: anytype, document: *runtime.Instance) !*runti
     // Step 3: "Let fragment be a new DocumentFragment node whose node document
     // is document."
     const fragment = try interfaces.Document.call_createDocumentFragment(document);
+    // (A node that may not be in it, or that a handler of a frame gave another place as it left its old one.)
+    errdefer dropConvertedNode(fragment, nodes.len);
 
     // Step 4: "For each node of nodes: append node to fragment."
     for (nodes) |item| try appendNode(try nodeOrText(item, document), fragment);
