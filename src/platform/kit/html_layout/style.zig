@@ -46,9 +46,8 @@ pub fn resolveOr(style: *const LayoutStyle, length: LayoutLength, basis: ?f64, f
     return resolve(style, length, basis) orelse fallback;
 }
 
-/// Whether one of the sizes of a box of `style` is `stretch`: it is as large as the box's margin
-/// box has to be to fill what it is in (CSS Sizing 3 4.2), which its layout says (block.zig
-/// `Stretched`).
+/// Whether one of the sizes of a box of `style` is `stretch`: as large as makes the box's margin
+/// box fill what it is in (CSS Sizing 3 4.2), which its layout says (block.zig `stretchedStyle`).
 pub fn stretches(style: *const LayoutStyle) bool {
     return style.width.kind == .stretch or style.min_width.kind == .stretch or style.max_width.kind == .stretch or stretchesDown(style);
 }
