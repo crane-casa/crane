@@ -245,7 +245,7 @@ The protection asks for no approving review (`required_approving_review_count: 0
 
 ## Patch releases
 
-**There are no patch releases for now** (the user, 2026-12-16 10:10 AM ET: "until I say differently I don't want us to do patch releases of versions ... we're going to focus on the next version for bug fixes rather than intermediate patch releases"). A bug found in a released version, crashes included, is fixed on main and ships in the next minor version; its issue goes in that version's milestone, never an `X.Y.N` one. The steps below stay for when patch releases resume; each release then opens the milestone of its first patch (`gh api "$R/milestones" -f title=X.Y.1 -f description="Patch releases of X.Y, from the X.Y branch"`).
+**There are no patch releases for now** (the user, 2026-12-16 10:10 AM ET: "until I say differently I don't want us to do patch releases of versions ... we're going to focus on the next version for bug fixes rather than intermediate patch releases"). A bug found in a released version, crashes included, is fixed on main and ships in the next minor version; its issue goes in that version's milestone, never an `X.Y.N` one. The steps below stay for when patch releases resume.
 
 1. Cherry-pick each fix from main onto `X.Y` (`git cherry-pick -x <commit>`), as a pull request into the protected branch; nothing new, nothing that changes a dependency pin unless that is the fix.
 2. In the same branch, bump build.zig.zon to `X.Y.N` - the one edit.
