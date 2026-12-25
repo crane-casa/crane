@@ -34,7 +34,9 @@ fn check() !void {
     defer engine.destroyAgent(agent);
     const realm = try engine.createWindowRealm(&.{ .agent_cluster_cross_origin_isolated = true, .agent = agent, .allocator = std.testing.allocator, .from_snapshot = false, .timer = null, .origin = "https://bf1.test", .create_global_object = createGlobal });
     defer engine.destroyWindowRealm(realm, .global_detached);
-    try reject(realm);
+    // Twice: what the agent keeps of a call for the next one is made by the second at the latest. (The name of a property that is read
+    // again is a handle from then on: v8_wrapper.cpp, propertyKey.)
+    for (0..2) |_| try reject(realm);
     const isolate: *ffi.Isolate = @ptrCast(agent);
     const before = ffi.v8_Isolate_GetGlobalHandleBytes(isolate);
     for (0..64) |_| try reject(realm);
