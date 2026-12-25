@@ -18,9 +18,9 @@
 //! AT REST. What a page's last tasks dropped is less than `most_grown`, and when no task comes any more it would stay for as long as the
 //! page is open. Before its young collections came in time every page had full ones, and V8's memory reducer comes behind those for the
 //! rest; nothing of V8's does behind a young one (16.0.141.32 src/heap/memory-reducer.cc, NotifyMarkCompact). So the event loop, which asks
-//! how long it may wait when it has nothing to do, is told to come back `rest_ns` later, and when the agent's objects still hold what they
-//! held then, one runs for whatever there is, if that is not too little to look at (`least_at_rest`). A page that had dropped its nodes in
-//! tasks of 200,000 held 20 MB at rest without this, and 15 when every collection was a full one.
+//! how long it may wait when it has nothing to do, is told to come back `rest_ns` later. When the agent's objects still hold what they held
+//! then, and no collection came between, one runs for whatever there is, if that is not too little to look at (`least_at_rest`). A page
+//! that had dropped its nodes in tasks of 200,000 held 20 MB at rest without this, and 15 when every collection was a full one.
 //!
 //! The loop is woken for what there is once, and not again whatever a collection left of it: a page at rest costs no wake-up. What ends
 //! a rest is objects and not time: a page whose timer makes nothing every 50 ms has rested after 100 as any other. One whose timer makes a
@@ -101,11 +101,19 @@ pub const Pace = struct {
     /// The one that was asked for: which collection it was, what the agent's nodes held when it began, how much its objects had grown since
     /// the one before, and how much of those that are no nodes it found dead.
     last: Asked = .{ .collection = 0, .nodes = 0, .grown = 0, .others_died = 0 },
-    /// The event loop has had nothing to do since the agent's objects had grown by `rest.grown`.
+    /// The event loop has had nothing to do since the agent's objects were what `rest.objects` says.
     rest: Rest = .{},
 
-    pub const Rest = struct {
+    /// What an agent's objects are, as far as that says whether it works.
+    pub const Objects = struct {
+        /// By how much they have grown since the last collection.
         grown: usize = 0,
+        /// Which one that was: a page that does the same again and again has grown by as much again behind the next.
+        collection: u32 = 0,
+    };
+
+    pub const Rest = struct {
+        objects: Objects = .{},
         /// When the agent will have rested, by the monotonic clock; 0 when it does not rest, and `over` when it was looked at.
         due: u64 = 0,
         /// What is looked at then: its young objects, or all.
@@ -152,24 +160,24 @@ pub const Pace = struct {
         return self.state == .open;
     }
 
-    /// The event loop has nothing to do at `now`. The agent's objects have grown by `grown`, and its young collections have dropped `dropped`
-    /// of them since the last full one: how long from here it may wait until that is looked at. Null: for as long as it likes. Not at the
-    /// young ones alone where the last young collections found little dead.
-    pub fn untilRest(self: *Pace, grown: usize, dropped: u64, now: u64) ?u64 {
-        const young = grown >= least_at_rest and self.state == .open;
+    /// The event loop has nothing to do at `now`. The agent's objects are `objects`, and its young collections have dropped `dropped` of them
+    /// since the last full one: how long from here it may wait until that is looked at. Null: for as long as it likes. Not at the young ones
+    /// alone where the last young collections found little dead.
+    pub fn untilRest(self: *Pace, objects: Objects, dropped: u64, now: u64) ?u64 {
+        const young = objects.grown >= least_at_rest and self.state == .open;
         if (!young and dropped < much_dropped) {
             self.rest = .{};
             return null;
         }
-        if (self.rest.due == 0 or self.rest.grown != grown or (self.rest.what == .young) != young) {
-            self.rest = .{ .grown = grown, .due = now + if (young) rest_ns else long_rest_ns, .what = if (young) .young else .all };
+        if (self.rest.due == 0 or !std.meta.eql(self.rest.objects, objects) or (self.rest.what == .young) != young) {
+            self.rest = .{ .objects = objects, .due = now + if (young) rest_ns else long_rest_ns, .what = if (young) .young else .all };
         }
         return if (self.rest.due == Rest.over) null else self.rest.due -| now;
     }
 
-    /// Whether the agent, whose objects have grown by `grown`, has rested at `now`.
-    pub fn hasRested(self: *const Pace, grown: usize, now: u64) bool {
-        return self.rest.due != 0 and self.rest.due != Rest.over and self.rest.grown == grown and now >= self.rest.due;
+    /// Whether the agent, whose objects are `objects`, has rested at `now`.
+    pub fn hasRested(self: *const Pace, objects: Objects, now: u64) bool {
+        return self.rest.due != 0 and self.rest.due != Rest.over and std.meta.eql(self.rest.objects, objects) and now >= self.rest.due;
     }
 
     /// It was looked at. Whatever came of that, the loop is not woken for the same again.
@@ -199,10 +207,10 @@ pub inline fn betweenTasks(isolate: *ffi.Isolate) void {
 noinline fn collectsAtRest(isolate: *ffi.Isolate, storage: *isolate_templates.IsolateTemplates, nodes: usize) bool {
     const pace = &storage.young_pace;
     const now = platform.monotonicNow().ns;
-    const grown = nodes + ffi.v8_Isolate_YoungInstanceBytes(isolate);
-    if (!pace.hasRested(grown, now)) {
+    const objects = objectsOf(isolate, nodes);
+    if (!pace.hasRested(objects, now)) {
         // It works again, and the turns from here ask no more.
-        if (pace.rest.grown != grown) pace.rest = .{};
+        if (!std.meta.eql(pace.rest.objects, objects)) pace.rest = .{};
         return false;
     }
     // A loop that turns inside a task has script beneath it, and no collection may come: the loop asks again meanwhile.
@@ -228,8 +236,13 @@ noinline fn collectsAtRest(isolate: *ffi.Isolate, storage: *isolate_templates.Is
 /// something to look at then (`Pace.untilRest`). Null: for nothing of that.
 pub fn untilRest(isolate: *ffi.Isolate) ?u64 {
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
-    const grown = (if (storage.external_memory) |memory| memory.grown() else 0) + ffi.v8_Isolate_YoungInstanceBytes(isolate);
+    const objects = objectsOf(isolate, if (storage.external_memory) |memory| memory.grown() else 0);
     const dropped = ffi.v8_Isolate_DroppedSinceFull(isolate);
     // (No clock is read for a page that makes nothing.)
-    return storage.young_pace.untilRest(grown, dropped, if (grown < least_at_rest and dropped < much_dropped) 0 else platform.monotonicNow().ns);
+    return storage.young_pace.untilRest(objects, dropped, if (objects.grown < least_at_rest and dropped < much_dropped) 0 else platform.monotonicNow().ns);
+}
+
+/// `nodes`: what of it the agent's nodes hold.
+fn objectsOf(isolate: *ffi.Isolate, nodes: usize) Pace.Objects {
+    return .{ .grown = nodes + ffi.v8_Isolate_YoungInstanceBytes(isolate), .collection = ffi.v8_Isolate_CollectionSerial(isolate) };
 }
