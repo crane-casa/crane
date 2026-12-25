@@ -111,7 +111,8 @@ test "the settle's steps leave no extended-lifetime timer of a shared worker who
 
     const opened = try browser.evaluateScript("window.open('http://swsettle.test/ext.html', '_blank', 'noopener')");
     opened.release();
-    const bc = try waitInPopup(browser, "location.pathname === '/ext.html' && answered === true");
+    // (The document is there before its script has run, which makes `answered`: GitHub #1451.)
+    const bc = try waitInPopup(browser, "location.pathname === '/ext.html' && globalThis.answered === true");
     // Its page is kept: the worker's only owner is not fully active, and its
     // suspension waits for the extended lifetime timeout.
     const left = try evaluateIn(activeRealm(bc).?, "location.href = '/b.html'");

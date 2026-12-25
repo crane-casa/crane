@@ -243,8 +243,9 @@ test "an inline classic script block is a classic-script script at character 0, 
     defer browser.deinit();
     try browser.navigateWithOptions(page_url, .window, .{ .skip_load = true });
     const context = browser.current_context orelse return error.NoPage;
-    try context.loadHTML("<!doctype html>" ++ busy_script ++ "<script>busy(60); done = true;</script>", .{ .base_url = page_url });
-    while (!try truthy(browser, "done")) try loop_settle.settle(browser);
+    // One block alone: a machine that does not run the test for 5 ms lists any other too (GitHub #1451).
+    try context.loadHTML("<!doctype html><script>for (const t = performance.now(); performance.now() - t < 60;) {} globalThis.done = true;</script>", .{ .base_url = page_url });
+    while (!try truthy(browser, "globalThis.done")) try loop_settle.settle(browser);
     try loop_settle.settle(browser);
     const document = try platformObject(browser, "document");
 
