@@ -16,10 +16,12 @@
 //! What a second is worth in memory it leaves to whoever ships: that is the 80,
 //! and for a page that makes much at a time the 4, which it comes to at once.
 //!
-//! V8 15.7 multiplied what lives by a factor of the two speeds, and for a heap
-//! of the size that Crane allows an agent (memory_limit.zig) by no more than
-//! 1.75 (heap-controller.cc MaxGrowingFactor: 4 is for heaps of 2 GB and more).
-//! So a page that keeps much of what it makes held twice the memory on 16.0.
+//! V8 15.7 multiplied what lives by a factor of the two speeds, whose most came
+//! from how large the heap may ever be (heap-controller.cc MaxGrowingFactor):
+//! 1.75 for the 1,400 MB of a process's first agent, 1.3 for the 300 that a
+//! later one begins with (memory_limit.zig), and 4 from 2 GB on. In 16.0 it is
+//! 4 for every heap. So a page that keeps much of what it makes held twice the
+//! memory.
 //!
 //!     zig build ... -Dv8-heap-growth-ceiling=<percent>
 //!
