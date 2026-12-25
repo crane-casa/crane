@@ -176,11 +176,16 @@ fn measureText(svg: *runtime.Instance, style: *const platform.LayoutStyle, text:
     }
 }
 
+/// Hands SVG's conditions the languages of the user, once, at process start.
+pub fn installHooks() void {
+    dom.svg_conditions.install(&prefersLanguage);
+}
+
 /// SVG 2 5.6.5, "to evaluate the systemLanguage attribute", steps 4 to 6 for
 /// one of its tags (dom.svg_conditions): "if tag is an ASCII case-insensitive match for user-lang",
 /// or "if user-lang is an ASCII case-insensitive prefix of tag and the code
 /// point in tag immediately following the prefix is U+002D HYPHEN-MINUS".
-pub fn prefersLanguage(element: *runtime.Instance, tag: []const u8) bool {
+fn prefersLanguage(element: *runtime.Instance, tag: []const u8) bool {
     const allocator = element.ctx.allocator;
     var list = languages: {
         if (navigator_reports.tabOverrides(element.ctx)) |overrides| {

@@ -210,6 +210,7 @@ fn installHooks() void {
     @import("mixins").process_hooks.install();
     @import("Context.zig").installHooks();
     @import("html").platform_state.installHooks();
+    @import("html").layout_reads.installHooks();
     @import("html").user_agent_override.installHooks();
     // Fetch's opaque-response-safelist check parses with the agent's engine
     // (fetch.algorithms.orb, step 15): src/dom hands it to each agent's
