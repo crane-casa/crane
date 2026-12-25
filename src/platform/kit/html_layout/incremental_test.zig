@@ -2833,6 +2833,35 @@ test "a foreignObject is no size container, whatever its style says: while a pse
     try testing.expectEqual(@as(f64, 100), (try f.rect(before)).width);
 }
 
+test "a foreignObject that had a box elsewhere for a while, and is in its drawing again, is made again there (GitHub #1117)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    f.tree.draws = true;
+    _, const body = try test_tree.page(&f.tree);
+    const drawing = try f.tree.element(body, "svg", test_tree.block());
+    f.tree.at(drawing).namespace = .svg;
+    const shown = try f.tree.element(drawing, "foreignObject", test_tree.block());
+    f.tree.at(shown).foreign = .{ .width = 100, .height = 50, .matrix = .{ .a = 1, .b = 0, .c = 0, .d = 1, .e = 0, .f = 0 } };
+    const holder = try f.tree.element(body, "div", test_tree.block());
+    const group = try f.tree.element(holder, "g", test_tree.block());
+    const passes = try f.tree.element(group, "g", test_tree.block());
+    try f.start();
+    // It goes into an element that has no box any more, in one that comes to the drawing: it has a box where that one was, until its leaving is read.
+    f.tree.remove(shown);
+    try f.tree.insertBefore(passes, shown, 0);
+    f.tree.remove(group);
+    try f.tree.insertBefore(drawing, group, 0);
+    f.tree.at(passes).style = test_tree.contents();
+    f.restyled(passes);
+    f.removed(drawing, shown);
+    f.inserted(passes, shown);
+    f.removed(holder, group);
+    f.inserted(drawing, group);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 100), (try f.rect(shown)).width);
+    try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
+}
+
 test "a foreignObject that left its drawing and came back has another box there: what was said of what is in it while it was elsewhere was said of no box (GitHub #1366, #1117)" {
     var f = try Fixture.init();
     defer f.deinit();
