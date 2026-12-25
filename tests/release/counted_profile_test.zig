@@ -89,3 +89,15 @@ test "a program that is optimized with a profile computes what it did, and its c
     try testing.expectEqualStrings("", refused.stdout);
     try testing.expect(std.mem.indexOf(u8, refused.stderr, "index out of bounds: index 1000, len 1000") != null);
 }
+
+test "a library's C code calls a function that the program hides, and hands over its arguments as it knows them" {
+    if (program.len == 0) return error.SkipZigTest;
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const ran = try std.process.run(arena, testing.io, .{ .argv = &.{ program, "library" } });
+    try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, ran.term);
+    var sum: u64 = 0;
+    for (0..1000) |i| sum += i * (i % 3);
+    try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "{d} 999\n", .{sum}), ran.stdout);
+}
