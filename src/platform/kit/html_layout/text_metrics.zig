@@ -73,6 +73,17 @@ pub const Face = struct {
     }
 };
 
+/// The families that `Font.characterWidths` counts zeros for: each asked of Chrome 160.
+/// (It goes by the capitals of the name too, and pages write these as they are.)
+const without_average: std.StaticStringMap(void) = .initComptime(.{
+    .{"helvetica"},           .{"times"},          .{"courier"},        .{"lucida grande"}, .{"geneva"},
+    .{"monaco"},              .{"gill sans"},      .{"symbol"},         .{"hoefler text"},  .{"osaka"},
+    .{"american typewriter"}, .{"cochin"},         .{"chalkboard"},     .{"marker felt"},   .{"arial hebrew"},
+    .{"corsiva hebrew"},      .{"raanana"},        .{"new peninim mt"}, .{"euphemia ucas"}, .{"inaimathi"},
+    .{"mshtakan"},            .{"hei"},            .{"kai"},            .{"stheiti"},       .{"applegothic"},
+    .{"applemyungjo"},        .{"apple ligothic"}, .{"apple lisung"},   .{"apple symbols"}, .{"apple braille"},
+});
+
 /// A face at a size: what a run is measured with.
 pub const Font = struct {
     face: *const Face,
@@ -111,14 +122,22 @@ pub const Font = struct {
         return self.ascent() + self.descent() + gap;
     }
 
-    /// An average character's advance and the widest one's, in whole px as Blink
-    /// has them (GetAvgCharWidth, SimpleFontData::MaxCharWidth).
-    pub fn averageAdvance(self: Font) f64 {
-        return @round(@as(f64, @floatFromInt(self.face.average)) * self.size / units_per_em);
+    /// How wide an average character is, in whole px where that is more, and the
+    /// widest one, in whole px: what a text field and a text area are as wide as, as
+    /// Chrome 160 answers. In `style` the list may begin with the name of a font whose
+    /// files on a Mac do not say the first: it is a zero's advance then, and nothing is
+    /// known of the widest, whatever font the list comes to (LayoutTextControl::
+    /// HasValidAvgCharWidth; so does WebKit).
+    pub fn characterWidths(self: Font, style: *const platform.LayoutStyle) [2]f64 {
+        var names = std.mem.splitScalar(u8, style.family(), ',');
+        if (without_average.has(names.first())) return .{ self.ofFace(self.face.advances['0' - 0x20]), 0 };
+        const exact = self.ofFace(self.face.average);
+        return .{ @max(exact, @round(exact)), @round(self.ofFace(self.face.widest)) };
     }
 
-    pub fn widestAdvance(self: Font) f64 {
-        return @round(@as(f64, @floatFromInt(self.face.widest)) * self.size / units_per_em);
+    /// `units` of the face at the size that FreeType gives it, in 64ths of a px: 13.3333 px is 13.328.
+    fn ofFace(self: Font, units: u16) f64 {
+        return @as(f64, @floatFromInt(units)) * (@floor(self.size * 64) / 64) / units_per_em;
     }
 
     /// The advance of one code point, before letter- and word-spacing.

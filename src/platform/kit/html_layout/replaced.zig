@@ -7,7 +7,7 @@
 //! text_metrics.zig has; the rules for them are Blink's (read, no code taken).
 //! A text field is as wide as `size` average characters, and what its widest
 //! one is wider than that (LayoutTextControlSingleLine::
-//! PreferredContentLogicalWidth), a textarea as `cols` characters and a 15 px
+//! PreferredContentLogicalWidth), a textarea as `cols` of them and a 15 px
 //! scrollbar, `rows` lines high. A field for a date or a time is as wide as
 //! what it says in English and the button of its picker. A drop-down box is as
 //! wide as its widest option's label, 4 px before it and 16 for the arrow, and
@@ -286,7 +286,10 @@ pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSi
         .frame => sized(0, 0),
         .audio => sized(300, 54),
         // HTML 15.5.3, "converting a character width to pixels".
-        .text_input => sized(natural.width * font.averageAdvance() + @max(0, font.widestAdvance() - font.averageAdvance()), field_line),
+        .text_input => blk: {
+            const average, const widest = font.characterWidths(box.style);
+            break :blk sized(@ceil(natural.width * average + @max(0, widest - average)), field_line);
+        },
         .date_input => blk: {
             const field = date_fields.all[@trunc(natural.width)];
             break :blk sized(field.characters * font.advance('0') + field.beside, @max(field_line + 2, field.least_height));
@@ -296,7 +299,7 @@ pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSi
             const over, const under = fileLine(box.style, font);
             break :blk sized(@ceil(34 * font.advance('0')), over + under);
         },
-        .textarea => sized(@ceil(natural.width * font.advance('0')) + scrollbar, natural.height * line),
+        .textarea => sized(@ceil(natural.width * font.characterWidths(box.style)[0]) + scrollbar, natural.height * line),
         // (`labels` has its width.)
         .select => if (isListBox(natural)) blk: {
             // CSS Sizing of a row: Blink's `option { min-block-size: 1.2em; padding: 0 2px 1px }`.
