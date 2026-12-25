@@ -193,7 +193,7 @@ fn configHeader(b: *std.Build, target: std.Target) []const u8 {
         \\#define HAVE_UNISTD_H 1
         \\#define TRIM_DSP_FUNCTIONS 1
         \\#if ARCH_AARCH64
-        \\#define AS_ARCH_LEVEL armv8.6-a+crc
+        \\#define AS_ARCH_LEVEL armv{[arm_level]s}
         \\#define PIC 3
         \\#endif
         \\#if {[darwin]d}
@@ -203,7 +203,7 @@ fn configHeader(b: *std.Build, target: std.Target) []const u8 {
         \\#include "codec_memory.h"
         \\#endif
         \\
-    , .{ .x86 = x86, .arm = arm, .vectors = x86 | arm, .linux = linux, .linux_arm = linux & arm, .darwin = darwin });
+    , .{ .x86 = x86, .arm = arm, .arm_level = "8.6-a+crc", .vectors = x86 | arm, .linux = linux, .linux_arm = linux & arm, .darwin = darwin });
 }
 
 /// Compiled once.
