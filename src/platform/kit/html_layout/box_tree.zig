@@ -747,8 +747,9 @@ pub const Tree = struct {
     positioned: std.AutoArrayHashMapUnmanaged(Index, Static) = .empty,
     /// Every box of a sticky element (sticky.zig).
     sticky: std.AutoArrayHashMapUnmanaged(Index, void) = .empty,
-    /// Every box that `isDrawing`, and whether one ever had a box in it.
-    drawings: std.AutoArrayHashMapUnmanaged(Index, void) = .empty,
+    /// Every box that `isDrawing`, and whether all that is in it is made again when it is read next (incremental.zig `readDrawings`). And whether one ever
+    /// had a box in it.
+    drawings: std.AutoArrayHashMapUnmanaged(Index, bool) = .empty,
     has_foreign: bool = false,
     styles: StyleStore = .{},
     /// What is known of the flex items (`itemOf`), and the places in it that are
@@ -2007,7 +2008,7 @@ pub const Builder = struct {
             if (replaced != .svg) return index;
         }
         if (replaced == .svg or role == .drawing) {
-            try self.tree.drawings.put(self.allocator, index, {});
+            try self.tree.drawings.put(self.allocator, index, false);
             if (!self.tree.skips(style)) inside.* = .foreign;
             return index;
         }
