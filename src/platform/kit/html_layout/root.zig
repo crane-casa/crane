@@ -1472,6 +1472,7 @@ test {
     _ = @import("inv1_pass_hooks_test.zig");
     _ = @import("lazy635_oom_pass_test.zig");
     _ = @import("flex_test.zig");
+    _ = @import("grid_test.zig");
     _ = @import("frames.zig");
     _ = @import("ratio_test.zig");
     _ = @import("floats_test.zig");

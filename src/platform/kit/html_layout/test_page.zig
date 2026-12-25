@@ -8,6 +8,7 @@ const std = @import("std");
 const platform = @import("platform");
 const root = @import("root.zig");
 const test_tree = @import("test_tree.zig");
+const test_grid = @import("test_grid.zig");
 
 const testing = std.testing;
 const Allocator = std.mem.Allocator;
@@ -61,6 +62,8 @@ pub const Page = struct {
     host: u64,
     /// The elements with a name, in the document's order.
     names: std.ArrayList(Named) = .empty,
+    /// The grids that its styles say, and the places in them.
+    grids: std.heap.ArenaAllocator = .init(testing.allocator),
 
     const Named = struct { name: []const u8, node: u64 };
 
@@ -73,7 +76,7 @@ pub const Page = struct {
         own.position = .relative;
         own.width = LayoutLength.fixed(400);
         own.line_height = .{ .kind = .number, .value = 1 };
-        try Style.read(&own, around, &page.tree.at(body).style);
+        try Style.read(page.grids.allocator(), &own, around, &page.tree.at(body).style);
         page.host = try page.tree.element(body, "div", own);
         var reader: Reader = .{ .page = &page, .text = html };
         try reader.children(page.host);
@@ -85,6 +88,7 @@ pub const Page = struct {
         self.layout.deinit();
         self.tree.deinit();
         self.names.deinit(testing.allocator);
+        self.grids.deinit();
     }
 
     pub fn node(self: *const Page, name: []const u8) u64 {
@@ -197,7 +201,11 @@ const Reader = struct {
             attributes = attributes[@min(attributes.len, to + 1)..];
             if (std.mem.eql(u8, key, "style")) declared = value else if (std.mem.eql(u8, key, "t")) named = value else try tree.setAttribute(created, key, value);
         }
-        try Style.read(&style, declared, &around);
+        // Its box is in that of the nearest one that has any.
+        var up = parent;
+        while (tree.at(up).style.display.box == .contents) up = tree.at(up).parent;
+        const container = tree.at(up).style;
+        try Style.read(self.page.grids.allocator(), &style, declared, &container);
         tree.at(created).style = style;
         if (named.len != 0) try self.page.names.append(testing.allocator, .{ .name = named, .node = created });
         if (of(&void_elements, name)) return;
@@ -229,13 +237,14 @@ const Reader = struct {
 
 /// A `style` attribute into a LayoutStyle.
 pub const Style = struct {
-    pub fn read(out: *LayoutStyle, declarations: []const u8, around: *const LayoutStyle) !void {
+    /// `around`: the style of the box that its own is in. A grid goes to `grids`.
+    pub fn read(grids: std.mem.Allocator, out: *LayoutStyle, declarations: []const u8, around: *const LayoutStyle) !void {
         var each = std.mem.splitScalar(u8, declarations, ';');
         while (each.next()) |declaration| {
             const text = std.mem.trim(u8, declaration, " \n");
             if (text.len == 0) continue;
             const colon = std.mem.indexOfScalar(u8, text, ':') orelse return error.NoColon;
-            declare(out, text[0..colon], std.mem.trim(u8, text[colon + 1 ..], " ")) catch |err| {
+            declare(grids, out, text[0..colon], std.mem.trim(u8, text[colon + 1 ..], " ")) catch |err| {
                 std.debug.print("a page's style says {s}\n", .{text});
                 return err;
             };
@@ -262,8 +271,9 @@ pub const Style = struct {
 
     const sides = [_][]const u8{ "top", "right", "bottom", "left" };
 
-    fn declare(out: *LayoutStyle, name: []const u8, value: []const u8) !void {
+    fn declare(grids: std.mem.Allocator, out: *LayoutStyle, name: []const u8, value: []const u8) !void {
         const eql = std.mem.eql;
+        if (std.mem.startsWith(u8, name, "grid-") and try test_grid.declare(grids, out, name, value)) return;
         inline for (.{ "width", "height", "min-width", "min-height", "max-width", "max-height", "flex-basis", "column-gap", "row-gap" }) |known| {
             if (eql(u8, name, known)) {
                 @field(out, field(known)) = try length(value);
@@ -296,6 +306,10 @@ pub const Style = struct {
         } else if (eql(u8, name, "contain")) {
             out.size_containment = if (eql(u8, value, "size")) .size else if (eql(u8, value, "inline-size")) .inline_size else return error.UnknownValue;
             out.contained = true;
+        } else if (eql(u8, name, "transform")) {
+            // (One that moves nothing: what is positioned in the box is held by it.)
+            if (!eql(u8, value, "translate(0,0)")) return error.UnknownValue;
+            out.holds = .transformable;
         } else if (eql(u8, name, "contain-intrinsic-width")) out.contain_intrinsic_width = try pixels(value) else if (eql(u8, name, "contain-intrinsic-height")) out.contain_intrinsic_height = try pixels(value) else if (eql(u8, name, "aspect-ratio")) {
             var numbers = std.mem.splitScalar(u8, value, '/');
             out.aspect_ratio_auto = false;
@@ -336,7 +350,7 @@ pub const Style = struct {
                     numbers += 1;
                 } else |_| out.flex_basis = try length(word);
             }
-        } else inline for (.{ "align-content", "align-items", "align-self", "justify-content" }) |known| {
+        } else inline for (.{ "align-content", "align-items", "align-self", "justify-content", "justify-items", "justify-self" }) |known| {
             if (eql(u8, name, known)) {
                 @field(out, field(known)) = try alignment(value);
                 return;
@@ -347,7 +361,9 @@ pub const Style = struct {
     fn alignment(value: []const u8) !LayoutAlign {
         if (std.mem.eql(u8, value, "last baseline")) return .{ .position = .last_baseline };
         const safe = std.mem.startsWith(u8, value, "safe ");
-        return .{ .position = try keyword(LayoutAlign.Position, if (safe) value["safe ".len..] else value), .safe = safe };
+        const unsafe = std.mem.startsWith(u8, value, "unsafe ");
+        const own = if (safe) value["safe ".len..] else if (unsafe) value["unsafe ".len..] else value;
+        return .{ .position = try keyword(LayoutAlign.Position, own), .safe = safe, .unsafe = unsafe };
     }
 
     fn display(value: []const u8) !platform.LayoutDisplay {
@@ -411,7 +427,7 @@ pub const Style = struct {
         for (out, from) |*side, i| side.* = given[i];
     }
 
-    fn length(value: []const u8) !LayoutLength {
+    pub fn length(value: []const u8) !LayoutLength {
         const Entry = struct { []const u8, LayoutLength.Kind };
         const known = [_]Entry{
             .{ "auto", .auto },               .{ "none", .none },               .{ "min-content", .min_content },
