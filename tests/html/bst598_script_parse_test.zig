@@ -209,7 +209,7 @@ test "the errors of a large script are those of a small one, at their places" {
             const text = try libraryThen(size, case.end);
             defer testing.allocator.free(text);
             count.* = std.mem.count(u8, text, "\n");
-            const routes = [_]http.Route{.{ .path = "/script.js", .body = text }};
+            const routes = [_]http.Route{.{ .path = "/script.js", .body = text, .content_type = "text/javascript; charset=utf-8" }};
             const page = try Page.open(testing.allocator, &routes, listening ++ "<script src='/script.js'></script>");
             defer page.close();
             try loop_settle.settle(page.browser);
