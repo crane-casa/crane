@@ -2245,6 +2245,7 @@ pub fn get_disableRemotePlayback(instance: *runtime.Instance) anyerror!bool {
     return error.NotImplemented;
 }
 
+// not yet: #272
 pub fn get_mediaKeys(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

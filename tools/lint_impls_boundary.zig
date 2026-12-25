@@ -830,18 +830,52 @@ fn saysWhy(text: []const u8, line: u32) bool {
 //     // spec: "The specified getter steps are to return true" (DOM 4.9.2).
 //     // not yet: #41
 //
-// the second with the open issue that brings the member. A constructor that
-// takes no argument is none of these: that there is an object is all of it.
+// the second with the open issue that brings the member, one of those in
+// tools/not_yet_issues.txt [ruling parse2-119]: an issue that is closed leaves
+// the list, and what still names it fails here. A constructor that takes no
+// argument is none of these: that there is an object is all of it.
 
 const spec_marker = "spec: ";
 const not_yet_marker = "not yet: #";
+const issues_path = "tools/not_yet_issues.txt";
 
 /// A member whose function only answers, with no word why: the line of its
 /// `fn`, its name, and the answer, "" for none.
 pub const Unexplained = struct { line: u32, name: []const u8, answer: []const u8 };
 
+/// The issues that a member may wait for: one a line, its number and then its
+/// title, and how many members name each.
+pub const Issues = struct {
+    named: std.AutoArrayHashMapUnmanaged(u32, u32) = .empty,
+
+    pub fn parse(gpa: std.mem.Allocator, text: []const u8) !Issues {
+        var out: Issues = .{};
+        errdefer out.named.deinit(gpa);
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |raw| {
+            const line = std.mem.trim(u8, raw, " \t\r");
+            if (line.len == 0 or line[0] == '#') continue;
+            const number = line[0 .. std.mem.indexOfScalar(u8, line, ' ') orelse return error.IssueWithoutTitle];
+            const entry = try out.named.getOrPut(gpa, try std.fmt.parseInt(u32, number, 10));
+            if (entry.found_existing) return error.IssueTwice;
+            entry.value_ptr.* = 0;
+        }
+        return out;
+    }
+
+    /// Whether `said`, what stands behind the marker, begins with the number of
+    /// one of them.
+    fn takes(self: *Issues, said: []const u8) bool {
+        var end: usize = 0;
+        while (end < said.len and std.ascii.isDigit(said[end])) end += 1;
+        const count = self.named.getPtr(std.fmt.parseInt(u32, said[0..end], 10) catch return false) orelse return false;
+        count.* += 1;
+        return true;
+    }
+};
+
 /// Every such member of `text`, an impl's file.
-pub fn unexplainedAnswers(gpa: std.mem.Allocator, text: []const u8) !std.ArrayList(Unexplained) {
+pub fn unexplainedAnswers(gpa: std.mem.Allocator, text: []const u8, issues: *Issues) !std.ArrayList(Unexplained) {
     var out: std.ArrayList(Unexplained) = .empty;
     errdefer out.deinit(gpa);
     var lines = std.mem.splitScalar(u8, text, '\n');
@@ -851,7 +885,7 @@ pub fn unexplainedAnswers(gpa: std.mem.Allocator, text: []const u8) !std.ArrayLi
         number += 1;
         const line = std.mem.trimEnd(u8, raw, " \t\r");
         if (std.mem.startsWith(u8, line, "//")) {
-            says_why = says_why or givesReason(line);
+            if (givesReason(line, issues)) says_why = true;
             continue;
         }
         defer says_why = false;
@@ -873,7 +907,7 @@ pub fn unexplainedAnswers(gpa: std.mem.Allocator, text: []const u8) !std.ArrayLi
             const statement = std.mem.trim(u8, inner, " \t\r");
             if (statement.len == 0) continue;
             if (std.mem.startsWith(u8, statement, "//")) {
-                says_why = says_why or givesReason(statement);
+                if (givesReason(statement, issues)) says_why = true;
             } else if (!isDiscard(statement)) {
                 answer = if (answer != null and answer.?.len == 0) constantOf(statement) else null;
             }
@@ -894,11 +928,10 @@ fn memberOf(line: []const u8) ?[]const u8 {
 }
 
 /// Whether a line of a comment is one of the two reasons, with something in it.
-fn givesReason(line: []const u8) bool {
+fn givesReason(line: []const u8, issues: *Issues) bool {
     const said = std.mem.trimStart(u8, line, "/ ");
     if (std.mem.startsWith(u8, said, spec_marker)) return std.mem.trim(u8, said[spec_marker.len..], " ").len != 0;
-    if (!std.mem.startsWith(u8, said, not_yet_marker)) return false;
-    return said.len > not_yet_marker.len and std.ascii.isDigit(said[not_yet_marker.len]);
+    return std.mem.startsWith(u8, said, not_yet_marker) and issues.takes(said[not_yet_marker.len..]);
 }
 
 /// `_ = instance;`: a parameter that is not looked at.
@@ -1264,6 +1297,7 @@ pub fn main(init: std.process.Init) !void {
     var own_setters: std.ArrayList(struct { path: []const u8, setter: ApiFn }) = .empty;
     // The members that only answer, and say nothing of why.
     var unexplained: std.ArrayList(struct { path: []const u8, member: Unexplained }) = .empty;
+    var issues = try Issues.parse(arena, try std.Io.Dir.cwd().readFileAlloc(io, issues_path, arena, .limited(1 << 20)));
     {
         var dir = try std.Io.Dir.cwd().openDir(io, "src/webidl/impls", .{ .iterate = true });
         defer dir.close(io);
@@ -1291,7 +1325,7 @@ pub fn main(init: std.process.Init) !void {
                 const own = try unexplainedSetters(arena, text, reflecting.items);
                 for (own.items) |setter| try own_setters.append(arena, .{ .path = path, .setter = setter });
             }
-            const answers = try unexplainedAnswers(arena, text);
+            const answers = try unexplainedAnswers(arena, text, &issues);
             for (answers.items) |member| try unexplained.append(arena, .{ .path = path, .member = member });
             const found = try nameViolations(arena, kind, text, bound.items);
             for (found.items) |v| try name_misuse.append(arena, .{ .path = path, .violation = v });
@@ -1376,9 +1410,21 @@ pub fn main(init: std.process.Init) !void {
             \\A function that looks at nothing and gives one answer is the specification's
             \\answer, or a stub that a page takes for the member (GitHub #223). Say which in
             \\the comment above it or in it: `// spec: <the step>`, or `// not yet: #<issue>`
-            \\with the open issue that brings it. Better still, implement it.
+            \\with the open issue that brings it, one of tools/not_yet_issues.txt. Better
+            \\still, implement it.
             \\
         , .{});
+        try out.flush();
+        std.process.exit(1);
+    }
+
+    // An issue that no member waits for any more is not to be waited for again.
+    var unnamed: usize = 0;
+    for (issues.named.keys(), issues.named.values()) |number, count| if (count == 0) {
+        try out.print("{s}: no member waits for #{d}: take it out.\n", .{ issues_path, number });
+        unnamed += 1;
+    };
+    if (unnamed != 0) {
         try out.flush();
         std.process.exit(1);
     }
@@ -2086,6 +2132,7 @@ test "a member that only answers says whose answer it is" {
         \\    _ = value;
         \\}
         \\
+        \\// not yet: #42
         \\pub fn call_close(_: *runtime.Instance) anyerror!void {}
         \\
         \\pub fn get_state(instance: *runtime.Instance) anyerror!enums.State {
@@ -2101,21 +2148,35 @@ test "a member that only answers says whose answer it is" {
         \\}
         \\
     ;
-    var found = try unexplainedAnswers(gpa, text);
+    var issues = try Issues.parse(gpa, "# what a member may wait for\n41 Web Audio, complete\n");
+    defer issues.named.deinit(gpa);
+    var found = try unexplainedAnswers(gpa, text, &issues);
     defer found.deinit(gpa);
     const expected = [_]Unexplained{
         .{ .line = 2, .name = "get_voice", .answer = "null" },
         .{ .line = 20, .name = "set_volume", .answer = "" },
-        .{ .line = 25, .name = "call_close", .answer = "" },
-        .{ .line = 27, .name = "get_state", .answer = "._new_" },
-        .{ .line = 32, .name = "call_start", .answer = "error.IndexSizeError" },
+        // (An issue that is not in the list.)
+        .{ .line = 26, .name = "call_close", .answer = "" },
+        .{ .line = 28, .name = "get_state", .answer = "._new_" },
+        .{ .line = 33, .name = "call_start", .answer = "error.IndexSizeError" },
     };
     try std.testing.expectEqual(expected.len, found.items.len);
+    try std.testing.expectEqual(1, issues.named.get(41));
     for (expected, found.items) |want, is| {
         try std.testing.expectEqualStrings(want.name, is.name);
         try std.testing.expectEqualStrings(want.answer, is.answer);
         try std.testing.expectEqual(want.line, is.line);
     }
+}
+
+test "the issues that a member may wait for are a number and a title a line, each once" {
+    const gpa = std.testing.allocator;
+    var issues = try Issues.parse(gpa, "# a comment\n\n41 Web Audio, complete\n1465 The names alone\n");
+    defer issues.named.deinit(gpa);
+    try std.testing.expectEqualSlices(u32, &.{ 41, 1465 }, issues.named.keys());
+    try std.testing.expectError(error.IssueTwice, Issues.parse(gpa, "41 one\n41 the same\n"));
+    try std.testing.expectError(error.IssueWithoutTitle, Issues.parse(gpa, "41\n"));
+    try std.testing.expectError(error.InvalidCharacter, Issues.parse(gpa, "#41 Web Audio\nWeb Audio #41\n"));
 }
 
 test "a member that looks at something, one that nobody sees and a constructor with nothing to take need no word" {
@@ -2153,7 +2214,9 @@ test "a member that looks at something, one that nobody sees and a constructor w
         \\pub fn nothing(_: *runtime.Instance) void {}
         \\
     ;
-    var found = try unexplainedAnswers(gpa, text);
+    var issues = try Issues.parse(gpa, "# what a member may wait for\n41 Web Audio, complete\n");
+    defer issues.named.deinit(gpa);
+    var found = try unexplainedAnswers(gpa, text, &issues);
     defer found.deinit(gpa);
     try std.testing.expectEqual(0, found.items.len);
 }
@@ -2169,7 +2232,9 @@ test "a constructor that looks at none of its arguments is one of them" {
         \\}
         \\
     ;
-    var found = try unexplainedAnswers(gpa, text);
+    var issues = try Issues.parse(gpa, "# what a member may wait for\n41 Web Audio, complete\n");
+    defer issues.named.deinit(gpa);
+    var found = try unexplainedAnswers(gpa, text, &issues);
     defer found.deinit(gpa);
     try std.testing.expectEqual(1, found.items.len);
     try std.testing.expectEqualStrings("call_constructor", found.items[0].name);

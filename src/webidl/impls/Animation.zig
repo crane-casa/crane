@@ -176,6 +176,7 @@ pub fn get_finished(instance: *runtime.Instance) anyerror!runtime.JSValue {
 }
 
 /// Getter for trigger (Animation Triggers): none in Crane.
+/// not yet: #1465
 pub fn get_trigger(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

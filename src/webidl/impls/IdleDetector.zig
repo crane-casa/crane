@@ -47,13 +47,13 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
     // TODO: Implement constructor logic with parameters
 }
 
-/// Getter for userState
+// not yet: #1216
 pub fn get_userState(instance: *runtime.Instance) anyerror!?enums.UserIdleState {
     _ = instance;
     return null;
 }
 
-/// Getter for screenState
+// not yet: #1216
 pub fn get_screenState(instance: *runtime.Instance) anyerror!?enums.ScreenIdleState {
     _ = instance;
     return null;

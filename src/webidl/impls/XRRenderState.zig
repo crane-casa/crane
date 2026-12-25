@@ -51,19 +51,19 @@ pub fn get_depthFar(instance: *runtime.Instance) anyerror!f64 {
     return error.NotImplemented;
 }
 
-/// Getter for passthroughFullyObscured
+// not yet: #1465
 pub fn get_passthroughFullyObscured(instance: *runtime.Instance) anyerror!?bool {
     _ = instance;
     return null;
 }
 
-/// Getter for inlineVerticalFieldOfView
+// not yet: #1465
 pub fn get_inlineVerticalFieldOfView(instance: *runtime.Instance) anyerror!?f64 {
     _ = instance;
     return null;
 }
 
-/// Getter for baseLayer
+// not yet: #1465
 pub fn get_baseLayer(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

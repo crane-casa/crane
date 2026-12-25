@@ -51,7 +51,7 @@ pub fn get_predictedDisplayTime(instance: *runtime.Instance) anyerror!typedefs.D
     return error.NotImplemented;
 }
 
-/// Getter for body
+// not yet: #1465
 pub fn get_body(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
@@ -83,7 +83,7 @@ pub fn call_createAnchor(instance: *runtime.Instance, pose: *runtime.Instance, s
     return error.NotImplemented;
 }
 
-/// Operation: getViewerPose
+// not yet: #1465
 pub fn call_getViewerPose(instance: *runtime.Instance, referenceSpace: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     _ = referenceSpace;
@@ -97,14 +97,14 @@ pub fn call_getHitTestResults(instance: *runtime.Instance, hitTestSource: *runti
     return error.NotImplemented;
 }
 
-/// Operation: getLightEstimate
+// not yet: #1465
 pub fn call_getLightEstimate(instance: *runtime.Instance, lightProbe: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     _ = lightProbe;
     return null;
 }
 
-/// Operation: getPose
+// not yet: #1465
 pub fn call_getPose(instance: *runtime.Instance, space: *runtime.Instance, baseSpace: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     _ = space;
@@ -128,7 +128,7 @@ pub fn call_fillPoses(instance: *runtime.Instance, spaces: []const *runtime.Inst
     return error.NotImplemented;
 }
 
-/// Operation: getJointPose
+// not yet: #1465
 pub fn call_getJointPose(instance: *runtime.Instance, joint: *runtime.Instance, baseSpace: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     _ = joint;
@@ -144,7 +144,7 @@ pub fn call_fillJointRadii(instance: *runtime.Instance, jointSpaces: []const *ru
     return error.NotImplemented;
 }
 
-/// Operation: getDepthInformation
+// not yet: #1465
 pub fn call_getDepthInformation(instance: *runtime.Instance, view: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     _ = view;

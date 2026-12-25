@@ -57,7 +57,7 @@ pub fn get_targetRaySpace(instance: *runtime.Instance) anyerror!*runtime.Instanc
     return error.NotImplemented;
 }
 
-/// Getter for gripSpace
+// not yet: #1465
 pub fn get_gripSpace(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
@@ -75,13 +75,13 @@ pub fn get_skipRendering(instance: *runtime.Instance) anyerror!bool {
     return error.NotImplemented;
 }
 
-/// Getter for gamepad
+// not yet: #1465
 pub fn get_gamepad(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
 }
 
-/// Getter for hand
+// not yet: #1465
 pub fn get_hand(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

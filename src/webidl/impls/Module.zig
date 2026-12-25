@@ -40,9 +40,7 @@ pub fn deinit(instance: *runtime.Instance) void {
     _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
 }
 
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
-/// Note: Use ctx.allocator for all allocations to ensure consistency with deinit
+// spec: the JavaScript engine's own object (WebAssembly JavaScript Interface 5), whose constructor is the engine's; the binding installs none of this interface.
 pub fn call_constructor(instance: *runtime.Instance, bytes: typedefs.AllowSharedBufferSource, options: webidl.Opt(dictionaries.WebAssemblyCompileOptions)) !void {
     _ = instance;
     _ = bytes;

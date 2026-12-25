@@ -46,13 +46,13 @@ pub fn get_id(instance: *runtime.Instance) anyerror!runtime.DOMString {
     return error.NotImplemented;
 }
 
-/// Getter for name
+// not yet: #1465
 pub fn get_name(instance: *runtime.Instance) anyerror!?runtime.DOMString {
     _ = instance;
     return null;
 }
 
-/// Getter for gatt
+// not yet: #1465
 pub fn get_gatt(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;

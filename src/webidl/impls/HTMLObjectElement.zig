@@ -223,7 +223,7 @@ pub fn get_contentWindow(instance: *runtime.Instance) anyerror!?typedefs.WindowP
     return embedded_content.contentWindow(internal.content);
 }
 
-/// Getter for willValidate
+// spec: false for what is no "candidate for constraint validation" (HTML 4.10.21.3): an object is no submittable element.
 pub fn get_willValidate(instance: *runtime.Instance) anyerror!bool {
     _ = instance;
     // HTML 4.10.18 and 4.10.21.1: this is not a submittable element.

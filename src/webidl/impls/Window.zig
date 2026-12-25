@@ -2160,7 +2160,7 @@ pub fn get_speechSynthesis(instance: *runtime.Instance) anyerror!*runtime.Instan
     return error.NotImplemented;
 }
 
-/// Getter for fence
+// spec: null for a window that is in no fenced frame (Fenced Frame 2.6), and there is none.
 pub fn get_fence(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
@@ -2664,7 +2664,7 @@ pub fn get_launchQueue(instance: *runtime.Instance) anyerror!*runtime.Instance {
     return error.NotImplemented;
 }
 
-/// Getter for portalHost
+// spec: null for a window that is in no portal (Portals 4.2), and there is none.
 pub fn get_portalHost(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     _ = instance;
     return null;
@@ -3730,8 +3730,7 @@ fn scrollViewportBy(instance: *runtime.Instance, dx: f64, dy: f64) !runtime.JSVa
     return scrollViewportTo(instance, current[0] + normalizeNonFinite(dx), current[1] + normalizeNonFinite(dy));
 }
 
-/// Operation: releaseEvents
-/// Per spec: Legacy no-op method for backwards compatibility.
+// spec: "The captureEvents() and releaseEvents() methods must do nothing" (HTML 16.3.3).
 pub fn call_releaseEvents(instance: *runtime.Instance) anyerror!void {
     _ = instance;
     // No-op per spec
@@ -5409,8 +5408,7 @@ pub fn call_cancelIdleCallback(instance: *runtime.Instance, handle: u32) anyerro
     entry.end();
 }
 
-/// Operation: captureEvents
-/// Per spec: Legacy no-op method for backwards compatibility.
+// spec: "The captureEvents() and releaseEvents() methods must do nothing" (HTML 16.3.3).
 pub fn call_captureEvents(instance: *runtime.Instance) anyerror!void {
     _ = instance;
     // No-op per spec

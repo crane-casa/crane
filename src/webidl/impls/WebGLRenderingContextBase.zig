@@ -158,7 +158,7 @@ pub fn call_generateMipmap(instance: *runtime.Instance, target: typedefs.GLenum)
     return error.NotImplemented;
 }
 
-/// Operation: getActiveAttrib
+// not yet: #265
 pub fn call_getActiveAttrib(instance: *runtime.Instance, program: *runtime.Instance, index: typedefs.GLuint) anyerror!?*runtime.Instance {
     _ = instance;
     _ = program;
@@ -204,7 +204,7 @@ pub fn call_copyTexSubImage2D(instance: *runtime.Instance, target: typedefs.GLen
     return error.NotImplemented;
 }
 
-/// Operation: getContextAttributes
+// not yet: #265
 pub fn call_getContextAttributes(instance: *runtime.Instance) anyerror!?dictionaries.WebGLContextAttributes {
     _ = instance;
     return null;
@@ -240,7 +240,7 @@ pub fn call_deleteTexture(instance: *runtime.Instance, texture: ?*runtime.Instan
     return error.NotImplemented;
 }
 
-/// Operation: getShaderSource
+// not yet: #265
 pub fn call_getShaderSource(instance: *runtime.Instance, shader: *runtime.Instance) anyerror!?runtime.DOMString {
     _ = instance;
     _ = shader;
@@ -330,7 +330,7 @@ pub fn call_makeXRCompatible(instance: *runtime.Instance) anyerror!runtime.JSVal
     return error.NotImplemented;
 }
 
-/// Operation: getSupportedExtensions
+// not yet: #265
 pub fn call_getSupportedExtensions(instance: *runtime.Instance) anyerror!?runtime.JSValue {
     _ = instance;
     return null;
@@ -474,7 +474,7 @@ pub fn call_createProgram(instance: *runtime.Instance) anyerror!*runtime.Instanc
     return error.NotImplemented;
 }
 
-/// Operation: getProgramInfoLog
+// not yet: #265
 pub fn call_getProgramInfoLog(instance: *runtime.Instance, program: *runtime.Instance) anyerror!?runtime.DOMString {
     _ = instance;
     _ = program;
@@ -644,7 +644,7 @@ pub fn call_framebufferRenderbuffer(instance: *runtime.Instance, target: typedef
     return error.NotImplemented;
 }
 
-/// Operation: getActiveUniform
+// not yet: #265
 pub fn call_getActiveUniform(instance: *runtime.Instance, program: *runtime.Instance, index: typedefs.GLuint) anyerror!?*runtime.Instance {
     _ = instance;
     _ = program;
@@ -678,7 +678,7 @@ pub fn call_vertexAttrib1f(instance: *runtime.Instance, index: typedefs.GLuint, 
     return error.NotImplemented;
 }
 
-/// Operation: getShaderInfoLog
+// not yet: #265
 pub fn call_getShaderInfoLog(instance: *runtime.Instance, shader: *runtime.Instance) anyerror!?runtime.DOMString {
     _ = instance;
     _ = shader;
@@ -750,7 +750,7 @@ pub fn call_hint(instance: *runtime.Instance, target: typedefs.GLenum, mode: typ
     return error.NotImplemented;
 }
 
-/// Operation: getUniformLocation
+// not yet: #265
 pub fn call_getUniformLocation(instance: *runtime.Instance, program: *runtime.Instance, name: runtime.DOMString) anyerror!?*runtime.Instance {
     _ = instance;
     _ = program;
@@ -766,7 +766,7 @@ pub fn call_uniform1f(instance: *runtime.Instance, location: ?*runtime.Instance,
     return error.NotImplemented;
 }
 
-/// Operation: getExtension
+// not yet: #265
 pub fn call_getExtension(instance: *runtime.Instance, name: runtime.DOMString) anyerror!?runtime.JSValue {
     _ = instance;
     _ = name;
@@ -973,7 +973,7 @@ pub fn call_uniform1i(instance: *runtime.Instance, location: ?*runtime.Instance,
     return error.NotImplemented;
 }
 
-/// Operation: getShaderPrecisionFormat
+// not yet: #265
 pub fn call_getShaderPrecisionFormat(instance: *runtime.Instance, shadertype: typedefs.GLenum, precisiontype: typedefs.GLenum) anyerror!?*runtime.Instance {
     _ = instance;
     _ = shadertype;
@@ -1044,7 +1044,7 @@ pub fn call_getUniform(instance: *runtime.Instance, program: *runtime.Instance, 
     return error.NotImplemented;
 }
 
-/// Operation: getAttachedShaders
+// not yet: #265
 pub fn call_getAttachedShaders(instance: *runtime.Instance, program: *runtime.Instance) anyerror!?runtime.JSValue {
     _ = instance;
     _ = program;

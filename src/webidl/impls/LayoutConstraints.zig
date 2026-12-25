@@ -51,13 +51,13 @@ pub fn get_availableBlockSize(instance: *runtime.Instance) anyerror!f64 {
     return error.NotImplemented;
 }
 
-/// Getter for fixedInlineSize
+// not yet: #1465
 pub fn get_fixedInlineSize(instance: *runtime.Instance) anyerror!?f64 {
     _ = instance;
     return null;
 }
 
-/// Getter for fixedBlockSize
+// not yet: #1465
 pub fn get_fixedBlockSize(instance: *runtime.Instance) anyerror!?f64 {
     _ = instance;
     return null;
@@ -75,7 +75,7 @@ pub fn get_percentageBlockSize(instance: *runtime.Instance) anyerror!f64 {
     return error.NotImplemented;
 }
 
-/// Getter for blockFragmentationOffset
+// not yet: #1465
 pub fn get_blockFragmentationOffset(instance: *runtime.Instance) anyerror!?f64 {
     _ = instance;
     return null;
