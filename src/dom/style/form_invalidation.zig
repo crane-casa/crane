@@ -26,9 +26,11 @@
 //!
 //! Crane keeps neither: who owns a control is worked out where it is asked (html.form_associated). So the change says who hears:
 //! what is around the control is found by the links above it, and what is not - the form that it names, the other submit buttons,
-//! the other radio buttons of its group - by one walk of its tree, which asks each element for its name (about ten instructions).
-//! It is made only where some rule asks for such a state and the change has a part in it, and once for all changes between two
-//! styles (`Known.walked`): what it found is marked, and stays so until a style is made.
+//! the other radio buttons of its group - by one walk, which asks each element for its name (some forty instructions): of the
+//! form around the control, where that owns nothing elsewhere, and else of the tree. It is made only where some rule asks for such
+//! a state and the change has a part in it, and once for all changes between two styles (`Known.walked`): what it found is marked,
+//! and stays so until a style is made. A radio button that is chosen has its group from the document's query index, where that has
+//! a list of the names (html.forms.radio_group has it made).
 //!
 //! No state is compared with what it was: who may be another hears, and is styled again.
 const std = @import("std");
@@ -41,8 +43,10 @@ const attribute_values = @import("../attribute_values.zig");
 const descendant_elements = @import("../descendant_elements.zig");
 const form_watch = @import("../form_watch.zig");
 const parser_form_owners = @import("../parser_form_owners.zig");
+const query_index = @import("../query_index.zig");
 const refcount = @import("../refcount.zig");
 const tree_helpers = @import("../tree_helpers.zig");
+const tree_ordered_map = @import("../tree_ordered_map.zig");
 const invalidation = @import("invalidation.zig");
 const Features = invalidation.Features;
 const View = element_data.View;
@@ -52,6 +56,9 @@ const elementAfter = descendant_elements.elementAfter;
 
 /// The states that are asked of other elements than the one that has them.
 pub const shared_states: invalidation.PseudoGroups = .{ .validity = true, .default = true, .indeterminate = true };
+const name_attribute = attribute_names.comptimeLocalId("name");
+const by_name: query_index.Key = .name(name_attribute, name_attribute);
+
 /// What a disabled fieldset has a part in, for each control in it (`Readers` of the attribute has the same for the control itself).
 const disabled_states: invalidation.PseudoGroups = .{ .disabled = true, .read_write = true, .validity = true, .range = true };
 
@@ -132,30 +139,37 @@ pub const Known = struct {
     named: u32 = 0,
     /// The document's changes that nobody handled, when that walk was made: each is one that this did not see.
     named_at: ?u64 = null,
-    /// Whom the walks of `tree` found under `walked_memo`, each marked since; and the forms, the fieldsets and the selects around
-    /// what changed.
-    walked: Sought = .{},
-    walked_memo: invalidation.WalkMemo = .{},
-    /// Compared, never followed.
-    tree: usize = 0,
+    /// Until a style is made, or one of those named here goes (`memo`): the forms, the fieldsets and the selects that have heard, and
+    /// whom the walks of what is in `root` have found. Addresses are compared, never followed.
+    memo: invalidation.WalkMemo = .{},
     held: [held_capacity]usize = undefined,
     held_len: u8 = 0,
+    root: usize = 0,
+    walked: Sought = .{},
 
     const held_capacity = 8;
 
-    /// Of the tree `tree`, now that a change of it is handled.
-    fn of(features: *Features, tree: *const NodeBase) *Known {
+    /// What still stands of it, now that a change is handled.
+    fn of(features: *Features) *Known {
         const self = &features.forms;
         const memo = features.memo();
-        if (!memo.usable() or !self.walked_memo.eql(memo) or self.tree != @intFromPtr(tree)) {
-            self.walked = .{};
+        if (!memo.usable() or !self.memo.eql(memo)) {
+            self.memo = memo;
             self.held_len = 0;
-            self.walked_memo = memo;
-            self.tree = @intFromPtr(tree);
-            // A shadow root goes with its host.
-            if (invalidation.shadowHostOf(@constCast(tree))) |host| features.noteMemoRoot(@intFromPtr(host));
+            self.root = 0;
         }
         return self;
+    }
+
+    /// Whom the walks of what is in `root`, a form or the root of a tree, have found.
+    fn walkedOf(self: *Known, features: *Features, root: *NodeBase) *Sought {
+        if (self.root != @intFromPtr(root)) {
+            self.root = @intFromPtr(root);
+            self.walked = .{};
+            // A document stays; a shadow root goes with its host.
+            if (invalidation.shadowHostOf(root)) |host| features.noteMemoRoot(@intFromPtr(host)) else if (root.node_type == NodeBase.ELEMENT_NODE) features.noteMemoRoot(self.root);
+        }
+        return &self.walked;
     }
 
     /// Whether `holder` has not heard yet.
@@ -169,12 +183,13 @@ pub const Known = struct {
         return true;
     }
 
-    /// Whether some control of `document` may name its form by an ID whose bit is in `ids`.
-    fn names(self: *Known, document: *NodeBase, ids: u32) bool {
+    /// Whether some control of `document` may name its form by an ID whose bit is in `ids`. `moves`: how often the document's tree version has moved for the
+    /// change that is being handled.
+    fn names(self: *Known, document: *NodeBase, ids: u32, moves: u64) bool {
         if (ids == 0) return false;
         const counts = refcount.countsOfDocumentNode(document) orelse return true;
         const engine = invalidation.engineOfNode(document) orelse return true;
-        const at = engine.styleTreeVersionFrom(counts.version.tree);
+        const at = engine.styleTreeVersionFrom(counts.version.tree) -% moves;
         if (self.named_at == null or self.named_at.? != at) {
             self.named_at = at;
             self.named = namesIn(document);
@@ -253,6 +268,10 @@ const Change = struct {
     /// A control has a part in it: what is around it may be valid, or be so no more.
     validated: bool = false,
     sought: Sought = .{},
+    /// Some control among them has a form that is not around it, or had one: whom it owns may be anywhere in the tree.
+    anywhere: bool = false,
+    /// How often the tree version has moved for it. Where it has not, nothing of the tree is on its way, and its query index may be asked.
+    moves: u1 = 1,
     /// The bits of the IDs of the elements that come or go, and of those that the controls among them name their forms by.
     ids: u32 = 0,
     named: u32 = 0,
@@ -280,7 +299,8 @@ const Change = struct {
 
     /// The control has another place among the submit buttons and in the groups, or none there now.
     fn addPlace(self: *Change, view: View) void {
-        if (groupOf(view)) |name| self.sought.radios.add(name) else if (!self.sought.submits and isSubmit(view)) self.sought.submits = true;
+        if (groupOf(view)) |name| self.sought.radios.add(name) else if (isSubmit(view)) self.sought.submits = true else return;
+        if (view.indexOfLocal("form") != null) self.anywhere = true;
     }
 
     /// The controls in `root`: each may be valid now, or be so no more.
@@ -296,8 +316,12 @@ const Change = struct {
     /// The element `root`, which came or went, and what is in it. False where a style of any element may hang on one of them, or one cannot be marked.
     fn addSubtree(self: *Change, root: *NodeBase) bool {
         const given = self.document.documentBitsConst().form_owners_seen;
+        // In a form that comes or goes itself: what it owns has no place anywhere else.
+        var in_form = false;
+        var past: ?*NodeBase = null;
         var at: ?*NodeBase = root;
         while (at) |node| : (at = elementAfter(node, root)) {
+            if (in_form and node == past) in_form = false;
             const view = element_data.ofNode(node) orelse return false;
             const id = view.idValueId();
             if (id != .empty) self.ids |= form_watch.idBit(id);
@@ -314,9 +338,14 @@ const Change = struct {
                 .form => {},
             }
             if (!self.addControl(node, view)) return false;
-            self.addPlace(view);
-            // A form may go from controls that the parser gave it (parser_form_owners.Associations.part), and nobody has looked whose they are then.
-            if (given and node.child_facts.of_type.holds_outside and view.name.is(.html, "form")) self.sought = .everybody;
+            if (view.name.is(.html, "form")) {
+                if (!in_form) {
+                    in_form = true;
+                    past = descendant_elements.elementPast(node, root);
+                }
+                // It may go from controls that the parser gave it (parser_form_owners.Associations.part), and nobody has looked whose they are then.
+                if (given and node.child_facts.of_type.holds_outside) self.sought = .everybody;
+            } else if (!in_form or view.indexOfLocal("form") != null) self.addPlace(view);
         }
         return true;
     }
@@ -337,6 +366,7 @@ const Change = struct {
             self.sought.forms.add(id);
             self.addPlace(view);
         }
+        self.anywhere = true;
     }
 
     const Whose = union(enum) {
@@ -359,18 +389,35 @@ const Change = struct {
     /// All that hear of it, `above` and what is above that among them. False when a style cannot be marked.
     fn tell(self: *Change, above: ?*NodeBase) bool {
         const features = self.features;
-        const known = Known.of(features, self.tree);
+        const known = Known.of(features);
         if (self.validated and features.asksFor(.{ .validity = true })) if (!self.tellHolders(known, above)) return false;
         if (!features.asksFor(.{ .validity = true })) self.sought.forms = .{};
         if (!features.asksFor(.{ .validity = true, .indeterminate = true })) self.sought.radios = .{};
         if (!features.asksFor(.{ .default = true })) self.sought.submits = false;
-        var sought = self.sought.without(&known.walked);
+        if (self.sought.isEmpty()) return true;
+        const root = self.rootOfPlaces(above);
+        const walked = known.walkedOf(features, root);
+        var sought = self.sought.without(walked);
         if (sought.isEmpty()) return true;
-        known.walked.addAll(&sought);
+        walked.addAll(&sought);
         // More names than there is room for: this walk is the last.
-        sought.forms.all = known.walked.forms.all;
-        sought.radios.all = known.walked.radios.all;
-        return self.walk(known, &sought);
+        sought.forms.all = walked.forms.all;
+        sought.radios.all = walked.radios.all;
+        if (self.moves == 0 and root == self.document and sought.forms.isEmpty() and !sought.submits) if (self.tellListed(known, &sought.radios)) |told| return told;
+        return self.walk(known, root, &sought);
+    }
+
+    /// What the other submit buttons and the others of the groups are in: the form around the change if it owns nothing that is not in it, and else the tree.
+    fn rootOfPlaces(self: *const Change, above: ?*NodeBase) *NodeBase {
+        if (self.anywhere or !self.sought.forms.isEmpty() or self.document.documentBitsConst().form_owners_seen) return self.tree;
+        var at = above;
+        while (at) |node| : (at = node.parent_node) {
+            const view = element_data.ofNode(node) orelse break;
+            if (view.name.styling.reaches != .form or !view.name.is(.html, "form")) continue;
+            const id = view.idValueId();
+            return if (id != .empty and self.features.forms.names(self.document, form_watch.idBit(id), self.moves)) self.tree else node;
+        }
+        return self.tree;
     }
 
     /// The forms, the fieldsets and the selects from `from` up, each of which is valid by what is in it.
@@ -388,19 +435,37 @@ const Change = struct {
         return true;
     }
 
-    fn walk(self: *Change, known: *Known, sought: *const Sought) bool {
+    /// `node`, a radio button, may be of a group in which another one is on, or none.
+    fn tellRadio(self: *Change, known: *Known, node: *NodeBase) bool {
+        if (!invalidation.stateReaches(self.features, node, .{ .validity = true, .indeterminate = true })) return false;
+        return !self.features.asksFor(.{ .validity = true }) or self.tellHolders(known, node.parent_node);
+    }
+
+    /// The radio buttons of the document's own tree that have one of `names`, from its query index. Null where that has no list of the names.
+    fn tellListed(self: *Change, known: *Known, names: *const Names) ?bool {
+        const document = self.document.instance();
+        if (names.all) return null;
+        const index = tree_ordered_map.queryIndex(document) orelse return null;
+        if (index.standing(by_name) != .made) return null;
+        for (names.some[0..names.len]) |name| {
+            const candidates = index.withValue(by_name, name_attribute, name) orelse return null;
+            var each = candidates.iterator();
+            while (each.next()) |node| if (isRadio(element_data.ofNode(node) orelse continue) and !self.tellRadio(known, node)) return false;
+        }
+        return true;
+    }
+
+    fn walk(self: *Change, known: *Known, root: *NodeBase, sought: *const Sought) bool {
         const reader = element_data.NodeReader.of(runtime.BrowserScope.ofInstance(self.document.instance())) orelse return false;
-        var at = self.tree;
-        while (elementAfter(at, self.tree)) |node| {
+        var at = root;
+        while (elementAfter(at, root)) |node| {
             at = node;
             const view = reader.viewOf(node);
             if (view.name.styling.reaches != .form) continue;
             if (view.name.is(.html, "form")) {
                 if (sought.forms.has(view.idValueId()) and !invalidation.stateReaches(self.features, node, .{ .validity = true })) return false;
             } else if (groupOf(view)) |name| {
-                if (!sought.radios.has(name)) continue;
-                if (!invalidation.stateReaches(self.features, node, .{ .validity = true, .indeterminate = true })) return false;
-                if (self.features.asksFor(.{ .validity = true }) and !self.tellHolders(known, node.parent_node)) return false;
+                if (sought.radios.has(name) and !self.tellRadio(known, node)) return false;
             } else if (sought.submits and isSubmit(view)) {
                 if (!invalidation.stateReaches(self.features, node, .{ .default = true })) return false;
             }
@@ -416,7 +481,7 @@ pub fn elementMoved(features: *Features, document: *NodeBase, parent: *NodeBase,
         var change: Change = .of(features, document, parent);
         if (!change.addSubtree(node)) return false;
         const known = &features.forms;
-        if (known.names(document, change.ids)) change.addNaming(.{ .subtree = node });
+        if (known.names(document, change.ids, change.moves)) change.addNaming(.{ .subtree = node });
         known.named |= change.named;
         if (!change.tell(parent)) return false;
     } else if (reachesDocument(node)) return false;
@@ -460,6 +525,7 @@ pub fn attributeChanged(features: *Features, document: *NodeBase, node: *NodeBas
     if (!features.asksFor(shared_states)) return true;
     const view = element_data.ofNode(node) orelse return false;
     var change: Change = .of(features, document, node);
+    change.anywhere = view.indexOfLocal("form") != null;
     if (!change.addControl(node, view)) return false;
     // What an option says is a part of its select.
     if (view.name.is(.html, "option") or view.name.is(.html, "optgroup")) change.validated = true;
@@ -483,6 +549,7 @@ pub fn attributeChanged(features: *Features, document: *NodeBase, node: *NodeBas
             features.forms.noteName(node, view);
             change.sought.forms.add(old);
             change.addPlace(view);
+            change.anywhere = true;
         },
         attribute_names.comptimeLocalId("checked"), attribute_names.comptimeLocalId("required") => if (groupOf(view)) |group| change.sought.radios.add(group),
         else => {},
@@ -497,6 +564,8 @@ pub fn stateChanged(features: *Features, document: *NodeBase, node: *NodeBase) b
     const view = element_data.ofNode(node) orelse return false;
     features.forms.noteName(node, view);
     var change: Change = .of(features, document, node);
+    change.moves = 0;
+    change.anywhere = view.indexOfLocal("form") != null;
     if (!change.addControl(node, view)) return false;
     if (view.name.is(.html, "option")) change.validated = true;
     if (groupOf(view)) |group| change.sought.radios.add(group);
@@ -511,6 +580,7 @@ pub fn ownerChanged(features: *Features, document: *NodeBase, node: *NodeBase) b
     var change: Change = .of(features, document, node);
     if (!change.addControl(node, view)) return false;
     change.addPlace(view);
+    change.anywhere = true;
     return change.tell(node.parent_node);
 }
 
@@ -530,7 +600,7 @@ pub fn idChanged(features: *Features, document: *NodeBase, node: *NodeBase, old:
     for ([_]ValueId{ old, new }) |id| if (id != .empty and id != ValueId.none) {
         ids |= form_watch.idBit(id);
     };
-    if (!features.forms.names(document, ids)) return false;
+    if (!features.forms.names(document, ids, 1)) return false;
     var change: Change = .of(features, document, node);
     change.addNaming(.{ .ids = .{ old, new } });
     if (change.sought.isEmpty()) return false;
