@@ -485,6 +485,15 @@ pub fn fixupWaits(document: *Instance) bool {
     return !dom.style.engine.isKnownRenderedForFocus(element);
 }
 
+/// `fixupWaits` of what takes the focus from an element while no style of its document moves: a frame around the document is
+/// not shown any more, or may not be (GitHub #787), and a scroll container has the focus for as long as there is more in its
+/// box than it shows (`isScrollRegion`), which only a layout can say.
+pub fn fixupWaitsForBoxes(document: *Instance) bool {
+    const element = designatedAreaOf(document) orelse return dom.focused_area.get(document) != null;
+    if (!dom.style.engine.isKnownShown(document)) return true;
+    return tabindexValue(element) == null and !isFocusableByDefault(element) and !@import("layout_reads.zig").isCurrent(document);
+}
+
 /// Whether the top-level traversable `document` is in has system focus
 /// (HTML 6.6.2) - its tab's answer, or a DevTools session's focus emulation
 /// (runtime.TabScope.hasSystemFocus). A document of no tab - a realm no
