@@ -3080,9 +3080,9 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
             // "\r" - never the character "\r" typed: a textarea gets its
             // line break, an input nothing (Blink: the key binding's
             // InsertNewline command, never InsertText of the key's text).
-            if (form_associated.isTextArea(target)) insertText(target, kind, "\n", "insertLineBreak");
+            if (form_associated.isTextArea(target)) insertText(target, kind, "\n", "insertLineBreak", .user);
         } else if (key.text) |text| {
-            if (!modifiers.ctrl and !modifiers.meta) insertText(target, kind, text, "insertText");
+            if (!modifiers.ctrl and !modifiers.meta) insertText(target, kind, text, "insertText", .user);
         } else if (isKey(key, "Backspace") or isKey(key, "Delete")) {
             const forward = isKey(key, "Delete");
             const by_word = (modifiers.ctrl or modifiers.alt) and hasWordModifier(target, modifiers);
@@ -3874,12 +3874,17 @@ fn fireInputEvent(target: *Instance, comptime event_type: []const u8, input_type
     return dispatch(target, event);
 }
 
-/// The user types `text` into `target`: beforeinput, then (unless it was
-/// cancelled) the text replaces the selection - cut to the control's
-/// maxlength - and input fires.
-fn insertText(target: *Instance, kind: TextControl, text_in: []const u8, input_type: []const u8) void {
+/// Whose insertion it is: the user's - a client's for them too - or a
+/// script's (execCommand), which no `textInput` tells of.
+const By = enum { user, script };
+
+/// The user types `text` into `target`: beforeinput and the legacy
+/// textInput, then (unless one was cancelled) the text replaces the
+/// selection - cut to the control's maxlength - and input fires.
+fn insertText(target: *Instance, kind: TextControl, text_in: []const u8, input_type: []const u8, by: By) void {
     if (!fireInputEvent(target, "beforeinput", input_type, if (carriesData(input_type)) text_in else null)) return;
     if (!isConnected(target)) return;
+    if (by == .user and !(@import("text_input_event.zig").fire(target, text_in) and isConnected(target))) return;
     var text = text_in;
     var value = getValue(target) orelse return;
     defer value.deinit(target.ctx.allocator);
@@ -4023,7 +4028,7 @@ pub fn isMutableTextControl(element: *Instance) bool {
 pub fn pasteIntoTextControl(control: *Instance, text: []const u8) void {
     const kind = textControlKind(control);
     if (kind == .none or !isMutable(control)) return;
-    insertText(control, kind, text, "insertFromPaste");
+    insertText(control, kind, text, "insertFromPaste", .user);
 }
 
 /// HTML 6.11.5 step 4's drop default action into the text control
@@ -4039,7 +4044,7 @@ pub fn dropIntoTextControl(control: *Instance, text: []const u8) void {
         const end: u32 = @intCast(form_associated.utf16Length(value.asSlice()));
         dom.form_controls.setEditorSelection(control, .{ .start = end, .end = end, .backward = false });
     }
-    insertText(control, kind, text, "insertFromDrop");
+    insertText(control, kind, text, "insertFromDrop", .user);
 }
 
 /// HTML 6.11.5 step 10: a drag began, so the pointer's event stream is
@@ -4100,11 +4105,22 @@ pub fn deleteByCut(control: *Instance) void {
 /// Null when no mutable text control is focused (the editing-host path then
 /// runs); otherwise whether the command ran.
 pub fn execInsertIntoTextControl(document: *Instance, text: []const u8, input_type: []const u8) ?bool {
+    return insertIntoFocusedControl(document, text, input_type, .script);
+}
+
+/// The user puts `text` into the text control that has the focus with no key
+/// for it, as a client does for them (CDP Input.insertText). Null and the
+/// answer as `execInsertIntoTextControl`'s.
+pub fn insertIntoTextControl(document: *Instance, text: []const u8) ?bool {
+    return insertIntoFocusedControl(document, text, "insertText", .user);
+}
+
+fn insertIntoFocusedControl(document: *Instance, text: []const u8, input_type: []const u8, by: By) ?bool {
     const focused = focusedTextControlOf(document) orelse return null;
     const kind = textControlKind(focused);
     if (!isMutable(focused)) return false;
     // A text control holds no line breaks but a textarea's.
-    insertText(focused, kind, text, input_type);
+    insertText(focused, kind, text, input_type, by);
     return true;
 }
 
