@@ -55,6 +55,10 @@ fn steps() !void {
         \\animated: 100 30 60 20 (60 20) hit
         \\later: 125 30 60 20 (60 20) hit
         \\over: 85 65 120 40 (60 20) hit
+        \\letters: 85 65 120 60 (60 30) hit
+        \\smaller ones: 85 65 120 40 (60 20) hit
+        \\of the svg: 85 65 120 48 (60 24) hit
+        \\in px: 85 65 120 40 (60 20) hit
         \\scrolled: 85 55 120 40 (60 20) no
     );
 }

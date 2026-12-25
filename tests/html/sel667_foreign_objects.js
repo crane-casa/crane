@@ -65,6 +65,10 @@ globalThis.foreignRows = [
     'f 10 20 100 50, d 10 20 50 30 (0 0 50 30 f), p 10 20 50 100 (0 0 50 100 f); p>d>f>s'],
   ['', `<svg id=s width=200 height=100><foreignObject id=f x=10 y=20 width=100 height=50><div id=d style="display: flex; height: 100%"><i id=i style="flex: 1"></i><b id=b style="flex: 2"></b></div></foreignObject></svg>`, [[15, 25], [60, 25]],
     'f 10 20 100 50, d 10 20 100 50 (0 0 100 50 f), i 10 20 33.33 50 (0 0 33 50 f), b 43.33 20 66.67 50 (33 0 67 50 f); i>d>f>s b>d>f>s'],
+  ['', `<div style="container-type: inline-size; width: 160px"><svg id=s width=200 height=100><g style="container-type: inline-size"><foreignObject id=f width=100 height=50 style="container-type: inline-size">${D('', 'width: 50cqw')}</foreignObject></g></svg></div>`, [[5, 5], [85, 5]],
+    'f 0 0 100 50, d 0 0 80 20 (0 0 80 20 f); d>f>s f>s'],
+  ['', `<svg id=s width=200 height=100 style="container-type: inline-size"><foreignObject id=f width=100 height=50>${D('', 'width: 40cqw')}</foreignObject></svg>`, [[5, 5]],
+    'f 0 0 100 50, d 0 0 80 20 (0 0 80 20 f); d>f>s'],
   // What is above what.
   ['', `<svg id=s width=200 height=100><rect id=r width=200 height=100 /><foreignObject id=f x=10 y=20 width=100 height=50>${D('')}</foreignObject></svg>`, [[15, 25], [15, 60]],
     'r 0 0 200 100, f 10 20 100 50, d 10 20 100 20 (0 0 100 20 f); d>f>r>s f>r>s'],
@@ -116,7 +120,7 @@ globalThis.foreignObjects = (rows = foreignRows) => {
 // What is in a foreignObject follows every change of the drawing around it: where its `d` is after each step, how large in its own px, and what is at the middle of that.
 globalThis.foreignSteps = () => {
   const at = document.createElement('div'); at.style.cssText = 'position: relative; width: 500px; height: 220px'; document.body.style.margin = 0; document.body.prepend(at);
-  at.innerHTML = '<style>.far g { transform: translate(40px, 0) }</style><svg width=200 height=100 style="display: block"><g><foreignObject x=10 y=20 width=100 height=50><p style="margin: 0; height: 5px"></p><b style="display: block; height: 20px"></b></foreignObject></g></svg><svg width=100 height=100 style="position: absolute; left: 300px; top: 0"></svg>';
+  at.innerHTML = '<style>.far g { transform: translate(40px, 0) } .big svg { font-size: 12px }</style><svg width=200 height=100 style="display: block"><g><foreignObject x=10 y=20 width=100 height=50><p style="margin: 0; height: 5px"></p><b style="display: block; height: 20px"></b></foreignObject></g></svg><svg width=100 height=100 style="position: absolute; left: 300px; top: 0"></svg>';
   const [svg, other] = at.querySelectorAll('svg'), g = at.querySelector('g'), f = at.querySelector('foreignObject'), b = at.querySelector('b'), p = at.querySelector('p'), root = at.getBoundingClientRect(), said = [];
   const n = (v) => Math.round(v * 100) / 100;
   const then = (name, change) => {
@@ -132,6 +136,7 @@ globalThis.foreignSteps = () => {
   then('elsewhere', () => other.append(f)); then('in defs', () => { const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs'); other.append(defs); defs.append(f); }); then('back', () => g.append(f));
   then('in a frame of its own', () => { const inner = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); inner.setAttribute('x', 20); svg.append(inner); inner.append(g); }); then('no box', () => { svg.style.display = 'none'; }); then('a box', () => { svg.style.display = 'block'; });
   const moving = g.animate([{ transform: 'translate(0, 0)' }, { transform: 'translate(100px, 0)' }], 1000); moving.pause(); moving.currentTime = 500; then('animated'); moving.currentTime = 750; then('later'); moving.cancel(); then('over');
+  then('letters', () => { b.style.height = '2em'; g.style.fontSize = '15px'; }); then('smaller ones', () => { g.style.fontSize = '10px'; }); then('of the svg', () => { g.style.fontSize = ''; at.className = 'big'; }); then('in px', () => { b.style.height = '20px'; at.className = ''; });
   then('scrolled', () => { at.style.height = '50px'; at.style.overflow = 'auto'; at.scrollTop = 10; });
   at.remove(); return said.join('\n');
 };

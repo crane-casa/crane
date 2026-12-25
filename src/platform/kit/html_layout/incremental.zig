@@ -238,9 +238,16 @@ const Pass = struct {
         for (try self.scratch.dupe(Index, tree.drawings.keys())) |index| {
             // (One that is in another's may be gone by now.)
             if (!tree.drawings.contains(index) or tree.get(index).more.waits or tree.skips(tree.get(index).style)) continue;
-            var state = try foreign.stateOf(tree, self.reader, index);
-            // (One may be another box now, by a report of its own.)
+            // They inherit from elements that have no box either: a report that says so
+            // of one of those reaches none of them (`inheritedChanged`).
             var it = tree.children(index);
+            while (it.next()) |child| {
+                const node = tree.get(child).node;
+                const seen = try self.checked.getOrPut(self.scratch, node.id);
+                if (!seen.found_existing and try self.check(child)) try self.remade.put(self.scratch, node);
+            }
+            var state = try foreign.stateOf(tree, self.reader, index);
+            it = tree.children(index);
             while (it.next()) |child| if (self.remade.nodes.contains(tree.get(child).node.id)) {
                 state = .others;
             };

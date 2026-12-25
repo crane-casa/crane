@@ -1351,7 +1351,8 @@ fn asForeign(out: *LayoutStyle) void {
     out.preserves_3d = false;
     out.hides_back = false;
     out.clip_path = false;
-    // It skips nothing (content_visibility.applies), and has no containment by that.
+    // It is no size container, skips nothing (content_visibility.applies), and has no containment by that.
+    out.size_container = false;
     if (!out.content_visibility_hidden) return;
     out.content_visibility_hidden = false;
     out.size_containment = .none;

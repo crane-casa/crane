@@ -336,14 +336,14 @@ pub const TestTree = struct {
         const to = self.reports orelse return;
         if (n.kind == .element) return to.tell(to.context, .{ .id = id }, .style);
         const owner = self.nodeOf(.{ .id = n.parent }) orelse return;
-        to.tell(to.context, .{ .id = n.parent }, if (owner.style.size_container) .inherited else .style);
+        to.tell(to.context, .{ .id = n.parent }, if (self.isContainer(owner)) .inherited else .style);
     }
 
     /// The nearest element around `n` that is a size container; null when there
     /// is none.
     fn containerOf(self: *TestTree, n: *const Node) ?u64 {
         var up = n.parent;
-        while (up != 0) : (up = self.at(up).parent) if (self.at(up).kind == .element and self.at(up).style.size_container) return up;
+        while (up != 0) : (up = self.at(up).parent) if (self.isContainer(self.at(up))) return up;
         return null;
     }
 
@@ -375,6 +375,7 @@ pub const TestTree = struct {
         out.preserves_3d = false;
         out.hides_back = false;
         out.clip_path = false;
+        out.size_container = false;
         return out;
     }
 
@@ -442,10 +443,20 @@ pub const TestTree = struct {
         }
     }
 
-    /// Whether `n` is a foreignObject of a drawing: nothing but such as are none is
-    /// between it and the svg element.
+    /// Whether `n` is a foreignObject of a drawing.
     fn isForeign(self: *TestTree, n: *const Node) bool {
-        if (!self.draws or n.foreign == null) return false;
+        return n.foreign != null and self.isInDrawing(n);
+    }
+
+    /// Whether `n` is a size container: nothing in a drawing is one.
+    fn isContainer(self: *TestTree, n: *const Node) bool {
+        return n.kind == .element and n.style.size_container and !self.isInDrawing(n);
+    }
+
+    /// Whether `n` is an element of a drawing: no foreignObject is between it and the
+    /// svg element.
+    fn isInDrawing(self: *TestTree, n: *const Node) bool {
+        if (!self.draws) return false;
         var up = n.parent;
         while (up != 0) {
             const around = self.at(up);
@@ -577,7 +588,7 @@ pub const TestTree = struct {
         const n = self.nodeOf(node) orelse return true;
         self.resolve(node, n);
         // The pseudo-elements of a size container are in it.
-        if (n.kind == .element and n.style.size_container) if (self.reports) |to| to.tell(to.context, node, .inherited);
+        if (self.isContainer(n)) if (self.reports) |to| to.tell(to.context, node, .inherited);
         const answered = n.answered orelse return true;
         return self.isEarly(n) or self.fingerprint(n) != answered;
     }
@@ -636,7 +647,7 @@ pub const TestTree = struct {
     fn fingerprint(self: *TestTree, n: *const Node) u64 {
         var hasher = std.hash.Wyhash.init(0);
         self.mix(&hasher, n);
-        if (n.kind == .element and !n.style.size_container) for (n.children.items) |child| {
+        if (n.kind == .element and !self.isContainer(n)) for (n.children.items) |child| {
             const c = self.nodeOf(.{ .id = child }) orelse continue;
             switch (c.kind) {
                 .backdrop, .before, .after, .marker => {
