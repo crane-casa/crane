@@ -3,8 +3,9 @@
 //! Others hold it on threads of their own, to tell the worker something: the thread that writes the profile's stores (a transaction was written), a broadcast
 //! channel, a lock, a port. Its memory was the Browser's heap, which goes back to the system in one piece when the Browser ends.
 //!
-//! - Guarded: an inbox held past its Browser's end takes a post, drops it and leaks nothing; and the storage thread, held between its word to a worker and the
-//!   last step of that post while the worker's Browser ends, finds the inbox there. Before the repair both met memory that was gone (SIGSEGV).
+//! - Guarded: an inbox held past its Browser's end takes a post, drops it and leaks nothing; the storage thread, held between its word to a worker and the last
+//!   step of that post while the worker's Browser ends, finds the inbox there; and so it does when it comes to a worker's Cache Storage call after that end,
+//!   which no worker waits for. Before the repair each met memory that was gone (SIGSEGV).
 const std = @import("std");
 const runtime = @import("runtime");
 const dom = @import("dom");
@@ -86,6 +87,44 @@ test "a worker's inbox that somebody holds takes a post after the end of the wor
 /// The thread that writes the profile's stores (storage.StorageSequence, for which this directory has no import), as the IndexedDB server names it.
 const Server = std.meta.Child(std.meta.Child(@typeInfo(@TypeOf(dom.indexeddb.serverOf)).@"fn".return_type.?));
 const Sequence = std.meta.Child(std.meta.Child(@FieldType(std.meta.Child(@FieldType(Server, "backing")), "sequence")));
+const Job = std.meta.Child(std.meta.Child(@FieldType(Sequence, "head")));
+
+/// A profile directory's Browser with a page, and the thread that writes the directory's stores.
+const OnDisk = struct {
+    tmp: testing.TmpDir,
+    directory: [:0]u8,
+    profile: *Profile,
+    /// Null once it has ended.
+    browser: ?*Browser,
+
+    fn make() !OnDisk {
+        var tmp = testing.tmpDir(.{});
+        errdefer tmp.cleanup();
+        const directory = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+        errdefer testing.allocator.free(directory);
+        // The databases, the caches and the thread are the Profile's: they are there when the Browser has ended.
+        const profile = try Profile.create(testing.allocator, .{ .profile_dir = directory });
+        errdefer profile.release();
+        return .{ .tmp = tmp, .directory = directory, .profile = profile, .browser = try start(profile) };
+    }
+
+    fn sequence(self: *const OnDisk) !*Sequence {
+        return self.profile.scope.existing(Sequence) orelse error.NoSequence;
+    }
+
+    fn endBrowser(self: *OnDisk) void {
+        if (self.browser) |browser| browser.deinit();
+        self.browser = null;
+    }
+
+    /// The Profile's end waits for its thread.
+    fn end(self: *OnDisk) void {
+        self.endBrowser();
+        self.profile.release();
+        testing.allocator.free(self.directory);
+        self.tmp.cleanup();
+    }
+};
 
 /// The storage thread, held where its word is in the worker's inbox and its post not yet over. Any other thread's post goes on.
 const StorageThreadHold = struct {
@@ -102,16 +141,9 @@ const StorageThreadHold = struct {
 };
 
 test "the storage thread tells a worker that its transaction was written while the worker's Browser ends" {
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const directory = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
-    defer testing.allocator.free(directory);
-    // The databases, and the thread that writes them, are the Profile's: they are there when the Browser has ended.
-    const profile = try Profile.create(testing.allocator, .{ .profile_dir = directory });
-    defer profile.release();
-    const browser = try start(profile);
-    var ended = false;
-    defer if (!ended) browser.deinit();
+    var disk: OnDisk = try .make();
+    defer disk.end();
+    const browser = disk.browser.?;
     try runUntilSaid(browser,
         \\globalThis.said = '';
         \\globalThis.w = new Worker(URL.createObjectURL(new Blob([`
@@ -122,7 +154,7 @@ test "the storage thread tells a worker that its transaction was written while t
         \\`])));
         \\w.onmessage = e => { said += e.data; };
     , "open");
-    const sequence = profile.scope.existing(Sequence) orelse return error.NoSequence;
+    const sequence = try disk.sequence();
     // What it did for the opening is over.
     sequence.barrier();
     var hold: StorageThreadHold = .{ .sequence = sequence };
@@ -133,7 +165,38 @@ test "the storage thread tells a worker that its transaction was written while t
     hold.handed_over.wait();
 
     // The worker's end waits for the write, which is done, and nothing waits for the word.
-    browser.deinit();
-    ended = true;
+    disk.endBrowser();
     hold.go_on.set();
+}
+
+/// A job that keeps the storage thread until its gate is set.
+const Held = struct {
+    job: Job = .{ .run = run, .drop = drop },
+    gate: Signal = .{},
+
+    fn run(job: *Job) void {
+        const self: *Held = @fieldParentPtr("job", job);
+        self.gate.wait();
+    }
+
+    fn drop(_: *Job) void {}
+};
+
+test "the storage thread comes to a worker's Cache Storage call after the end of the worker's Browser" {
+    var disk: OnDisk = try .make();
+    defer disk.end();
+    const browser = disk.browser.?;
+    try runUntilSaid(browser,
+        \\globalThis.said = '';
+        \\globalThis.w = new Worker(URL.createObjectURL(new Blob(["onmessage = () => { caches.open('c'); postMessage('asked'); }; postMessage('here ');"])));
+        \\w.onmessage = e => { said += e.data; };
+    , "here ");
+    var held: Held = .{};
+    // Never leave it held at the Profile's end, whatever fails.
+    defer held.gate.set();
+    (try disk.sequence()).post(&held.job);
+    try runUntilSaid(browser, "w.postMessage('ask')", "here asked");
+
+    disk.endBrowser();
+    held.gate.set();
 }
