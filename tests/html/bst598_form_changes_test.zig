@@ -122,6 +122,34 @@ test "a legend, an option, what is in a slot or a control has no other element s
     try helpers.onFreshThread(counted);
 }
 
+/// A form that holds the whole page, and rules that ask for its validity for the sake of one element in it.
+const all_in_a_form = [_]Step{
+    .{ .what = "the field has a value", .script = "$('field').value = 'x'" },
+    .{ .what = "and none", .script = "$('field').value = ''" },
+    .{ .what = "another field", .script = "own = document.createElement('input'); own.required = true; $('box').append(own)" },
+    .{ .what = "it is disabled", .script = "own.disabled = true" },
+    .{ .what = "it goes", .script = "own.remove()" },
+};
+
+fn countedInAForm() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\globalThis.$ = (id) => document.getElementById(id); globalThis.own = null;
+        \\document.head.innerHTML = '<style>.hint { color: rgb(1, 1, 1) } form:invalid .hint { color: rgb(2, 2, 2) } fieldset:valid > #box ~ .hint { top: 1px }</style>';
+        \\document.body.innerHTML = '<form><fieldset>' + '<div><b>one</b> <i>two</i></div>'.repeat(300) + '<div id="box"></div><input id="field" required><p class="hint" id="hint">x</p></fieldset></form>';
+        \\globalThis.readAll = () => { for (const e of document.querySelectorAll('*')) getComputedStyle(e).color; document.body.offsetHeight; }; readAll();
+    );
+    try std.testing.expect(try count(page, &all_in_a_form));
+    const said = try page.evaluate("[$('field').value = 'x', getComputedStyle(hint).color, getComputedStyle(hint).top, $('field').value = '', getComputedStyle(hint).color, getComputedStyle(hint).top].join(';')");
+    defer a.free(said);
+    try std.testing.expectEqualStrings("x;rgb(1, 1, 1);1px;;rgb(2, 2, 2);auto", said);
+}
+
+test "a control of a form that holds the page has no other element of it styled again than those that the rules for its validity name" {
+    try helpers.onFreshThread(countedInAForm);
+}
+
 /// Whom the changes do reach: each step, and then what the elements match, as Chrome 160 and Firefox 162 say it.
 const reaches =
     \\const said = [], $ = (id) => document.getElementById(id), color = (e) => getComputedStyle(e).color.replace(/[^0-9,]/g, ''), say = (what, ...of) => said.push(what + ' ' + of.map(color).join(' ')), one = (tag, set = {}) => Object.assign(document.createElement(tag), set);
