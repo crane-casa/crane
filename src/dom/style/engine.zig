@@ -99,6 +99,7 @@ const font_hints = @import("font_hints.zig");
 const dimension_hints = @import("dimension_hints.zig");
 const list_hints = @import("list_hints.zig");
 const generated_text = @import("generated_text.zig");
+const font_figures = @import("font_figures.zig");
 const svg_hints = @import("svg_hints.zig");
 const smil_animations = @import("../smil/document_animations.zig");
 pub const available_images = @import("available_images.zig");
@@ -852,6 +853,9 @@ pub const StyleEngine = struct {
         /// The texts of counters, quotation marks and list items' numbers, from the
         /// first that a layout of the document asked for on (generated_text.zig).
         generated_text: ?*generated_text.GeneratedText = null,
+        /// The figures of the fonts that lengths in ex, cap and ch were made of,
+        /// from the first such length on (font_figures.zig).
+        font_figures: ?font_figures.Known = null,
         /// Debug builds: the resolutions that took them - void in every other
         /// build. A test reads it (tests/html/bst598_kept_match_test.zig).
         kept_matches: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
@@ -995,6 +999,7 @@ pub const StyleEngine = struct {
             }
             if (self.containers) |containers| containers.destroy(allocator);
             if (self.generated_text) |texts| texts.destroy();
+            if (self.font_figures) |*known| known.deinit(allocator);
             if (self.mentions) |*mentions| mentions.deinit();
             self.paths.deinit(allocator);
             self.invalidation.dropFeatures(allocator);
@@ -1320,6 +1325,19 @@ pub const StyleEngine = struct {
     /// What the names in the document's own sheets are kept by (`Rare.mentions`).
     fn mentionsEpoch(self: *const StyleEngine) u64 {
         return self.rulesEpoch() +% if (self.rare) |rare| rare.own_epoch else 0;
+    }
+
+    /// Where the figures of fonts are kept, from now on; null without memory.
+    pub fn fontFigures(self: *StyleEngine) ?*font_figures.Known {
+        const rare = self.ensureRare() catch return null;
+        if (rare.font_figures == null) rare.font_figures = .{ .reaches = font_figures.reach };
+        return &rare.font_figures.?;
+    }
+
+    /// The same, where a length asked for one before.
+    pub fn fontFiguresKept(self: *StyleEngine) ?*font_figures.Known {
+        const rare = self.rare orelse return null;
+        return if (rare.font_figures) |*known| known else null;
     }
 
     pub fn ensureRare(self: *StyleEngine) Error!*Rare {
@@ -3431,6 +3449,8 @@ const Resolution = struct {
     /// one it asked for is not known yet.
     sized: bool = false,
     unsized: bool = false,
+    /// It asked for the figures of a font (`fontFigure`).
+    measured: bool = false,
     /// It is read for a layout, which says how large the containers are as it
     /// comes to them.
     in_layout: bool = false,
@@ -5431,6 +5451,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
                 .any_active = reads.any_active,
                 .any_target = reads.any_target,
                 .container_size = res.sized,
+                .font_figures = res.measured,
             };
             state.setCached(.{
                 .style = resolved.style,
@@ -6093,6 +6114,7 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
         .any_active = reads.any_active,
         .any_target = reads.any_target,
         .container_size = res.sized,
+        .font_figures = res.measured,
     };
     // GitHub #637: as an element's resolution (resolvedStyleWith), whether a
     // value the layout reads of the pseudo-element's box moved.
@@ -6350,6 +6372,33 @@ const Providers = struct {
     }
 };
 
+/// CSS Values 4 6.1.1: the figure `metric`, in ems, of the first available font of `font`, for a length that is made of it (font_figures.zig).
+fn fontFigure(raw: ?*anyopaque, font: css.font_request.View, metric: css.font_size_adjust.Metric) ?f64 {
+    const res: *Resolution = @ptrCast(@alignCast(raw.?));
+    res.measured = true;
+    return font_figures.of(res.engine, res.document, font, metric);
+}
+
+/// The same of the root element's font, whose style is there: it was resolved before any below it.
+fn rootFontFigure(raw: ?*anyopaque, metric: css.font_size_adjust.Metric) ?f64 {
+    const res: *Resolution = @ptrCast(@alignCast(raw.?));
+    res.measured = true;
+    const root = (interfaces.Document.get_documentElement(res.document) catch null) orelse return null;
+    const cached = (element_style.existingOf(root) orelse return null).cached orelse return null;
+    return fontFigure(raw, css.font_request.fromComputed(cached.style) orelse return null, metric);
+}
+
+/// The figure `metric`, in ems, of the first available font of `element`, or with `of_root` of its document's root element; null for one without a
+/// style.
+pub fn fontFigureOf(element: *runtime.Instance, of_root: bool, metric: css.font_size_adjust.Metric) ?f64 {
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return null;
+    const whose = if (of_root) (interfaces.Document.get_documentElement(document) catch null) orelse return null else element;
+    const engine = hooks.engineOf(document) orelse return null;
+    const held = (computedStyle(whose, null) catch return null) orelse return null;
+    defer held.release();
+    return font_figures.of(engine, document, css.font_request.fromComputed(held.style) orelse return null, metric);
+}
+
 /// The context of the cascade of `element`, or of a pseudo-element of it, below `parent`.
 inline fn contextOf(res: *Resolution, providers: *Providers, element: *runtime.Instance, pseudo: ?[]const u8, parent: ?*const ComputedStyle, is_root: bool) css.cascade.Context {
     return .{
@@ -6360,6 +6409,8 @@ inline fn contextOf(res: *Resolution, providers: *Providers, element: *runtime.I
         .tree_counts = .{ .context = providers.container.node, .get = treeCounts },
         .random_base = .{ .context = &providers.random, .get = randomBase },
         .container = .{ .context = &providers.container, .get = containerEligibility, .note = &providers.note },
+        .font_metric_ratios = .{ .context = res, .resolve = fontFigure },
+        .root_font_metric = rootFontFigure,
         .pseudo = pseudo,
         .root_font_size = if (is_root) 16 else res.root_font_size,
         .root_line_height = if (is_root) 19.2 else res.root_line_height,
@@ -6406,6 +6457,7 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
     res.own_blocks = false;
     res.parent_non_inherited = false;
     res.sized = false;
+    res.measured = false;
     // Debug builds count the easy loop's chains for a test ([ruling
     // sel667-9] R3-4; tests/html/sel667_easy_match_test.zig).
     const easy_before = reads.easy_chains;
@@ -7990,7 +8042,14 @@ const ContainerEvaluation = struct {
             .viewport_vertical = mode != .horizontal_tb,
             .viewport_width = self.res.active.media.width,
             .viewport_height = self.res.active.media.height,
+            .font = .{ .context = self, .get = figureOfContainer },
         };
+    }
+
+    fn figureOfContainer(raw: *const anyopaque, whose: css.math_values.FontInput.Whose, metric: css.math_values.FontInput.Metric) ?f64 {
+        const self: *const ContainerEvaluation = @ptrCast(@alignCast(raw));
+        if (whose == .root) return rootFontFigure(self.res, metric);
+        return fontFigure(self.res, css.font_request.fromComputed(self.container.style) orelse return null, metric);
     }
 };
 
@@ -8135,6 +8194,7 @@ const KeptMatch = struct {
     reads: selector_matching.StateReads = .{},
     /// One of its rules' conditions asked how large a container is.
     sized: bool = false,
+    measured: bool = false,
 };
 
 /// Whether the match of `node` is the one that is kept, under the rules of
@@ -8161,6 +8221,7 @@ noinline fn takeKept(kept: *KeptMatch, res: *Resolution, element: *runtime.Insta
     }
     res.generated = kept.generated;
     res.sized = kept.sized;
+    res.measured = kept.measured;
     reads.* = kept.reads;
     if (builtin.mode == .debug) {
         res.engine.rare.?.kept_matches += 1;
@@ -8192,6 +8253,7 @@ noinline fn keepMatch(res: *Resolution, node: *const NodeBase, reads: *const sel
     kept.own = own.source;
     kept.generated = res.generated;
     kept.sized = res.sized;
+    kept.measured = res.measured;
     kept.reads = reads.*;
     // What a test counts of a match is counted where it is made.
     if (builtin.mode == .debug) {

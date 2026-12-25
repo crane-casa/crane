@@ -11,6 +11,7 @@
 const std = @import("std");
 const runtime = @import("runtime");
 const css = @import("css");
+const platform = @import("platform");
 const process_start = @import("../process_start.zig");
 const engine_mod = @import("engine.zig");
 const element_style = @import("element_style.zig");
@@ -42,6 +43,9 @@ pub const Hooks = struct {
     /// The layout's answer: whether it reads the node's child list, or the
     /// Text's data, again before it answers anything from it (#1125).
     layout_changed: ?*const fn (document: *runtime.Instance, node: *runtime.Instance, reason: @import("platform").InvalidationReason, child: ?*runtime.Instance) bool = null,
+    /// HTML's: what the font is like that the document's layout measures the
+    /// text of a family with (platform.textMetrics; font_figures.zig).
+    text_metrics: ?*const fn (document: *runtime.Instance, family: []const u8, generic: platform.LayoutGenericFamily, request: platform.FontRequest) ?platform.FontMetrics = null,
     /// HTML's: what the styles that ask how large a container is ask of the
     /// layout of their document (container_sizes.zig).
     layout_of: ?*const fn (document: *runtime.Instance, question: LayoutQuestion) bool = null,
@@ -172,6 +176,21 @@ pub fn environmentProvider() ?@import("environment_variables.zig").Hooks {
 /// What tells the platform's layout of a change (null: nothing installed).
 pub fn layoutChanged() @FieldType(Hooks, "layout_changed") {
     return hooks.read().layout_changed;
+}
+
+/// Nothing, before HTML installed its own.
+pub fn textMetrics(document: *runtime.Instance, family: []const u8, generic: platform.LayoutGenericFamily, font: css.font_request.View) ?platform.FontMetrics {
+    const f = hooks.read().text_metrics orelse return null;
+    return f(document, family, generic, .{
+        .weight = @intFromFloat(@round(std.math.clamp(font.weight, 1, 1000))),
+        .style = switch (font.style) {
+            .normal => .normal,
+            .italic => .italic,
+            .oblique => .oblique,
+        },
+        .oblique_angle = if (font.style == .oblique) font.style.oblique else 0,
+        .stretch = font.stretch_pct,
+    });
 }
 
 /// No layout, before HTML installed its own.

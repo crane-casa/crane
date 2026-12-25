@@ -71,7 +71,10 @@ pub const SingletonDeps = packed struct(u8) {
     /// It asked how large a query container is, in a query or in a unit
     /// (container_sizes.zig): another size of one around it may make it another.
     container_size: bool = false,
-    _pad: u2 = 0,
+    /// A length in it is made of the figures of a font, its own, its parent's or
+    /// the root element's (font_figures.zig): another font may make it another.
+    font_figures: bool = false,
+    _pad: u1 = 0,
 };
 
 pub const Cached = struct {

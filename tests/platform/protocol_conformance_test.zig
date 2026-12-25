@@ -120,8 +120,10 @@ test "conformance: the bound platform matches every operation" {
     // answers; GitHub #710); 276 since clipAround (6.9: the box around a node
     // that shows only a part of what is in it; GitHub #640); 277 since textPlace
     // (6.9: where a caret stands in a text, and its line; GitHub #1067); 278 since
-    // textRects (6.9: where some letters of a text are; GitHub #1145).
-    try testing.expectEqual(@as(usize, 278), count);
+    // textRects (6.9: where some letters of a text are; GitHub #1145); 279 since
+    // textMetrics (6.9: the metrics of the font that a text is measured with;
+    // GitHub #1207).
+    try testing.expectEqual(@as(usize, 279), count);
 }
 
 test "address space (6.11): this platform reserves, commits, decommits and releases" {
@@ -818,6 +820,21 @@ const TwoNodeSource = struct {
         .parent = parent,
     };
 };
+
+test "every built-in platform says what the font is like that it measures a text with, and nothing of a family that it has not" {
+    if (platform.capabilities.layout == .unsupported) return error.SkipZigTest;
+    const browser = try platform.createBrowserPlatform(testing.allocator, &.{}, no_events);
+    defer platform.destroyBrowserPlatform(browser);
+    // The same on each of them, for the text is measured the same (GitHub #1207).
+    const arial = platform.adapter.textMetrics(browser, .from("aRial"), .none, .{}) orelse return error.NoMetrics;
+    try testing.expectEqual(@as(?f32, 1139.0 / 2048.0), arial.zero_advance.ratio(arial.units_per_em));
+    try testing.expectEqual(@as(?f32, 1082.0 / 2048.0), arial.x_height.ratio(arial.units_per_em));
+    try testing.expectEqual(@as(?f32, 1409.0 / 2048.0), arial.cap_height.ratio(arial.units_per_em));
+    const serif = platform.adapter.textMetrics(browser, .{}, .none, .{ .weight = 700 }) orelse return error.NoMetrics;
+    try testing.expectEqual(@as(?f32, 0.5), serif.zero_advance.ratio(serif.units_per_em));
+    try testing.expect(platform.adapter.textMetrics(browser, .{}, .monospace, .{}) != null);
+    try testing.expectEqual(null, platform.adapter.textMetrics(browser, .from("No Such Family"), .serif, .{}));
+}
 
 test "every built-in platform lays out through the source it is handed: the HTML headless renderer's layout" {
     if (platform.capabilities.layout == .unsupported) return error.SkipZigTest;

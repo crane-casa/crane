@@ -2624,6 +2624,20 @@ pub inline fn textRects(browser: *BrowserPlatform, document: LayoutNode, node: L
     return impl.textRects(browser, document, node, first, last, allocator);
 }
 
+/// The metrics of the font that the renderer measures the text of a family
+/// with: of `family`, a name in any case of its letters, or, where that is
+/// empty, of `generic` (`none`: what it takes where a list has no family that it
+/// knows). Null for a family that it has no font of, and from a renderer that
+/// measures no text. CSS's font-relative units are made of it (CSS Values 4
+/// 6.1.1: ex, cap and ch; GitHub #1207) where a page has not loaded the font
+/// itself: the text and a box as wide as so many of its letters come from one
+/// source, on every system. Asked for a length in one of those units and for
+/// nothing else; it lays nothing out.
+pub inline fn textMetrics(browser: *BrowserPlatform, family: Str, generic: LayoutGenericFamily, request: FontRequest) ?FontMetrics {
+    comptime gate(.layout, "textMetrics");
+    return impl.textMetrics(browser, family, generic, request);
+}
+
 /// The nearest box around `node`'s, in its containing block chain, that does
 /// not show all of what is in it (GitHub #640): what an IntersectionObserver
 /// clips a target to (Intersection Observer 3.2.7 step 3), and the scrolling

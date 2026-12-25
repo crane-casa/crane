@@ -42,6 +42,11 @@ pub const Face = struct {
     ascent: u16,
     descent: u16,
     line_gap: u16,
+    /// How high its small letters and its capitals are: OS/2 sxHeight and
+    /// sCapHeight, and in DejaVu's, which have neither, the tops of "x" and "H",
+    /// as Skia takes them.
+    x_height: u16,
+    cap_height: u16,
     /// The advance of an average character (OS/2 xAvgCharWidth), and how wide a
     /// box around every glyph is (head xMax less xMin): what a field is sized by
     /// (replaced.zig).
@@ -84,12 +89,9 @@ pub const Font = struct {
         return @round(@as(f64, @floatFromInt(self.face.descent)) * self.size / units_per_em);
     }
 
-    /// The x-height (CSS Values 4's ex): Ahem's is 0.8 em; the tables
-    /// carry no OS/2 sxHeight, so any other face's is taken as 0.5 em, the
-    /// figure CSS Values 4 allows where it cannot be read
-    /// (APPROXIMATION).
+    /// The x-height (CSS Values 4's ex).
     pub fn xHeight(self: Font) f64 {
-        return self.size * (if (self.face.square) @as(f64, 0.8) else 0.5);
+        return @as(f64, @floatFromInt(self.face.x_height)) * self.size / units_per_em;
     }
 
     /// `line-height: normal` (Blink's LineSpacing: each part rounded).
@@ -260,6 +262,23 @@ pub fn faceFor(families: []const u8, generic: platform.LayoutGenericFamily, bold
     };
 }
 
+/// The metrics of the face for `family`, or of `generic`'s where it is empty (platform.textMetrics): null for a family that no table knows.
+pub fn metricsOf(family: []const u8, generic: platform.LayoutGenericFamily, bold: bool) ?platform.FontMetrics {
+    const face = if (family.len != 0) named(family, bold) orelse return null else faceFor("", generic, bold);
+    return .{
+        .units_per_em = 2048,
+        .ascent = @floatFromInt(face.ascent),
+        .descent = @floatFromInt(face.descent),
+        .line_gap = @floatFromInt(face.line_gap),
+        .x_height = .of(@floatFromInt(face.x_height)),
+        .cap_height = .of(@floatFromInt(face.cap_height)),
+        .zero_advance = .of(@floatFromInt(face.advances['0' - 0x20])),
+        .zero_vertical_advance = .{},
+        .ideographic_advance = if (face.square) .of(2048) else .{},
+        .ideographic_vertical_advance = .{},
+    };
+}
+
 fn named(name: []const u8, bold: bool) ?*const Face {
     const Entry = struct { []const u8, *const Face, *const Face };
     const table = [_]Entry{
@@ -286,12 +305,14 @@ fn named(name: []const u8, bold: bool) ?*const Face {
 
 /// WPT's Ahem (tests/wpt/fonts/Ahem.ttf): every glyph a 1 em square,
 /// ascent 0.8 em, descent 0.2 em, no line gap.
-pub const ahem: Face = .{ .ascent = 1638, .descent = 410, .line_gap = 0, .average = 2048, .widest = 2048, .advances = @splat(2048), .square = true };
+pub const ahem: Face = .{ .ascent = 1638, .descent = 410, .line_gap = 0, .x_height = 1638, .cap_height = 1638, .average = 2048, .widest = 2048, .advances = @splat(2048), .square = true };
 
 pub const liberation_serif: Face = .{
     .ascent = 1825,
     .descent = 443,
     .line_gap = 87,
+    .x_height = 940,
+    .cap_height = 1341,
     .average = 1124,
     .widest = 3732,
     .advances = .{
@@ -319,6 +340,8 @@ pub const liberation_serif_bold: Face = .{
     .ascent = 1825,
     .descent = 443,
     .line_gap = 87,
+    .x_height = 940,
+    .cap_height = 1341,
     .average = 1180,
     .widest = 3867,
     .advances = .{
@@ -346,6 +369,8 @@ pub const liberation_sans: Face = .{
     .ascent = 1854,
     .descent = 434,
     .line_gap = 67,
+    .x_height = 1082,
+    .cap_height = 1409,
     .average = 1187,
     .widest = 3780,
     .advances = .{
@@ -373,6 +398,8 @@ pub const liberation_sans_bold: Face = .{
     .ascent = 1854,
     .descent = 434,
     .line_gap = 67,
+    .x_height = 1082,
+    .cap_height = 1409,
     .average = 1248,
     .widest = 3658,
     .advances = .{
@@ -400,6 +427,8 @@ pub const liberation_mono: Face = .{
     .ascent = 1705,
     .descent = 615,
     .line_gap = 0,
+    .x_height = 1082,
+    .cap_height = 1349,
     .average = 1229,
     .widest = 2508,
     .advances = .{
@@ -426,6 +455,8 @@ pub const dejavu_serif: Face = .{
     .ascent = 1901,
     .descent = 483,
     .line_gap = 0,
+    .x_height = 1063,
+    .cap_height = 1493,
     .average = 1050,
     .widest = 5888,
     .advances = .{
@@ -453,6 +484,8 @@ pub const dejavu_serif_bold: Face = .{
     .ascent = 1923,
     .descent = 483,
     .line_gap = 0,
+    .x_height = 1063,
+    .cap_height = 1493,
     .average = 1159,
     .widest = 5509,
     .advances = .{
@@ -480,6 +513,8 @@ pub const dejavu_sans: Face = .{
     .ascent = 1901,
     .descent = 483,
     .line_gap = 0,
+    .x_height = 1120,
+    .cap_height = 1493,
     .average = 1038,
     .widest = 5763,
     .advances = .{
@@ -507,6 +542,8 @@ pub const dejavu_sans_bold: Face = .{
     .ascent = 1901,
     .descent = 483,
     .line_gap = 0,
+    .x_height = 1120,
+    .cap_height = 1493,
     .average = 1173,
     .widest = 6235,
     .advances = .{
@@ -534,6 +571,8 @@ pub const dejavu_sans_mono: Face = .{
     .ascent = 1901,
     .descent = 483,
     .line_gap = 0,
+    .x_height = 1120,
+    .cap_height = 1493,
     .average = 1233,
     .widest = 2614,
     .advances = .{
@@ -663,6 +702,26 @@ test "the options of a drop-down select are measured word by word" {
     // Chrome 160 on Linux: a select with the option is as wide as this and its own 22 px.
     try testing.expectEqual(@as(f64, 5 * (1366 + 1366) + 9 * 569), font.widthInWords("A V A V A V A V A V"));
     try testing.expectEqual(@as(f64, 5 * (1366 + 1366) - 9 * 152), font.widthInWords("AVAVAVAVAV"));
+}
+
+test "the metrics of a family's face are its font's, and there are none of a family that no table knows" {
+    // Chrome 160 on Linux: 1ex, 1cap and 1ch at 2048 px.
+    for ([_]struct { []const u8, platform.LayoutGenericFamily, bool, [3]f32 }{
+        .{ "Times New Roman", .none, false, .{ 940, 1341, 1024 } },
+        .{ "arial", .none, false, .{ 1082, 1409, 1139 } },
+        .{ "Arial", .none, true, .{ 1082, 1409, 1139 } },
+        .{ "Courier New", .none, false, .{ 1082, 1349, 1229 } },
+        .{ "DejaVu Serif", .none, true, .{ 1063, 1493, 1425 } },
+        .{ "DejaVu Sans", .none, false, .{ 1120, 1493, 1303 } },
+        .{ "", .monospace, false, .{ 1120, 1493, 1233 } },
+        .{ "", .sans_serif, false, .{ 1082, 1409, 1139 } },
+        .{ "", .none, false, .{ 940, 1341, 1024 } },
+    }) |case| {
+        const metrics = metricsOf(case[0], case[1], case[2]) orelse return error.NoMetrics;
+        try testing.expectEqual(case[3], [_]f32{ metrics.x_height.value, metrics.cap_height.value, metrics.zero_advance.value });
+        try testing.expectEqual(@as(u16, 2048), metrics.units_per_em);
+    }
+    try testing.expectEqual(null, metricsOf("no such family", .serif, false));
 }
 
 test "the family list picks the first face a table knows, else the generic family" {

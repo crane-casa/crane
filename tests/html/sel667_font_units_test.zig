@@ -5,7 +5,10 @@
 //! The figures are those of Chrome 160 on Linux; Firefox 162 has the same to a tenth of a px. (Of a "0" set upright in vertical text Firefox
 //! has the em, as the specification says for a font that has no height for it, and Chrome the ascent and the descent.)
 const std = @import("std");
+const builtin = @import("builtin");
 const testing = std.testing;
+const dom = @import("dom");
+const html = @import("html");
 const platform = @import("platform");
 const helpers = @import("edges_node_holders_helpers.zig");
 
@@ -87,16 +90,66 @@ fn laterFont() !void {
         \\const all = () => [...[e, i, h, b].map((x) => getComputedStyle(x).width), getComputedStyle(p, '::before').width, e.getBoundingClientRect().width + 'px'].join(' ');
         \\step('before the font', all(), '60.01px 65.86px 45.89px 55.61px 50px 60.01px');
         \\const face = new FontFace('late', ahem); document.fonts.add(face); await face.load(); step('loaded', all(), '100px 80px 80px 55.61px 100px 100px');
-        \\const half = new FontFace('half', ahem, { sizeAdjust: '50%' }); document.fonts.add(half); await half.load(); step('half as large', width('font: 100px half; width: 1ch'), '50px');
         \\const greek = new FontFace('greek', ahem, { unicodeRange: 'U+370-3FF' }); document.fonts.add(greek); await greek.load(); step('one without a space', width('font: 100px greek, Arial; width: 1ch'), '55.61px');
         \\document.fonts.delete(face); step('taken away', all(), '60.01px 65.86px 45.89px 55.61px 50px 60.01px');
         // One that a style sheet names.
-        \\const rule = document.createElement('style'); rule.textContent = '@font-face { font-family: ruled; src: url(data:font/ttf;base64,' + btoa(String.fromCharCode(...ahem)) + ') }'; document.head.append(rule);
+        \\const rule = document.createElement('style'); const src = 'src: url(data:font/ttf;base64,' + btoa(String.fromCharCode(...ahem)) + ')'; rule.textContent = `@font-face { font-family: ruled; ${src} } @font-face { font-family: half; ${src}; size-adjust: 50% }`; document.head.append(rule);
         \\const r = make(document.body, 'font: 100px ruled, Arial; width: 1ch'); step('named, and not asked for', getComputedStyle(r).width, '55.61px');
-        \\await document.fonts.load('100px ruled'); step('asked for', getComputedStyle(r).width, '100px'); rule.remove(); step('and its rule gone', getComputedStyle(r).width, '55.61px');
+        \\await document.fonts.load('100px ruled'); step('asked for', getComputedStyle(r).width, '100px'); await document.fonts.load('100px half'); step('half as large', width('font: 100px half; width: 1ch'), '50px'); rule.remove(); step('and its rule gone', getComputedStyle(r).width, '55.61px');
     );
 }
 
 test "a font that loads later gives the lengths that are made of it their size, and one that goes takes it" {
     try helpers.onFreshThread(laterFont);
+}
+
+/// How many styles were made in the document so far (Debug builds: the engine's `resolutions`).
+fn stylesOf(page: helpers.Page) usize {
+    const engine = dom.style.hooks.engineOf(page.browser.current_context.?.document_instance.?) orelse return 0;
+    return if (builtin.mode == .debug) (engine.rare orelse return 0).resolutions else 0;
+}
+
+/// How many styles `source` had made, and how often the layout was asked what a font is like.
+fn worksOf(page: helpers.Page, source: []const u8) !struct { styles: usize, asked: u64 } {
+    const adapter = html.platform_state.of(page.browser.getRealm() orelse return error.NoRealm) orelse return error.NoBrowserPlatform;
+    const styles = stylesOf(page);
+    const asked = platform.adapter.textMetricsAsked(adapter);
+    try check(page, source);
+    return .{ .styles = stylesOf(page) - styles, .asked = platform.adapter.textMetricsAsked(adapter) - asked };
+}
+
+fn whoAsks() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    if (platform.capabilities.font_decoding == .unsupported) return error.SkipZigTest;
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(testing.io, "tests/wpt/fonts/Ahem.ttf", testing.allocator, .limited(1 << 20));
+    defer testing.allocator.free(bytes);
+    const encoder = std.base64.standard.Encoder;
+    const encoded = try testing.allocator.alloc(u8, encoder.calcSize(bytes.len));
+    defer testing.allocator.free(encoded);
+    const page = try helpers.Page.open();
+    defer page.close();
+    const font = try std.fmt.allocPrint(testing.allocator, "globalThis.ahem = Uint8Array.from(atob('{s}'), (c) => c.charCodeAt(0));", .{encoder.encode(encoded, bytes)});
+    defer testing.allocator.free(font);
+    try page.run(font);
+    // 300 elements in twenty fonts, none with a length made of one: nobody asks, neither for their styles nor for a font that loads.
+    const plain = try worksOf(page, tools ++
+        \\globalThis.box = make(document.body, 'font: 16px/1.5 Arial'); for (let i = 0; i < 300; i++) make(box, `font: ${10 + i % 20}px late${i % 20}, Arial; width: 10em; height: 2rem; margin: 1vw`).textContent = 'x';
+        \\if (!(box.getBoundingClientRect().height > 0)) off.push('no height'); const face = new FontFace('late0', ahem); document.fonts.add(face); await face.load(); if (!(box.getBoundingClientRect().height > 0)) off.push('no height');
+    );
+    try testing.expectEqual(@as(u64, 0), plain.asked);
+    // One font for a hundred lengths is asked for once, by the few that have such a length.
+    const some = try worksOf(page, tools ++
+        \\const list = box.children; for (let i = 0; i < 30; i++) list[i * 10].style.width = '20ch'; if (getComputedStyle(list[10]).width !== '222.461px' && Math.abs(parseFloat(getComputedStyle(list[10]).width) - 222.46) > 0.05) off.push(getComputedStyle(list[10]).width); void box.getBoundingClientRect().height;
+    );
+    // (Two families, `late0` and `late10`, that the layout is asked for in vain, and Arial once for each list.)
+    try testing.expect(some.asked >= 2 and some.asked <= 6);
+    // Another font that loads has those thirty made again and no other.
+    const later = try worksOf(page, tools ++
+        \\const face = new FontFace('late10', ahem); document.fonts.add(face); await face.load(); void box.getBoundingClientRect().height; const is = getComputedStyle(box.children[10]).width; if (is !== '400px') off.push('with the font ' + is);
+    );
+    if (builtin.mode == .debug) try testing.expect(later.styles >= 30 and later.styles <= 70);
+}
+
+test "a font's figures are asked for by a length that is made of them and by nothing else" {
+    try helpers.onFreshThread(whoAsks);
 }
