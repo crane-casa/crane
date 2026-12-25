@@ -121,8 +121,10 @@ test "conformance: the bound platform matches every operation" {
     // that shows only a part of what is in it; GitHub #640); 277 since
     // endProcess (6.1: a program ends at once; GitHub #1106); 278 since textPlace
     // (6.9: where a caret stands in a text, and its line; GitHub #1067); 279 since
-    // textRects (6.9: where some letters of a text are; GitHub #1145).
-    try testing.expectEqual(@as(usize, 279), count);
+    // textRects (6.9: where some letters of a text are; GitHub #1145); 284 since a
+    // file is written a piece at a time (6.5: createFile, appendToFile, closeFile,
+    // renameFile, makePrivateDirectory; GitHub #707).
+    try testing.expectEqual(@as(usize, 284), count);
 }
 
 test "address space (6.11): this platform reserves, commits, decommits and releases" {
@@ -191,13 +193,12 @@ test "pdf_viewer is native on the default platforms, unless -Dplatform-without n
     try testing.expectEqual(platform.Support.native, without.media_decoding);
 }
 
-test "downloads is unsupported on the default platforms: every download is canceled by the user agent" {
+test "downloads is native on the default platforms: a page's download can be saved" {
     // HTML "handle as a download" step 5.1's save steps are
-    // implementation-defined: whether a download is kept is the embedder's
-    // call (the integrator, 2026-11-18). No default platform keeps one, so
-    // step 5.2's "the download is canceled by the user agent" ends each
-    // (html.downloads).
-    try testing.expectEqual(platform.Support.unsupported, platform.capabilities.downloads);
+    // implementation-defined. Each default platform writes files a piece at a
+    // time (6.5); whether a download is kept, and where, is said by a client
+    // or the host (html.downloads.Store; GitHub #707).
+    try testing.expectEqual(platform.Support.native, platform.capabilities.downloads);
 }
 
 test "the platform's declarations: name, identity, browser options" {

@@ -36,6 +36,8 @@ const Reply = @import("../dispatch.zig").Reply;
 const host_bridge = @import("../host_bridge.zig");
 const frames = @import("../frames.zig");
 const contexts = @import("../contexts.zig");
+const ids = @import("../ids.zig");
+const DownloadStore = @import("html").downloads.Store;
 const P = protocol.Page;
 
 const log = std.log.scoped(.devtools);
@@ -66,6 +68,8 @@ pub const State = struct {
     /// bypass its pages' policies (`countBypass`).
     bypass_csp: bool = false,
     bypasses: bool = false,
+    /// It has said something of the context's downloads (setDownloadBehavior).
+    says_downloads: bool = false,
     /// Page.reload's scriptToEvaluateOnLoad, until the tab's next document
     /// commits; and then of that page. OWNED.
     script_on_next_load: ?[]u8 = null,
@@ -129,6 +133,7 @@ fn onHostEvent(context: *anyopaque, event: *const @import("browser").host_events
         .dialog_opening => |opening| dialogOpening(session, opening),
         .dialog_closed => |closed| dialogClosed(session, closed),
         .window_open => |opened| windowOpened(session, opened),
+        .download => |change| downloadChanged(session, change),
         .frame_touched => |touched| frameTouched(session, touched.navigable),
         .file_chooser_opening => |opening| fileChooserOpening(session, opening),
         else => {},
@@ -195,6 +200,48 @@ fn windowOpened(session: *PageSession, opened: *const @import("browser").host_ev
     });
 }
 
+/// A download of the session's tab began, went on or ended: Page.downloadWillBegin and
+/// Page.downloadProgress (Chrome's PageHandler), the older of the two pairs of events
+/// (domains/downloads.zig has the Browser domain's), which need no asking for.
+fn downloadChanged(session: *PageSession, change: *const @import("browser").host_events.Download) void {
+    if (!state(session).enabled or change.tab != session.tab) return;
+    if (change.state == .begins) {
+        const frame_id = session.frameId(change.navigable);
+        return session.emit(P.downloadWillBegin, .{ .frameId = frame_id.slice(), .guid = change.guid, .url = change.url, .suggestedFilename = change.suggested_filename });
+    }
+    session.emit(P.downloadProgress, .{
+        .guid = change.guid,
+        .totalBytes = @floatFromInt(change.total),
+        .receivedBytes = @floatFromInt(change.received),
+        .state = switch (change.state) {
+            .begins, .in_progress => .inProgress,
+            .completed => .completed,
+            .canceled => .canceled,
+        },
+    });
+}
+
+/// Browser.setDownloadBehavior for the session's context, as older clients send it on the
+/// page (Selenium's users for a headless Chrome). It ends with the session too.
+pub fn setDownloadBehavior(session: *PageSession, params: P.setDownloadBehavior.Params) !P.setDownloadBehavior.Result {
+    const saves = params.behavior == .allow;
+    if (saves and params.downloadPath == null) return session.failWithCode(.invalid_params, "downloadPath not provided");
+    const store = try session.browser.?.scope.of(DownloadStore);
+    const folder = if (saves) params.downloadPath.? else "";
+    try store.ask(switch (params.behavior) {
+        .default => null,
+        .deny => .deny,
+        .allow => .allow,
+    }, folder, downloadClient(session));
+    state(session).says_downloads = true;
+    return .{};
+}
+
+/// The session as the context's download store knows it.
+fn downloadClient(session: *const PageSession) DownloadStore.Client {
+    return ids.Token.of(0, @intFromPtr(session)).text;
+}
+
 /// An `<input type="file">` opens a file chooser in the session's tab:
 /// when Page.setInterceptFileChooserDialog is enabled, intercept it and emit
 /// Page.fileChooserOpened (Blink's InspectorPageAgent::InterceptFileChooserDialog).
@@ -228,8 +275,11 @@ fn documentStarted(session: *PageSession, start: *const @import("browser").host_
 }
 
 pub fn sessionEnded(session: *PageSession) void {
-    if (session.browser) |browser| browser.removeListener(documentStartListener(session));
     const s = state(session);
+    if (session.browser) |browser| {
+        browser.removeListener(documentStartListener(session));
+        if (s.says_downloads) if (browser.scope.existing(DownloadStore)) |store| store.forget(downloadClient(session));
+    }
     for (s.scripts.items) |script| freeScript(session.allocator, script);
     s.scripts.deinit(session.allocator);
     s.started.deinit(session.allocator);

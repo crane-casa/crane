@@ -317,6 +317,23 @@ pub fn attribute(side: *BrowserSide, request: *const InternalRequest) ?Attributi
     return .{ .tab = bc.getTop().id, .frame = bc.id, .loader = loader, .document = frames.documentOf(bc) };
 }
 
+/// Whom the request of a hyperlink's download is for (html.downloads), which has no Window,
+/// for it goes on when its page has gone: its tab, by its main frame. Fetch's sessions on
+/// the tab hold it, as in Chrome 160, where a client answers one in the server's place
+/// (Fetch.fulfillRequest) and no Network event tells of it
+/// (wpt-results/lanes/cmds1/evidence/downloads/downloads2-chrome160.txt,
+/// downloads3-chrome160.txt).
+pub fn downloadOf(side: *BrowserSide, request: *const InternalRequest) ?Attribution {
+    if (request.initiator != .download) return null;
+    const tab = switch (request.traversable_for_user_prompts) {
+        .traversable => |traversable| traversable.tab,
+        else => return null,
+    };
+    const navigables = dom.browser_state.existingNavigablesIn(side.browser.?.scope) orelse return null;
+    const bc = navigables.byId(tab) orelse return null;
+    return .{ .tab = tab, .frame = tab, .loader = if (frames.of(side.browser.?)) |f| f.loaderOf(bc) else 0, .document = null };
+}
+
 /// Whom `request` is for, as `willSendRequest` attributed it - the one
 /// observer call that reads its client's Window, while the Window stands
 /// (bypass_cache too, just before it). Every later call reads what it kept:
@@ -329,6 +346,8 @@ pub fn attribute(side: *BrowserSide, request: *const InternalRequest) ?Attributi
 /// has nothing kept: a navigation's is looked up again by its navigation id,
 /// which reads no Window; any other is no request of a page's.
 pub fn attributed(side: *BrowserSide, request: *const InternalRequest) ?Attribution {
+    // Fetch's sessions alone hear of a hyperlink's download (`downloadOf`).
+    if (request.initiator == .download) return null;
     if (side.fetch_state.requests.getPtr(request.request_id)) |info| {
         return .{ .tab = info.who.tab, .frame = info.who.frame, .loader = info.who.loader, .document = null };
     }
@@ -432,7 +451,7 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
         state.next_request += 1;
         break :blk n | counter_bit;
     };
-    const who = attribute(side, request) orelse return id;
+    const who = attribute(side, request) orelse downloadOf(side, request) orelse return id;
     state.requests_guard.beforeInsert(&state.requests);
     const entry = state.requests.getOrPut(side.allocator, id) catch return id;
     if (!entry.found_existing) {
@@ -452,6 +471,7 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
     info.extra_info = false;
     info.response_seen = false;
     info.pending_data = 0;
+    if (request.initiator == .download) return id;
 
     var buffer: [16]*PageSession = undefined;
     const sessions = sessionsWith(side, who.tab, "Network", &buffer);
@@ -634,7 +654,7 @@ fn dataReceived(context: *anyopaque, request: *const InternalRequest, bytes: []c
 
 fn loadingFinished(context: *anyopaque, request: *const InternalRequest, encoded_length: u64) void {
     const side = sideOf(context) orelse return;
-    const who = attributed(side, request) orelse return;
+    const who = attributed(side, request) orelse return endRequest(side, request.request_id);
     endRequest(side, request.request_id);
     var buffer: [16]*PageSession = undefined;
     var id_buffer: [48]u8 = undefined;

@@ -63,8 +63,11 @@ fn targetOrOwn(session: *Session, target_id: ?[]const u8) !*targets.Target {
 const B = protocol.Browser;
 
 pub const BrowserDomain = struct {
-    /// grantPermissions, setPermission and resetPermissions.
-    pub const dispatchRaw = @import("domains/permissions.zig").dispatchRaw;
+    /// grantPermissions, setPermission and resetPermissions; and Crane's own, of the MCP
+    /// server's downloads.
+    pub fn dispatchRaw(session: *Session, method: []const u8, raw: []const u8) bool {
+        return @import("domains/permissions.zig").dispatchRaw(session, method, raw) or @import("domains/downloads.zig").dispatchRaw(session, method, raw);
+    }
 
     /// Decision D4 (the user, 2026-11-21): Crane's product (server.zig
     /// `product`, its version build.zig.zon's) and Crane's own user agent.
@@ -93,20 +96,8 @@ pub const BrowserDomain = struct {
         serverOf(session).requestClose();
     }
 
-    /// Per browser context: what HTML's download steps do with a response
-    /// handed to external software. Recorded for the context; `eventsEnabled`
-    /// (Browser.downloadWillBegin/downloadProgress) is part 2.
-    pub fn setDownloadBehavior(session: *Session, params: B.setDownloadBehavior.Params) !B.setDownloadBehavior.Result {
-        const server = serverOf(session);
-        const context = server.findContext(params.browserContextId) orelse return session.fail("Failed to find browser context for id");
-        if (params.behavior == .allow or params.behavior == .allowAndName) {
-            if (params.downloadPath == null) return session.failWithCode(.invalid_params, "downloadPath not provided");
-        }
-        context.download_behavior = params.behavior;
-        if (context.download_path) |p| server.allocator.free(p);
-        context.download_path = if (params.downloadPath) |p| try server.allocator.dupe(u8, p) else null;
-        return .{};
-    }
+    pub const setDownloadBehavior = @import("domains/downloads.zig").setDownloadBehavior;
+    pub const cancelDownload = @import("domains/downloads.zig").cancelDownload;
 
     /// The target's window (BrowserHandler::GetWindowForTarget): its id, and
     /// its bounds as its tab keeps them (browser.viewport.windowBounds - the

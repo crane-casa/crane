@@ -7,6 +7,7 @@ const testing = std.testing;
 const give_up = @import("give_up");
 const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
+const Check = @import("cdpr_replay.zig").Check;
 
 /// A session on one tab, or the connection's own (`browser`).
 pub const Tab = struct {
@@ -110,6 +111,19 @@ pub const Tab = struct {
         };
         try testing.expectEqualStrings(words, said);
         try testing.expectEqual(code, cdp.at(answer, "error.code").?.integer);
+    }
+
+    /// The first event `method` on this session at or after `from` that passes `checks`, for
+    /// as long as a test waits.
+    pub fn hears(self: Tab, method: []const u8, from: usize, checks: []const Check) !usize {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(method)) {
+            if (self.fx.rec.eventIndex(method, self.session, from, checks)) |index| return index;
+            // Its answer comes after all that has been told until now.
+            _ = try browser(self.fx).ok("Browser.getVersion", .{});
+            std.Io.sleep(testing.io, .fromMilliseconds(2), .awake) catch {};
+        }
+        return error.NeverTold;
     }
 
     pub fn detach(self: Tab) !void {

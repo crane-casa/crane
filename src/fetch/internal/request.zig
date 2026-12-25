@@ -29,6 +29,7 @@ pub const CapturedBlobEntry = @import("url_record").URLRecord.BlobEntry;
 const fetch_timing = @import("fetch_timing.zig");
 const UserAgentMetadata = @import("user_agent.zig").Metadata;
 const load_priority = @import("load_priority.zig");
+const InternalResponse = @import("response.zig").InternalResponse;
 
 /// What a request's client hears of the request's timing once its response
 /// is over: the arguments Fetch "fetch response handover" step 4.2's report
@@ -907,6 +908,10 @@ pub const InternalRequest = struct {
     /// navigation ID: CDP's loaderId, and its navigation request's
     /// requestId); 0 for any other request.
     navigation_id: u64 = 0,
+    /// A navigation's: whether `response` to it is a download, which goes on
+    /// by itself once it is handed over (html.downloads). Who watches the
+    /// fetch hears that the navigation ended there (FetchJob.observeHandover).
+    makes_download: ?*const fn (response: *const InternalResponse) bool = null,
     /// The redirect-taint the hops this request's URL list no longer holds
     /// gave it: set when it is not "same-origin". Fetch computes a request's
     /// redirect-taint from its URL list; a copy that keeps only the
@@ -1358,6 +1363,7 @@ pub const InternalRequest = struct {
             .timing_allow_failed = self.timing_allow_failed,
             .request_id = self.request_id,
             .navigation_id = self.navigation_id,
+            .makes_download = self.makes_download,
             .redirect_tainted = self.redirect_tainted,
             .dropped_urls_site = self.dropped_urls_site,
             .main_frame_navigation = self.main_frame_navigation,

@@ -77,6 +77,15 @@ pub const Options = struct {
     /// (BrowserConfig.profile_dir, decision D6), where DevToolsActivePort is
     /// written too.
     user_data_dir: ?[]const u8 = null,
+    /// `--download-path=<dir>`: where what the pages download is saved, unless
+    /// a client says otherwise (GitHub #707). Without it an MCP client's
+    /// pages have a new folder in the temporary directory, and over CDP nothing
+    /// is saved that no client has given a folder for.
+    download_path: ?[]const u8 = null,
+    /// `--max-downloads=<n>` and `--max-download-bytes=<n>`: how much either
+    /// folder may have, for each browser context.
+    max_downloads: u32 = 100,
+    max_download_bytes: u64 = 1 << 30,
     /// chrome-devtools-mcp's `--isolated`: a profile-less in-memory Browser.
     isolated: bool = false,
     /// chrome-devtools-mcp's `--viewport=<WxH>`: the first window's size.
@@ -333,6 +342,7 @@ pub const Options = struct {
             .experimental_structured_content = self.experimental_structured_content,
             .blocked_url_patterns = if (self.blocked_url_pattern_count > 0) self.blocked_url_patterns[0..self.blocked_url_pattern_count] else null,
             .allowed_url_patterns = if (self.allowed_url_pattern_count > 0) self.allowed_url_patterns[0..self.allowed_url_pattern_count] else null,
+            .downloads = .{ .path = self.download_path, .max_files = self.max_downloads, .max_bytes = self.max_download_bytes },
         };
     }
 };
@@ -396,6 +406,7 @@ const McpOptions = if (devtools.enabled) devtools.mcp.server.Options else struct
     experimental_structured_content: bool = false,
     blocked_url_patterns: ?[]const []const u8 = null,
     allowed_url_patterns: ?[]const []const u8 = null,
+    downloads: struct { path: ?[]const u8 = null, max_files: u32 = 100, max_bytes: u64 = 1 << 30 } = .{},
 };
 
 pub const OptionsError = error{
@@ -417,8 +428,11 @@ pub const OptionsError = error{
     InvalidScreenshotMaxHeight,
     /// `--html-dump` names no format the HTML engine dumps; `bad` is it.
     InvalidHtmlDump,
-    /// `--html-dump-max-bytes` is not a whole number from 1.
+    /// `--html-dump-max-bytes` or `--max-download-bytes` is not a whole number
+    /// from 1.
     InvalidMaxBytes,
+    /// `--max-downloads` is not a whole number.
+    InvalidMaxDownloads,
     /// `--html-markdown-mode|links|images` is not one of the option's values.
     InvalidMarkdownMode,
     InvalidMarkdownLinks,
@@ -540,6 +554,7 @@ pub fn writeOptionsError(w: *std.Io.Writer, program: []const u8, err: OptionsErr
             error.InvalidTimeout => "not a number of milliseconds",
             error.InvalidHtmlDump => "not a dump format (expected html, markdown or links, comma-separated)",
             error.InvalidMaxBytes => "not a number of bytes (expected a whole number from 1)",
+            error.InvalidMaxDownloads => "not a number of downloads (expected a whole number)",
             error.InvalidMarkdownMode => "expected raw or fit",
             error.InvalidMarkdownLinks => "expected inline, references or none",
             error.InvalidMarkdownImages => "expected keep, alt or none",
@@ -983,6 +998,21 @@ pub fn parse(args: []const []const u8, bad: *[]const u8) OptionsError!Options {
         }
         if (try takeFlagValue(args, &index, "--userDataDir") orelse try takeFlagValue(args, &index, "--user-data-dir")) |value| {
             options.user_data_dir = value;
+            continue;
+        }
+        if (try takeFlagValue(args, &index, "--download-path")) |value| {
+            options.download_path = value;
+            continue;
+        }
+        if (try takeFlagValue(args, &index, "--max-downloads")) |value| {
+            bad.* = value;
+            options.max_downloads = std.fmt.parseUnsigned(u32, value, 10) catch return error.InvalidMaxDownloads;
+            continue;
+        }
+        if (try takeFlagValue(args, &index, "--max-download-bytes")) |value| {
+            bad.* = value;
+            options.max_download_bytes = std.fmt.parseUnsigned(u64, value, 10) catch return error.InvalidMaxBytes;
+            if (options.max_download_bytes == 0) return error.InvalidMaxBytes;
             continue;
         }
         if (try takeFlagValue(args, &index, "--ca-bundle")) |value| {
@@ -1647,6 +1677,7 @@ pub fn browserConfigWith(options: Options, rules: ?*ProxyRules, profile: ?*brows
     };
     if (comptime @hasField(BrowserConfig, "profile_dir")) config.profile_dir = if (options.isolated) null else options.user_data_dir;
     if (options.disable_back_forward_cache) config.back_forward_cache_size = 0;
+    if (options.download_path) |path| config.downloads = .{ .folder = path, .max_files = options.max_downloads, .max_bytes = options.max_download_bytes };
     std.debug.assert(config.general_memory == .crane);
     return config;
 }
@@ -1813,7 +1844,7 @@ const DumpRun = struct {
     pages: []DumpPage,
 
     fn listener(self: *DumpRun) browser_mod.host_events.Listener {
-        return .{ .context = self, .on_event = onEvent };
+        return .{ .context = self, .on_event = onEvent, .takes_downloads = true };
     }
 
     fn pageOf(self: *DumpRun, navigable: u64) ?*DumpPage {
