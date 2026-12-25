@@ -18,7 +18,7 @@ const setup =
     \\  'the rule goes': (s) => { while (s.sheet.cssRules.length) s.sheet.deleteRule(0); }, 'the sheet is off': (s) => { s.sheet.disabled = true; }, 'the selector is another': (s) => { for (const r of s.sheet.cssRules) r.selectorText = '.other::before'; },
     \\  'the element is hidden': (s, b) => { b.style.display = 'none'; }, 'its parent, and the class goes': (s, b) => { b.parentNode.style.display = 'none'; b.className = 'on'; }, 'nothing goes': () => {},
     \\  'no content': (s) => { for (const r of s.sheet.cssRules) r.style.removeProperty('content'); }, 'the content is none': (s) => { for (const r of s.sheet.cssRules) if (r.style.content) r.style.content = 'none'; },
-    \\  'the value stays': (s, b, kind) => { b.style.color = kind === 'animation' ? 'blue' : 'lime'; b.className = 'on'; }, 'no list item': (s, b) => { b.style.display = 'block'; },
+    \\  'the value stays': (s, b, kind) => { b.style.color = kind === 'animation' ? 'blue' : 'lime'; b.className = 'on'; }, 'no list item': (s, b) => { b.style.display = 'block'; }, 'the marker has nothing in it': (s, b) => { for (const r of s.sheet.cssRules) if (r.selectorText.includes('marker')) r.style.removeProperty('content'); b.style.listStyle = 'none'; },
     \\};
     \\const rules = (own, moved) => ['before', 'after', 'marker'].map((p) => `.b::${p} { content: 'x'; ${own} } .on.b::${p} { ${moved} }`).join(' ');
     \\const kinds = { animation: rules('animation: k 9s infinite', ''), transition: rules('color: red; transition: color 9s', 'color: lime') };
@@ -31,7 +31,7 @@ const setup =
     \\  await frame(); await frame(); return `${before} ${own} ${now} ${count()} ${events.sort().join()}`;
     \\};
     \\// How many of the three run on. An inline marker is there with no content of its own, and a transition whose end is what its element says goes on.
-    \\const left = (kind, what) => ({ 'nothing goes': 3, 'no content': 1, 'the value stays': kind === 'animation' ? 0 : 1, 'no list item': 2 })[what] ?? 0;
+    \\const left = (kind, what) => ({ 'nothing goes': 3, 'no content': 1, 'the value stays': kind === 'animation' ? 0 : 1, 'no list item': 2, 'the marker has nothing in it': 2 })[what] ?? 0;
     \\const gone = { 0: 'cancel::after,cancel::before,cancel::marker', 1: 'cancel::after,cancel::before', 2: 'cancel::marker', 3: '' };
     \\globalThis.wrong = async (kind, shadow) => { const out = []; for (const what of Object.keys(ways)) { const n = left(kind, what), said = await tell(kind, what, shadow), want = shadow ? `0/3/3 ${n} 0/${n}/${n} 0/${n}/${n} ${gone[n]}` : `3/3 ${n} ${n}/${n} ${n}/${n} ${gone[n]}`; if (said !== want) out.push(`${what}: ${said}, not ${want}`); } return out.join('\n'); };
 ;

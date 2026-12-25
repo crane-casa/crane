@@ -7897,7 +7897,7 @@ fn pseudoGenerates(element: *runtime.Instance, comptime name: []const u8, compti
         if (failed) |flag| flag.* = true;
         return false;
     }) orelse return false;
-    return style.display().box != .none and contentGenerates(style.get(.content), needs_list);
+    return style.display().box != .none and contentGenerates(style, needs_list, comptime std.mem.eql(u8, name, "marker"));
 }
 
 /// Whether the ::before, ::after or ::marker `name`, whose style is `style`, has a box in its element, which has `own` and one itself: a marker has it in a
@@ -7905,15 +7905,17 @@ fn pseudoGenerates(element: *runtime.Instance, comptime name: []const u8, compti
 fn hasGeneratedBox(name: []const u8, style: *const ComputedStyle, own: ?*const ComputedStyle) bool {
     const is_marker = std.mem.eql(u8, name, "marker");
     if (is_marker) if (own) |of_element| if (!of_element.display().list_item) return false;
-    return contentGenerates(style.get(.content), !is_marker);
+    return contentGenerates(style, !is_marker, is_marker);
 }
 
-fn contentGenerates(content: css.style_values.Value, needs_list: bool) bool {
+/// Whether the content of a pseudo-element with the style `style` makes something. `needs_list`: with `none` and `normal` it does not.
+fn contentGenerates(style: *const ComputedStyle, needs_list: bool, is_marker: bool) bool {
+    const content = style.get(.content);
     if (content == .content) return true;
     if (needs_list) return false;
     if (content == .keyword and content.keyword == .none) return false;
     // CSS Lists 3 3.2: a marker with nothing in it has no box.
-    return !(comptime std.mem.eql(u8, name, "marker")) or generated_text.Marker.of(style) != .nothing;
+    return !is_marker or generated_text.Marker.of(style) != .nothing;
 }
 
 fn inTopLayerOf(element: *runtime.Instance) bool {
