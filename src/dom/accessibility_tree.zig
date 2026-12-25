@@ -977,8 +977,8 @@ pub const Tree = struct {
         if (display.list_item) return .ListItem;
         if (display.inner == .table and display.box == .normal) return .LayoutTable;
         if (display.box == .internal) switch (display.internal) {
-            .table_row => return .LayoutTableRow,
-            .table_cell => return .LayoutTableCell,
+            .table_row => if (try isPartOfTable(dom, .table_row)) return .LayoutTableRow,
+            .table_cell => if (try isPartOfTable(dom, .table_cell)) return .LayoutTableCell,
             else => {},
         };
         if (isHtml(dom) and attribute(dom, "role") == null) {
@@ -2962,6 +2962,24 @@ fn pseudosOf(element: *Instance) style.GeneratedPseudos {
     const pseudos = style.generatedPseudos(element);
     if (!pseudos.before and !pseudos.after and !pseudos.marker) return .{};
     return if (rendered(element) catch false) pseudos else .{};
+}
+
+/// Whether the element around `element`, a row or a cell by its display, is what a row or a cell of a table is in: a table or a row
+/// group, or a row. Any other has an anonymous table around it (CSS 2 17.2.1), which is no object: `display: table-cell` alone
+/// puts two boxes side by side, and Chrome tells them as the boxes that they are.
+fn isPartOfTable(element: *Instance, part: css.style_values.Display.Internal) !bool {
+    const around = a11y.parent(element) orelse return false;
+    if (data.of(around) == null) return false;
+    const computed_hold = (try style.computedStyle(around, null)) orelse return false;
+    defer computed_hold.release();
+    const display = computed_hold.style.display();
+    if (display.box == .normal) return part == .table_row and display.inner == .table;
+    if (display.box != .internal) return false;
+    return switch (display.internal) {
+        .table_row => part == .table_cell,
+        .table_row_group, .table_header_group, .table_footer_group => part == .table_row,
+        else => false,
+    };
 }
 
 /// Whether `element` is rendered or delegates its rendering to children.
