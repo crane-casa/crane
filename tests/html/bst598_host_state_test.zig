@@ -46,7 +46,7 @@ fn aHostAlone() !void {
     try page.run(
         \\const sheet = document.createElement('style'); sheet.textContent = '.dark div { padding: 1px } .big { margin: 1px } .big::part(t) { left: 3px }'; document.head.append(sheet);
         \\globalThis.host = document.body.appendChild(document.createElement('div')); host.attachShadow({ mode: 'open' }).innerHTML =
-        \\  '<style>:host { display: block } :host(.on) { background: rgb(1, 2, 3) } :host([open]) .a { top: 1px } :host(.k):hover { top: 2px } .row { margin: 1px }</style>' + '<section class="row"><p class="a">one</p><p part="t">two</p><b>three</b></section>'.repeat(50);
+        \\  '<style>:host { display: block } :host(.on) { background: rgb(1, 2, 3) } :host([open]) .a { top: 1px } :host([disabled]) .a { bottom: 1px } :host(.k):hover { top: 2px } .row { margin: 1px }</style>' + '<section class="row"><p class="a">one</p><p part="t">two</p><b>three</b></section>'.repeat(50);
         \\document.body.offsetHeight; for (const e of host.shadowRoot.querySelectorAll('*')) getComputedStyle(e).color;
     );
     const Case = struct { change: []const u8, most: usize };
@@ -57,6 +57,7 @@ fn aHostAlone() !void {
         .{ .change = "document.body.classList.toggle('dark')", .most = 6 },
         // What the rule names in it.
         .{ .change = "host.toggleAttribute('open')", .most = 56 },
+        .{ .change = "host.toggleAttribute('disabled')", .most = 56 },
         .{ .change = "host.classList.toggle('big')", .most = 56 },
         // A class that no rule has.
         .{ .change = "host.classList.toggle('none')", .most = 0 },
