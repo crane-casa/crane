@@ -160,6 +160,9 @@ pub const Note = union(enum) {
     forced_close,
     /// A transaction: it may be able to start now.
     wake,
+    /// A transaction: its page, worker or Browser goes away
+    /// (`IDBServer.endEnvironment`). Told once, on its thread.
+    page_ended,
 };
 
 /// The agent-side object a record tells. `context` stays valid while the
@@ -220,6 +223,8 @@ const TransactionRecord = struct {
     /// OWNED (server allocator).
     scope: [][]u8,
     started: bool = false,
+    /// It was told that its page has ended.
+    told_end: bool = false,
     client: Client,
 
     fn overlaps(self: *const TransactionRecord, other: *const TransactionRecord) bool {
@@ -723,12 +728,16 @@ pub const IDBServer = struct {
             self.lock();
             defer self.unlock();
             const entry = database.findEntry(id) orelse return;
-            if (entry.upgrade != null) {
-                entry.abandoned = true;
-                self.releaseLocked(&deliveries, &entry.endpoint);
-            } else self.removeEntryLocked(database, id, &deliveries);
+            self.withdrawLocked(database, entry, &deliveries);
         }
         self.deliver(&deliveries);
+    }
+
+    fn withdrawLocked(self: *IDBServer, database: *UniqueIDBDatabase, entry: *QueueEntry, deliveries: *Deliveries) void {
+        if (entry.upgrade != null) {
+            entry.abandoned = true;
+            self.releaseLocked(deliveries, &entry.endpoint);
+        } else self.removeEntryLocked(database, entry.id, deliveries);
     }
 
     fn removeEntryLocked(self: *IDBServer, database: *UniqueIDBDatabase, id: Id, deliveries: *Deliveries) void {
@@ -1144,7 +1153,7 @@ pub const IDBServer = struct {
     /// `environment` ended - a document unloaded or destroyed, a worker's
     /// global ended (dom.unloading_cleanup): every connection made in it is
     /// close-pending, closed once its transactions finish - and they finish:
-    /// a realm that runs no task again aborts each one at its next run.
+    /// the end of its global ends them (`endEnvironment`).
     pub fn closeEnvironment(self: *IDBServer, environment: *const anyopaque) void {
         var deliveries: Deliveries = .{};
         {
@@ -1168,6 +1177,50 @@ pub const IDBServer = struct {
             }
         }
         self.deliver(&deliveries);
+    }
+
+    /// The end of `environment`'s global, on its thread, or - null, a Browser
+    /// that leaves with its pages as they stand - of every environment on
+    /// this thread: each unfinished transaction is told, in the order they
+    /// were made, so that one that waited for another finds it over; then its
+    /// requests leave the connection queues, as `withdraw` has it. A request
+    /// that has no task to come - it waits for its upgrade, or for others to
+    /// close - would hold its database up for good otherwise.
+    pub fn endEnvironment(self: *IDBServer, environment: ?*const anyopaque) void {
+        while (self.nextToEnd(environment)) |client| client.call(client.context, .page_ended);
+        if (environment == null) return;
+        var deliveries: Deliveries = .{};
+        {
+            self.lock();
+            defer self.unlock();
+            var it = self.databases.valueIterator();
+            while (it.next()) |entry| {
+                const database = entry.*;
+                // From the last on: the head's successor is told once, and is not one that goes too.
+                var index = database.queue.items.len;
+                while (index > 0) {
+                    index -= 1;
+                    const queued = database.queue.items[index];
+                    if (queued.endpoint.environment == environment and !queued.abandoned) self.withdrawLocked(database, queued, &deliveries);
+                }
+            }
+        }
+        self.deliver(&deliveries);
+    }
+
+    /// The first unfinished transaction of `endEnvironment`'s that has not
+    /// been told.
+    fn nextToEnd(self: *IDBServer, environment: ?*const anyopaque) ?Client {
+        self.lock();
+        defer self.unlock();
+        var it = self.databases.valueIterator();
+        while (it.next()) |entry| for (entry.*.transactions.items) |record| {
+            const endpoint = record.connection.endpoint;
+            if (record.told_end or (if (environment) |wanted| endpoint.environment != wanted else !endpoint.isHere())) continue;
+            record.told_end = true;
+            return record.client;
+        };
+        return null;
     }
 
     fn removeConnectionLocked(self: *IDBServer, database: *UniqueIDBDatabase, connection: *ConnectionRecord, deliveries: *Deliveries) void {

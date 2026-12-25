@@ -43,6 +43,26 @@ pub fn environmentEnded(environment: runtime.Context) void {
     server.closeEnvironment(environment);
 }
 
+/// The end of `environment`'s global (dom.unloading_cleanup's global
+/// teardown), while its realm is there: its transactions end, committed
+/// where commit() was called or the last request is over, aborted otherwise,
+/// and its open requests leave their databases' queues (IDBServer.
+/// `endEnvironment`). A Window that the next document keeps goes on with
+/// what it has.
+pub fn globalEnded(environment: runtime.Context) void {
+    const scope = environment.browserScope() orelse return;
+    const server = scope.existing(storage.indexeddb.IDBServer) orelse return;
+    server.endEnvironment(environment);
+}
+
+/// The Browser leaves with its pages as they stand (Browser.leave): a
+/// transaction that is committing and waited for another is committed. With
+/// no profile directory nothing of it is there afterwards.
+pub fn browserLeaves(scope: *runtime.BrowserScope) void {
+    const server = scope.existing(storage.indexeddb.IDBServer) orelse return;
+    if (server.writesOnSequence()) server.endEnvironment(null);
+}
+
 const sink_ops: storage.indexeddb.server.SinkOps = .{ .post = postToSink, .retain = retainSink, .release = releaseSink };
 
 fn postToSink(sink: *anyopaque, task: storage.indexeddb.server.Task) bool {
@@ -60,7 +80,8 @@ fn releaseSink(sink: *anyopaque) void {
     target.release();
 }
 pub const RequestSteps = struct {
-    set_pending: *const fn (*runtime.Instance) void,
+    /// The done flag alone. What `complete` gave the request stays with it.
+    set_done: *const fn (*runtime.Instance, bool) void,
     set_source: *const fn (*runtime.Instance, ?*runtime.Instance) void,
     /// Set the done flag and what was retrieved, which the request then owns,
     /// in its realm's allocator.
@@ -719,8 +740,8 @@ test "IndexedDB queues a database task on the event loop only, never on a timer"
     try std.testing.expect(!cancelDatabaseTask(&handle));
 }
 
-pub fn setRequestPending(instance: *runtime.Instance) void {
-    (requests.get() orelse return).set_pending(instance);
+pub fn setRequestDone(instance: *runtime.Instance, done: bool) void {
+    (requests.get() orelse return).set_done(instance, done);
 }
 
 pub fn setRequestSource(instance: *runtime.Instance, source: ?*runtime.Instance) void {

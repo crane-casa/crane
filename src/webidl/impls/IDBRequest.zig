@@ -22,7 +22,7 @@ pub const InternalState = struct {
 };
 
 pub fn installHooks() void {
-    dom.indexeddb.installRequests(.{ .set_pending = setPending, .set_source = setSource, .complete_retrieved = completeRetrieved, .get_the_parent = getParent, .complete = completeRequest, .set_transaction = setTransaction });
+    dom.indexeddb.installRequests(.{ .set_done = setDone, .set_source = setSource, .complete_retrieved = completeRetrieved, .get_the_parent = getParent, .complete = completeRequest, .set_transaction = setTransaction });
 }
 
 pub fn init(allocator: std.mem.Allocator, comptime StateType: type, vtable: *const runtime.VTable, ctx: runtime.Context) !*runtime.Instance {
@@ -147,8 +147,8 @@ fn readResult(instance: *runtime.Instance, internal: *InternalState) !runtime.JS
     return (try engine.retainValue(instance.ctx, internal.result)).take();
 }
 
-fn setPending(instance: *runtime.Instance) void {
-    (instance.getState(State).own._internal orelse return).done = false;
+fn setDone(instance: *runtime.Instance, done: bool) void {
+    (instance.getState(State).own._internal orelse return).done = done;
 }
 fn setSource(instance: *runtime.Instance, source: ?*runtime.Instance) void {
     if (instance.getState(State).own._internal == null) return;
