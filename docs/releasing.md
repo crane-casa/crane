@@ -57,7 +57,7 @@ A patch release must rebuild from tags alone, years later, after any third-party
 | SQLite | `www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz` | the mirror |
 | zlib (Chromium's, packaged by Crane) | `git+https://github.com/crane-casa/zlib#<commit>` (`9628bb5222ed`), content hash: Chromium's zlib at `2ca6c6d74020` | tag `crane-X.Y.Z` on crane-casa/zlib |
 | curl's own packages - allyourcodebase's zlib, zstd, openssl, mbedtls and boringssl, and what those pull in (OpenSSL's source, nasm, patch, googletest) - which `--fetch=all` fetches though no build compiles one (Crane links its own zlib, BoringSSL and Mbed TLS) | curl's build.zig.zon | the mirror |
-| The counted profile ([below](#the-counted-profile)) | release asset of this repository, `counted-profile-2`, content hash; a build with `-Dcounted-profile=none` does without | that release, never replaced |
+| The counted profile ([below](#the-counted-profile)) | release asset of [crane-casa/build-files](https://github.com/crane-casa/build-files), `counted-profile-2`, content hash; a build with `-Dcounted-profile=none` does without | that release, never replaced |
 | V8 15.7.112.43 with ICU (Chrome 157) | `jsengines/v8/15.7.112.43-3` on each host, `~/crane-release-assets/v8/15.7.112.43-3/<target>-static` on the release hosts; built by [`scripts/build-v8-15.7.sh`](../scripts/build-v8-15.7.sh) from tag 15.7.112.43 (`307108153d1e`), depot_tools pinned at `c4cdaeebba9b` | crane-casa/crane release `v8-prebuilt-15.7.112.43-3`, frozen: `build-v8.yml` refuses to replace an asset, so a rebuild is a new number (the script's `V8_BUILD`), tag and directory |
 | The profiles that V8's archives are compiled with (GitHub #51): V8's own of its builtins and Chrome's of the C++, below | names and SHA-256 in [`scripts/build-v8-15.7.sh`](../scripts/build-v8-15.7.sh); fetched from Google's public buckets by its `profile` step | not mirrored: counts that steer the compiler, of which no byte is in an archive, and which Crane does not pass on. The release hosts keep what they fetched; a file that Google has deleted ends the rebuilding of that archive, not its use |
 | Zig 0.17.1-dev+77c319a0f0 | [`tools/zig_toolchain.zig`](../tools/zig_toolchain.zig), `~/crane-toolchains/zig-0.17.1-dev+77c319a0f0` | crane-casa/crane release `toolchain-zig-0.17.1-dev.77c319a0f0`, frozen the same way (`build-zig-toolchain.yml`) |
@@ -289,7 +289,7 @@ The release crane is optimized with a count of how often each block of its own c
 
 | Value | What the optimizer is told |
 | :--- | :--- |
-| `pinned` (the default) | The profile that `build.zig.zon` names, `counted_profile`: a release asset of this repository, held by its content hash as every other package is |
+| `pinned` (the default) | The profile that `build.zig.zon` names, `counted_profile`: a release asset of [crane-casa/build-files](https://github.com/crane-casa/build-files), held by its content hash as every other package is |
 | `none` | Nothing. **Both sides of a comparison of two builds take this**: a function that a change touches has lost its counts, and the change would be charged for them. `perf_bench window` refuses a side that has a profile |
 | a file | That profile: one just recorded, before it is published |
 
@@ -311,11 +311,11 @@ It builds the recording program (the release crane, each of whose blocks counts 
 
 ```bash
 tar -C /tmp -czf counted-profile-<n>.tar.gz counted-profile-<n>     # the directory that holds the profiles
-gh release create counted-profile-<n> --prerelease --latest=false --title "Counted profile <n>" --notes "How often each block of Crane ran, for the optimizer of a release (docs/releasing.md)" counted-profile-<n>.tar.gz
-zig fetch --save=counted_profile https://github.com/crane-casa/crane/releases/download/counted-profile-<n>/counted-profile-<n>.tar.gz
+gh release create counted-profile-<n> --repo crane-casa/build-files --title "Counted profile <n>" --notes "How often each block of Crane ran, for the optimizer of a release (docs/releasing.md)" counted-profile-<n>.tar.gz
+zig fetch --save=counted_profile https://github.com/crane-casa/build-files/releases/download/counted-profile-<n>/counted-profile-<n>.tar.gz
 ```
 
-An asset is never replaced: another profile is another number. A release is then rebuilt from its commit alone, byte for byte. A target that has its first profile joins `counted_targets` in `src/platform/kit/kit_build.zig`.
+An asset is never replaced: another profile is another number. One a day would bury the nightlies and versions on Crane's own release page, so these files have a repository of their own (GitHub #1423). A release is then rebuilt from its commit alone, byte for byte. A target that has its first profile joins `counted_targets` in `src/platform/kit/kit_build.zig`.
 
 **When to record again: once a day, on the commit that the nightly builds.** The new package entry lands with the day's first merges. A release records one of its own, on its own commit, and pins that. A function that changed has lost its counts, and what the profile gives goes with them. Measured on x86-64 Linux over the whole performance suite, against the same program without a profile:
 
