@@ -81,6 +81,9 @@ pub const Rechecks = struct {
     /// (incremental.zig `markLayout`; GitHub #1121).
     marks: u64 = 0,
     marked_read: u64 = 0,
+    /// The absolutely positioned boxes that the incremental layouts placed
+    /// (block.zig `placePositioned`; GitHub #1227).
+    placed: u64 = 0,
 };
 
 /// One document's layout: its box tree and what it was built from.

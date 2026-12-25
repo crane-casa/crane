@@ -71,6 +71,8 @@ pub const Context = struct {
     /// The absolutely positioned box that is laid out now, by `placePositioned`
     /// alone: what its insets make of its automatic sizes.
     placing: Placing = .{},
+    /// How many positioned boxes it placed (`placePositioned`), for a test.
+    placed: u64 = 0,
     /// Set for the text of a control alone (control_text.zig).
     lines_of_text: ?inline_layout.LinesOfText = null,
 };
@@ -1785,6 +1787,7 @@ pub fn fillsInsets(box: *const Box) bool {
 }
 
 fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
+    ctx.placed += 1;
     const tree = ctx.tree;
     const cb = roomOf(tree, ctx.viewport, index);
     const box = tree.get(index);

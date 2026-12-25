@@ -108,6 +108,7 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platfo
     try pass.tree.compactFragments(allocator);
     try pass.layOutRoots();
     try block.layoutPositioned(&pass.ctx);
+    rechecks.placed += pass.ctx.placed;
     try pass.tree.compactFragments(allocator);
     if (pass.paint_order_stale) pass.tree.invalidatePaintOrder(allocator);
 }
