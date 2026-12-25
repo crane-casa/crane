@@ -552,6 +552,10 @@ pub fn testEnvironment(gpa: Allocator, base: *const std.process.Environ.Map, opt
         try env.put("TSAN_OPTIONS", value);
     }
     if (options.many_browsers) try env.put(many_browsers_variable, "1");
+    if (options.held_loop_ms) |ms| {
+        var text: [16]u8 = undefined;
+        try env.put(held_loop_variable, std.fmt.bufPrint(&text, "{d}", .{ms}) catch unreachable);
+    }
     for (options.child_env) |pair| try env.put(pair[0], pair[1]);
     return env;
 }

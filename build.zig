@@ -378,6 +378,12 @@ const TestLaunch = struct {
     /// (tests/test_runner/neighbour.zig), so state two instances share shows
     /// up as a failure, or under -Dsanitize-thread as a race.
     many_browsers: bool,
+    /// -Dheld-loop=MS: the held-loop variant - each call that turns a
+    /// Browser's event loop loses its own time before its first turn, MS
+    /// milliseconds at most (tests/test_runner/runner.zig `held_loop_ms`), so
+    /// a test that reads an answer after a fixed time fails with it every time
+    /// (GitHub #1447).
+    held_loop: ?u32,
     /// -Dstrip-tests: every test executable `addSuiteRun` runs is built
     /// without debug information, but for the few whose root another program
     /// imports and the few that read their own (stripTests). Two thirds of such
@@ -615,6 +621,7 @@ fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
             run.addArg(b.fmt("--alone-reason={s}", .{alone.reason}));
         }
     }
+    const held_loop = addHeldLoop(b, run, launch, test_exe);
     addGroupArgs(b, run, launch, groups, many_browsers, true);
     // A variant's TEMPORARY report-only row: every verdict printed and
     // recorded, the step passes (`VariantMode`).
@@ -639,11 +646,13 @@ fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
     for (launch.filters) |pattern| run.addArg(b.fmt("--filter={s}", .{pattern}));
     // Relative to the repository root, where tests open their fixtures. A
     // variant's results, and a filtered run's, beside the suite's own, never
-    // over them: tmp/test-launch/<name>[.tsan][.many-browsers][.filtered].jsonl
+    // over them:
+    // tmp/test-launch/<name>[.tsan][.many-browsers][.held-loop][.filtered].jsonl
     // (the timings stay the plain full run's).
-    const variant = b.fmt("{s}{s}{s}", .{
+    const variant = b.fmt("{s}{s}{s}{s}", .{
         if (launch.sanitize_thread) ".tsan" else "",
         if (many_browsers) ".many-browsers" else "",
+        if (held_loop) ".held-loop" else "",
         if (launch.filters.len != 0) ".filtered" else "",
     });
     run.addArg(b.fmt("--out=tmp/test-launch/{s}{s}.jsonl", .{ name, variant }));
@@ -828,6 +837,22 @@ fn addSrcTestReach(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
     by_hand.addPassthruArgs();
     check_step.dependOn(&by_hand.step);
     lints_step.dependOn(&check.step);
+}
+
+/// The held-loop variant (-Dheld-loop) for `run`, where the tests of
+/// `test_exe` can turn a Browser's event loop: the executable imports the
+/// browser module, or is that module's own. The others run as usual, and say
+/// nothing about it. Whether it is on.
+fn addHeldLoop(b: *std.Build, run: *std.Build.Step.Run, launch: *const TestLaunch, test_exe: *std.Build.Step.Compile) bool {
+    const ms = launch.held_loop orelse return false;
+    const root = test_exe.root_module;
+    const own = if (root.root_source_file) |file| switch (file) {
+        .src_path => |p| std.mem.startsWith(u8, p.sub_path, "src/browser/"),
+        else => false,
+    } else false;
+    if (!own and root.import_table.get("browser") == null) return false;
+    run.addArg(b.fmt("--held-loop={d}", .{ms}));
+    return true;
 }
 
 /// The launcher arguments of the member suites of a one-binary executable
@@ -1902,6 +1927,7 @@ fn addTestVerifyIn(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
         addThreadSanitizerFiles(b, launch, run);
     }
     if (launch.many_browsers) run.addArg("--many-browsers");
+    _ = addHeldLoop(b, run, launch, test_exe);
     // The row's names (tsan_skip, alone, slow), with the member's prefix.
     addGroupArgs(b, run, launch, &.{group}, launch.many_browsers, false);
     if (launch.jobs) |jobs| run.addArg(b.fmt("--jobs={d}", .{jobs}));
@@ -1945,6 +1971,7 @@ fn addSrcTestVerify(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Bui
         addThreadSanitizerFiles(b, launch, run);
     }
     if (launch.many_browsers) run.addArg("--many-browsers");
+    _ = addHeldLoop(b, run, launch, test_exe);
     addGroupArgs(b, run, launch, &.{.{ .prefix = "", .config = suiteConfig(launch.engine, name), .plain = false }}, launch.many_browsers, false);
     if (launch.jobs) |jobs| run.addArg(b.fmt("--jobs={d}", .{jobs}));
     run.addArg(b.fmt("--timeout={d}", .{launch.timeout}));
@@ -2025,6 +2052,7 @@ fn addVerifyRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Build.S
         addThreadSanitizerFiles(b, launch, run);
     }
     if (launch.many_browsers) run.addArg("--many-browsers");
+    _ = addHeldLoop(b, run, launch, test_exe);
     addGroupArgs(b, run, launch, &.{.{ .prefix = "", .config = suiteConfig(launch.engine, name), .plain = false }}, launch.many_browsers, false);
     if (launch.jobs) |jobs| run.addArg(b.fmt("--jobs={d}", .{jobs}));
     run.addArg(b.fmt("--timeout={d}", .{launch.timeout}));
@@ -3518,6 +3546,7 @@ pub fn build(b: *std.Build) void {
     const launch: *const TestLaunch = launch: {
         const strip_tests = b.option(bool, "strip-tests", "Build every test executable without debug information: a third of the size and less memory to compile; a failure's trace has no line numbers (whole runs; not with -Dsanitize-thread)") orelse false;
         const many_browsers = b.option(bool, "many-browsers", "The many-Browsers variant: every test runs beside a second, busy Browser on another thread of its process (suites that link the engine)") orelse false;
+        const held_loop = b.option(u32, "held-loop", "The held-loop variant: each call that turns a Browser's event loop loses its own time before its first turn, this many milliseconds at most, as on a machine that has none to spare (500 finds every test that reads an answer after a fixed time; suites with a Browser)");
         const test_log_level = b.option(std.log.Level, "test-log-level", "The test executables' log level: compiled and printed while a test runs (default: compiled at info, printed at warn; debug for a local diagnosis)");
         // The CRANE_POISON_FREES switch the launcher reads for libc's
         // scribbling in every test child (child.zig, `malloc_scribble`), as
@@ -3724,6 +3753,7 @@ pub fn build(b: *std.Build) void {
             .sanitize_thread = sanitize_thread_option,
             .symbolizer = symbolizer,
             .many_browsers = many_browsers,
+            .held_loop = held_loop,
             .strip_tests = strip_tests,
             .log_level = test_log_level,
             .engine = &engine,

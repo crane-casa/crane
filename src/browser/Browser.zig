@@ -411,6 +411,30 @@ pub const Browser = struct {
         /// Called with the call's `timeout_ms` at that step, on the
         /// Browser's thread. Set before the call.
         before_first_turn: ?RunHold = null,
+        /// How many calls of this Browser the test run has held.
+        held: u32 = 0,
+
+        /// The test run holds no more calls of one Browser than these: a
+        /// machine takes its time from a thread for a while and not for good,
+        /// and some of what a test looks for needs a call with time left, or
+        /// thousands of turns.
+        const most_held = 50;
+
+        /// The hold of a call that was given `timeout_ms`: this Browser's own,
+        /// else the test run's (-Dheld-loop; GitHub #1447): the call's own
+        /// time, as much of it as the test runner says at most
+        /// (tests/test_runner/runner.zig `held_loop_ms`), and two milliseconds
+        /// more, because the clock's whole milliseconds round the call's end
+        /// down. A call that asks for no time loses none.
+        fn hold(probe: *RunProbe, timeout_ms: u64) void {
+            if (probe.before_first_turn) |own| return own.call(own.context, timeout_ms);
+            const runner = @import("root");
+            if (comptime !@hasDecl(runner, "held_loop_ms")) return;
+            const most = runner.held_loop_ms;
+            if (most == 0 or timeout_ms == 0 or probe.held == most_held) return;
+            probe.held += 1;
+            clock.sleep((@min(timeout_ms, most) + 2) * std.time.ns_per_ms);
+        }
     };
 
     /// `RunProbe.before_first_turn`.
@@ -1386,7 +1410,7 @@ pub const Browser = struct {
         const deadline = start_time + @as(i64, @intCast(timeout_ms));
         var did_work = false;
         // A test build's hold at this step (`run_probe`).
-        if (comptime builtin.is_test) if (self.run_probe.before_first_turn) |hold| hold.call(hold.context, timeout_ms);
+        if (comptime builtin.is_test) self.run_probe.hold(timeout_ms);
 
         // A run until idle on a loop with nothing pending: its one turn
         // waits for nothing (GH #630). Looked at after the hold, just

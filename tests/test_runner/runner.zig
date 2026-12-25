@@ -34,6 +34,12 @@
 //! busy Browser failed (`std.log.err`, naming it). Its log lines reach
 //! `log` too, so an error it logs fails the test it ran beside.
 //!
+//! The held-loop variant (CRANE_TEST_HELD_LOOP=<ms>, which the launcher's
+//! --held-loop sets; build.zig -Dheld-loop): each call that turns a Browser's
+//! event loop loses its own time before its first turn, as on a machine that
+//! has none to spare. The runner keeps the number (`held_loop_ms`), and the
+//! Browser of a test build asks for it (GitHub #1447).
+//!
 //! Not a test file: build.zig copies this directory beside the suite's
 //! generated `suite.zig` and points the executable's `test_runner` here.
 
@@ -219,6 +225,7 @@ pub fn main(init: std.process.Init.Minimal) void {
     poison_frees = poisoning.enabled(init.environ.getPosix(poisoning.env_var));
     state.configure(init.environ);
     configureNeighbour(init.environ);
+    configureHeldLoop(init.environ);
 
     if (listen) {
         return mainServer(init) catch |err| panic("internal test runner failure: {t}", .{err});
@@ -380,6 +387,14 @@ fn configureNeighbour(environ: std.process.Environ) void {
         return;
     }
     neighbour_wanted = true;
+}
+
+/// The held-loop variant, from the environment the launcher gives its children
+/// (tools/test_launcher child.zig, `held_loop_variable`).
+fn configureHeldLoop(environ: std.process.Environ) void {
+    const value = environ.getPosix("CRANE_TEST_HELD_LOOP") orelse return;
+    held_loop_ms = std.fmt.parseUnsigned(u32, value, 10) catch
+        panic("CRANE_TEST_HELD_LOOP={s}: expected a number of milliseconds", .{value});
 }
 
 /// Starts the busy Browser before the first test, not at process start: the
