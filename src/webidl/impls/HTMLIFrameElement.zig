@@ -1214,6 +1214,11 @@ const Navigation = struct {
     /// sets the request's user-activation from it (Fetch Metadata's
     /// Sec-Fetch-User). False with no source document.
     has_transient_activation: bool = false,
+    /// Navigate step 4's source snapshot params' allows downloading.
+    allows_downloading: bool = true,
+    /// How many bytes its response says that it has, for a download whose body
+    /// goes to its file as it arrives (`readAsItArrives`).
+    download_length: ?u64 = null,
     /// A traversal's (or reload's) navigation with no source document: the
     /// navigable's active document's policy container, cloned as the
     /// traversal starts - "apply the history step" step 12.4: with no source
@@ -1263,6 +1268,14 @@ const Navigation = struct {
     /// document's, and step 8 makes it the String's document's origin. It
     /// outlives the source document. Null with no source document.
     initiator_origin: ?*OriginRecord = null,
+    /// Which opaque origin the URL is of, for a blob's that one made: "URL's
+    /// origin" is that of the environment of its entry, and the new document
+    /// is of it. Read as the navigation starts, while the entry is there: a
+    /// page lets go of such a URL as soon as it has used it. (Firefox 162
+    /// has the page reach the document of its own blob, as the standard
+    /// does; Chrome 160 gives the document an opaque origin of its own,
+    /// 2026-12-24.)
+    blob_origin_nonce: ?u128 = null,
     /// Navigate step 4's initiatorOriginSnapshot for a navigation that is
     /// fetched: the source document's origin, serialized - the request's
     /// origin ("create navigation params by fetching" step 3, startFetch).
@@ -2061,6 +2074,8 @@ pub const SourceSnapshot = struct {
     csp_reporter: ?dom_module.csp_violations.GuardedReporter = null,
     /// Step 2's has transient activation.
     has_transient_activation: bool = false,
+    /// Step 2's allows downloading.
+    allows_downloading: bool = true,
     /// When the user acted on sourceDocument's page for this navigation
     /// (`Asker`): the time of the activation that lasts still, or this moment for
     /// one that a step before has consumed. Null when the page asks on its own.
@@ -2168,6 +2183,7 @@ fn fillSourceSnapshot(snapshot: *SourceSnapshot, source: *runtime.Instance, targ
         if ((options.has_transient_activation orelse false or options.by_activation) and snapshot.acted_at == null) snapshot.acted_at = dom_module.user_activation_state.currentTime(source_window);
     }
     if (options.has_transient_activation) |activated| snapshot.has_transient_activation = activated;
+    snapshot.allows_downloading = !dom_module.document_scripts.activeSandboxingFlags(source).downloads;
     if (windowOfRealm(mixedContentJudge(source, target).ctx)) |global| {
         if (dom_module.global_settings.of(global)) |settings| {
             if (settings.prohibits_mixed_security_contexts) |prohibits| snapshot.prohibits_mixed_security_contexts = try prohibits(global);
@@ -2578,6 +2594,7 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
         // popup opened from a click (fetch/metadata/window-open.https.sub.html
         // "user-activated: sec-fetch-user"; golden rule 2, the majority).
         record.has_transient_activation = snapshot.has_transient_activation;
+        record.allows_downloading = snapshot.allows_downloading;
         // Step 2's fetch client: Mixed Content 4.3, snapshotted while the
         // source document's settings still described this navigation.
         if (snapshot.prohibits_mixed_security_contexts) |prohibits| record.prohibits_mixed_security_contexts = prohibits;
@@ -3740,7 +3757,13 @@ fn startFetch(record: *Navigation) void {
         // navigation client's key ("- -" identity, BlobURLStore.
         // legacyKeysEqual), which moves with streamnav's captured entries
         // (row 115 Q18).
-        const blob_storage_key = if (destination == .document) null else reservedBlobStorageKey(allocator, record.integration, url) catch {
+        if (navigableContext(record.integration)) |realm| {
+            if (dom_module.global_settings.captureBlobURL(realm, url)) |entry| {
+                defer entry.release();
+                record.blob_origin_nonce = entry.origin_nonce;
+            }
+        }
+        const blob_storage_key = if (destination == .document) null else reservedBlobStorageKey(allocator, record.integration, url, record.blob_origin_nonce) catch {
             record.response = navigation_fetch.networkErrorResult(allocator, url) catch return endNavigation(record.navigables, record.id);
             return queueCommit(record);
         };
@@ -4011,7 +4034,7 @@ fn fetchDone(context: *anyopaque, outcome: fetch_mod.algorithms.FetchError!fetch
         };
     };
     if (result) |*r| if (navigation_fetch.bodyArriving(r.response)) {
-        if (!streamsIntoDocument(record.integration, r.response)) {
+        if (!readAsItArrives(record, r.response)) {
             // Committed whole: the result waits for its body.
             var waiting = navigation_fetch.NavigationFetchResult.init(record.allocator);
             waiting.arriving = navigation_fetch.ArrivingResponse.create(record.allocator, r.*, current_url, .{ .context = record, .notify = &bodyProgress }) catch null;
@@ -4188,26 +4211,22 @@ const KeptTimingReporter = struct {
     }
 };
 
-/// Whether the document `response` makes is an HTML document that is parsed
-/// as its body arrives (HTML 7.5.1 "load an HTML document"): a response that
-/// makes a document - not a network error, no 204/205, nothing handed to
-/// external software or downloaded - whose computed type is HTML. Everything
-/// else is committed whole, as before.
-fn streamsIntoDocument(integration: *IFrameIntegration, response: *fetch_mod.internal.InternalResponse) bool {
+/// Whether `response`'s body goes to its reader as it arrives: to the parser
+/// of the HTML document that it makes (HTML 7.5.1 "load an HTML document"),
+/// or to the file of a download (html.downloads; `saveDownload`) - which a
+/// host that is the software a download is handed to has whole instead
+/// (observer.takes_downloads). Everything else is committed whole, as before.
+fn readAsItArrives(record: *Navigation, response: *fetch_mod.internal.InternalResponse) bool {
     if (response.response_type == .@"error") return false;
-    if (!navigation_fetch.shouldNavigationProceed(response.status)) return false;
-    // A download, or a disposition it could be: committed whole, as before.
-    const disposition = response.header_list.get(integration.allocator, "Content-Disposition") catch return false;
-    if (disposition) |value| {
-        integration.allocator.free(value);
-        return false;
-    }
-    const content_type = navigation_fetch.extractedContentType(integration.allocator, &response.header_list) catch return false;
-    defer if (content_type) |value| integration.allocator.free(value);
-    const document_type = html_module.navigation.document_type;
-    const computed = document_type.essence(integration.allocator, content_type orelse "text/html") catch return false;
-    defer integration.allocator.free(computed);
-    return document_type.classify(computed) == .html;
+    return switch (navigation_fetch.outcomeOf(response) catch return false) {
+        .document => |class| class == .html,
+        .download => {
+            if (observer.takesDownloads(record.navigables)) return false;
+            record.download_length = html_module.downloads.lengthOf(response.allocator, &response.header_list) catch null;
+            return true;
+        },
+        .nothing => false,
+    };
 }
 
 /// A response committed whole hears its body's progress (from the network's
@@ -4507,7 +4526,9 @@ fn commitPopulatedResponse(navigables: *Navigables, id: u64, mode: CommitMode) v
     // the one it has, and no load event is owed. Decided before anything is
     // unloaded.
     if (!integration.responseMakesDocument(response)) {
-        reportReadyToCommit(record, response, if (response.status == 204 or response.status == 205) .no_document else .download);
+        const is_download = integration.responseIsDownload(response);
+        reportReadyToCommit(record, response, if (is_download) .download else .no_document);
+        if (is_download) saveDownload(record, response);
         // For a traversal, HTML "apply the history step" step 12.8's
         // afterDocumentPopulated step 1: no document, so the change is
         // update-only - the navigable's active session history entry (and
@@ -4517,6 +4538,13 @@ fn commitPopulatedResponse(navigables: *Navigables, id: u64, mode: CommitMode) v
         // in Chrome 155, Firefox 158 and Safari 27).
         if (record.traversal_entry != 0 and record.traversal_entry != record.traversal_from) keepDisplayedEntry(integration, record.traversal_from);
         integration.ongoing_navigation = .none;
+        // The record ends first: the container's document may load now, and its
+        // script take the navigable away.
+        integration.busy += 1;
+        defer finishBusy(integration);
+        handed_over = true;
+        record.destroy();
+        endedLoadsAreOver(integration);
         endLoadDelay(integration);
         return;
     }
@@ -4709,6 +4737,47 @@ fn commitsSynchronously(record: *const Navigation) bool {
     const browsing_context = integration.browsing_context orelse return false;
     if (browsing_context.getTop().traversal_queue) |queue| return queue.isIdle();
     return true;
+}
+
+/// A navigation of `integration`'s navigable has made no document. The page
+/// that it was to leave stays, and with it the documents in it: the loads that
+/// the navigation ended as it started (`runBeforeUnload`) are over.
+fn endedLoadsAreOver(integration: *IFrameIntegration) void {
+    const document = activeDocumentOf(integration) orelse return;
+    const allocator = integration.allocator;
+    var documents = dom_module.navigables.inclusiveDescendantDocuments(document, allocator);
+    defer documents.deinit(allocator);
+    // The innermost first: a page's load waits for those of its frames.
+    var i = documents.items.len;
+    while (i != 0) {
+        i -= 1;
+        const entry = documents.items[i];
+        if (runtime.SlabAllocator.generationOf(entry.document) == entry.generation) document_lifecycle.endedLoadIsOver(entry.document);
+    }
+}
+
+/// HTML "attempt to populate the history entry's document" step 5.5 for
+/// `record`'s response - an attachment, or one that is handed to external
+/// software ("load a document" step 4) - which it makes no document of: "If
+/// sourceAllowsDownloading, targetAllowsDownloading, and uaAllowsDownloading
+/// are true, then handle as a download".
+///
+/// targetAllowsDownloading (5.5.2) reads navigationParams's final sandboxing
+/// flag set, which has the flags of the response's own `sandbox` directive. Crane
+/// reads the target snapshot params' alone, as Chrome does (its
+/// NavigationDownloadPolicy is made of the frame's flags and the initiator's):
+/// `default-src 'none'; sandbox` is the policy of every archive that GitHub
+/// serves as an attachment, and the directive is for a document, of which there
+/// is none here (docs/deviations.md).
+fn saveDownload(record: *Navigation, response: *navigation_fetch.NavigationFetchResult) void {
+    if (!record.allows_downloading or record.target_sandboxing_flags.downloads) return;
+    // The host has had it whole, with ready_to_commit.
+    if (observer.takesDownloads(record.navigables)) return;
+    const navigable = record.integration.browsing_context orelse return;
+    const realm = navigationRealmOf(record.integration) orelse return;
+    var asker = html_module.downloads.Asker.of(realm, navigable) orelse return;
+    asker.origin = record.request_origin;
+    html_module.downloads.handleNavigation(asker, response, record.download_length);
 }
 
 /// html_core.navigation.observer: `record`'s response is decided - it will
@@ -5155,7 +5224,22 @@ fn reservedEnvironmentIsSecure(browsing_context: *html_core.BrowsingContext, url
 /// state's (about: and data: documents keep one); step 3's initiator is the
 /// source document's, or - for a traversal no document started - the
 /// navigable's active document's.
+///
+/// No step of HTML's: a client that drives the tab can bypass its documents'
+/// Content Security Policies (CDP Page.setBypassCSP), and the container then has
+/// none, whoever gave it one - Blink's DocumentLoader::CreateCSP, and its
+/// browser process for the sandboxing flags. What the response says of who may
+/// frame it is asked of its headers (`frameAncestorsBlock`), and stays.
 fn navigationParamsPolicyContainer(integration: *IFrameIntegration, record: *Navigation, response: *const navigation_fetch.NavigationFetchResult) !fetch_mod.internal.PolicyContainer {
+    var container = try determinePolicyContainer(integration, record, response);
+    if (integration.browsing_context) |bc| if (bc.getTop().host_overrides.csp_bypasses != 0) {
+        container.csp_list.deinit();
+        container.csp_list = .init(container.allocator);
+    };
+    return container;
+}
+
+fn determinePolicyContainer(integration: *IFrameIntegration, record: *Navigation, response: *const navigation_fetch.NavigationFetchResult) !fetch_mod.internal.PolicyContainer {
     const allocator = integration.allocator;
     const PolicyContainer = fetch_mod.internal.PolicyContainer;
     // The inline PDF viewer document's policy container is "a new policy
@@ -5972,15 +6056,17 @@ fn blobForcesNoopener(document: *runtime.Instance, url: []const u8) bool {
 
 /// The storage key, serialized, of the reserved environment a frame's
 /// navigation to the blob URL `url` fetches for: the blob URL's origin,
-/// under its container document's environment (dom.blob_partition). OWNED
-/// (`allocator`); null when the container has no storage key (no window,
-/// or a realm no Browser made) - the blob is then not obtained.
-fn reservedBlobStorageKey(allocator: std.mem.Allocator, integration: *IFrameIntegration, url: []const u8) error{OutOfMemory}!?[]u8 {
+/// under its container document's environment (dom.blob_partition).
+/// `origin_nonce` says which opaque origin that is (`Navigation.
+/// blob_origin_nonce`). OWNED (`allocator`); null when the container has no
+/// storage key (no window, or a realm no Browser made) - the blob is then
+/// not obtained.
+fn reservedBlobStorageKey(allocator: std.mem.Allocator, integration: *IFrameIntegration, url: []const u8, origin_nonce: ?u128) error{OutOfMemory}!?[]u8 {
     const origin = dom_module.blob_partition.blobURLOrigin(url) orelse return null;
     const document = containerDocumentOf(integration) orelse return null;
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return null;
     const container_key = (try dom_module.global_settings.storageKeyForNonStoragePurposesOf(window)) orelse return null;
-    return try dom_module.blob_partition.nestedStorageKey(allocator, container_key, origin);
+    return try dom_module.blob_partition.nestedStorageKey(allocator, container_key, origin, origin_nonce);
 }
 
 /// Fetch "determine the network partition key" for a top-level
@@ -6784,7 +6870,8 @@ fn navigationParamsOrigin(integration: *IFrameIntegration, flags: SandboxingFlag
 ///   itself (a popup's: its active document's), shared - so a domain set
 ///   in either document is both documents'
 ///   (windows/document-domain-nested-navigate.window.js);
-/// - otherwise a new origin, `serialized`.
+/// - otherwise a new origin, `serialized`; for a blob URL that an opaque
+///   origin made, that one (GitHub #1211).
 fn navigationParamsOriginRecord(
     integration: *IFrameIntegration,
     record: *const Navigation,
@@ -6818,7 +6905,9 @@ fn navigationParamsOriginRecord(
         const shared = (dom_module.document_origin.shareable(from) catch null) orelse return null;
         return shared.retain();
     }
-    return OriginRecord.create(allocator, serialized) catch null;
+    const origin = OriginRecord.create(allocator, serialized) catch return null;
+    if (origin.isOpaque()) if (record.blob_origin_nonce) |nonce| origin.importOpaqueNonce(nonce);
+    return origin;
 }
 
 /// `window`'s origin, serialized ("null" without one). Owned.
@@ -7842,9 +7931,10 @@ fn evaluateJavascriptUrl(integration: *IFrameIntegration, url: []const u8) ?[]u8
     // "create a classic script" step 2, "if scripting is disabled for
     // settings, then set source to the empty string" - a script whose
     // completion is undefined, never a String. So for a document sandboxed
-    // without allow-scripts nothing runs and no document is made.
+    // without allow-scripts, or in a tab whose scripts a client has switched
+    // off, nothing runs and no document is made.
     if (activeDocumentOf(integration)) |active| {
-        if (dom_module.document_scripts.scriptsSandboxed(active)) return null;
+        if (dom_module.document_scripts.scriptsSandboxed(active) or runtime.TabScope.scriptingDisabled(active.ctx)) return null;
     }
     // Steps 1-3: strip the scheme, percent-decode.
     const encoded = url["javascript:".len..];
@@ -8518,50 +8608,71 @@ fn followHyperlink(subject: *runtime.Instance, user_involvement: dom_module.navi
         (!hasLinkType(rel_value, "opener") and std.ascii.eqlIgnoreCase(target, "_blank")) or
         blobForcesNoopener(document, url);
 
-    // Step 11's referrerPolicy: subject's hyperlink referrer policy -
-    // "no-referrer" when its link types include noreferrer, else the current
-    // state of its referrerpolicy content attribute.
-    const referrer_policy: fetch_mod.internal.ReferrerPolicy = if (hasLinkType(rel_value, "noreferrer")) .no_referrer else blk: {
-        const attr = interfaces.Element.call_getAttribute(subject, runtime.DOMString.initInterned("referrerpolicy")) catch null;
-        break :blk fetch_mod.internal.policy_container.referrerPolicyFromAttribute(if (attr) |a| a.asSlice() else null);
-    };
-
-    // Steps 7-11: navigate with the given user involvement.
-    navigateByTargetWithReferrerPolicy(document, .{ .target = target, .url = url, .noopener = noopener, .source_element = subject, .user_involvement = user_involvement, .reason = .hyperlink }, referrer_policy);
+    // Steps 7-11: navigate with the given user involvement, and subject's
+    // hyperlink referrer policy.
+    navigateByTargetWithReferrerPolicy(document, .{ .target = target, .url = url, .noopener = noopener, .source_element = subject, .user_involvement = user_involvement, .reason = .hyperlink }, hyperlinkReferrerPolicy(subject));
 }
 
 /// HTML "download the hyperlink" created by `subject` (an `a` or `area`
-/// element with a download attribute), with no hyperlink suffix.
+/// element with a download attribute, or one whose user has asked for it:
+/// browser UI), with no hyperlink suffix.
 fn downloadHyperlink(subject: *runtime.Instance, user_involvement: dom_module.navigation_api.UserInvolvement) void {
     const document = (interfaces.Node.get_ownerDocument(subject) catch null) orelse return;
     // Step 1: "If subject cannot navigate, then return."
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
     const is_anchor = subject.stateAs(interfaces.HTMLAnchorElement.State) != null;
     if (!is_anchor and !(interfaces.Node.get_isConnected(subject) catch false)) return;
-    // Step 2: "If subject's node document's active sandboxing flag set has
-    // the sandboxed downloads browsing context flag set, then return."
-    if (dom_module.document_scripts.activeSandboxingFlags(document).downloads) return;
     // Steps 3-4: "Let urlString be the result of encoding-parsing-and-
     // serializing a URL given subject's href attribute value, relative to
     // subject's node document. If urlString is failure, then return."
+    const allocator = document.ctx.allocator;
     const href = (interfaces.Element.call_getAttribute(subject, runtime.DOMString.initInterned("href")) catch null) orelse return;
     const url = parseRelativeToDocument(document, href.asSlice()) orelse return;
-    defer document.ctx.allocator.free(url);
-    // Step 6: not "browser UI": the download request navigate event, with
+    defer allocator.free(url);
+    // The attribute is heard for what is of the document's own origin, as in
+    // all three browsers; a hyperlink to another's is followed
+    // (docs/deviations.md).
+    const origin = documentOriginOf(document, allocator);
+    defer if (origin) |serialized| allocator.free(serialized);
+    if (user_involvement != .browser_ui) {
+        const is_own = html_module.downloads.isOf(allocator, origin orelse "null", url) catch return;
+        if (!is_own) return followHyperlink(subject, user_involvement);
+    }
+    // Step 2: "If subject's node document's active sandboxing flag set has
+    // the sandboxed downloads browsing context flag set, then return."
+    if (dom_module.document_scripts.activeSandboxingFlags(document).downloads) return;
+    // Step 6, before the navigate event: its listeners may change subject.
+    const referrer_policy = hyperlinkReferrerPolicy(subject);
+    const attribute = interfaces.Element.call_getAttribute(subject, runtime.DOMString.initInterned("download")) catch null;
+    const filename = if (attribute) |value| allocator.dupe(u8, value.asSlice()) catch return else null;
+    defer if (filename) |name| allocator.free(name);
+    // Step 7: not "browser UI": the download request navigate event, with
     // the download attribute's value as its filename.
     if (user_involvement != .browser_ui) {
-        const filename = (interfaces.Element.call_getAttribute(subject, runtime.DOMString.initInterned("download")) catch null) orelse runtime.DOMString.initEmpty();
-        // 6.4-6.5: "If continue is false, then return."
-        if (!dom_module.navigation_api.fireDownloadRequest(window, url, user_involvement, subject, filename.asSlice())) return;
-        // 6.6: "Inform the navigation API about aborting navigation given
+        // 7.4-7.5: "If continue is false, then return."
+        if (!dom_module.navigation_api.fireDownloadRequest(window, url, user_involvement, subject, filename orelse "")) return;
+        // 7.6: "Inform the navigation API about aborting navigation given
         // subject's node navigable."
         dom_module.navigation_api.informAboutAbortingNavigation(window);
     }
-    // Step 7's option ("the user agent may return") is not taken. Steps 8-9:
-    // the request, fetched, and its response handled as a download - which
-    // the platform keeps or, as on every default platform, cancels
-    // (html.downloads).
-    html_module.downloads.fetchHyperlink(window, url);
+    // Step 8's option ("the user agent may return") is not taken. Steps 9-10:
+    // the request, fetched, and its response handled as a download
+    // (html.downloads). The listeners may have taken the document away.
+    const navigable = dom_module.browser_state.browsingContextOf(window) orelse return;
+    var asker = html_module.downloads.Asker.of(window.ctx, navigable) orelse return;
+    asker.origin = origin orelse "null";
+    asker.filename = filename;
+    html_module.downloads.fetchHyperlink(window, asker, url, referrer_policy);
+}
+
+/// HTML "hyperlink referrer policy" of `subject`: "no-referrer" when its link
+/// types include noreferrer, else the current state of its referrerpolicy
+/// content attribute.
+fn hyperlinkReferrerPolicy(subject: *runtime.Instance) fetch_mod.internal.ReferrerPolicy {
+    const rel = interfaces.Element.call_getAttribute(subject, runtime.DOMString.initInterned("rel")) catch null;
+    if (hasLinkType(if (rel) |value| value.asSlice() else "", "noreferrer")) return .no_referrer;
+    const attribute = interfaces.Element.call_getAttribute(subject, runtime.DOMString.initInterned("referrerpolicy")) catch null;
+    return fetch_mod.internal.policy_container.referrerPolicyFromAttribute(if (attribute) |value| value.asSlice() else null);
 }
 
 /// The target of the first base element in `document`, in tree order, that
@@ -11183,7 +11294,8 @@ fn createAuxiliaryNavigable(
     // made, with its opener unless noopener, and where its first navigation
     // goes.
     observer.notify(browsing_context.navigables, .{ .navigable_id = browsing_context.id, .event = .{ .navigable_created = .{
-        .opener_id = if (noopener) null else opener_bc.id,
+        .opener_id = if (noopener) null else opener_bc.getTop().id,
+        .opened_by = browsing_context.opened_by,
         .created_by = .page,
         .url = first_url,
     } } });

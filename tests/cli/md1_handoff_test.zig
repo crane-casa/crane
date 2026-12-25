@@ -40,7 +40,7 @@ const Recorder = struct {
     }
 
     fn listener(self: *Recorder) host_events.Listener {
-        return .{ .context = self, .on_event = onEvent };
+        return .{ .context = self, .on_event = onEvent, .takes_downloads = true };
     }
 
     fn onEvent(context: *anyopaque, event: *const host_events.Event) void {
