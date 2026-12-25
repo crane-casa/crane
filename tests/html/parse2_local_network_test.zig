@@ -10,6 +10,7 @@ const testing = std.testing;
 const helpers = @import("edges_node_holders_helpers.zig");
 const http = @import("hc1_http_server.zig");
 const loop_settle = @import("loop_settle.zig");
+const give_up = @import("give_up");
 const permissions = @import("permissions");
 const Browser = @import("browser").Browser;
 
@@ -27,6 +28,8 @@ const here = [_]http.Route{
     .{ .path = "/socket", .cache_control = "no-store" },
     .{ .path = "/kept", .body = "kept", .cache_control = "max-age=600", .headers = cors },
     .{ .path = "/page", .content_type = "text/html", .body = page, .cache_control = "no-store" },
+    .{ .path = "/sw.js", .content_type = "text/javascript", .body = "addEventListener('fetch', event => { if (event.request.mode === 'navigate') " ++
+        "event.respondWith(new Response(\"<!doctype html><title>kept</title><script src=/asks.js></script><body>\", {headers: {'Content-Type': 'text/html'}})); });" },
     .{ .path = "/asks.js", .content_type = "text/javascript", .body = asks },
 };
 
@@ -104,10 +107,22 @@ const Web = struct {
         const source = try std.fmt.allocPrint(testing.allocator, "run(async () => {{ const base = '{s}'; {s} }})", .{ self.base, steps });
         defer testing.allocator.free(source);
         try context.runScript(source);
-        try loop_settle.settle(self.browser);
+        // Not until the loop is idle: a service worker may post for as long as it lives.
+        try self.until("answer !== 'pending'");
         const answer = try context.evaluateScriptToString("answer", testing.allocator);
         defer testing.allocator.free(answer);
         try testing.expectEqualStrings(want, answer);
+    }
+
+    fn until(self: *Web, source: []const u8) !void {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(source)) {
+            const text = try self.browser.current_context.?.evaluateScriptToString(source, testing.allocator);
+            defer testing.allocator.free(text);
+            if (std.mem.eql(u8, text, "true")) return;
+            _ = try self.browser.runEventLoopBlocking(5);
+        }
+        return error.TimedOut;
     }
 
     /// How often each path of this machine's server was asked for since the last time.
@@ -169,7 +184,7 @@ fn ofFrames() !void {
     defer it.close();
     try it.say("loopback-network", .granted);
     // The permission is the page's, and its permissions policy says who shares it: its own origin, and whom it allows.
-    const steps = "return inFrame('{s}', '{s}', \"went(fetch('\" + base + \"/data'))\");";
+    const steps = "return inFrame('{s}', \"{s}\", \"went(fetch('\" + base + \"/data'))\");";
     try it.expect(std.fmt.comptimePrint(steps, .{ "http://shop.localhost/page", "" }), "yes");
     try it.expect(std.fmt.comptimePrint(steps, .{ "http://ads.localhost/page", "" }), "TypeError");
     try it.expect(std.fmt.comptimePrint(steps, .{ "http://ads.localhost/page", "loopback-network" }), "yes");
@@ -217,4 +232,23 @@ fn whatThePageMakes() !void {
 
 test "the documents that a page makes are held back as it is, and where the tab goes is not" {
     try helpers.onFreshThread(whatThePageMakes);
+}
+
+fn ofItsServiceWorker() !void {
+    var it: Web = undefined;
+    try it.open(null);
+    defer it.close();
+    try it.expect("await navigator.serviceWorker.register('/sw.js'); return !!(await navigator.serviceWorker.ready).active;", "true");
+    var buffer: [64]u8 = undefined;
+    const own = try std.fmt.bufPrint(&buffer, "{s}/page", .{it.base});
+    try it.browser.navigateInPlace(own);
+    try it.until("document.title === 'kept' && document.readyState === 'complete'");
+    // The other server of this machine is the one that plays the proxy.
+    var other_buffer: [64]u8 = undefined;
+    it.base = try it.proxy.proxyUrl(&other_buffer);
+    try it.expect("return went(fetch(base + '/page', {mode: 'no-cors'}));", "yes");
+}
+
+test "a page that its service worker answers is as local as the worker, whatever server the answer never came from" {
+    try helpers.onFreshThread(ofItsServiceWorker);
 }

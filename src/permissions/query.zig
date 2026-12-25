@@ -5,11 +5,13 @@ const types = @import("types.zig");
 /// Permissions 6.2.1 step 4: supported powerful features, default unsupported.
 /// This allowlist follows the shipped browser majority (aligned wpt.fyi stable
 /// runs 6218298311311360, 4877098740350976, 5164107446878208). Storage access
-/// is also in Blink, Gecko and WebKit's Permissions implementations.
+/// is also in Blink, Gecko and WebKit's Permissions implementations; the two of
+/// Local Network Access 2.6 are in Blink's and Gecko's, which ask before a
+/// public page reaches the local network, as Crane does (GitHub #1168).
 pub fn supportedName(name: []const u8) ?types.PermissionName {
     const parsed = types.PermissionName.fromString(name) orelse return null;
     return switch (parsed) {
-        .geolocation, .notifications, .push, .persistent_storage, .midi, .storage_access, .screen_wake_lock, .camera, .microphone => parsed,
+        .geolocation, .notifications, .push, .persistent_storage, .midi, .storage_access, .screen_wake_lock, .camera, .microphone, .local_network, .loopback_network => parsed,
         else => null,
     };
 }
