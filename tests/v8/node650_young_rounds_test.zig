@@ -282,6 +282,38 @@ test "node650: what an agent's objects hold is collected when its loop has had n
     }
 }
 
+fn fullCollections(page: *const Page) u64 {
+    var count: u64 = 0;
+    var longest: u64 = 0;
+    var most: u64 = 0;
+    ffi.v8_Debug_FullGCPauses(isolateOf(page), &count, &longest, &most);
+    return count;
+}
+
+test "node650: an agent whose young collections have dropped much has a full one when it has rested for longer, and one alone" {
+    var page = try Page.make();
+    defer page.end();
+    try ok(page.realm, "for (let i = 0; i < 100; i++) new Event('x'); 'ok'");
+    try collected(&page);
+    try loopWaits(&page);
+    const before = fullCollections(&page);
+    // Two hundred thousand events, which young collections find dead.
+    for (0..10) |_| {
+        try ok(page.realm, "for (let i = 0; i < 20000; i++) new Event('x'); 'ok'");
+        while (engine.runEngineTasks(page.agent)) {}
+    }
+    try testing.expectEqual(before, fullCollections(&page));
+    const waiting: give_up.Deadline = .default();
+    while (fullCollections(&page) == before) {
+        while (engine.runEngineTasks(page.agent)) {}
+        if (fullCollections(&page) != before) break;
+        if (engine.nextEngineTaskDelay(page.agent) == null) return error.TheLoopSleepsForGood;
+        if (!waiting.on("the full collection of an agent that rests")) return error.NoFullCollection;
+    }
+    // (V8's own memory reducer may come for more, some seconds later. Nothing of this has the loop come back.)
+    try testing.expect(engine.nextEngineTaskDelay(page.agent) orelse std.math.maxInt(u64) > 2 * std.time.ns_per_s);
+}
+
 /// What `collectNow()` answered, called by script.
 var answered: ?bool = null;
 

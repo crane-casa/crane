@@ -1413,6 +1413,12 @@ pub fn walkCountsOfCurrent() struct { walks: u64 = 0, visit_lookups: u64 = 0, ho
     return .{ .walks = registry.walks, .visit_lookups = registry.visit_lookups, .holder_traces = registry.holder_traces, .check_failures = registry.trace_check_failures };
 }
 
+/// How many the current isolate's list of young wrappers has room for (engine.diagnosticCounters).
+pub fn youngPlacesOfCurrent() usize {
+    const isolate = ffi.v8_Isolate_GetCurrent() orelse return 0;
+    return (registryOf(isolate) orelse return 0).young.room;
+}
+
 /// engine.releaseNodeWrappers: `isolate`'s agent will run no more script.
 /// Every node wrapper ends (`Registry.releaseAll`), the keep table goes, and
 /// no node is wrapped from here on. Idempotent.

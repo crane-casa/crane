@@ -420,6 +420,21 @@ const Client = struct {
     }
 };
 
+test "node650: the list of an agent's young wrappers holds no memory past the next full collection" {
+    if (!v8.young_objects.enabled) return error.SkipZigTest;
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    var page = try Page.makeWithQueue(.{}, &queue);
+    defer page.end();
+    for (0..3) |_| {
+        try ok(page.realm, "globalThis.kept = []; for (let i = 0; i < 3000; i++) kept.push(document.createElement('div')); 'ok'");
+        try testing.expect(try counter("young_wrapper_places") >= 3000);
+        full(&page);
+        try testing.expectEqual(@as(i64, 0), try counter("young_wrapper_places"));
+        try ok(page.realm, "kept.every((n) => n.localName === 'div') ? 'ok' : 'lost'");
+    }
+}
+
 test "node650: a client that has every object counted, or a snapshot taken, finds the young wrappers as they are" {
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
