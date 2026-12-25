@@ -519,7 +519,7 @@ const html_kinds = std.StaticStringMap(Kind).initComptime(.{
 inline fn kindAt(node: *NodeBase, name: *const dom.element_name.ElementName) Kind {
     const kind = kindOf(name);
     if (kind != .object) return kind;
-    return if (dom.embedded_rendering.representsNestedContent(instanceOf(node) orelse return kind)) .other else kind;
+    return if (dom.embedded_rendering.showsNestedContent(instanceOf(node) orelse return kind)) .other else kind;
 }
 
 inline fn kindOf(name: *const dom.element_name.ElementName) Kind {
