@@ -61,7 +61,9 @@ pub const Composite = enum { replace, add, accumulate };
 // ============================================================================
 
 pub const Timeline = struct {
-    allocator: Allocator,
+    /// By value in the timeline's State: a scroll and a pointer timeline have a level of their own above it.
+    pub const embedded_in_state = true;
+
     /// Back link to its own instance.
     instance: *runtime.Instance,
     /// A document timeline's document (4.3.1); null for a timeline Crane
