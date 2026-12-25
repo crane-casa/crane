@@ -8,12 +8,17 @@ const storage = @import("storage");
 const Retrieved = storage.indexeddb.Retrieved;
 const engine = @import("engine");
 const indexeddb_values = @import("indexeddb_values.zig");
+const bfcache = @import("bfcache.zig");
 const Hook = @import("hook.zig").Hook;
 
 pub const FactorySteps = struct {
     /// Run the factory's open requests that wait on an upgrade transaction
     /// of this agent finishing (its success/error task).
     wake_transactions: ?*const fn (*runtime.Instance) void = null,
+    /// What a worker's realm has begun is in the way of another: the pages in
+    /// the back/forward cache that keep the worker suspended are given up.
+    /// Any thread, the server's lock held.
+    give_up_worker_pages: ?*const fn (runtime.Context) void = null,
 };
 
 /// The Browser's IndexedDB server (a BrowserScope supplement) for `realm`,
@@ -63,7 +68,45 @@ pub fn browserLeaves(scope: *runtime.BrowserScope) void {
     if (server.writesOnSequence()) server.endEnvironment(null);
 }
 
-const sink_ops: storage.indexeddb.server.SinkOps = .{ .post = postToSink, .retain = retainSink, .release = releaseSink };
+/// The back/forward cache keeps the page of `environment` (bfcache's store
+/// step). In the browsers the store is another process's, and goes on with
+/// what it was sent before the page was frozen.
+pub fn pageKept(environment: runtime.Context) void {
+    const scope = environment.browserScope() orelse return;
+    const server = scope.existing(storage.indexeddb.IDBServer) orelse return;
+    server.keepEnvironment(environment);
+}
+
+/// The page of `environment` is in the back/forward cache now (bfcache's
+/// stored step).
+pub fn pageStored(environment: runtime.Context) void {
+    const scope = environment.browserScope() orelse return;
+    const server = scope.existing(storage.indexeddb.IDBServer) orelse return;
+    server.contendWaiting();
+}
+
+/// SinkOps.contend: a page that the back/forward cache keeps is given up, as
+/// for a Web Lock (LockManager's Target.contention): never shown again from
+/// here on, and evicted by a task of its loop, whose end ends what is in the
+/// way. Chrome's IndexedDB asks for the same (Connection::
+/// DisallowInactiveClient, kIgnoreEventAndEvict); it commits what was
+/// committed all the same.
+fn contendForPage(sink: *anyopaque, environment: *const anyopaque) void {
+    // Its records are out of the server before its realm goes
+    // (`globalEnded`), and the caller holds the server's lock.
+    const realm: runtime.Context = @ptrCast(@alignCast(@constCast(environment)));
+    if (!realm.isWindow()) {
+        // A worker's: the pages that keep it suspended.
+        const give_up = (factories.get() orelse return).give_up_worker_pages orelse return;
+        return give_up(realm);
+    }
+    const scope = realm.browserScope() orelse return;
+    const realms = [_]*const anyopaque{environment};
+    if (!bfcache.doomRealms(scope, &realms, .ignored_event)) return;
+    bfcache.queueRealmEvictions(scope, @ptrCast(@alignCast(sink)), &realms, .ignored_event);
+}
+
+const sink_ops: storage.indexeddb.server.SinkOps = .{ .post = postToSink, .retain = retainSink, .release = releaseSink, .contend = contendForPage };
 
 fn postToSink(sink: *anyopaque, task: storage.indexeddb.server.Task) bool {
     const target: *runtime.TaskSink = @ptrCast(@alignCast(sink));

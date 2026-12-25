@@ -189,6 +189,9 @@ pub const IDBTransaction = struct {
         /// the store's now, and the rest is aborted. Null for an owner that
         /// ends its transactions itself.
         page_ended: ?*const fn (context: *anyopaque) void = null,
+        /// The back/forward cache keeps its page: what was committed is to be
+        /// over for everybody else now, whose tasks run on.
+        page_kept: ?*const fn (context: *anyopaque) void = null,
     };
 
     /// The server's note for this transaction (its record's client).
@@ -198,6 +201,7 @@ pub const IDBTransaction = struct {
         switch (note) {
             .wake => hook.call(hook.context),
             .page_ended => if (hook.page_ended) |end| end(hook.context),
+            .page_kept => if (hook.page_kept) |keep| keep(hook.context),
             else => {},
         }
     }
@@ -714,7 +718,7 @@ pub const IDBTransaction = struct {
     /// transaction and an appropriate type for the error" (step 3.4), and
     /// nothing of them is written; else steps 4 and 5. One on the storage
     /// sequence is waited for.
-    fn finishBegunCommit(self: *Self) IDBError!void {
+    pub fn finishBegunCommit(self: *Self) IDBError!void {
         if (self.pending_commit != null) return self.finishCommit();
         const written = self.written.?;
         self.written = null;

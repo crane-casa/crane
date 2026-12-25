@@ -590,7 +590,7 @@ const TransactionTask = struct {
         task.* = .{ .allocator = allocator, .instance = instance, .realm = instance.ctx, .backend = backend, .root = root };
         // ED 2.7.2: the Browser's server tells the transaction when it may
         // start - an earlier one finished, in any agent, on any thread.
-        backend.wake_hook = .{ .context = task, .call = wake, .page_ended = pageEnded };
+        backend.wake_hook = .{ .context = task, .call = wake, .page_ended = pageEnded, .page_kept = pageKept };
         return task;
     }
     /// The server's wake, on this thread: try to start.
@@ -734,6 +734,19 @@ const TransactionTask = struct {
         const self: *TransactionTask = @ptrCast(@alignCast(context));
         if (!self.cancelled and !self.finished) self.commitNow();
         self.cancel();
+    }
+
+    /// The back/forward cache keeps its page (`dom.indexeddb.pageKept`): what
+    /// it committed is over for everybody else, and its events come once the
+    /// page is shown again. A transaction that is not committed stays as it
+    /// is, until it is in somebody's way.
+    fn pageKept(context: *anyopaque) void {
+        const self: *TransactionTask = @ptrCast(@alignCast(context));
+        self.commitNow();
+        if (!self.backend.commitBegun()) return;
+        self.backend.finishBegunCommit() catch {};
+        // (The storage sequence, waited for, wakes nobody.)
+        self.schedule() catch self.failScheduling();
     }
     fn failScheduling(self: *TransactionTask) void {
         // Q28: queue failure aborts; it must not run the queued steps on the

@@ -99,6 +99,13 @@ test "a transaction that a page had not committed ends with the page once somebo
     }
 }
 
+test "a transaction that goes on in a page that is kept, its connection closed, is in the way of an upgrade" {
+    const place = try start();
+    defer place.stop();
+    try leave(place, "addEventListener('pagehide', () => { three(begin()[1]); db.close(); })");
+    try answer(place, "(async () => { const d = await settled(indexedDB.open('d', 2)), n = await settled(d.transaction('s').objectStore('s').count()); d.close(); return d.version + ' ' + n; })()", "2 0");
+}
+
 test "a page whose transaction is in nobody's way is kept, and goes on with it when it is shown again" {
     const place = try start();
     defer place.stop();

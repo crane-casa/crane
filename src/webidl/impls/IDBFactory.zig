@@ -12,6 +12,7 @@ const webidl = @import("webidl");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
+const html = @import("html");
 const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
 const enums = @import("enums");
@@ -282,12 +283,25 @@ pub fn call_cmp(instance: *runtime.Instance, first: runtime.JSValue, second: run
 }
 
 pub fn installHooks() void {
-    dom.indexeddb.installFactories(.{ .wake_transactions = wakeTransactions });
+    dom.indexeddb.installFactories(.{ .wake_transactions = wakeTransactions, .give_up_worker_pages = giveUpWorkerPages });
     // A document's unload or destruction, or a worker's end, closes the
     // connections made in it (IndexedDB 2.? connection).
     dom.unloading_cleanup.install(dom.indexeddb.environmentEnded);
     // And its global's end ends what is going on in them.
     dom.unloading_cleanup.installGlobalTeardown(dom.indexeddb.globalEnded);
+    dom.bfcache.installStoreStep(dom.indexeddb.pageKept);
+    dom.bfcache.installStoredStep(dom.indexeddb.pageStored);
+}
+
+/// dom.indexeddb's `give_up_worker_pages`, as for a Web Lock that the worker
+/// holds (html.worker_host.evictForLockContention). Its records leave the
+/// server before its host goes, and the caller holds the server's lock.
+fn giveUpWorkerPages(realm: runtime.Context) void {
+    const link = html.worker_host.linkOfScope(realm) orelse return;
+    defer link.release();
+    const registry = html.WorkerRegistry.existingOf(realm) orelse return;
+    const scope = realm.browserScope() orelse return;
+    _ = html.worker_host.evictOwnerPages(registry, scope, link, .ignored_event);
 }
 
 /// An upgrade transaction of this factory's agent finished: its open
