@@ -93,10 +93,11 @@ test "the elements that wait for a definition are upgraded where they stand when
 }
 
 /// `step()` changes the page, `defines()` defines a name and says 'ok' if it upgraded the elements of it that a walk by script finds, in that order, and if every
-/// element of a defined name that is in the document is one of its class.
+/// element of a defined name that is in the document is one of its class. What the constructors made while the name was defined is not among those: two classes
+/// that each make an element of the other's name go on at that by themselves, eight deep.
 const random_page =
     \\{ let seed = @SEED@; const next = (n) => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % n; }, one = (list) => list[next(list.length)];
-    \\const names = ['x-a', 'x-b', 'x-c', 'x-d', 'x-e', 'x-f', 'x-g', 'x-h'], plain = ['div', 'section', 'b'], left = names.slice(), classes = {}, out = [], made = new WeakSet(); let ids = 0;
+    \\const names = ['x-a', 'x-b', 'x-c', 'x-d', 'x-e', 'x-f', 'x-g', 'x-h'], plain = ['div', 'section', 'b'], left = names.slice(), classes = {}, out = [], made = new WeakSet(); let ids = 0, nested = 0;
     \\document.body.append(document.createElement('iframe')); const frame = frames[0], other = frame.document.body;
     \\const walk = (n, all = []) => { for (const c of n.children) { all.push(c); if (c.shadowRoot) walk(c.shadowRoot, all); walk(c, all); } return all; };
     \\const tree = (deep) => { const e = document.createElement(next(5) < 3 ? one(names) : one(plain)); e.id = 'e' + ids++; if (next(4) === 0 && e.localName !== 'b' && !e.shadowRoot) { try { e.attachShadow({ mode: 'open' }).append(tree(0)); } catch {} } for (let i = next(3); deep > 0 && i > 0; i--) e.append(tree(deep - 1)); return e; };
@@ -115,11 +116,11 @@ const random_page =
     \\  case 7: if (e) { other.append(e); out.push(e); } break;
     \\  case 8: { const d = document.createElement('div'); d.setHTMLUnsafe(`<section id=e${ids++}><template shadowrootmode=open>${text()}</template>${text()}</section>`); put(d); break; }
     \\} };
-    \\globalThis.defines = () => { if (!left.length) return 'ok'; const name = left.splice(next(left.length), 1)[0], there = next(4) === 0, w = there ? frame : window, want = walk(there ? other : document.body).filter((e) => e.localName === name && !made.has(e)).map((e) => e.id).join(), got = [], inner = next(2) ? left[0] : undefined;
+    \\globalThis.defines = () => { if (!left.length) return 'ok'; const name = left.splice(next(left.length), 1)[0], there = next(4) === 0, w = there ? frame : window, want = walk(there ? other : document.body).filter((e) => e.localName === name && !made.has(e)).map((e) => e.id).join(), got = [], inner = next(2) ? left[0] : undefined, first = ids;
     \\  if (there) left.push(name);
     \\  if (there ? frame.customElements.get(name) : false) return 'ok';
-    \\  const c = class extends w.HTMLElement { constructor() { super(); made.add(this); got.push(this.id); if (inner && !this.shadowRoot && ids < 3000) this.attachShadow({ mode: 'open' }).innerHTML = `<p><${inner} id=e${ids++}></p>`; } };
-    \\  w.customElements.define(name, c); const upgraded = got.join(); if (!there) classes[name] = c;
+    \\  const c = class extends w.HTMLElement { constructor() { super(); made.add(this); got.push(this.id); if (inner && !this.shadowRoot && ids < 3000 && nested < 8) { nested++; this.attachShadow({ mode: 'open' }).innerHTML = `<p><${inner} id=e${ids++}></p>`; nested--; } } };
+    \\  w.customElements.define(name, c); const upgraded = got.filter((id) => +id.slice(1) < first).join(); if (!there) classes[name] = c;
     \\  if (upgraded !== want) return `${name}: ${upgraded}, a walk: ${want}`;
     \\  const missed = walk(document.body).find((e) => classes[e.localName] && !made.has(e)); return missed ? `${missed.localName} ${missed.id} is not upgraded` : 'ok'; }; }
 ;
