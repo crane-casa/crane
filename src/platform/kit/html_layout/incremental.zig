@@ -144,6 +144,10 @@ const Pass = struct {
     /// which those are (`markLayout`).
     roots: std.ArrayList(Index) = .empty,
     rooted: std.AutoHashMapUnmanaged(Index, void) = .empty,
+    /// The boxes that are marked for a root in them alone, which waits (`markAround`), once
+    /// a climb went on while some did.
+    around: std.AutoArrayHashMapUnmanaged(Index, void) = .empty,
+    marked_around: bool = false,
     /// The elements and pseudo-element boxes whose style this pass read
     /// again, for a report or for the level they are in: once each.
     checked: std.AutoHashMapUnmanaged(u64, void) = .empty,
@@ -185,6 +189,8 @@ const Pass = struct {
     rechecks: *root_mod.Rechecks,
     /// The drawings are being read, or were (`readDrawings`).
     reads_drawings: bool = false,
+
+    const Root = struct { depth: u32, box: Index };
 
     const Remade = struct {
         // tombstones: short-lived - one pass's, in its scratch arena.
@@ -1902,7 +1908,6 @@ const Pass = struct {
                 if (tree.get(at).flags.shrink or (has_items and flex.isMeasuredOtherwise(tree, at))) try self.markLayout(at);
             }
         }
-        const Root = struct { depth: u32, box: Index };
         var order: std.ArrayList(Root) = .empty;
         for (self.roots.items) |root| {
             var depth: u32 = 0;
@@ -1916,10 +1921,41 @@ const Pass = struct {
                 return a.box < b.box;
             }
         }.deeperFirst);
-        for (order.items) |root| {
+        for (order.items, 1..) |root, next| {
             if (!tree.get(root.box).flags.needs_layout) continue;
-            try self.climb(root.box);
+            try self.climb(root.box, order.items[next..]);
         }
+        // (Nobody asked these since, and what is in them moved nothing around it.)
+        for (self.around.keys()) |index| tree.get(index).flags.needs_layout = false;
+    }
+
+    /// A box is laid out next that is around the one that was climbed from, and some of `waiting`
+    /// may be in it, which nobody climbed from yet. The boxes around those are not as they were:
+    /// one that is asked twice would answer from its last layout first, and then lay out what is
+    /// new in it - and nobody climbs from what is laid out, so the first answer stood. Blink and
+    /// WebKit mark so for every change, up to the root (LayoutObject::MarkContainerChainForLayout,
+    /// RenderObject::markContainingBlocksForLayout). Here it is for what is still to come when a
+    /// climb goes on: what came before moved nothing around it. (Nor does what is in a
+    /// positioned box, which is placed after them all.)
+    noinline fn markAround(self: *Pass, waiting: []const Root) Error!void {
+        const tree = self.tree;
+        for (waiting) |root| {
+            if (!tree.get(root.box).flags.needs_layout) continue;
+            var at = root.box;
+            while (!tree.get(at).out_of_flow.isPositioned()) {
+                at = tree.frameOf(at);
+                // (Around one that is marked they are too, or will be: it waits itself.)
+                if (at == none or tree.get(at).flags.needs_layout or tree.get(at).out_of_flow.isPositioned()) break;
+                tree.mark(at);
+                try self.around.put(self.scratch, at, {});
+            }
+        }
+    }
+
+    /// A climb marks box `index`: where it is not laid out before this ends, that is still to come.
+    fn markClimbed(self: *Pass, index: Index) void {
+        self.tree.mark(index);
+        if (self.around.count() != 0) _ = self.around.swapRemove(index);
     }
 
     /// The viewport may have the overflow of another body than before, or of none: the
@@ -1939,13 +1975,18 @@ const Pass = struct {
     }
 
     /// The box `index` lays out again in what it was offered last; while
-    /// what it gives the box that placed it changed, that box does too.
-    fn climb(self: *Pass, start: Index) Error!void {
+    /// what it gives the box that placed it changed, that box does too. `waiting`
+    /// is climbed from after it.
+    fn climb(self: *Pass, start: Index, waiting: []const Root) Error!void {
         const tree = self.tree;
         var x = start;
         while (true) {
+            if (x != start and !self.marked_around) {
+                self.marked_around = true;
+                try self.markAround(waiting);
+            }
             const box = tree.get(x);
-            tree.mark(x);
+            self.markClimbed(x);
             // Positioned: laid out where it is placed (block.layoutPositioned);
             // its size moves nothing in the flow.
             if (box.out_of_flow.isPositioned()) {
@@ -2037,7 +2078,7 @@ const Pass = struct {
         const tree = self.tree;
         var at = from;
         while (at != none) : (at = tree.get(at).parent) {
-            tree.mark(at);
+            self.markClimbed(at);
             if (at == to) return to;
         }
         return error.Whole;
