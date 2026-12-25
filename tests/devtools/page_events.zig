@@ -137,7 +137,9 @@ pub const Site = struct {
             const body = if (std.mem.eql(u8, page[1], echo)) head else page[1];
             const status = if (std.mem.startsWith(u8, page[2], "Location: ")) "302 Found" else "200 OK";
             const half = body.len / 2;
-            try out.print("HTTP/1.1 {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\n{s}Connection: close\r\n\r\n{s}", .{ status, if (std.mem.endsWith(u8, path, ".js")) "text/javascript" else "text/html", body.len, page[2], body[0..half] });
+            try out.print("HTTP/1.1 {s}\r\n", .{status});
+            if (!std.mem.startsWith(u8, page[2], "Content-Type: ")) try out.print("Content-Type: {s}\r\n", .{if (std.mem.endsWith(u8, path, ".js")) "text/javascript" else "text/html"});
+            try out.print("Content-Length: {d}\r\n{s}Connection: close\r\n\r\n{s}", .{ body.len, page[2], body[0..half] });
             if (self.isHalved(path)) {
                 try out.flush();
                 while (self.isHalved(path)) std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
