@@ -2558,6 +2558,33 @@ test "an element in a size container comes to pass its children on, and a report
     try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
 }
 
+test "what left a size container in the batch has its old box there until the container's level is made again, by a report that names no list (GitHub #1366)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const container = try f.tree.element(body, "div", sizeContainer(300));
+    const passes_on = try f.tree.element(container, "div", test_tree.contents());
+    const inner = try f.tree.element(passes_on, "div", test_tree.contents());
+    const mover = try ofContainer(&f, inner, 50, test_tree.block());
+    _ = try ofContainer(&f, inner, 10, test_tree.block());
+    try f.start();
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 150), (try f.rect(mover)).width);
+    f.tree.at(passes_on).style = test_tree.none();
+    f.restyled(passes_on);
+    f.tree.remove(mover);
+    f.removed(inner, mover);
+    try f.tree.insertBefore(body, mover, 0);
+    f.inserted(body, mover);
+    f.restyled(mover);
+    // (Another change of the body's level: neither is read alone.)
+    f.inserted(body, try f.tree.element(body, "div", sized(test_tree.block(), null, 5)));
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 800), (try f.rect(mover)).width);
+    try testing.expectEqual(@as(f64, 0), (try f.rect(container)).height);
+    try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
+}
+
 test "a details element that was display: contents elsewhere and is in a select now: what leaves it has the select's labels measured again (GitHub #1050)" {
     var f = try Fixture.init();
     defer f.deinit();
