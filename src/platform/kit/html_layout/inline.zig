@@ -212,7 +212,7 @@ const Collector = struct {
                 self.after_space = true;
             },
             .atomic_inline => {
-                inside.* = .{ .width = self.container_width, .height = self.available.height };
+                inside.* = .{ .width = self.container_width, .height = self.available.height, .quirk_height = self.available.quirk_height };
                 return .atomic_inline;
             },
         }

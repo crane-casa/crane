@@ -118,6 +118,14 @@ pub noinline fn mainSizeOfItem(box: *const Box, own: ?platform.NaturalSize, cb_w
     return if (across) size[0] else size[1];
 }
 
+/// Whether it is a control of a form.
+pub fn isControl(kind: box_tree.Replaced) bool {
+    return switch (kind) {
+        .no, .image, .image_input, .svg, .video, .canvas, .iframe, .embed, .object, .audio => false,
+        .text_input, .date_input, .file, .textarea, .select, .checkbox, .radio, .range, .color, .meter, .progress => true,
+    };
+}
+
 /// Whether the ratio of its natural size is one that it has (HTML 15.4.1): a
 /// picture's is. A control, a frame and an audio's controls have a default size
 /// and no ratio.

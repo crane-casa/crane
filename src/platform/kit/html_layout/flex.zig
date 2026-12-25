@@ -243,11 +243,14 @@ pub noinline fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!blo
 }
 
 /// The items of `index` are as they were measured for the widths of its contents:
-/// it is laid out again when the box is that asks for those, and what is between
-/// them too, whatever they answered before.
+/// it is laid out again, and what is between it and the box that asks for those with
+/// that box itself, whatever they answered before.
 fn layOutAfter(ctx: *block.Context, index: Index) void {
     var at = index;
-    while (at != box_tree.none and at != ctx.known.box) : (at = ctx.tree.get(at).parent) ctx.tree.get(at).flags.needs_layout = true;
+    while (at != box_tree.none) : (at = ctx.tree.get(at).parent) {
+        ctx.tree.get(at).flags.needs_layout = true;
+        if (at == ctx.known.box) return;
+    }
 }
 
 /// Item `index`, just laid out in `offer` with no height given, is so high.
@@ -337,9 +340,10 @@ pub fn isMeasuredOtherwise(tree: *const Tree, index: Index) bool {
 pub fn isStretched(tree: *const Tree, index: Index) bool {
     const box = tree.get(index);
     const style = box.style;
-    if (box.parent == box_tree.none or style.height.kind != .auto or box.out_of_flow.isPositioned()) return false;
+    if (box.parent == box_tree.none or (style.height.kind != .auto and style.height.kind != .stretch) or box.out_of_flow.isPositioned()) return false;
     const container = tree.get(box.parent);
     if (!container.isFlexContainer() or container.style.flex_wrap != .nowrap or !Axes.of(container.style).across) return false;
+    if (style.height.kind == .stretch) return true;
     if (style.margin[top].kind == .auto or style.margin[bottom].kind == .auto) return false;
     return switch (alignOf(container.style, style).position) {
         .normal, .auto, .stretch => true,
@@ -486,9 +490,11 @@ const Flex = struct {
     /// 2).
     line_cross: ?f64 = null,
     /// What `justify-content` puts between two items of the line that is placed
-    /// now, and each automatic margin in it.
+    /// now, and each automatic margin in it; whether nothing is free behind its last
+    /// item then.
     between: f64 = 0,
     automatic: f64 = 0,
+    filled: bool = false,
     /// Which baseline the container is asked for.
     asked: box_tree.AskedBaseline,
     /// `Context.known` as it was.
@@ -732,6 +738,12 @@ const Flex = struct {
         // 1), and is not stretched.
         const start = self.axes.crossStart();
         if (!item.auto[start] and !item.auto[opposite(start)]) self.alignItem(style, &item);
+        // One that says so itself is as large across as its line, whatever aligns it (CSS
+        // Sizing 4 `stretch`; Chrome).
+        if ((if (self.axes.across) style.height.kind else style.width.kind) == .stretch) {
+            item.stretches = true;
+            item.place = .start;
+        }
         return item;
     }
 
@@ -848,7 +860,7 @@ const Flex = struct {
         const min = if (across) style.min_width else style.min_height;
         const max = if (across) style.max_width else style.max_height;
         item.asks = item.by_contents or block.isNamed(min) or block.isNamed(max) or block.growsWithContents(style) or
-            (self.hasAutomaticMinimum(box) and !self.staysAbove(style, item, base.?));
+            (self.hasAutomaticMinimum(box) and !self.staysAbove(box, item, base.?));
         if (!item.asks or box.replaced != .no) return .nothing;
         return if (across) .widths else .height;
     }
@@ -866,18 +878,24 @@ const Flex = struct {
     /// nobody has to ask how small it might be: it does not shrink, or it is alone
     /// on a line that has room for it. (Blink's: ConstructAndAppendFlexItems,
     /// "This is an extremely subtle optimization.")
-    fn staysAbove(self: *const Flex, style: *const LayoutStyle, item: *const Item, base: f64) bool {
-        const own = self.specified(style, item) orelse return false;
+    fn staysAbove(self: *const Flex, box: *const Box, item: *const Item, base: f64) bool {
+        const own = self.specified(box, item) orelse return false;
         if (own > base) return false;
         if (item.shrink == 0) return true;
         const main = self.definiteMain() orelse return false;
         return own + item.around(self.axes) <= main and (self.wraps or self.items.len == 1);
     }
 
-    /// 4.5's specified size suggestion.
-    fn specified(self: *const Flex, style: *const LayoutStyle, item: *const Item) ?f64 {
+    /// 4.5's specified size suggestion. A percentage in that of a control is of nothing:
+    /// it is one of the "compressible replaced elements", which `width: 100%` lets shrink
+    /// with what is around them (CSS Sizing 3 5.2.2; Chrome and Firefox. A picture is one
+    /// too by the text and in Firefox, but not in Chrome, and not here: it is held by its
+    /// natural size).
+    fn specified(self: *const Flex, box: *const Box, item: *const Item) ?f64 {
         const across = self.axes.across;
-        return style_mod.contentSize(style, if (across) style.width else style.height, self.definiteMain(), if (across) item.extra_width else item.extra_height);
+        const style = box.style;
+        const basis = if (replaced.isControl(box.replaced)) 0 else self.definiteMain();
+        return style_mod.contentSize(style, if (across) style.width else style.height, basis, if (across) item.extra_width else item.extra_height);
     }
 
     /// The cross size of `item`'s content box where that is definite before the
@@ -927,7 +945,7 @@ const Flex = struct {
         // 4.5: the content-based minimum size is no more than the size that the item
         // says, nor than its largest one.
         item.least = if (self.hasAutomaticMinimum(box))
-            (if (item.asks) @min(self.specified(style, item) orelse inf, contents.suggested, item.most) else 0)
+            (if (item.asks) @min(self.specified(box, item) orelse inf, contents.suggested, item.most) else 0)
         else if (block.isNamed(min)) contents.named(min.kind, room) else if (style_mod.resolve(style, min, main)) |least| @max(0, least - extra) else 0;
         if (block.growsWithContents(style)) item.least = @max(item.least, contents.least);
         item.most = @max(item.most, item.least);
@@ -1271,7 +1289,9 @@ const Flex = struct {
         }
         var free = self.cross - sum;
         const position = style.align_content.position;
-        if (free >= 0 and (position == .normal or position == .stretch)) {
+        const stretched = free >= 0 and (position == .normal or position == .stretch);
+        const filled = stretched or (free > 0 and lines.len > 1 and position == .space_between);
+        if (stretched) {
             const each = free / @as(f64, @floatFromInt(lines.len));
             for (lines) |*line| line.cross += each;
             free = 0;
@@ -1282,6 +1302,10 @@ const Flex = struct {
             line.at = at;
             at += line.cross + self.line_gap + shared.between;
         }
+        if (!filled) return;
+        // (The last one ends there to the last digit, whatever the others come to.)
+        const last = &lines[lines.len - 1];
+        if (stretched) last.cross = self.cross - last.at else last.at = self.cross - last.cross;
     }
 
     /// Step 8: as large as its largest item, and as what is above and what is below
@@ -1389,8 +1413,16 @@ const Flex = struct {
         const start = item.margin[axes.crossStart()];
         if (!axes.across) return start + if (if (axes.row) axes.cross_far != axes.cross_start_far else axes.cross_far) item.cross else 0;
         const box = self.ctx.tree.get(item.box);
-        const own = box.baselineOrNull() orelse box.height;
+        const own = alongLine(box);
         return start + if (axes.cross_far) box.height - own else own;
+    }
+
+    /// Where `box` has the baseline that a line of a page's direction asks it for: one
+    /// that is written down has none that goes that way, but its bottom edge (CSS Align 3
+    /// 9.1).
+    fn alongLine(box: *const Box) f64 {
+        if (box.style.writing_mode != .horizontal_tb) return box.height;
+        return box.baselineOrNull() orelse box.height;
     }
 
     // ------------------------------------------------------------------
@@ -1410,11 +1442,13 @@ const Flex = struct {
             automatic += @as(usize, @intFromBool(item.auto[start])) + @intFromBool(item.auto[opposite(start)]);
         }
         self.automatic = 0;
+        const justified = self.justification();
+        self.filled = free > 0 and (automatic != 0 or (items.len > 1 and justified.position == .space_between));
         if (automatic != 0 and free > 0) {
             self.automatic = free / @as(f64, @floatFromInt(automatic));
             free = 0;
         }
-        const shared: Shared = .of(self.justification(), free, items.len, axes.main_far != axes.main_start_far);
+        const shared: Shared = .of(justified, free, items.len, axes.main_far != axes.main_start_far);
         self.between = shared.between;
         return shared.first;
     }
@@ -1462,7 +1496,9 @@ const Flex = struct {
         for ([_]usize{ main_start, opposite(main_start) }) |side| if (item.auto[side]) {
             margin[side] = self.automatic;
         };
-        const from_start = self.at + margin[main_start];
+        // (The last one is there to the last digit, whatever the others come to.)
+        const is_last = self.at_item == line.first + line.count;
+        const from_start = if (is_last and self.filled) self.main - main - margin[opposite(main_start)] else self.at + margin[main_start];
         self.at = from_start + main + margin[opposite(main_start)] + self.gap + self.between;
         const space = line.cross - cross - margin[cross_start] - margin[opposite(cross_start)];
         // What has no room stands at the start of the writing mode, where that is asked
@@ -1554,7 +1590,7 @@ const Flex = struct {
         }
         const item = &self.items[line.first + if (first == (axes.main_far == axes.main_start_far)) 0 else line.count - 1];
         const box = self.ctx.tree.get(item.box);
-        return box.y + (box.baselineOrNull() orelse box.height);
+        return box.y + alongLine(box);
     }
 
     /// 4.1: "the static-position rectangle of an absolutely-positioned child" is the

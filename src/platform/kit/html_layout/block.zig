@@ -969,8 +969,10 @@ pub const Midway = struct {
             content_width = within(style, content_width, cb_width, extra_h, sizes, fill);
         } else {
             // A table's auto width is its content's (CSS Tables 3 3.9.2,
-            // approximated): shrink-to-fit.
-            const width_mode: WidthMode = if (style.display.inner == .table) .shrink else if (stretched != null) .normal else mode;
+            // approximated): shrink-to-fit. So is a button's: "if the computed value of
+            // 'inline-size' is 'auto', then the used value is the fit-content inline size"
+            // (HTML 15.5.3), but between two insets (Chrome and Firefox).
+            const width_mode: WidthMode = if (style.display.inner == .table) .shrink else if (stretched != null) .normal else if (box.html_role.isButton()) .shrink else mode;
             // From its content: a change inside it may change its width
             // (incremental.zig lays it out again).
             box.flags.shrink = width_mode == .shrink or isNamed(style.width);
