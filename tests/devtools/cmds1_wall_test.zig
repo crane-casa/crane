@@ -1,0 +1,126 @@
+//! An address that the browser is kept away from is asked for by no request of a page (GitHub #1534), whether the MCP server's
+//! `--blockedUrlPattern` keeps it away or a client of the kind of Puppeteer, whose `blocklist` is the same rules, told to each target as it is
+//! attached to (`Network.emulateNetworkConditionsByRule`). A WebSocket, a report of a Content-Security-Policy violation, a service worker's
+//! script and a download went out without them.
+
+const std = @import("std");
+const testing = std.testing;
+const give_up = @import("give_up");
+const cdp = @import("cdp_client.zig");
+const events = @import("page_events.zig");
+const kinds = @import("cmds1_request_kinds.zig");
+const Tab = @import("cmds1_tabs.zig").Tab;
+const daemon_mod = @import("cmds1_mcp_daemon.zig");
+const Daemon = daemon_mod.Daemon;
+const Client = daemon_mod.Client;
+
+test "no request that a page can make reaches an address that --blockedUrlPattern refuses" {
+    var d: Daemon = .{};
+    try d.start(&kinds.pages, .{ .blocked_url_patterns = &.{"*://*:*/refused"} });
+    defer d.stop();
+    const arena = d.arena.allocator();
+    try d.open("/start");
+    var client: Client = try .come(&d);
+    var asked: kinds.Asked = .{ .site = d.site, .arena = arena };
+    _ = try client.run("evaluate_script", try d.format("{{\"pageId\":1,\"function\":{f}}}", .{std.json.fmt(@as([]const u8, "() => {" ++ kinds.start ++ "}"), .{})}));
+    try untilAsked(&asked, kinds.names);
+    // Where a page goes itself: it goes on from the refused address to another.
+    var navigations: [kinds.navigations.len][]const u8 = undefined;
+    for (kinds.navigations, &navigations) |navigation, *name| {
+        name.* = navigation[0];
+        for ([_][]const u8{ "/refused", "/allowed" }) |where| {
+            _ = try client.run("navigate_page", try d.format("{{\"pageId\":1,\"url\":\"{s}/start\"}}", .{d.origin}));
+            const script = try std.mem.replaceOwned(u8, arena, navigation[1], "$", try d.format("{s}?{s}", .{ where, navigation[0] }));
+            _ = try client.run("evaluate_script", try d.format("{{\"pageId\":1,\"function\":{f}}}", .{std.json.fmt(try d.format("() => {{ {s}; }}", .{script}), .{})}));
+        }
+    }
+    try untilAsked(&asked, &navigations);
+    try asked.expectNoneThrough();
+}
+
+fn untilAsked(asked: *kinds.Asked, names: []const []const u8) !void {
+    const waiting: give_up.Deadline = .default();
+    while (try asked.missing(names)) |name| {
+        try waiting.check(name);
+        std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+    }
+}
+
+/// A client that does with each target what Puppeteer does (packages/puppeteer-core/src/cdp/TargetManager.ts): the tabs of the browser are
+/// attached to and wait, their pages and those' workers too, and each has the rules before it goes on. It waits for no answer between.
+const Keeper = struct {
+    fx: *events.Fixture,
+    read: usize = 0,
+    pages: usize = 0,
+
+    const rules = "{\"matchedNetworkConditions\":[{\"urlPattern\":\"*://*:*/refused\",\"offline\":true,\"latency\":0,\"downloadThroughput\":-1,\"uploadThroughput\":-1}]}";
+
+    /// Until it has the first page.
+    fn start(fx: *events.Fixture) !Keeper {
+        var self: Keeper = .{ .fx = fx };
+        _ = try fx.rec.result(try fx.rec.send("Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true,\"filter\":[{\"type\":\"page\",\"exclude\":true},{}]}", ""));
+        const waiting: give_up.Deadline = .default();
+        while (self.pages == 0) {
+            try waiting.check("the first page");
+            try self.attend();
+        }
+        return self;
+    }
+
+    /// The targets that were attached to since.
+    fn attend(self: *Keeper) !void {
+        _ = try Tab.browser(self.fx).ok("Browser.getVersion", .{});
+        while (self.read < self.fx.rec.log.items.len) : (self.read += 1) {
+            const event = self.fx.rec.at(self.read);
+            if (!std.mem.eql(u8, cdp.stringAt(event, "method") orelse "", "Target.attachedToTarget")) continue;
+            const session = cdp.stringAt(event, "params.sessionId").?;
+            _ = try self.fx.rec.send("Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true,\"filter\":[{}]}", session);
+            const kind = cdp.stringAt(event, "params.targetInfo.type").?;
+            if (std.mem.eql(u8, kind, "page")) self.pages += 1;
+            if (!std.mem.eql(u8, kind, "tab")) {
+                _ = try self.fx.rec.send("Network.enable", "{}", session);
+                _ = try self.fx.rec.send("Network.emulateNetworkConditionsByRule", rules, session);
+            }
+            _ = try self.fx.rec.send("Runtime.runIfWaitingForDebugger", "{}", session);
+        }
+    }
+};
+
+test "none reaches an address that a client's rules refuse on every target, as Puppeteer's blocklist does" {
+    var fx: events.Fixture = .{};
+    try fx.start(.{}, &kinds.pages);
+    defer fx.stop();
+    var keeper: Keeper = try .start(&fx);
+    const page: Tab = .first(&fx);
+    try page.go("/start");
+    var asked: kinds.Asked = .{ .site = fx.site, .arena = fx.arena_state.allocator() };
+    // (Not `says`, which waits: a page that opens another goes on once that has been attended to.)
+    _ = try page.tell("Runtime.evaluate", .{ .expression = "{" ++ kinds.start ++ "}", .userGesture = true });
+    const waiting: give_up.Deadline = .default();
+    while (try asked.missing(kinds.names)) |name| {
+        try waiting.check(name);
+        try keeper.attend();
+        std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+    }
+    try asked.expectNoneThrough();
+}
+
+test "a WebSocket that a rule refuses ends as one whose server is not there" {
+    var fx: events.Fixture = .{};
+    try fx.start(.{}, &kinds.pages);
+    defer fx.stop();
+    const page: Tab = .first(&fx);
+    try page.go("/start");
+    _ = try page.ok("Network.enable", .{});
+    _ = try fx.rec.result(try fx.rec.send("Network.emulateNetworkConditionsByRule", Keeper.rules, page.session));
+    const from = fx.rec.log.items.len;
+    try page.expect("error 3, close 1006 false", "new Promise(done => { const said = [], s = new WebSocket('ws://' + location.host + '/refused?socket');" ++
+        " s.onerror = () => said.push('error ' + s.readyState); s.onclose = e => { said.push(`close ${e.code} ${e.wasClean}`); done(said.join(', ')) } })");
+    // As Chrome 160 tells it: no request of a handshake, for there was none.
+    const ended = try page.hears("Network.webSocketClosed", from, &.{});
+    const failed = fx.rec.at(fx.rec.eventIndex("Network.webSocketFrameError", page.session, from, &.{}) orelse return error.NoError);
+    try testing.expectEqualStrings("Error in connection establishment: net::ERR_INTERNET_DISCONNECTED", cdp.stringAt(failed, "params.errorMessage").?);
+    try testing.expect(fx.rec.eventIndex("Network.webSocketCreated", page.session, from, &.{}).? < ended);
+    try testing.expectEqual(null, fx.rec.eventIndex("Network.webSocketWillSendHandshakeRequest", page.session, from, &.{}));
+    try testing.expectEqualStrings("/start\n", try fx.site.takeAsked(fx.arena_state.allocator()));
+}
