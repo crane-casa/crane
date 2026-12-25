@@ -185,7 +185,9 @@ src/webidl/*/HTMLGeolocationElement.zig	geolocation	geolocation
 src/webidl/*/Clipboard*.zig	clipboard-apis,editing	clipboard
 src/webidl/*/ScreenOrientation*.zig	screen-orientation	screen
 src/webidl/*/Screen.zig	screen-orientation,css/cssom-view	screen
-src/webidl/*/Credential*.zig	webauthn	credentials
+src/webidl/*/Credential*.zig	webauthn,credential-management	credentials
+src/webidl/*/PasswordCredential*.zig	credential-management,webauthn	credentials
+src/webidl/*/FederatedCredential*.zig	credential-management,webauthn	credentials
 src/webidl/*/PublicKeyCredential*.zig	webauthn	credentials
 src/webidl/*/Authenticator*.zig	webauthn	credentials
 src/webidl/*/Permission*.zig	permissions,geolocation,clipboard-apis	permissions
@@ -527,7 +529,7 @@ src/referrer_policy/**	referrer-policy,fetch,xhr,html/semantics,html/browsers,se
 src/service_worker/**	service-workers,fetch,workers,xhr,cookiestore,resource-timing,navigation-timing,webmessaging,html/cross-origin-embedder-policy,html/cross-origin-opener-policy,mixed-content,referrer-policy,content-security-policy,upgrade-insecure-requests,html/browsers	fetch's controller check
 src/storage/**	IndexedDB,webstorage,cookies,cookiestore,web-locks,service-workers,workers,html/browsers	the stores
 src/cookiestore/**	cookiestore,cookies,service-workers	cookies
-src/credentials/**	webauthn	credentials
+src/credentials/**	webauthn,credential-management	credentials
 src/webcrypto/**	WebCryptoAPI	crypto
 src/websocket/**	websockets,content-security-policy,mixed-content,cookies,workers	WebSocket
 src/eventsource/**	eventsource,cors,content-security-policy,workers	EventSource
