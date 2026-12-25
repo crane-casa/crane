@@ -1577,7 +1577,7 @@ const Pass = struct {
             const linked = tree.get(entry.box);
             const moved = linked.parent != entry.parent or
                 entry.parent != index and !std.meta.eql(entry.around, box_tree.Offered.Around.of(tree.get(linked.parent)));
-            if (moved) linked.flags.needs_layout = true;
+            if (moved) tree.putElsewhere(entry.box);
             if (linked.kind == .inline_box and (moved or entry.parent != index)) self.layOutBlocksOf(entry.box);
         }
         try self.markLayout(index);
