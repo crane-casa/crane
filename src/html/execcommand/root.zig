@@ -429,6 +429,10 @@ pub fn execCommand(document: *Instance, command: Command, value: []const u8) boo
             value;
         if (@import("../user_input.zig").execInsertIntoTextControl(document, text, command.inputType())) |ran| return ran;
     }
+    // A line break and a paragraph are one there: the next line.
+    if (command == .insert_line_break or command == .insert_paragraph) {
+        if (@import("../user_input.zig").execBreakLineInTextControl(document, command.inputType())) |ran| return ran;
+    }
     // And delete and forwardDelete delete in its editor.
     if (command == .delete or command == .forward_delete) {
         if (@import("../user_input.zig").execDeleteInTextControl(document, command == .forward_delete)) |ran| return ran;

@@ -63,6 +63,12 @@ test "a line break in what is put into an input is a space, and those at its end
         try tab.run(try tab.format("f.value = {s}", .{quoted}));
         try testing.expect(std.mem.indexOfAny(u8, try tab.says("f.value"), "\r\n") == null);
     }
+    // Nothing but line breaks is nothing, or takes the selection's place.
+    for ([_][2][]const u8{ .{ "", "beforeinput insertText \"\\r\\n\\n\" -> \"vw\"" }, .{ "f.select()", "beforeinput insertText \"\\r\\n\\n\", input insertText \"\" -> \"\"" } }) |case| {
+        try tab.run(try tab.format("make('" ++ input ++ "'); {s}", .{case[0]}));
+        _ = try tab.ok("Input.insertText", .{ .text = "\r\n\n" });
+        try tab.expect(case[1], "at()");
+    }
     // It is a space that counts; a text area keeps its lines.
     try tab.run("make('<input id=f value=vw maxlength=4>')");
     _ = try tab.ok("Input.insertText", .{ .text = "x\r\nyz" });
