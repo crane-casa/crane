@@ -2317,7 +2317,11 @@ pub const Builder = struct {
         const at = (try offered.find(self.reader.scratch, self.tree, child)) orelse return null;
         // One that floats is none in a flex container, and was none where that was.
         const kept = self.tree.get(offered.entries.items[at].box);
-        if (kept.style.float != .none and !kept.out_of_flow.isPositioned() and kept.out_of_flow.isFloat() == self.tree.get(parent).isFlexContainer()) return null;
+        const around = self.tree.get(parent);
+        if (kept.style.float != .none and !kept.out_of_flow.isPositioned() and kept.out_of_flow.isFloat() == around.isFlexContainer()) return null;
+        // So a foreignObject is one in a drawing alone, and a frame in a frameset.
+        if ((kept.html_role == .foreign_object) != around.isDrawing()) return null;
+        if ((kept.replaced == .frame) != (around.html_role == .frameset and kept.html_role != .frameset)) return null;
         // Deeper in the tree than it was: an element around it that had
         // display: contents makes a box now.
         if (self.depth != self.level_depth + offered.entries.items[at].deeper and !self.standsHere(offered.entries.items[at].box)) return null;

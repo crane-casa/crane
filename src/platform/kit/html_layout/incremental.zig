@@ -238,12 +238,18 @@ const Pass = struct {
         for (try self.scratch.dupe(Index, tree.drawings.keys())) |index| {
             // (One that is in another's may be gone by now.)
             if (!tree.drawings.contains(index) or tree.get(index).more.waits) continue;
-            switch (try foreign.stateOf(tree, self.reader, index)) {
+            var state = try foreign.stateOf(tree, self.reader, index);
+            // (One may be another box now, by a report of its own.)
+            var it = tree.children(index);
+            while (it.next()) |child| if (self.remade.nodes.contains(tree.get(child).node.id)) {
+                state = .others;
+            };
+            switch (state) {
                 .same => {},
                 .resized => try self.markLayout(index),
                 .others => try self.regenerateLevel(index, true),
             }
-            var it = tree.children(index);
+            it = tree.children(index);
             while (it.next()) |child| self.doc.moves.forget(child);
         }
     }
