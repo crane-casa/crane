@@ -131,6 +131,45 @@ test "an update goes to each element that is slotted once, and to none where the
     try helpers.onFreshThread(counted);
 }
 
+/// 400 elements come on a page with a web font and no animation, and something is read before the frame. (Where the page declares an animation, a read of a size
+/// brings the styles up to date first.)
+const reads = [_]struct { what: []const u8, inner: []const u8, read: []const u8, visits: [2]usize }{
+    .{ .what = "nothing is read", .inner = "'<b>x</b>'.repeat(400)", .read = "", .visits = .{ 401, 410 } },
+    // The layout has made every style.
+    .{ .what = "their size", .inner = "'<b>x</b>'.repeat(400)", .read = "d.offsetHeight", .visits = .{ 0, 5 } },
+    .{ .what = "and pseudo-elements have a rule", .inner = "'<b class=g>x</b>'.repeat(400)", .read = "d.offsetHeight", .visits = .{ 0, 5 } },
+    // It does not look into a drawing.
+    .{ .what = "and a drawing is among them", .inner = "'<b>x</b>'.repeat(400) + '<svg><g><text>x</text></g></svg>'", .read = "d.offsetHeight", .visits = .{ 2, 8 } },
+    .{ .what = "the style of what they are in", .inner = "'<b>x</b>'.repeat(400)", .read = "getComputedStyle(d).color", .visits = .{ 400, 410 } },
+    .{ .what = "the style of each", .inner = "'<b>x</b>'.repeat(400)", .read = "for (const b of d.children) getComputedStyle(b).color", .visits = .{ 0, 5 } },
+};
+
+fn countedReads() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run("document.head.innerHTML = '<style>@font-face { font-family: Other; src: url(data:font/ttf;base64,AAAA); unicode-range: U+0400-04FF } .g::before { content: \"y\" }</style>'; document.body.innerHTML = '<p>x</p>';");
+    for (0..2) |_| try page.settle();
+    var failed = false;
+    for (reads) |read| {
+        errdefer std.debug.print("{s}\n", .{read.what});
+        const before = try Work.of(page);
+        const script = try std.fmt.allocPrint(a, "{{ const d = document.createElement('div'); d.innerHTML = {s}; document.body.append(d); {s}; }}", .{ read.inner, read.read });
+        defer a.free(script);
+        try page.run(script);
+        for (0..2) |_| try page.settle();
+        const work = (try Work.of(page)).since(before);
+        const right = work.visits >= read.visits[0] and work.visits <= read.visits[1];
+        if (!right) std.debug.print("{s}: an update went to {d} elements, {d} to {d} should be\n", .{ read.what, work.visits, read.visits[0], read.visits[1] });
+        failed = failed or !right;
+        try std.testing.expectEqual(0, try dom.style.engine.leftBehindForTest(try documentOf(page)));
+    }
+    try std.testing.expect(!failed);
+}
+
+test "an update goes to what has come and has no style, and not to what a read gave one" {
+    try helpers.onFreshThread(countedReads);
+}
+
 /// Slots in slots, hosts in what is slotted, what is hidden, handed down in a custom property or shown by a `details`. A round changes the styles of some elements
 /// and reads some; in one of three it moves elements as well, after which every style is looked at. Each page has some of the rules, for one may have an element
 /// told of a change that nobody would tell it of for another's sake: with a rule for `::slotted()` what is slotted hears of whatever its slot does.
