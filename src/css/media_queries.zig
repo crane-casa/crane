@@ -1760,7 +1760,6 @@ test "length units (section 1.3)" {
     try expectT("(width: 1024px)");
     try expectT("(width: 64em)");
     try expectT("(width: 64rem)");
-    try expectT("(width: 128ex)");
     try expectT("(width: 128ch)");
     try expectMatch("(width: 32em)", .{ .width = 640, .font_size = 20 }, true);
     try expectT("(width: 100vw)");
@@ -1793,6 +1792,73 @@ test "length units (section 1.3)" {
     try expectF("not (width: 1024)");
     try expectF("(width: 50%)");
     try expectF("(width: auto)");
+}
+
+test "each relative unit is of the initial font, or of the viewport, in a math function too (section 1.3; CSS Values 4 10; GitHub #1516)" {
+    // How many px each is in Chrome 160 on Linux, whose initial font is as large as Times New Roman's letters, at 16 px.
+    const units = [_]struct { []const u8, f64 }{
+        .{ "em", 16 },          .{ "rem", 16 },          .{ "ex", 7.34375 }, .{ "rex", 7.34375 }, .{ "ch", 8 },      .{ "rch", 8 },
+        .{ "cap", 10.4765625 }, .{ "rcap", 10.4765625 }, .{ "ic", 16 },      .{ "ric", 16 },      .{ "lh", 18 },     .{ "rlh", 18 },
+        .{ "vw", 10.24 },       .{ "svw", 10.24 },       .{ "vh", 7.68 },    .{ "dvh", 7.68 },    .{ "vi", 10.24 },  .{ "vb", 7.68 },
+        .{ "vmin", 7.68 },      .{ "lvmax", 10.24 },     .{ "cqw", 10.24 },  .{ "cqh", 7.68 },    .{ "cqi", 10.24 }, .{ "cqmin", 7.68 },
+    };
+    for (units) |unit| for ([_]f64{ 0.999, 1.001 }, [_]bool{ true, false }) |part, expected| {
+        const count = 1024 / unit[1] * part;
+        inline for (.{ "(width >= {d}{s})", "(width >= calc({d}{s} + 0px))", "(width >= min({d}{s}, 1e7px))" }) |form| {
+            var buffer: [96]u8 = undefined;
+            try expectMatch(try std.fmt.bufPrint(&buffer, form, .{ count, unit[0] }), .{}, expected);
+        }
+    };
+}
+
+test "a math function of relative units compares as what it comes to (GitHub #1516)" {
+    // What pages write.
+    try expectT("(width >= calc(1rem * 2 + 15rem + 2rem + 31rem))");
+    try expectF("(width >= calc(1rem * 2 + (15rem + 2rem) * 2 + 31rem))");
+    try expectMatch("(max-width: calc(48rem - .02px))", .{ .width = 767.98 }, true);
+    try expectMatch("(max-width: calc(48rem - .02px))", .{ .width = 768 }, false);
+    // Both ways to write it, the names in any case, and a font of another size.
+    try expectT("(width: calc(64rem))");
+    try expectT("(width: CALC(63REM + 1Em))");
+    try expectT("(100px <= width <= calc(200rem))");
+    try expectF("(calc(65em) <= width)");
+    try expectMatch("(width: calc(32em))", .{ .width = 640, .font_size = 20 }, true);
+    try expectT("(height: calc(100vh))");
+    try expectF("(width < calc(100vw))");
+    // The other functions.
+    try expectT("(width >= max(10px, 1rem))");
+    try expectT("(width: clamp(1px, 64rem, 3000px))");
+    try expectT("(width >= round(up, 1rem, 7px))");
+    try expectT("(width: calc(sign(1rem) * 1024px))");
+    // Its units may go out: a number, or a resolution.
+    try expectT("(color >= calc(1rem / 16px))");
+    try expectT("(resolution: calc(1dppx * (1rem / 16px)))");
+    try expectT("(aspect-ratio > calc(1rem / 16px))");
+    try expectT("(-webkit-min-device-pixel-ratio: calc(1rem / 32px))");
+    // CSS Values 4 10.9.2: what is no number is zero, and what has no end is larger than any window.
+    try expectT("(width >= calc(1rem * NaN))");
+    try expectT("(width >= calc(1px * NaN))");
+    try expectF("(width >= calc(1rem / 0))");
+    try expectT("(width <= calc(1rem / 0))");
+    // One of another type is none, nor is one that asks for an element: neither it nor `not` of it is true.
+    inline for (.{ "calc(1rem * 1rem)", "calc(1rem + 1%)", "calc(1rem + 1s)", "calc(1rem / 16px)", "calc(1rem * sibling-index())", "calc(1rem * random(1, 2))" }) |value| {
+        try expectF("(width >= " ++ value ++ ")");
+        try expectF("not (width >= " ++ value ++ ")");
+    }
+}
+
+test "a math function is rounded where a feature wants a whole number (CSS Values 4 10.9.1; GitHub #1516)" {
+    try expectT("(color: calc(7.6))");
+    try expectT("(color >= calc(8.4))");
+    try expectF("(color >= calc(8.6))");
+    try expectT("(color <= calc(7.5))");
+    try expectF("(color <= calc(7.4))");
+    try expectT("(color >= calc(1rem / 15px))");
+    try expectT("(monochrome: calc(0.4))");
+    try expectT("(grid: calc(0.2))");
+    // A number that is written with a fraction is no whole one.
+    try expectF("(color >= 1.4)");
+    try expectF("not (color >= 1.4)");
 }
 
 test "negative values: width, height, resolution are false in the negative range (section 2.4.3)" {
@@ -2354,7 +2420,8 @@ test "serialization (CSSOM 4.2)" {
     try expectSerialized("(800px>=width>400px)", "(800px >= width > 400px)");
     try expectSerialized("(width=600px)", "(width = 600px)");
     try expectSerialized("(aspect-ratio: 16/9)", "(aspect-ratio: 16 / 9)");
-    try expectSerialized("(aspect-ratio:1.5)", "(aspect-ratio: 1.5)");
+    try expectSerialized("(aspect-ratio:1.5)", "(aspect-ratio: 1.5 / 1)");
+    try expectSerialized("(1 < aspect-ratio < calc(1 * 2))", "(1 / 1 < aspect-ratio < calc(2) / 1)");
     try expectSerialized("(prefers-color-scheme:DARK)", "(prefers-color-scheme: dark)");
     try expectSerialized("((color) or (width))", "((color) or (width))");
     try expectSerialized("(not (color)) and (width)", "(not (color)) and (width)");
@@ -2529,6 +2596,10 @@ test "readsViewport: whether another size of the viewport may answer otherwise" 
         .{ "not screen and (min-width: 5px)", true },
         .{ "(hover) and ((pointer: fine) or (not (width)))", true },
         .{ "print, (hover) or (width > 3px)", true },
+        .{ "(device-width >= calc(300px * 2))", false },
+        .{ "(device-width >= 100vw)", true },
+        .{ "(10cqi < device-width)", true },
+        .{ "(color >= calc(10vw / 1px))", true },
     };
     for (cases) |case| {
         var list = try MediaQueryList.parse(testing.allocator, case[0]);
