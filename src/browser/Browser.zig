@@ -165,6 +165,19 @@ pub const BrowserConfig = struct {
     proxy: Proxy = .system,
     /// WebDriver's acceptInsecureCerts: TLS certificates are not verified.
     accept_insecure_certs: bool = false,
+    /// Whether a page of the public web may ask the network around this
+    /// machine, and the machine itself, only with a permission (Local Network
+    /// Access, GitHub #1168; dom.local_network): `permission`, the default,
+    /// as the browsers do, or `allow`, every page. Nobody is asked: a client
+    /// of the Browser grants the permission, or it is refused.
+    local_network: NetworkContext.LocalNetworkPolicy = .permission,
+    /// What the host knows of the addresses of its network better than the
+    /// table of Local Network Access 2.1, in the form of Chrome's
+    /// --ip-address-space-overrides: "203.0.113.0/24=local" for an intranet on
+    /// public addresses, "127.0.0.1:8446=public" for a test's server. A list
+    /// that is none makes `init` fail with error.InvalidAddressSpaceOverrides.
+    /// Copied.
+    address_space_overrides: []const u8 = "",
     /// Which tabs have system focus (HTML 6.6.2; the user's ruling
     /// 2026-11-19, "Host decides, headless default"): every one, as headless
     /// Chrome's (the default), or only the tab the host activates - a host
@@ -250,7 +263,10 @@ pub const BrowserConfig = struct {
     /// is ChromeDriver's to Chrome, and here any launcher's.
     enable_automation: bool = false,
 
-    pub const HttpCacheConfig = @import("fetch").network.NetworkContext.HttpCacheConfig;
+    const NetworkContext = @import("fetch").network.NetworkContext;
+    pub const HttpCacheConfig = NetworkContext.HttpCacheConfig;
+    /// One of `address_space_overrides`.
+    pub const AddressSpaceOverride = @import("fetch").network.address_space.Override;
 
     /// `focus`: every tab has system focus, or only the active one.
     pub const FocusModel = enum { every_tab, active_tab };
@@ -476,6 +492,7 @@ pub const Browser = struct {
             .pac, .autodetect => return error.NotSupported,
             else => {},
         }
+        if (!BrowserConfig.AddressSpaceOverride.valid(config.address_space_overrides)) return error.InvalidAddressSpaceOverrides;
         // A Profile's profile directory is the Profile's - its lock, stores,
         // writer and timers (lane conc1 B5c-1): a Browser of it names that
         // directory or none.
@@ -685,6 +702,8 @@ pub const Browser = struct {
                 .pac, .autodetect => invariant.fail(@src(), "init refused pac and autodetect proxies"),
             },
             .accept_insecure_certs = config.accept_insecure_certs,
+            .local_network = config.local_network,
+            .address_space_overrides = config.address_space_overrides,
             .http_cache = config.http_cache,
         };
     }
