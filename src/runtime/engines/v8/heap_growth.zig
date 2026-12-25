@@ -31,10 +31,38 @@
 //!   | n (110 and up)           | --sqrt-allocation-limits-max-   | at most n percent of what  |
 //!   |                          | growing-factor=n/100            | lives; 400 is V8's own     |
 //!
-//! WHY THE CEILING AND NOT THE 80. With 6 to 10 in its place a busy page of 30
-//! MB held what it held on 15.7, and one of 150 MB collected every 20 MB: the
-//! root leaves a large heap less room for its size than a small one, and at a
-//! small factor nearly none. A ceiling is for each the same part of itself.
+//! Measured on x86-64 Linux, a quiet host, one release crane with V8's flags as
+//! arms, beside one with V8 15.7 and the same code, and Chrome 160 (lane
+//! node650, December 25, 2026):
+//!
+//!   | ceiling         | a busy tab | ten    | keeps 400,000 | keeps 2 million | then() |
+//!   |-----------------|------------|--------|---------------|-----------------|--------|
+//!   | V8 15.7         | 69 MB      | 608 MB | 2,059, 138 MB | 2,963, 347 MB   | 2,455  |
+//!   | 400, V8 16.0's  | 147        | 894    | 1,851, 206    | 1,787, 612      | 1,670  |
+//!   | 200, THE DEFAULT| 91         | 719    | 2,860, 144    | 2,777, 338      | 1,969  |
+//!   | 150, at load 40 | 68         | 527    | 3,754, 119    | 4,171, 292      | 1,943  |
+//!   | Chrome 160      | 495        | 760    | 1,495         | 1,573           | 752    |
+//!
+//! "Busy" is a page that makes records of three small objects for two seconds
+//! and keeps the last 200,000 to 400,000: the most that the process held (of
+//! Chrome, all its processes). "Keeps" is a page that goes on making them and
+//! keeps the last 400,000 or 2 million: instructions for one record, and the
+//! most that it held. "then()" is one step of a chain of 300,000 promises, in
+//! instructions. A front page of nytimes.com held 291 MB at its most with 15.7,
+//! 354 with 400 and 310 with 200, and loaded in 2.7, 2.7 and 2.6 seconds. The
+//! performance suite takes the same instructions with every ceiling.
+//!
+//! A record that a page keeps costs more than on 15.7 at the same memory, with
+//! every ceiling: V8 16.0 no longer puts what a place in the code makes for good
+//! into the old generation at once (pretenuring by allocation site, taken out),
+//! so each is made in the young one and moved. A larger young generation does
+//! not pay for that (48 and 96 MB: 2,731 and 2,930 for the 2,860 above).
+//!
+//! WHY THE CEILING AND NOT THE 80. With 10 in its place the page that keeps
+//! 400,000 held what it held on 15.7, and the one that keeps 2 million had a
+//! full collection for every 55 MB that it made, where 15.7 had one for 85, and
+//! paid 4,650 instructions for a record: the root leaves a large heap less room
+//! for its size than a small one. A ceiling is for each the same part of itself.
 //! And a factor's memory depends on how fast the machine is just then; a
 //! ceiling's does not.
 //!
