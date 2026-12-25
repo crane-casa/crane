@@ -6,6 +6,7 @@
 //!
 //! - Counted: the instructions of the page's thread alone for a page with such a script, against the same page with a comment of the same length in its place.
 //!   And what the Browser holds of the texts of scripts that have run: nothing.
+//! - Said: which scripts are handed over. One that a parser waits for is not: it is compiled at once, in as many turns of the loop as a small one.
 //! - Guarded: what a script does and says is the same whether another thread parsed it or not - its place among the page's other scripts, its errors with
 //!   their places, what `import()` in it resolves against - and a page or a Browser that goes while a parse runs leaves nothing behind.
 const std = @import("std");
@@ -134,7 +135,7 @@ test "the page's thread does not compile a large script" {
     @memcpy(comment[comment.len - 2 ..], "*/");
 
     const parsed_here = try parseHere(code);
-    const text = listening ++ "<script src='/big.js'></script><script>seen.push('after');</script>";
+    const text = listening ++ "<script src='/big.js' async></script><script>seen.push('after');</script>";
     var counts: [2]u64 = undefined;
     for ([_][]const u8{ comment, code }, &counts) |body, *count| {
         const routes = [_]http.Route{.{ .path = "/big.js", .body = body }};
@@ -210,7 +211,7 @@ test "the errors of a large script are those of a small one, at their places" {
             defer testing.allocator.free(text);
             count.* = std.mem.count(u8, text, "\n");
             const routes = [_]http.Route{.{ .path = "/script.js", .body = text, .content_type = "text/javascript; charset=utf-8" }};
-            const page = try Page.open(testing.allocator, &routes, listening ++ "<script src='/script.js'></script>");
+            const page = try Page.open(testing.allocator, &routes, listening ++ "<script src='/script.js' async></script>");
             defer page.close();
             try loop_settle.settle(page.browser);
             got.* = try page.said();
@@ -235,7 +236,7 @@ test "import() in a large script resolves against the script" {
         .{ .path = "/scripts/large.js", .body = script },
         .{ .path = "/scripts/beside.js", .body = "export default 'the one beside the script';" },
     };
-    const page = try Page.open(testing.allocator, &routes, listening ++ "<script src='/scripts/large.js'></script>");
+    const page = try Page.open(testing.allocator, &routes, listening ++ "<script src='/scripts/large.js' async></script>");
     defer page.close();
     try loop_settle.settle(page.browser);
     try page.browser.current_context.?.runScript("later().then((m) => seen.push('later, ' + m.default));");
@@ -288,6 +289,50 @@ const Gate = struct {
         }
     }
 };
+
+test "a script that a parser waits for is compiled at once, and any other large one is handed over" {
+    const script = try libraryThen(60_000, "ran('large');");
+    defer testing.allocator.free(script);
+    const Case = struct { what: []const u8, page: []const u8, handed_over: u32 };
+    const cases = [_]Case{
+        .{ .what = "the parser waits for it", .page = "<script src='/large.js'></script>", .handed_over = 0 },
+        .{ .what = "and for a second one", .page = "<script src='/large.js'></script><script src='/large.js?2'></script>", .handed_over = 0 },
+        .{ .what = "the end of the parse waits for it", .page = "<script src='/large.js' defer></script>", .handed_over = 0 },
+        .{ .what = "nobody waits for it", .page = "<script src='/large.js' async></script>", .handed_over = 1 },
+        .{ .what = "it waits for its turn at the end of the parse", .page = "<script src='/held.js' defer></script><script src='/large.js' defer></script>", .handed_over = 1 },
+        .{ .what = "a script adds it", .page = "<script>const s = document.createElement('script'); s.src = '/large.js'; document.head.append(s);</script>", .handed_over = 1 },
+        .{ .what = "a small one", .page = "<script src='/small.js' async></script>", .handed_over = 0 },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}\n", .{case.what});
+        const inner = try std.fmt.allocPrint(testing.allocator, "<!doctype html><body><script>globalThis.seen = []; globalThis.ran = (what) => seen.push(what);</script>{s}", .{case.page});
+        defer testing.allocator.free(inner);
+        const routes = [_]http.Route{
+            .{ .path = "/large.js", .body = script },
+            .{ .path = "/small.js", .body = "ran('small');" },
+            .{ .path = "/held.js", .body = "ran('held');", .held = true },
+            .{ .path = "/frame.html", .body = inner, .content_type = "text/html" },
+        };
+        const page = try Page.open(testing.allocator, &routes, listening);
+        defer page.close();
+        try loop_settle.settle(page.browser);
+        var gate: Gate = .{};
+        gate.close(page.browser);
+        defer crane_test_hold_script_streams(page.browser.getAgent().?, null);
+        defer gate.open();
+        try page.browser.current_context.?.runScript("const f = document.createElement('iframe'); f.src = '/frame.html'; document.body.append(f);");
+        if (case.handed_over != 0) try gate.turnUntilReached(page.browser, case.handed_over);
+        // No parse of another thread's goes on until here: those that a parser waits for have run without one.
+        if (case.handed_over == 0) try loop_settle.settle(page.browser);
+        gate.open();
+        page.server.release("/held.js");
+        try loop_settle.settle(page.browser);
+        try testing.expectEqual(case.handed_over, gate.reached.load(.acquire));
+        const said = try page.browser.current_context.?.evaluateScriptToString("frames[0].seen.join()", testing.allocator);
+        defer testing.allocator.free(said);
+        try testing.expectEqualStrings(if (std.mem.indexOf(u8, case.page, "?2") != null) "large,large" else if (std.mem.indexOf(u8, case.page, "held") != null) "held,large" else if (std.mem.indexOf(u8, case.page, "small") != null) "small" else "large", said);
+    }
+}
 
 test "a parse that ends while the page's loop sleeps has its script run" {
     const script = try libraryThen(60_000, "ran('large');");
@@ -342,7 +387,7 @@ test "a page or a Browser that goes while its script is being parsed leaves noth
         // In order: the second runs after the first, which the server holds back or does not have.
         const in_order = "for (const src of ['{s}', '/large.js']) {{ const s = document.createElement('script'); s.async = false; s.src = src; if (src === '/large.js') s.id = 'large'; document.head.append(s); }}";
         const text = if (way == .removes_the_frame)
-            "const f = document.createElement('iframe'); f.srcdoc = '<script src=\"http://own.test/large.js\"></' + 'script>'; document.body.append(f);"
+            "const f = document.createElement('iframe'); f.srcdoc = '<script async src=\"http://own.test/large.js\"></' + 'script>'; document.body.append(f);"
         else if (when == .it_waits_for_its_place)
             std.fmt.comptimePrint(in_order, .{"/held.js"})
         else
