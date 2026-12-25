@@ -31,8 +31,10 @@
 //!   frees: Fetch's jobs end after the agent (html AgentHost.deinit).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const engine = @import("engine");
 const platform = @import("platform");
+const runtime = @import("runtime");
 const ffi = @import("ffi.zig");
 const protocol_agents = @import("protocol_agents.zig");
 
@@ -60,6 +62,7 @@ pub const Stream = struct {
     released: bool = false,
     prev: ?*Stream = null,
     next: ?*Stream = null,
+    probe: Probe = .{},
 
     fn of(stream: *engine.ScriptStream) *Stream {
         return @ptrCast(@alignCast(stream));
@@ -88,16 +91,26 @@ pub const Stream = struct {
     }
 };
 
+/// The parse's thread. The stream is freed only once this has returned (`freeNative` joins it).
 fn runThread(context: ?*anyopaque) callconv(.c) void {
-    const native: *ffi.ScriptStream = @ptrCast(context.?);
-    ffi.v8_ScriptStream_Run(native);
+    const stream: *Stream = @ptrCast(@alignCast(context.?));
+    if (comptime builtin.is_test) if (stream.probe.before_run) |hold| hold.call(hold.context);
+    ffi.v8_ScriptStream_Run(stream.native.?);
 }
+
+/// What a test build holds: a parse's thread before the parse, so that a test chooses what comes first, the parse's end or the sleep of
+/// the loop that waits for it (tests/html/evt657_parsed_answer_test.zig). Nothing outside a test build.
+pub const Probe = if (builtin.is_test) struct {
+    before_run: ?runtime.task_sink.Hold = null,
+} else struct {};
 
 /// An agent's streams (AgentRecord `script_streams`). Reached on the agent's
 /// own thread only.
 pub const Streams = struct {
     head: ?*Stream = null,
     count: usize = 0,
+    /// For the streams made from now on.
+    probe: Probe = .{},
 
     fn add(self: *Streams, stream: *Stream) void {
         stream.prev = null;
@@ -197,13 +210,14 @@ pub fn scriptStreamBegin(agent: *engine.Agent) error{ NotSupported, Busy, OutOfM
         -1 => error.Busy,
         else => error.OutOfMemory,
     };
-    const thread = platform.spawnThread(.{ .name = .from("crane-script-stream"), .stack_size = thread_stack_size, .qos = .user_initiated }, runThread, native) catch {
+    // Whole before its thread runs, which reads it.
+    stream.* = .{ .native = native, .allocator = allocator, .list = list, .probe = list.probe };
+    stream.thread = platform.spawnThread(.{ .name = .from("crane-script-stream"), .stack_size = thread_stack_size, .qos = .user_initiated }, runThread, stream) catch {
         ffi.v8_ScriptStream_Delete(native);
         // A thread the platform would not make now: the caller waits, as for
         // a slot.
         return error.Busy;
     };
-    stream.* = .{ .native = native, .thread = thread, .allocator = allocator, .list = list };
     list.add(stream);
     return stream.handle();
 }
