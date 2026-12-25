@@ -10833,6 +10833,14 @@ pub fn isBeingRenderedOrDelegating(element: *runtime.Instance) Error!bool {
     return renderedInFlatTree(null, element, .{ .delegates = true });
 }
 
+/// Whether `element` is in what something skips - `content-visibility: hidden` (CSS
+/// Contain 2 4), or a closed details (dom.details_contents) -, and nothing else in its
+/// document keeps it from being rendered.
+pub fn isSkipped(element: *runtime.Instance) Error!bool {
+    return try renderedInFlatTree(null, element, .{ .delegates = true, .skipped = .boxed, .in_document = true }) and
+        !try renderedInFlatTree(null, element, .{ .delegates = true, .in_document = true });
+}
+
 /// HTML focusability and CSS UI 4 §6.3. Reuse the target's style read for
 /// CSS inertness, without changing the general rendering predicates.
 ///
