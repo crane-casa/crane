@@ -2054,14 +2054,13 @@ pub const ExternalMemory = struct {
         self.checkFall();
     }
 
-    /// All that wait to let go of their references, dead wrappers that no step under way will reach, hold about `bytes`: that, and no
-    /// more, is what is predicted from here on. What waits for a callback's end is as dead as what goes inside it; told that it
+    /// All that wait to let go of their references, dead wrappers that no step under way will reach, hold about `bytes`, or more: as
+    /// much is predicted from here on (`foretell`). What waits for a callback's end is as dead as what goes inside it; told that it
     /// lived, the engine ran a full collection for each few of its young ones in a page that drops many nodes in each of its tasks.
+    /// (More, where a collection's end of marking predicted them: it goes through each tree, and a look says nothing of one that
+    /// several of the wrappers hold.)
     pub fn waits(self: *ExternalMemory, bytes: usize) void {
-        if (bytes > self.predicted) return self.foretell(bytes - self.predicted);
-        const more = self.predicted - bytes;
-        self.predicted = bytes;
-        self.rescue(more);
+        if (bytes > self.predicted) self.foretell(bytes - self.predicted);
     }
 
     /// How much was made since the last step, and is not freed yet.

@@ -529,8 +529,11 @@ fn StorageOf(comptime Kind: type) type {
         fn nextPeriod(self: *Self, count: usize) void {
             const made = self.busiest();
             const most = self.mostFor(made);
-            self.made_before = .{ self.made, self.made_before[0] };
+            // One at a time: a literal of the two would be written over what it reads.
+            self.made_before[1] = self.made_before[0];
+            self.made_before[0] = self.made;
             self.made = 0;
+            if (self.since_ordered == 0) self.dropNewest();
             self.since_ordered +|= 1;
             self.may_order = self.since_ordered >= order_every;
             self.room = 0;
@@ -545,6 +548,14 @@ fn StorageOf(comptime Kind: type) type {
             if (@import("builtin").mode == .debug) invariant.assert(self.is_busy or self.busy == null, @src());
             // Without memory for more, what waits waits on.
             if (self.gather(stay, room)) self.giveRoom(room);
+        }
+
+        /// The last safe point put what it left in order, but for the newest, which were too young for another place: they lie as far
+        /// apart as the others did, and go back to the heap. (Kept, they were a sixth of what the next eight periods took, one on a page
+        /// of its own each.)
+        fn dropNewest(self: *Self) void {
+            self.freeAll(self.dead.items[self.newest..]);
+            self.dead.items.len = self.newest;
         }
 
         /// The slice under way may leave `room` here.

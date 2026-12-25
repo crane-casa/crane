@@ -8,7 +8,8 @@
 //! - what script makes one by one waits, untold, for the next collection, and what is left of it is told then;
 //! - more than `untold_most` never waits;
 //! - everything else is told as before, beside it;
-//! - what is told is never more than is alive, nor less than it by more than `untold_most`, whatever is freed in between.
+//! - what is told is never more than is alive, nor less than it by more than `untold_most`, whatever is freed in between;
+//! - what a collection found and has to wait for a callback's end is told as dead, once, however often it is weighed (GitHub #1075).
 
 const std = @import("std");
 const testing = std.testing;
@@ -122,4 +123,42 @@ test "gh837: what is told is never below nothing, never more than is alive, and 
         if (memory.told() > memory.high or memory.told() < memory.low) try testing.expect(memory.due);
         if (memory.due) memory.markReported(memory.told());
     }
+}
+
+test "gh1075: what waits for a callback's end is dead to the engine, once, and a look that says less takes nothing back" {
+    var memory: ExternalMemory = .{};
+    memory.claim(null);
+    defer memory.release();
+    const node = 144;
+    memory.add(100_000);
+    // A callback made 10,000 nodes. A collection in it finds 8,000 of those dead, which go at once, and the 2,000 that the callback before
+    // it left, which wait.
+    for (0..12_000) |_| memory.addMade(node);
+    memory.freeDead(8_000 * node);
+    memory.waits(2_000 * node);
+    memory.collected();
+    try testing.expectEqual(@as(usize, 100_000 + 2_000 * node), memory.told());
+    try testing.expectEqual(@as(usize, 2_000 * node), memory.predicted);
+    // The next one finds 1,000 more of its own. They are paid for with what was predicted, and those that wait are weighed again.
+    memory.freeDead(1_000 * node);
+    memory.waits(2_000 * node);
+    memory.collected();
+    try testing.expectEqual(@as(usize, 100_000 + 1_000 * node), memory.told());
+    try testing.expectEqual(memory.told() + 2_000 * node, memory.held());
+    // A full collection found trees dead that several wrappers hold, of which a look at some of the wrappers says nothing.
+    _ = memory.predictDead(50_000, 10);
+    memory.waits(2_000 * node);
+    memory.collected();
+    try testing.expectEqual(@as(usize, 50_000 + 1_000 * node), memory.told());
+    try testing.expectEqual(@as(usize, 50_000 + 2_000 * node), memory.predicted);
+    // The callback is over, and all of them go.
+    memory.freeDead(2_000 * node);
+    try testing.expectEqual(@as(usize, 50_000), memory.decideDead(50_000));
+    const outer = memory.beginTeardown(50_000);
+    memory.sub(50_000);
+    try testing.expectEqual(@as(usize, 0), memory.endTeardown(outer));
+    try testing.expectEqual(@as(usize, 0), memory.settlePredictions());
+    try testing.expectEqual(@as(usize, 50_000 + 1_000 * node), memory.told());
+    try testing.expectEqual(@as(usize, 0), memory.dying);
+    memory.sub(memory.live);
 }
