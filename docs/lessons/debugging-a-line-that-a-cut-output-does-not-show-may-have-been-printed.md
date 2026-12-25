@@ -1,6 +1,8 @@
 # Debugging: A line that a cut output does not show may have been printed
 
 **Date**: 2026-12-25
+**Status** (2026-12-25, GitHub #1435): the report says now how many lines it leaves out, at the place where they are missing, and names the file that has them all. Until you have read that file, a line that you do not see is still no evidence.
+
 **Lesson**: The test launcher prints the last 40 lines of a test that failed and says nothing of the rest. Read the whole log before a missing line rules anything out.
 
 **Why**: A reading of the code says which message a cause would leave. When the message is not there, the cause is given up. Where the tool cuts what it shows, the message may have come all the same.
