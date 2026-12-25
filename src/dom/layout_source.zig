@@ -1851,7 +1851,7 @@ pub const layout_longhands = [_]Longhand{
     .unicode_bidi,         .row_gap,             .justify_content,         .align_content,
     .align_items,          .align_self,          .flex_grow,               .flex_shrink,
     .flex_basis,           .order,               ._webkit_box_orient,      ._webkit_box_align,
-    ._webkit_box_pack,     .justify_self,        .justify_items,
+    ._webkit_box_pack,     .justify_self,        .justify_items,           .font_size_adjust,
 };
 
 const Longhand = css.properties.Longhand;
@@ -2120,6 +2120,14 @@ fn fillFont(computed: Read, out: *LayoutStyle) void {
     fontFamilies(computed.get(.font_family), out);
     const weight = computed.get(.font_weight);
     out.font_weight = if (weight == .number) @floatCast(weight.number) else 400;
+    const adjust = computed.get(.font_size_adjust);
+    // (Computed, it is a metric and a number: css.font_size_adjust `compute`.)
+    if (adjust == .font_size_adjust) if (adjust.font_size_adjust.aspect) |aspect| if (aspect == .number) {
+        out.font_size_adjust = aspect.number;
+        out.font_size_adjust_by = switch (adjust.font_size_adjust.metric) {
+            inline else => |metric| @field(platform.LayoutFontMeasure, @tagName(metric)),
+        };
+    };
     out.font_italic = switch (computed.keyword(.font_style)) {
         .italic, .oblique => true,
         else => computed.get(.font_style) == .font_oblique,

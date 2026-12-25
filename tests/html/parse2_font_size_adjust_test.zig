@@ -5,6 +5,8 @@
 //! (wpt-results/lanes/parse2/evidence/font-size-adjust-chrome-firefox.txt), but where a row says otherwise.
 const std = @import("std");
 const testing = std.testing;
+const html = @import("html");
+const platform = @import("platform");
 const helpers = @import("edges_node_holders_helpers.zig");
 
 const script =
@@ -71,4 +73,33 @@ fn sizes() !void {
 
 test "parse2_font_size_adjust: a font's letters are set in the size that font-size-adjust makes of it (GitHub #1421)" {
     try helpers.onFreshThread(sizes);
+}
+
+/// What a font is like is asked for by a length that is made of it, and by `from-font`, once for each font. A page without the property asks no more than that,
+/// and nor does one that has it: the letters are measured by whoever sets them.
+fn askedFor() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    const adapter = html.platform_state.of(page.browser.getRealm() orelse return error.NoRealm) orelse return error.NoBrowserPlatform;
+    try page.run(
+        \\globalThis.make = (font, style, width) => { document.body.innerHTML = '<p>X</p>'.repeat(50); for (const p of document.body.children) { p.style.cssText = `font: ${font} 20px Arial; ${style}; width: ${width}`; if (!(p.getBoundingClientRect().height > 0)) throw p; } };
+    );
+    // (A font of its own for each, for it is asked about once.)
+    for ([_]struct { []const u8, []const u8, u64 }{
+        .{ "", "2em", 0 },
+        .{ "font-size-adjust: 0.4", "2em", 0 },
+        .{ "", "2ch", 1 },
+        .{ "font-size-adjust: 0.4", "2ch", 1 },
+        .{ "font-size-adjust: from-font", "2em", 1 },
+    }, 1..) |case, number| {
+        const before = platform.adapter.textMetricsAsked(adapter);
+        var buffer: [128]u8 = undefined;
+        try page.run(try std.fmt.bufPrint(&buffer, "make('{d}', '{s}', '{s}')", .{ number * 100, case[0], case[1] }));
+        try testing.expectEqual(case[2], platform.adapter.textMetricsAsked(adapter) - before);
+    }
+}
+
+test "parse2_font_size_adjust: a page asks for a font's figures no more often than before (GitHub #1421)" {
+    try helpers.onFreshThread(askedFor);
 }

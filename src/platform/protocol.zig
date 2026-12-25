@@ -2062,6 +2062,10 @@ pub const LayoutDisplay = extern struct {
 /// family is a named one (LayoutStyle.font_family).
 pub const LayoutGenericFamily = enum(u8) { none = 0, serif = 1, sans_serif = 2, monospace = 3, cursive = 4, fantasy = 5, system_ui = 6, math = 7, emoji = 8, ui_serif = 9, ui_sans_serif = 10, ui_monospace = 11, ui_rounded = 12, fangsong = 13 };
 
+/// What `font-size-adjust` measures a font by: how high its small letters are, or its capitals; how wide its "0" is, or its U+6C34 (水), or how
+/// high that is.
+pub const LayoutFontMeasure = enum(u8) { ex_height = 0, cap_height = 1, ch_width = 2, ic_width = 3, ic_height = 4 };
+
 /// `line-height` computed: normal, a number (times font-size), or a length.
 pub const LayoutLineHeight = extern struct {
     kind: Kind = .normal,
@@ -2178,7 +2182,11 @@ pub const LayoutStyle = extern struct {
     font_family: [64]u8 = @splat(0),
     font_family_len: u8 = 0,
     font_italic: bool = false,
+    font_size_adjust_by: LayoutFontMeasure = .ex_height,
     font_weight: f32 = 400,
+    /// `font-size-adjust` (CSS Fonts 5 3.4): what the measure `font_size_adjust_by` of a font is to be, as a part of `font_size`. Each font is set in the
+    /// size in which it is, and a `line_height` that is a number is of `font_size` still. Negative: `none`.
+    font_size_adjust: f64 = -1,
     /// Used: `normal` is 0.
     letter_spacing: f64 = 0,
     word_spacing: f64 = 0,

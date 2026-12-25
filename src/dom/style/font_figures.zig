@@ -38,17 +38,27 @@ pub const Known = struct {
     }
 };
 
-/// The figure `metric` of the first available font of `font`, in `document`, whose style engine is `engine`.
+/// The figure `metric` of the first available font of `font`, in `document`, whose style engine is `engine`: a part of the font size, whatever size
+/// `font-size-adjust` has the font set in.
 pub fn of(engine: *engine_mod.StyleEngine, document: *Instance, font: View, metric: Metric) ?f64 {
-    const known = engine.fontFigures() orelse return read(document, font).get(metric);
+    const figures = figuresIn(engine, document, font);
+    const figure = figures.get(metric) orelse return null;
+    // CSS Fonts 5 3.4: "u = ( m / m′ ) s".
+    const adjust = font.adjust orelse return figure;
+    const own = figures.get(adjust.metric) orelse return figure;
+    return if (own > 0) figure * adjust.to / own else figure;
+}
+
+fn figuresIn(engine: *engine_mod.StyleEngine, document: *Instance, font: View) Figures {
+    const known = engine.fontFigures() orelse return read(document, font);
     const key = keyOf(font);
-    if (known.fonts.get(key)) |figures| return figures.get(metric);
+    if (known.fonts.get(key)) |figures| return figures;
     const figures = read(document, font);
     // (A page has a few fonts. One that makes them without end keeps none of the old.)
     if (known.fonts.count() >= 256) known.fonts.clearRetainingCapacity();
     // Without room it is read again.
     known.fonts.put(engine.allocator, key, figures) catch {};
-    return figures.get(metric);
+    return figures;
 }
 
 /// Another font is there, or one has gone or describes itself otherwise: each style that has a length made of a font's figures is stale.

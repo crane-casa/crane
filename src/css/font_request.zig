@@ -31,7 +31,11 @@ pub const View = struct {
     weight: f32,
     stretch_pct: f32,
     size_px: f32,
+    /// `font-size-adjust`; null for `none`.
+    adjust: ?Adjustment = null,
 };
+/// What a font's measure `metric` is to be, as a part of the font size: it is set in the size in which it is (CSS Fonts 5 3.4).
+pub const Adjustment = struct { metric: @import("font_size_adjust.zig").Metric, to: f64 };
 pub const FontRequest = struct {
     families: []const FamilyRef,
     style: Style,
@@ -260,5 +264,12 @@ pub fn fromComputed(style: *const computed.ComputedStyle) ?View {
         .weight = scalar(style.get(.font_weight), .number) orelse return null,
         .stretch_pct = scalar(style.get(.font_width), .percent) orelse return null,
         .size_px = scalar(style.get(.font_size), .px) orelse return null,
+        .adjust = adjustment(style.get(.font_size_adjust)),
     };
+}
+
+fn adjustment(value: Value) ?Adjustment {
+    if (value != .font_size_adjust) return null;
+    const aspect = value.font_size_adjust.aspect orelse return null;
+    return if (aspect == .number) .{ .metric = value.font_size_adjust.metric, .to = aspect.number } else null;
 }

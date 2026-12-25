@@ -156,7 +156,7 @@ pub fn sameStyle(a: *const LayoutStyle, b: *const LayoutStyle) bool {
 pub fn sameText(a: *const LayoutStyle, b: *const LayoutStyle) bool {
     return a.font_size == b.font_size and a.font_weight == b.font_weight and a.font_generic == b.font_generic and
         std.mem.eql(u8, a.family(), b.family()) and a.letter_spacing == b.letter_spacing and a.word_spacing == b.word_spacing and
-        a.text_transform == b.text_transform;
+        a.text_transform == b.text_transform and a.font_size_adjust == b.font_size_adjust and a.font_size_adjust_by == b.font_size_adjust_by;
 }
 
 /// Bit by bit, as the rest: a NaN is itself.

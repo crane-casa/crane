@@ -118,7 +118,9 @@ pub const Adjust = struct {
         // Q84/Q87: the cascade's single predicate excludes these missing
         // inputs; direct callers still receive the explicit defensive result.
         const provider = resolver orelse return .unavailable;
-        const request_view = font orelse return .unavailable;
+        var request_view = font orelse return .unavailable;
+        // The font as it is.
+        request_view.adjust = null;
         const ratio = provider.resolve(provider.context, request_view, self.metric) orelse return .{ .value = Value.kw(.none) };
         invariant.assert(std.math.isFinite(ratio) and ratio >= 0, @src());
         return .{ .value = .{ .font_size_adjust = try create(allocator, self.metric, .{ .number = ratio }) } };

@@ -2566,6 +2566,8 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.font_family_len = parent.font_family_len;
     style.font_italic = parent.font_italic;
     style.font_weight = parent.font_weight;
+    style.font_size_adjust = parent.font_size_adjust;
+    style.font_size_adjust_by = parent.font_size_adjust_by;
     style.letter_spacing = parent.letter_spacing;
     style.word_spacing = parent.word_spacing;
     style.text_indent = parent.text_indent;

@@ -88,12 +88,25 @@ pub const Font = struct {
         const families = style.family();
         const bold = style.font_weight >= 600;
         const settled: ?u8 = if (families.len == 1 and families[0] -% 1 < names.len) families[0] - 1 else null;
+        const face = if (settled) |number| names[number].face(bold) else if (families.len == 0) genericFace(style.font_generic, bold) else faceFor(families, style.font_generic, bold);
         return .{
-            .face = if (settled) |number| names[number].face(bold) else if (families.len == 0) genericFace(style.font_generic, bold) else faceFor(families, style.font_generic, bold),
-            .size = style.font_size,
+            .face = face,
+            .size = if (style.font_size_adjust < 0) style.font_size else adjusted(style, face),
             .letter_spacing = style.letter_spacing,
             .word_spacing = style.word_spacing,
         };
+    }
+
+    /// CSS Fonts 5 3.4: "the adjusted font size to use u is calculated as u = ( m / m′ ) s", m what `font-size-adjust` says and m′ what `face` has. The faces
+    /// have no measure of 水: it is an em, as for the unit `ic` (CSS Values 4 6.1.1).
+    noinline fn adjusted(style: *const platform.LayoutStyle, face: *const Face) f64 {
+        const own: f64 = switch (style.font_size_adjust_by) {
+            .ex_height => face.x_height,
+            .cap_height => face.cap_height,
+            .ch_width => @floatFromInt(face.advances['0' - 0x20]),
+            .ic_width, .ic_height => units_per_em,
+        };
+        return @min(style.font_size * style.font_size_adjust * units_per_em / own, platform.max_layout_length);
     }
 
     pub fn ascent(self: Font) f64 {
