@@ -15667,6 +15667,64 @@ test "share2: a subtest the production run has no result for is that run's failu
     }
 }
 
+test "train: a difference that only the bug-finding build fails, and main has too, is main's by a ruling with its open issue and the commit it was seen at (GitHub #1262)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try trainRepo(ar, &g);
+    try train2Lane2(ar, &g);
+    try g.put(ar, "merge-base --is-ancestor " ++ sha_n ++ " main", "");
+    var wide = train_policy;
+    wide.ab_dirs = "src/dom/**\t*\twhy\nsrc/css/**\t*\twhy\n";
+    var fi: FakeIssues = .{ .open = &.{1255}, .closed = &.{50} };
+    var opts = train_opts;
+    opts.issues = fi.issues();
+    // /html/k.html passes in production; the bug-finding build fails it in the run and in one of its three re-runs.
+    const bug = "build compare: production 3 files, bug-finding 3 files\n" ++
+        "bug-finding gate: PASS - crashes 0, ownership violations 0, leaks 0, bad frees 0, panics 0, poison reads 0, refcount 0, heap leaks 0, unexpected rungs 0, handle leaks 0 (and 0 node(s) swept at Browser ends, not counted)\n" ++
+        "  handle gate: checked 3 of the bug-finding run's 3 OK file(s) (1 runner process summaries), 0 handle leak(s) over the baseline (first: -); baseline x\n" ++
+        "differences: 1 (0 known, 1 NEW, 0 STALE)\n" ++
+        "NEW differences\n" ++
+        "/html/k.html\tk\tPASS\tFAIL\n" ++
+        "build compare: FAIL\n";
+    const good = comptime (rerunRecord("url/a.html", "OK", "5", "0", "production") ++ rerunRecord("css/p.html", "OK", "5", "0", "production") ++ rerunRecord("html/z.html", "OK", "3", "0", "production"));
+    const shared = try withReruns(ar, try withOwnCost(ar, try trainShared(ar, "train-3333333333", sha_t, train2_tests, train_text, train2_attrib_compare, bug)), good, good);
+    const files = try withBugReruns(ar, shared, comptime rerunRecord("html/k.html", "OK", "1", "0", "bug-finding"), comptime rerunRecord("html/k.html", "OK", "0", "1", "bug-finding"));
+    const line = "lane1-1\tbug-gate\t/html/k.html\tk";
+    const main_at = "\t" ++ sha_n[0..10] ++ "\n";
+
+    // Nobody says so: each member's own tree is asked for, and a bare ruling comes after that.
+    for ([_][]const u8{ "", line ++ "\n" }) |extra| {
+        const r = try check(ar, g.git(), opts, try readEvidence(ar, try withFile(ar, files, "rulings.txt", try mem.concat(ar, u8, &.{ rulings_text, extra }))), held_text, wide);
+        try testing.expect(reportHas(&r, "MISSING A/B attribution", "--files=<a list holding: html/k.html>"));
+    }
+    // Main's line with the issue and the commit: no member is asked, and nothing of it is left to rule.
+    const r = try check(ar, g.git(), opts, try readEvidence(ar, try withFile(ar, files, "rulings.txt", rulings_text ++ line ++ "\t#1255" ++ main_at)), held_text, wide);
+    try testing.expect(!reportHas(&r, "MISSING A/B attribution", ""));
+    try testing.expect(reportHas(&r, "OK bug-finding gate: NEW difference /html/k.html\tk is main's: seen at " ++ sha_n[0..10], "owned by the open issue #1255"));
+    try testing.expect(!reportHas(&r, "REFUSED bug-finding gate", ""));
+
+    const cases = [_]struct { column: []const u8, want: []const u8 }{
+        .{ .column = "\t#50" ++ main_at, .want = "issue #50 is closed" },
+        .{ .column = "\t#1255\t" ++ sha_t[0..10] ++ "\n", .want = "is not a commit of main's" },
+        .{ .column = "\t#1255\tdeadbeef0\n", .want = "is no commit here" },
+    };
+    for (cases) |cs| {
+        const c = try check(ar, g.git(), opts, try readEvidence(ar, try withFile(ar, files, "rulings.txt", try mem.concat(ar, u8, &.{ rulings_text, line, cs.column }))), held_text, wide);
+        if (!reportHas(&c, "REFUSED bug-finding gate: NEW difference /html/k.html\tk", cs.want)) {
+            reportPrint(&c);
+            std.debug.print("case: {s}\n", .{cs.want});
+            return error.TestUnexpectedResult;
+        }
+    }
+    // One that the production build failed is a finding of the product: such a line does not answer it.
+    const lost = try mem.replaceOwned(u8, ar, bug, "\tk\tPASS\tFAIL", "\tk\tFAIL\tPASS");
+    const other = try withFile(ar, files, "train-3333333333/ab/bug-compare.txt", lost);
+    const p = try check(ar, g.git(), opts, try readEvidence(ar, try withFile(ar, other, "rulings.txt", rulings_text ++ line ++ "\t#1255" ++ main_at)), held_text, wide);
+    try testing.expect(!reportHas(&p, "OK bug-finding gate: NEW difference /html/k.html\tk is main's", ""));
+}
+
 /// `files` with the train A/B's re-runs of what only its bug-finding run failed, as `withReruns` has the production build's.
 fn withBugReruns(ar: Allocator, files: []const EvidenceFile, records: []const u8, third: []const u8) ![]const EvidenceFile {
     var out = try withFile(ar, files, "train-3333333333/ab/bug-rerun1-tip/journal.jsonl", records);
