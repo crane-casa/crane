@@ -523,6 +523,8 @@ const Grid = struct {
         var at: usize = 0;
         it = tree.children(index);
         while (it.next()) |child| {
+            // (Nor does a grid cut any of its items off: flex.zig.)
+            tree.showAll(child);
             if (tree.get(child).out_of_flow.isPositioned()) continue;
             _ = try tree.keepItem(ctx.allocator, child);
             self.items[at] = self.describe(child);
