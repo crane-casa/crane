@@ -2863,3 +2863,326 @@ test "how narrow a container may be: a percentage in it counts for nothing, fit-
         },
     });
 }
+
+test "a button is as wide as what it says, whatever its display is; a <button> that is a flex container lays its contents out so (HTML 15.5.3)" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "button, block",
+            .page =
+            \\<button t=c style="display:block;font:inherit;border:0px solid;padding:0px;margin:0px;text-align:left">AAA</button><div t=b>B</div>
+            ,
+            .browser = "c=0,0,30,10 | b=0,10,400,10",
+        },
+        .{
+            .what = "button, flex",
+            .page =
+            \\<button t=c style="display:flex;font:inherit;border:0px solid;padding:0px;margin:0px;text-align:left"><span t=a>AAA</span><span t=b>BB</span></button>
+            ,
+            .browser = "c=0,0,50,10 | a=0,0,30,10 | b=30,0,20,10",
+        },
+        .{
+            .what = "button, flex, wide",
+            .page =
+            \\<button t=c style="display:flex;font:inherit;border:0px solid;padding:0px;margin:0px;text-align:left;width:100px;height:40px"><span t=a>AAA</span><span t=b>BB</span></button>
+            ,
+            .browser = "c=0,0,100,40 | a=0,0,30,40 | b=30,0,20,40",
+        },
+        .{
+            .what = "button, flex, wide, centred",
+            .page =
+            \\<button t=c style="display:flex;align-items:center;justify-content:center;gap:5px;font:inherit;border:0px solid;padding:0px;margin:0px;text-align:left;width:100px;height:40px"><span t=a>AAA</span><span t=b>BB</span></button>
+            ,
+            .browser = "c=0,0,100,40 | a=22.5,15,30,10 | b=57.5,15,20,10",
+        },
+        .{
+            .what = "button, inline-flex",
+            .page =
+            \\<button t=c style="display:inline-flex;align-items:center;font:inherit;border:0px solid;padding:0px;margin:0px;text-align:left;height:40px"><span t=a>AAA</span><span t=b>BB</span></button>
+            ,
+            .browser = "c=0,0,50,40 | a=0,15,30,10 | b=30,15,20,10",
+        },
+        .{
+            .what = "button, flex, nothing in it",
+            .page =
+            \\<button t=c style="display:flex;font:inherit;border:0px solid;padding:0px;margin:0px;text-align:left;padding-left:100px;column-gap:100px;height:100px"></button>
+            ,
+            .browser = "c=0,0,100,100",
+        },
+        .{
+            .what = "button, block, half as wide",
+            .page =
+            \\<button t=c style="display:block;font:inherit;border:0px solid;padding:0px;margin:0px;text-align:left;width:50%">AAA</button>
+            ,
+            .browser = "c=0,0,200,10",
+        },
+        .{
+            .what = "button, block, too long",
+            .page =
+            \\<div style="width:50px"><button t=c style="display:block;font:inherit;border:0px solid;padding:0px;margin:0px;text-align:left">AAA BBB CCC</button></div>
+            ,
+            .browser = "c=0,0,50,30",
+        },
+        .{
+            .what = "button, block, auto margins",
+            .page =
+            \\<button t=c style="display:block;font:inherit;border:0px solid;padding:0px;margin:0px auto;text-align:left">AAA</button>
+            ,
+            .browser = "c=185,0,30,10",
+        },
+        .{
+            .what = "button, float",
+            .page =
+            \\<button t=c style="float:left;font:inherit;border:0px solid;padding:0px;margin:0px;text-align:left">AAA</button>
+            ,
+            .browser = "c=0,0,30,10",
+        },
+        .{
+            .what = "button, absolute, left and right",
+            .page =
+            \\<button t=c style="position:absolute;left:0px;right:0px;font:inherit;border:0px solid;padding:0px;margin:0px;text-align:left">AAA</button>
+            ,
+            .browser = "c=0,0,400,10",
+        },
+        .{
+            .what = "button, in a column",
+            .page =
+            \\<div t=o style="display:flex;flex-direction:column"><button t=c style="font:inherit;border:0px solid;padding:0px;margin:0px;text-align:left">AAA</button></div>
+            ,
+            .browser = "o=0,0,400,10 | c=0,0,400,10",
+        },
+        .{
+            .what = "button, in a column at the start",
+            .page =
+            \\<div t=o style="display:flex;flex-direction:column;align-items:flex-start"><button t=c style="font:inherit;border:0px solid;padding:0px;margin:0px;text-align:left">AAA</button></div>
+            ,
+            .browser = "o=0,0,400,10 | c=0,0,30,10",
+        },
+    });
+}
+
+test "a control whose width is a percentage may be pressed to nothing; another item with one is held by its contents (CSS Flexbox 1 4.5, CSS Sizing 3 5.2.2)" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "input, 100% wide beside 200",
+            .page =
+            \\<div t=c style="display:flex;width:300px"><div style="flex:0 0 200px"></div><input t=a style="width:100%;height:10px;font:inherit;border:0px solid;padding:0px;margin:0px;text-align:left"></div>
+            ,
+            .browser = "c=0,0,300,10 | a=200,0,100,10",
+        },
+        .{
+            .what = "input, more than 100% wide",
+            .page =
+            \\<div t=c style="display:flex;width:300px"><div style="flex:0 0 200px"></div><input t=a style="width:120%;height:10px;font:inherit;border:0px solid;padding:0px;margin:0px;text-align:left"></div>
+            ,
+            .browser = "c=0,0,300,10 | a=200,0,100,10",
+        },
+        .{
+            .what = "input, max-width 100%",
+            .page =
+            \\<div t=c style="display:flex;width:100px"><div style="flex:0 0 50px"></div><input t=a style="max-width:100%;height:10px;font:inherit;border:0px solid;padding:0px;margin:0px;text-align:left"></div>
+            ,
+            .browser = "c=0,0,100,10 | a=50,0,100,10",
+        },
+        .{
+            .what = "input, 80 px wide",
+            .page =
+            \\<div t=c style="display:flex;width:100px"><div style="flex:0 0 50px"></div><input t=a style="width:80px;height:10px;font:inherit;border:0px solid;padding:0px;margin:0px;text-align:left"></div>
+            ,
+            .browser = "c=0,0,100,10 | a=50,0,80,10",
+        },
+        .{
+            .what = "input, 100% high",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;height:300px"><div style="flex:0 0 290px"></div><input t=a style="height:100%;width:50px;font:inherit;border:0px solid;padding:0px;margin:0px;text-align:left"></div>
+            ,
+            .browser = "c=0,0,400,300 | a=0,290,50,10",
+        },
+        .{
+            .what = "select, 100% wide",
+            .page =
+            \\<div t=c style="display:flex;width:300px"><div style="flex:0 0 200px"></div><select t=a style="width:100%;height:10px;font:inherit;border:0px solid;padding:0px;margin:0px;text-align:left"></select></div>
+            ,
+            .browser = "c=0,0,300,10 | a=200,0,100,10",
+        },
+        .{
+            .what = "textarea, 100% wide",
+            .page =
+            \\<div t=c style="display:flex;width:300px"><div style="flex:0 0 200px"></div><textarea t=a style="width:100%;height:10px;font:inherit;border:0px solid;padding:0px;margin:0px;text-align:left"></textarea></div>
+            ,
+            .browser = "c=0,0,300,10 | a=200,0,100,10",
+        },
+        .{
+            .what = "row, a picture max-width 100%",
+            .page =
+            \\<div t=c style="display:flex;width:300px"><div style="flex:0 0 200px"></div><canvas t=a width=150 height=10 style="max-width:100%"></canvas></div>
+            ,
+            .browser = "c=0,0,300,10 | a=200,0,150,10",
+        },
+        .{
+            .what = "row, a button 100% wide",
+            .page =
+            \\<div t=c style="display:flex;width:300px"><div style="flex:0 0 200px"></div><button t=a style="width:100%;border:0;padding:0;margin:0;font:inherit">AAAAAAAAAAAAAAA</button></div>
+            ,
+            .browser = "c=0,0,300,10 | a=200,0,150,10",
+        },
+        .{
+            .what = "row, a box 100% wide",
+            .page =
+            \\<div t=c style="display:flex;width:300px"><div style="flex:0 0 200px"></div><div t=a style="width:100%">AAAAAAAAAAAAAAA</div></div>
+            ,
+            .browser = "c=0,0,300,10 | a=200,0,150,10",
+        },
+        .{
+            .what = "row, item height stretch, picture in percent",
+            .page =
+            \\<div t=c style="display:flex;width:50px;height:50px"><div t=a style="height:stretch;min-width:0px"><canvas t=x width=5 height=5 style="display:block;height:100%"></canvas></div></div>
+            ,
+            .browser = "c=0,0,50,50 | a=0,0,50,50 | x=0,0,50,50",
+        },
+    });
+}
+
+test "an item that is written down stands on its bottom edge (CSS Flexbox 1 8.3, CSS Align 3 9.1)" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "row, baseline, an item that writes down",
+            .page =
+            \\<div t=c style="display:flex;align-items:baseline"><div t=a style="writing-mode:vertical-lr;width:20px;height:30px">A</div><div t=b style="padding-top:5px">B</div></div>
+            ,
+            .browser = "c=0,0,400,32 | a=0,0,20,30 | b=20,17,10,15",
+        },
+        .{
+            .what = "row, last baseline, an item that writes down",
+            .page =
+            \\<div t=c style="display:flex;align-items:last baseline"><div t=a style="writing-mode:vertical-lr;width:20px;height:30px">A</div><div t=b style="padding-bottom:5px">B</div></div>
+            ,
+            .browser = "c=0,0,400,37 | a=0,0,20,30 | b=20,22,10,15",
+        },
+        .{
+            // Chrome 160.
+            .what = "the first item of a container on a line",
+            .page =
+            \\<span t=d>D</span><div t=c style="display:inline-flex"><div t=a style="writing-mode:vertical-lr;width:20px;height:30px">A</div><div t=b>B</div></div>
+            ,
+            .browser = "d=0,22,10,10 | c=10,0,30,30 | a=10,0,20,30 | b=30,0,10,30",
+        },
+    });
+}
+
+test "a size of `stretch` across a line is the line's (CSS Sizing 4 `stretch`; Chrome 160, Firefox 162 has it for widths alone, by another name)" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "the height of an item of a row, whatever aligns it",
+            .page =
+            \\<div t=c style="display:flex;height:50px;align-items:center"><div t=a style="height:stretch">A</div></div>
+            ,
+            .browser = "c=0,0,400,50 | a=0,0,10,50",
+        },
+        .{
+            .what = "in a row that has none",
+            .page =
+            \\<div t=c style="display:flex;align-items:center"><div t=a style="height:stretch">A</div><div t=b style="height:40px">B</div></div>
+            ,
+            .browser = "c=0,0,400,40 | a=0,0,10,40 | b=10,0,10,40",
+        },
+        .{
+            .what = "a percentage in it is of that",
+            .page =
+            \\<div t=c style="display:flex;width:50px;height:50px"><div t=a style="height:stretch;min-width:0px"><canvas t=x width=5 height=5 style="display:block;height:100%"></canvas></div></div>
+            ,
+            .browser = "c=0,0,50,50 | a=0,0,50,50 | x=0,0,50,50",
+        },
+        .{
+            .what = "the width of an item of a column",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;align-items:flex-start"><div t=a style="width:stretch;margin:0px 5px">A</div></div>
+            ,
+            .browser = "c=0,0,400,10 | a=5,0,390,10",
+        },
+        .{
+            .what = "along the line it is the container's, and the item shrinks",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;height:50px"><div t=a style="height:stretch">A</div><div t=b>B</div></div>
+            ,
+            .browser = "c=0,0,400,50 | a=0,0,400,40 | b=0,40,400,10",
+        },
+    });
+}
+
+test "what fills a line ends where the line ends, to the last digit (WPT css-flexbox/justify-content-rounding.html, main-axis-margin-rounding.html, align-content-rounding.html, align-content-stretch-rounding.html)" {
+    for ([_][]const u8{
+        "justify-content:space-between;width:",
+        "width:",
+        "flex-direction:column;justify-content:space-between;height:",
+        "flex-wrap:wrap;width:5px;align-content:space-between;height:",
+        "flex-wrap:wrap;width:5px;height:",
+    }, [_][]const u8{ "width:5px;height:5px", "width:5px;height:5px;margin-left:auto", "width:5px;height:5px", "width:5px;height:5px", "width:5px;min-height:5px" }, [_]bool{ true, true, false, false, false }) |container, item, across| {
+        for (0..10) |tenth| {
+            const size = 40 + @as(f64, @floatFromInt(tenth)) / 10;
+            var text: std.Io.Writer.Allocating = .init(testing.allocator);
+            defer text.deinit();
+            const out = &text.writer;
+            try out.print("<div t=c style=\"display:flex;{s}{d}px\">", .{ container, size });
+            for (0..7) |_| try out.print("<div style=\"{s}\"></div>", .{item});
+            try out.print("<div t=z style=\"{s}\"></div></div>", .{item});
+            var page = try test_page.Page.init(text.written(), "");
+            defer page.deinit();
+            const c = try page.bounds(page.node("c"));
+            const z = try page.bounds(page.node("z"));
+            if (across) try testing.expectEqual(c.x + c.width, z.x + z.width) else try testing.expectEqual(c.y + c.height, z.y + z.height);
+        }
+    }
+}
+
+test "in quirks mode a percentage is of the height that an item is stretched to, past the boxes between them that have none (Quirks Mode 3.5; WPT css-flexbox/percentage-size-quirks-002.html)" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "one wrapper",
+            .page =
+            \\<div style="height:100px"><div t=c style="display:flex"><div t=a><div t=p style="height:100%;min-height:10px;width:50px;display:inline-block;vertical-align:top"></div><div t=x style="height:50px;width:50px;display:inline-block;vertical-align:top"></div></div></div></div>
+            ,
+            .quirks = true,
+            .browser = "c=0,0,400,50 | a=0,0,100,50 | p=0,0,50,50 | x=50,0,50,50",
+        },
+        .{
+            .what = "three wrappers",
+            .page =
+            \\<div style="height:100px"><div t=c style="display:flex"><div t=a><div t=b><div t=d><div t=p style="height:100%;min-height:10px;width:50px;display:inline-block;vertical-align:top"></div><div t=x style="height:50px;width:50px;display:inline-block;vertical-align:top"></div></div></div></div></div></div>
+            ,
+            .quirks = true,
+            .browser = "c=0,0,400,50 | a=0,0,100,50 | b=0,0,100,50 | d=0,0,100,50 | p=0,0,50,50 | x=50,0,50,50",
+        },
+        .{
+            .what = "three wrappers, block",
+            .page =
+            \\<div style="height:100px"><div t=c style="display:flex"><div t=a><div t=b><div t=d><div t=p style="height:100%;min-height:10px;width:50px"></div><div t=x style="height:50px;width:50px"></div></div></div></div></div></div>
+            ,
+            .quirks = true,
+            .browser = "c=0,0,400,60 | a=0,0,50,60 | b=0,0,50,110 | d=0,0,50,110 | p=0,0,50,60 | x=0,60,50,50",
+        },
+        .{
+            .what = "not stretched",
+            .page =
+            \\<div style="height:100px"><div t=c style="display:flex;align-items:flex-start"><div t=a><div t=b><div t=p style="height:100%;min-height:10px;width:50px"></div><div t=x style="height:50px;width:50px"></div></div></div></div></div>
+            ,
+            .quirks = true,
+            .browser = "c=0,0,400,60 | a=0,0,50,60 | b=0,0,50,60 | p=0,0,50,10 | x=0,10,50,50",
+        },
+        .{
+            .what = "a container with a height",
+            .page =
+            \\<div t=c style="display:flex;height:100px"><div t=a><div t=b><div t=p style="height:100%;min-height:10px;width:50px"></div><div t=x style="height:50px;width:50px"></div></div></div></div>
+            ,
+            .quirks = true,
+            .browser = "c=0,0,400,100 | a=0,0,50,100 | b=0,0,50,150 | p=0,0,50,100 | x=0,100,50,50",
+        },
+        .{
+            .what = "no height around",
+            .page =
+            \\<div><div t=c style="display:flex"><div t=a><div t=b><div t=p style="height:100%;min-height:10px;width:50px"></div><div t=x style="height:50px;width:50px"></div></div></div></div></div>
+            ,
+            .quirks = true,
+            .browser = "c=0,0,400,60 | a=0,0,50,60 | b=0,0,50,110 | p=0,0,50,60 | x=0,60,50,50",
+        },
+    });
+}

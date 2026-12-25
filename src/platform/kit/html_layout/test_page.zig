@@ -24,6 +24,8 @@ pub const Case = struct {
     page: []const u8,
     /// More of the style of the box around it.
     in: []const u8 = "",
+    /// The page has no doctype.
+    quirks: bool = false,
     /// Chrome's answer, or that of the browser that the case names.
     browser: []const u8,
 };
@@ -34,6 +36,7 @@ pub fn expectBrowser(cases: []const Case) !void {
     for (cases) |case| {
         var page = try Page.init(case.page, case.in);
         defer page.deinit();
+        if (case.quirks) page.tree.quirks = .quirks;
         var answer: std.ArrayList(u8) = .empty;
         defer answer.deinit(testing.allocator);
         if (try page.differs(case.browser, &answer)) {
@@ -92,13 +95,13 @@ pub const Page = struct {
     /// The box around the client rectangles of `of`, from the corner of the box
     /// that the page is in.
     pub fn rect(self: *Page, of: u64) !platform.Rect {
-        if (self.layout.source == null) self.layout.setSource(self.tree.source());
         const from = try self.bounds(self.host);
         const own = try self.bounds(of);
         return .{ .x = own.x - from.x, .y = own.y - from.y, .width = own.width, .height = own.height };
     }
 
-    fn bounds(self: *Page, of: u64) !platform.Rect {
+    pub fn bounds(self: *Page, of: u64) !platform.Rect {
+        if (self.layout.source == null) self.layout.setSource(self.tree.source());
         const rects = try self.layout.clientRects(TestTree.document, .{ .id = of }, testing.allocator);
         defer testing.allocator.free(rects);
         if (rects.len == 0) return .{};
@@ -271,6 +274,8 @@ pub const Style = struct {
             if (eql(u8, name, side)) out.inset[i] = try length(value) else if (follows(name, "margin-", side)) out.margin[i] = try length(value) else if (follows(name, "padding-", side)) out.padding[i] = try length(value) else if (follows(name, "border-", side)) out.border[i] = try pixels(value) else continue;
             return;
         }
+        // (What a form control of this page has anyway: the text of what it is in.)
+        if (eql(u8, name, "font") and eql(u8, value, "inherit")) return;
         if (eql(u8, name, "margin")) return fourLengths(&out.margin, value);
         if (eql(u8, name, "padding")) return fourLengths(&out.padding, value);
         if (eql(u8, name, "inset")) return fourLengths(&out.inset, value);
