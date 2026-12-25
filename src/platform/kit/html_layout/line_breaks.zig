@@ -25,6 +25,9 @@ const classes = @import("line_break_classes.zig");
 const Class = classes.Class;
 const Unit = classes.Unit;
 
+/// U+00AD. Where a line ends behind it, it shows a hyphen: who asks makes room for that (inline.zig `Collector.softHyphen`).
+pub const soft_hyphen = 0xAD;
+
 /// How a style has its text broken: `word-break` (CSS Text 3 5.1) and `line-break` (5.2).
 pub const Rules = struct {
     words: enum { normal, keep_all, break_all } = .normal,
@@ -85,7 +88,7 @@ pub const Before = struct {
         opens: bool = false,
         /// A quotation mark with no East Asian character before it (LB19a).
         plain: bool = false,
-        /// A hyphen that begins a word, or one more behind that (LB20a).
+        /// A hyphen that begins a word, or one more behind that (LB20a). A soft one too.
         begins: bool = false,
         /// A hyphen behind a letter of Hebrew (LB21a).
         hebrew: bool = false,
@@ -102,6 +105,8 @@ pub const Before = struct {
     /// Behind an atomic inline, or a space.
     pub const object: Before = .{ .unit = .{ .class = .object } };
     pub const space: Before = .{ .unit = .{ .class = .sp }, .cp = ' ' };
+    /// Behind a `<wbr>`, which is as a zero width space.
+    pub const word_break: Before = .{ .unit = .{ .class = .zw }, .cp = 0x200B };
 
     /// Behind `last`, a letter or a digit of ASCII. (No rule asks what was before that.)
     pub fn alphanumeric(last: u8) Before {
@@ -136,7 +141,8 @@ pub const Before = struct {
         }
         const may = self.unit.class != .start and if (rules.strictness == .anywhere) self.ends(unit) else self.mayEnd(own, rules, unit, cp, rest);
         // (By itself: a field that is written here is one that `contextOf` reads.)
-        const context = self.contextOf(unit);
+        var context = self.contextOf(unit);
+        if (own and cp == soft_hyphen) context.begins = in(self.unit.class, &.{ .start, .bk, .cr, .lf, .nl, .sp }) or self.cp == soft_hyphen and self.context.begins;
         self.* = .{ .unit = unit, .cp = cp, .joined = joiner, .context = context };
         return may;
     }
@@ -195,6 +201,13 @@ pub const Before = struct {
         if (a == .object) return b != .wj and (b != .gl or cp == 0xA0);
         // LB8a.
         if (self.joined) return false;
+        if (own and self.cp == soft_hyphen) {
+            // Behind one that begins a word there is nothing that a hyphen would be of: the annex has a line end there, and Chrome a line with a
+            // hyphen alone (Firefox none).
+            if (self.context.begins) return false;
+            // LB12a has this of the hyphens that are seen, and both browsers of this one.
+            if (b == .gl) return true;
+        }
         // LB11, LB12, LB12a.
         if (a == .wj or b == .wj or a == .gl) return false;
         if (b == .gl) return in(a, &.{ .sp, .hy, .hh });
@@ -501,6 +514,28 @@ test "a dash, an ellipsis, a space of another width and a zero width space" {
         "👩\u{200D}👩\u{200D}👧÷👍🏽",
         "🇩🇪÷🇫🇷",
     }) |line| try expectMarked(true, .{}, line);
+}
+
+test "behind a soft hyphen, but one that begins a word" {
+    for ([_][]const u8{
+        "ab\u{AD}÷cd",
+        "12\u{AD}÷34",
+        "ab\u{AD}÷(cd",
+        "ab\u{AD})cd",
+        "ab\u{AD}.cd",
+        "ab\u{AD}-÷cd",
+        "ab-\u{AD}÷cd",
+        "ab\u{AD}\u{AD}÷cd",
+        "ab\u{AD}÷\u{A0}cd",
+        "ab\u{AD}\u{2060}cd",
+        "ab\u{AD}\u{200B}÷cd",
+        "ab\u{200B}÷\u{AD}÷cd",
+        "\u{AD}ab\u{AD}÷cd",
+        "ab ÷\u{AD}cd ÷\u{AD}\u{AD}ef",
+        "日\u{AD}÷本",
+    }) |line| try expectMarked(true, .{}, line);
+    try expectMarked(true, .{ .words = .keep_all }, "日\u{AD}÷本語");
+    try expectMarked(true, .{ .words = .break_all }, "a÷b\u{AD}÷c");
 }
 
 test "line-break: loose, normal and strict" {

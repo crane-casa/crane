@@ -2578,6 +2578,7 @@ const Fuzz = struct {
     /// What a new element is called.
     fn newName(self: *Fuzz) []const u8 {
         if (!self.skipsContents()) return "div";
+        if (self.version >= 22 and self.rand.uintLessThan(u8, 5) == 0) return "wbr";
         if (self.version >= 19 and self.rand.uintLessThan(u8, 5) == 0) return "select";
         if (self.version >= 15 and self.rand.uintLessThan(u8, 3) == 0) return if (self.rand.uintLessThan(u8, 3) == 0) "input" else "button";
         return switch (self.rand.uintLessThan(u8, 8)) {
@@ -2748,6 +2749,9 @@ const Fuzz = struct {
             s.list_style_none = r.uintLessThan(u8, 4) == 0;
         }
         if (r.uintLessThan(u8, 4) == 0) s.min_height = LayoutLength.fixed(@floatFromInt(r.uintLessThan(u32, 60)));
+        if (self.version < 22) return s;
+        if (r.uintLessThan(u8, 8) == 0) s.hyphens = .none;
+        if (s.position == .static and r.uintLessThan(u8, 4) == 0) s.position = .relative;
         return s;
     }
 
@@ -2812,8 +2816,11 @@ const Fuzz = struct {
     }
 
     fn word(self: *Fuzz) []const u8 {
+        if (self.version >= 22 and self.rand.uintLessThan(u8, 3) == 0) return soft_words[self.rand.uintLessThan(usize, soft_words.len)];
         return words[self.rand.uintLessThan(usize, words.len)];
     }
+
+    const soft_words = [_][]const u8{ "XX\u{AD}XXXX", "XXX\u{AD}XX\u{AD}XXXXX XX", "\u{AD}", "XX\u{AD}", "\u{AD}XXXX\u{AD}XX" };
 
     /// A few elements that most of the changes before the next read are of.
     fn chooseFew(self: *Fuzz) void {
@@ -3308,6 +3315,11 @@ test "fuzz (version 19): selects among them, whose options come and go and say s
 test "fuzz (version 21): list items with blocks, lines or nothing in them, and boxes with a least height: what a margin adjoins and how high an item is are the whole layout's (GitHub #1155, #1156)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1155);
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 21);
+}
+
+test "fuzz (version 22): words with soft hyphens, `<wbr>`s, and positioned boxes in positioned inline boxes: every line ends, and every box is held, where the whole layout has it (GitHub #1150, #1208, #1284)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1150);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 22, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
 }
 
 /// A relatively positioned box of `style` whose left and right insets are both

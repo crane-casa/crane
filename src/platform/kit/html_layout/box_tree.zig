@@ -414,6 +414,8 @@ pub const HtmlRole = enum(u8) {
     /// The svg element that is the root of its document: sized by its style, as
     /// any root is, and what is in it is drawn, not laid out (SVG 2 7.2).
     drawing,
+    /// A `<wbr>`: a line may end at it (HTML 4.5.28).
+    word_break,
 
     /// Whether the element uses HTML 15.5.3's button layout (block.zig).
     pub fn isButton(self: HtmlRole) bool {
@@ -1500,7 +1502,7 @@ pub const Builder = struct {
         // `local` is borrowed until the next read: what it decides, first.
         const is_br = html and std.mem.eql(u8, local, "br");
         const is_input = html and std.mem.eql(u8, local, "input");
-        var role: HtmlRole = if (!html) .other else if (parent == none) .root else if (std.mem.eql(u8, local, "body")) .body else if (std.mem.eql(u8, local, "table")) .table else if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) .cell else if (std.mem.eql(u8, local, "button")) .button else .other;
+        var role: HtmlRole = if (!html) .other else if (parent == none) .root else if (std.mem.eql(u8, local, "body")) .body else if (std.mem.eql(u8, local, "table")) .table else if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) .cell else if (std.mem.eql(u8, local, "button")) .button else if (std.mem.eql(u8, local, "wbr")) .word_break else .other;
         const svg = !html and node_kind == .element and std.mem.eql(u8, local, "svg");
         const foreign_svg = svg and parent != none;
         if (svg and parent == none) role = .drawing;

@@ -126,6 +126,11 @@ pub const Font = struct {
         return @as(f64, @floatFromInt(unitsOf(self.face, cp))) * self.size / units_per_em;
     }
 
+    /// How wide the hyphen is that a line ends with where it ends at a soft one: no letter of the text, it has no spacing behind it.
+    pub fn hyphen(self: Font) f64 {
+        return self.advance(0x2010);
+    }
+
     /// What stands between `first` and `second` beside their advances, where they are next to one another.
     pub fn between(self: Font, first: u21, second: u21) f64 {
         return @as(f64, @floatFromInt(self.face.kerning.between(first, second))) * self.size / units_per_em;
@@ -327,7 +332,7 @@ noinline fn unitsPast(face: *const Face, cp: u21) u16 {
 
 /// Combining marks advance nothing: they stand over the letter before them. (Those of Latin, Greek and Cyrillic, Hebrew, Arabic, Thai and Hindi;
 /// the ones of other scripts are as wide as a letter, APPROXIMATION.) Nor does what nobody sees, Unicode's default ignorable characters:
-/// joiners, the marks of a direction, variation selectors, and a soft hyphen but where a line ends at it, which none does here.
+/// joiners, the marks of a direction, variation selectors, and a soft hyphen: where a line ends at one there is a hyphen behind it (`hyphen`).
 fn isZeroWidth(cp: u21) bool {
     return switch (cp) {
         0x0300...0x036F, 0x0483...0x0489, 0x1AB0...0x1AFF, 0x1DC0...0x1DFF, 0x20D0...0x20F0, 0xFE20...0xFE2F => true,

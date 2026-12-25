@@ -263,5 +263,6 @@ fn isAbove(y: f64, line: Line) bool {
 fn lettersOf(line: *const Line, style: *const platform.LayoutStyle, text: []const u8) Letters {
     var letters: Letters = .of(style, text, line.first, line.last, line.left);
     letters.most = line.right;
+    letters.hyphen = line.hyphen;
     return letters;
 }

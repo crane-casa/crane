@@ -563,9 +563,16 @@ pub const Asked = struct {
             made.before = self.endBefore(index);
             made.text = box_tree.textOf(self.tree, self.reader, index);
         }
-        for (rects, 0..) |rect, i| {
+        const hyphen = Font.of(box.style).hyphen();
+        var i: usize = 0;
+        while (i < rects.len) : (i += 1) {
+            const rect = rects[i];
             const at: Rect = .{ .x = origin.x + rect.x, .y = origin.y + rect.y, .width = rect.width, .height = rect.height };
-            try made.fill(at, i == 0, i == 0 and begins_with_space);
+            // The hyphen that a line ends with has one of its own beside that of the letters (inline.zig `collectFragments`).
+            const is_first = i == 0;
+            const ends_with_hyphen = i + 1 < rects.len and isHyphenOf(rects[i + 1], rect, hyphen);
+            if (ends_with_hyphen) i += 1;
+            try made.fill(at, if (ends_with_hyphen) hyphen else 0, is_first, is_first and begins_with_space);
         }
         try made.finish();
         return made.lines.items;
@@ -697,8 +704,8 @@ const Made = struct {
     at: usize = 0,
     lines: std.ArrayList(Line) = .empty,
 
-    /// The next line, whose letters have `rect`.
-    fn fill(self: *Made, rect: Rect, is_first: bool, begins_with_space: bool) Allocator.Error!void {
+    /// The next line, whose letters have `rect`, with a hyphen `hyphen` wide behind them.
+    fn fill(self: *Made, rect: Rect, hyphen: f64, is_first: bool, begins_with_space: bool) Allocator.Error!void {
         const from = self.at;
         const shown = if (begins_with_space) from else self.shownFrom(from);
         // Each line break in between ends a line. The first one is that of the line before
@@ -718,10 +725,11 @@ const Made = struct {
             .first = @intCast(shown),
             .last = @intCast(self.at),
             .left = rect.x,
-            .right = rect.x + rect.width,
+            .right = rect.x + rect.width + hyphen,
             .top = rect.y,
             .height = rect.height,
             .baseline = Font.of(self.style).ascent(),
+            .hyphen = hyphen,
         });
     }
 
@@ -767,6 +775,11 @@ const Made = struct {
     }
 };
 
+/// Whether `rect` is that of a hyphen `width` wide behind the letters that have `letters`: no other two of a text are beside one another.
+fn isHyphenOf(rect: Rect, letters: Rect, width: f64) bool {
+    return rect.y == letters.y and @abs(rect.x - letters.x - letters.width) < slack and @abs(rect.width - width) < slack and rect.width > 0;
+}
+
 /// Where the line ends that `from` begins and that has room as far as `right`.
 fn endOf(from: Letters, right: f64, style: *const LayoutStyle) usize {
     // The spaces that are kept where a line wraps hang there, with the room that is left
@@ -789,6 +802,7 @@ fn endOf(from: Letters, right: f64, style: *const LayoutStyle) usize {
 fn lettersOf(line: *const Line, style: *const LayoutStyle, text: []const u8) Letters {
     var letters: Letters = .of(style, text, line.first, line.last, line.left);
     letters.most = line.right;
+    letters.hyphen = line.hyphen;
     // One that collapses is on no line.
     letters.after_space = false;
     return letters;

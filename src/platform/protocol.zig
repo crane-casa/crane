@@ -2079,6 +2079,10 @@ pub const LayoutStyle = extern struct {
     /// Text 3 Appendix F), in which `line-break: normal` and `loose` allow more:
     /// said with these two, and with no other.
     line_break_ideographic: bool = false,
+    /// `none`: no line ends at a soft hyphen, U+00AD. With the other two one may,
+    /// and shows a hyphen there (CSS Text 3 5.3); a renderer that has rules for the
+    /// words of a language ends lines by them under `auto`.
+    hyphens: Hyphens = .manual,
     overflow_wrap: OverflowWrap = .normal,
     direction: Direction = .ltr,
     writing_mode: WritingMode = .horizontal_tb,
@@ -2211,6 +2215,7 @@ pub const LayoutStyle = extern struct {
     pub const TextWrapMode = enum(u8) { wrap = 0, nowrap = 1 };
     pub const WordBreak = enum(u8) { normal = 0, break_all = 1, keep_all = 2, break_word = 3 };
     pub const LineBreak = enum(u8) { auto = 0, loose = 1, normal = 2, strict = 3, anywhere = 4 };
+    pub const Hyphens = enum(u8) { none = 0, manual = 1, auto = 2 };
     pub const OverflowWrap = enum(u8) { normal = 0, break_word = 1, anywhere = 2 };
     pub const Direction = enum(u8) { ltr = 0, rtl = 1 };
     pub const WritingMode = enum(u8) { horizontal_tb = 0, vertical_rl = 1, vertical_lr = 2, sideways_rl = 3, sideways_lr = 4 };

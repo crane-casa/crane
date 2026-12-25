@@ -1690,7 +1690,7 @@ pub const layout_longhands = [_]Longhand{
     .container_type,           .overflow_clip_margin, .overlay,            .baseline_source,
     .table_layout,             .flex_direction,       .flex_wrap,          .column_gap,
     .list_style_type,          .list_style_image,     .counter_reset,      .counter_increment,
-    .counter_set,              .quotes,               .line_break,
+    .counter_set,              .quotes,               .line_break,         .hyphens,
 };
 
 const Longhand = css.properties.Longhand;
@@ -1943,6 +1943,11 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         .strict => .strict,
         .anywhere => .anywhere,
         else => .auto,
+    };
+    out.hyphens = switch (computed.keyword(.hyphens)) {
+        .none => .none,
+        .auto => .auto,
+        else => .manual,
     };
     out.overflow_wrap = switch (computed.keyword(.overflow_wrap)) {
         .break_word => .break_word,

@@ -8,9 +8,10 @@
 //! one ending a line hangs and is not measured, and a preserved one hangs as
 //! far as the line has no room for it). Lines are filled greedily
 //! and broken at the last soft wrap opportunity (CSS Text 3 5: after a
-//! space, around an atomic inline, and where line_breaks has one between two
-//! characters; nowhere under text-wrap-mode: nowrap); a piece that fits on no
-//! line overflows it, or breaks under overflow-wrap.
+//! space, around an atomic inline, at a `<wbr>`, and where line_breaks has one
+//! between two characters - after a soft hyphen if there is room for the
+//! hyphen; nowhere but at a `<wbr>` under text-wrap-mode: nowrap); a piece that
+//! fits on no line overflows it, or breaks under overflow-wrap.
 //!
 //! Each line's height is CSS 2 10.8.1's: the strut of the block container
 //! and each inline box on the line contribute their font's ascent and
@@ -43,8 +44,8 @@ const bottom = style_mod.bottom;
 const left = style_mod.left;
 
 /// `block`: an in-flow block-level box in an inline box, which has a line of its
-/// own (CSS 2 9.2.1.1).
-const PieceKind = enum(u8) { word, space, open, close, atomic, forced_break, out_of_flow, block };
+/// own (CSS 2 9.2.1.1). `word_break`: a `<wbr>`, between its two edges.
+const PieceKind = enum(u8) { word, space, open, close, atomic, forced_break, out_of_flow, block, word_break };
 
 const Piece = struct {
     kind: PieceKind,
@@ -57,6 +58,9 @@ const Piece = struct {
     /// A preserved space that hangs at a line's end as far as it has no room
     /// there (`white-space: pre-wrap`).
     hangs: bool = false,
+    /// How wide the hyphen is that is seen behind this word where a line ends at it:
+    /// it ends with a soft one (CSS Text 3 5.3). The line has to have room for that.
+    hyphen: f32 = 0,
     /// A letter of a word that is too long for a line, or the last one of an
     /// element that the word goes on from: a line that has no better place
     /// breaks after it (`Collector.splitLongWords`, `Collector.goesOn`).
@@ -120,6 +124,8 @@ const Collector = struct {
     /// Text 3 5.5: "inline box boundaries do not introduce a ... soft wrap
     /// opportunity").
     place: line_breaks.Before = .{},
+    /// How wide the hyphen is of the soft one that `place` ends with (`softHyphen`).
+    hyphen: f32 = 0,
 
     fn emit(self: *Collector, piece: Piece) Allocator.Error!void {
         try self.pieces.append(self.allocator, piece);
@@ -128,7 +134,7 @@ const Collector = struct {
             .open, .close => if (piece.width != 0) {
                 self.letter = null;
             },
-            .atomic, .out_of_flow => self.letter = null,
+            .atomic, .out_of_flow, .word_break => self.letter = null,
             .forced_break, .block => {
                 self.last = null;
                 self.letter = null;
@@ -151,6 +157,14 @@ const Collector = struct {
         const before = &self.pieces.items[self.last orelse return];
         if (!atomic and before.kind == .space) return;
         if (self.ctx.tree.get(self.around).style.text_wrap_mode == .wrap) before.break_after = true;
+    }
+
+    /// `<wbr>`, "expected to override the 'white-space' property and always provide a line-breaking opportunity" (HTML 15.3.4), whatever is around it
+    /// says, as Chrome has it (Firefox ends no line there that does not wrap). It is on the line as a letter of no width is, so that a block with
+    /// nothing else in it has one.
+    fn breaksWord(self: *Collector, child: Index) Allocator.Error!void {
+        try self.emit(.{ .kind = .word_break, .box = child, .break_after = true });
+        self.place = .word_break;
     }
 
     /// A word goes on from the last piece, in the text of another element. Where no line has room for it, one may end between the two, by the nearest
@@ -235,6 +249,7 @@ const Collector = struct {
                 c.margin = .{ 0, margins[right] orelse 0, 0, margins[left] orelse 0 };
                 if (c.style.position == .relative) try tree.setOffset(self.ctx.allocator, child, block.relativeOffset(tree, child, self.container_width, self.available.height));
                 try self.emit(.{ .kind = .open, .box = child, .width = c.margin[left] + border[left] + c.padding[left] });
+                if (c.html_role == .word_break) try self.breaksWord(child);
                 return .inline_box;
             },
             // Laid out where the lines before it end (`Breaker`).
@@ -331,7 +346,7 @@ const Collector = struct {
             if (first <= ' ') {
                 const is_newline = first == '\n' or first == '\r';
                 if (is_newline and keep_newlines) {
-                    if (it.start != null) try self.wordEnds(&it, i, false);
+                    if (it.start != null) try self.wordEnds(&it, i, false, 0);
                     try self.emit(.{ .kind = .forced_break, .box = index, .from = @intCast(i), .len = 1 });
                     self.after_space = true;
                     it.word.before = 0;
@@ -342,7 +357,7 @@ const Collector = struct {
                 }
                 if (is_newline or first == ' ' or first == '\t' or first == 0x0c) {
                     // (Under `line-break: anywhere` a line may end before a space that takes up room too, CSS Text 3 5.2.)
-                    if (it.start != null) try self.wordEnds(&it, i, wrap and rules.strictness == .anywhere and spaces_as_letters);
+                    if (it.start != null) try self.wordEnds(&it, i, wrap and rules.strictness == .anywhere and spaces_as_letters, 0);
                     if (!collapse) {
                         const tab = first == '\t';
                         if (!tab) self.joins(&it, ' ');
@@ -370,18 +385,23 @@ const Collector = struct {
             }
             var next = i;
             const cp = text_metrics.decoded(data, &next);
+            if (cp == line_breaks.soft_hyphen) {
+                self.softHyphen(&it, style, rules, data, i);
+                i = next;
+                continue;
+            }
             const space_before = it.behind == .space;
             self.settle(&it, data[0..i]);
             const goes_on = it.start == null and !space_before and self.place.parts(cp);
-            // (A line that ends at a soft hyphen shows a hyphen there, which is not laid out yet: GitHub #1150.)
-            const may_end = if (cp == 0xAD) false else self.place.takes(rules, cp, data[next..]);
+            const hyphen = self.hyphenBehind(&it);
+            const may_end = self.place.takes(rules, cp, data[next..]);
             if (it.start == null) {
                 // (A space of this text says itself whether a line may end at it.)
                 if (may_end and !space_before) self.meets(false) else if (goes_on) self.goesOn();
                 self.joins(&it, cp);
                 it.start = i;
             } else if (may_end and wrap) {
-                try self.wordEnds(&it, i, true);
+                try self.wordEnds(&it, i, true, hyphen);
                 self.joins(&it, cp);
                 it.start = i;
             }
@@ -389,13 +409,31 @@ const Collector = struct {
             if (whole and face.letters[first] != 0) it.behind = .alphanumeric;
             i = next;
         }
-        if (it.start != null) try self.wordEnds(&it, data.len, false);
+        if (it.start != null) try self.wordEnds(&it, data.len, false, self.hyphenBehind(&it));
         self.settle(&it, data);
         if (it.word.before != 0) self.letter = .{ .cp = it.word.before, .piece = it.ended, .face = face, .size = font.size };
         if (it.stands) {
             self.last = it.ended;
             self.around = box.parent;
         }
+    }
+
+    /// A soft hyphen, at `at` in `data`: a line may end behind it, and shows a hyphen there (UAX #14 5.4, CSS Text 3 5.3), if `hyphens` is not
+    /// `none`; under `line-break: anywhere` "hyphenation is not applied" (5.2). It is of the word before it, and has no width.
+    ///
+    /// No hyphen is added to one that is there, as in Firefox: "ab-" is what the reader of `ab-&shy;cd` is to see. (Chrome shows two.)
+    noinline fn softHyphen(self: *Collector, it: *Passage, style: *const LayoutStyle, rules: line_breaks.Rules, data: []const u8, at: usize) void {
+        self.settle(it, data[0..at]);
+        if (it.start == null) it.start = at;
+        if (style.hyphens == .none or rules.strictness == .anywhere) return;
+        const before = self.place.cp;
+        _ = self.place.takes(rules, line_breaks.soft_hyphen, data[at + 2 ..]);
+        if (before != line_breaks.soft_hyphen) self.hyphen = if (before == '-' or before == 0x2010) 0 else @floatCast(it.font.hyphen());
+    }
+
+    /// The width of the hyphen that is seen where a line ends before what comes next: 0 where that is not behind a soft one.
+    inline fn hyphenBehind(self: *const Collector, it: *const Passage) f32 {
+        return if (it.behind == .told and self.place.cp == line_breaks.soft_hyphen) self.hyphen else 0;
     }
 
     /// (`ArrayList.append` calls for room each time, and a text has a piece for every three letters.)
@@ -419,10 +457,10 @@ const Collector = struct {
         if (last == 0) self.letter = null;
     }
 
-    /// The word that `it` has begun ends before `to`.
-    inline fn wordEnds(self: *Collector, it: *Passage, to: usize, break_after: bool) Allocator.Error!void {
+    /// The word that `it` has begun ends before `to`; `hyphen` is `Piece.hyphen`.
+    inline fn wordEnds(self: *Collector, it: *Passage, to: usize, break_after: bool, hyphen: f32) Allocator.Error!void {
         const from = it.start.?;
-        try self.append(.{ .kind = .word, .box = it.index, .width = it.word.width(it.font), .break_after = break_after, .from = @intCast(from), .len = @intCast(to - from) });
+        try self.append(.{ .kind = .word, .box = it.index, .width = it.word.width(it.font), .break_after = break_after, .hyphen = hyphen, .from = @intCast(from), .len = @intCast(to - from) });
         it.start = null;
         it.ended = self.pieces.items.len - 1;
         it.stands = true;
@@ -472,7 +510,10 @@ const Collector = struct {
                     else => {},
                 }
                 run += p.width;
-                if (p.break_after) break;
+                if (p.break_after) {
+                    run += p.hyphen;
+                    break;
+                }
             }
             end = @min(end + 1, old.len);
             if (run > room + grain) {
@@ -517,6 +558,7 @@ const Collector = struct {
         const last = &out.items[out.items.len - 1];
         last.splits = piece.splits;
         last.break_after = piece.break_after;
+        last.hyphen = piece.hyphen;
     }
 };
 
@@ -561,6 +603,8 @@ const Line = struct {
     visible: bool = false,
     /// A block's own line: as wide as the container, and as high as the block.
     block: bool = false,
+    /// The word that it ends with a hyphen (`Piece.hyphen`), whose width has that.
+    hyphenated: ?usize = null,
 };
 
 /// Lay out block container `index`'s inline content in `available`: its line
@@ -623,6 +667,9 @@ pub const TextLine = struct {
     top: f64,
     height: f64,
     baseline: f64,
+    /// How wide the hyphen is that it ends with, at a soft one: it is no letter of
+    /// the text, and before `right`.
+    hyphen: f64 = 0,
 };
 
 /// Where a layout's lines go to when they are asked for.
@@ -642,6 +689,7 @@ fn keepLines(pieces: []const Piece, lines: []const Line, out: LinesOfText) Alloc
             .top = line.top,
             .height = line.height,
             .baseline = line.baseline,
+            .hyphen = if (line.hyphenated != null) last.hyphen else 0,
         });
     }
 }
@@ -873,7 +921,7 @@ const Breaker = struct {
                 width += p.width;
             },
             .open, .close => width += p.width,
-            .forced_break, .block => break,
+            .forced_break, .block, .word_break => break,
             .out_of_flow => {},
         };
         return width;
@@ -931,6 +979,9 @@ const Breaker = struct {
                 var last_break: ?usize = null;
                 // The last letter of a long word that the line may end with.
                 var last_split: ?usize = null;
+                // A soft hyphen where there is no room for the hyphen: the line
+                // ends there rather than nowhere.
+                var last_hyphen: ?usize = null;
                 // A word is begun and may not end where the line is now.
                 var in_word = false;
                 // The spaces since the last content, which the line may end in.
@@ -1008,7 +1059,7 @@ const Breaker = struct {
                                     continue :line;
                                 };
                             }
-                            if (has_content and x + p.width > band_right + grain) if (last_break orelse last_split) |at| {
+                            if (has_content and x + p.width > band_right + grain) if (last_break orelse last_split orelse last_hyphen) |at| {
                                 end = at + 1;
                                 break;
                             };
@@ -1019,9 +1070,15 @@ const Breaker = struct {
                             in_word = true;
                             if (p.splits) last_split = i;
                             if (p.break_after) {
-                                last_break = i;
+                                (if (p.hyphen == 0 or x + p.hyphen <= band_right + grain) &last_break else &last_hyphen).* = i;
                                 in_word = false;
                             }
+                        },
+                        .word_break => {
+                            p.x = x;
+                            has_content = true;
+                            last_break = i;
+                            in_word = false;
                         },
                     }
                 } else {
@@ -1030,6 +1087,10 @@ const Breaker = struct {
                 break :line;
             }
             const last = &pieces[end - 1];
+            // One that ends at a soft hyphen, and not where the text does.
+            const hyphenated = end < pieces.len and last.kind == .word and last.break_after and last.hyphen != 0;
+            const last_word: ?usize = if (hyphenated) end - 1 else null;
+            if (hyphenated) last.width += last.hyphen;
             end = endOfBoxes(pieces, end);
             const on_line = pieces[start..end];
             // A space ending the line hangs: it is not measured (4.1.2),
@@ -1041,13 +1102,15 @@ const Breaker = struct {
                     p.skipped = true;
                     continue;
                 }
-                if (p.kind == .open or p.kind == .close or p.kind == .out_of_flow or p.kind == .forced_break) continue;
-                break;
+                switch (p.kind) {
+                    .open, .close, .out_of_flow, .forced_break, .word_break => continue,
+                    else => break,
+                }
             }
             // Re-measure the line's pieces up to `end` (a break moved some).
             var right_end = measure(on_line, band_left + from);
             if (right_end > band_right and hang(on_line, right_end - band_right)) right_end = measure(on_line, band_left + from);
-            var line: Line = .{ .start = start, .end = end, .width = right_end, .left = band_left, .room = band_right - band_left, .top = y };
+            var line: Line = .{ .start = start, .end = end, .width = right_end, .left = band_left, .room = band_right - band_left, .top = y, .hyphenated = last_word };
             try self.stand(&line, on_line);
             try self.lines.append(self.allocator, line);
             y += line.height;
@@ -1144,7 +1207,7 @@ const Breaker = struct {
                     p.width -= given;
                     rest -= given;
                 },
-                .open, .close, .out_of_flow, .forced_break => {},
+                .open, .close, .out_of_flow, .forced_break, .word_break => {},
                 else => break,
             }
         }
@@ -1184,7 +1247,7 @@ const Breaker = struct {
                     const base = atomicBaseline(a);
                     extent.add(alignOf(tree, p.box, base, outer_height - base), base, outer_height - base);
                 },
-                .word, .space, .forced_break, .close, .out_of_flow, .block => {},
+                .word, .space, .forced_break, .close, .out_of_flow, .block, .word_break => {},
             }
         }
         if (!visible) return;
@@ -1205,7 +1268,7 @@ const Breaker = struct {
 fn shows(tree: *const Tree, p: *const Piece) bool {
     if (p.skipped) return false;
     return switch (p.kind) {
-        .word, .atomic, .forced_break => true,
+        .word, .atomic, .forced_break, .word_break => true,
         .space => !p.collapsible,
         // One with an edge at its start or its end makes a line, as in the three
         // browsers and CSS Inline 3 2.1 ("inline-axis margins, padding, or
@@ -1341,7 +1404,7 @@ fn collectFragments(ctx: *block.Context, scratch: Allocator, index: Index, piece
             continue;
         }
         var text_span: ?usize = null;
-        for (pieces[line.start..line.end]) |p| {
+        for (pieces[line.start..line.end], line.start..) |p, i| {
             switch (p.kind) {
                 .open => {
                     const b = tree.get(p.box);
@@ -1384,17 +1447,24 @@ fn collectFragments(ctx: *block.Context, scratch: Allocator, index: Index, piece
                         try spans.append(scratch, .{ .box = p.box, .line = li, .x0 = p.x, .x1 = p.x, .starts = true, .ends = true });
                         text_span = null;
                     } else if (p.kind == .word or p.kind == .space) {
-                        if (text_span) |ts| if (spans.items[ts].box == p.box) {
-                            spans.items[ts].x1 = @max(spans.items[ts].x1, x1);
-                            continue;
-                        };
-                        try spans.append(scratch, .{ .box = p.box, .line = li, .x0 = p.x, .x1 = x1, .starts = true, .ends = true });
-                        text_span = spans.items.len - 1;
+                        // The hyphen that the line ends with has a rectangle of
+                        // its own behind that of the text's letters, as in
+                        // Chrome: who looks for a letter tells them by it
+                        // (page_text.zig `Asked.linesOf`).
+                        const hyphen: f64 = if (line.hyphenated == i) p.hyphen else 0;
+                        if (text_span != null and spans.items[text_span.?].box == p.box) {
+                            const own = &spans.items[text_span.?];
+                            own.x1 = @max(own.x1, x1 - hyphen);
+                        } else {
+                            try spans.append(scratch, .{ .box = p.box, .line = li, .x0 = p.x, .x1 = x1 - hyphen, .starts = true, .ends = true });
+                            text_span = spans.items.len - 1;
+                        }
+                        if (hyphen != 0) try spans.append(scratch, .{ .box = p.box, .line = li, .x0 = x1 - hyphen, .x1 = x1, .starts = true, .ends = true });
                     } else {
                         text_span = null;
                     }
                 },
-                .out_of_flow, .block => {},
+                .out_of_flow, .block, .word_break => {},
             }
         }
     }
@@ -1551,9 +1621,13 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                 line += indent + p.width;
                 run += indent;
                 indent = 0;
+                // Where a line ends at a soft hyphen there is room for the hyphen,
+                // but in a word that may end anywhere before it.
+                var hyphen: f64 = p.hyphen;
                 if (p.kind == .word) {
                     const style = collector.ctx.tree.get(p.box).style;
                     if (breaksAnywhere(style)) {
+                        hyphen = 0;
                         // Each of its letters may end a line.
                         const text = try letters.of(collector.ctx, collector.allocator, p);
                         const font = Font.of(style);
@@ -1574,9 +1648,14 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                     run_space = 0;
                 }
                 if (p.break_after) {
-                    out.min = @max(out.min, run);
+                    out.min = @max(out.min, run + hyphen);
                     run = 0;
                 }
+            },
+            .word_break => {
+                out.min = @max(out.min, run - run_space);
+                run = 0;
+                run_space = 0;
             },
             // A float stands beside the line, and alone where there is no room.
             .out_of_flow => {
@@ -1619,6 +1698,7 @@ noinline fn flattenOne(collector: *Collector, child: Index) Allocator.Error!enum
             const pad = style_mod.paddings(c.style, 0);
             const margins = style_mod.margins(c.style, 0);
             try collector.emit(.{ .kind = .open, .box = child, .width = (margins[left] orelse 0) + c.style.border[left] + pad[left] });
+            if (c.html_role == .word_break) try collector.breaksWord(child);
             return .inline_box;
         },
         .block, .anonymous_block, .atomic_inline => return .measured,
