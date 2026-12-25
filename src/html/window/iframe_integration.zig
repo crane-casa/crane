@@ -1312,37 +1312,21 @@ pub const IFrameIntegration = struct {
 
     /// Whether committing `response` makes a document: a network error does
     /// (its error document), a 204 or 205 does not (HTML §7.4.5 "populate a
-    /// history entry" step 12), and neither does a type handed to external
-    /// software.
+    /// history entry" step 12), and neither does a download.
     pub fn responseMakesDocument(self: *IFrameIntegration, response: *const navigation_fetch.NavigationFetchResult) bool {
-        if (response.is_network_error) return true;
-        if (!navigation_fetch.shouldNavigationProceed(response.status)) return false;
-        if (response.headers) |headers| {
-            if (headers.get("content-disposition")) |disposition| {
-                // HTML "attempt to populate the history entry's document"
-                // handles an attachment as a download. No download backend
-                // exists here: finish inertly, without making a Document.
-                // RFC 6266 sections 3/4.2, as Chromium's
-                // HttpContentDisposition::ConsumeDispositionType: unknown
-                // valid tokens mean attachment; malformed tokens are ignored.
-                const end = std.mem.indexOfScalar(u8, disposition, ';') orelse disposition.len;
-                const token = std.mem.trim(u8, disposition[0..end], " \t");
-                var valid = token.len > 0;
-                for (token) |c| {
-                    if (!std.ascii.isAlphanumeric(c) and std.mem.indexOfScalar(u8, "!#$%&'*+-.^_`|~", c) == null) {
-                        valid = false;
-                        break;
-                    }
-                }
-                if (valid and !std.ascii.eqlIgnoreCase(token, "inline")) return false;
-            }
-        }
-        const computed = document_type.essence(self.allocator, response.content_type orelse "text/html") catch return true;
-        defer self.allocator.free(computed);
-        return switch (document_type.classify(computed)) {
-            .multipart, .external => false,
-            else => true,
-        };
+        return response.is_network_error or self.outcomeOf(response) == .document;
+    }
+
+    /// Whether `response` makes no document because it is a download: an
+    /// attachment, or of a type that is handed to external software.
+    pub fn responseIsDownload(self: *IFrameIntegration, response: *const navigation_fetch.NavigationFetchResult) bool {
+        return !response.is_network_error and self.outcomeOf(response) == .download;
+    }
+
+    fn outcomeOf(self: *IFrameIntegration, response: *const navigation_fetch.NavigationFetchResult) document_type.Outcome {
+        const disposition = if (response.headers) |headers| headers.get("content-disposition") else null;
+        // Out of memory: the navigable keeps the document that it has.
+        return document_type.ofResponse(self.allocator, response.status, disposition, response.content_type) catch .nothing;
     }
 
     /// Set the active document's URL - the navigable's Location and the

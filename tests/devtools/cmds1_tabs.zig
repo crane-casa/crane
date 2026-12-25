@@ -7,6 +7,7 @@ const testing = std.testing;
 const give_up = @import("give_up");
 const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
+const Check = @import("cdpr_replay.zig").Check;
 
 /// A session on one tab, or the connection's own (`browser`).
 pub const Tab = struct {
@@ -112,6 +113,19 @@ pub const Tab = struct {
         try testing.expectEqual(code, cdp.at(answer, "error.code").?.integer);
     }
 
+    /// The first event `method` on this session at or after `from` that passes `checks`, for
+    /// as long as a test waits.
+    pub fn hears(self: Tab, method: []const u8, from: usize, checks: []const Check) !usize {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(method)) {
+            if (self.fx.rec.eventIndex(method, self.session, from, checks)) |index| return index;
+            // Its answer comes after all that has been told until now.
+            _ = try browser(self.fx).ok("Browser.getVersion", .{});
+            std.Io.sleep(testing.io, .fromMilliseconds(2), .awake) catch {};
+        }
+        return error.NeverTold;
+    }
+
     pub fn detach(self: Tab) !void {
         _ = try browser(self.fx).ok("Target.detachFromTarget", .{ .sessionId = self.session });
     }
@@ -129,6 +143,15 @@ pub const Tab = struct {
         const from = self.fx.rec.log.items.len;
         _ = try self.ok("Page.navigate", .{ .url = url });
         _ = try self.fx.rec.awaitEvent("Page.loadEventFired", self.session, from, &.{});
+    }
+
+    /// The page takes all the memory that it may (page_events.zig `memory_limit`), and
+    /// its renderer is gone.
+    pub fn crash(self: Tab) !void {
+        const from = self.fx.rec.log.items.len;
+        _ = try self.ok("Inspector.enable", .{});
+        _ = try self.fx.rec.send("Runtime.evaluate", "{\"expression\":\"const keep = []; for (;;) keep.push(new Array(8192).fill(0));\"}", self.session);
+        _ = try self.fx.rec.awaitEvent("Inspector.targetCrashed", self.session, from, &.{});
     }
 
     /// What `expression` comes to in the page, as a string, a promise awaited. The

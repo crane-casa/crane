@@ -363,11 +363,12 @@ pub const Capabilities = struct {
     /// renderer's, as all drawing is (6.9).
     pdf_viewer: Support,
     /// HTML "handle as a download" step 5.1, "implementation-defined steps to
-    /// save response for later use": whether a download is kept is the
-    /// embedder's. Unsupported, nothing is saved - step 5.2's "the download is
-    /// canceled by the user agent" ends each download once its response
-    /// arrives (html.downloads). The request itself is still made (HTML
-    /// "download the hyperlink" steps 8-9).
+    /// save response for later use": the files of 6.5 that are written a piece
+    /// at a time (createFile), in a folder that a client or the host names
+    /// (html.downloads.Store). Unsupported, nothing is saved - step 5.2's "the
+    /// download is canceled by the user agent" ends each download once its
+    /// response arrives. The request itself is still made (HTML "download the
+    /// hyperlink" steps 9-10).
     downloads: Support,
     /// Every image is broken: HTML "update the image data" finds the image
     /// cannot be decoded and fires error.
@@ -1031,6 +1032,53 @@ pub inline fn realPath(allocator: std.mem.Allocator, path: Str) Error![]u8 {
 /// (NSTemporaryDirectory's answer).
 pub inline fn tempDirectory(allocator: std.mem.Allocator) Error![]u8 {
     return impl.tempDirectory(allocator);
+}
+
+/// A file open for writing, which `createFile` made: the platform's own number for it.
+/// One thread at a time writes it.
+pub const FileWriter = enum(i64) { _ };
+
+/// Who may read a new file.
+pub const FileReaders = enum(u8) {
+    /// Its owner alone (0600).
+    owner,
+    /// Whoever may read what this user makes (0666 less the process's umask).
+    others,
+};
+
+/// Make the file `path`, empty, for writing. `error.AlreadyExists` when anything has the
+/// name, a symbolic link among it, wherever it leads (O_EXCL). A download, whose name a
+/// page gives (HTML "handle as a download" step 5.1).
+pub inline fn createFile(path: Str, readers: FileReaders) Error!FileWriter {
+    return impl.createFile(path, readers);
+}
+
+/// Write all of `bytes` at the end of `file`. On an error some of them may be there.
+pub inline fn appendToFile(file: FileWriter, bytes: Bytes) Error!void {
+    return impl.appendToFile(file, bytes);
+}
+
+/// `file` is closed, whatever this answers: an error says that what was written may not
+/// all be there.
+pub inline fn closeFile(file: FileWriter) Error!void {
+    return impl.closeFile(file);
+}
+
+/// What `renameFile` does with a file that has the new name.
+pub const ExistingFile = enum(u8) { replace, keep };
+
+/// The file `from` has the name `to` from now on, on the same volume. What had the name
+/// is gone at that moment - the name, never what a symbolic link there leads to - or,
+/// with `.keep`, stays, and this is `error.AlreadyExists`.
+pub inline fn renameFile(from: Str, to: Str, existing: ExistingFile) Error!void {
+    return impl.renameFile(from, to, existing);
+}
+
+/// Make the directory `path`, whose parent is there, for its owner alone (0700).
+/// `error.AlreadyExists` when anything has the name: in a directory that others write in,
+/// nobody has put one there before.
+pub inline fn makePrivateDirectory(path: Str) Error!void {
+    return impl.makePrivateDirectory(path);
 }
 
 pub inline fn deleteFile(path: Str) Error!void {

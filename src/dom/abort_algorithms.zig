@@ -145,7 +145,12 @@ pub const Implementation = struct {
     /// DOM "signal abort" on `signal` with `reason` (borrowed; undefined for
     /// none, which makes a new "AbortError" DOMException).
     signal_abort: *const fn (signal: *runtime.Instance, reason: runtime.JSValue, kept: Kept) anyerror!void,
+    /// The same of a new signal, whose own wrapper has the reason in `reason_place` already (`signalAbortInPlace`).
+    signal_abort_in_place: *const fn (signal: *runtime.Instance) void,
 };
+
+/// The place that every signal's wrapper has for its abort reason (engine.keepValueInPlace).
+pub const reason_place: u8 = 0;
 
 /// Whether the caller of "signal abort" says that the signal stays to the end
 /// of the steps, whatever the script that they run lets go of: a page's script
@@ -198,6 +203,13 @@ pub fn makeDependent(signal: *runtime.Instance, signals: []const *runtime.Instan
 pub fn signalAbort(signal: *runtime.Instance, reason: runtime.JSValue, kept: Kept) !void {
     const impl = implementation.get() orelse return error.NotSupported;
     return impl.signal_abort(signal, reason, kept);
+}
+
+/// "Signal abort" of `signal`, a new one that nobody listens to and nobody follows, whose wrapper has the reason in `reason_place`: a
+/// controller's that a page aborted before anybody asked for its signal (AbortController's `first_signal`).
+pub fn signalAbortInPlace(signal: *runtime.Instance) void {
+    const impl = implementation.get() orelse return;
+    impl.signal_abort_in_place(signal);
 }
 
 /// "Remove an algorithm from an AbortSignal": every algorithm whose `ctx`

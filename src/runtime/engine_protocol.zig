@@ -2379,6 +2379,10 @@ pub const InspectorClient = struct {
     /// Null: the engine resumes at once.
     runMessageLoopOnPause: ?*const fn (host: ?*anyopaque, group: InspectorGroup) void = null,
     quitMessageLoopOnPause: ?*const fn (host: ?*anyopaque) void = null,
+    /// A client's script is about to run in `realm` as if the user had just acted on its
+    /// page (Runtime.evaluate and Runtime.callFunctionOn with `userGesture`; V8's
+    /// V8InspectorClient::beginUserGesture). On the agent's thread.
+    beginUserGesture: ?*const fn (host: ?*anyopaque, realm: Context) void = null,
     /// The RemoteObject `subtype` the host gives a platform object (V8's
     /// V8InspectorClient::valueSubtype; Blink's ThreadDebuggerCommonImpl):
     /// "node", "array", "error", "blob" or "trustedtype" - STATIC text - or
@@ -5295,9 +5299,9 @@ pub const TracedSlot = struct {
     /// wrapper to another map. Null, or past what the owner's interface
     /// declares: kept by `name`. A child's place only (`traceChildChecked`,
     /// `traceEachOther`, `forgetTracedChild`), never a value's: a field
-    /// that holds undefined holds nothing. (A member that the binding answers
-    /// in the call itself may put a value of its caller's there, which
-    /// `valueInPlace` reads.)
+    /// that holds undefined holds nothing. (A value of script's is put there
+    /// by `keepValueInPlace`, or by a member that the binding answers in the
+    /// call itself, of its caller's, and `valueInPlace` reads it.)
     ///
     /// With `same_object`: a child that has no need of its owner, which no
     /// edge back keeps then - a controller's signal, which script may hold
@@ -5561,6 +5565,28 @@ pub inline fn traceValueChecked(owner: *Instance, value: JSValue, slot: TracedSl
 pub inline fn valueInPlace(owner: *Instance, place: u8) ?Owned {
     return impl.valueInPlace(owner, place);
 }
+
+/// Keep `value`, one of script's or an object that has its wrapper, in the
+/// place `place` of the wrapper that `owner` has in its relevant realm. The
+/// two go together from here, in a young collection too, where a hold that
+/// `owner` traces is a root (`keepValueTraced`). False, with nothing kept, for
+/// an `owner` or an object that has no wrapper there, for a text of native
+/// code's, and in an engine whose wrappers have no places. BORROWED: the place
+/// keeps it by itself. Runs no script and makes nothing.
+pub inline fn keepValueInPlace(owner: *Instance, place: u8, value: JSValue) bool {
+    return impl.keepValueInPlace(owner, place, value);
+}
+
+/// What an object keeps of script's for one of its attributes, as a member that
+/// the binding answers in the call itself gives it (a direct member, src/
+/// webidl/codegen/direct_members.zig).
+pub const KeptValue = union(enum) {
+    /// The value, BORROWED.
+    value: JSValue,
+    /// The place of the object's wrapper that has it (`keepValueInPlace`): the
+    /// call's receiver is that wrapper.
+    in_place: u8,
+};
 
 /// DEBT (lane traceerr1): `traceValueChecked` with its failure dropped. The
 /// call sites left are a ratchet, each classified leak-shape in

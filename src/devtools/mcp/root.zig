@@ -39,6 +39,7 @@ pub const heap_snapshot = @import("heap_snapshot.zig");
 pub const heap_formatter = @import("heap_formatter.zig");
 pub const heap_regex = @import("heap_regex.zig");
 pub const css_styles = @import("css_styles.zig");
+pub const downloads = @import("downloads.zig");
 
 test {
     @import("std").testing.refAllDecls(@This());

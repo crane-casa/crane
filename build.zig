@@ -2902,6 +2902,17 @@ fn importInEveryModule(b: *std.Build, roots: []const *std.Build.Module, name: []
     }
 }
 
+/// tools/merge_gate.zig, which runs on the host, as codegen does: for its tests on this one, and for the program on any of
+/// the same system, since it is copied from the machine that built it (one built for an M4 traps on an M1).
+fn mergeGateModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    return b.createModule(.{
+        .root_source_file = b.path("tools/merge_gate.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "release_targets", .module = b.createModule(.{ .root_source_file = b.path("tools/release/targets.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "crane_channel", .module = craneChannelModule(b, target, optimize) }} }) }},
+    });
+}
+
 /// tools/browser_cli.zig - the crane CLI's command line, first window,
 /// Browser configuration and stdio MCP server - as a module of one graph.
 /// One per graph: a test executable that joins several directories' tests
@@ -7374,14 +7385,10 @@ pub fn build(b: *std.Build) void {
     // --tip=<sha>` - and it refuses a tip whose evidence directory lacks a
     // gate's own output. Its tests run with `zig build test`, and alone with
     // `zig build test-merge-gate`; `merge-gate-exe` installs only the binary.
-    const merge_gate_module = b.createModule(.{
-        .root_source_file = b.path("tools/merge_gate.zig"),
-        // Build-time tool: runs on the host, as codegen does.
-        .target = b.graph.host,
-        .optimize = .Debug,
-        .imports = &.{.{ .name = "release_targets", .module = b.createModule(.{ .root_source_file = b.path("tools/release/targets.zig"), .target = b.graph.host, .optimize = .Debug, .imports = &.{.{ .name = "crane_channel", .module = craneChannelModule(b, b.graph.host, .Debug) }} }) }},
-    });
-    const merge_gate_exe = b.addExecutable(.{ .name = "merge_gate", .root_module = merge_gate_module });
+    const merge_gate_module = mergeGateModule(b, b.graph.host, .Debug);
+    // The program reads hundreds of megabytes of logs for each member of a train: built Debug, a check of twelve took 13
+    // minutes on December 24, 2026. Its tests stay Debug.
+    const merge_gate_exe = b.addExecutable(.{ .name = "merge_gate", .root_module = mergeGateModule(b, b.resolveTargetQuery(.{ .cpu_model = .baseline }), .ReleaseSafe) });
     const merge_gate_run = b.addRunArtifact(merge_gate_exe);
     // It reads git and the evidence directory, which the build graph does not track.
     merge_gate_run.has_side_effects = true;

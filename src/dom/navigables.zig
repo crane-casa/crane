@@ -42,6 +42,7 @@ const tree_helpers = @import("tree_helpers.zig");
 const refcount = @import("refcount.zig");
 const fire_event = @import("fire_event.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
+const sorting = @import("sorting");
 const csp = @import("csp");
 
 const BrowsingContext = html_core.BrowsingContext;
@@ -1029,27 +1030,78 @@ fn inDocumentTree(node: *NodeBase, root: *NodeBase) bool {
 /// Gecko's docshell tree holds every child docshell (nsDocShell::DestroyChildren).
 /// None when `document` has no navigable (no window, or one a navigation
 /// replaced).
+///
+/// Found from each child's container, as `documentTreeChildNavigables` finds
+/// its own, and then put in order: not by a walk over `document` for its
+/// containers. The frames are asked at the end of each `<style>` element's load
+/// event, and of each long task, and a page of components has a style element in
+/// each of its shadow trees: 3,632 walks over 22,000 elements were 87 percent of
+/// the time in which a news site's page loads (GitHub #1121).
 pub fn childNavigablesInAllTreesOf(document: *runtime.Instance, allocator: std.mem.Allocator) std.ArrayListUnmanaged(ChildNavigable) {
     var out: std.ArrayListUnmanaged(ChildNavigable) = .empty;
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return out;
     const navigable = @import("browser_state.zig").browsingContextOf(window) orelse return out;
-    const children = navigable.children.items.len;
-    if (children == 0) return out;
+    if (navigable.children.items.len == 0) return out;
     const root = instance_bridge.getNodeBase(document) orelse return out;
-    // A loop over the links (tree_helpers.ShadowIncludingWalk), no native
-    // frame per level; it ends once every child navigable is found.
-    var walk = tree_helpers.ShadowIncludingWalk.init(root);
-    while (walk.next()) |node| {
-        if (node.node_type != 1 or !isContainerName(node.nodeName())) continue;
-        const ptr = instance_bridge.getInstance(node) orelse continue;
-        for (navigable.children.items) |bc| {
-            if (bc.container != ptr) continue;
-            out.append(allocator, .{ .container = @ptrCast(@alignCast(ptr)), .browsing_context = bc }) catch return out;
-            break;
-        }
-        if (out.items.len == children) break;
+    children: for (navigable.children.items) |child| {
+        const ptr = child.container orelse continue;
+        const node = instance_bridge.getNodeBase(@ptrCast(@alignCast(ptr))) orelse continue;
+        if (node.node_type != 1 or !node.is_connected or !isContainerName(node.nodeName())) continue;
+        if (node.getNodeDocument() != root) continue;
+        const container: *runtime.Instance = @ptrCast(@alignCast(ptr));
+        // The first of a container's, where the list has two of it.
+        for (out.items) |known| if (known.container == container) continue :children;
+        out.append(allocator, .{ .container = container, .browsing_context = child }) catch return out;
     }
+    if (out.items.len > 1) sorting.stable(ChildNavigable, out.items, {}, containedEarlier);
     return out;
+}
+
+/// Whether the container of `a` comes before that of `b` in shadow-including
+/// tree order (DOM 4.2.2): both are in the trees of one document.
+fn containedEarlier(_: void, a: ChildNavigable, b: ChildNavigable) bool {
+    var one = instance_bridge.getNodeBase(a.container) orelse return false;
+    var other = instance_bridge.getNodeBase(b.container) orelse return false;
+    const depth = depthOf(one);
+    const other_depth = depthOf(other);
+    for (@min(depth, other_depth)..depth) |_| one = above(one) orelse return false;
+    for (@min(depth, other_depth)..other_depth) |_| other = above(other) orelse return false;
+    // One is in the other, which comes first.
+    if (one == other) return depth < other_depth;
+    while (true) {
+        const parent = above(one) orelse return false;
+        const other_parent = above(other) orelse return false;
+        if (parent == other_parent) break;
+        one = parent;
+        other = other_parent;
+    }
+    // A host's shadow tree comes before its children.
+    if (one.parent_node == null) return true;
+    if (other.parent_node == null) return false;
+    // Two siblings: looked for on both sides, so that two that stand close are found among many.
+    var ahead = one.next_sibling;
+    var back = one.previousSibling();
+    while (true) {
+        const next = ahead orelse return false;
+        if (next == other) return true;
+        const previous = back orelse return true;
+        if (previous == other) return false;
+        ahead = next.next_sibling;
+        back = previous.previousSibling();
+    }
+}
+
+/// How many nodes `node` is in, its shadow-including ancestors.
+fn depthOf(node: *NodeBase) usize {
+    var depth: usize = 0;
+    var at = node;
+    while (above(at)) |parent| : (at = parent) depth += 1;
+    return depth;
+}
+
+/// The parent of `node`, or the host of a shadow root.
+fn above(node: *NodeBase) ?*NodeBase {
+    return node.parent_node orelse tree_helpers.hostOfShadowRoot(node);
 }
 
 /// A document of `inclusiveDescendantDocuments`.

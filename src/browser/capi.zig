@@ -157,8 +157,9 @@ const CBrowser = struct {
                 out.message = strings.z(closed.user_input);
             },
             // A host's own bookkeeping (CDP's lazy contexts and file chooser
-            // interception): not C events.
-            .frame_touched, .file_chooser_opening, .ended_by_host => return,
+            // interception), and downloads, which an embedder has no folder
+            // for: not C events.
+            .frame_touched, .file_chooser_opening, .ended_by_host, .download => return,
             // The Browser crashed (GH #418, [ruling oom418-5]): an embedder's
             // pages are gone, and it hears so before their tab_destroyed.
             .crashed => |crash| {
