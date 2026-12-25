@@ -184,7 +184,7 @@ const Reader = struct {
         const tree = &self.page.tree;
         const around = tree.at(parent).style;
         var style = inherited(&around);
-        style.display = if (of(&.{ "span", "br", "canvas", "img", "input", "b" }, name)) .{ .outer = .inline_ } else .{ .outer = .block };
+        style.display = if (of(&.{ "span", "br", "canvas", "img", "input", "b", "svg" }, name)) .{ .outer = .inline_ } else .{ .outer = .block };
         var attributes = tag[name_end..];
         var declared: []const u8 = "";
         var named: []const u8 = "";
@@ -205,6 +205,7 @@ const Reader = struct {
         var up = parent;
         while (tree.at(up).style.display.box == .contents) up = tree.at(up).parent;
         const container = tree.at(up).style;
+        if (std.mem.eql(u8, name, "svg")) declared = try self.drawing(created, declared);
         try Style.read(self.page.grids.allocator(), &style, declared, &container);
         tree.at(created).style = style;
         if (named.len != 0) try self.page.names.append(testing.allocator, .{ .name = named, .node = created });
@@ -214,6 +215,33 @@ const Reader = struct {
         const after = std.mem.indexOfScalar(u8, close, '>') orelse return error.NoEndTag;
         if (!std.mem.eql(u8, close[2..after], name)) return error.WrongEndTag;
         self.at += after + 1;
+    }
+
+    /// Svg element `node`: its `width` and its `height` are declared before `declared`, and
+    /// are the size that its drawing has, whose ratio is of its `viewBox` where one is missing.
+    /// (`overflow: hidden` is every browser's own sheet's.)
+    fn drawing(self: *Reader, node: u64, declared: []const u8) ![]const u8 {
+        const drawn = self.page.tree.at(node);
+        drawn.namespace = .svg;
+        const natural = &drawn.natural;
+        var all = try std.fmt.allocPrint(self.page.grids.allocator(), "overflow:hidden;{s}", .{declared});
+        for (drawn.attributes.items) |attribute| {
+            const name, const value = attribute;
+            if (std.mem.eql(u8, name, "viewBox")) {
+                var numbers = std.mem.tokenizeScalar(u8, value, ' ');
+                var each: [4]f64 = undefined;
+                for (&each) |*number| number.* = try std.fmt.parseFloat(f64, numbers.next() orelse return error.NoValue);
+                natural.ratio = each[2] / each[3];
+                continue;
+            }
+            const across = std.mem.eql(u8, name, "width");
+            if (!across and !std.mem.eql(u8, name, "height")) continue;
+            all = try std.fmt.allocPrint(self.page.grids.allocator(), "{s}:{s}px;{s}", .{ name, value, all });
+            if (across) natural.has_width = true else natural.has_height = true;
+            (if (across) &natural.width else &natural.height).* = try std.fmt.parseFloat(f64, value);
+        }
+        if (natural.has_width and natural.has_height) natural.ratio = natural.width / natural.height;
+        return all;
     }
 
     fn of(list: []const []const u8, name: []const u8) bool {

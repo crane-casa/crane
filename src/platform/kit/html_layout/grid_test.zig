@@ -2855,3 +2855,79 @@ test "a field, a box to tick and any other control is as large as its area, as a
         },
     });
 }
+
+test "a drawing that has a ratio and no size is as wide as its area, and one that is stretched as high (CSS Grid 2 6.2, CSS 2 10.3.2)" {
+    // (Chrome 160 and Firefox 162.)
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "as wide as its area",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><svg t=a viewBox="0 0 40 20" style=""></svg><div t=b>B</div></div>
+            ,
+            .browser = "g=0,0,400,90 | a=0,0,200,100 | b=0,80,200,10",
+        },
+        .{
+            .what = "... in the middle, past the edges",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><svg t=a viewBox="0 0 40 20" style="justify-self:center;align-self:center"></svg><div t=b>B</div></div>
+            ,
+            .browser = "g=0,0,400,90 | a=0,-10,200,100 | b=0,80,200,10",
+        },
+        .{
+            .what = "as high as it is",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><svg t=a viewBox="0 0 40 20" style="align-self:stretch"></svg><div t=b>B</div></div>
+            ,
+            .browser = "g=0,0,400,90 | a=0,0,160,80 | b=0,80,200,10",
+        },
+        .{
+            .what = "as wide and as high",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:200px;grid-template-rows:80px"><svg t=a viewBox="0 0 40 20" style="justify-self:stretch;align-self:stretch"></svg><div t=b>B</div></div>
+            ,
+            .browser = "g=0,0,400,90 | a=0,0,200,80 | b=0,80,200,10",
+        },
+        .{
+            .what = "nothing in a column that it is to make",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:auto;justify-content:start"><svg t=a viewBox="0 0 40 20" style=""></svg><div t=b>B</div></div>
+            ,
+            .browser = "g=0,0,400,15 | a=0,0,10,5 | b=0,5,10,10",
+        },
+        .{
+            .what = "half of a grid",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:1fr 1fr"><svg t=a viewBox="0 0 40 20" style=""></svg><div t=b>B</div></div>
+            ,
+            .browser = "g=0,0,400,100 | a=0,0,200,100 | b=200,0,200,100",
+        },
+        .{
+            .what = "one with a width of its own",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:1fr 1fr"><svg t=a viewBox="0 0 40 20" width=60 style=""></svg><div t=b>B</div></div>
+            ,
+            .browser = "g=0,0,400,30 | a=0,0,60,30 | b=200,0,200,30",
+        },
+        .{
+            .what = "... no wider than its area",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:1fr 1fr"><svg t=a viewBox="0 0 40 20" width=60 style="max-width:100%;height:auto"></svg><div t=b>B</div></div>
+            ,
+            .browser = "g=0,0,400,30 | a=0,0,60,30 | b=200,0,200,30",
+        },
+        .{
+            .what = "a column as wide as the drawing says that it is",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:auto;justify-content:start"><svg t=a viewBox="0 0 40 20" width=60 style="width:100%"></svg><div t=b>B</div></div>
+            ,
+            .browser = "g=0,0,400,40 | a=0,0,60,30 | b=0,30,60,10",
+        },
+        .{
+            .what = "a row that is no higher than the grid, since what is cut off may be less",
+            .page =
+            \\<div t=g style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:auto 1fr;height:90px"><svg t=a viewBox="0 0 40 20" style=""></svg><div t=b>B</div></div>
+            ,
+            .browser = "g=0,0,400,90 | a=0,0,200,100 | b=200,0,200,90",
+        },
+    });
+}
