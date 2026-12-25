@@ -74,8 +74,15 @@ test "a proxy that asks for a password has it in the CONNECT that follows, and n
     try tab.open(gpa.allocator());
     defer tab.close();
 
+    try tab.fx.ok("Network.enable", "{}", tab.session);
     try testing.expectEqual(@as(usize, 1), try tab.navigateAnswering("https://asks.test/", &.{"p"}));
     try tab.expectEvaluate("[document.title, document.cookie].join()", "of the site,seen=1");
+    // Of the proxy's answer to CONNECT the client is told nothing: the request's first answer is the site's (GitHub #1371).
+    var buffer: [64]u8 = undefined;
+    const id = try tab.fx.client.?.requestIdFor("https://asks.test/", &buffer);
+    const answer = try tab.fx.client.?.waitNetworkEventFor("Network.responseReceivedExtraInfo", .{ .request_id = id });
+    defer answer.deinit();
+    try testing.expectEqual(@as(i64, 200), cdp.at(answer.value, "params.statusCode").?.integer);
     try testing.expectEqual(@as(usize, 1), tab.proxy.asked("CONNECT asks.test", Proxy.password));
     try tab.proxy.expectKeptFromSites();
 }

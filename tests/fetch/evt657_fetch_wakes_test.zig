@@ -8,7 +8,6 @@
 //! No engine and no network here: the test is the service worker, and counts what the loop's wake target hears.
 const std = @import("std");
 const testing = std.testing;
-const platform = @import("platform");
 const fetch = @import("fetch");
 const AsyncFetch = fetch.algorithms.AsyncFetch;
 const AgentFetches = fetch.algorithms.AgentFetches;
@@ -232,9 +231,11 @@ test "evt657 wakes: the loop may sleep as long as it likes for a relay and an an
     try testing.expect(!fetches.pump());
     try testing.expectEqual(@as(?u64, null), fetches.sleepBoundMs());
     // A keepalive request whose page has gone runs on for `kept_limit_ms`, and `sweep` ends it then: the loop has to turn for that.
-    fetches.live.items[0].kept_since_ms = platform.monotonicMillis();
-    const left = fetches.sleepBoundMs() orelse return error.TestUnexpectedResult;
-    try testing.expect(left >= 1 and left <= @as(u64, @intCast(fetches.kept_limit_ms)));
+    fetches.live.items[0].kept_since_ms = 0;
+    fetches.kept_limit_ms = 0;
+    try testing.expectEqual(@as(?u64, 0), fetches.sleepBoundMs());
+    fetches.kept_limit_ms = std.math.maxInt(i64);
+    try testing.expect(fetches.sleepBoundMs().? > std.time.ms_per_day);
     fetches.live.items[0].kept_since_ms = null;
     // The wait for another fetch's response in the HTTP cache has no word of its own.
     fetches.live.items[0].awaiting_http_cache = true;

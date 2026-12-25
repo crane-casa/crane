@@ -87,7 +87,22 @@ fn postConnectionSteps(node: *NodeBase) bool {
     referrerMetadataName(meta);
     if (namedColorScheme(meta)) colorSchemesChanged(meta);
     defaultStyleState(meta);
+    viewportMetadataName(meta);
     return true;
+}
+
+/// CSS Viewport 1, 3: the "viewport" metadata name says how a phone's browser
+/// lays the page out (html.window.viewport_tag), as the meta is put into the
+/// document or has its name or its content changed there. Nothing in a tab
+/// that emulates none.
+fn viewportMetadataName(meta: *runtime.Instance) void {
+    const viewport_tag = @import("html").window.viewport_tag;
+    const content = viewport_tag.contentOf(@ptrCast(meta)) orelse return;
+    if (!inDocumentTree(instance_bridge.getNodeBase(meta) orelse return)) return;
+    const document = (interfaces.Node.get_ownerDocument(meta) catch null) orelse return;
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
+    const context = dom_module.browser_state.browsingContextOf(window) orelse return;
+    viewport_tag.processed(context, @ptrCast(document), content);
 }
 
 /// HTML 4.2.5.3, the default style state (`http-equiv="default-style"`):
@@ -317,6 +332,7 @@ fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, old_value: ?[
     if (name != .@"http-equiv") {
         referrerMetadataName(element);
         colorSchemeAttributeChanged(element, name, old_value, value);
+        viewportMetadataName(element);
     }
     if (name == .name) return;
     if (element.stateAs(State) == null) return;

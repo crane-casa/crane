@@ -76,6 +76,9 @@ pub const AsyncFetch = struct {
     transfer: ?*NetworkScheduler.Job = null,
     /// The transfer has not delivered its headers yet.
     awaiting_head: bool = false,
+    /// The observer gave the password that the last answer asked for, and the
+    /// request goes again with it.
+    password_given: bool = false,
     awaiting_body: bool = false,
     /// The network end of the body arriving now: this fetch is its producer
     /// until the body ends, or until nobody reads it.
@@ -671,7 +674,8 @@ pub const AsyncFetch = struct {
     /// what is sent (Network.requestWillBeSentExtraInfo), and the transfer
     /// starts.
     fn startTransfer(self: *AsyncFetch, request: *const network.NetworkRequest) NetworkError!void {
-        self.job.observeRequestSent();
+        if (self.password_given) self.job.requestSentAgain() else self.job.observeRequestSent();
+        self.password_given = false;
         self.awaiting_head = true;
         // A new transfer: an earlier one's end (a redirect's) is not this
         // response's.
@@ -746,7 +750,14 @@ pub const AsyncFetch = struct {
         if (self.head_challenge) |c| c.deinit(self.allocator);
         self.head_challenge = null;
         self.job.answerPromptEarly(answer) catch {};
-        if (answer != .provide) if (self.holdResponse(.{ .response = &self.held_head.? })) return;
+        // The network's own affair, as in Chromium, whose observer hears of
+        // one request and one answer: a client takes the first that it hears
+        // of for the page's (Puppeteer's response.status()).
+        self.password_given = answer == .provide;
+        if (answer != .provide) {
+            self.job.observeResponseHead(&self.held_head.?);
+            if (self.holdResponse(.{ .response = &self.held_head.? })) return;
+        }
         const head = self.held_head.?;
         const pipe = self.held_pipe.?;
         self.held_head = null;
@@ -966,17 +977,19 @@ pub const AsyncFetch = struct {
             self.cancelTransfer();
             return self.advance(self.job.resumeNetwork(NetworkError.OutOfMemory));
         };
-        // The head as it came, for the observer
-        // (Network.responseReceivedExtraInfo) - before anything holds it.
-        self.job.observeResponseHead(&head);
         // A challenge HTTP-network-or-cache fetch will prompt for: whoever
         // answers prompts is asked first (Chrome: OnAuthRequired before the
-        // response reaches the interceptor's response stage).
+        // response reaches the interceptor's response stage). Of an answer
+        // whose question is answered the observer hears nothing more
+        // (`resumeAuthAtHead`; GitHub #1371).
         if (self.holdAuthAtHead(&head)) {
             self.held_head = head;
             self.held_pipe = pipe;
             return;
         }
+        // The head as it came, for the observer
+        // (Network.responseReceivedExtraInfo) - before anything else holds it.
+        self.job.observeResponseHead(&head);
         // The response stage: the observer may hold it; the body goes on
         // arriving into the held pipe meanwhile.
         if (self.holdResponse(.{ .response = &head })) {

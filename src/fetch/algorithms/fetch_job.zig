@@ -828,6 +828,14 @@ pub const FetchJob = struct {
         self.early_answer = early;
     }
 
+    /// `observeRequestSent` for a request that goes again with the password
+    /// that its observer gave (`answerPromptEarly`): to that one it is the
+    /// request that it has heard of (GitHub #1371).
+    pub fn requestSentAgain(self: *FetchJob) void {
+        if (self.network_request_is_preflight) return;
+        if (self.cache_transaction) |*transaction| transaction.requestSent();
+    }
+
     /// The driver hands the waiting network request to the network now:
     /// its observer hears the headers it goes with (request_sent).
     pub fn observeRequestSent(self: *FetchJob) void {

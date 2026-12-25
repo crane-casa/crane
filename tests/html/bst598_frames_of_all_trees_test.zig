@@ -19,9 +19,14 @@ fn documentOf(page: helpers.Page) !*runtime.Instance {
     return page.browser.current_context.?.document_instance orelse error.NoDocument;
 }
 
+/// In a buffer of its own: the leak-checking allocator takes a stack trace of each allocation, for which a thread-checked build on macOS reads the
+/// program's unwind tables, four million instructions a call and nothing of the search.
 fn find(document: *runtime.Instance) void {
-    var found = dom.navigables.childNavigablesInAllTreesOf(document, a);
-    found.deinit(a);
+    var buffer: [1024]u8 = undefined;
+    var room: std.heap.FixedBufferAllocator = .init(&buffer);
+    var found = dom.navigables.childNavigablesInAllTreesOf(document, room.allocator());
+    std.debug.assert(found.items.len == 2);
+    found.deinit(room.allocator());
 }
 
 fn besideManyElements() !void {
