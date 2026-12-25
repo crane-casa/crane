@@ -278,6 +278,41 @@ test "the options of a form that is reset have the styles of their states" {
     try helpers.onFreshThread(resetAreStyled);
 }
 
+/// A radio button that is turned off by another one of its group, in each way that there is (GitHub #1424), on a page whose rules ask for `:checked` alone.
+const radio =
+    \\const said = [], $ = (id) => document.getElementById(id), color = (e) => getComputedStyle(e).color.replace(/[^0-9,]/g, '').split(',')[0], colors = () => ['a', 'la', 'ba', 'pa', 'b', 'lb', 'bb', 'pb'].map((i) => color($(i))).join(' ');
+    \\document.head.innerHTML = '<style>* { color: rgb(0, 0, 0) } input:checked { color: rgb(1, 0, 0) } input:checked + label { color: rgb(2, 0, 0) } input:checked ~ b { color: rgb(3, 0, 0) } p:has(input:checked) { color: rgb(4, 0, 0) }</style>';
+    \\const way = (what, first, change) => { document.body.innerHTML = `<form id="f"></form><form id="k"><p id="pa"><input type="radio" id="a" name="g" checked><label id="la">x</label><b id="ba">x</b></p><div id="v"><p id="pb"><input type="radio" id="b" ${first}><label id="lb" for="b">x</label><b id="bb">x</b></p></div></form>`; const lines = [colors()]; change($('b'), () => lines.push(colors())); lines.push(colors()); said.push(what + ': ' + lines.join(' | ')); };
+    \\way('chosen', 'name="g"', (b) => { b.checked = true; }); way('clicked', 'name="g"', (b) => b.click()); way('its label is clicked', 'name="g"', () => $('lb').click()); way('turned on by its attribute', 'name="g"', (b) => b.setAttribute('checked', ''));
+    \\way('comes to the group by its name', 'name="h" checked', (b) => { b.name = 'g'; }); way('by its type', 'name="g"', (b) => { b.type = 'checkbox'; b.checked = true; b.type = 'radio'; }); way('by its form attribute', 'name="g"', (b, now) => { b.setAttribute('form', 'f'); b.checked = true; now(); b.removeAttribute('form'); });
+    \\way('by its place', 'name="h"', (b) => { b.remove(); b.name = 'g'; b.checked = true; $('pb').prepend(b); }); way('with what it is in', 'name="g"', (b, now) => { const v = $('v'); document.body.append(v); b.checked = true; now(); $('k').append(v); });
+    \\way('from the markup', 'name="h"', () => { $('v').innerHTML = $('v').innerHTML.replace('name="h"', 'name="g" checked'); }); way('its click is stopped', 'name="g"', (b, now) => { b.onclick = (e) => { now(); e.preventDefault(); }; b.click(); }); way('the form is reset', 'name="g" checked', (b) => { $('a').checked = true; $('a').removeAttribute('checked'); $('k').reset(); });
+;
+
+/// By line, what Chrome 160 and Firefox 162 say of it.
+const radio_answers =
+    \\chosen: 1 2 3 4 0 0 0 0 | 0 0 0 0 1 2 3 4
+    \\clicked: 1 2 3 4 0 0 0 0 | 0 0 0 0 1 2 3 4
+    \\its label is clicked: 1 2 3 4 0 0 0 0 | 0 0 0 0 1 2 3 4
+    \\turned on by its attribute: 1 2 3 4 0 0 0 0 | 0 0 0 0 1 2 3 4
+    \\comes to the group by its name: 1 2 3 4 1 2 3 4 | 0 0 0 0 1 2 3 4
+    \\by its type: 1 2 3 4 0 0 0 0 | 0 0 0 0 1 2 3 4
+    \\by its form attribute: 1 2 3 4 0 0 0 0 | 1 2 3 4 1 2 3 4 | 0 0 0 0 1 2 3 4
+    \\by its place: 1 2 3 4 0 0 0 0 | 0 0 0 0 1 2 3 4
+    \\with what it is in: 1 2 3 4 0 0 0 0 | 1 2 3 4 1 2 3 4 | 0 0 0 0 1 2 3 4
+    \\from the markup: 1 2 3 4 0 0 0 0 | 0 0 0 0 1 2 3 4
+    \\its click is stopped: 1 2 3 4 0 0 0 0 | 0 0 0 0 1 2 3 4 | 1 2 3 4 0 0 0 0
+    \\the form is reset: 0 0 0 0 1 2 3 4 | 0 0 0 0 1 2 3 4
+;
+
+fn radioAreStyled() !void {
+    try answersAre(radio, radio_answers);
+}
+
+test "a radio button that another one turns off has the style of one that is off, and so has what hangs on it" {
+    try helpers.onFreshThread(radioAreStyled);
+}
+
 fn answersAre(comptime script: []const u8, answers_of_browsers: []const u8) !void {
     const page = try helpers.Page.open();
     defer page.close();
@@ -295,29 +330,34 @@ test "a form hears of the controls that the parser gave it, which are not in it"
 }
 
 /// `step()` puts elements of forms into the page, takes them out, moves them or changes one. `holds()` compares every style with what it is once all are made
-/// anew.
+/// anew. (Of 39 such pages, 12 rounds each, Firefox 162 says "ok" to all, and Chrome 160 to all but one: there a radio button keeps the style of
+/// `:indeterminate`.)
 const random_page =
     \\{ let seed = @SEED@; const next = (n) => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % n; }, one = (list) => list[next(list.length)];
-    \\const roots = [], names = ['g', 'h', 'k'], ids = ['x', 'y', 'z'], tags = ['form', 'fieldset', 'legend', 'input', 'input', 'input', 'button', 'select', 'optgroup', 'option', 'datalist', 'textarea', 'output', 'div', 'span', 'slot', 'field-like'];
-    \\const states = [':valid', ':invalid', ':default', ':indeterminate', ':checked', ':disabled', ':enabled', ':required', ':read-only', ':placeholder-shown', ':in-range', ':user-valid', ':user-invalid', ':first-child', ':last-child', ':empty', '', ''];
+    \\// Half of the pages are of one kind of element that turns others of its kind off, so that a group has several; and half of these have no rule but for that state.
+    \\const about = ['radio', 'radio', 'option', 'details', '', '', '', ''][next(8)], few = about && next(2), roots = [], names = about ? ['g', 'h'] : ['g', 'h', 'k'], ids = ['x', 'y', 'z'], tags = { radio: ['input', 'input', 'input', 'form', 'div'], option: ['select', 'select', 'option', 'option', 'option', 'optgroup', 'form', 'div'], details: ['details', 'details', 'summary', 'div'] }[about] ?? ['form', 'fieldset', 'legend', 'input', 'input', 'input', 'button', 'select', 'optgroup', 'option', 'datalist', 'textarea', 'output', 'div', 'span', 'slot', 'field-like'];
+    \\const on = about === 'details' ? ':open' : ':checked', states = few ? [on, on, on, `:not(${on})`, ':first-child', ''] : [':valid', ':invalid', ':default', ':indeterminate', on, ':disabled', ':enabled', ':required', ':read-only', ':placeholder-shown', ':in-range', ':user-valid', ':user-invalid', ':first-child', ':last-child', ':empty', '', ''];
     \\if (!customElements.get('field-like')) customElements.define('field-like', class extends HTMLElement { static formAssociated = true; constructor() { super(); this.i = this.attachInternals(); } no(v) { this.i.setValidity(v ? { customError: true } : {}, v ? 'no' : ''); } });
     \\const compound = () => one(['', '', 'form', 'fieldset', 'input', 'button', 'select', 'option', 'div', '*', 'legend', 'slot', ':not(form)']) + one(states) || 'span', part = () => next(6) ? compound() : `:has(${one(['', '> ', '+ ', '~ '])}${compound()})`;
     \\const selector = () => { let s = part(); for (let k = next(3); k > 0; k--) s += one([' ', ' > ', ' + ', ' ~ ']) + part(); return s; }, value = () => next(9), rule = () => selector() + one([` { color: rgb(${value()}, 0, 0) }`, ` { margin-left: ${value()}px }`, ` { --v: ${value()} }`, ` { top: ${value()}px }`]);
     \\const text = () => Array.from({ length: 3 + next(5) }, rule).join('\n'); document.head.innerHTML = '<style></style>'; document.head.firstChild.textContent = text();
-    \\const set = (e) => { const t = e.localName; switch (next(20)) { case 0: e.toggleAttribute('disabled'); break; case 1: e.toggleAttribute('required'); break; case 2: e.name = one(names); break; case 3: if (t === 'input') e.type = one(['text', 'radio', 'radio', 'checkbox', 'submit', 'number', 'hidden']); if (t === 'button') e.type = one(['submit', 'button', 'reset']); break;
+    \\const all = () => [...document.body.querySelectorAll('*'), ...roots.flatMap((r) => [...r.querySelectorAll('*')])].filter((e) => e.localName !== 'style');
+    \\const read = () => all().map((e) => { const s = getComputedStyle(e); return s.color + s.marginLeft + s.getPropertyValue('--v') + s.top; });
+    \\const ways = { radio: [2, 3, 4, 4, 6, 11, 14, 17, 18, 18, 20], option: [4, 4, 11, 15, 17], details: [2, 21, 21] };
+    \\const set = (e) => { const t = e.localName; switch (about && next(4) ? one(ways[about]) : next(20)) { case 0: e.toggleAttribute('disabled'); break; case 1: e.toggleAttribute('required'); break; case 2: e.name = one(names); break; case 3: if (t === 'input') e.type = one(about ? ['radio', 'radio', 'radio', 'checkbox'] : ['text', 'radio', 'radio', 'checkbox', 'submit', 'number', 'hidden']); if (t === 'button') e.type = one(['submit', 'button', 'reset']); break;
     \\  case 4: if ('checked' in e) e.checked = !e.checked; if (t === 'option') e.selected = !e.selected; break; case 5: if ('value' in e && t !== 'output') e.value = one(['', 'v', '7']); break; case 6: if (next(2)) e.setAttribute('form', one(ids)); else e.removeAttribute('form'); break; case 7: e.id = one(ids); break;
     \\  case 8: if (t === 'field-like') e.no(next(2)); break; case 9: if (t === 'input') { e.min = one(['', '3']); e.placeholder = one(['', 'p']); } break; case 10: e.toggleAttribute('readonly'); break;
     \\  case 11: (t === 'form' ? e : e.form)?.reset(); break; case 12: e.setCustomValidity?.(one(['', 'no'])); break; case 13: e.reportValidity?.(); break; case 14: if ('indeterminate' in e) e.indeterminate = !e.indeterminate; break;
     \\  case 15: if (t === 'select') { if (next(2)) e.selectedIndex = next(3) - 1; else e.multiple = !e.multiple; } break; case 16: if ('defaultValue' in e) e.defaultValue = one(['', 'v', '7']); break;
     \\  case 17: if ('defaultChecked' in e) e.defaultChecked = !e.defaultChecked; if (t === 'option') e.defaultSelected = !e.defaultSelected; break; case 18: if (['checkbox', 'radio', 'reset'].includes(e.type)) e.click(); break;
-    \\  case 19: if (t === 'input') { e.max = one(['', '5']); e.pattern = one(['', 'v']); } break; } return e; };
-    \\const make = (d) => { const e = document.createElement(one(tags)); for (let k = next(4); k > 0; k--) set(e); for (let k = d ? next(4) : 0; k > 0; k--) e.append(next(6) ? make(d - 1) : 't'); return e; };
+    \\  case 19: if (t === 'input') { e.max = one(['', '5']); e.pattern = one(['', 'v']); } break;
+    \\  case 20: if (['checkbox', 'radio'].includes(e.type)) { e.addEventListener('click', (v) => { read(); v.preventDefault(); }, { once: true }); e.click(); } break; case 21: if (t === 'details') e.open = !e.open; break; } return e; };
+    \\const make = (d) => { const e = document.createElement(one(tags)); if (about === 'radio' && e.localName === 'input') e.type = 'radio'; if (about && 'name' in e) e.name = one(names); for (let k = next(4); k > 0; k--) set(e); for (let k = d ? next(4) : 0; k > 0; k--) e.append(next(6) ? make(d - 1) : 't'); return e; };
     \\document.body.innerHTML = ''; for (let k = 0; k < 6; k++) document.body.append(make(3)); for (let k = 0; k < 2; k++) { const host = document.createElement('div'); document.body.append(host); const r = host.attachShadow({ mode: 'open' }); r.append(make(2), document.createElement('slot')); r.lastChild.append(make(1)); if (k) host.append(make(1)); const s = document.createElement('style'); s.textContent = text(); r.append(s); roots.push(r); }
-    \\const all = () => [...document.body.querySelectorAll('*'), ...roots.flatMap((r) => [...r.querySelectorAll('*')])].filter((e) => e.localName !== 'style');
-    \\globalThis.step = () => { const e = one(all()), into = one([document.body, one(roots), one(all()), one(all())]); try { switch (next(9)) { case 0: case 1: into.insertBefore(make(next(3)), one([null, into.firstChild])); break; case 2: case 3: e.remove(); break; case 4: case 5: into.insertBefore(e, one([null, into.firstChild])); break;
-    \\  case 6: case 7: set(e); break; case 8: if (e.firstChild?.nodeType === 3) e.firstChild.data = one(['', 'v', 'w']); else e.append('t'); break; } } catch (x) { if (x.name !== 'HierarchyRequestError') throw x; } if (all().length < 12) document.body.append(make(3)); };
-    \\const read = () => all().map((e) => { const s = getComputedStyle(e); return s.color + s.marginLeft + s.getPropertyValue('--v') + s.top; }); let n = 0;
+    \\globalThis.step = () => { const e = one(all()), into = one([document.body, one(roots), one(all()), one(all())]); try { switch (next(about ? 14 : 9)) { case 0: case 1: into.insertBefore(make(next(3)), one([null, into.firstChild])); break; case 2: case 3: e.remove(); break; case 4: case 5: into.insertBefore(e, one([null, into.firstChild])); break;
+    \\  default: set(e); break; case 8: if (e.firstChild?.nodeType === 3) e.firstChild.data = one(['', 'v', 'w']); else e.append('t'); break; } } catch (x) { if (x.name !== 'HierarchyRequestError') throw x; } if (all().length < 12) document.body.append(make(3)); };
     \\// A registered property reaches every style: each is made anew.
+    \\let n = 0;
     \\globalThis.holds = () => { const kept = read(); const s = document.createElement('style'); s.textContent = `@property --n${n++} { syntax: '*'; inherits: false }`; document.head.append(s); const anew = read(); s.remove(); read(); const at = kept.findIndex((k, i) => k !== anew[i]); if (at < 0) return 'ok';
     \\  const e = all()[at]; let path = ''; for (let u = e; u && u.nodeType !== 9; u = u.parentNode ?? u.host) path = (u.localName ?? '#') + (path ? '/' + path : ''); return `${path} ${e.outerHTML.slice(0, 200)}: ${kept[at]}, made anew ${anew[at]}; rules ${[document, ...roots].map((r) => r.querySelector('style').textContent).join(' | ')}`; }; read(); }
 ;
