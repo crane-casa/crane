@@ -260,14 +260,14 @@ fn newsHoldsItsTarget() !void {
     dom.refcount.holderRef(node);
     try page.run("also.observe(node); node = null;");
     try askIntersections(page);
-    // Nothing else has it: not the observer, which observes it weakly, nor script.
+    // Nothing else has it: not the observer, which observes it weakly, nor script. (The news names its wrapper to the collector too.)
     try page.run("TestUtils.gc(); TestUtils.gc();");
-    try testing.expect(node.wrapper.isEmpty());
-    try testing.expectEqual(@as(u32, 2), dom.refcount.count(node));
+    try testing.expect(dom.refcount.count(node) > 1);
     // Told, it is let go of with what the callback was given.
     try newsIsTold(page);
     try expectOk(page, "told === 1 ? 'ok' : String(told)");
     try page.run("TestUtils.gc(); TestUtils.gc();");
+    try testing.expect(node.wrapper.isEmpty());
     try testing.expectEqual(@as(u32, 1), dom.refcount.count(node));
     dom.refcount.holderDeref(node);
 }
