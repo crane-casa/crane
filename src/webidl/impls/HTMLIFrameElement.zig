@@ -1266,6 +1266,14 @@ const Navigation = struct {
     /// document's, and step 8 makes it the String's document's origin. It
     /// outlives the source document. Null with no source document.
     initiator_origin: ?*OriginRecord = null,
+    /// Which opaque origin the URL is of, for a blob's that one made: "URL's
+    /// origin" is that of the environment of its entry, and the new document
+    /// is of it. Read as the navigation starts, while the entry is there: a
+    /// page lets go of such a URL as soon as it has used it. (Firefox 162
+    /// has the page reach the document of its own blob, as the standard
+    /// does; Chrome 160 gives the document an opaque origin of its own,
+    /// 2026-12-24.)
+    blob_origin_nonce: ?u128 = null,
     /// Navigate step 4's initiatorOriginSnapshot for a navigation that is
     /// fetched: the source document's origin, serialized - the request's
     /// origin ("create navigation params by fetching" step 3, startFetch).
@@ -3717,7 +3725,13 @@ fn startFetch(record: *Navigation) void {
         // navigation client's key ("- -" identity, BlobURLStore.
         // legacyKeysEqual), which moves with streamnav's captured entries
         // (row 115 Q18).
-        const blob_storage_key = if (destination == .document) null else reservedBlobStorageKey(allocator, record.integration, url) catch {
+        if (navigableContext(record.integration)) |realm| {
+            if (dom_module.global_settings.captureBlobURL(realm, url)) |entry| {
+                defer entry.release();
+                record.blob_origin_nonce = entry.origin_nonce;
+            }
+        }
+        const blob_storage_key = if (destination == .document) null else reservedBlobStorageKey(allocator, record.integration, url, record.blob_origin_nonce) catch {
             record.response = navigation_fetch.networkErrorResult(allocator, url) catch return endNavigation(record.navigables, record.id);
             return queueCommit(record);
         };
@@ -5940,15 +5954,17 @@ fn blobForcesNoopener(document: *runtime.Instance, url: []const u8) bool {
 
 /// The storage key, serialized, of the reserved environment a frame's
 /// navigation to the blob URL `url` fetches for: the blob URL's origin,
-/// under its container document's environment (dom.blob_partition). OWNED
-/// (`allocator`); null when the container has no storage key (no window,
-/// or a realm no Browser made) - the blob is then not obtained.
-fn reservedBlobStorageKey(allocator: std.mem.Allocator, integration: *IFrameIntegration, url: []const u8) error{OutOfMemory}!?[]u8 {
+/// under its container document's environment (dom.blob_partition).
+/// `origin_nonce` says which opaque origin that is (`Navigation.
+/// blob_origin_nonce`). OWNED (`allocator`); null when the container has no
+/// storage key (no window, or a realm no Browser made) - the blob is then
+/// not obtained.
+fn reservedBlobStorageKey(allocator: std.mem.Allocator, integration: *IFrameIntegration, url: []const u8, origin_nonce: ?u128) error{OutOfMemory}!?[]u8 {
     const origin = dom_module.blob_partition.blobURLOrigin(url) orelse return null;
     const document = containerDocumentOf(integration) orelse return null;
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return null;
     const container_key = (try dom_module.global_settings.storageKeyForNonStoragePurposesOf(window)) orelse return null;
-    return try dom_module.blob_partition.nestedStorageKey(allocator, container_key, origin);
+    return try dom_module.blob_partition.nestedStorageKey(allocator, container_key, origin, origin_nonce);
 }
 
 /// Fetch "determine the network partition key" for a top-level
@@ -6717,7 +6733,8 @@ fn navigationParamsOrigin(integration: *IFrameIntegration, flags: SandboxingFlag
 ///   itself (a popup's: its active document's), shared - so a domain set
 ///   in either document is both documents'
 ///   (windows/document-domain-nested-navigate.window.js);
-/// - otherwise a new origin, `serialized`.
+/// - otherwise a new origin, `serialized`; for a blob URL that an opaque
+///   origin made, that one (GitHub #1211).
 fn navigationParamsOriginRecord(
     integration: *IFrameIntegration,
     record: *const Navigation,
@@ -6751,7 +6768,9 @@ fn navigationParamsOriginRecord(
         const shared = (dom_module.document_origin.shareable(from) catch null) orelse return null;
         return shared.retain();
     }
-    return OriginRecord.create(allocator, serialized) catch null;
+    const origin = OriginRecord.create(allocator, serialized) catch return null;
+    if (origin.isOpaque()) if (record.blob_origin_nonce) |nonce| origin.importOpaqueNonce(nonce);
+    return origin;
 }
 
 /// `window`'s origin, serialized ("null" without one). Owned.
