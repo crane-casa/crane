@@ -17,6 +17,7 @@
 //! On the Browser's window thread (NetworkContext.observerHere: a worker's
 //! fetch, on its own thread, never reaches the slot).
 
+const std = @import("std");
 const fetch = @import("fetch");
 const network = fetch.network;
 const Observer = network.observer.Observer;
@@ -35,6 +36,34 @@ pub const FetchDispatch = struct {
     /// What every call is passed on to: DevTools' fetch observer, or null.
     listener: ?Observer = null,
 
+    /// What the Browser itself needs, whether anybody listens or not.
+    const own = [_][]const u8{ "context", "will_send_request", "loading_finished", "loading_failed", "bypass_cache" };
+
+    fn isOwn(comptime name: []const u8) bool {
+        for (own) |its| if (std.mem.eql(u8, its, name)) return true;
+        return false;
+    }
+
+    /// Every other call, passed on where the listener has it. One that the
+    /// observer has and that is not here does not compile (`observer`).
+    const passed: Observer = .{
+        .context = undefined,
+        .redirect_received = redirectReceived,
+        .bypass_service_worker = bypassServiceWorker,
+        .refuses_request = refusesRequest,
+        .served_from_cache = servedFromCache,
+        .request_sent = requestSent,
+        .response_head_received = responseHeadReceived,
+        .response_received = responseReceived,
+        .data_received = dataReceived,
+        .event_source_message = eventSourceMessage,
+        .intercept_request = interceptRequest,
+        .intercept_response = interceptResponse,
+        .intercept_auth = interceptAuth,
+        .interception_dropped = interceptionDropped,
+        .web_socket = webSocket,
+    };
+
     /// The Observer the Browser's slot holds: the count's three calls, the
     /// cache's, and each call its listener has.
     pub fn observer(self: *FetchDispatch) Observer {
@@ -46,18 +75,10 @@ pub const FetchDispatch = struct {
             .bypass_cache = bypassCache,
         };
         const l = self.listener orelse return o;
-        if (l.redirect_received != null) o.redirect_received = redirectReceived;
-        if (l.bypass_service_worker != null) o.bypass_service_worker = bypassServiceWorker;
-        if (l.refuses_request != null) o.refuses_request = refusesRequest;
-        if (l.served_from_cache != null) o.served_from_cache = servedFromCache;
-        if (l.request_sent != null) o.request_sent = requestSent;
-        if (l.response_head_received != null) o.response_head_received = responseHeadReceived;
-        if (l.response_received != null) o.response_received = responseReceived;
-        if (l.data_received != null) o.data_received = dataReceived;
-        if (l.intercept_request != null) o.intercept_request = interceptRequest;
-        if (l.intercept_response != null) o.intercept_response = interceptResponse;
-        if (l.intercept_auth != null) o.intercept_auth = interceptAuth;
-        if (l.interception_dropped != null) o.interception_dropped = interceptionDropped;
+        inline for (@typeInfo(Observer).@"struct".field_names) |name| if (comptime !isOwn(name)) {
+            if (comptime @field(passed, name) == null) @compileError("FetchDispatch.passed has no " ++ name ++ ": the Browser's listener would never hear of it");
+            if (@field(l, name) != null) @field(o, name) = @field(passed, name);
+        };
         return o;
     }
 
@@ -78,9 +99,12 @@ pub const FetchDispatch = struct {
         return @ptrCast(@alignCast(context));
     }
 
+    // A CORS preflight is no request of the document's: the one that it is for
+    // is counted (Blink's fetcher never hears of it).
+
     fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
         const self = of(context);
-        self.idleness.requestStarted(request);
+        if (request.preflight_of == null) self.idleness.requestStarted(request);
         const l = self.listener orelse return 0;
         const call = l.will_send_request orelse return 0;
         return call(l.context, request);
@@ -89,13 +113,13 @@ pub const FetchDispatch = struct {
     fn loadingFinished(context: *anyopaque, request: *const InternalRequest, encoded_length: u64) void {
         const self = of(context);
         if (self.listener) |l| if (l.loading_finished) |call| call(l.context, request, encoded_length);
-        self.idleness.requestEnded(request);
+        if (request.preflight_of == null) self.idleness.requestEnded(request);
     }
 
     fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_text: []const u8, canceled: bool) void {
         const self = of(context);
         if (self.listener) |l| if (l.loading_failed) |call| call(l.context, request, error_text, canceled);
-        self.idleness.requestEnded(request);
+        if (request.preflight_of == null) self.idleness.requestEnded(request);
     }
 
     // Passed on as they are, but for the cache's.
@@ -126,6 +150,12 @@ pub const FetchDispatch = struct {
         return call(l.context, request);
     }
 
+    fn webSocket(context: *anyopaque, id: u64, global: *anyopaque, event: network.observer.WebSocketEvent) u64 {
+        const l = of(context).listener orelse return id;
+        const call = l.web_socket orelse return id;
+        return call(l.context, id, global, event);
+    }
+
     fn servedFromCache(context: *anyopaque, request: *const InternalRequest) void {
         const l = of(context).listener orelse return;
         const call = l.served_from_cache orelse return;
@@ -154,6 +184,12 @@ pub const FetchDispatch = struct {
         const l = of(context).listener orelse return;
         const call = l.data_received orelse return;
         call(l.context, request, bytes);
+    }
+
+    fn eventSourceMessage(context: *anyopaque, request: *const InternalRequest, message: *const network.observer.EventSourceMessage) void {
+        const l = of(context).listener orelse return;
+        const call = l.event_source_message orelse return;
+        call(l.context, request, message);
     }
 
     fn interceptRequest(context: *anyopaque, request: *const InternalRequest, network_request: *const network.NetworkRequest, interception: network.observer.Interception) bool {

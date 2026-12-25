@@ -129,7 +129,7 @@ pub fn elementOf(document: *Instance, point: Point, targets: platform.HitTargets
         // A frame's root is under its whole viewport.
         const hit = if (hits.len != 0) hits[0] else (if (found == null) null else interfaces.Document.get_documentElement(current) catch null) orelse return found;
         found = hit;
-        if (!isFrame(hit)) return hit;
+        if (!isFrame(hit)) return inImageMap(hit, at);
         const inner = focus.contentDocumentOf(hit) orelse return hit;
         const inside = intoContentBox(hit, .{ .x = at.x, .y = at.y }) orelse return hit;
         at = .{ .x = inside.x, .y = inside.y };
@@ -139,6 +139,19 @@ pub fn elementOf(document: *Instance, point: Point, targets: platform.HitTargets
         current = inner;
     }
     return found;
+}
+
+/// What is at `point` of the viewport of its document where `hit` is the topmost element: of an image with an image map the area that has
+/// the point, and any other element itself (HTML 4.8.14 "image maps": events are "first fired to the top-most shape covering the point ...,
+/// or to the image element itself, if there is no shape covering that point"; GitHub #1282).
+pub fn inImageMap(hit: *Instance, point: Point) *Instance {
+    if (!form_associated.isElementNamed(hit, "img")) return hit;
+    const user_input = @import("user_input.zig");
+    const map = user_input.imageMapOf(hit) orelse return hit;
+    // A shape is measured from the image itself, in the size that it has on the page.
+    const at = point.minus(contentBoxOrigin(hit) orelse return hit);
+    const box = layout_reads.contentBox(hit) orelse return hit;
+    return user_input.areaOf(map, .{ at.x, at.y }, .{ box.content.width, box.content.height }) orelse hit;
 }
 
 fn isFrame(element: *Instance) bool {

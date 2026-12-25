@@ -276,8 +276,10 @@ pub fn effectChanged(effect: *const model.Effect) void {
 pub fn targetMoves(effect: *const model.Effect) void {
     const target = effect.targetElement() orelse return;
     const node = bridge.getNodeBase(target) orelse return;
-    const document = node.getNodeDocument() orelse return;
-    update_the_rendering.boxesMayMove(document.registeredInstance() orelse return);
+    const document = (node.getNodeDocument() orelse return).registeredInstance() orelse return;
+    update_the_rendering.boxesMayMove(document);
+    // What it brings to a style: an image, a web font.
+    if (hooks.effectOf(effect.instance)) |own| @import("../style/animated_resources.zig").moved(document, own);
 }
 
 /// `animation` takes the next position in the global animation list: a CSS

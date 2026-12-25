@@ -445,7 +445,7 @@ pub fn installHooks() void {
     });
     // A hyperlink's or form's target that names no frame: the popups this
     // window keeps, or a new one (the rules for choosing a navigable).
-    @import("dom").auxiliary_navigables.installTopLevelChooser(.{ .choose = &chooseTopLevelTraversable });
+    @import("dom").auxiliary_navigables.installTopLevelChooser(.{ .choose = &chooseTopLevelTraversable, .open_for_user = &openTabForUser });
     // The user activation algorithms (src/html/user_activation.zig) keep a
     // window's activation timestamps here, on its Browser's clock.
     @import("dom").user_activation_state.install(.{ .get = &userActivationTimestamps, .set = &setUserActivationTimestamps, .now = &userActivationNow, .input_depth = &userInputDepth, .set_input_depth = &setUserInputDepth });
@@ -4532,7 +4532,7 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
             // exceptionsEnabled set to true."
             if (url_record) |u| {
                 if (found.integration) |integration| {
-                    integration.navigate(u, .{ .source_document = @ptrCast(source_document), .referrer_policy = referrer_policy });
+                    integration.navigate(u, .{ .source_document = @ptrCast(source_document), .referrer_policy = referrer_policy, .reason = .window_open });
                 } else {
                     const host_document = interfaces.Window.get_document(found.window) catch return null;
                     // A host has no integration. _self takes its existing
@@ -4582,7 +4582,7 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
     const is_popup = window_features.popup and !new_noopener;
     // Its first navigation goes to urlRecord (step 15.3: about:blank when
     // null), which the host hears with the traversable made (GitHub #535).
-    const created = try newTopLevelTraversable(instance, new_target, new_noopener, is_popup, this, url_record orelse "about:blank") orelse return null;
+    const created = try newTopLevelTraversable(instance, new_target, if (new_noopener) .noopener else .opener, is_popup, this, url_record orelse "about:blank") orelse return null;
     const integration = created.integration;
     // Step 15.2: "Set up browsing context features for targetNavigable's
     // active browsing context given tokenizedFeatures" - the window's
@@ -4609,6 +4609,23 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
         }
     }
 
+    // Not a spec step (GitHub #1245, [ruling cmds1-11]): a DevTools client that
+    // asks for it has every new tab first (waitForDebuggerOnStart), and open()
+    // returns once the client lets this one go, as in Chrome 160 - Playwright's
+    // and Puppeteer's scripts, functions and headers are for the opener's next
+    // line already. Its messages alone run meanwhile. A noopener window, which
+    // open() gives nobody, waits by itself.
+    if (!new_noopener) if (integration.browsing_context) |bc| if (html_core.navigation.observer.holds(bc.navigables, bc.id) != .none) {
+        // They may run script, which may take each of these away.
+        const used = [_]*runtime.Instance{ created.window, this, instance, source_document };
+        var generations: [used.len]u64 = undefined;
+        for (used, &generations) |one, *generation| generation.* = runtime.SlabAllocator.generationOf(one);
+        const list = bc.navigables.?;
+        const id = bc.id;
+        html_core.navigation.observer.waitWhileHeld(list, id, internal.browsing_context.getTop().id);
+        for (used, generations) |one, generation| if (runtime.SlabAllocator.generationOf(one) != generation) return null;
+        if (list.byId(id) != bc or bc.is_closed) return created.window;
+    };
     // Steps 15.3-15.5: navigate it, unless the URL is about:blank - the
     // initial document it already has. "Navigate" fetches in parallel and
     // commits in a later task, so open() returns the window before its page
@@ -4631,17 +4648,13 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
                 if (!@import("dom").history_traversal.isInstalled()) _ = get_history(created.window) catch {};
                 @import("dom").history_traversal.urlAndHistoryUpdate(created.window, u, null, .replace);
             }
-        } else integration.navigate(u, .{ .source_document = @ptrCast(source_document), .referrer_policy = referrer_policy, .has_transient_activation = source_activated });
+        } else integration.navigate(u, .{ .source_document = @ptrCast(source_document), .referrer_policy = referrer_policy, .has_transient_activation = source_activated, .reason = .window_open });
     }
     // The document that it stays at completes its load before open() returns,
-    // as a frame's does (Document's lifecycleLoadInitialAboutBlank, the
-    // stated deviation). A host's script may listen, and close the window.
+    // as a frame's does. A host's script may listen, and close the window.
     if (stays) {
         const generation = runtime.SlabAllocator.generationOf(created.window);
-        const document_lifecycle = @import("dom").document_lifecycle;
-        if (interfaces.Window.get_document(created.window)) |document| {
-            if (document_lifecycle.loadInitialAboutBlank(document)) document_lifecycle.showInitialAboutBlank(document);
-        } else |_| {}
+        @import("dom").auxiliary_navigables.stay(integration);
         if (runtime.SlabAllocator.generationOf(created.window) != generation) return null;
     }
 
@@ -4700,17 +4713,18 @@ fn popupByName(window: *runtime.Instance, name: []const u8) ?NamedPopup {
 
 /// "The rules for choosing a navigable" step 8 for `window`'s navigable (the
 /// currentNavigable): "creating a new top-level traversable" - given
-/// `window`'s browsing context as the opener, or given null with noopener -
+/// `window`'s browsing context as the opener, or given null but for `.opener` -
 /// its target name `target` unless that is "_blank", showing its initial
 /// about:blank document. The popup is its Browser's (dom.auxiliary_navigables
 /// .Popups), never `window`'s: nothing about the opener's lifetime ends it.
 /// The machinery is HTMLIFrameElement's (dom.auxiliary_navigables).
 /// `first_url` is where its first navigation goes, for the navigation
 /// observer (dom.auxiliary_navigables.create). Null when none can be made.
-fn newTopLevelTraversable(window: *runtime.Instance, target: []const u8, noopener: bool, is_popup: bool, current_window: *runtime.Instance, first_url: []const u8) error{OutOfMemory}!?struct { integration: *html_core.IFrameIntegration, window: *runtime.Instance } {
+fn newTopLevelTraversable(window: *runtime.Instance, target: []const u8, opening: @import("dom").auxiliary_navigables.Opening, is_popup: bool, current_window: *runtime.Instance, first_url: []const u8) error{OutOfMemory}!?struct { integration: *html_core.IFrameIntegration, window: *runtime.Instance } {
     const internal = getInternal(window) orelse return null;
     const allocator = internal.allocator;
     const auxiliary_navigables = @import("dom").auxiliary_navigables;
+    const noopener = opening != .opener;
     // Step 3's sandboxingFlagSet: the current navigable's active document's.
     // Step 9: "If sandboxingFlagSet's sandbox propagates to auxiliary
     // browsing contexts flag is set, then all the flags that are set in
@@ -4732,7 +4746,7 @@ fn newTopLevelTraversable(window: *runtime.Instance, target: []const u8, noopene
     // creator (step 8.7: "given null"): a new policy container - but its
     // opener's origin still (HTMLIFrameElement.createAuxiliaryNavigable says
     // why).
-    const created = auxiliary_navigables.create(allocator, @ptrCast(internal.browsing_context), is_popup, popup_flags, noopener, first_url) orelse return null;
+    const created = auxiliary_navigables.create(allocator, @ptrCast(internal.browsing_context), is_popup, popup_flags, opening, first_url) orelse return null;
     const integration: *html_core.IFrameIntegration = @ptrCast(@alignCast(created.integration));
     const scope = window.ctx.browserScope() orelse {
         integration.deinit();
@@ -4859,7 +4873,14 @@ fn chooseTopLevelTraversable(current_window: *runtime.Instance, target: []const 
     // no features; its user gesture is the window's transient activation.
     notifyWindowOpen(current_window, url, if (coop_noopener) "_blank" else target, .{}, false, noopener or coop_noopener, @import("html").user_activation.hasTransientActivation(current_window));
     if (sandboxingFlagsOfWindow(current_window).auxiliary_navigation) return null;
-    const created = (newTopLevelTraversable(current_window, if (coop_noopener) "_blank" else target, noopener or coop_noopener, false, current_window, url) catch null) orelse return null;
+    const created = (newTopLevelTraversable(current_window, if (coop_noopener) "_blank" else target, if (noopener or coop_noopener) .noopener else .opener, false, current_window, url) catch null) orelse return null;
+    return .{ .integration = @ptrCast(created.integration), .window = created.window };
+}
+
+/// dom.auxiliary_navigables `openForUser`.
+fn openTabForUser(window: *runtime.Instance, url: []const u8) ?@import("dom").auxiliary_navigables.Chosen {
+    if (sandboxingFlagsOfWindow(window).auxiliary_navigation) return null;
+    const created = (newTopLevelTraversable(window, "_blank", .user, false, window, url) catch null) orelse return null;
     return .{ .integration = @ptrCast(created.integration), .window = created.window };
 }
 

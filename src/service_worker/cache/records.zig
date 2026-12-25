@@ -66,8 +66,11 @@ pub const StoredResponse = struct {
     status_message: []u8 = &.{},
     headers: []Header = &.{},
     cors_exposed: [][]u8 = &.{},
-    /// Its body's bytes, or null for a null body.
+    /// Its body's bytes, or null: for a null body, and for one that was not
+    /// asked for (`body_unread`).
     body: ?[]u8 = null,
+    /// It has a body, which is in the store and not in `body`.
+    body_unread: bool = false,
     range_requested: bool = false,
     request_includes_credentials: bool = true,
     /// Its timing allow passed flag (Chromium's cache_storage.proto keeps
@@ -120,8 +123,11 @@ pub const StoredResponse = struct {
 pub const Entry = struct {
     request: StoredRequest,
     response: StoredResponse,
+    /// The name of the cache that it was found in, where that is known. OWNED.
+    cache_name: []u8 = &.{},
 
     pub fn deinit(self: *Entry, allocator: Allocator) void {
+        allocator.free(self.cache_name);
         self.request.deinit(allocator);
         self.response.deinit(allocator);
     }
@@ -204,11 +210,13 @@ fn cloneStrings(allocator: Allocator, strings: []const []u8) Allocator.Error![][
 
 /// 2: the response's timing allow passed flag follows its
 /// request-includes-credentials flag. A version 1 record reads it as unset.
-const format_version: u8 = 2;
+/// 3: the body's bytes are not in the record, which says only that there are
+/// some: they have a key of their own (store.zig).
+const format_version: u8 = 3;
 
 pub const DecodeError = error{ OutOfMemory, Corrupt };
 
-/// `entry` as bytes. OWNED.
+/// `entry` as bytes, without its body's. OWNED.
 pub fn encode(allocator: Allocator, entry: *const Entry) Allocator.Error![]u8 {
     var w: Writer = .{ .allocator = allocator };
     errdefer w.out.deinit(allocator);
@@ -235,19 +243,22 @@ pub fn encode(allocator: Allocator, entry: *const Entry) Allocator.Error![]u8 {
     try w.string(s.status_message);
     try w.headers(s.headers);
     try w.strings(s.cors_exposed);
-    try w.byte(@intFromBool(s.body != null));
-    try w.string(s.body orelse "");
+    try w.byte(@intFromBool(s.body != null or s.body_unread));
     try w.byte(@intFromBool(s.range_requested));
     try w.byte(@intFromBool(s.request_includes_credentials));
     try w.byte(@intFromBool(s.timing_allow_passed));
     return w.out.toOwnedSlice(allocator);
 }
 
-/// The entry `bytes` hold. OWNED.
-pub fn decode(allocator: Allocator, bytes: []const u8) DecodeError!Entry {
+/// Of a record of version 1 or 2, which holds the body: whether to read it.
+pub const InlineBody = enum { read, leave };
+
+/// The entry `bytes` hold: with its body where they hold that and it is asked
+/// for, else with `body_unread`. OWNED.
+pub fn decode(allocator: Allocator, bytes: []const u8, inline_body: InlineBody) DecodeError!Entry {
     var r: Reader = .{ .allocator = allocator, .bytes = bytes };
     const version = try r.byte();
-    if (version != 1 and version != format_version) return error.Corrupt;
+    if (version == 0 or version > format_version) return error.Corrupt;
     var request: StoredRequest = .{ .url = &.{}, .method = &.{} };
     errdefer request.deinit(allocator);
     request.url = try r.string();
@@ -272,9 +283,14 @@ pub fn decode(allocator: Allocator, bytes: []const u8) DecodeError!Entry {
     response.status_message = try r.string();
     response.headers = try r.headers();
     response.cors_exposed = try r.strings();
-    const has_body = try r.byte() != 0;
-    const body = try r.string();
-    if (has_body) response.body = body else allocator.free(body);
+    response.body_unread = try r.byte() != 0;
+    if (version < 3) {
+        const body = try r.take(try r.int(u32));
+        if (response.body_unread and inline_body == .read) {
+            response.body = try allocator.dupe(u8, body);
+            response.body_unread = false;
+        }
+    }
     response.range_requested = try r.byte() != 0;
     response.request_includes_credentials = try r.byte() != 0;
     if (version >= 2) response.timing_allow_passed = try r.byte() != 0;

@@ -1628,8 +1628,9 @@ test "a language is written in Chinese or Japanese by its script, or by its own"
 /// child of a Document in design mode; otherwise it is editable only through
 /// its parent element (HTML 6.8.1: the attribute missing is the inherit
 /// state), so the two :read-write answers are one and it is no root. A child of
-/// a text control (input and textarea have a :read-write rule of their own),
-/// and one of a Document or a shadow root, takes the full test.
+/// a shadow root has none: it is editable by its own attribute alone
+/// (`editingRoot`). A child of a text control (input and textarea have a
+/// :read-write rule of their own), and one of a Document, takes the full test.
 /// Debug builds take it anyway where the shortcut answered, and panic if the
 /// two differ. Every element whose style a layout reads is asked, so the
 /// shortcut reads its node and its parent's, no hook and no string but the two
@@ -1649,8 +1650,9 @@ fn lineIfEmpty(source: *Source, element: *runtime.Instance, node: *NodeBase, dat
 fn cannotBeEditingRoot(node: *const NodeBase, data: element_data.View) bool {
     if (element_data.mayHaveNamed(node, &editable_attribute)) return false;
     if (isTextControl(data)) return false;
+    const above = node.parent_node orelse return false;
     // Null for a parent that is no element.
-    const parent = element_data.ofNode(node.parent_node orelse return false) orelse return false;
+    const parent = element_data.ofNode(above) orelse return retarget.isShadowRoot(above);
     return !isTextControl(parent);
 }
 
@@ -1661,13 +1663,16 @@ fn isTextControl(data: element_data.View) bool {
     return std.mem.eql(u8, local, "input") or std.mem.eql(u8, local, "textarea");
 }
 
-/// The full test: `element` matches :read-write and its parent element - its
-/// host, for a child of a shadow root - does not.
+/// The full test: `element` matches :read-write and its parent element does
+/// not. A child of a shadow root has no parent element: Chrome 160 and Firefox
+/// 162 make nothing in a shadow tree editable for its host's sake, and give an
+/// editable element there a line of its own under an editable host as well
+/// (GitHub #1261).
 fn editingRoot(element: *runtime.Instance) bool {
     if (!html_pseudo_classes.matches(element, .read_write)) return false;
     const above = (bridge.getNodeBase(element) orelse return true).parent_node orelse return true;
-    const parent = (if (retarget.isShadowRoot(above)) retarget.hostOf(above) else above) orelse return true;
-    return !html_pseudo_classes.matches(a11y.instance(parent) orelse return true, .read_write);
+    if (retarget.isShadowRoot(above)) return true;
+    return !html_pseudo_classes.matches(a11y.instance(above) orelse return true, .read_write);
 }
 
 /// An image's natural size, where it is usable; none otherwise. No picture is
@@ -1835,7 +1840,9 @@ fn pulledFrom(source: *const Source, engine: ?*style_engine.StyleEngine, sheets:
         mix = combine(mix, e.slotVersion());
     }
     const navigables = browser_state.existingNavigablesIn(source.scope);
-    return combine(mix, if (navigables) |n| n.layout_inputs else 0);
+    // Not for a Window that has become active: the page that an advertisement's frame came to was laid out whole, and again for each document that the frame
+    // loaded (GitHub #1319).
+    return combine(mix, if (navigables) |n| n.layout_inputs -% n.active_windows else 0);
 }
 
 /// The tab `document`'s realm is of (0: none), as html.platform_state.tabOf.
