@@ -229,7 +229,11 @@ fn mayBeCanceled(target: *Instance, comptime event_type: []const u8) bool {
     const holds_up = comptime for ([_][]const u8{ "touchstart", "touchmove", "wheel" }) |name| {
         if (std.mem.eql(u8, name, event_type)) break true;
     } else false;
-    return !holds_up or dom.event_path.mayBeCanceled(target, dom.event_listener_types.known(event_type));
+    if (!holds_up) return true;
+    const known = dom.event_listener_types.known;
+    // A listener of `mousewheel` hears a wheel too (dom.event_dispatch.legacyEventType).
+    return dom.event_path.mayBeCanceled(target, known(event_type)) or
+        (comptime std.mem.eql(u8, event_type, "wheel")) and dom.event_path.mayBeCanceled(target, known("mousewheel"));
 }
 
 const Flags = struct { bubbles: bool, cancelable: bool, composed: bool };
