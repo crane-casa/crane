@@ -7847,7 +7847,6 @@ fn isParsableUrl(allocator: std.mem.Allocator, url: []const u8) bool {
 /// markup (owned); anything else - or a throw - is null.
 fn evaluateJavascriptUrl(integration: *IFrameIntegration, url: []const u8) ?[]u8 {
     const allocator = integration.allocator;
-    const realm = navigableContext(integration) orelse return null;
     // Step 4's settings is "targetNavigable's active document's relevant
     // settings object", and step 7 creates the classic script with it:
     // "create a classic script" step 2, "if scripting is disabled for
@@ -7858,6 +7857,12 @@ fn evaluateJavascriptUrl(integration: *IFrameIntegration, url: []const u8) ?[]u8
     if (activeDocumentOf(integration)) |active| {
         if (dom_module.document_scripts.scriptsSandboxed(active) or runtime.TabScope.scriptingDisabled(active.ctx)) return null;
     }
+    // Script reaches a frame that may show its first about:blank still: a host
+    // hears of its context, and has its own scripts run there, before this one
+    // (GitHub #1349; Blink makes the context then).
+    if (integration.browsing_context) |bc| bc.touchedByScript();
+    if (integration.state == .discarded) return null;
+    const realm = navigableContext(integration) orelse return null;
     // Steps 1-3: strip the scheme, percent-decode.
     const encoded = url["javascript:".len..];
     const source = percentDecode(allocator, encoded) catch return null;
