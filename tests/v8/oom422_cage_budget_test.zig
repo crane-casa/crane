@@ -482,6 +482,31 @@ test "a young generation grows into the room that the agent's old one was promis
     try onThread(youngOutOfOwnRoom);
 }
 
+fn youngOutOfLittleRoom() !void {
+    const before = crane_test_cage_budget_granted();
+    const previous = crane_test_set_cage_budget_capacity(before + 200 * mb);
+    defer _ = crane_test_set_cage_budget_capacity(previous);
+    var agent: Agent = undefined;
+    try agent.init();
+    defer agent.deinit();
+    // More than half of what its old generation has, so twice the heap leaves nothing, and there is nothing beside what it has.
+    var buffer: [256]u8 = undefined;
+    try agent.expect("filled", try fillScript(&buffer, 60));
+    engine.requestGarbageCollection(agent.agent);
+    const held = crane_test_cage_budget_granted();
+    try std.testing.expect(held - before <= 110 * mb);
+    _ = crane_test_set_cage_budget_capacity(held);
+    // About 2 MB that survive: one step of the young generation.
+    try agent.expect("60000", "globalThis.kept = []; for (let i = 0; i < 30000; i++) { const n = kept.length; kept.push('k' + n, () => n); } String(kept.length)");
+    try std.testing.expect(v8.ffi.v8_Isolate_YoungSemispace(@ptrCast(@alignCast(agent.agent))) >= 3 * mb / 2);
+    try std.testing.expectEqual(held, crane_test_cage_budget_granted());
+    try std.testing.expectEqual(@as(u32, 0), agent.heard.limit_calls.load(.monotonic));
+}
+
+test "a young generation grows although its agent's old one uses more than half of its room, and nobody has to give or to wait (GitHub #1243)" {
+    try onThread(youngOutOfLittleRoom);
+}
+
 /// An idle Browser's loop, until `all` agents are done: it answers a nudge with a collection.
 fn idleUntil(agent: *Agent, done: *const std.atomic.Value(u32), all: u32) void {
     var answered = crane_test_cage_budget_nudges();
