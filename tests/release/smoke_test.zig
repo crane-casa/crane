@@ -112,25 +112,26 @@ const linux_arm64 =
 const macos_arm64 =
     \\Crane crashed unexpectedly!
     \\Stack trace:
-    \\/w/tools/crane.zig:821:5: 0x10613c893 in crashInConsole (crane-nightly)
-    \\/w/src/webidl/impls/console.zig:139:23: 0x105d1e69b in call_log (crane-nightly)
-    \\???:?:?: 0x108c076eb in _Builtins_CallApiCallbackGeneric (/w/zig-out/bin/crane-nightly)
-    \\???:?:?: 0x108c0614f in _Builtins_InterpreterEntryTrampoline (/w/zig-out/bin/crane-nightly)
-    \\???:?:?: 0x108c05d43 in _Builtins_JSEntryTrampoline (/w/zig-out/bin/crane-nightly)
-    \\???:?:?: 0x108c05a3b in _Builtins_JSEntry (/w/zig-out/bin/crane-nightly)
-    \\???:?:?: 0x107a9dbe3 in __ZN2v88internal12_GLOBAL__N_16InvokeEPNS0_7IsolateERKNS1_12InvokeParamsE.llvm.1791973206908092154 (/w/zig-out/bin/crane-nightly)
-    \\src/runtime/engines/v8/v8_wrapper.cpp:1697:52: 0x108c1a993 in v8_Script_Run_Safe (src/runtime/engines/v8/v8_wrapper.cpp)
-    \\/w/src/runtime/engines/v8/protocol_scripts.zig:317:48: 0x104f1f7ff in evaluate (crane-nightly)
-    \\/w/src/html/script_execution.zig:1462:27: 0x104f1f213 in runClassicScript (crane-nightly)
-    \\/w/src/browser/Browser.zig:1398:46: 0x104a7ad2b in spinEventLoopUntil (crane-nightly)
-    \\/w/tools/crane.zig:956:34: 0x104a8d0b7 in main (crane-nightly)
-    \\/z/lib/zig/std/start.zig:827:30: 0x104a90e33 in callMain (crane-nightly)
-    \\???:?:?: 0x187040f8f in start (/usr/lib/dyld)
+    \\/w/tools/crane.zig:821:5: 0x10395c893 in crashInConsole (crane-nightly)
+    \\/w/src/webidl/impls/console.zig:139:23: 0x10353e69b in call_log (crane-nightly)
+    \\???:?:?: 0x1051c1d17 in __ZN2v88internal8Builtins17InvokeApiFunctionEPNS0_7IsolateEbNS0_12DirectHandleINS0_20FunctionTemplateInfoEEENS4_INS0_6ObjectEEENS_4base6VectorIKS8_EENS4_INS0_10HeapObjectEEE (/w/bin/crane-nightly)
+    \\???:?:?: 0x1051eab1f in __ZN2v88internal21Builtin_JsonStringifyEiPmPNS0_7IsolateE (/w/bin/crane-nightly)
+    \\???:?:?: 0x10642b42b in _Builtins_CEntry_Return1_ArgvOnStack_BuiltinExit (/w/bin/crane-nightly)
+    \\???:?:?: 0x10642614f in _Builtins_InterpreterEntryTrampoline (/w/bin/crane-nightly)
+    \\???:?:?: 0x106425a3b in _Builtins_JSEntry (/w/bin/crane-nightly)
+    \\???:?:?: 0x1052bdbe3 in __ZN2v88internal12_GLOBAL__N_16InvokeEPNS0_7IsolateERKNS1_12InvokeParamsE.llvm.1791973206908092154 (/w/bin/crane-nightly)
+    \\src/runtime/engines/v8/v8_wrapper.cpp:1697:52: 0x10643a993 in v8_Script_Run_Safe (src/runtime/engines/v8/v8_wrapper.cpp)
+    \\/w/src/runtime/engines/v8/protocol_scripts.zig:317:48: 0x10273f7ff in evaluate (crane-nightly)
+    \\/w/src/html/script_execution.zig:1462:27: 0x10273f213 in runClassicScript (crane-nightly)
+    \\/w/src/browser/Browser.zig:1398:46: 0x1022920a3 in spinEventLoopUntil (crane-nightly)
+    \\/w/tools/crane.zig:956:34: 0x1022ae4bf in main (crane-nightly)
+    \\/z/lib/zig/std/start.zig:827:30: 0x1022b234b in callMain (crane-nightly)
+    \\???:?:?: 0x1953b0f8f in start (/usr/lib/dyld)
     \\
 ;
-/// The same program with V8's archive for arm64 Macs in which its functions
-/// have no unwind entry (GitHub #51, build 2, never published): the walk
-/// takes them all for zlib's adler32, and stands still in the first.
+/// V8's archive for arm64 Macs in which its functions have no unwind entry
+/// (GitHub #51, build 2, never published): the walk takes them all for zlib's
+/// adler32, and stands still in the first.
 const no_unwind_entries =
     \\Crane crashed unexpectedly!
     \\Stack trace:
@@ -139,6 +140,18 @@ const no_unwind_entries =
     \\???:?:?: 0x103439d17 in __ZN2v88internal8Builtins17InvokeApiFunctionEPNS0_7IsolateEbNS0_12DirectHandleINS0_20FunctionTemplateInfoEEENS4_INS0_6ObjectEEENS_4base6VectorIKS8_EENS4_INS0_10HeapObjectEEE (/w/bin/crane-nightly)
     \\(the frame above 1018 more times)
     \\(the walk ended here, after 1024 frames: there may be more)
+    \\
+;
+
+/// The program for x86-64 Linux as it was packed for two nights, its debug file
+/// beside it (GitHub #1213): what this check found the first time it ran there.
+const no_names =
+    \\Crane crashed unexpectedly!
+    \\Stack trace:
+    \\???:?:?: 0x6fb92f7 in ??? (???)
+    \\???:?:?: 0x5d3f6d7 in ??? (???)
+    \\???:?:?: 0x5ca1944 in ??? (???)
+    \\???:?:?: 0x7e0dacc2a600 in ??? (/usr/lib/x86_64-linux-gnu/libc.so.6)
     \\
 ;
 
@@ -157,8 +170,9 @@ test "a trace from below a page's script is whole when it goes through the engin
         .{ linux_arm64, null },
         .{ macos_arm64, null },
         .{ no_unwind_entries, .repeats },
+        .{ no_names, .not_from_crane },
         // The walk stopped in the engine's own code, or in Crane's below it.
-        .{ macos_arm64[0..std.mem.indexOf(u8, macos_arm64, "???:?:?: 0x108c076eb").?], .not_through_the_engine },
+        .{ macos_arm64[0..std.mem.indexOf(u8, macos_arm64, "???:?:?: 0x1051eab1f").?], .not_through_the_engine },
         .{ linux_arm64[0..std.mem.indexOf(u8, linux_arm64, "???:?:?: 0x2dc13d3").?], .not_through_the_engine },
         .{ comptime cutOut(linux_arm64, "/w/tools/crane.zig:956", "/z/lib"), .not_to_main },
         // `main` above the engine is another trace's: the order counts.
