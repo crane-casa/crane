@@ -279,7 +279,12 @@ pub fn removed(content: *Content) void {
     advanceProcessing(content);
     terminateFetch(content);
     destroyNavigable(content);
-    setRepresents(content, if (content.kind == .object) .fallback else .nothing);
+    // An object whose steps have not run yet represents nothing still: the
+    // parser of a fragment has made it in a document of its own, and whoever
+    // sets innerHTML and reads it there finds no contents of it yet (GitHub
+    // #1411).
+    const undecided = content.kind == .object and content.represents == .nothing;
+    setRepresents(content, if (content.kind == .object and !undecided) .fallback else .nothing);
 }
 
 /// Set what the element represents. An object's layout box follows it - a
