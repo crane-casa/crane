@@ -744,8 +744,9 @@ test "the cache's pool of records gives its memory back once a burst of wrappers
     try page.run(try std.fmt.bufPrint(&source, "globalThis.keep = []; for (let i = 0; i < {d}; i++) keep.push(new URLSearchParams('a=b')); 0", .{n}));
     const grown = try page.counter("wrapper_cache_pool_bytes");
     try page.run("globalThis.keep = null; 0");
-    page.fullGC();
-    page.fullGC();
+    // (The loop may still be in the hands of V8's compiler, on another thread, which holds the array that it compiles for:
+    // two of `fullGC`'s then left all of it, in one run of six on macOS.)
+    page.collectAll();
     const after = try page.counter("wrapper_cache_pool_bytes");
     std.debug.print("the pool: {d} B before, {d} B with {d} kept wrappers, {d} B after their collection\n", .{ before, grown, n, after });
     try testing.expect(grown >= before + n * 40);
@@ -769,8 +770,7 @@ test "a burst of wrappers leaves a main world's realm no table, and the wrappers
     try testing.expect(cache.size() >= n);
     try testing.expectEqual(@as(u32, 0), cache.world_records.map.capacity());
     try page.run("globalThis.keep = null; 0");
-    page.fullGC();
-    page.fullGC();
+    page.collectAll();
     try testing.expect(cache.size() < 64);
     try testing.expectEqual(@as(u32, 0), cache.world_records.map.capacity());
     // The wrappers that stayed are the same objects, found by the same records.
