@@ -319,11 +319,11 @@ pub const Dependencies = struct {
 /// other element has the bit its flat-tree parent has (Blink StyleAdjuster:
 /// InBaseAppearance is inherited, and cleared only on an element that itself
 /// supports base appearance - the nested select of a base select).
-pub const AppearanceSupport = enum { none, select, picker };
+/// A select is one of two kinds, a drop-down box or a list box.
+pub const AppearanceSupport = enum { none, drop_down, list_box, picker };
 
 const Candidate = struct {
     decl: *const Declaration,
-    priority: u128,
     /// Borrowed from the caller's stable Matched slice. Candidates never
     /// escape the synchronous cascade or enter an owned computed value.
     source: *const Source,
@@ -617,39 +617,69 @@ fn overlaySettable(origin: Origin, important: bool) bool {
 /// keeps the slice and declaration blocks immutable until cascade returns.
 /// Like Blink's MatchResult/CascadeMap, candidates refer back to their
 /// matched declarations rather than duplicating all source data per property.
-/// A declaration of a longhand outside `applies` is not a candidate.
+/// The strongest first. A declaration of a longhand outside `applies` is not a
+/// candidate.
 pub fn collectCandidates(allocator: Allocator, matched: []const Matched, applies: ?*const LonghandSet) Allocator.Error!std.ArrayList(Candidate) {
-    var candidates: std.ArrayList(Candidate) = .empty;
-    errdefer candidates.deinit(allocator);
-    for (matched) |*m| {
+    // The declarations of a block that are important, and those that are not, have
+    // one place each in the cascade's order: those are put in order, a handful, and
+    // not the declarations.
+    var room = owned_room.unfilled([32]Side);
+    const levels = if (matched.len <= room.len / 2) &room else try allocator.alloc(Side, matched.len * 2);
+    defer if (levels.ptr != &room) allocator.free(levels);
+    var count: usize = 0;
+    var declarations: usize = 0;
+    // The last first: what a rule's match appends later is rarely weaker.
+    var i = matched.len;
+    while (i > 0) {
+        i -= 1;
+        const m = &matched[i];
         invariant.assert(@intFromPtr(&m.source) >= @intFromPtr(matched.ptr), @src());
         invariant.assert(@intFromPtr(&m.source) + @sizeOf(Source) <= @intFromPtr(matched.ptr) + matched.len * @sizeOf(Matched), @src());
+        var held: [2]usize = .{ 0, 0 };
         var it = m.block.typed();
-        while (it.next()) |d| {
+        while (it.next()) |d| held[@intFromBool(d.important)] += 1;
+        for ([_]bool{ true, false }, [_]usize{ held[1], held[0] }) |important, number| if (number != 0) {
+            const level: Side = .{ .priority = priority(m.source, important), .matched = m, .important = important };
+            var at = count;
+            while (at > 0 and level.isBefore(&levels[at - 1])) : (at -= 1) levels[at] = levels[at - 1];
+            levels[at] = level;
+            count += 1;
+            declarations += number;
+        };
+    }
+    var candidates: std.ArrayList(Candidate) = try .initCapacity(allocator, declarations);
+    for (levels[0..count]) |*level| {
+        const m = level.matched;
+        const entries = m.block.entries.items;
+        // Cascade 5 §6.1: the last declaration wins, including two
+        // declarations in one block that map to the same physical slot.
+        var at = entries.len;
+        while (at > 0) {
+            at -= 1;
+            const d = if (entries[at] == .typed) &entries[at].typed else continue;
+            if (d.important != level.important) continue;
             if (applies) |set| if (!set.contains(d.longhand)) continue;
             if (d.longhand == .overlay and !overlaySettable(m.source.origin, d.important)) continue;
-            try candidates.append(allocator, .{
-                .decl = d,
-                .priority = priority(m.source, d.important),
-                .source = &m.source,
-            });
+            candidates.appendAssumeCapacity(.{ .decl = d, .source = &m.source });
         }
     }
-    // Both pointers identify ordered positions in stable contiguous slices:
-    // Source in Matched, and Declaration in its block's Entry array (typed()
-    // iterates forwards). They give the original insertion order without an
-    // extra field, keeping Candidate at 32 bytes. No address escapes cascade.
-    sorting.unstable(Candidate, candidates.items, {}, struct {
-        fn lessThan(_: void, a: Candidate, b: Candidate) bool {
-            // Cascade 5 §6.1: the last declaration wins, including two
-            // declarations in one block that map to the same physical slot.
-            if (a.priority != b.priority) return a.priority > b.priority;
-            if (a.source != b.source) return @intFromPtr(a.source) > @intFromPtr(b.source);
-            return @intFromPtr(a.decl) > @intFromPtr(b.decl);
-        }
-    }.lessThan);
     return candidates;
 }
+
+/// The declarations of one importance in one matched block (`collectCandidates`).
+const Side = struct {
+    priority: u128,
+    matched: *const Matched,
+    important: bool,
+
+    /// Both pointers identify ordered positions in a stable contiguous slice:
+    /// of two blocks in one place, the one matched later wins. No address
+    /// escapes the cascade.
+    fn isBefore(self: *const Side, other: *const Side) bool {
+        if (self.priority != other.priority) return self.priority > other.priority;
+        return @intFromPtr(self.matched) > @intFromPtr(other.matched);
+    }
+};
 
 /// A custom property declaration that applies to the element (CSS
 /// Variables 1 §2: "Custom properties are ordinary properties ... resolved
@@ -693,7 +723,7 @@ fn collectCustomCandidates(allocator: Allocator, matched: []const Matched) Alloc
 /// Cascade 5 §§6–7.3: a property owns a priority-ordered fallback chain.
 /// Like Blink's CascadeMap and WebKit's PropertyCascade, lookup starts at
 /// that property's head. Candidate order and borrowed Source identity stay
-/// unchanged; the separate links keep Candidate at 32 bytes.
+/// unchanged; the separate links keep Candidate at 16 bytes.
 pub const CandidateIndex = struct {
     /// A candidate's position. Written over the whole at every cascade.
     pub const At = u32;
@@ -1087,6 +1117,37 @@ pub fn defaultPathFor(l: Longhand, initial: Value) DefaultPath {
         else => .compute,
     };
 }
+
+/// The longhands that a value of a kind comes out of as it is declared: all but
+/// those that `computeValue` does something for. Debug builds compute every value
+/// taken so as well.
+const takes = struct {
+    const keyword = without(&(measured ++ [_]Longhand{
+        .text_orientation,      ._webkit_box_orient,     .overflow_x,                .overflow_y,                .content,
+        .writing_mode,          .letter_spacing,         .word_spacing,              .baseline_shift,            .text_align,
+        .text_align_last,       .quotes,                 .math_depth,                ._webkit_text_stroke_width, .fill,
+        .stroke,                .appearance,             .color_scheme,              .line_height,               .text_size_adjust,
+        .corner_top_left_shape, .corner_top_right_shape, .corner_bottom_right_shape, .corner_bottom_left_shape,
+    }));
+    const length = without(&(measured ++ [_]Longhand{.line_height}));
+    const number = without(&(measured ++ [_]Longhand{
+        .opacity,                .shape_image_threshold,     .fill_opacity,             .stroke_opacity, .stop_opacity, .flood_opacity,
+        .stroke_width,           .stroke_dashoffset,         .stroke_dasharray,         .math_depth,     .line_height,  .corner_top_left_shape,
+        .corner_top_right_shape, .corner_bottom_right_shape, .corner_bottom_left_shape,
+    }));
+    /// Snapped to a pixel, or measured by the font or the parent.
+    const measured = [_]Longhand{
+        .border_top_width, .border_right_width, .border_bottom_width, .border_left_width, .outline_width, .column_rule_width, .row_rule_width,
+        .zoom,             .font_size,          .font_weight,         .font_width,
+    };
+
+    fn without(comptime some: []const Longhand) LonghandSet {
+        @setEvalBranchQuota(100_000);
+        var set = logical_longhands.complement();
+        for (some) |l| set.remove(l);
+        return set;
+    }
+};
 
 /// The longhands Builder.run computes after the high-priority prefix: every
 /// physical one that is not high-priority.
@@ -2182,7 +2243,7 @@ const Builder = struct {
         const inherited = if (self.ctx.parent) |p| p.flags.in_base_appearance else false;
         return switch (self.ctx.appearance_support) {
             .none => inherited,
-            .select => self.style.keyword(.appearance) == .base_select,
+            .drop_down, .list_box => self.style.keyword(.appearance) == .base_select,
             .picker => inherited and self.style.keyword(.appearance) == .base_select,
         };
     }
@@ -2521,7 +2582,7 @@ const Builder = struct {
     /// `declaration`, the one of `l` that wins, computed and stored. False where
     /// the next one would win: it says so, or the element has not what it asks for.
     fn storeAlone(self: *Builder, l: Longhand, declaration: *const Declaration, source: *const Source) Allocator.Error!bool {
-        const resolved_here = try self.resolvePending(.{ .decl = declaration, .priority = 0, .source = source }, l);
+        const resolved_here = try self.resolvePending(.{ .decl = declaration, .source = source }, l);
         const assigned = resolved_here.assigned;
         if (resolved_here.unavailable or self.lacksInput(l, assigned) or rollsBack(assigned)) return false;
         var note: @import("math_values.zig").UnavailableNote = .{};
@@ -2696,7 +2757,53 @@ const Builder = struct {
     }
 
     /// Compute `l` and store it (holding its own reference).
-    fn computeAndStore(self: *Builder, l: Longhand) Allocator.Error!Value {
+    inline fn computeAndStore(self: *Builder, l: Longhand) Allocator.Error!Value {
+        const plain = self.plainValue(l) orelse return self.computeAny(l);
+        if (builtin.mode == .debug) {
+            const computed = try self.computeAny(l);
+            if (!computed_mod.identical(computed, plain)) std.debug.panic("{s} is taken as it is declared, {any}, and comes out as {any}", .{ l.name(), plain, computed });
+        }
+        try self.style.set(l, plain);
+        return plain;
+    }
+
+    /// The computed value of `l` where that is seen from the declaration that wins:
+    /// a keyword, a length in pixels, a number or a color in numbers, of a longhand
+    /// that takes it as it is (`takes`). Or the parent's, which the style has
+    /// already, of an inherited one that nothing declares. Nearly every value is one
+    /// of these, and none holds a reference.
+    ///
+    /// Blink has the longhands' Apply functions, one for each, and WebKit
+    /// StyleBuilderGenerated's: a keyword's is a store. Here one function computes
+    /// every value, by a chain of questions about its kind.
+    inline fn plainValue(self: *const Builder, l: Longhand) ?Value {
+        const at = self.index.heads[@backingInt(l)];
+        if (at == CandidateIndex.none) {
+            if (!l.inherited() or self.ctx.parent == null or self.ctx.highlight or self.style.flags.forced_colors_active) return null;
+            const inherited = self.style.get(l);
+            return switch (inherited) {
+                .keyword, .length, .number, .integer => inherited,
+                .color => |c| if (c == .rgba) inherited else null,
+                else => null,
+            };
+        }
+        const declared = &self.candidates[at].decl.value;
+        if (declared.* != .value) return null;
+        const v = declared.value;
+        return switch (v) {
+            .keyword => if (takes.keyword.contains(l)) v else null,
+            .length => |len| if ((len.unit == .px or len.unit == .percent) and takes.length.contains(l)) v else null,
+            .number, .integer => if (takes.number.contains(l)) v else null,
+            .color => |c| if (l == .color or l == .fill or l == .stroke) null else switch (c) {
+                .rgba, .current => v,
+                .named => |named| .{ .color = .{ .rgba = named.rgba } },
+                else => null,
+            },
+            else => null,
+        };
+    }
+
+    fn computeAny(self: *Builder, l: Longhand) Allocator.Error!Value {
         var excluded = Exclusions{};
         defer excluded.positions.deinit(self.ctx.allocator);
         while (true) {
@@ -3327,6 +3434,18 @@ const Builder = struct {
         // cleared on one that supports it and does not).
         s.flags.in_base_appearance = self.hasBaseAppearance();
 
+        // A drop-down box with native appearance has the line of its font,
+        // whatever the page says: its `line-height` computes to `normal` in
+        // Chrome 160, Firefox 161 and Safari 27.3, and only there - not with
+        // `appearance: none`, nor on a list box - so that a page that sets it
+        // on everything has selects of one height with the text in the middle
+        // (HTML 15.5.16 resets it in the user agent's sheet, which a page's own
+        // declaration wins over).
+        if (self.ctx.appearance_support == .drop_down) switch (s.keyword(.appearance)) {
+            .none, .base_select => {},
+            else => try s.set(.line_height, Value.kw(.normal)),
+        };
+
         // CSS Color Adjustment 1 §3.1: computed-value adjustments in forced
         // colors mode when `forced-color-adjust` is `auto` (Blink StyleAdjuster
         // / StyleCascade; zero cost when `forced-colors: none`).
@@ -3886,8 +4005,8 @@ test "cv1 source defaults to the document and permits tree counts" {
     try testing.expect(value_source.tree_count_allowed);
 }
 
-test "cv1 source candidate stays thirty two bytes" {
-    try testing.expectEqual(@as(usize, 32), @sizeOf(Candidate));
+test "cv1 source candidate stays sixteen bytes" {
+    try testing.expectEqual(@as(usize, 16), @sizeOf(Candidate));
 }
 
 test "cv1 source metadata belongs to the winning declaration and is copied out of candidates" {

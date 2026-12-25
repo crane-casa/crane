@@ -170,7 +170,7 @@ test "computed values, typed: display, sizes and percentages, calc(), margins, b
     try testing.expectEqual(platform.LayoutDisplay.Box.none, none.display.box);
 }
 
-test "the revision's tree part moves with a mutation, its document part with a style sheet, neither with a read" {
+test "the revision's tree part moves with a mutation, its document part with a style sheet that reaches all of it, neither with a read" {
     const page = try Page.open("<!doctype html><body><div id=t>x</div></body>");
     defer page.close();
     const r = page.reads();
@@ -191,12 +191,23 @@ test "the revision's tree part moves with a mutation, its document part with a s
     var second: platform.LayoutRevision = .{};
     r.revision(r.context, document, &second);
     try testing.expect(second.tree != first.tree);
-    // A style sheet: the document part (the whole document lays out).
+    // A style sheet whose rules say whom they reach: those are reported, as
+    // after a mutation, and the rest stays as it is (GitHub #1123).
     try page.run("document.head.appendChild(document.createElement('style')).textContent = 'div { width: 10px }'");
-    _ = try page.style(try page.id("document.getElementById('t')"));
     var third: platform.LayoutRevision = .{};
     r.revision(r.context, document, &third);
-    try testing.expect(third.document != second.document);
+    try testing.expectEqual(second.document, third.document);
+    try testing.expect(third.tree != second.tree);
+    try testing.expectEqual(platform.LayoutLength.fixed(10), (try page.style(try page.id("document.getElementById('t')"))).width);
+    var read: platform.LayoutRevision = .{};
+    r.revision(r.context, document, &read);
+    try testing.expectEqual(third, read);
+    // One with a face, which any text may be set in: the document part (the
+    // whole document lays out).
+    try page.run("document.head.lastChild.textContent = '@font-face { font-family: other; src: local(other) }'");
+    var fourth: platform.LayoutRevision = .{};
+    r.revision(r.context, document, &fourth);
+    try testing.expect(fourth.document != third.document);
 }
 
 test "a document's mode and viewport: the media values Crane holds" {

@@ -87,6 +87,8 @@ pub fn buildWith(a: std.mem.Allocator) std.mem.Allocator.Error!Sheets {
     errdefer destroyContents(quirks);
     const fullscreen = try Contents.parse(a, fullscreen_css, .{ .user_agent = true });
     errdefer destroyContents(fullscreen);
+    // Every thread reads them, so nothing of them is made at a first use.
+    for ([_]*Contents{ rules, hints, quirks, fullscreen }) |c| try c.readNames();
     for ([_]*Contents{ rules, hints, quirks, fullscreen }) |c| makeImmortal(c);
     return .{ .rules = rules, .hints = hints, .quirks = quirks, .fullscreen = fullscreen };
 }
@@ -116,6 +118,8 @@ fn parseRules(a: std.mem.Allocator) std.mem.Allocator.Error!*Contents {
         part.clearRetainingCapacity();
     }
     const contents = try Contents.compile(a, tree.items, .{});
+    errdefer contents.destroy();
+    try contents.fileAll();
     contents.owned_tree = tree;
     tree_owned = false;
     return contents;
@@ -220,6 +224,14 @@ test "the UA rules hold SVG 2's user agent rules, in the SVG namespace" {
             }
         }
         try std.testing.expect(in_svg);
+    }
+}
+
+test "the UA sheets set no scroll margin and no scroll padding, as engine.maySetScrollSides has it" {
+    const s = try buildWith(std.testing.allocator);
+    defer destroySheets(s);
+    for ([_]*Contents{ s.rules, s.hints, s.quirks, s.fullscreen }) |contents| {
+        for (contents.rules.items) |*rule| try std.testing.expect(!@import("engine.zig").setsScrollSides(rule.block));
     }
 }
 

@@ -44,13 +44,6 @@ pub const CSSStyleSheet = struct {
             .{ "rules", "get_rules", null },
         });
 
-        /// [SameObject] attributes whose child the owner keeps (in its State, its rare
-        /// data or its impl): the binding ties the child's wrapper to the owner's.
-        pub const same_object_attributes = .{
-            "cssRules",
-            "rules",
-        };
-
         /// Method binding hints for V8Interface (JS name, Zig function name, arity) - ONLY own instance methods,
         /// and only those implemented (GH #216: webidl.exposure)
         pub const methods = webidl.exposure.operations(implemented, .{
@@ -96,10 +89,6 @@ pub const CSSStyleSheet = struct {
         Meta.BaseType,
         Meta.MixinTypes,
         struct {
-            cached_cssRules: ?*runtime.Instance = null,
-            cached_cssRules_generation: u64 = 0,
-            cached_rules: ?*runtime.Instance = null,
-            cached_rules_generation: u64 = 0,
             _internal: ?*CSSStyleSheetImpl.InternalState = null,
         },
     );
@@ -192,7 +181,6 @@ pub const CSSStyleSheet = struct {
     /// defines `deinit` chains by hand.
     pub inline fn deinitChain(instance: *runtime.Instance) void {
         if (comptime @hasDecl(CSSStyleSheetImpl, "deinit") and @hasDecl(CSSStyleSheetImpl, "deinitOwn")) @compileError("CSSStyleSheetImpl defines both deinit and deinitOwn");
-        @import("dom").same_object_cache.end(State, instance);
         if (comptime @hasDecl(CSSStyleSheetImpl, "deinit")) return CSSStyleSheetImpl.deinit(instance);
         if (comptime @hasDecl(CSSStyleSheetImpl, "deinitOwn")) CSSStyleSheetImpl.deinitOwn(instance);
         Meta.ParentInterface.deinitChain(instance);
@@ -236,55 +224,13 @@ pub const CSSStyleSheet = struct {
     }
 
     /// Extended attributes: [SameObject]
-    pub inline fn kept_cssRules(state: *const State) ?*runtime.Instance {
-        const cached = state.own.cached_cssRules orelse return null;
-        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_cssRules_generation)) cached else null;
-    }
-
-    pub const first_cssRules = struct {
-        pub const owner_field = 0;
-        pub const object_field: ?u8 = 0;
-        pub const how: @import("dom").same_object_cache.Made = .per_miss;
-
-        pub inline fn make(instance: *runtime.Instance) anyerror!*runtime.Instance {
-            return CSSStyleSheetImpl.get_cssRules(instance);
-        }
-
-        pub inline fn name(instance: *runtime.Instance, object: *runtime.Instance) void {
-            const state = instance.getState(State);
-            state.own.cached_cssRules = object;
-            state.own.cached_cssRules_generation = runtime.SlabAllocator.generationOf(object);
-        }
-    };
-
     pub fn get_cssRules(instance: *runtime.Instance) anyerror!*runtime.Instance {
-        if (comptime !implemented.get_cssRules) @compileError("CSSStyleSheetImpl declares no get_cssRules: CSSStyleSheet.cssRules is not implemented");
-        const state = instance.getState(State);
-        // [SameObject] - Return cached instance
-        if (kept_cssRules(state)) |cached| return cached;
-        const value = try CSSStyleSheetImpl.get_cssRules(instance);
-        try @import("dom").same_object_cache.madeInFields(instance, value, "cssRules", 0, 0, .per_miss);
-        state.own.cached_cssRules = value;
-        state.own.cached_cssRules_generation = runtime.SlabAllocator.generationOf(value);
-        return value;
+        return if (comptime @hasDecl(CSSStyleSheetImpl, "get_cssRules")) try CSSStyleSheetImpl.get_cssRules(instance) else try @import("dom").direct_getter.value(*runtime.Instance, instance, direct_cssRules);
     }
 
     /// Extended attributes: [SameObject]
-    pub inline fn kept_rules(state: *const State) ?*runtime.Instance {
-        const cached = state.own.cached_rules orelse return null;
-        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_rules_generation)) cached else null;
-    }
-
     pub fn get_rules(instance: *runtime.Instance) anyerror!*runtime.Instance {
-        if (comptime !implemented.get_rules) @compileError("CSSStyleSheetImpl declares no get_rules: CSSStyleSheet.rules is not implemented");
-        const state = instance.getState(State);
-        // [SameObject] - Return cached instance
-        if (kept_rules(state)) |cached| return cached;
-        const value = try CSSStyleSheetImpl.get_rules(instance);
-        try @import("dom").same_object_cache.made(instance, value, "rules", .per_miss);
-        state.own.cached_rules = value;
-        state.own.cached_rules_generation = runtime.SlabAllocator.generationOf(value);
-        return value;
+        return if (comptime @hasDecl(CSSStyleSheetImpl, "get_rules")) try CSSStyleSheetImpl.get_rules(instance) else try @import("dom").direct_getter.value(*runtime.Instance, instance, direct_rules);
     }
 
     pub fn call_removeRule(instance: *runtime.Instance, index: webidl.Opt(u32)) anyerror!void {
@@ -323,6 +269,11 @@ pub const CSSStyleSheet = struct {
         return try CSSStyleSheetImpl.call_deleteRule(instance, index);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_cssRules = CSSStyleSheetImpl.direct_cssRules;
+    pub const direct_rules = CSSStyleSheetImpl.direct_rules;
+
     /// WebIDL: operations whose return type is a promise - an exception in
     /// their steps becomes a rejected promise.
     pub const promise_returning = .{
@@ -335,8 +286,8 @@ pub const CSSStyleSheet = struct {
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
         .get_ownerRule = @hasDecl(CSSStyleSheetImpl, "get_ownerRule"),
-        .get_cssRules = @hasDecl(CSSStyleSheetImpl, "get_cssRules"),
-        .get_rules = @hasDecl(CSSStyleSheetImpl, "get_rules"),
+        .get_cssRules = true,
+        .get_rules = true,
         .call_removeRule = @hasDecl(CSSStyleSheetImpl, "call_removeRule"),
         .call_replace = @hasDecl(CSSStyleSheetImpl, "call_replace"),
         .call_insertRule = @hasDecl(CSSStyleSheetImpl, "call_insertRule"),

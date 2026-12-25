@@ -34,10 +34,8 @@ pub const HeldStyle = struct {
     }
 };
 
-/// A hold on `style`, which `realm`'s native frame reads: a reference on it,
-/// or - its count full - on a clone of it that shares its groups.
-pub fn hold(realm: runtime.Context, style: *const ComputedStyle) std.mem.Allocator.Error!HeldStyle {
-    const target = @constCast(style);
-    const held: *ComputedStyle = if (target.retain()) target else try style.clone(style.allocator);
-    return .{ .style = held, .holds = runtime.native_holds.enter(realm) };
+/// A hold on `style`, which `realm`'s native frame reads: a reference on it.
+pub fn hold(realm: runtime.Context, style: *const ComputedStyle) HeldStyle {
+    @constCast(style).retain();
+    return .{ .style = style, .holds = runtime.native_holds.enter(realm) };
 }

@@ -27,6 +27,7 @@ src/dom/child_navigables.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/client_message_queues.zig enable_step 1 G H decl:9e18fc4381bb048d
 src/dom/close_watcher_manager.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/content_navigables.zig implementation 1 G H decl:ff436fb405f84ffb
+src/dom/controller_signals.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/crypto_keys.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/custom_elements.zig implementation 1 G H decl:3ff874087001da34
 src/dom/declarative_shadow.zig implementation 1 G H decl:ff436fb405f84ffb
@@ -50,6 +51,7 @@ src/dom/element_references.zig internals_aria 1 G H decl:a6122e91f6852424
 src/dom/embedded_rendering.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/event_construction.zig event_steps 1 G H decl:a6c4867694b40595
 src/dom/event_construction.zig mouse_event_steps 1 G H decl:5bdab4e1fefa8263
+src/dom/event_construction.zig pointer_event_steps 1 G H decl:73b4a021adf5448c
 src/dom/event_construction.zig ui_event_steps 1 G H decl:809646f121ceb5ed
 src/dom/event_dispatch.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/event_handlers.zig implementation 1 G H decl:ff436fb405f84ffb
@@ -74,6 +76,7 @@ src/dom/geometry_storage.zig set_rect 1 G H decl:b445b4a827a8f791
 src/dom/global_settings.zig installed 1 G H decl:b13ce8a451ae3745
 src/dom/history_traversal.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/html_pseudo_classes.zig implementation 1 G H decl:ff436fb405f84ffb
+src/dom/hyperlink_url_origin.zig base_reads.counter 1 G H decl:9c51785a8e85168e
 src/dom/idle_periods.zig deadlines 1 G H decl:7843fa1d350e9c37
 src/dom/idle_periods.zig loop 1 G H decl:a7b84726b2f41273
 src/dom/image_sources.zig implementation 1 G H decl:3ff874087001da34
@@ -95,6 +98,8 @@ src/dom/local_event_steps.zig steps 1 G H decl:fd0ef800b557e170
 src/dom/media_elements.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/message_ports.zig steps 1 G H decl:b2503bead4c9677b
 src/dom/mutation.zig cloned_appends.counter 1 G H decl:9c51785a8e85168e
+src/dom/mutation.zig dropped_children.counter 1 G H decl:9c51785a8e85168e
+src/dom/mutation.zig drops_asked.counter 1 G H decl:9c51785a8e85168e
 src/dom/navigable_container.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/navigables.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/navigation_api.zig implementation 1 G H decl:ff436fb405f84ffb
@@ -105,10 +110,11 @@ src/dom/navigation_objects.zig destinations 1 G H decl:b5523854239becbe
 src/dom/navigation_objects.zig events 1 G H decl:983642d34feb482f
 src/dom/navigation_objects.zig page_swap_events 1 G H decl:bb1390180e9b936e
 src/dom/navigation_objects.zig transitions 1 G H decl:6eca0be50ed09ec4
+src/dom/node_base.zig document_reads.counter 1 G H decl:d315ff47d70d4995
 src/dom/node_creation.zig node_steps 1 G H decl:25197d739fa0326e
 src/dom/node_document.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/node_lists.zig implementation 1 G H decl:ff436fb405f84ffb
-src/dom/node_steps.zig auditing 1 G H decl:5ffb047123282b88
+src/dom/node_steps.zig auditing 1 G H decl:aa9deb8eebdfe11d
 src/dom/node_steps.zig declared 1 G H decl:4faddb860ab7c12e
 src/dom/node_steps.zig generic_children_changed 1 G H decl:17b242229e75f93b
 src/dom/node_steps.zig generic_cloning 1 G H decl:52f24b44c42cda01
@@ -133,8 +139,10 @@ src/dom/script_elements.zig svg_implementation 1 G H decl:7c1a7ac87b91c26f
 src/dom/selected_content.zig read_disabled 1 G H decl:28a95206c60640e5
 src/dom/selection.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/service_worker_clients.zig implementation 1 G H decl:ff436fb405f84ffb
+src/dom/shadow_dom_algorithms.zig styles_by_list.switched 1 G H decl:e9a0a97c11bf3588
 src/dom/shadow_hosts.zig implementation 1 G H decl:ff436fb405f84ffb
-src/dom/slot_helpers.zig implementation 1 G H decl:ff436fb405f84ffb
+src/dom/slot_helpers.zig implementation 1 G H decl:3ff874087001da34
+src/dom/slot_helpers.zig looks.counter 1 G H decl:4e4a3f994de56c22
 src/dom/smil/document_animations.zig animation_steps 1 G H decl:2e606c3bfe010a7c
 src/dom/smil/document_animations.zig svg_steps 1 G H decl:8853db032546469f
 src/dom/storage_events.zig fire_steps 1 G H decl:b2ed87ec23cc472f
@@ -150,6 +158,7 @@ src/dom/svg_lists.zig number_steps 1 G H decl:0b2f25fbe440c84c
 src/dom/svg_lists.zig point_steps 1 G H decl:c346e2f77d6909d3
 src/dom/svg_lists.zig transform_steps 1 G H decl:b7530165e4499190
 src/dom/target_element.zig implementation 1 G H decl:ff436fb405f84ffb
+src/dom/task_signals.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/teardown_sweeps.zig sweeps 1 G H decl:54a2454090fc9b3d
 src/dom/template_contents.zig hooks 1 G H decl:25197d739fa0326e
 src/dom/text_stream.zig decoder_stream_props 1 G H decl:eb1e6090d513e57d
@@ -166,10 +175,14 @@ src/dom/unloading_cleanup.zig steps 1 G H decl:fd0ef800b557e170
 src/dom/update_the_rendering.zig loop 1 G H decl:a7b84726b2f41273
 src/dom/update_the_rendering.zig steps 1 G H decl:3b5001385e22bc37
 src/dom/url_patterns.zig implementation 1 G H decl:2ed8289caf50c1eb
+src/dom/url_query.zig of_query 1 G H decl:15afcb62b261ac7e
+src/dom/url_query.zig of_url 1 G H decl:31505ffd652a00ba
 src/dom/user_activation_state.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/visibility_state.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/window_documents.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/window_globals.zig hooks 1 G H decl:25197d739fa0326e
+src/dom/work_counts.zig test_build.owned 1 G H decl:3b24953fa6f71e57
+src/dom/wrapper_tracing.zig climb_count.counter 1 G H decl:9c51785a8e85168e
 src/fetch/algorithms/http_fetch.zig user_agent_override_reader 1 G H decl:8e1df89afaba1f2a
 src/fetch/algorithms/scheme_fetch.zig blob_resolver 1 G H decl:485ae4e747cdbb77
 src/fetch/network/curl_backend.zig global_init_count 1 G P-res decl:3796f88280404836
@@ -184,6 +197,7 @@ src/html/window/browsing_context.zig next_context_id 1 G I/engine decl:e78eed1e4
 src/html/window/browsing_context.zig next_group_id 1 G I/engine decl:e78eed1e4659a6b5
 src/infra/address_map.zig seed_counter 1 G P-res decl:b7fb2ba249a00055
 src/permissions/status.zig PermissionStatus.next_id 1 G P-res decl:1dfcee87d8da8735
+src/platform/adapters/darwin/thread_locals.zig place 1 TL C decl:777cd3c00519d915
 src/platform/adapters/darwin/trust_anchors.zig security_framework_lock 1 G P-res decl:ee0617868871b920
 src/platform/host.zig cached_io 1 G P-res decl:8a34ae78e49428b7
 src/platform/host.zig init_mutex 1 G P-res decl:ee0617868871b920
@@ -211,8 +225,8 @@ src/runtime/engines/v8/v8_wrapper.cpp g_first_pass_depth 1 C++TL P-res decl:2516
 src/runtime/engines/v8/v8_wrapper.cpp g_in_context_new 1 C++TL C decl:d97fffa0217b5012
 src/runtime/engines/v8/v8_wrapper.cpp g_live_context_globals 1 C++G D decl:98ae63c84341837c
 src/runtime/engines/v8/v8_wrapper.cpp g_live_globals 1 C++G D decl:8708a17b3f67e0c7
-src/runtime/engines/v8/v8_wrapper.cpp g_live_object_globals 1 C++G D decl:a18531103135ac2e
-src/runtime/engines/v8/v8_wrapper.cpp g_live_string_globals 1 C++G D decl:a93d8e66ce89e7ad
+src/runtime/engines/v8/v8_wrapper.cpp g_live_object_globals 1 C++G D decl:9ea60ecc7d9795fd
+src/runtime/engines/v8/v8_wrapper.cpp g_live_string_globals 1 C++G D decl:969589af3fc99c61
 src/runtime/engines/v8/v8_wrapper.cpp g_live_weak_callback_data 1 C++G D decl:52ad3c53f48eabde
 src/runtime/engines/v8/v8_wrapper.cpp g_next_context_id 1 C++G P-const decl:a5ebf2ebf05b930c
 src/runtime/engines/v8/v8_wrapper.cpp g_obj_src 1 C++G D decl:c1b7892f6b94e401

@@ -141,6 +141,7 @@ pub const Implementation = struct {
     remove: *const fn (signal: *runtime.Instance, ctx: *anyopaque) void,
     remove_listed: *const fn (signal: *runtime.Instance, ctx: *anyopaque) bool,
     create_dependent: *const fn (ctx: runtime.Context, signals: []const *runtime.Instance) anyerror!*runtime.Instance,
+    make_dependent: *const fn (signal: *runtime.Instance, signals: []const *runtime.Instance) anyerror!void,
     /// DOM "signal abort" on `signal` with `reason` (borrowed; undefined for
     /// none, which makes a new "AbortError" DOMException).
     signal_abort: *const fn (signal: *runtime.Instance, reason: runtime.JSValue, kept: Kept) anyerror!void,
@@ -182,6 +183,13 @@ pub fn add(signal: *runtime.Instance, algorithm: Algorithm) !void {
 pub fn createDependent(ctx: runtime.Context, signals: []const *runtime.Instance) !*runtime.Instance {
     const impl = implementation.get() orelse return error.NotSupported;
     return impl.create_dependent(ctx, signals);
+}
+
+/// The same, using another interface that inherits from AbortSignal: `signal`,
+/// a new object of it, is made the dependent signal (steps 2 to 4).
+pub fn makeDependent(signal: *runtime.Instance, signals: []const *runtime.Instance) !void {
+    const impl = implementation.get() orelse return error.NotSupported;
+    return impl.make_dependent(signal, signals);
 }
 
 /// DOM § 3.3 "signal abort" given `signal` and `reason` (borrowed; undefined

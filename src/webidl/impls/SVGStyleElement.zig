@@ -109,8 +109,8 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
 /// its sheet goes.
 pub fn deinitOwn(instance: *runtime.Instance) void {
     if (getInternal(instance)) |internal| {
-        style_sheet_loading.elementGone(instance);
-        style_block.removeSheet(instance, internal);
+        style_sheet_loading.elementGone(instance, internal.load);
+        style_block.removeSheet(internal);
     }
     Own.remove(instance);
 }
@@ -189,16 +189,12 @@ fn mediaChanged(element: *runtime.Instance, local_name: []const u8, old_value: ?
     const internal = getInternal(element) orelse return;
     const record = internal.sheet orelse return;
     record.setMedia(value orelse "") catch {};
-    if (internal.sheet_document) |document| dom_module.style.sheetsChanged(document);
+    if (internal.sheet_document) |document| dom_module.style.sheetFlagsChanged(document, record);
 }
 
 // ============================================================================
 // Attributes
 // ============================================================================
-
-fn setReflected(instance: *runtime.Instance, name: []const u8, value: runtime.DOMString) !void {
-    try interfaces.Element.call_setAttribute(instance, runtime.DOMString.initInterned(name), .{ .domstring = value });
-}
 
 /// Getter for disabled, as HTMLStyleElement's: "If this does not have an
 /// associated CSS style sheet, return false. If this's associated CSS style
@@ -207,21 +203,6 @@ pub fn get_disabled(instance: *runtime.Instance) anyerror!bool {
     const internal = getInternal(instance) orelse return false;
     const record = internal.sheet orelse return false;
     return record.disabled;
-}
-
-/// Setter for type: reflects.
-pub fn set_type(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
-    try setReflected(instance, "type", value);
-}
-
-/// Setter for media: reflects.
-pub fn set_media(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
-    try setReflected(instance, "media", value);
-}
-
-/// Setter for title: reflects.
-pub fn set_title(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
-    try setReflected(instance, "title", value);
 }
 
 /// Setter for disabled, as HTMLStyleElement's: "If this does not have an
@@ -233,5 +214,5 @@ pub fn set_disabled(instance: *runtime.Instance, value: bool) anyerror!void {
     const record = internal.sheet orelse return;
     if (record.disabled == value) return;
     record.disabled = value;
-    if (internal.sheet_document) |document| dom_module.style.sheetsChanged(document);
+    if (internal.sheet_document) |document| dom_module.style.sheetFlagsChanged(document, record);
 }

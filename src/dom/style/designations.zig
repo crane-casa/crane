@@ -12,9 +12,13 @@
 //! dom.target_element, dom.top_layer, and html.focus for what :focus-visible asks besides)
 //! say here what moves from where to where. The elements whose state changes are those
 //! above the one that was designated, up to the first that is above the new one too, and the
-//! new one's. For each, style.invalidation.Moving invalidates what the sheets reach from it
-//! for that state and tells the layout, and does nothing for an element that no selector
-//! reads the state of.
+//! new one's. For each that a selector may ask for the state (style.invalidation.StateReads)
+//! the layout hears of it and of what the sheets reach from it.
+//!
+//! No style is marked for it. A mark says that a style may be another, and whoever waits for
+//! a change of the page would need an update to find that none is; the key says whether what
+//! the style asked for has moved (GitHub #1090). A move that reaches nobody is taken out of
+//! that comparison too (StyleEngine.pointerUnread).
 //!
 //! The browsers walk the same two chains: Blink's Document::UpdateHoverActiveState
 //! (old and new hover element to their common ancestor, core/dom/document.cc) and
@@ -35,23 +39,76 @@ const retarget = @import("../retarget.zig");
 const top_layer = @import("../top_layer.zig");
 const pointer_states = @import("../pointer_states.zig");
 const focused_area = @import("../focused_area.zig");
-const flatTreeParentElement = @import("engine.zig").flatTreeParentElement;
+const style_engine = @import("engine.zig");
+const flatTreeParentElement = style_engine.flatTreeParentElement;
 
 const Instance = runtime.Instance;
-const Moving = invalidation.Moving;
+const Designation = invalidation.Designation;
+const StyleEngine = style_engine.StyleEngine;
 
-/// Whether anybody hears of a designation that moves in `document`.
+/// Whether anybody hears of what the pointer designates in `document`: its layout, when it
+/// is kept, or who compares it to know whether an update of the styles is due.
 pub fn isHeard(document: *Instance) bool {
-    return laidOut(document) != null;
+    const base = documentNode(document) orelse return false;
+    if (isLaidOut(base)) return true;
+    return (invalidation.engineOfNode(base) orelse return false).comparesDesignations();
+}
+
+/// A state designates another element of `document` now, whoever hears of it: what was proven of
+/// a style before is not after (StyleEngine.designationMoved).
+pub fn counted(document: *Instance) void {
+    if (invalidation.engineOfNode(documentNode(document) orelse return)) |engine| engine.designationMoved();
+}
+
+fn documentNode(document: *Instance) ?*NodeBase {
+    const node = instance_bridge.getNodeBase(document) orelse return null;
+    return if (node.node_type == NodeBase.DOCUMENT_NODE) node else null;
+}
+
+/// Whether the layout of the document whose own node is `base` is kept.
+fn isLaidOut(base: *NodeBase) bool {
+    return (refcount.countsOfDocumentNode(base) orelse return false).version.layout_watch;
 }
 
 /// The own node of `document`, when its layout is kept.
 fn laidOut(document: *Instance) ?*NodeBase {
-    const node = instance_bridge.getNodeBase(document) orelse return null;
-    if (node.node_type != NodeBase.DOCUMENT_NODE) return null;
-    const counts = refcount.countsOfDocumentNode(node) orelse return null;
-    return if (counts.version.layout_watch) node else null;
+    const base = documentNode(document) orelse return null;
+    return if (isLaidOut(base)) base else null;
 }
+
+/// A state that moves in a document from some elements to others: `reach` for each of them.
+const Moving = struct {
+    base: *NodeBase,
+    engine: *StyleEngine,
+    reads: invalidation.StateReads,
+    /// The document's layout is kept, and hears of the elements: a rule that asks for the
+    /// state sets more than what is painted (StateReads.movesBoxes).
+    is_laid_out: bool,
+    /// The style of some element may be another for it.
+    reached: bool = false,
+
+    /// Null where no selector asks for `state`.
+    fn begin(base: *NodeBase, state: Designation) ?Moving {
+        const engine = invalidation.engineOfNode(base) orelse return null;
+        const reads = invalidation.StateReads.of(engine, state) orelse return null;
+        return .{ .base = base, .engine = engine, .reads = reads, .is_laid_out = isLaidOut(base) and reads.movesBoxes() };
+    }
+
+    /// `element` has come to the state or lost it. One of another document, or of none, has no
+    /// box here.
+    fn reach(self: *Moving, element: *Instance) void {
+        const node = instance_bridge.getNodeBase(element) orelse return;
+        if (!node.is_connected or node.getNodeDocument() != self.base or !self.reads.mayAsk(node)) return;
+        self.reached = true;
+        if (self.is_laid_out and !self.reads.tell(self.base, node)) self.engine.layoutReadsAll();
+    }
+
+    /// What moved cannot be told element by element: every style of the document may be another.
+    fn everything(self: *Moving) void {
+        self.reached = true;
+        if (self.is_laid_out) self.engine.layoutReadsAll();
+    }
+};
 
 /// Where a designated element's state goes on to: an element above it, or null at the
 /// last that has it.
@@ -93,11 +150,16 @@ fn height(from: ?*Instance, above: Above, layer: ?*top_layer.State) usize {
     return count;
 }
 
-/// `state` goes from `was` and what is above it to `is` and what is above that. What is
-/// above both keeps it.
-fn move(document: *Instance, base: *NodeBase, state: invalidation.Designation, was: ?*Instance, is: ?*Instance, above: Above) void {
+/// `state` goes from `was` and what is above it to `is` and what is above that, and the layout
+/// of `document`, which is kept, hears of it. What is above both keeps the state.
+fn move(document: *Instance, base: *NodeBase, state: Designation, was: ?*Instance, is: ?*Instance, above: Above) void {
     var moving = Moving.begin(base, state) orelse return;
-    defer moving.end();
+    walk(&moving, document, state, was, is, above);
+    if (moving.reached) @import("../update_the_rendering.zig").changed(document);
+}
+
+fn walk(moving: *Moving, document: *Instance, state: Designation, was: ?*Instance, is: ?*Instance, above: Above) void {
+    if (moving.reads.known == null) return moving.everything();
     const labels = state == .hover or state == .active;
     const layer = top_layer.ofDocument(document, false) catch null;
     var old, var new = .{ was, is };
@@ -112,34 +174,32 @@ fn move(document: *Instance, base: *NodeBase, state: invalidation.Designation, w
             new = above(layer, element);
             new_height -= 1;
         }
-        reach(&moving, element);
+        moving.reach(element);
         // HTML 4.16.3: the labeled control of a label that has it has it too.
         if (labels and element.stateAs(interfaces.HTMLLabelElement.State) != null) {
-            if (interfaces.HTMLLabelElement.get_control(element) catch null) |control| reach(&moving, control);
+            if (interfaces.HTMLLabelElement.get_control(element) catch null) |control| moving.reach(control);
         }
     }
-}
-
-fn reach(moving: *Moving, element: *Instance) void {
-    moving.reach(instance_bridge.getNodeBase(element) orelse return);
 }
 
 /// dom.pointer_states: `state` designated `was` in `document`, and designates `is`. `was` may have
 /// left the document, and then has no box in it, nor has what left with it.
 pub fn pointed(document: *Instance, state: pointer_states.State, was: ?*Instance, is: ?*Instance) void {
     if (was == is) return;
-    const base = laidOut(document) orelse return;
-    const designation: invalidation.Designation = if (state == .hovered) .hover else .active;
+    const base = documentNode(document) orelse return;
+    const engine = invalidation.engineOfNode(base) orelse return;
+    const designation: Designation = if (state == .hovered) .hover else .active;
+    var moving = Moving.begin(base, designation) orelse return engine.pointerUnread(state, was, is);
     const inside = if (was) |element| if (instance_bridge.getNodeBase(element)) |node| node.is_connected and node.getNodeDocument() == base else false else false;
-    if (!inside) if (was) |element| if (isInLabel(element)) {
+    if (!inside and was != null and isInLabel(was.?)) {
         // A label's control, which had the state from it, may be in the document still, and the
         // label no longer says which it is.
-        var moving = Moving.begin(base, designation) orelse return;
         moving.everything();
-        return moving.end();
-    };
-    // What the keyboard holds down is :active alone (`userActionMatches`).
-    move(document, base, designation, if (inside) was else null, is, if (state == .activated) &nothingAbove else &abovePointed);
+    } else {
+        // What the keyboard holds down is :active alone (`userActionMatches`).
+        walk(&moving, document, designation, if (inside) was else null, is, if (state == .activated) &nothingAbove else &abovePointed);
+    }
+    if (!moving.reached) engine.pointerUnread(state, was, is);
 }
 
 fn isInLabel(element: *Instance) bool {
@@ -153,18 +213,27 @@ fn isInLabel(element: *Instance) bool {
 /// designated in it (html.focus `designatedFocusedArea`).
 pub fn focused(document: *Instance, was: ?*Instance, is: ?*Instance) void {
     if (was == is) return;
+    counted(document);
     if (laidOut(document)) |base| {
         move(document, base, .focus, was, is, &hostOf);
         move(document, base, .focus_visible, was, is, &hostOf);
         move(document, base, .focus_within, was, is, &aboveFocused);
     }
-    if (was) |container| if (inner(container)) |its| focused(its.document, its.area, null);
-    if (is) |container| if (inner(container)) |its| focused(its.document, null, its.area);
+    if (was) |container| if (inner(container)) |its| crossed(its, its.area, null);
+    if (is) |container| if (inner(container)) |its| crossed(its, null, its.area);
+}
+
+/// The focus has left the frame that shows the document of `its`, or has come to it. What is
+/// designated there is what it was, and is :focus now, or is no more.
+fn crossed(its: Inner, was: ?*Instance, is: ?*Instance) void {
+    @import("html").focus.focusCrossed(its.document);
+    focused(its.document, was, is);
 }
 
 /// html.focus: the focused area of `document` was in a subtree that has left `parent`. What is above
 /// that place is :focus-within no more, nor are the hosts of the shadow trees that it is in :focus.
 pub fn focusedLeft(document: *Instance, parent: *NodeBase) void {
+    counted(document);
     const base = laidOut(document) orelse return;
     const outer = elementOf(parent) orelse return;
     move(document, base, .focus_within, outer, null, &aboveFocused);
@@ -199,12 +268,14 @@ fn inner(container: *Instance) ?Inner {
 /// `document` (html.focus: the last input was a key or a press, focus()'s focusVisible, a
 /// document's designMode).
 pub fn focusVisibleMoved(document: *Instance, element: *Instance) void {
+    counted(document);
     move(document, laidOut(document) orelse return, .focus_visible, element, null, &hostOf);
 }
 
 /// dom.target_element: the target element of `document` was `was`, and is `is`.
 pub fn targeted(document: *Instance, was: ?*Instance, is: ?*Instance) void {
     if (was == is) return;
+    counted(document);
     move(document, laidOut(document) orelse return, .target, was, is, &nothingAbove);
 }
 
@@ -214,6 +285,7 @@ pub fn targeted(document: *Instance, was: ?*Instance, is: ?*Instance) void {
 /// state or not. The pointer's and the focus' states end at it now, or no more: those of what
 /// is above it change where one of them is in it.
 pub fn topLayerMoved(document: *Instance, element: *Instance) void {
+    counted(document);
     const base = laidOut(document) orelse return;
     const node = instance_bridge.getNodeBase(element) orelse return;
     if (!node.is_connected or node.getNodeDocument() != base) return;

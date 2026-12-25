@@ -146,6 +146,14 @@ allocator through the call chain, no global state.
 **`ArenaAllocator.free` is a no-op.** An arena serving a hot path is a leak
 until teardown, invisible to both `std.testing.allocator` and `mstats()`.
 
+**An object's end asks what was done, never `hasEngine()`.** Whether an owner
+or a wrapper ends a child is known when the child is made: note it there
+(`same_object.KeptChild`, a `traced` flag) and read the note in `deinit` or
+`deinitOwn`. `hasEngine()` is false in a context that never had an engine and
+in a realm that the collector took, and an end that frees by it frees twice in
+the second; `zig build lint-impls` refuses it there
+([lesson](../docs/lessons/architecture-an-end-asks-what-was-done-not-what-is-there.md)).
+
 ### The C++ seam — where the bugs are
 
 The wrapper heap-allocates a `Global<T>` wherever V8 returns a borrowed

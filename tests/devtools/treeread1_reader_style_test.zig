@@ -129,10 +129,14 @@ fn expectOneCheck(reader: Reader) !void {
     try testing.expect(got.active_checks <= 2);
 }
 
+/// The items that the filter rejects the rule for at the least: a walk matches
+/// a few before it pays (ancestor_filter.Walk.pays).
+const rejected = 199 - dom.style.ancestor_filter.Walk.least;
+
 fn expectFiltered(reader: Reader) !void {
     const got = try moved(reader, items_page);
-    if (got.rejections < 199) std.debug.print("{s}: the ancestor filter rejected {d} candidates\n", .{ reader.name, got.rejections });
-    try testing.expect(got.rejections >= 199);
+    if (got.rejections < rejected) std.debug.print("{s}: the ancestor filter rejected {d} candidates\n", .{ reader.name, got.rejections });
+    try testing.expect(got.rejections >= rejected);
 }
 
 fn expectLineageBounded(reader: Reader) !void {

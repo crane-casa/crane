@@ -20,4 +20,6 @@ The same measurement pass also took a retained page per row (footprint before an
 - 569f0b542: the sole-caret check returns at once when the canonical caret is beside a non-white-space character, which is rendered, so a caret position lies on its other side.
 - ddf2f7cfb: a typing step keeps adjacent typed characters as one insertion.
 
+**Again (2026-12-23, GitHub #51)**: `dom.spread-list` stood at 1.04 in three builds of V8 that had Chrome's C++ profile and at 1.00 in the three without it. From that alone I named a cause, a function of V8's whose loop the profile calls cold, and got a ruling on the cure. The build with the cure stood at 1.05. One `perf report --sort sym -n` of both programs then showed more than half of the difference in Crane's own adapter, which the linker had optimized otherwise because the new archives export other names. Which builds show a row says where to look; whose instructions they are is a two-minute question that comes before the cause is named to anyone.
+
 **Takeaway**: **An over-bar cost row is a measurement to explain, not a fact about the feature: profile both consoles on the row's operation, and size what the feature holds with a retained page, before a ruling is asked for.**

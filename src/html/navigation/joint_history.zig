@@ -818,9 +818,9 @@ pub const JointHistory = struct {
     next_document_state: u64 = 1,
     /// For the navigation API's keys and IDs.
     prng: std.Random.DefaultPrng,
-    /// The navigables whose active session history entry is not the one at
-    /// the current step (`keepActiveEntry`): a traversal moved the step, and
-    /// their target entry's document could not be populated.
+    /// The navigables whose active session history entry is not their current one
+    /// (`keepActiveEntry`): a traversal moved the step, and their target entry's
+    /// document could not be populated.
     update_only: std.AutoHashMapUnmanaged(u64, UpdateOnly) = .empty,
 
     /// Each navigable's `View`, by navigable id: what its active document
@@ -833,7 +833,12 @@ pub const JointHistory = struct {
     /// read before until their target document is made active. (Asked for
     /// each navigable: a list of them cost a page the square of its frames for
     /// each frame's navigation.)
-    held: std.AutoArrayHashMapUnmanaged(u64, void) = .empty,
+    ///
+    /// With the id of an entry, the navigable is late: the history is at the step
+    /// that the traversal goes to (`stepAside`), and the navigable still shows the
+    /// page of that entry, whose place is ahead of the step (`clearAfter`), or
+    /// before it when it goes forward. So are the frames of that page.
+    held: std.AutoArrayHashMapUnmanaged(u64, ?u64) = .empty,
     /// The "apply the history step" that is running, from its step 8 to its
     /// step 20 (`beginApply`, `endApply`): null when none is.
     apply: ?Apply = null,
@@ -864,8 +869,10 @@ pub const JointHistory = struct {
         }
     };
 
-    /// A navigable's kept active entry, and the step it was kept at.
-    const UpdateOnly = struct { entry: u64, step: u32 };
+    /// A navigable's kept active entry, and the current one in whose place it was
+    /// kept, by their ids: it is the active one for as long as that is the current
+    /// one, whatever else the step changes. (0: it had none.)
+    const UpdateOnly = struct { entry: u64, current: u64 };
 
     pub fn init(allocator: Allocator) JointHistory {
         var seed: u64 = 0;
@@ -963,7 +970,83 @@ pub const JointHistory = struct {
         if (!self.isApplying(token)) return;
         self.apply.?.deinit(self.allocator);
         self.apply = null;
-        self.held.clearRetainingCapacity();
+        self.releaseAllViews();
+    }
+
+    /// The apply of the queue item `token` lets others by, for all that it still
+    /// waits for is the pages of frames (apply_history_step.letsBy states the
+    /// deviation): its step 20 comes now, so what comes next is a step after it,
+    /// and the frames are late (`held`) until their pages have come. Nothing when
+    /// that apply is not the running one: it was settled already.
+    pub fn stepAside(self: *JointHistory, token: u64) void {
+        if (self.isApplying(token)) self.settleApply();
+    }
+
+    /// The entry that `navigable` still shows, when it is late (`held`).
+    pub fn lateEntry(self: *const JointHistory, navigable: u64) ?*Entry {
+        return self.entryById((self.held.get(navigable) orelse return null) orelse return null);
+    }
+
+    /// `navigable`'s page that was still to come does not come. The step becomes the
+    /// one that has what the window shows: the late page's own, ahead of the step,
+    /// or for a way forward the one before it. When others were shown something
+    /// since that way forward began, its entries go ahead of that. False when no
+    /// step has it: the traversal changed another frame too, and that one's page has
+    /// come or is late as well; or when another apply runs.
+    fn stays(self: *JointHistory, navigable: u64) bool {
+        const shown = self.lateEntry(navigable) orelse return false;
+        const now = self.entryAt(navigable, self.current_step) orelse return false;
+        if (now == shown) return true;
+        if (self.apply != null) return false;
+        if (shown.step > self.current_step) {
+            if (!self.onlyOf(navigable, self.current_step, shown.step)) return false;
+            self.current_step = shown.step;
+            return true;
+        }
+        const next = self.entryAfter(navigable, shown) orelse return false;
+        if (self.onlyOf(navigable, next.step - 1, self.current_step)) {
+            self.current_step = next.step - 1;
+            return true;
+        }
+        const steps = &self.entries.steps;
+        if (steps.items[steps.items.len - 1].step > self.current_step) return false;
+        while (self.entryAfter(navigable, shown)) |entry| {
+            if (entry.step > self.current_step) break;
+            self.entries.setStep(entry, steps.items[steps.items.len - 1].step + 1);
+        }
+        return true;
+    }
+
+    /// `navigable`'s first listed entry after `entry`, one of its listed ones.
+    fn entryAfter(self: *const JointHistory, navigable: u64, entry: *const Entry) ?*Entry {
+        const listed = self.entries.listedOf(navigable);
+        const at = std.mem.indexOfScalar(*const Entry, listed, entry) orelse return null;
+        return if (at + 1 < listed.len) listed[at + 1] else null;
+    }
+
+    /// Whether nothing but `navigable` and what is in its pages has an entry at the
+    /// steps after `after`, up to `upto`: of the navigables that there are.
+    fn onlyOf(self: *JointHistory, navigable: u64, after: u32, upto: u32) bool {
+        for (self.entries.steps.items[self.entries.stepsUpTo(after)..self.entries.stepsUpTo(upto)]) |of| {
+            var entries = self.entries.ofStep(of.step);
+            while (entries.next()) |entry| {
+                if (entry.navigable == navigable or !self.views.contains(entry.navigable)) continue;
+                if (!self.isUnder(entry.navigable, navigable)) return false;
+            }
+        }
+        return true;
+    }
+
+    /// Whether `navigable` is a frame of one of `ancestor`'s documents, or of a
+    /// frame there.
+    fn isUnder(self: *const JointHistory, navigable: u64, ancestor: u64) bool {
+        var at = navigable;
+        while (self.entries.nestedOf(at)) |record| {
+            const container = self.entries.firstOfState(record.document_state) orelse return false;
+            if (container.navigable == ancestor) return true;
+            at = container.navigable;
+        }
+        return false;
     }
 
     /// Stated deviation (integrator, 2026-10-28; since lane nav2 E and F1
@@ -991,15 +1074,32 @@ pub const JointHistory = struct {
     /// tests/html/navigation/nav2_apply_history_step_test.zig pins it).
     fn settleApply(self: *JointHistory) void {
         var apply = self.apply orelse return;
+        const left = self.current_step;
         self.apply = null;
         self.current_step = apply.target;
         var i: usize = 0;
         while (i < self.held.count()) {
-            if (apply.current.contains(self.held.keys()[i])) {
-                i += 1;
-            } else self.held.swapRemoveAt(i);
+            const navigable = self.held.keys()[i];
+            if (self.held.values()[i] == null) {
+                if (!self.isLeft(navigable, apply.current.keys())) {
+                    self.held.swapRemoveAt(i);
+                    continue;
+                }
+                self.held.values()[i] = if (self.entryAt(navigable, left)) |shown| shown.id else null;
+            }
+            i += 1;
         }
         apply.deinit(self.allocator);
+    }
+
+    /// Whether `navigable` is one of `changing` whose page has not come, or is in
+    /// the page that such a one still shows.
+    fn isLeft(self: *const JointHistory, navigable: u64, changing: []const u64) bool {
+        for (changing) |change| {
+            if (change == navigable) return true;
+            if (self.held.contains(change) and self.isUnder(navigable, change)) return true;
+        }
+        return false;
     }
 
     /// HTML "getting the used step" for `step`: the greatest used step at
@@ -1032,10 +1132,10 @@ pub const JointHistory = struct {
     /// `navigable`'s entry as its document's own steps read it - History's
     /// state and scroll restoration, the navigation API's current entry, the
     /// entry a reload or a navigation replaces: its latest pending entry,
-    /// which a synchronous navigation made active, else its listed current
-    /// entry (`listedCurrentEntry`).
+    /// which a synchronous navigation made active; the one that it shows still, when
+    /// it is late (`held`); else its listed current entry (`listedCurrentEntry`).
     pub fn currentEntry(self: *JointHistory, navigable: u64) ?*Entry {
-        return self.lastPending(navigable) orelse self.listedCurrentEntry(navigable);
+        return self.lastPending(navigable) orelse self.lateEntry(navigable) orelse self.listedCurrentEntry(navigable);
     }
 
     /// `navigable`'s active session history entry: its latest pending entry
@@ -1044,13 +1144,17 @@ pub const JointHistory = struct {
     /// document (`keepActiveEntry`) - then the entry it still displays. The
     /// navigation API's current entry is this one.
     pub fn activeEntry(self: *JointHistory, navigable: u64) ?*Entry {
-        if (self.lastPending(navigable)) |entry| return entry;
-        if (self.update_only.get(navigable)) |kept| {
-            if (kept.step == self.viewStep()) {
-                if (self.entryById(kept.entry)) |entry| return entry;
-            }
-        }
-        return self.listedCurrentEntry(navigable);
+        if (self.lastPending(navigable) orelse self.lateEntry(navigable)) |entry| return entry;
+        const current = self.listedCurrentEntry(navigable);
+        return self.keptFor(navigable, current) orelse current;
+    }
+
+    /// The entry that `navigable` was left on in the place of `current`, its current
+    /// one (`keepActiveEntry`).
+    fn keptFor(self: *const JointHistory, navigable: u64, current: ?*const Entry) ?*Entry {
+        const kept = self.update_only.get(navigable) orelse return null;
+        if (kept.current != if (current) |entry| entry.id else 0) return null;
+        return self.entryById(kept.entry);
     }
 
     /// "Save persisted state" (HTML 7.4.6.5 step 1) to the entry `navigable`
@@ -1080,11 +1184,16 @@ pub const JointHistory = struct {
     /// 205, a download), so "activate history entry" never runs for it
     /// (step 14.12.2), and its active session history entry stays
     /// `displayed`, the entry it was on, though the traversable's current
-    /// step moved (step 20). Kept for this step, until a document is
-    /// committed to the navigable or it goes. Kept at the step the apply
-    /// running goes to (`viewStep`): the population ends before its step 20.
+    /// step moved (step 20). Kept until a traversal gives the navigable another
+    /// entry, a document is committed to it or it goes.
+    ///
+    /// When the navigable is late, others were shown their pages meanwhile, and
+    /// the step moves instead where it can (`stays`).
     pub fn keepActiveEntry(self: *JointHistory, navigable: u64, displayed: u64) !void {
-        try self.update_only.put(self.allocator, navigable, .{ .entry = displayed, .step = self.viewStep() });
+        if (self.stays(navigable)) return;
+        const shown = if (self.lateEntry(navigable)) |entry| entry.id else displayed;
+        const current = if (self.listedCurrentEntry(navigable)) |entry| entry.id else 0;
+        try self.update_only.put(self.allocator, navigable, .{ .entry = shown, .current = current });
     }
 
     /// Give `document` to every entry of `document_state` - a document the
@@ -1463,31 +1572,53 @@ pub const JointHistory = struct {
     /// step goes. A running apply is settled first (`settleApply`).
     pub fn clearForward(self: *JointHistory) void {
         self.settleApply();
-        _ = self.clearForwardListed();
+        _ = self.clearAfter(self.current_step, null);
     }
 
-    /// "Clear the forward session history" of the listed entries - pending
-    /// ones have no step - as it runs on the traversal queue, with no apply
-    /// settled: whether any entry went.
-    fn clearForwardListed(self: *JointHistory) bool {
+    /// "Clear the forward session history" of the listed entries past `step` -
+    /// pending ones have none - as it runs on the traversal queue, with no apply
+    /// settled, for the entry that is listed at the next one: whether any entry
+    /// went.
+    ///
+    /// The entries up to the page that a late navigable shows (`held`) stay, each a
+    /// step further on, so that the page has its place in the history while it is
+    /// on the screen, whether or not the one that it gives way to comes: the
+    /// second half of apply_history_step.letsBy's deviation. But for those that go
+    /// with a new document of `leaving`, which the late navigable is in.
+    fn clearAfter(self: *JointHistory, step: u32, leaving: ?u64) bool {
         var removed = false;
-        while (self.entries.steps.items.len > 0) {
-            const last = self.entries.steps.items[self.entries.steps.items.len - 1].step;
-            if (last <= self.current_step) break;
-            var entries = self.entries.ofStep(last);
-            while (entries.next()) |entry| self.entries.remove(entry);
-            removed = true;
+        var s = self.entries.steps.items.len;
+        while (s > 0) {
+            s -= 1;
+            const at = self.entries.steps.items[s].step;
+            if (at <= step) break;
+            var entries = self.entries.ofStep(at);
+            while (entries.next()) |entry| {
+                if (self.isAhead(entry) and !(if (leaving) |gone| self.isUnder(entry.navigable, gone) else false)) {
+                    self.entries.setStep(entry, at + 1);
+                } else {
+                    self.entries.remove(entry);
+                    removed = true;
+                }
+            }
         }
-        // The entry that was the current step's alone, for the sake of a
-        // later step, is its navigable's from here on.
+        // The entry that was the step's alone, for the sake of a later step, is
+        // its navigable's from here on.
         var i = self.entries.bounded.items.len;
         while (i > 0) {
             i -= 1;
             const entry = self.entries.bounded.items[i];
-            if (entry.until.? >= self.current_step) self.entries.bound(entry, null);
+            if (entry.until.? >= step) self.entries.bound(entry, null);
         }
         if (removed) self.pruneNested();
         return removed;
+    }
+
+    /// Whether `entry` is the one that a late navigable shows, or one that it has
+    /// before that.
+    fn isAhead(self: *const JointHistory, entry: *const Entry) bool {
+        const shown = self.lateEntry(entry.navigable) orelse return false;
+        return entry.step <= shown.step;
     }
 
     /// "Finalize a cross-document navigation" steps 5-10 for a new document
@@ -1559,7 +1690,7 @@ pub const JointHistory = struct {
         self.next_document_state += 1;
         switch (handling) {
             .push => {
-                const removed = self.clearForwardListed();
+                const removed = self.clearAfter(self.current_step, navigable);
                 const step = self.current_step + 1;
                 const entry = try self.append(navigable, step, url, doc_state, document, origin, reserved);
                 self.introduceStep(entry, null);
@@ -1798,10 +1929,16 @@ pub const JointHistory = struct {
 
     /// List the pending `entry` (see `finalizeSameDocument`): its step, or
     /// null when the entry it replaces is gone (it is dropped).
+    ///
+    /// One that a late navigable's page made (`held`) comes after that page's own,
+    /// and the current step stays, as when it jumps the traversal that has not
+    /// stepped aside, whose step 20 comes after it.
     fn listPending(self: *JointHistory, entry: *Entry) ?Finalized {
+        const late = if (self.lateEntry(entry.navigable) != null) self.held.getPtr(entry.navigable) else null;
         if (entry.pending_push) {
-            const removed = self.clearForwardListed();
-            const step = self.current_step + 1;
+            const after = if (late == null) self.current_step else self.lastShown();
+            const removed = self.clearAfter(after, null);
+            const step = after + 1;
             // A same-document step of the traversable is a link, or the
             // transition the browser's own navigation gave it (Chrome's
             // RendererDidNavigateToNewEntry: params.transition); a child's
@@ -1811,7 +1948,7 @@ pub const JointHistory = struct {
             self.entries.listAt(entry, step);
             self.introduceStep(entry, transition);
             // "Apply the push/replace history step" step 20, inline.
-            self.current_step = step;
+            if (late) |shown| shown.* = entry.id else self.current_step = step;
             return .{ .step = step, .removed = removed };
         }
         const replaced = self.entryById(entry.pending_replaces);
@@ -1838,8 +1975,21 @@ pub const JointHistory = struct {
         entry.navigation_entry = old.navigation_entry;
         old.navigation_entry = null;
         entry.pending_transition = null;
+        if (late) |shown| if (shown.*.? == old.id) {
+            shown.* = entry.id;
+        };
         self.entries.listInPlaceOf(entry, old);
         return .{ .step = self.current_step, .removed = false };
+    }
+
+    /// The step of the last entry that a late navigable shows, or the current one
+    /// when that is later.
+    fn lastShown(self: *const JointHistory) u32 {
+        var step = self.current_step;
+        for (self.held.keys()) |navigable| if (self.lateEntry(navigable)) |shown| {
+            step = @max(step, shown.step);
+        };
+        return step;
     }
 
     /// A traversal activated another entry for `navigable` ("activate
@@ -2182,7 +2332,8 @@ pub const JointHistory = struct {
         _ = self.update_only.remove(navigable);
         switch (handling) {
             .push => {
-                self.clearForward();
+                self.settleApply();
+                _ = self.clearAfter(self.current_step, navigable);
                 const step = self.current_step + 1;
                 const entry = try self.append(navigable, step, url, doc_state, document, origin, prepared);
                 self.introduceStep(entry, null);
@@ -2505,6 +2656,7 @@ pub const JointHistory = struct {
     /// CanPruneAllButLastCommitted is false while a navigation is pending).
     pub fn pruneAllButCurrent(self: *JointHistory) bool {
         if (self.apply != null or self.entries.pending.items.len != 0) return false;
+        for (self.held.keys()) |navigable| if (self.lateEntry(navigable) != null) return false;
         const step = self.current_step;
         const record_holder: ?*Entry = holder: {
             var entries = self.entries.ofStep(step);
@@ -2523,15 +2675,12 @@ pub const JointHistory = struct {
             if (entry.navigation_entry) |*record| record.deinit(self.allocator);
             entry.navigation_entry = null;
         }
-        // A navigable's kept active entry: gone with its step, or now at
-        // the one step left.
+        // A navigable's kept active entry: gone with its step.
         var gone: std.ArrayListUnmanaged(u64) = .empty;
         defer gone.deinit(self.allocator);
         var it = self.update_only.iterator();
         while (it.next()) |e| {
-            if (self.entryById(e.value_ptr.entry) != null) {
-                e.value_ptr.step = step;
-            } else gone.append(self.allocator, e.key_ptr.*) catch {};
+            if (self.entryById(e.value_ptr.entry) == null) gone.append(self.allocator, e.key_ptr.*) catch {};
         }
         for (gone.items) |navigable| _ = self.update_only.remove(navigable);
         self.pruneNested();
@@ -2676,16 +2825,13 @@ pub const JointHistory = struct {
     /// documents read (`shownLengthAndIndex`): its latest pending entry - a
     /// synchronous navigation made it active, even while a traversal that
     /// changes the navigable holds its target as the current entry (step 8.2);
-    /// else the kept entry, at the step it was kept at; else the target of the
-    /// apply that runs; else its entry at the step.
+    /// else the target of the apply that runs, or its entry at the step, or what
+    /// was kept in the place of that one.
     fn shownEntry(self: *const JointHistory, navigable: u64) ?*Entry {
         if (self.lastPending(navigable)) |entry| return entry;
-        const base = self.viewStep();
-        if (self.update_only.get(navigable)) |kept| {
-            if (kept.step == base + self.entries.pending_pushes) if (self.entries.byId(kept.entry)) |entry| return entry;
-        }
-        if (self.apply) |apply| if (apply.current.get(navigable)) |id| if (self.entries.byId(id)) |entry| return entry;
-        return self.entries.entryAt(navigable, base);
+        const target = if (self.apply) |apply| if (apply.current.get(navigable)) |id| self.entries.byId(id) else null else null;
+        const current = target orelse self.entries.entryAt(navigable, self.viewStep());
+        return self.keptFor(navigable, current) orelse current;
     }
 
     /// `navigable`'s view, if a traversal holds it.
@@ -2805,6 +2951,7 @@ pub const JointHistory = struct {
         const slot = self.held.getOrPut(self.allocator, navigable) catch return;
         // Held already: it keeps what it has.
         if (slot.found_existing) return;
+        slot.value_ptr.* = null;
         self.writeApiView(navigable, view) catch {
             self.held.swapRemoveAt(slot.index);
             return;
@@ -2823,14 +2970,33 @@ pub const JointHistory = struct {
     }
 
     /// `navigable`'s target entry's document is active: its view is the
-    /// history as it is now again.
+    /// history as it is now again. It is late no more, nor is what its page had in
+    /// it.
     pub fn releaseView(self: *JointHistory, navigable: u64) void {
-        _ = self.held.swapRemove(navigable);
+        const held = self.held.fetchSwapRemove(navigable) orelse return;
+        if (held.value == null) return;
+        var i = self.held.count();
+        while (i > 0) {
+            i -= 1;
+            if (self.isUnder(self.held.keys()[i], navigable)) self.held.swapRemoveAt(i);
+        }
     }
 
-    /// No view is held any more: the traversal that held them ended.
+    /// The queue item `token` does not wait for `navigable`'s page any more: its
+    /// view is not held, unless another apply changes the navigable by now.
+    pub fn waitOver(self: *JointHistory, token: u64, navigable: u64) void {
+        if (self.apply) |apply| if (apply.token != token and apply.current.contains(navigable)) return;
+        self.releaseView(navigable);
+    }
+
+    /// No view is held any more, but those of the late navigables: the apply that
+    /// held them ended.
     pub fn releaseAllViews(self: *JointHistory) void {
-        self.held.clearRetainingCapacity();
+        var i = self.held.count();
+        while (i > 0) {
+            i -= 1;
+            if (self.lateEntry(self.held.keys()[i]) == null) self.held.swapRemoveAt(i);
+        }
     }
 
     /// Whether `navigable`'s view is held.

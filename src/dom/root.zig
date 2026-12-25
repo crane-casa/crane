@@ -57,6 +57,9 @@ pub const mutation = @import("mutation.zig");
 /// A node type's DOM steps by kind, and the generic steps (lane ins653).
 pub const node_steps = @import("node_steps.zig");
 pub const abort_algorithms = @import("abort_algorithms.zig");
+pub const controller_signals = @import("controller_signals.zig");
+pub const task_signals = @import("task_signals.zig");
+pub const scheduling_state = @import("scheduling_state.zig");
 pub const crypto_keys = @import("crypto_keys.zig");
 pub const dom_exceptions = @import("dom_exceptions.zig");
 pub const fire_event = @import("fire_event.zig");
@@ -249,6 +252,8 @@ pub const svg_reflection = @import("svg_reflection.zig");
 pub const svg_values = @import("svg_values.zig");
 /// SVG 2 4.5.2: a length in user units, resolved without layout.
 pub const svg_lengths = @import("svg_lengths.zig");
+pub const svg_fragments = @import("svg_fragments.zig");
+pub const svg_geometry = @import("svg_geometry.zig");
 /// SVG 2 4.5.4: the native list behind the SVG list interfaces.
 pub const svg_lists = @import("svg_lists.zig");
 /// SVG Animations 2 2.17: the values <animate> and <animateTransform> give
@@ -277,6 +282,7 @@ pub const ToWrite = @import("call_text.zig").ToWrite;
 pub const TextList = @import("call_text.zig").TextList;
 pub const name_answers = @import("name_answers.zig");
 pub const form_watch = @import("form_watch.zig");
+pub const list_watch = @import("list_watch.zig");
 pub const parser_form_owners = @import("parser_form_owners.zig");
 /// An element's qualified name as one shared record: static for known
 /// names, else its Browser's interned one (lane nd2 N2; Blink's QualifiedName).
@@ -296,6 +302,8 @@ pub const node_rare_data = @import("node_rare_data.zig");
 pub const child_index = @import("child_index.zig");
 /// What "clone a node" gives a copy made from its source (#758).
 pub const node_copy = @import("node_copy.zig");
+/// What is between two boundary points: the copies that a range makes, and the texts that it joins (#1063).
+pub const range_contents = @import("range_contents.zig");
 /// An element made the way the document's last one of its tag was (#650).
 pub const prepared_elements = @import("prepared_elements.zig");
 /// HTML's algorithms for reflecting content attributes in IDL attributes.
@@ -512,6 +520,8 @@ pub const image_sources = @import("image_sources.zig");
 /// the flat tree and computed values a renderer reads, and node ids that
 /// cannot outlive their node.
 pub const layout_source = @import("layout_source.zig");
+/// A select's list of options, and the labels that it shows them by.
+pub const option_list = @import("option_list.zig");
 pub const details_contents = @import("details_contents.zig");
 /// A Browser's image decodes: the pixel decodes of its image resources and
 /// the thread that runs them ([ruling imgdecode1-1]).
@@ -523,6 +533,7 @@ pub const canvas_2d = @import("canvas_2d.zig");
 /// HTML 4.12.5.1.6-4.12.5.1.8: a canvas path (a context's current default
 /// path, a Path2D's) and the 2D transformation matrix.
 pub const canvas_path = @import("canvas_path.zig");
+pub const path_length = @import("path_length.zig");
 /// HTML 4.12.5.5: a bitmap serialized as a file, and its data: URL.
 pub const bitmap_serialization = @import("bitmap_serialization.zig");
 

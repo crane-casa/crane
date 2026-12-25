@@ -48,6 +48,9 @@ const root = @import("root");
 pub const symbols = @import("crash_symbols.zig");
 pub const SelfInfo = symbols.SelfInfo;
 
+/// What a check of the engine's own said, had it said anything (GitHub #51).
+const engine_checks = @import("engine_checks.zig");
+
 /// Where a crash is reported (the user, 2026-12-17): Crane takes bug reports
 /// in GitHub Discussions, and the Crane team opens each issue from a
 /// discussion; pull requests are off. The banner names the discussions, a
@@ -457,6 +460,10 @@ pub const max_images = 1024;
 pub const max_build_id_len = 32;
 /// The most frames an entry's `Frames:` section lists.
 pub const max_frames = 128;
+/// The most frames a walk of the stack takes. A walk that stands still ends
+/// here: an unwind table that does not know a function can lead back to the
+/// same frame for ever (GitHub #51), and Zig std's own walk goes on to 10,000.
+const max_walk = 1024;
 
 pub const ImageFormat = enum { elf, macho };
 
@@ -833,16 +840,6 @@ fn currentContext() ContextInfo {
     };
 }
 
-/// A crash's frames, as the symbolized trace has them: each a return
-/// address less one, the first of a signal the faulting pc itself (std's
-/// StackIterator gives it plus one). Into `buffer`.
-fn captureFrames(buffer: *[max_frames]usize, options: std.debug.StackUnwindOptions) []const usize {
-    const trace = std.debug.captureCurrentStackTrace(options, buffer);
-    const n = trace.return_addresses.len;
-    for (buffer[0..n]) |*address| address.* -|= 1;
-    return buffer[0..n];
-}
-
 /// A crash's frames, captured once and only when first asked for: after
 /// the crash log entry's header line is on disk. Unwinding can fault (a
 /// corrupt frame pointer: tests/cli/fatal_bound_test.zig), and a fault in
@@ -850,16 +847,64 @@ fn captureFrames(buffer: *[max_frames]usize, options: std.debug.StackUnwindOptio
 /// (queue 254), then the frames, then everything they feed.
 const FrameCapture = struct {
     options: std.debug.StackUnwindOptions,
+    walked: [max_walk]usize = undefined,
+    stack: ?std.debug.StackTrace = null,
     buffer: [max_frames]usize = undefined,
-    frames: ?[]const usize = null,
 
+    /// The stack's return addresses, as the walk found them: what the
+    /// symbolized trace is written from (`writeStack`).
+    fn walk(self: *FrameCapture) std.debug.StackTrace {
+        if (self.stack) |stack| return stack;
+        const stack = std.debug.captureCurrentStackTrace(self.options, &self.walked);
+        self.stack = stack;
+        return stack;
+    }
+
+    /// The addresses of the frames themselves, for the lists of offsets: each
+    /// a return address less one, the first of a signal the faulting pc itself
+    /// (std's StackIterator gives it plus one). A frame that repeats is there
+    /// twice, however often it came.
     fn get(self: *FrameCapture) []const usize {
-        if (self.frames) |f| return f;
-        const f = captureFrames(&self.buffer, self.options);
-        self.frames = f;
-        return f;
+        var n: usize = 0;
+        for (self.walk().return_addresses) |return_address| {
+            const address = return_address -| 1;
+            if (n >= 2 and self.buffer[n - 1] == address and self.buffer[n - 2] == address) continue;
+            if (n == self.buffer.len) break;
+            self.buffer[n] = address;
+            n += 1;
+        }
+        return self.buffer[0..n];
     }
 };
+
+/// The symbolized trace of `stack`, Zig std's, with a frame that comes again
+/// and again right after itself written once, and how often: a function that
+/// calls itself, or a walk that stands still.
+fn writeStack(stack: std.debug.StackTrace, t: std.Io.Terminal) std.Io.Writer.Error!void {
+    var rest = stack.return_addresses;
+    while (true) {
+        const shown, const again = nextPart(rest);
+        try std.debug.writeStackTrace(&.{ .return_addresses = rest[0..shown], .skipped = .none }, t);
+        if (again > 0) try t.writer.print("(the frame above {d} more times)\n", .{again});
+        rest = rest[shown + again ..];
+        if (rest.len == 0) break;
+    }
+    if (stack.skipped != .none) try t.writer.print("(the walk ended here, after {d} frames: there may be more)\n", .{stack.return_addresses.len});
+}
+
+/// How many of the addresses are to be written one by one, and how often the
+/// last of those comes again right after it: never once, which is a trace like
+/// any other.
+fn nextPart(addresses: []const usize) struct { usize, usize } {
+    for (addresses, 1..) |address, shown| {
+        const after = addresses[shown..];
+        const again = for (after, 0..) |next, n| {
+            if (next != address) break n;
+        } else after.len;
+        if (again > 1) return .{ shown, again };
+    }
+    return .{ addresses.len, 0 };
+}
 
 // ============================================================================
 // The crash log (GitHub #113)
@@ -1238,13 +1283,13 @@ fn lockLog(fd: std.c.fd_t) void {
 
 /// Append this crash's entry to the crash log: the header line in a write
 /// of its own (so a fault while the trace is symbolized still leaves it),
-/// then the stack trace as `trace` writes it, then a blank line. Only
+/// then the traces (`writeTraces`), then a blank line. Only
 /// clock_gettime, getpid, open, write and close - all async-signal-safe
 /// (POSIX.1-2017 2.4.3) - on a path set at startup and bytes formatted
 /// here on the stack; the trace is symbolized as the stderr banner's is.
 /// Called before the stderr banner: a crash whose stderr is a closed pipe
 /// still leaves its entry.
-fn appendCrashLog(info: BuildInfo, kind: CrashKind, trace: anytype, capture: *FrameCapture, key: *EntryKey) LogStatus {
+fn appendCrashLog(info: BuildInfo, kind: CrashKind, error_return_trace: ?*std.builtin.StackTrace, capture: *FrameCapture, key: *EntryKey) LogStatus {
     const len = crash_log.path_len.load(.acquire);
     if (len == 0) return .off;
     const path = crash_log.path[0..len :0];
@@ -1286,7 +1331,7 @@ fn appendCrashLog(info: BuildInfo, kind: CrashKind, trace: anytype, capture: *Fr
     writeContextLine(&log_writer.interface, currentContext()) catch {};
     // The frames only now, with the header on disk: unwinding can fault.
     writeModuleSections(&log_writer.interface, loadedImages(), native_arch, capture.get()) catch {};
-    trace.write(.{ .writer = &log_writer.interface, .mode = .no_color }) catch {};
+    writeTraces(error_return_trace, capture, .{ .writer = &log_writer.interface, .mode = .no_color }) catch {};
     log_writer.interface.flush() catch {};
     writeAllFd(fd, if (log_writer.last == '\n') "\n" else "\n\n");
     return .{ .written = path };
@@ -1302,33 +1347,31 @@ const EntryKey = struct {
     }
 };
 
-/// A panic's traces, for the crash log: its error return trace when it has
-/// one, then the stack from `first_address`.
-const PanicTrace = struct {
-    first_address: usize,
-    error_return_trace: ?*std.builtin.StackTrace,
-
-    fn write(self: PanicTrace, t: std.Io.Terminal) std.Io.Writer.Error!void {
-        if (self.error_return_trace) |ert| if (ert.index > 0) {
-            try t.writer.writeAll("Error return trace:\n");
-            try std.debug.writeErrorReturnTrace(ert, t);
-            try t.writer.writeAll("Stack trace:\n");
-        };
-        try std.debug.writeCurrentStackTrace(.{ .first_address = self.first_address, .allow_unsafe_unwind = true }, t);
-    }
-};
-
-/// A fatal signal's stack, from the context the kernel saved.
-const SignalTrace = struct {
-    context: ?std.debug.CpuContextPtr,
-
-    fn write(self: SignalTrace, t: std.Io.Terminal) std.Io.Writer.Error!void {
-        try std.debug.writeCurrentStackTrace(.{ .context = self.context, .allow_unsafe_unwind = true }, t);
-    }
-};
+/// A crash's traces under the heading "Stack trace:": a panic's error return
+/// trace when it has one, then the stack.
+fn writeTraces(error_return_trace: ?*std.builtin.StackTrace, capture: *FrameCapture, t: std.Io.Terminal) std.Io.Writer.Error!void {
+    if (error_return_trace) |ert| if (ert.index > 0) {
+        try t.writer.writeAll("Error return trace:\n");
+        try std.debug.writeErrorReturnTrace(ert, t);
+        try t.writer.writeAll("Stack trace:\n");
+    };
+    try writeStack(capture.walk(), t);
+}
 
 /// Write the crash report header before the symbolized stack trace.
 pub fn writeHeader(writer: *std.Io.Writer, info: BuildInfo, kind: CrashKind) std.Io.Writer.Error!void {
+    try writeFacts(writer, info, kind);
+    try writeTraceHeading(writer);
+}
+
+fn writeTraceHeading(writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    try writer.writeAll("------------------------------------------------------------------------\n");
+    try writer.writeAll("Stack trace:\n");
+}
+
+/// The header above its last line and the trace's heading, where a crash's
+/// other facts may follow (`writeFailedCheck`).
+fn writeFacts(writer: *std.Io.Writer, info: BuildInfo, kind: CrashKind) std.Io.Writer.Error!void {
     try writer.writeAll("\n========================================================================\n");
     try writer.writeAll("Crane crashed unexpectedly!\n");
     try writer.writeAll("========================================================================\n");
@@ -1363,8 +1406,6 @@ pub fn writeHeader(writer: *std.Io.Writer, info: BuildInfo, kind: CrashKind) std
             }
         },
     }
-    try writer.writeAll("------------------------------------------------------------------------\n");
-    try writer.writeAll("Stack trace:\n");
 }
 
 /// Write copy/paste-ready bug-report and triage instructions (for a human or
@@ -1423,10 +1464,7 @@ pub fn PanicHandler(comptime info: BuildInfo) type {
                 effective_info.build_id = craneBuildId(loadedImages(), &id_buffer);
                 // The log first: stderr may be a pipe nobody reads.
                 var key: EntryKey = .{};
-                effective_info.crash_log = appendCrashLog(effective_info, .{ .panic = msg }, PanicTrace{
-                    .first_address = first_address,
-                    .error_return_trace = @errorReturnTrace(),
-                }, &capture, &key);
+                effective_info.crash_log = appendCrashLog(effective_info, .{ .panic = msg }, @errorReturnTrace(), &capture, &key);
                 // Then, if the user opted in, the reporter (GitHub #129).
                 if (effective_info.crash_log == .written) reportCrash(key.slice());
                 // Then the bounded tail, its first line kept for the deadline
@@ -1438,15 +1476,7 @@ pub fn PanicHandler(comptime info: BuildInfo) type {
                     defer std.debug.unlockStderr();
 
                     writeHeader(stderr.writer, effective_info, .{ .panic = msg }) catch break :trace;
-                    if (@errorReturnTrace()) |t| if (t.index > 0) {
-                        stderr.writer.writeAll("Error return trace:\n") catch break :trace;
-                        std.debug.writeErrorReturnTrace(t, stderr) catch break :trace;
-                        stderr.writer.writeAll("\nStack trace:\n") catch break :trace;
-                    };
-                    std.debug.writeCurrentStackTrace(.{
-                        .first_address = first_address,
-                        .allow_unsafe_unwind = true,
-                    }, stderr) catch break :trace;
+                    writeTraces(@errorReturnTrace(), &capture, stderr) catch break :trace;
                     writeModuleFrames(stderr.writer, loadedImages(), effective_info.name, capture.get()) catch break :trace;
                     writeFooter(stderr.writer) catch break :trace;
                 }
@@ -1843,6 +1873,21 @@ fn extractSignalInfo(sig: std.posix.SIG, info: *const std.posix.siginfo_t) struc
     return .{ addr, name };
 }
 
+/// The check of the engine's own that ended the process at `pc`, where the list
+/// of them lies beside the program, as a release's symbols package puts it.
+/// Such a check says nothing itself: it is a trap. Without the list, or at any
+/// other trap, nothing. Under the deadline, as the trace after it: both read
+/// the program's symbols.
+fn writeFailedCheck(writer: *std.Io.Writer, pc: usize) std.Io.Writer.Error!void {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    const a = arena.allocator();
+    const io = std.Options.debug_io;
+    const program = std.process.executablePathAlloc(io, a) catch return;
+    const list = std.fs.path.join(a, &.{ std.fs.path.dirname(program) orelse return, engine_checks.checks_name }) catch return;
+    const here = (engine_checks.ownCheck(a, io, pc, list) catch return) orelse return;
+    try writer.print("A check of the JavaScript engine's failed: {s}: {s}\n  in {s}\n", .{ here.check.place, here.check.statement, here.function });
+}
+
 fn handleCrashSignal(addr: ?usize, name: []const u8, opt_ctx: ?std.debug.CpuContextPtr) noreturn {
     @branchHint(.cold);
     const prev = crash_stage.swap(1, .seq_cst);
@@ -1857,7 +1902,7 @@ fn handleCrashSignal(addr: ?usize, name: []const u8, opt_ctx: ?std.debug.CpuCont
         effective_info.build_id = craneBuildId(loadedImages(), &id_buffer);
         // The log first: stderr may be a pipe nobody reads.
         var key: EntryKey = .{};
-        effective_info.crash_log = appendCrashLog(effective_info, kind, SignalTrace{ .context = opt_ctx }, &capture, &key);
+        effective_info.crash_log = appendCrashLog(effective_info, kind, null, &capture, &key);
         // Then, if the user opted in, the reporter (GitHub #129).
         if (effective_info.crash_log == .written) reportCrash(key.slice());
         // Then the bounded tail, its first line kept for the deadline
@@ -1868,11 +1913,10 @@ fn handleCrashSignal(addr: ?usize, name: []const u8, opt_ctx: ?std.debug.CpuCont
             const stderr = std.debug.lockStderr(&.{}).terminal();
             defer std.debug.unlockStderr();
 
-            writeHeader(stderr.writer, effective_info, kind) catch break :trace;
-            std.debug.writeCurrentStackTrace(.{
-                .context = opt_ctx,
-                .allow_unsafe_unwind = true,
-            }, stderr) catch break :trace;
+            writeFacts(stderr.writer, effective_info, kind) catch break :trace;
+            if (opt_ctx) |ctx| writeFailedCheck(stderr.writer, ctx.getPc()) catch break :trace;
+            writeTraceHeading(stderr.writer) catch break :trace;
+            writeTraces(null, &capture, stderr) catch break :trace;
             writeModuleFrames(stderr.writer, loadedImages(), effective_info.name, capture.get()) catch break :trace;
             writeFooter(stderr.writer) catch break :trace;
         }

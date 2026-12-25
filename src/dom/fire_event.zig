@@ -21,12 +21,17 @@ const engine = @import("engine");
 const dictionaries = @import("dictionaries");
 const event_construction = @import("event_construction.zig");
 const event_path = @import("event_path.zig");
+const event_listener_types = @import("event_listener_types.zig");
 const event_timing = @import("event_timing.zig");
-const any_world = @import("event_dispatch.zig").DispatchPath.any_world;
+const event_dispatch = @import("event_dispatch.zig");
+const any_world = event_dispatch.DispatchPath.any_world;
+const Forgotten = event_dispatch.ActiveDispatch.Forgotten;
 
 pub const Implementation = struct {
     dispatch_trusted_with_throws: *const fn (*runtime.Instance, *runtime.Instance, *bool) anyerror!bool,
     dispatch_trusted: *const fn (target: *runtime.Instance, event: *runtime.Instance) anyerror!bool,
+    /// `dispatchForgotten`'s dispatch, with isTrusted `trusted`. `by`: in the caller's frame.
+    dispatch_forgotten: *const fn (target: *runtime.Instance, event: *runtime.Instance, trusted: bool, by: *Forgotten) anyerror!bool,
     /// `dispatch_trusted` with DOM dispatch's "legacy target override flag"
     /// set: `window` is a Window, and its associated Document is the event's
     /// target while the Window's listeners run (DOM dispatch steps 5, 6.3).
@@ -52,6 +57,29 @@ pub fn dispatchTrusted(target: *runtime.Instance, event: *runtime.Instance) !boo
     return impl.dispatch_trusted(target, event);
 }
 
+/// What the caller of `dispatchForgotten` says beside.
+pub const Said = struct {
+    /// The event is sent with isTrusted true. (Not a click() of a page's.)
+    trusted: bool = true,
+    /// The target's wrapper stays to the end of the dispatch, whatever its listeners let go of: what the caller itself keeps names
+    /// it. The engine makes no handle for it then.
+    target_stays: bool = false,
+};
+
+/// Dispatch `event`, which the caller made, at `target`, and forget it, as "fire an event" does with its own. TAKES the event: from
+/// here it is its wrapper's, which a listener may have kept, and one that nothing wrapped is freed.
+///
+/// Its wrapper is kept for the listeners by this frame, and goes when nobody has it. (Another event's, `dispatchTrusted`'s, stays to
+/// the end of the page's call or of the task below: what fires one may read it again, or send it again.)
+pub fn dispatchForgotten(target: *runtime.Instance, event: *runtime.Instance, said: Said) !bool {
+    const generation = runtime.SlabAllocator.generationOf(event);
+    var by: Forgotten = .{ .target_stays = said.target_stays };
+    // The wrapper it has is whoever's kept it, and may be nobody's once the hold is left: the event is not looked at then.
+    defer if (by.holds) by.hold.leave() else event.releaseIfUnwrapped(generation);
+    const impl = implementation.get() orelse return error.NotSupported;
+    return impl.dispatch_forgotten(target, event, said.trusted, &by);
+}
+
 /// DOM 2.10 "fire an event" named `event_type`, which the event keeps as it is, at `target`: an Event made in its realm with `init`,
 /// and sent. False when it was canceled.
 ///
@@ -60,20 +88,16 @@ pub fn dispatchTrusted(target: *runtime.Instance, event: *runtime.Instance) !boo
 /// fires `input` and `change`, and a page listens for one of the two if that. Blink, Gecko and WebKit make each and send it.
 /// (Not for a type that the dispatch also tries by a legacy name, as animationend: nothing asks for that name here.)
 pub fn fire(target: *runtime.Instance, comptime event_type: []const u8, init: dictionaries.EventInit) !bool {
-    if (!event_path.mayBeHeard(target, event_type)) {
+    if (!event_path.mayHear(target, event_listener_types.known(event_type))) {
         event_timing.considerUnheard(target, event_type);
         return true;
     }
-    return fireHeard(target, event_type, init);
+    return fireHeard(target, event_type, init, .{});
 }
 
 /// `fire`, for a caller that knows that somebody hears the event.
-pub fn fireHeard(target: *runtime.Instance, comptime event_type: []const u8, init: dictionaries.EventInit) !bool {
-    const event = try event_construction.newEvent(target.ctx, event_type, event_construction.eventInitFrom(init));
-    // A listener can keep the event; only one nothing wrapped is freed here.
-    const generation = runtime.SlabAllocator.generationOf(event);
-    defer event.releaseIfUnwrapped(generation);
-    return dispatchTrusted(target, event);
+pub fn fireHeard(target: *runtime.Instance, comptime event_type: []const u8, init: dictionaries.EventInit, said: Said) !bool {
+    return dispatchForgotten(target, try event_construction.newEvent(target.ctx, event_type, event_construction.eventInitFrom(init)), said);
 }
 
 /// Every trusted dispatch goes to `other` until the answer is restored: for a test that counts them.

@@ -13,12 +13,33 @@
 
 const std = @import("std");
 
+// An object of these interfaces whose state is a few numbers has them in the engine's own object (engines/v8 number_objects.zig). A type
+// here says of itself then: `object_of_numbers`, the interface of an object that an operation makes of it; `read_from`, the interface whose
+// objects give one, as an argument or as `this`; the numbers it is made of (`ofNumbers`) and is (`numbers`), in the order of the object's; and
+// `dictionary`, what Web IDL makes of any other object that is an argument, and what one gives (`ofDictionary`).
+
 /// A point's x coordinate, y coordinate, z coordinate and w perspective.
 pub const Point = struct {
     x: f64 = 0,
     y: f64 = 0,
     z: f64 = 0,
     w: f64 = 1,
+
+    pub const object_of_numbers = "DOMPoint";
+    pub const read_from = "DOMPointReadOnly";
+    pub const dictionary = "DOMPointInit";
+
+    pub fn ofDictionary(dict: anytype) ?Point {
+        return pointFrom(dict);
+    }
+
+    pub inline fn ofNumbers(four: [4]f64) Point {
+        return .{ .x = four[0], .y = four[1], .z = four[2], .w = four[3] };
+    }
+
+    pub inline fn numbers(self: *const Point) ?[4]f64 {
+        return .{ self.x, self.y, self.z, self.w };
+    }
 };
 
 /// A rectangle's x coordinate, y coordinate, width dimension and height
@@ -28,6 +49,23 @@ pub const Rect = struct {
     y: f64 = 0,
     width: f64 = 0,
     height: f64 = 0,
+
+    pub const object_of_numbers = "DOMRect";
+    pub const read_from = "DOMRectReadOnly";
+    pub const dictionary = "DOMRectInit";
+
+    pub inline fn ofNumbers(four: [4]f64) Rect {
+        return .{ .x = four[0], .y = four[1], .width = four[2], .height = four[3] };
+    }
+
+    pub inline fn numbers(self: *const Rect) ?[4]f64 {
+        return .{ self.x, self.y, self.width, self.height };
+    }
+
+    /// A DOMRectInit as a binding converts it: a member left out is 0.
+    pub fn ofDictionary(dict: anytype) ?Rect {
+        return .{ .x = dict.x orelse 0, .y = dict.y orelse 0, .width = dict.width orelse 0, .height = dict.height orelse 0 };
+    }
 
     /// "min(y coordinate, y coordinate + height dimension)" - the top
     /// attribute (Geometry 3); right, bottom and left are the same shape.
@@ -82,6 +120,26 @@ pub const Matrix = struct {
     is_2d: bool,
 
     pub const identity: Matrix = create2d(.{ 1, 0, 0, 1, 0, 0 });
+
+    pub const object_of_numbers = "DOMMatrix";
+    pub const read_from = "DOMMatrixReadOnly";
+    pub const dictionary = "DOMMatrixInit";
+    pub const ofNumbers = create2d;
+
+    /// Null for one that `fromDictionary` refuses.
+    pub fn ofDictionary(dict: anytype) ?Matrix {
+        return fromDictionary(matrixInitFrom(dict)) catch null;
+    }
+
+    /// The six numbers of a matrix that is 2D and has in its other elements what `create2d` puts there. Null for any other: infinity
+    /// times 0 is NaN, wherever it stands.
+    pub fn numbers(self: *const Matrix) ?[6]f64 {
+        if (!self.is_2d) return null;
+        const m = &self.m;
+        inline for (.{ index(1, 3), index(1, 4), index(2, 3), index(2, 4), index(3, 1), index(3, 2), index(3, 4), index(4, 3) }) |at| if (@as(u64, @bitCast(m[at])) != 0) return null;
+        if (m[index(3, 3)] != 1 or m[index(4, 4)] != 1) return null;
+        return .{ m[index(1, 1)], m[index(1, 2)], m[index(2, 1)], m[index(2, 2)], m[index(4, 1)], m[index(4, 2)] };
+    }
 
     /// 6.3 "create a 2d matrix" with a sequence `init` of 6 elements:
     /// 2. Set m11, m12, m21, m22, m41 and m42 to init's values in order.
@@ -564,6 +622,32 @@ pub fn fromDictionary(other: MatrixInit) error{TypeError}!Matrix {
     });
 }
 
+/// `parseTransformList` of the texts that most are, which getComputedStyle() says of an element's transform: `none`, or one `matrix()` of
+/// six numbers with no exponent. The numbers of the 2D matrix that it is; null says nothing about any other text.
+pub fn numbersOfTransform(transform_list: []const u8) ?[6]f64 {
+    const Decimal = @import("tokenizer.zig").Decimal;
+    if (transform_list.len == 0) return .{ 1, 0, 0, 1, 0, 0 };
+    const space = " \t\n\r\x0c";
+    const text = std.mem.trim(u8, transform_list, space);
+    if (std.ascii.eqlIgnoreCase(text, "none")) return .{ 1, 0, 0, 1, 0, 0 };
+    const name = "matrix(";
+    if (text.len < name.len or !std.ascii.eqlIgnoreCase(text[0..name.len], name)) return null;
+    var six: [6]f64 = undefined;
+    var at: usize = name.len;
+    for (&six, 1..) |*number, count| {
+        while (at < text.len and std.mem.indexOfScalar(u8, space, text[at]) != null) at += 1;
+        const decimal = Decimal.at(text[at..]) orelse return null;
+        // Its product with the identity matrix, which adds zeros: -0 is 0.
+        number.* = 0 + decimal.value;
+        at += decimal.len;
+        while (at < text.len and std.mem.indexOfScalar(u8, space, text[at]) != null) at += 1;
+        // A unit, a `%`, a comment, another function's name: the parser's.
+        if (at == text.len or text[at] != @as(u8, if (count == six.len) ')' else ',')) return null;
+        at += 1;
+    }
+    return if (at == text.len) six else null;
+}
+
 /// 6.2 "parse a string into an abstract matrix": `transform_list` parsed as
 /// the CSS transform property's value and composed into one matrix, with its
 /// 2dTransform flag in `is_2d`; null is failure. OUT OF MEMORY propagates.
@@ -721,6 +805,39 @@ test "6.2 parse a string into an abstract matrix" {
     try testing.expect((try parseTransformList(allocator, "translateX(min(10px, 20px))")) != null);
     try testing.expect((try parseTransformList(allocator, "inherit")) == null);
     try testing.expect((try parseTransformList(allocator, "nonsense(1px)")) == null);
+}
+
+test "the numbers of a transform's text are its matrix's, where they are read at once" {
+    const allocator = testing.allocator;
+    const read_at_once = [_][]const u8{ "", "none", " NONE ", "matrix(1, 0, 0, 1, 0, 0)", "matrix(1,2,3,4,5,6)", "\t matrix( 0.707107 , -0.707107 , .5 , +3 , -0 , -12.25 )\n", "MATRIX(00.10, 1, 0, 1, 123456789012345, -0.0)" };
+    for (read_at_once) |text| {
+        errdefer std.debug.print("{s}\n", .{text});
+        const six = numbersOfTransform(text) orelse return error.TestUnexpectedResult;
+        const whole = (try parseTransformList(allocator, text)).?;
+        const theirs = whole.numbers() orelse return error.TestUnexpectedResult;
+        for (six, theirs) |mine, one| try testing.expectEqual(@as(u64, @bitCast(one)), @as(u64, @bitCast(mine)));
+    }
+    // What is another parse's: a list, an exponent, a unit, a calculation, a comment, too many or too few, a text that is wrong.
+    for ([_][]const u8{ " ", "x", "initial", "none none", "matrix", "matrix(", "matrix()", "matrix(1, 0, 0, 1, 0)", "matrix(1, 0, 0, 1, 0, 0, 0)", "matrix(1 0 0 1 0 0)", "matrix(1, 0, 0, 1, 0, 0", "matrix(1, 0, 0, 1, 0, 0)x", "matrix(1, 0, 0, 1, 0, 0) scale(2)", "matrix(1, 0, 0, 1, 5px, 0)", "matrix(1, 0, 0, 1, 5%, 0)", "matrix(1, 0, 0, 1, 1e2, 0)", "matrix(1., 0, 0, 1, 0, 0)", "matrix(calc(1), 0, 0, 1, 0, 0)", "matrix(1/**/, 0, 0, 1, 0, 0)", "matrix (1, 0, 0, 1, 0, 0)", "matrix3d(1, 0, 0, 1, 0, 0)", "matrix(1, 0, 0, 1, 0, 1234567890123456)" }) |text| {
+        errdefer std.debug.print("{s}\n", .{text});
+        try testing.expectEqual(@as(?[6]f64, null), numbersOfTransform(text));
+    }
+}
+
+test "a matrix is six numbers when nothing else is in it than a new 2D one has" {
+    const six = [6]f64{ 1.5, -0.0, 3, std.math.nan(f64), std.math.inf(f64), 6 };
+    const made = Matrix.ofNumbers(six).numbers().?;
+    for (six, made) |want, got| try testing.expectEqual(@as(u64, @bitCast(want)), @as(u64, @bitCast(got)));
+    var written: Matrix = .identity;
+    written.setElement(index(1, 3), -0.0);
+    try testing.expect(written.is_2d and written.numbers() == null);
+    written = .identity;
+    written.setElement(index(3, 3), 2);
+    try testing.expectEqual(@as(?[6]f64, null), written.numbers());
+    // Infinity times 0, in an element that a page does not see change `is2D`.
+    const wide = Matrix.create2d(.{ std.math.inf(f64), 0, 0, 1, 0, 0 });
+    const product_of_two = wide.multiplySelf(wide);
+    try testing.expect(product_of_two.is_2d and product_of_two.numbers() == null);
 }
 
 test "a 2d matrix keeps its six values and the identity elsewhere" {

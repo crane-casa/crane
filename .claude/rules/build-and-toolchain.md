@@ -10,7 +10,7 @@ paths:
 
 Moved verbatim from AGENTS.md (2026-11-03), section "Before every commit". The core keeps each rule as one line and points here. Claude Code loads this file for the paths above; Codex and a Bash read find it through the core's index.
 
-`zig build test` also includes `crane-check` (crane compiled without linking); the integrator's merge check runs `zig build check-linux -j2` and the full `zig build crane -j2`.
+`zig build test` also includes the compile of crane without a link, which `crane-check` runs alone. `crane-check` compiles the runtime tier's tests as well (src/runtime and tests/runtime, against the engine's test adapter and every other adapter with no engine), where an operation of the engine protocol that an adapter lacks is an error; the integrator's merge check runs `zig build check-linux -j2` and the full `zig build crane -j2`.
 
 **CDP is a compile flag** (`-Dcdp`, default on; the user, 2026-11-21): `zig build check-cdp-off -j2` compiles crane (src/webdriver) with `-Dcdp=false` in a sub-build and links crane into a prefix in the cache (nothing runs), and `zig build check-devtools -j2` compiles src/devtools, its unit tests and tests/devtools. A batch that touches src/devtools, the devtools_transport capability or a `build_options.cdp` site runs both before it merges (src/devtools/README.md).
 
@@ -20,7 +20,7 @@ Moved verbatim from AGENTS.md (2026-11-03), section "Before every commit". The c
 
 Each line is a configure, seconds long, and compiles nothing. It fails when a program the release steps reach links an artifact built for another CPU architecture or OS. A host tool linked with the target's libraries cannot link in a cross build, and only the nightly cross-builds: the macos-x86_64 nightly broke at 64576a980 and nobody saw it for three days ([lesson](../../docs/lessons/architecture-a-host-tool-linked-like-the-targets-programs-cannot-exist-in-a-cross-build.md)). merge_gate requires the rows, and prints the exact commands when they are missing.
 
-**`zig build check-tests -j2` compiles every test executable and runs none** (lane cdpr, the integrator 2026-11-21): every tests/ directory's executable and every src in-file test root - whatever the launcher would run (build.zig `addSuiteRunWith` adds each). `crane-check` compiles no test executable, so a test file is otherwise compiled only by `zig build test`; run `check-tests` on the pool before handing over a batch that adds or changes tests while test runs are paused. It is heavy (each directory is a root compile): `-j2`, through crane-remote.
+**`zig build check-tests -j2` compiles every test executable and runs none** (lane cdpr, the integrator 2026-11-21): every tests/ directory's executable and every src in-file test root - whatever the launcher would run (build.zig `addSuiteRunWith` adds each). `crane-check` compiles the runtime tier's tests and no other, so a test file is otherwise compiled only by `zig build test`; run `check-tests` on the pool before handing over a batch that adds or changes tests while test runs are paused. It is heavy (each directory is a root compile): `-j2`, through crane-remote.
 
 **Pool builds on macOS are `-Dcpu=apple_m1` by default** (lane infra1, queue 255, [ruling infra1-5]). The pool's zig shim adds it on macOS to any Crane `zig build` that names neither -Dcpu nor -Dtarget, as the published consoles are built. The pool moves binaries between its Macs, and a native build on macos-2's M5 Pro holds instructions macos-1.local's M4 Pro lacks: on 2026-12-05 keepdrop1's gc_bench died of SIGILL there, then spun 3 h 28 min in its fault handler. Pass `-Dcpu=native` to build for one host on purpose. Linux builds are unchanged ([lesson](../../docs/lessons/workflow-a-native-cpu-default-binds-every-pool-binary-to-the-mac-that-built-it.md)).
 
@@ -111,22 +111,27 @@ Switch to 0.17.1 when it ships.
   an `xcrun` shim on PATH: Zig asks `xcrun --sdk macosx --show-sdk-path`, and
   `/tmp/sdkshim` broke the build twice by answering it with the wrong SDK.
 
-### A lane's plain debug builds run on x86-64 Linux
+### A lane's tests run where there is room, without debug information
 
 The compiler's fast back end is for x86-64 Linux; on arm64 Linux and on macOS a
-debug program goes through LLVM. The hosts' own records of 2026-12-23, for the
-one program `tests-html`:
+debug program goes through LLVM, which spends nine tenths of its time on the
+debug information. So a test program is built without it there
+(`-Dstrip-tests`, which the hosts' own `zig` adds by itself since 2026-12-24).
+The hosts' records of December 23 and 24, for the one program `tests-html`:
 
-| Where | Time | Memory |
+| Where | With debug information | Without |
 |---|---|---|
-| x86-64 Linux | 77 seconds | 6 GB |
-| a Mac | 15 minutes | 18 GB |
-| arm64 Linux | 22 minutes | 24 GB |
+| x86-64 Linux | 77 seconds, 6 GB | the same time, 3 GB |
+| a Mac | 11 to 19 minutes, 18 GB | 83 to 154 seconds, 4 to 9 GB |
+| arm64 Linux | 21 to 26 minutes, 23 GB | 141 to 154 seconds, 12 GB |
 
-- `crane-remote.sh` refuses a lane's plain debug build (`zig build test`,
-  `test-launch`, `test-verify`, `crane-check`, `lints`) on macOS and arm64
-  Linux. `CRANE_OWN_OS=1` before the command is for what only that system can
-  show: its own code changed, or a failure was seen there.
+- `crane-remote.sh` sends a lane's test job to x86-64 Linux where a slot is free
+  and the load allows it, then to arm64 Linux, then to a Mac. What counts for a
+  hand-in is still one run on x86-64 Linux, or the batch's own whole run.
+- A failing test still says its name, its seed and its message. For its line
+  numbers build its one file: `zig build test-launch -Dtest-file=<file>`, on
+  x86-64 Linux only. `CRANE_OWN_OS=1` before a command holds it on the system
+  that it names: its own code changed, or a failure was seen there.
 - A batch runs everything on macOS, and under the thread checks, once for all
   its members. A lane needs neither for its hand-in.
 - Release programs, thread-checked builds and measurements cost LLVM's price

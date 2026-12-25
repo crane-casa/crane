@@ -895,13 +895,23 @@ pub const Subtree = struct {
         if (!parent.is_connected and parent.node_type != NodeBase.DOCUMENT_NODE and self.scope.get() == null) return;
         const facts = factsOf(node) orelse return;
         if (!facts.hasKeys()) return;
-        const maps = self.scope.get() orelse return;
+        const kept = self.scope.get();
+        if (parent.is_connected or parent.node_type == NodeBase.DOCUMENT_NODE) idMoved(self.scope.root, facts.id);
+        const maps = kept orelse return;
         switch (way) {
             .joins => maps.register(facts, node, self.scope.root, self.scope.values),
             .leaves => maps.unregister(facts, node, self.scope.root, self.scope.values),
         }
     }
 };
+
+/// An element with the ID `id` came to the tree whose root is `root`, a connected one's, or left it, or its ID was that one or is it now. In a
+/// document that has an icon, the `use` elements that name the ID look again (dom.svg_use_shadow).
+inline fn idMoved(root: *NodeBase, id: ValueId) void {
+    const svg_use_shadow = @import("svg_use_shadow.zig");
+    const document = root.getNodeDocument() orelse return;
+    if (document.documentBitsConst().use_ids & svg_use_shadow.bitOf(id) != 0) svg_use_shadow.idMoved(document, root, id);
+}
 
 /// `root`'s tree is about to be freed, node by node: a scope that ends with it has its maps ended first, since they name
 /// elements by their addresses (the file's comment). A document's end with its state, before its tree goes.
@@ -975,6 +985,10 @@ pub fn nameChanged(node: *NodeBase, data: element_data.View, old: OldName) void 
         },
     }
     const root = rootOf(node);
+    if (node.is_connected and were.id != now.id) {
+        idMoved(root, were.id);
+        idMoved(root, now.id);
+    }
     const maps = mapsOfRoot(root) orelse return;
     const values = valuesOf(root) orelse return;
     // One ID for another, of an element whose name nobody reads: most changes.
@@ -1114,6 +1128,28 @@ pub fn elementById(scope_root: *runtime.Instance, id: []const u8) ById {
     const key = valueOf(readable.root, id) orelse return .{ .found = null };
     const answer = answerFrom(readable.maps, readable.root, .id, key, true) orelse return .{ .found = walkAnswer(readable.root, .id, key.id).first };
     return .{ .found = answer.first };
+}
+
+/// The first element in tree order whose ID is `id` in the tree of `root`,
+/// whatever that is the root of.
+pub fn firstInTree(root: *NodeBase, id: []const u8) ?*NodeBase {
+    if (id.len == 0) return null;
+    const known = idElements(root, id, false) orelse return firstWithIdBelow(root, id);
+    return instance_bridge.getNodeBase(known.first orelse return null);
+}
+
+/// The first element in tree order below `top` whose ID is `id`, which is not
+/// empty, where no maps answer for `top`. One loop over the tree's links, with
+/// no frame a level: a fragment is as deep as a page's script makes it (GitHub
+/// #795).
+pub fn firstWithIdBelow(top: *NodeBase, id: []const u8) ?*NodeBase {
+    const reader = element_data.NodeReader.of(runtime.BrowserScope.ofInstance(top.instance())) orelse return null;
+    var at = nextInTree(top, top);
+    while (at) |node| : (at = nextInTree(node, top)) {
+        if (node.node_type != NodeBase.ELEMENT_NODE) continue;
+        if (std.mem.eql(u8, reader.viewOf(node).idValue(), id)) return node;
+    }
+    return null;
 }
 
 /// `elementById` for a direct member (codegen/direct_members.zig; lane bind621, GitHub #621): the answer the maps have
@@ -1807,7 +1843,9 @@ pub const QueryStats = struct {
     /// no two of the page's share a place (selector_matching.ListFilter).
     list_filter_names: usize = 0,
     /// The querySelector calls that walked a few elements before they looked
-    /// for a list (selector.cache.QueryPlan.ends_early).
+    /// for a list (selector.cache.QueryPlan.ends_early), and the
+    /// querySelectorAll calls that did, and there were no more
+    /// (`many_below`).
     walked_first: usize = 0,
 };
 

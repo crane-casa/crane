@@ -28,7 +28,8 @@ const nearly_all = 95;
 const kinds = [_][]const u8{
     "new EventTarget()",
     "new AbortController()",
-    "new DOMMatrix([1, 0, 0, 1, i, 4])",
+    // (One of six numbers is numbers in the JavaScript object, with nothing to link: node650_matrices_test.zig.)
+    "new DOMMatrix([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, i + 2, 0, 0, 0, 0, 1])",
     "new URL('http://a.test/b')",
     "new Headers({ a: 'b' })",
     "new Blob(['text'], { type: 'text/plain' })",

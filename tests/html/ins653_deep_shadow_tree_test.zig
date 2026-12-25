@@ -44,14 +44,17 @@ const gone =
     \\if (colors() !== 'rgb(1, 0, 0) rgb(1, 1, 0) rgb(0, 0, 0)') throw new Error('without it: ' + colors());
 ;
 
+/// The stack that the deep tree's walk has: half of what a thread has by default, and the tree is half as deep for it.
+const stack_bytes = 8 * 1024 * 1024;
+
 fn deepTree() !void {
-    // A test's thread has a stack of 16 MB, which a walk that calls itself for each child passes with 128 bytes a call. One change is one
-    // such walk; each more is the styles of the whole tree again, and is asked of a small one below.
-    try aTreeOf(130_000, &.{one_more});
+    // A walk that calls itself for each child passes the stack with 128 bytes a call. One change is one such walk; each more is the styles of the
+    // whole tree again, and is asked of a small one below.
+    try aTreeOf(stack_bytes / 128, &.{one_more});
 }
 
-test "a sheet added to a shadow tree 130,000 deep changes its elements' styles" {
-    try helpers.onFreshThread(deepTree);
+test "a sheet added to a shadow tree deeper than the stack is long changes its elements' styles" {
+    try helpers.onStackOf(stack_bytes, deepTree);
 }
 
 fn everyChange() !void {

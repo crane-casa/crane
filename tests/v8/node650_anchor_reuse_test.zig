@@ -436,9 +436,9 @@ fn barrierMarksATakenAnchor() !bool {
     const control = try Bare.bound(page);
     defer ffi.v8_test_PlatformAnchorWatch_Delete(control);
     // Dropped before the marking begins: their anchors wait, none is marked.
-    // Points, whose anchors are of the kind `bound` takes: an Event's names
+    // Headers, whose anchors are of the kind `bound` takes: an Event's names
     // the nodes its event holds (HolderAnchor).
-    try page.run("for (let i = 0; i < 100; i++) new DOMPoint();");
+    try page.run("for (let i = 0; i < 100; i++) new Headers();");
     try page.scavenge(1);
     try testing.expect(ffi.v8_test_Isolate_StartIncrementalMarking(page.isolate()));
     const reused = try counter(page, reused_name);

@@ -24,6 +24,7 @@
 //!   pub fn resolve(b: *std.Build, target: std.Build.ResolvedTarget, options: Options) Resolution(Resolved)
 //!   pub fn link(b: *std.Build, module: *std.Build.Module, resolved: *const Resolved, request: LinkRequest) void
 //!   pub fn cxxLibrary(b: *std.Build, resolved: *const Resolved) ?CxxLibrary
+//!   pub fn failedChecks(b: *std.Build, resolved: *const Resolved) ?[]const u8
 //!   pub fn addStartupData(b: *std.Build, options: Options, request: StartupRequest) ?*std.Build.Step
 //!   pub fn addSanitizerTestPrograms(b: *std.Build, resolved: *const Resolved, builds: []const SanitizedBuild, programs: *std.Build.Step.Options) void
 //!   pub const facts: Facts = .{ ... };
@@ -464,6 +465,7 @@ fn checkAdapter(comptime name: []const u8, comptime A: type) void {
     conforms(who, A, "resolve", fn (*std.Build, std.Build.ResolvedTarget, A.Options) Resolution(A.Resolved));
     conforms(who, A, "link", fn (*std.Build, *std.Build.Module, *const A.Resolved, LinkRequest) void);
     conforms(who, A, "cxxLibrary", fn (*std.Build, *const A.Resolved) ?CxxLibrary);
+    conforms(who, A, "failedChecks", fn (*std.Build, *const A.Resolved) ?[]const u8);
     conforms(who, A, "addStartupData", fn (*std.Build, A.Options, StartupRequest) ?*std.Build.Step);
     conforms(who, A, "addSanitizerTestPrograms", fn (*std.Build, *const A.Resolved, []const SanitizedBuild, *std.Build.Step.Options) void);
     if (!@hasDecl(A, "facts") or @TypeOf(A.facts) != Facts) @compileError(who ++ " lacks `pub const facts: engine_build.Facts`");
@@ -553,6 +555,7 @@ pub const Engine = struct {
         apply: *const fn (state: *const anyopaque, adapter_options: *std.Build.Step.Options) void,
         link: *const fn (state: *const anyopaque, b: *std.Build, module: *std.Build.Module, request: LinkRequest) void,
         cxxLibrary: *const fn (state: *const anyopaque, b: *std.Build) ?CxxLibrary,
+        failedChecks: *const fn (state: *const anyopaque, b: *std.Build) ?[]const u8,
         addStartupData: *const fn (state: *const anyopaque, b: *std.Build, request: StartupRequest) ?*std.Build.Step,
         addSanitizerTestPrograms: *const fn (state: *const anyopaque, b: *std.Build, builds: []const SanitizedBuild, programs: *std.Build.Step.Options) void,
     };
@@ -593,6 +596,16 @@ pub const Engine = struct {
     pub fn cxxLibrary(engine: *const Engine, b: *std.Build) ?CxxLibrary {
         if (engine.unavailable != null) return null;
         return engine.vtable.cxxLibrary(engine.state, b);
+    }
+
+    /// Where a check of the engine's own that fails says nothing and ends the
+    /// process in a trap: the file that lists every such place and what stands
+    /// there (tools/engine_checks.zig reads it), relative to the build root or
+    /// absolute. The test runner tells a test's failed check from it. Null when
+    /// the engine cannot be built, or says itself what failed.
+    pub fn failedChecks(engine: *const Engine, b: *std.Build) ?[]const u8 {
+        if (engine.unavailable != null) return null;
+        return engine.vtable.failedChecks(engine.state, b);
     }
 
     /// The options module through which the adapter's own tests reach this
@@ -729,6 +742,14 @@ fn vtableOf(comptime A: type) *const Engine.VTable {
                 .unavailable => unreachable,
             };
         }
+        fn failedChecks(state: *const anyopaque, b: *std.Build) ?[]const u8 {
+            const typed: *const State = @ptrCast(@alignCast(state));
+            return switch (typed.resolution) {
+                .ready => |*resolved| A.failedChecks(b, resolved),
+                // `Engine.failedChecks` asks only an engine that can be built.
+                .unavailable => unreachable,
+            };
+        }
         fn addStartupData(state: *const anyopaque, b: *std.Build, request: StartupRequest) ?*std.Build.Step {
             const typed: *const State = @ptrCast(@alignCast(state));
             return A.addStartupData(b, typed.options, request);
@@ -742,7 +763,7 @@ fn vtableOf(comptime A: type) *const Engine.VTable {
                 .unavailable => unreachable,
             }
         }
-        const table: Engine.VTable = .{ .apply = apply, .link = link, .cxxLibrary = cxxLibrary, .addStartupData = addStartupData, .addSanitizerTestPrograms = addSanitizerTestPrograms };
+        const table: Engine.VTable = .{ .apply = apply, .link = link, .cxxLibrary = cxxLibrary, .failedChecks = failedChecks, .addStartupData = addStartupData, .addSanitizerTestPrograms = addSanitizerTestPrograms };
     };
     return &functions.table;
 }

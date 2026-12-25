@@ -57,6 +57,7 @@
 //! src/platform/ calls it yet - step 1 moves the first callers.
 
 const std = @import("std");
+const calculation = @import("calculation");
 const impl = @import("platform_impl").protocol;
 const platform_options = @import("platform_options");
 
@@ -1828,7 +1829,7 @@ pub const HitTargets = enum(u8) { pointer = 0, all = 1 };
 /// a box generated from a pseudo-element of an element (CSS Pseudo 4).
 /// `none`: a node that generates no box whatever its style (a comment, a
 /// processing instruction, a doctype), or an id that names nothing now.
-pub const LayoutNodeKind = enum(u8) { none = 0, document = 1, element = 2, text = 3, before = 4, after = 5, marker = 6 };
+pub const LayoutNodeKind = enum(u8) { none = 0, document = 1, element = 2, text = 3, before = 4, after = 5, marker = 6, backdrop = 7 };
 
 /// An element's namespace, for HTML's rendering section (LayoutSource.name).
 pub const LayoutNamespace = enum(u8) { other = 0, html = 1, svg = 2, mathml = 3 };
@@ -1847,9 +1848,18 @@ pub const max_layout_length: f64 = 1 << 25;
 /// `has_percent` says whether the value depends on its basis at all (a
 /// calc(10px + 0%) does: CSS 2 10.5 treats it as a percentage). Both numbers are
 /// finite and within `max_layout_length`, as every length of a LayoutStyle is.
+///
+/// A calculation that is no such sum, `min(100%, 300px)`, is steps: `step_count`
+/// of its style's (`LayoutStyle.steps`), the first of them `first_step`. It has a
+/// percentage always - without one its value would be known - and no px and no
+/// percent: `calculation.evaluate` works it out against the basis, and what comes
+/// of that is a used value once NaN is 0 and it is within `max_layout_length`
+/// (CSS Values 4 10.12).
 pub const LayoutLength = extern struct {
     kind: Kind = .auto,
     has_percent: bool = false,
+    first_step: u16 = 0,
+    step_count: u16 = 0,
     px: f64 = 0,
     percent: f64 = 0,
 
@@ -1863,6 +1873,9 @@ pub const LayoutLength = extern struct {
         return .{ .kind = .length, .has_percent = true, .percent = percent };
     }
 };
+
+/// A step of a calculation of a LayoutLength (src/base/calculation.zig).
+pub const LayoutStep = calculation.Step;
 
 /// The computed `display` (CSS Display 4 section 2): its box type, outer
 /// and inner display types and list-item flag, and for a layout-internal box
@@ -1999,6 +2012,10 @@ pub const LayoutStyle = extern struct {
     writing_mode: WritingMode = .horizontal_tb,
     vertical_align: LayoutVerticalAlign = .{},
     list_style_position: ListStylePosition = .outside,
+    /// `list-style-type` and `list-style-image` are both `none`: a list item with
+    /// them has no ::marker (CSS Lists 3 3.4), and with nothing on a line no height
+    /// for one. (APPROXIMATION: one whose ::marker has a `content` has it still.)
+    list_style_none: bool = false,
     /// `aspect-ratio`: `auto` (a replaced element's natural ratio) and/or a
     /// ratio; 0 is none.
     aspect_ratio_auto: bool = true,
@@ -2042,6 +2059,13 @@ pub const LayoutStyle = extern struct {
     /// `table-layout: fixed` (CSS Tables 3 3.5.1): a table with it and with a width
     /// is as wide as that says, however wide what is in it is.
     table_layout_fixed: bool = false,
+    /// A flex container's main axis, whether its items go on on another line where
+    /// one is full (CSS Flexbox 1 5.1, 5.2), and the room between two items that are
+    /// beside one another (CSS Box Alignment 3 8.1: `normal` is 0). The initial
+    /// values for any other box.
+    flex_direction: FlexDirection = .row,
+    flex_wraps: bool = false,
+    column_gap: LayoutLength = LayoutLength.fixed(0),
     /// An HTML details element: its first summary child is laid out first, and the rest in a block of their own (the two slots of
     /// its shadow tree, HTML 15.5.5). `details_open` while it has its `open` attribute: without it that block skips its contents,
     /// as `content-visibility: hidden` does.
@@ -2052,6 +2076,30 @@ pub const LayoutStyle = extern struct {
     /// `container-type`). An `html` or `body` box with one keeps the body's
     /// overflow on the body: it does not propagate to the viewport.
     contained: bool = false,
+    /// The box is rendered in the top layer (CSS Position 4 3.1): of an element
+    /// there (a popover that shows, a modal dialog, a fullscreen element) or
+    /// its ::backdrop. It is absolutely positioned: in the viewport when
+    /// `position` is fixed, else in the initial containing block, whatever is
+    /// around it in the tree, and its static position is their top left
+    /// corner. Nothing around it clips it, moves it or is above it: it is
+    /// painted after the page, as a stacking context, in the order of the top
+    /// layer (LayoutSource.topLayer), a backdrop right below its element. An
+    /// element there has a box of its own: `display: contents` computes to
+    /// `block`, so that none of what is in it has this style.
+    top_layer: bool = false,
+    /// What is in the element may ask how large the content box of this box is
+    /// (CSS Conditional 5 5.1: a size query container). A renderer reads nothing
+    /// of that - no children, no style, no text - before it has told the source
+    /// (LayoutSource.containerSized) the size that the box has in this layout,
+    /// or, for one that keeps its boxes, had in the last one: it lays the box out
+    /// as if it were empty, which is as large on the axes that are asked for
+    /// (`size_containment`), and its contents after it was told.
+    size_container: bool = false,
+    /// The steps of its lengths that are calculations (`LayoutLength`), the
+    /// source's, until it is asked for the next style: a layout that keeps the
+    /// style copies them.
+    step_count: u16 = 0,
+    steps: ?[*]const LayoutStep = null,
 
     /// Whether the box holds its contents, the fixed positioned ones too: it
     /// has paint or layout containment. Asked of every box that is laid out.
@@ -2075,6 +2123,8 @@ pub const LayoutStyle = extern struct {
     pub const SizeContainment = enum(u8) { none = 0, inline_size = 1, size = 2 };
 
     pub const BaselineSource = enum(u8) { auto = 0, first = 1, last = 2 };
+
+    pub const FlexDirection = enum(u8) { row = 0, row_reverse = 1, column = 2, column_reverse = 3 };
 
     pub const Position = enum(u8) { static = 0, relative = 1, absolute = 2, fixed = 3, sticky = 4 };
     pub const Float = enum(u8) { none = 0, left = 1, right = 2 };
@@ -2133,8 +2183,8 @@ pub const LayoutSource = extern struct {
     context: ?*anyopaque = null,
     /// The FLAT tree's children of `node` (DOM 4.2.2.3, CSS Scoping 3:
     /// slots assigned, a host's shadow root in) in order, with the boxes an
-    /// element's pseudo-elements generate (::marker, ::before first, ::after
-    /// last): the count, of which the first `capacity` are written to `out`.
+    /// element's pseudo-elements generate (::backdrop, ::marker, ::before
+    /// first, ::after last): the count, of which the first `capacity` are written to `out`.
     /// A caller whose buffer was short asks again with a larger one. The
     /// document's children: its root element (and the nodes beside it).
     children: *const fn (context: ?*anyopaque, node: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32,
@@ -2142,7 +2192,10 @@ pub const LayoutSource = extern struct {
     /// A Text node's data; a ::before or ::after box's generated text
     /// (`content` strings); a ::marker's text; the label of an HTML <input>
     /// that is a button (HTML 15.5.12), whose `value` or `type` attribute is
-    /// what changes it. Empty otherwise.
+    /// what changes it; the labels of an HTML <select>'s options and groups (HTML
+    /// 15.5.16), in the order of its list, each after a byte that says what it is
+    /// (`LayoutLabel`) and with a line feed after it - what is in the select
+    /// changes them, which is reported of the node it happens to. Empty otherwise.
     text: *const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) Str,
     /// An element's local name, and its namespace in `namespace`.
     name: *const fn (context: ?*anyopaque, node: LayoutNode, namespace: *LayoutNamespace) callconv(.c) Str,
@@ -2235,7 +2288,8 @@ pub const LayoutSource = extern struct {
     /// `styleChanged` compares with it from then on. Optional.
     styleNumber: ?*const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) u32 = null,
     /// The inputs of the document's revision that no report names - the
-    /// style engine's generation, its style sheets' and slots' versions, the
+    /// style engine's generation, its style sheets' and slots' versions, whether
+    /// a change made every style of the document stale (GitHub #1125), the
     /// viewport's size, the host's emulated media and screen - as one
     /// number, cheaper to read than the revision (GitHub #585). A renderer
     /// that keeps a document's layout current between reads (no report
@@ -2248,6 +2302,55 @@ pub const LayoutSource = extern struct {
     /// since. Optional: a renderer compares the revision at every read when
     /// null.
     pulledInputs: ?*const fn (context: ?*anyopaque, document: LayoutNode) callconv(.c) u64 = null,
+    /// Whether the source would tell nobody of the next change of the child
+    /// list that `children` reads for `node`, or of a Text's data, because
+    /// the renderer said that it reads it again anyway (`invalidateLayout`;
+    /// GitHub #1125): false from the read on. For a renderer's own checks:
+    /// after a layout no node may say so whose children, or whose text, have
+    /// a box. `all`: of the lists and texts of everything in it, which a select's
+    /// `text` is made of. Optional.
+    heldBack: ?*const fn (context: ?*anyopaque, node: LayoutNode, all: bool) callconv(.c) bool = null,
+    /// The elements in `document`'s top layer (CSS Position 4 3), the lowest
+    /// first: the count, of which the first `capacity` are written to `out`. A
+    /// renderer asks for their order alone, once it has the boxes of more than
+    /// one (`LayoutStyle.top_layer`), and asks again at each read of it: a
+    /// change of the order moves no box, and nothing reports it. An element
+    /// that is no box's, or whose box is in the page, may be among them.
+    /// Optional: a renderer has them in the tree's order when null.
+    topLayer: ?*const fn (context: ?*anyopaque, document: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 = null,
+    /// The content box of `node`'s box, one with `LayoutStyle.size_container`, is
+    /// `width` by `height` px now, which it was not when this was told last - 0 on
+    /// an axis that `size_containment` does not hold -, or `node` has no such box
+    /// any more (`has_box` false). Told in the open pass, once everything that was
+    /// read is laid out. A node whose style the source cannot answer without it has
+    /// none until then (`style` false). What the source answers about
+    /// the nodes in it may be different from here on: it reports them
+    /// (`invalidateLayout`) before it returns, and the same pass goes on with
+    /// them, until nothing is reported and nothing waits to be read. So what is
+    /// in one container is read when the size of it is known, and what is in one
+    /// in that after it (GitHub #1046). Optional: a source that never sets
+    /// `size_container` leaves it null.
+    containerSized: ?*const fn (context: ?*anyopaque, document: LayoutNode, node: LayoutNode, has_box: bool, width: f64, height: f64) callconv(.c) void = null,
+    /// What the open pass has left to read, asked when nothing was reported and
+    /// nothing waits: what the source reported (`invalidateLayout`) before it
+    /// returned, styles that it left out for the size of a container that has no
+    /// box after all; or the whole document again, where what it answered before is
+    /// not what it would answer now. Crane says that once in a document, when a
+    /// style asks for the size of a container for the first time: no box was told
+    /// to be one until then. Optional.
+    passEnds: ?*const fn (context: ?*anyopaque, document: LayoutNode) callconv(.c) LayoutRest = null,
+};
+
+/// What a layout pass has left to read (LayoutSource.passEnds).
+pub const LayoutRest = enum(u8) { nothing = 0, reported = 1, whole = 2 };
+
+/// The byte that stands before a label of a select (LayoutSource.text).
+pub const LayoutLabel = struct {
+    pub const option: u8 = 'o';
+    /// One in a group, which is shown to the right of the group's label.
+    pub const option_in_group: u8 = 'i';
+    /// An optgroup's.
+    pub const group: u8 = 'g';
 };
 
 /// A document's layout input revision, in two parts (LayoutSource.revision;
@@ -2339,7 +2442,7 @@ pub inline fn cssEnvironmentRevision(browser: *BrowserPlatform, tab: TabId) u64 
 /// what the report reaches; one that does not lays out again.
 pub const InvalidationReason = enum(u8) {
     /// The node's flat-tree children changed: one moved, a slot's
-    /// assignment, a shadow root attached, an adoption.
+    /// assignment, a shadow root attached.
     tree,
     /// The element's computed style, or its pseudo-elements', may have
     /// changed (a style invalidation reached it, or a dynamic state of its
@@ -2347,7 +2450,10 @@ pub const InvalidationReason = enum(u8) {
     style,
     /// One of the element's attributes changed, or something read of it
     /// that is not its style: an image's natural size, what an object
-    /// represents.
+    /// represents. An attribute's change is told where the renderer has read
+    /// what an attribute decides (`LayoutSource.attribute`, `naturalSize`,
+    /// the label that `text` answers) of an element of the same name in the
+    /// document: a box of any other is made from none (GitHub #1125).
     attribute,
     /// The Text node's data changed.
     text,
@@ -2364,6 +2470,12 @@ pub const InvalidationReason = enum(u8) {
     /// generation), so a renderer that keeps boxes finds the removed node's
     /// by the id it kept, never through the source.
     removed,
+    /// The element went to another document. What changes in it there is not
+    /// told here, so what a renderer keeps of it is of no use wherever it is by the
+    /// time that this is read - it may be back where it was. Told of each element
+    /// of what was taken out of the document, from the top, before any of them is
+    /// changed there: so what stood in the box of one that was told of is known.
+    adopted,
 };
 
 /// The node's box metrics; null: no layout box (offsetWidth 0, offsetParent
@@ -2460,6 +2572,11 @@ pub inline fn setScrollPosition(browser: *BrowserPlatform, document: LayoutNode,
 /// (viewport coordinates, CSS px), topmost first in painting order, OWNED; a
 /// hit on a text run or a pseudo-element's box answers its element. Empty
 /// with no layout, and for a point outside the viewport.
+///
+/// An svg element whose box is there is among them whatever its
+/// `pointer-events` and its `visibility` are: what is drawn in it may be seen
+/// and take a pointer where the element does not, and Crane knows what is
+/// (dom.svg_geometry; GitHub #1096). It asks the svg element itself.
 pub inline fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: Point, targets: HitTargets, allocator: std.mem.Allocator) Error![]LayoutNode {
     comptime gate(.layout, "hitTest");
     return impl.hitTest(browser, document, point, targets, allocator);
@@ -2486,7 +2603,20 @@ pub inline fn viewport(browser: *BrowserPlatform, tab: TabId) Viewport {
 /// for `.inserted` and `.removed`, the node inserted into or removed from
 /// `node`, `.none` when it makes no box (neither an element nor a Text
 /// node); `.none` for every other reason.
-pub inline fn invalidateLayout(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, reason: InvalidationReason, child: LayoutNode) void {
+///
+/// The answer, of a change of a child list (`.tree`, `.inserted`, `.removed`)
+/// and of a Text's data (`.text`): true when the implementation reads that
+/// list, or that text, from the source again before it answers anything from
+/// it, whatever else changes there until then. Crane then tells it of no other
+/// change of the same list or text until it has read it (GitHub #1125): a page
+/// that puts a thousand rows into one list has the list reported, not each
+/// row. Another change of the same node is still told (its style, an
+/// attribute), and so is one of a node in it, and the removal of a subtree
+/// that holds an element with a scroll position (`setScrollPosition`), which
+/// ends with it. False is always right, and an implementation that has
+/// something else to do for each change answers it. For any other reason the
+/// answer says nothing.
+pub inline fn invalidateLayout(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, reason: InvalidationReason, child: LayoutNode) bool {
     comptime gate(.layout, "invalidateLayout");
     return impl.invalidateLayout(browser, document, node, reason, child);
 }

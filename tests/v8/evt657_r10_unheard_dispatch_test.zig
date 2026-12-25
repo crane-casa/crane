@@ -53,8 +53,8 @@ test "evt657 r10: a dispatch asks who keeps the event before its first listener,
         try expectQuestions(&page, "inner.dispatchEvent(new Event('click', { bubbles: true }))", "1", asks);
         // A dispatch inside a dispatch asks for its own event.
         try expectQuestions(&page, "outer.addEventListener('nest', () => inner.dispatchEvent(new Event('ping', { bubbles: true })), { once: true }); outer.dispatchEvent(new Event('nest'))", "4", 2 * asks);
-        // One that no script passed, click()'s own, is asked about either way.
-        try expectQuestions(&page, "inner.click()", "1", 1);
+        // One that no script passed, click()'s own, its maker answers for (round 51: dom.fire_event `dispatchForgotten`).
+        try expectQuestions(&page, "inner.click()", "1", 0);
     }
 }
 

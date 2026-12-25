@@ -34,7 +34,7 @@ fn ruleOf(instance: *runtime.Instance) ?*dom.style.Rule {
 /// CSS rules".
 pub fn get_cssRules(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const rule = ruleOf(instance) orelse return error.InvalidStateError;
-    return dom.style.objects.ruleList(.{ .rule = rule }, instance);
+    return dom.style.objects.ruleList(rule, instance);
 }
 
 /// insertRule(rule, index): "Return the result of invoking insert a CSS

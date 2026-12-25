@@ -400,8 +400,8 @@ pub fn execCommand(document: *Instance, command: Command, value: []const u8) boo
         .paste => return clipboard.execCommand(document, .paste),
         // undo and redo: not enabled (nothing on their list) -> false;
         // else the step replayed, input at its editing hosts (undo.zig).
-        .undo => return undo.undo(document, fireHistoryInput),
-        .redo => return undo.redo(document, fireHistoryInput),
+        .undo => return undo.undo(document, false, fireHistoryInput),
+        .redo => return undo.redo(document, false, fireHistoryInput),
         else => {},
     }
     var arena = std.heap.ArenaAllocator.init(document.ctx.allocator);
@@ -670,18 +670,20 @@ pub fn typeByKey(target: *Instance, text: []const u8) void {
     commandByKey(target, .insert_text, text);
 }
 
-/// The undo (`redo` false) or redo binding pressed in an editing host:
-/// when there is a step to replay (the command is enabled - Blink's
+/// The undo (`redo` false) or redo binding pressed at `target`, wherever the
+/// focus is: when there is a step to replay (the command is enabled - Blink's
 /// EditorCommand::Execute asks before it dispatches anything), a cancelable
 /// beforeinput with inputType historyUndo / historyRedo and no target ranges
-/// (Input Events 2) at the focused editing host, then the command
-/// (undo.zig), which fires its own input.
-pub fn historyByKey(target: *Instance, redo: bool) void {
-    const document = nodeDocument(target) orelse return;
-    if (!(if (redo) undo.canRedo(document) else undo.canUndo(document))) return;
-    const host = (common.editingHostOf(target) catch null) orelse return;
-    if (!fireInputEvent(host, "beforeinput", if (redo) "historyRedo" else "historyUndo", null)) return;
-    _ = if (redo) undo.redo(document, fireHistoryInput) else undo.undo(document, fireHistoryInput);
+/// (Input Events 2) at the editing host or the field that the step is of - the
+/// one with the focus, where that is gone - then the command (undo.zig), which
+/// fires its own input. Whether there was a step.
+pub fn historyByKey(target: *Instance, redo: bool) bool {
+    const document = nodeDocument(target) orelse return false;
+    if (!(if (redo) undo.canRedo(document) else undo.canUndo(document))) return false;
+    const at = undo.nextTarget(document, redo) orelse (common.editingHostOf(target) catch null) orelse return false;
+    if (!fireInputEvent(at, "beforeinput", if (redo) "historyRedo" else "historyUndo", null)) return true;
+    _ = if (redo) undo.redo(document, true, fireHistoryInput) else undo.undo(document, true, fireHistoryInput);
+    return true;
 }
 
 /// The user's Enter (insertParagraph) or Shift+Enter (insertLineBreak) in
