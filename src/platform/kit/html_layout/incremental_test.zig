@@ -4529,6 +4529,14 @@ test "in quirks mode a percentage is of an item's height past a block between th
 }
 
 test "what a line-clamp container cut off is there again in a flex container that takes it in (GitHub #1326)" {
+    try takesIn(.flex);
+}
+
+test "and in a grid container (GitHub #1326, #512)" {
+    try takesIn(.grid);
+}
+
+fn takesIn(inner: platform.LayoutDisplay.Inner) !void {
     var f = try Fixture.init();
     defer f.deinit();
     _, const body = try test_tree.page(&f.tree);
@@ -4547,7 +4555,7 @@ test "what a line-clamp container cut off is there again in a flex container tha
     try testing.expect(f.doc().tree.isSuppressed(f.doc().tree.of(.{ .id = last }).?));
     f.tree.at(between).style = clamps;
     f.tree.at(between).style.line_clamp = 0;
-    f.tree.at(between).style.display.inner = .flex;
+    f.tree.at(between).style.display.inner = inner;
     f.tree.at(between).style.position = .fixed;
     f.restyled(between);
     try f.expectWhole();
