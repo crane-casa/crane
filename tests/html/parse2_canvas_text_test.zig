@@ -42,7 +42,7 @@ const rows = [_][2][]const u8{
     .{ "width('Xx', { font: '16px serif' })", "19.555" },
     .{ "width('Xx', { font: '16px monospace' })", "19.266" },
     .{ "width('Xx', { font: '16px no-such-font, sans-serif' })", "18.672" },
-    .{ "width('Xx', { font: 'bold 16px sans-serif' })", "19.555" },
+    .{ "width('Xx', { font: 'bold 16px serif' })", "19.555" },
     .{ "width('Xx', { font: '12pt Arial' })", "18.672" },
     .{ "width('Xx', { font: '20px/3 Arial' })", "23.34" },
     .{ "width('Xx', { font: '0px Arial' })", "0" },

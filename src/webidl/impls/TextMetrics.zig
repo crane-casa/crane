@@ -1,118 +1,73 @@
 //! Implementation for TextMetrics interface
 //!
-//! HTML 4.12.5.1.12: measureText()'s result. Every member is a distance in
-//! the text's inline box, which layout makes; Crane 0.1 has no layout (the
-//! user's ruling on GitHub #221, until 0.2's approximate geometry), so each
-//! is 0 - the no-layout answer, as getBoundingClientRect() is a zero
-//! rectangle.
+//! HTML 4.12.5.1.12: what measureText() of a 2D context found out (html.canvas_text), a number for each member.
 
 const std = @import("std");
-const runtime = @import("runtime");
+const canvas_text = @import("html").canvas_text;
 const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
-const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
+const runtime = @import("runtime");
 const TextMetrics = interfaces.TextMetrics;
 
 pub const State = TextMetrics.State;
 
-pub const ImplError = error{
-    NotImplemented,
-};
+pub const InternalState = canvas_text.Metrics;
 
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
+pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime Made: type, _: anytype) !void {
+    canvas_text.Own.createFor(Made, instance).* = .{};
 }
 
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
+pub fn deinitOwn(instance: *runtime.Instance) void {
+    canvas_text.Own.remove(instance);
 }
 
-/// Getter for width
+fn figures(instance: *runtime.Instance) !*const InternalState {
+    return canvas_text.Own.get(instance) orelse error.InvalidStateError;
+}
+
 pub fn get_width(instance: *runtime.Instance) anyerror!f64 {
-    _ = instance;
-    return 0;
+    return (try figures(instance)).width;
 }
 
-/// Getter for actualBoundingBoxLeft
 pub fn get_actualBoundingBoxLeft(instance: *runtime.Instance) anyerror!f64 {
-    _ = instance;
-    return 0;
+    return (try figures(instance)).actualBoundingBoxLeft;
 }
 
-/// Getter for actualBoundingBoxRight
 pub fn get_actualBoundingBoxRight(instance: *runtime.Instance) anyerror!f64 {
-    _ = instance;
-    return 0;
+    return (try figures(instance)).actualBoundingBoxRight;
 }
 
-/// Getter for fontBoundingBoxAscent
 pub fn get_fontBoundingBoxAscent(instance: *runtime.Instance) anyerror!f64 {
-    _ = instance;
-    return 0;
+    return (try figures(instance)).fontBoundingBoxAscent;
 }
 
-/// Getter for fontBoundingBoxDescent
 pub fn get_fontBoundingBoxDescent(instance: *runtime.Instance) anyerror!f64 {
-    _ = instance;
-    return 0;
+    return (try figures(instance)).fontBoundingBoxDescent;
 }
 
-/// Getter for actualBoundingBoxAscent
 pub fn get_actualBoundingBoxAscent(instance: *runtime.Instance) anyerror!f64 {
-    _ = instance;
-    return 0;
+    return (try figures(instance)).actualBoundingBoxAscent;
 }
 
-/// Getter for actualBoundingBoxDescent
 pub fn get_actualBoundingBoxDescent(instance: *runtime.Instance) anyerror!f64 {
-    _ = instance;
-    return 0;
+    return (try figures(instance)).actualBoundingBoxDescent;
 }
 
-/// Getter for emHeightAscent
 pub fn get_emHeightAscent(instance: *runtime.Instance) anyerror!f64 {
-    _ = instance;
-    return 0;
+    return (try figures(instance)).emHeightAscent;
 }
 
-/// Getter for emHeightDescent
 pub fn get_emHeightDescent(instance: *runtime.Instance) anyerror!f64 {
-    _ = instance;
-    return 0;
+    return (try figures(instance)).emHeightDescent;
 }
 
-/// Getter for hangingBaseline
 pub fn get_hangingBaseline(instance: *runtime.Instance) anyerror!f64 {
-    _ = instance;
-    return 0;
+    return (try figures(instance)).hangingBaseline;
 }
 
-/// Getter for alphabeticBaseline
 pub fn get_alphabeticBaseline(instance: *runtime.Instance) anyerror!f64 {
-    _ = instance;
-    return 0;
+    return (try figures(instance)).alphabeticBaseline;
 }
 
-/// Getter for ideographicBaseline
 pub fn get_ideographicBaseline(instance: *runtime.Instance) anyerror!f64 {
-    _ = instance;
-    return 0;
+    return (try figures(instance)).ideographicBaseline;
 }

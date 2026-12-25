@@ -294,6 +294,7 @@ pub const worklet_host = @import("worklet_host.zig");
 /// The Web Locks API's lock managers (a BrowserScope supplement) and the hook
 /// LockManager makes Lock objects through.
 pub const web_locks = @import("web_locks/root.zig");
+pub const canvas_text = @import("canvas_text.zig");
 
 /// HTML 6.4 user activation.
 pub const user_activation = @import("user_activation.zig");

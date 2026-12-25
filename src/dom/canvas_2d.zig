@@ -50,10 +50,12 @@ const css = @import("css");
 const enums = @import("enums");
 const engine = @import("engine");
 const invariant = @import("invariant");
+const platform = @import("platform");
 const image_sources = @import("image_sources.zig");
 const canvas_path = @import("canvas_path.zig");
 const same_object = @import("same_object.zig");
 const fire_event = @import("fire_event.zig");
+const layout_source = @import("layout_source.zig");
 const node_holds = @import("node_holds.zig");
 const update_the_rendering = @import("update_the_rendering.zig");
 
@@ -387,6 +389,8 @@ pub const Context2D = struct {
     /// (`runContextLostSteps`). Automatic GPU/driver loss detection is
     /// `needs-renderer` (Crane uses CPU bitmaps with no GPU).
     context_lost: bool = false,
+    /// The style that a text was last measured in (`textStyle`). OWNED.
+    text_style: ?*TextStyle = null,
 
     pub fn init(allocator: Allocator) Context2D {
         return .{ .allocator = allocator, .bitmap = .{ .allocator = allocator } };
@@ -487,6 +491,7 @@ pub const Context2D = struct {
 
     pub fn deinit(self: *Context2D) void {
         self.reset();
+        if (self.text_style) |known| known.destroy(self.allocator);
         self.stack.deinit(self.allocator);
         self.path.deinit(self.allocator);
         self.bitmap.deinit();
@@ -655,6 +660,59 @@ pub fn parseFont(allocator: Allocator, text: []const u8) Allocator.Error!?[]u8 {
         return null;
     }
     return try out.toOwnedSlice(allocator);
+}
+
+/// A style that a text is measured in, and what it was made of. OWNED, all.
+const TextStyle = struct {
+    style: platform.LayoutStyle,
+    said: Said,
+
+    const properties = [_][]const u8{ "font", "letter-spacing", "word-spacing" };
+    /// The value of each of `properties`.
+    const Said = [properties.len][]const u8;
+
+    fn isOf(self: *const TextStyle, said: Said) bool {
+        for (self.said, said) |own, other| if (!std.mem.eql(u8, own, other)) return false;
+        return true;
+    }
+
+    fn create(allocator: Allocator, said: Said) Allocator.Error!*TextStyle {
+        var block = Block.init(allocator);
+        defer block.deinit();
+        for (properties, said) |property, value| _ = try block.setProperty(.{ .allocator = allocator }, property, value, "");
+        const style = try css.cascade.cascade(.{ .allocator = allocator, .parent = null }, &.{.{ .block = &block, .source = .{ .origin = .author } }});
+        defer style.destroy();
+        const made = try allocator.create(TextStyle);
+        made.* = .{ .style = layout_source.textStyle(style), .said = @splat("") };
+        errdefer made.destroy(allocator);
+        for (&made.said, said) |*own, value| own.* = try allocator.dupe(u8, value);
+        return made;
+    }
+
+    fn destroy(self: *TextStyle, allocator: Allocator) void {
+        for (self.said) |value| allocator.free(value);
+        allocator.destroy(self);
+    }
+};
+
+/// The text preparation algorithm's step 8 (4.12.5.1.5): the style of "a single inline box containing the text", which the renderer measures the text by
+/// (platform.textInk): the current font with the letter spacing and the word spacing, "and with all other properties set to their initial values". BORROWED,
+/// until one of the three is another.
+///
+/// It is made once for a font: a page measures many texts in one. Of the other six text styles the layout has nothing yet, so `fontKerning`, `fontStretch`,
+/// `fontVariantCaps` and `textRendering` change no width.
+pub fn textStyle(context: *Context2D) Allocator.Error!*const platform.LayoutStyle {
+    const drawing = &context.drawing;
+    const said: TextStyle.Said = .{
+        drawing.font orelse DrawingState.initial_font,
+        drawing.letter_spacing orelse DrawingState.initial_spacing,
+        drawing.word_spacing orelse DrawingState.initial_spacing,
+    };
+    if (context.text_style) |known| if (known.isOf(said)) return &known.style;
+    const made = try TextStyle.create(context.allocator, said);
+    if (context.text_style) |known| known.destroy(context.allocator);
+    context.text_style = made;
+    return &made.style;
 }
 
 /// The letterSpacing and wordSpacing setters' parsing: `text` as a CSS
