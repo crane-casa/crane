@@ -63,8 +63,9 @@ pub const MediaValues = struct {
     color_bits: u32 = 8,
     /// Entries in the color lookup table (`color-index`, 6.2).
     color_index: u32 = 0,
-    /// Bits per pixel of a monochrome frame buffer (`monochrome`, 6.3).
-    monochrome_bits: u32 = 0,
+    /// Bits per pixel of a monochrome frame buffer (`monochrome`, 6.3). (One byte: a
+    /// document's style engine holds these values, and is as small as it can be.)
+    monochrome_bits: u8 = 0,
     prefers_color_scheme: enum { light, dark } = .light,
     prefers_reduced_motion: enum { no_preference, reduce } = .no_preference,
     prefers_contrast: enum { no_preference, more, less, custom } = .no_preference,
@@ -1616,7 +1617,7 @@ test "MediaValues defaults and eql" {
     try testing.expectEqual(@as(f64, 1), a.resolution);
     try testing.expectEqual(@as(u32, 8), a.color_bits);
     try testing.expectEqual(@as(u32, 0), a.color_index);
-    try testing.expectEqual(@as(u32, 0), a.monochrome_bits);
+    try testing.expectEqual(@as(u8, 0), a.monochrome_bits);
     try testing.expectEqual(@as(f64, 16), a.font_size);
     try testing.expect(a.media_type == .screen);
     try testing.expect(a.scripting == .enabled);
