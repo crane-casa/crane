@@ -233,3 +233,11 @@ embed[align=bottom i], iframe[align=bottom i], img[align=bottom i],
 input[type=image i][align=bottom i], object[align=bottom i] {
  vertical-align: bottom;
 }
+
+/* The prose of 15.5.17, the textarea element: "if the element has a wrap attribute
+ * whose value is an ASCII case-insensitive match for the string "off", then the user
+ * agent is expected to treat the attribute as a presentational hint setting the
+ * element's 'white-space' property to 'pre'." */
+@namespace "http://www.w3.org/1999/xhtml";
+
+textarea[wrap=off i] { white-space: pre; }

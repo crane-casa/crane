@@ -13,7 +13,8 @@
 //! say here what moves from where to where. The elements whose state changes are those
 //! above the one that was designated, up to the first that is above the new one too, and the
 //! new one's. For each that a selector may ask for the state (style.invalidation.StateReads)
-//! the layout hears of it and of what the sheets reach from it.
+//! the layout hears of it and of what the sheets reach from it, when a rule for the state
+//! sets more than colours, a shadow or an outline (painted.zig).
 //!
 //! No style is marked for it. A mark says that a style may be another, and whoever waits for
 //! a change of the page would need an update to find that none is; the key says whether what
@@ -114,10 +115,10 @@ const Moving = struct {
 /// last that has it.
 const Above = *const fn (layer: ?*top_layer.State, element: *Instance) ?*Instance;
 
-/// :hover and :active, which html/pseudo_classes.zig `userActionMatches` asks the other way
-/// round: the flat tree's ancestors, up to the innermost popover or modal dialog (Selectors
-/// 4, 9).
-fn abovePointed(layer: ?*top_layer.State, element: *Instance) ?*Instance {
+/// :hover and :active, for whoever matches them too (html/pseudo_classes.zig
+/// `userActionMatches`): the flat tree's ancestors, up to the innermost popover or modal
+/// dialog, which has the state (Selectors 4 section 9).
+pub fn abovePointed(layer: ?*top_layer.State, element: *Instance) ?*Instance {
     if (layer) |top| if (top.find(element) != null or top.findModal(element) != null) return null;
     return flatTreeParentElement(element);
 }
@@ -240,6 +241,42 @@ pub fn focusedLeft(document: *Instance, parent: *NodeBase) void {
     const host = if (retarget.isShadowRoot(parent)) outer else hostOf(null, outer);
     move(document, base, .focus, host, null, &hostOf);
     move(document, base, .focus_visible, host, null, &hostOf);
+}
+
+/// `node` has come to `slot`, or has left it (engine.SlotChange): what the pointer designates in
+/// it is what it was, and the elements around the slot have the state with it, or no more
+/// (GitHub #1142). A removal says it here before the designation goes on to another element.
+pub fn slotMoved(base: *NodeBase, slot: *NodeBase, node: *NodeBase) void {
+    if (!base.documentBits().designations_seen or !mayHoldDesignated(node)) return;
+    const document = base.registeredInstance() orelse return;
+    for (pointer_states.everyOf(document), [_]?Designation{ .hover, .active, null }) |maybe, state| {
+        if (!comesUpTo(maybe orelse continue, node)) continue;
+        waysMoved(document);
+        var moving = Moving.begin(base, state orelse continue) orelse continue;
+        // A slot that has left the document does not say any more what was around it.
+        if (slot.is_connected) walk(&moving, document, state.?, slot.registeredInstance(), null, &abovePointed) else moving.everything();
+    }
+}
+
+/// Nearly every node that a slot gets has no element that was ever designated in it.
+fn mayHoldDesignated(node: *const NodeBase) bool {
+    return node.node_type == NodeBase.ELEMENT_NODE and (node.child_facts.designated or node.firstChild() != null or node.is_shadow_host);
+}
+
+/// What is above an element that the pointer designates is something else, and the element is not.
+fn waysMoved(document: *Instance) void {
+    counted(document);
+    const engine = invalidation.engineOfNode(documentNode(document) orelse return) orelse return;
+    engine.designationWaysMoved();
+    @import("../update_the_rendering.zig").changed(document);
+}
+
+/// Whether the pointer's states go up from `element`, which may have left the document with
+/// `node`, to `node`, but for the top layer.
+fn comesUpTo(element: *Instance, node: *NodeBase) bool {
+    var at: ?*Instance = element;
+    while (at) |each| : (at = flatTreeParentElement(each)) if (instance_bridge.getNodeBase(each) == node) return true;
+    return false;
 }
 
 /// `node` when it is an element, and the host of a shadow root.
