@@ -39,6 +39,11 @@
     [`aaaa <span class=r>b<span id=a>bbb${at('left: 0; top: 0')}</span></span> cc`, (f, l, p) => [p.left, p.top, 10, 10]],
     [`aaaa <span id=a class=r>bbbb<em id=o class=r style="position: absolute; left: 3px; top: 4px; width: 50px; height: 50px">${at('left: 0; top: 0')}</em></span> cc`, (f) => [f.left + 3, f.top + 4, 10, 10]],
     [`aaaa <span id=a class=r>bbbb${at('position: fixed; left: 7px; top: 9px')}</span> cc`, () => [7, 9, 10, 10]],
+    // Whatever holds it: a filter does, of a fixed one too, and `will-change`; a transform does not, nothing of an inline element is moved by one.
+    [`aaaa <span id=a style="filter: blur(0)">bbbb${at('right: 0; top: 0')}</span> cc`, (f) => [f.right - 10, f.top, 10, 10]],
+    [`aaaa <span id=a style="filter: blur(0)">bbbb${at('position: fixed; left: 7px; top: 9px')}</span> cc`, (f) => [f.left + 7, f.top + 9, 10, 10]],
+    [`aaaa <span id=a style="will-change: position">bbbb${at('right: 0; top: 0')}</span> cc`, (f) => [f.right - 10, f.top, 10, 10]],
+    [`aaaa <span id=a style="transform: translate(50px)">bbbb${at('left: 0; top: 0')}</span> cc`, (f, l, p) => [p.left, p.top, 10, 10]],
   ];
 }
 globalThis.held = () => {
