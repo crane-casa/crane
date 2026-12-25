@@ -37,8 +37,9 @@ const cases = [_]Case{
         .{ .back, "BODY BODY", "blur a" },
         .{ .back, "f c", "blur window, frame: focus window, frame: focus c" },
     } },
-    // The rest of the page is inert: Tab goes round in the dialog, and out of the page at its end.
-    .{ .markup = "<input id=o><dialog id=d><input id=x><input id=y></dialog><input id=q>", .first = "d.showModal()", .steps = &.{ .{ .tab, "y", "blur x, focus y" }, .{ .tab, "BODY", "blur y" }, .{ .tab, "x", "focus x" }, .{ .back, "BODY", "blur x" }, .{ .back, "y", "focus y" } } },
+    // The rest of the page is inert: Tab goes round in the dialog, and out of the page at its end. (With no tabindex the dialog is a stop
+    // itself: html.focus isFocusableByDefault.)
+    .{ .markup = "<input id=o><dialog id=d tabindex=-1><input id=x><input id=y></dialog><input id=q>", .first = "d.showModal()", .steps = &.{ .{ .tab, "y", "blur x, focus y" }, .{ .tab, "BODY", "blur y" }, .{ .tab, "x", "focus x" }, .{ .back, "BODY", "blur x" }, .{ .back, "y", "focus y" } } },
     // A listener has the last word on where the focus is.
     .{ .markup = "<input id=a><input id=b>", .first = "b.onblur = () => a.focus(); b.focus()", .steps = &.{ .{ .tab, "a", "blur b, focus a" }, .{ .tab, "b", "blur a, focus b" } } },
     .{ .markup = "<input id=a><div id=e contenteditable>e</div>", .first = "e.focus()", .steps = &.{ .{ .tab, "BODY", "blur e" }, .{ .tab, "a", "focus a" } } },
