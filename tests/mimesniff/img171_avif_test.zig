@@ -8,8 +8,8 @@ const mimesniff = @import("mimesniff");
 const testing = std.testing;
 
 /// An `ftyp` box with its major brand, its version and the brands `also`.
-fn box(comptime major: *const [4]u8, comptime also: []const u8) []const u8 {
-    return std.mem.toBytes(std.mem.nativeToBig(u32, 16 + also.len)) ++ "ftyp" ++ major ++ "\x00\x00\x00\x00" ++ also;
+inline fn box(comptime major: *const [4]u8, comptime also: []const u8) *const [16 + also.len]u8 {
+    return comptime &(std.mem.toBytes(std.mem.nativeToBig(u32, 16 + also.len)) ++ "ftyp".* ++ major.* ++ @as([4]u8, @splat(0)) ++ also[0..also.len].*);
 }
 
 fn expectType(want: []const u8, supplied: ?[]const u8, bytes: []const u8) !void {

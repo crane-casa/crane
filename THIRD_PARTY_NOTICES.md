@@ -193,7 +193,7 @@ Everything below is compiled into the `crane` program, into `libcrane.a`, or int
 
 - Version 1.5.5 (https://code.videolan.org/videolan/dav1d), its release archive from https://downloads.videolan.org, pinned in `build.zig.zon`; its decoder, with its assembly, compiled by `src/platform/kit/image_codecs/av1_build.zig`.
 - Copyright © 2018-2025, VideoLAN and dav1d authors. All rights reserved.
-- License: BSD-2-Clause, dav1d's COPYING (text AS below), with its doc/PATENTS (text AT below), the Alliance for Open Media Patent License 1.0.
+- License: BSD-2-Clause, dav1d's COPYING (text AS below), with dav1d's PATENTS (text AT below), the Alliance for Open Media Patent License 1.0.
 
 ### NanoSVG
 

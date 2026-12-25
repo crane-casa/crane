@@ -138,28 +138,22 @@ pub const Rows = struct {
     way: Way,
     /// A row of Cb and one of Cr with a sample for each pixel; and where samples
     /// are made 8 bits wide first, the rows that those come from.
-    scratch: []align(16) u8,
+    scratch: []u16,
 
     const pads = 8;
 
     pub fn init(allocator: Allocator, planes: Planes) error{ OutOfMemory, Unsupported }!Rows {
         const way = try wayOf(&planes);
-        const each = rowBytes(planes.width);
-        return .{ .planes = planes, .way = way, .scratch = try allocator.alignedAlloc(u8, .@"16", each * pads) };
+        return .{ .planes = planes, .way = way, .scratch = try allocator.alloc(u16, @as(usize, planes.width) * pads) };
     }
 
     pub fn deinit(self: *const Rows, allocator: Allocator) void {
         allocator.free(self.scratch);
     }
 
-    fn rowBytes(width: u32) usize {
-        return std.mem.alignForward(usize, @as(usize, width) * 2, 16);
-    }
-
     fn pad(self: *const Rows, comptime Sample: type, index: usize) []Sample {
-        const each = rowBytes(self.planes.width);
-        const row: []align(16) u8 = @alignCast(self.scratch[index * each ..][0..each]);
-        return std.mem.bytesAsSlice(Sample, row)[0..self.planes.width];
+        const width = self.planes.width;
+        return std.mem.bytesAsSlice(Sample, std.mem.sliceAsBytes(self.scratch[index * width ..][0..width]))[0..width];
     }
 
     /// Row `y`, onto `width` pixels of 4 bytes.

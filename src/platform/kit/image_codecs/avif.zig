@@ -240,7 +240,7 @@ const Canvas = struct {
     colors: avif_file.Colors,
     decoder: ?*anyopaque = null,
     held: ?c.struct_crane_av1_picture = null,
-    own: ?[]align(16) u8 = null,
+    own: ?[]u16 = null,
 
     /// `planes`: opacity is the luma of a picture, whatever else is in it.
     fn decode(allocator: Allocator, arena: Allocator, tiles: *const avif_file.Tiles, coding: *const avif_file.Coding, planes: enum { all, luma }, limits: platform.ImageLimits) DrawError!Canvas {
@@ -249,8 +249,8 @@ const Canvas = struct {
         errdefer if (decoder) |open| c.crane_av1_close(open);
         var how: struct { u32, u8, bool } = undefined;
         var canvas: Canvas = undefined;
-        var own: ?[]align(16) u8 = null;
-        errdefer if (own) |bytes| allocator.free(bytes);
+        var own: ?[]u16 = null;
+        errdefer if (own) |samples| allocator.free(samples);
         const words: usize = if (coding.depth == 8) 1 else 2;
         const count: usize = if (planes == .luma or coding.monochrome) 1 else 3;
         var joined: std.ArrayList(u8) = .empty;
@@ -287,7 +287,7 @@ const Canvas = struct {
             const shifts: [2]u1 = .{ coding.shift_x, coding.shift_y };
             if (i == 0) {
                 try checkGrid(tiles, coding);
-                // Each plane's rows begin at a multiple of 16.
+                // One after another, each row at a multiple of 16 bytes.
                 var starts: [3]usize = undefined;
                 var strides: [3]usize = undefined;
                 var len: usize = 0;
@@ -297,9 +297,10 @@ const Canvas = struct {
                     stride.* = std.mem.alignForward(usize, size[0] * words, 16);
                     len += stride.* * size[1];
                 }
-                const bytes = try allocator.alignedAlloc(u8, .@"16", len);
-                own = bytes;
-                canvas = .{ .width = tiles.width, .height = tiles.height, .planes = undefined, .colors = colors, .own = bytes };
+                const samples = try allocator.alloc(u16, len / 2);
+                own = samples;
+                const bytes = std.mem.sliceAsBytes(samples);
+                canvas = .{ .width = tiles.width, .height = tiles.height, .planes = undefined, .colors = colors, .own = samples };
                 for (canvas.planes[0..count], starts[0..count], strides[0..count]) |*plane, start, stride| plane.* = .{ .data = bytes.ptr + start, .stride = stride };
             }
             if (tile.width != tiles.tiles[0].width or tile.height != tiles.tiles[0].height or !std.meta.eql(colors, canvas.colors)) return error.Corrupt;
@@ -322,7 +323,7 @@ const Canvas = struct {
     fn deinit(self: *Canvas, allocator: Allocator) void {
         if (self.held) |*picture| c.crane_av1_release(picture);
         if (self.decoder) |decoder| c.crane_av1_close(decoder);
-        if (self.own) |bytes| allocator.free(bytes);
+        if (self.own) |samples| allocator.free(samples);
     }
 
     fn planeSize(plane: usize, size: [2]u32, shifts: [2]u1) [2]usize {
