@@ -32,46 +32,95 @@ const kinds = [_]Kind{
     },
 };
 
-fn droppedInTasks(comptime kind: Kind) !void {
-    const page = try h.Page.open();
-    defer page.close();
-    var probes: natural_collection.Probes = .{};
-    try probes.define(page.browser.getRealm() orelse return error.NoRealm);
-    try page.run("globalThis.done = 0; globalThis.task = (n) => setTimeout(() => { make(n); done++; }, 0);");
-    try page.run("{ " ++ kind.make ++ " }");
-    const memory = &page.browser.scope.dom_memory;
-    // How many of them hold 1 MB.
-    const before = memory.held();
-    try page.run("make(20);");
-    const a_megabyte = mb / ((memory.held() - before) / 20) + 1;
-    try page.run("TestUtils.gc();");
-    _ = try page.browser.runEventLoopBlocking(20);
-    // They live through a few young collections: V8 lets its young generation grow to its most. (No collection is asked for after
-    // that: a full one has it shrink again.)
-    try page.run("{ const kept = []; for (let i = 0; i < 400000; i++) kept.push({ a: i }); }");
-    _ = try page.browser.runEventLoopBlocking(20);
+/// A page whose young generation has grown to its most, and tasks of it that make 1 MB of nodes each.
+const Tasks = struct {
+    page: h.Page,
+    probes: natural_collection.Probes = .{},
+    /// How many hold 1 MB.
+    each: usize = 0,
+    done: usize = 0,
 
-    const start = memory.held();
-    const full = try number(page, "fullCollections()");
-    const young = try number(page, "minorCollections()");
-    // Each task's are dropped as it makes them, and the collection comes between two tasks.
-    const tasks = 40;
-    var most: usize = 0;
-    var source: [64]u8 = undefined;
-    for (0..tasks) |task| {
-        try page.run(try std.fmt.bufPrint(&source, "task({d});", .{a_megabyte}));
-        try untilDone(page, task + 1);
-        // The next turn begins with what the last one left.
-        _ = try page.browser.runEventLoopBlocking(0);
-        most = @max(most, memory.held() -| start);
+    const Seen = struct { youngs: usize, fulls: usize, most: usize };
+
+    fn open(self: *Tasks, make: []const u8) !void {
+        self.* = .{ .page = try h.Page.open() };
+        errdefer self.page.close();
+        const page = self.page;
+        try self.probes.define(page.browser.getRealm() orelse return error.NoRealm);
+        try page.run("globalThis.done = 0; globalThis.task = (n) => setTimeout(() => { make(n); done++; }, 0);");
+        try page.run(make);
+        const memory = &page.browser.scope.dom_memory;
+        const before = memory.held();
+        try page.run("make(20);");
+        self.each = mb / ((memory.held() - before) / 20) + 1;
+        try page.run("TestUtils.gc();");
+        _ = try page.browser.runEventLoopBlocking(20);
+        // They live through a few young collections: V8 lets its young generation grow to its most. (No collection is asked for after
+        // that: a full one has it shrink again.)
+        try page.run("{ const kept = []; for (let i = 0; i < 400000; i++) kept.push({ a: i }); }");
+        _ = try page.browser.runEventLoopBlocking(20);
     }
-    const fulls = try number(page, "fullCollections()") - full;
-    const youngs = try number(page, "minorCollections()") - young;
-    errdefer std.debug.print("{s}: at most {d} KB waited of {d} tasks of 1 MB, with {d} young collections and {d} full ones\n", .{ kind.name, most / 1024, tasks, youngs, fulls });
-    try testing.expect(most <= 6 * mb);
-    // (One may be a full one still: of what the page kept for a while.)
-    try testing.expect(fulls <= 1);
-    try testing.expect(youngs + fulls >= tasks / 6);
+
+    /// `count` of them, one after the other: the collections that came, and the most that the page held more than before them.
+    fn run(self: *Tasks, count: usize) !Seen {
+        const page = self.page;
+        const memory = &page.browser.scope.dom_memory;
+        const start = memory.held();
+        const full = try number(page, "fullCollections()");
+        const young = try number(page, "minorCollections()");
+        var most: usize = 0;
+        var source: [64]u8 = undefined;
+        for (0..count) |_| {
+            try page.run(try std.fmt.bufPrint(&source, "task({d});", .{self.each}));
+            self.done += 1;
+            try untilDone(page, self.done);
+            // The next turn begins with what the last one left.
+            _ = try page.browser.runEventLoopBlocking(0);
+            most = @max(most, memory.held() -| start);
+        }
+        return .{
+            .youngs = try number(page, "minorCollections()") - young,
+            .fulls = try number(page, "fullCollections()") - full,
+            .most = most,
+        };
+    }
+
+    /// Each task's nodes are dropped as it makes them, and the collection comes between two tasks.
+    fn expectOneForFour(seen: Seen, count: usize, name: []const u8) !void {
+        errdefer std.debug.print("{s}: at most {d} KB waited of {d} tasks of 1 MB, with {d} young collections and {d} full ones\n", .{ name, seen.most / 1024, count, seen.youngs, seen.fulls });
+        try testing.expect(seen.most <= 6 * mb);
+        // (One may be a full one still: of what the page kept for a while.)
+        try testing.expect(seen.fulls <= 1);
+        try testing.expect(seen.youngs + seen.fulls >= count / 6);
+    }
+};
+
+fn droppedInTasks(comptime kind: Kind) !void {
+    var tasks: Tasks = undefined;
+    try tasks.open("{ " ++ kind.make ++ " }");
+    defer tasks.page.close();
+    try Tasks.expectOneForFour(try tasks.run(40), 40, kind.name);
+}
+
+/// Elements that the page keeps, and then such as it drops.
+fn keptAndThenDropped() !void {
+    var tasks: Tasks = undefined;
+    try tasks.open("globalThis.kept = []; globalThis.keeps = true; globalThis.make = (n) => { for (let i = 0; i < n; i++) { const e = document.createElement('div'); if (keeps) kept.push(e); } };");
+    defer tasks.page.close();
+    {
+        const seen = try tasks.run(40);
+        errdefer std.debug.print("a page that keeps 40 MB of elements: {d} young collections, and {d} full ones\n", .{ seen.youngs, seen.fulls });
+        // One for every 4 MB were eight and more. (V8 has one of its own when its young generation is full.)
+        try testing.expect(seen.youngs <= 4);
+    }
+    try tasks.page.run("keeps = false;");
+    // V8's own collections are waited for first: seven at the most, each after a part of what the page keeps.
+    {
+        const seen = try tasks.run(160);
+        errdefer std.debug.print("the same page, which drops 160 MB: {d} young collections, and {d} full ones\n", .{ seen.youngs, seen.fulls });
+        try testing.expect(seen.fulls <= 8);
+    }
+    try Tasks.expectOneForFour(try tasks.run(40), 40, "elements again");
 }
 
 fn number(page: h.Page, source: []const u8) !usize {
@@ -111,6 +160,10 @@ test "node650: copies of a tree that a page makes and drops in its tasks bring a
             try droppedInTasks(kinds[2]);
         }
     }.run);
+}
+
+test "node650: a page that keeps its elements has few young collections for them, and has them back when it drops the next" {
+    try h.onFreshThread(keptAndThenDropped);
 }
 
 /// How many young collections come in twenty turns of the event loop, in each of which the page makes some garbage of the engine's own.
