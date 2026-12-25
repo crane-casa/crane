@@ -1,5 +1,5 @@
-//! What the libraries of a Mach-O program take from the program's own code
-//! (GitHub #790): the names that their objects use and leave to the link.
+//! What the libraries of a program take from the program's own code (GitHub
+//! #790): the names that their objects use and leave to the link.
 //!
 //! The optimizer that makes a release one program (kit_build.zig
 //! `optimizeAtLink`) makes everything private that nobody outside the code
@@ -9,16 +9,22 @@
 //! names instead (`-u`).
 //!
 //! A C++ function that the libraries have themselves is not among them, and the
-//! program's copy of it is its own. There are a dozen: functions of a header,
+//! program's copy of it is its own. There are some forty: functions of a header,
 //! of which each object that uses one has a copy. Kept for the libraries, the
 //! copy is one of several to the program's last link, which gives all of them
 //! the address of one, a library's; the debug information then says of the
 //! program's C++ that it reaches from its own code to that address, over
 //! everything between them, and a crash's trace names lines of it for functions
 //! of Zig.
+//!
+//! Its own has to mean that the last link never sees it. The optimizer may give
+//! a function that nobody else calls its arguments in another way, and then the
+//! name stands for something that a library cannot call. So `exposedBy` reads
+//! the machine code that came of it, on every system (GitHub #1394).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const elf = std.elf;
 const macho = std.macho;
 const testing = std.testing;
 
@@ -30,7 +36,9 @@ pub const Taken = struct {
     /// What their objects use and leave to the link, each name once, in the
     /// order in which they were met.
     used: Names = .empty,
-    /// The functions that one of their objects has for the whole link.
+    /// What one of their objects has for the whole link, and which of it are
+    /// functions.
+    defined: Names = .empty,
     functions: Names = .empty,
 
     /// Reads `file`: an archive's every object, or one object.
@@ -64,9 +72,30 @@ pub const Taken = struct {
         while (at.* < self.used.count()) {
             const name = self.used.keys()[at.*];
             at.* += 1;
-            if (!self.functions.contains(name) or !isOfAHeader(name)) return name;
+            if (self.asks(name)) return name;
         }
         return null;
+    }
+
+    /// Whether the program has to have `name` for the libraries.
+    fn asks(self: *const Taken, name: []const u8) bool {
+        return self.used.contains(name) and !(self.functions.contains(name) and isOfAHeader(name));
+    }
+
+    /// The names that `object`, one of the program's own once it is optimized,
+    /// defines for the last link although a library uses or has them and the
+    /// optimizer took them for the program's alone: the link could give a
+    /// library that definition, and the optimizer may have changed how it takes
+    /// its arguments (GitHub #1394).
+    pub fn exposedBy(self: *const Taken, arena: Allocator, object: []const u8) Error![]const []const u8 {
+        // Of a Mach-O program the optimizer knows what it was told.
+        const told = !isElf(object);
+        var seen: std.ArrayList([]const u8) = .empty;
+        for (try symbolsOf(arena, object)) |symbol| {
+            if (symbol.what == .used or symbol.kept or (told and self.asks(symbol.name))) continue;
+            if (self.used.contains(symbol.name) or self.defined.contains(symbol.name)) try seen.append(arena, symbol.name);
+        }
+        return seen.items;
     }
 
     /// Whether a function that both the libraries and the program can have is a
@@ -80,36 +109,98 @@ pub const Taken = struct {
     }
 
     fn addObject(self: *Taken, arena: Allocator, object: []const u8) Error!void {
-        const head = std.mem.bytesToValue(macho.mach_header_64, object[0..@sizeOf(macho.mach_header_64)]);
-        var commands = macho.LoadCommandIterator.init(&head, object[@sizeOf(macho.mach_header_64)..]) catch return error.NotAnObject;
-        // Whether each section holds instructions: a symbol says its section by
-        // its number, from 1.
-        var code: std.ArrayList(bool) = .empty;
-        while (commands.next() catch return error.NotAnObject) |command| switch (command.hdr.cmd) {
-            .SEGMENT_64 => for (command.getSections()) |section| try code.append(arena, section.isCode()),
-            .SYMTAB => {
-                const table = command.cast(macho.symtab_command) orelse return error.NotAnObject;
-                const symbols = try part(object, table.symoff, @as(u64, table.nsyms) * @sizeOf(macho.nlist_64));
-                const strings = try part(object, table.stroff, table.strsize);
-                for (std.mem.bytesAsSlice(macho.nlist_64, symbols)) |symbol| {
-                    // Named by the object for the whole link.
-                    if (symbol.n_type.bits.is_stab != 0 or !symbol.n_type.bits.ext) continue;
-                    if (symbol.n_strx >= strings.len) return error.NotAnObject;
-                    const name = std.mem.sliceTo(strings[symbol.n_strx..], 0);
-                    if (name.len == 0) continue;
-                    switch (symbol.n_type.bits.type) {
-                        // Defined nowhere in it. A size where a definition has
-                        // its address is one: a common symbol.
-                        .undf => if (symbol.n_value == 0) try self.used.put(arena, name, {}),
-                        .sect => if (symbol.n_sect >= 1 and symbol.n_sect <= code.items.len and code.items[symbol.n_sect - 1]) try self.functions.put(arena, name, {}),
-                        else => {},
-                    }
-                }
+        for (try symbolsOf(arena, object)) |symbol| switch (symbol.what) {
+            .used => try self.used.put(arena, symbol.name, {}),
+            .data => try self.defined.put(arena, symbol.name, {}),
+            .function => {
+                try self.defined.put(arena, symbol.name, {});
+                try self.functions.put(arena, symbol.name, {});
             },
-            else => {},
         };
     }
 };
+
+/// What an object says to the whole link of one name.
+const Named = struct {
+    name: []const u8,
+    /// Whether it uses it and leaves it to the link, or has it.
+    what: enum { used, data, function },
+    /// Of what it has: whether the linker that optimized it had seen a library
+    /// name it, and left it as the library knows it.
+    kept: bool = false,
+};
+
+/// The names of `object` that are for the whole link. They point into it.
+fn symbolsOf(arena: Allocator, object: []const u8) Error![]const Named {
+    var named: std.ArrayList(Named) = .empty;
+    try (if (isElf(object)) elfSymbols(arena, object, &named) else machoSymbols(arena, object, &named));
+    return named.items;
+}
+
+fn machoSymbols(arena: Allocator, object: []const u8, named: *std.ArrayList(Named)) Error!void {
+    const head = std.mem.bytesToValue(macho.mach_header_64, object[0..@sizeOf(macho.mach_header_64)]);
+    var commands = macho.LoadCommandIterator.init(&head, object[@sizeOf(macho.mach_header_64)..]) catch return error.NotAnObject;
+    // Whether each section holds instructions: a symbol says its section by
+    // its number, from 1.
+    var code: std.ArrayList(bool) = .empty;
+    while (commands.next() catch return error.NotAnObject) |command| switch (command.hdr.cmd) {
+        .SEGMENT_64 => for (command.getSections()) |section| try code.append(arena, section.isCode()),
+        .SYMTAB => {
+            const table = command.cast(macho.symtab_command) orelse return error.NotAnObject;
+            const symbols = try part(object, table.symoff, @as(u64, table.nsyms) * @sizeOf(macho.nlist_64));
+            const strings = try part(object, table.stroff, table.strsize);
+            for (std.mem.bytesAsSlice(macho.nlist_64, symbols)) |symbol| {
+                // Named by the object for the whole link.
+                if (symbol.n_type.bits.is_stab != 0 or !symbol.n_type.bits.ext) continue;
+                const name = try textAt(strings, symbol.n_strx);
+                if (name.len == 0) continue;
+                switch (symbol.n_type.bits.type) {
+                    // Defined nowhere in it. A size where a definition has
+                    // its address is one: a common symbol.
+                    .undf => if (symbol.n_value == 0) try named.append(arena, .{ .name = name, .what = .used }),
+                    .sect => try named.append(arena, .{ .name = name, .what = if (symbol.n_sect >= 1 and symbol.n_sect <= code.items.len and code.items[symbol.n_sect - 1]) .function else .data }),
+                    else => {},
+                }
+            }
+        },
+        else => {},
+    };
+}
+
+fn elfSymbols(arena: Allocator, object: []const u8, named: *std.ArrayList(Named)) Error!void {
+    const head = std.mem.bytesToValue(elf.Elf64_Ehdr, object[0..@sizeOf(elf.Elf64_Ehdr)]);
+    if (head.e_shoff == 0) return;
+    const first = std.mem.bytesToValue(elf.Elf64_Shdr, (try part(object, head.e_shoff, @sizeOf(elf.Elf64_Shdr)))[0..@sizeOf(elf.Elf64_Shdr)]);
+    // So many sections that their number does not fit: the first says it.
+    const count: u64 = if (head.e_shnum == 0) first.sh_size else head.e_shnum;
+    const sections = std.mem.bytesAsSlice(elf.Elf64_Shdr, try part(object, head.e_shoff, std.math.mul(u64, count, @sizeOf(elf.Elf64_Shdr)) catch return error.NotAnObject));
+    for (sections) |section| {
+        if (section.sh_type != elf.SHT_SYMTAB) continue;
+        if (section.sh_link >= sections.len or section.sh_size % @sizeOf(elf.Elf64_Sym) != 0) return error.NotAnObject;
+        const text = sections[section.sh_link];
+        const strings = try part(object, text.sh_offset, text.sh_size);
+        for (std.mem.bytesAsSlice(elf.Elf64_Sym, try part(object, section.sh_offset, section.sh_size))) |symbol| {
+            const binding = symbol.st_info >> 4;
+            if (binding == elf.STB_LOCAL) continue;
+            const name = try textAt(strings, symbol.st_name);
+            if (name.len == 0) continue;
+            if (symbol.st_shndx == elf.SHN_UNDEF) {
+                try named.append(arena, .{ .name = name, .what = .used });
+                continue;
+            }
+            // What was private to the program and another of its parts uses comes
+            // out hidden and strong. A header's function that a library names
+            // as well stays weak, and what the program shows to all is in sight.
+            const hidden = symbol.st_other & 3 == @backingInt(elf.STV.HIDDEN);
+            try named.append(arena, .{ .name = name, .what = if (symbol.st_info & 15 == elf.STT_FUNC) .function else .data, .kept = !hidden or binding != elf.STB_GLOBAL });
+        }
+    }
+}
+
+fn textAt(strings: []const u8, at: u32) error{NotAnObject}![]const u8 {
+    if (at >= strings.len) return error.NotAnObject;
+    return std.mem.sliceTo(strings[at..], 0);
+}
 
 pub const Error = error{ NotALibrary, NotAnObject } || Allocator.Error;
 
@@ -127,7 +218,12 @@ const MemberHead = extern struct {
 };
 
 fn isObject(bytes: []const u8) bool {
-    return bytes.len >= @sizeOf(macho.mach_header_64) and std.mem.readInt(u32, bytes[0..4], .little) == macho.MH_MAGIC_64;
+    return isElf(bytes) or (bytes.len >= @sizeOf(macho.mach_header_64) and std.mem.readInt(u32, bytes[0..4], .little) == macho.MH_MAGIC_64);
+}
+
+/// Of a 64-bit little-endian processor, as every one that Crane is built for.
+fn isElf(bytes: []const u8) bool {
+    return bytes.len >= @sizeOf(elf.Elf64_Ehdr) and std.mem.startsWith(u8, bytes, elf.MAGIC) and bytes[elf.EI.CLASS] == elf.ELFCLASS64 and bytes[elf.EI.DATA] == elf.ELFDATA2LSB;
 }
 
 fn part(object: []const u8, offset: u64, len: u64) error{NotAnObject}![]const u8 {
@@ -235,6 +331,96 @@ test "a header's function that the libraries have too is the program's own, and 
     var taken: Taken = .{};
     try taken.add(arena, try objectWith(arena, &uses));
     try expectTaken(&names, &taken);
+}
+
+test "a definition that the last link could give a library is named, unless the library asked for it or the program keeps it to itself" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    // std::vector<unsigned char>::emplace_back<unsigned char const &>(), which one object of a library uses and another has.
+    const append = "__ZNSt4__Cr6vectorIhNS_9allocatorIhEEE12emplace_backIJRKhEEERhDpOT_";
+    var taken: Taken = .{};
+    try taken.add(arena, try archiveOf(arena, &.{
+        try objectWith(arena, &.{ .{ .name = append }, .{ .name = "_crane_a" }, .{ .name = "_malloc" } }),
+        try objectWith(arena, &.{ .{ .name = append, .section = .code }, .{ .name = "_table", .section = .data }, .{ .name = "_a_step", .section = .code } }),
+    }));
+    // What the optimizer took for the program's own, and shows.
+    const seen = try taken.exposedBy(arena, try objectWith(arena, &.{
+        .{ .name = append, .section = .code },     .{ .name = "_table", .section = .data }, .{ .name = "_a_step", .section = .code },
+        // Asked for by the library, no library's, and used by the program itself.
+        .{ .name = "_crane_a", .section = .code }, .{ .name = "_main", .section = .code },  .{ .name = "_free" },
+    }));
+    try testing.expectEqual(3, seen.len);
+    for ([_][]const u8{ append, "_table", "_a_step" }, seen) |want, name| try testing.expectEqualStrings(want, name);
+    // Its own, and nobody's else.
+    const kept = try taken.exposedBy(arena, try objectWith(arena, &.{ .{ .name = append, .section = .code, .external = false }, .{ .name = "_crane_a", .section = .code } }));
+    try testing.expectEqual(0, kept.len);
+}
+
+/// A name of an ELF object.
+const ElfName = struct { name: []const u8, binding: u8 = elf.STB_GLOBAL, visibility: elf.STV = .DEFAULT, type: u8 = elf.STT_FUNC, section: u16 = 1 };
+
+/// An ELF object with a table of `names`, and its number of sections where one
+/// of 100,000 has it when `many`.
+fn elfWith(arena: Allocator, names: []const ElfName, many: bool) ![]const u8 {
+    var strings: std.ArrayList(u8) = .empty;
+    try strings.append(arena, 0);
+    var symbols: std.ArrayList(elf.Elf64_Sym) = .empty;
+    try symbols.append(arena, std.mem.zeroes(elf.Elf64_Sym));
+    for (names) |name| {
+        try symbols.append(arena, .{ .st_name = @intCast(strings.items.len), .st_info = name.binding << 4 | name.type, .st_other = @backingInt(name.visibility), .st_shndx = name.section, .st_value = 0, .st_size = 0 });
+        try strings.print(arena, "{s}\x00", .{name.name});
+    }
+    const table = std.mem.sliceAsBytes(symbols.items);
+    var head = std.mem.zeroes(elf.Elf64_Ehdr);
+    @memcpy(head.e_ident[0..4], elf.MAGIC);
+    head.e_ident[elf.EI.CLASS] = elf.ELFCLASS64;
+    head.e_ident[elf.EI.DATA] = elf.ELFDATA2LSB;
+    head.e_shoff = @sizeOf(elf.Elf64_Ehdr);
+    head.e_shnum = if (many) 0 else 3;
+    var sections: [3]elf.Elf64_Shdr = @splat(std.mem.zeroes(elf.Elf64_Shdr));
+    if (many) sections[0].sh_size = 3;
+    const after = @sizeOf(elf.Elf64_Ehdr) + @sizeOf(@TypeOf(sections));
+    sections[1].sh_type = elf.SHT_SYMTAB;
+    sections[1].sh_offset = after;
+    sections[1].sh_size = table.len;
+    sections[1].sh_link = 2;
+    sections[2].sh_type = elf.SHT_STRTAB;
+    sections[2].sh_offset = after + table.len;
+    sections[2].sh_size = strings.items.len;
+    return std.mem.concat(arena, u8, &.{ std.mem.asBytes(&head), std.mem.asBytes(&sections), table, strings.items });
+}
+
+test "of an ELF program what was private and comes out for the whole link has no library's name, and what a library names stays weak or in sight" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const append = "_ZNSt4__Cr6vectorIhNS_9allocatorIhEEE12emplace_backIJRKhEEERhDpOT_";
+    for ([_]bool{ false, true }) |many| {
+        var taken: Taken = .{};
+        try taken.add(arena, try archiveOf(arena, &.{
+            try elfWith(arena, &.{ .{ .name = append, .section = elf.SHN_UNDEF }, .{ .name = "malloc", .section = elf.SHN_UNDEF }, .{ .name = "step", .binding = elf.STB_LOCAL } }, many),
+            try elfWith(arena, &.{ .{ .name = append, .binding = elf.STB_WEAK }, .{ .name = "table", .type = elf.STT_OBJECT } }, false),
+        }));
+        const seen = try taken.exposedBy(arena, try elfWith(arena, &.{
+            .{ .name = append, .visibility = .HIDDEN },
+            .{ .name = "table", .visibility = .HIDDEN, .type = elf.STT_OBJECT },
+            // A library's own is no name for the link, and this one nobody has.
+            .{ .name = "step", .visibility = .HIDDEN },
+            .{ .name = "crane.start", .visibility = .HIDDEN },
+        }, many));
+        try testing.expectEqual(2, seen.len);
+        for ([_][]const u8{ append, "table" }, seen) |want, name| try testing.expectEqualStrings(want, name);
+        const kept = try taken.exposedBy(arena, try elfWith(arena, &.{
+            .{ .name = append, .binding = elf.STB_WEAK, .visibility = .HIDDEN },
+            .{ .name = "malloc" },
+            .{ .name = "table", .section = elf.SHN_UNDEF },
+        }, many));
+        try testing.expectEqual(0, kept.len);
+    }
+    const cut = try elfWith(arena, &.{.{ .name = "malloc" }}, false);
+    var taken: Taken = .{};
+    try testing.expectError(error.NotAnObject, taken.add(arena, cut[0 .. cut.len - 1]));
 }
 
 test "what is no library, or one cut short, is refused" {
