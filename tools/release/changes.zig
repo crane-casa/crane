@@ -171,6 +171,9 @@ pub const section_most = 100_000;
 /// A release's own part of its notes, or why there can be none.
 pub const ReleaseNotes = union(enum) {
     text: []const u8,
+    /// A text with something still to fill in: a rehearsal shows it, a release
+    /// is refused.
+    open: struct { text: []const u8, left: []const u8 },
     /// What is wrong with CHANGELOG.md, for the log.
     refused: []const u8,
 };

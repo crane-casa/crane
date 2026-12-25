@@ -770,6 +770,10 @@ const changelog =
 fn releaseText(a: std.mem.Allocator, tag: []const u8, previous: ?[]const u8, text: []const u8) ![]const u8 {
     switch (try changes.releaseSection(a, "crane-casa/crane", tag, previous, text)) {
         .text => |t| return t,
+        .open => |o| {
+            std.debug.print("{s}: still to fill in: {s}\n", .{ tag, o.left });
+            return error.Open;
+        },
         .refused => |why| {
             std.debug.print("{s}: refused: {s}\n", .{ tag, why });
             return error.Refused;
@@ -777,13 +781,24 @@ fn releaseText(a: std.mem.Allocator, tag: []const u8, previous: ?[]const u8, tex
     }
 }
 
+fn expectOpen(a: std.mem.Allocator, tag: []const u8, text: []const u8, left: []const u8) !void {
+    switch (try changes.releaseSection(a, "crane-casa/crane", tag, null, text)) {
+        .open => |o| {
+            try testing.expectEqualStrings(left, o.left);
+            // A rehearsal shows the page as it will be, and what is left in it.
+            try testing.expect(std.mem.startsWith(u8, o.text, "## What is new in Crane "));
+        },
+        else => return error.NotOpen,
+    }
+}
+
 fn expectRefused(a: std.mem.Allocator, tag: []const u8, text: []const u8, why: []const u8) !void {
     switch (try changes.releaseSection(a, "crane-casa/crane", tag, null, text)) {
-        .text => |t| {
-            std.debug.print("{s}: taken, {d} bytes\n", .{ tag, t.len });
+        .refused => |got| try testing.expectEqualStrings(why, got),
+        else => {
+            std.debug.print("{s}: taken\n", .{tag});
             return error.Taken;
         },
-        .refused => |got| try testing.expectEqualStrings(why, got),
     }
 }
 
@@ -834,8 +849,10 @@ test "a release with nothing to say in CHANGELOG.md, or something left to fill i
     const a = arena.allocator();
     try expectRefused(a, "v9.9.1", changelog, "CHANGELOG.md has no section [9.9.1]");
     try expectRefused(a, "v9.9.1", "## [9.9.1] - 2026-12-31\n\n\n## [9.9.0]\n\n- One.\n", "the section [9.9.1] of CHANGELOG.md is empty");
-    try expectRefused(a, "v9.9.1", "## [9.9.1] - {{RELEASE_DATE}}\n\n- One.\n", "the section [9.9.1] of CHANGELOG.md has a placeholder left: {{RELEASE_DATE}}");
-    try expectRefused(a, "v9.9.1", "## [9.9.1] - 2026-12-31\n\n- {{GEN_PASSED}} of {{GEN_ALL}} pass.\n", "the section [9.9.1] of CHANGELOG.md has a placeholder left: {{GEN_PASSED}}");
+    try expectOpen(a, "v9.9.1", "## [9.9.1] - {{RELEASE_DATE}}\n\n- One.\n", "{{RELEASE_DATE}}");
+    try expectOpen(a, "v9.9.1", "## [9.9.1] - 2026-12-31\n\n- {{GEN_PASSED}} of {{GEN_ALL}} pass.\n", "{{GEN_PASSED}}");
+    // Braces that somebody writes about are no placeholder.
+    _ = try releaseText(a, "v9.9.1", null, "## [9.9.1]\n\n- `{{host}}` and `{{ x }}` in a page's text, `{{}}`, and {{ at the end.\n");
     // Another version's is no matter of this one's.
     _ = try releaseText(a, "v9.9.1", null, "## [9.9.1]\n\n- One.\n\n## [9.9.0]\n\n- {{GEN_PASSED}}\n");
 }
@@ -857,7 +874,7 @@ test "a release's section is refused where GitHub would refuse the notes, and th
 
     while (long.items.len <= changes.section_most + line.len) try long.appendSlice(a, line);
     switch (try changes.releaseSection(a, "crane-casa/crane", "v9.9.0", "v9.8.7", long.items)) {
-        .text => return error.Taken,
+        .text, .open => return error.Taken,
         .refused => |why| try testing.expect(std.mem.endsWith(u8, why, " characters: more than the 100000 that leave the rest of the notes its room in the 125000 that GitHub takes")),
     }
 }

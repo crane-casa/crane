@@ -163,7 +163,7 @@ pub const World = struct {
 };
 
 /// A fork of a dependency, at the commit that the build pins.
-pub const Fork = struct { name: []const u8, commit: []const u8 };
+pub const Fork = struct { owner: []const u8 = Release.owner, name: []const u8, commit: []const u8 };
 
 /// The release, as the tool read it at its commit.
 pub const Release = struct {

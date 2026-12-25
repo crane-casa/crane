@@ -1290,6 +1290,7 @@ fn releaseText(c: *Context, tag: []const u8, dir: []const u8, listed: []const u8
             c.log.line("release {s}: no notes: {s}", .{ tag, why });
             return null;
         },
+        .open => |o| return .{ .section = o.text, .pointer = try changes.releasePointer(a, repo_slug, tag) },
         .text => |text| {
             c.log.line("release {s}: its notes say what is new in {d} characters, from CHANGELOG.md", .{ tag, text.len });
             return .{ .section = text, .pointer = try changes.releasePointer(a, repo_slug, tag) };

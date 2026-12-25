@@ -79,6 +79,7 @@ const Model = struct {
         const m = of(ctx);
         const line = try std.mem.join(m.a, " ", argv);
         if (std.mem.indexOf(u8, line, m.silent) != null) return error.CommandFailed;
+        if (m.behind and (starts(line, "gh release list ") or starts(line, "git ls-remote https://github.com/crane-casa/"))) return if (std.mem.indexOf(u8, line, "refs/heads/main") != null) m.main else "";
         if (starts(line, "git ls-remote ")) {
             const repo = argv[2]["https://github.com/".len .. argv[2].len - ".git".len];
             var out: std.ArrayList(u8) = .empty;
@@ -104,7 +105,6 @@ const Model = struct {
             if (starts(both, "f5000000")) return "ahead\n300\ndocs/a.md";
             return error.CommandFailed;
         }
-        if (m.behind and (starts(line, "gh release list ") or starts(line, "git ls-remote https://github.com/crane-casa/"))) return if (std.mem.indexOf(u8, line, "refs/heads/main") != null) m.main else "";
         if (starts(line, "gh release list ")) {
             var out: std.ArrayList(u8) = .empty;
             var it = m.releases.iterator();
@@ -495,6 +495,11 @@ test "a name that stands at another commit stops the step: nothing is moved" {
             m.refs.put(m.a, "crane-casa/zlib refs/tags/crane-9.8.7", forks[0].commit) catch @panic("OOM");
         }
     }.f }});
+    try expectRefusals(.forks, &.{.{ .name = "a repository that is not ours", .says = "refused: someone/curl is pinned by a commit and is not of crane-casa: no tag of ours can keep it", .change = struct {
+        fn f(_: *Model, r: *Release) void {
+            r.forks = &.{.{ .owner = "someone", .name = "curl", .commit = commit }};
+        }
+    }.f }});
     try expectRefusals(.tag, &.{
         .{ .name = "the branch", .says = "refused: refs/heads/9.8 of crane-casa/crane stands at c20000000, not at a200f851b", .change = struct {
             fn f(m: *Model, _: *Release) void {
@@ -559,7 +564,8 @@ test "where every step stands, in a release that has just begun: nothing is writ
         \\  checks the engine's archives on both hosts, and that the Mac can sign
         \\rehearsal: to do
         \\  builds, signs and checks the whole release on both hosts, for about an hour, and publishes nothing
-        \\numbers: not yet: still to be filled in: README.md:30: {{GEN_PASSED}}
+        \\numbers: not yet:
+        \\  still to be filled in: README.md:30: {{GEN_PASSED}}
         \\  still to be filled in: docs/install.md:5: {{RELEASE_DATE}}
         \\tag: to do
         \\  makes the branch 9.8 at a200f851bbbdb9b23233dedc494d0f7da7bbcf1d
@@ -577,6 +583,34 @@ test "where every step stands, in a release that has just begun: nothing is writ
     try m.expectWrote(&.{});
     try testing.expectEqual(@as(usize, 0), m.worked.items.len);
     for (std.enums.values(Step)) |step| try testing.expect(m.proofs.get(step) == null);
+}
+
+test "what stands in the way of several steps is said once" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var m: Model = .{ .a = arena.allocator(), .milestones = "9.8\t7\topen\t1", .issues = "#12 [crash] A page ends the browser" };
+    var r = release;
+    r.placeholders = &.{"README.md:30: {{GEN_PASSED}}"};
+    try testing.expectEqual(@as(u8, 1), try steps.survey(m.world(), m.a, r));
+    try m.expectSaid(
+        \\green: not yet:
+        \\  1 issues of 9.8 are open: each is closed or has another milestone before a release
+        \\  #12 [crash] A page ends the browser
+        \\forks: to do
+    );
+    try m.expectSaid("numbers: not yet, for what is said above, and:\n  still to be filled in: README.md:30: {{GEN_PASSED}}\ntag: not yet, for what is said above\nrelease: to do\n");
+}
+
+test "a version that is out stays done when main and its branch go on" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var m: Model = .{ .a = arena.allocator() };
+    for (std.enums.values(Step)) |step| try testing.expectEqual(@as(u8, 0), try m.run(step, told(step)));
+    m.main = older;
+    m.runs = older ++ " completed failure";
+    m.refs.put(m.a, "crane-casa/crane refs/heads/9.8", older) catch @panic("OOM");
+    errdefer std.debug.print("{s}", .{m.said.items});
+    try testing.expectEqual(@as(u8, 0), try steps.survey(m.world(), m.a, release));
 }
 
 test "a release that stopped between the program and the library is published to its end from what was built, and never built again" {
@@ -658,17 +692,22 @@ test "the forks and the packages of this repository's own build.zig.zon" {
     const a = arena.allocator();
     const zon = try std.Io.Dir.cwd().readFileAlloc(testing.io, fixtures.zon, a, .limited(16 << 20));
     const own = try steps.pinnedForks(a, zon);
-    // Whatever is pinned from our own account is a fork that needs the tag.
-    try testing.expectEqual(std.mem.count(u8, zon, "git+https://github.com/crane-casa/"), own.len);
+    // Whatever is pinned by a commit needs a tag that keeps it, and only one of
+    // our own repositories can get it.
+    try testing.expectEqual(std.mem.count(u8, zon, ".url = \"git+"), own.len);
     try testing.expect(own.len >= 3);
     for (own) |fork| {
         try testing.expect(steps.isCommit(fork.commit));
+        try testing.expectEqualStrings("crane-casa", fork.owner);
         try testing.expect(std.mem.indexOfAny(u8, fork.name, "/#.") == null);
     }
     const hashes = try steps.pinnedPackages(a, zon);
     try testing.expectEqual(std.mem.count(u8, zon, "\n            .hash = \""), hashes.len);
     for (hashes) |hash| try testing.expect(hash.len > 20);
-    try testing.expectError(error.NoCommit, steps.pinnedForks(a, ".url = \"git+https://github.com/crane-casa/curl#main\","));
+    try testing.expectError(error.NoCommit, steps.pinnedForks(a, "  .url = \"git+https://github.com/crane-casa/curl#main\",\n"));
+    try testing.expectError(error.NotOnGitHub, steps.pinnedForks(a, "  .url = \"git+https://example.com/curl#" ++ commit ++ "\",\n"));
+    const others = try steps.pinnedForks(a, "  .url = \"git+https://github.com/someone/curl.git#" ++ commit ++ "\",\n  // git+https://github.com/crane-casa/a#b\n");
+    try testing.expectEqualDeep(@as([]const steps.Fork, &.{.{ .owner = "someone", .name = "curl", .commit = commit }}), others);
 }
 
 test "a counted profile says which commit it was recorded on" {
