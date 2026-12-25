@@ -37,6 +37,7 @@
 //! meta tests already hold to all three browsers.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 
 const encoding_sniffing = @import("html_encoding_sniffing");
@@ -76,6 +77,9 @@ pub const Scanner = struct {
     consumed: usize = 0,
     counted_to: usize = 0,
     outcome: Outcome = .need_more,
+    /// Debug builds: how many bytes of the stream were decoded for the scan.
+    /// A test reads it.
+    decoded: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
 
     pub fn create(allocator: Allocator) !*Scanner {
         const self = try allocator.create(Scanner);
@@ -105,6 +109,7 @@ pub const Scanner = struct {
         var text: std.ArrayListUnmanaged(u8) = .empty;
         defer text.deinit(self.allocator);
         try self.decoder.decodeInto(self.allocator, &text, bytes, last);
+        if (builtin.mode == .debug) self.decoded += bytes.len;
         try self.input.appendToEnd(text.items);
         if (last) {
             self.input.complete = true;
