@@ -7,12 +7,13 @@
 //!
 //! The Browser is made with std.testing.allocator, so a record nobody freed fails the test as a leak.
 //!
-//! Each of them asks first whether the refresh waits, and is run once more on a loaded machine
-//! (`Machine.loaded`): given 50 ms to load its frame, one failed there now and then, and another would have
-//! passed with no refresh waiting (GitHub #1414).
+//! Each of them goes on once the refresh waits, however long its page takes to load, and is run once more on
+//! a loaded machine (`Machine.loaded`): given 50 ms to load its frame, one failed there now and then, and
+//! the others would have passed with no refresh waiting (GitHub #1414).
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const dom = @import("dom");
 const interfaces = @import("interfaces");
 const runtime = @import("runtime");
@@ -45,18 +46,34 @@ const Machine = enum {
 
 const refresh_frame = "<!doctype html><body><iframe id=frame srcdoc=\"<meta http-equiv=refresh content='600; url=about:blank'>\"></iframe></body>";
 
-/// Whether the refresh that `document`'s pragma asks for waits: the document has completely loaded, and the
-/// timer is armed.
+/// The page's document.
+fn pageDocument(page: h.Page) !*runtime.Instance {
+    const context = page.browser.current_context orelse return error.NoPage;
+    return context.document_instance orelse error.NoDocument;
+}
+
+/// The document that the page's frame has now: at first its initial about:blank.
+fn frameDocument(page: h.Page) !*runtime.Instance {
+    const frame = (try interfaces.Document.call_getElementById(try pageDocument(page), runtime.DOMString.initInterned("frame"))) orelse return error.NoFrame;
+    return (try interfaces.HTMLIFrameElement.get_contentDocument(frame)) orelse return error.NoFrameDocument;
+}
+
+/// Whether the refresh that `document`'s pragma asks for waits: its timer is armed.
 fn refreshWaits(document: *runtime.Instance) bool {
     const state = dom.document_state.Registry.get(document) orelse return false;
     const refresh = state.declarative_refresh orelse return false;
     return refresh.timer != null;
 }
 
-/// The document of the page's frame.
-fn frameDocument(page_document: *runtime.Instance) !*runtime.Instance {
-    const frame = (try interfaces.Document.call_getElementById(page_document, runtime.DOMString.initInterned("frame"))) orelse return error.NoFrame;
-    return (try interfaces.HTMLIFrameElement.get_contentDocument(frame)) orelse return error.NoFrameDocument;
+/// Turn the event loop until the refresh waits of the document that `documentOf` finds. The wait starts in the
+/// task after the one in which that document has completely loaded.
+fn waitForRefresh(page: h.Page, comptime documentOf: fn (h.Page) anyerror!*runtime.Instance) !void {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the refresh's wait")) {
+        if (refreshWaits(try documentOf(page))) return;
+        try page.turn(10);
+    }
+    return error.NoRefreshWaits;
 }
 
 fn exercise(comptime where: Where, comptime machine: Machine) !void {
@@ -68,13 +85,10 @@ fn exercise(comptime where: Where, comptime machine: Machine) !void {
     const page = try h.Page.open(html, "http://127.0.0.1:65533/start");
     defer page.close();
     if (machine == .loaded) page.browser.run_probe.before_first_turn = h.held_for_its_time;
-    // The document completely loads: the refresh's wait starts then.
-    try page.turn(50);
-    const document = (page.browser.current_context orelse return error.NoPage).document_instance orelse return error.NoDocument;
     switch (where) {
-        .page => try testing.expect(refreshWaits(document)),
-        .page_inserted, .parsed_document => try testing.expect(!refreshWaits(document)),
-        .frame, .removed_frame, .removed_frame_then_turn, .removed_frame_document_kept => try testing.expect(refreshWaits(try frameDocument(document))),
+        .page => try waitForRefresh(page, pageDocument),
+        .page_inserted, .parsed_document => try page.waitForLoad(),
+        .frame, .removed_frame, .removed_frame_then_turn, .removed_frame_document_kept => try waitForRefresh(page, frameDocument),
     }
     switch (where) {
         .page, .frame => {},
@@ -85,8 +99,8 @@ fn exercise(comptime where: Where, comptime machine: Machine) !void {
                 \\meta.content = '600; url=about:blank';
                 \\document.head.appendChild(meta);
             );
-            // The document has loaded: the wait starts at once.
-            try testing.expect(refreshWaits(document));
+            // The document has completely loaded: the wait starts at once.
+            try testing.expect(refreshWaits(try pageDocument(page)));
         },
         .parsed_document => try page.run(
             \\globalThis.parsed = new DOMParser().parseFromString("<meta http-equiv=refresh content='600; url=about:blank'>", 'text/html');
@@ -187,7 +201,7 @@ fn timerEndsFirst(comptime machine: Machine) !void {
                 errdefer page.close();
                 if (machine == .loaded) page.browser.run_probe.before_first_turn = h.held_for_its_time;
                 // The document completely loads: a pragma inserted now starts its wait at once.
-                try page.turn(50);
+                try page.waitForLoad();
                 const realm = try page.realm();
                 const saved = realm.timer;
                 realm.timer = timer.interface();
