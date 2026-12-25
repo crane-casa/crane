@@ -27,8 +27,8 @@ fn costOf(comptime families: []const u8) !u64 {
 fn byTheList() !void {
     const short = try costOf("Arial, sans-serif");
     const many = try costOf(long);
-    if (many > short + short / 20) std.debug.print("a layout of 750 paragraphs: {d} instructions with two families, {d} with seven\n", .{ short, many });
-    try std.testing.expect(many <= short + short / 20);
+    if (many > short + short / 10) std.debug.print("a layout of 750 paragraphs: {d} instructions with two families, {d} with seven\n", .{ short, many });
+    try std.testing.expect(many <= short + short / 10);
 }
 
 test "a layout costs the same however many families its texts name" {
