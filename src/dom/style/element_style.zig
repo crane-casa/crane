@@ -22,6 +22,7 @@ const hooks = @import("hooks.zig");
 const instance_bridge = @import("../instance_bridge.zig");
 const css_transitions = @import("../animations/css_transitions.zig");
 const css_animations = @import("../animations/css_animations.zig");
+const animation_model = @import("../animations/model.zig");
 
 const ComputedStyle = css.computed_style.ComputedStyle;
 const DeclarationBlock = css.declarations.DeclarationBlock;
@@ -281,6 +282,16 @@ pub const ComputedMapLink = struct {
 pub const StyleAnimations = struct {
     transitions: css_transitions.ElementTransitions = .{},
     css_animations: css_animations.ElementAnimations = .{},
+
+    /// Whether one of them runs in the pseudo-element `name` ("before").
+    pub fn runIn(self: *const StyleAnimations, name: []const u8) bool {
+        for ([_][]const animation_model.Link{ self.css_animations.list.items, self.transitions.running.items }) |links| for (links) |link| {
+            const animation = @import("../animations/hooks.zig").animationOf(link.get() orelse continue) orelse continue;
+            const made = animation.css orelse continue;
+            if (std.mem.eql(u8, std.mem.trimStart(u8, made.pseudo, ":"), name)) return true;
+        };
+        return false;
+    }
 
     pub fn destroy(self: *StyleAnimations, allocator: Allocator) void {
         self.transitions.deinit(allocator);

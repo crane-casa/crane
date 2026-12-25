@@ -6690,7 +6690,8 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
     // It is no style of the element's, and begins nothing.
     if (res.unsized) return error.Unsized;
     if (base.get(.animation_name) == .animation_list) res.engine.noteAnimationNames(base);
-    const rendered = change.parent_rendered and base.display().box != .none;
+    // Nothing runs in a ::before, an ::after or a ::marker that has no box (`generatedPseudosOf`).
+    const rendered = change.parent_rendered and base.display().box != .none and if (pseudo) |name| !isGeneratedPseudo(name) or hasGeneratedBox(name, base, parent) else true;
     var transitions_changed = false;
     if (change.event) |event| {
         // CSS Transitions 2 3.3: "If an element does not have a
@@ -7898,8 +7899,18 @@ fn pseudoGenerates(element: *runtime.Instance, comptime name: []const u8, compti
         if (failed) |flag| flag.* = true;
         return false;
     }) orelse return false;
-    if (style.display().box == .none) return false;
-    const content = style.get(.content);
+    return style.display().box != .none and contentGenerates(style.get(.content), needs_list);
+}
+
+/// Whether the ::before, ::after or ::marker `name`, whose style is `style`, has a box in its element, which has `own` and one itself: a marker has it in a
+/// list item alone, and each by its content.
+fn hasGeneratedBox(name: []const u8, style: *const ComputedStyle, own: ?*const ComputedStyle) bool {
+    const is_marker = std.mem.eql(u8, name, "marker");
+    if (is_marker) if (own) |of_element| if (!of_element.display().list_item) return false;
+    return contentGenerates(style.get(.content), !is_marker);
+}
+
+fn contentGenerates(content: css.style_values.Value, needs_list: bool) bool {
     if (content == .content) return true;
     if (needs_list) return false;
     return !(content == .keyword and content.keyword == .none);
@@ -10591,6 +10602,7 @@ const UpdateWalk = struct {
         // (Cached.generated): their CSS animations and transitions start at
         // this update as a browser's frame starts them, with no read.
         if (self.generated.?) try addGeneratedPseudos(allocator, &self.names, state);
+        try addRunningPseudos(allocator, &self.names, state);
         // A drop-down select's ::picker(select) too: its box exists whether
         // or not script reads it, so its style change events - and the
         // transitions they start, @starting-style's among them - come at
@@ -10694,6 +10706,14 @@ fn addGeneratedPseudos(allocator: Allocator, names: *std.ArrayList([]u8), state:
     }
 }
 
+/// Add those of ::marker, ::before and ::after to `names` in which a CSS animation or a transition runs. The rule that made one may
+/// have gone, with its class or its sheet: it has a style once more, which ends what runs there (CSS Animations 2 2.1, CSS
+/// Transitions 1 3; GitHub #1330).
+fn addRunningPseudos(allocator: Allocator, names: *std.ArrayList([]u8), state: *const ElementStyle) Allocator.Error!void {
+    const both = state.animations orelse return;
+    for ([_][]const u8{ "marker", "before", "after" }) |name| if (both.runIn(name)) try addPseudo(allocator, names, name);
+}
+
 /// Add the pseudo-element `name` to `names` unless it is there.
 fn addPseudo(allocator: Allocator, names: *std.ArrayList([]u8), name: []const u8) Allocator.Error!void {
     for (names.items) |n| if (std.mem.eql(u8, n, name)) return;
@@ -10753,6 +10773,7 @@ pub fn flushForAnimations(root: *runtime.Instance, subtree: bool) void {
                 };
             }
             addGeneratedPseudos(allocator, &names, state) catch {};
+            addRunningPseudos(allocator, &names, state) catch {};
             // The document element's view transition pseudo-elements while
             // their tree is shown (CSS View Transitions 1 §3.2).
             addViewTransitionPseudos(allocator, &names, node) catch {};
