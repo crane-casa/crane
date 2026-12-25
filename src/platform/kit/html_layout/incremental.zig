@@ -246,6 +246,8 @@ const Pass = struct {
             var it = tree.children(index);
             while (it.next()) |child| {
                 const node = tree.get(child).node;
+                // (Not of one that is elsewhere by now, whose style is that of its box there.)
+                if (self.stale(child) or !self.lists(index, child)) continue;
                 const seen = try self.checked.getOrPut(self.scratch, node.id);
                 if (!seen.found_existing and try self.check(child)) try self.remade.put(self.scratch, node);
             }
