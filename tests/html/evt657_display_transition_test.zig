@@ -6,7 +6,9 @@
 //! The rows are what Chrome 160 answers (Firefox 162 has no transition of `display`, and agrees in the others).
 const std = @import("std");
 const testing = std.testing;
+const dom = @import("dom");
 const interfaces = @import("interfaces");
+const runtime = @import("runtime");
 const html = @import("html");
 const helpers = @import("edges_node_holders_helpers.zig");
 const give_up = @import("give_up");
@@ -329,7 +331,7 @@ fn costs() !void {
         \\  '#e { opacity: 0; transition: opacity 100s } #e:popover-open { opacity: 1 } #e.fades { transition: opacity 100s, display 100s allow-discrete }</style>';
         \\document.body.innerHTML = '<main id=main>' + '<p>a <b>b</b>'.repeat(300) + '</main><div popover id=e>' + '<i>i</i>'.repeat(300) + '</div>'; document.body.offsetHeight;
     );
-    const engine = @import("dom").style.engine.engineOf(page.browser.current_context.?.document_instance.?) orelse return error.NoStyleEngine;
+    const engine = dom.style.engine.engineOf(page.browser.current_context.?.document_instance.?) orelse return error.NoStyleEngine;
     for (counted) |row| {
         errdefer std.debug.print("{s}\n", .{row.what});
         const before = (engine.rare orelse return error.NoRareState).displays_moved;
@@ -342,4 +344,34 @@ fn costs() !void {
 
 test "an element that is hidden costs no style more than before, but one whose display moves" {
     try helpers.onFreshThread(costs);
+}
+
+/// Whether a style of the picker of the select `id` was made.
+fn hasPickerStyle(page: helpers.Page, id: []const u8) !bool {
+    const document = (page.browser.current_context orelse return error.NoPage).document_instance orelse return error.NoDocument;
+    const select = (try interfaces.Document.call_getElementById(document, runtime.DOMString.initInterned(id))) orelse return error.NoSelect;
+    const state = dom.style.element_style.existingOf(select) orelse return error.NoStyle;
+    return state.pseudoCached("picker") != null;
+}
+
+/// Nothing can be leaving in the picker of a select that was never opened: no style of it is made to know that, for each select of a page.
+fn unopened() !void {
+    var scene: Scene = .{ .page = try helpers.Page.open() };
+    defer scene.page.close();
+    defer user_input.pointerGone(&scene.mouse);
+    try scene.page.run(
+        \\document.head.innerHTML = '<style>* { margin: 0 } select, ::picker(select) { appearance: base-select } select { width: 200px; height: 40px; display: block } ::picker(select) { transition: display 100s allow-discrete }</style>';
+        \\document.body.innerHTML = '<select id=s><option>one<option>two</select><select id=never><option>one<option>two</select>'; document.body.offsetHeight;
+    );
+    try scene.frames();
+    try testing.expectEqual([2]bool{ false, false }, .{ try hasPickerStyle(scene.page, "s"), try hasPickerStyle(scene.page, "never") });
+    try scene.press();
+    try scene.frames();
+    try scene.press();
+    try scene.frames();
+    try testing.expectEqual([2]bool{ true, false }, .{ try hasPickerStyle(scene.page, "s"), try hasPickerStyle(scene.page, "never") });
+}
+
+test "a select that was never opened has no style made for its picker" {
+    try helpers.onFreshThread(unopened);
 }
