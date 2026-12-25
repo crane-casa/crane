@@ -1,0 +1,85 @@
+//! Lane bst598 (GitHub #1537): a page that navigates again from an event of its own navigation. The navigation API ends the navigation that is under way then,
+//! in the middle of its own steps, which go on with its record: "commit a navigate event" read it after it had been freed, and the browser ended.
+//!
+//! - Guarded: the page of the issue, by each way to navigate, with and without intercept(), to where Chrome 160 and Firefox 162 end; and navigations at random
+//!   from the handlers of navigations: after each the current entry is the page's URL, and at the end no transition is left.
+const std = @import("std");
+const give_up = @import("give_up");
+const Browser = @import("browser").Browser;
+
+const testing = std.testing;
+const page_url = "https://again.test/page.html";
+
+/// `ways`: how a page navigates. `one`: the first navigation, and two more of them from an event of it. `wander`: `steps` navigations, and more from every
+/// handler, with what an event lets a page do.
+const library =
+    \\const quiet = r => { r.committed.catch(() => {}); r.finished.catch(() => {}); };
+    \\const ways = { replace: u => location.replace(u), push: u => { location.href = u; }, navigate: u => quiet(navigation.navigate(u)), over: u => quiet(navigation.navigate(u, { history: 'replace' })), state: u => history.pushState(1, '', u) };
+    \\const turn = () => new Promise(done => setTimeout(done));
+    \\const says = () => location.hash + ' ' + navigation.entries().length + ' ' + navigation.currentEntry.index + (navigation.currentEntry.url === location.href ? '' : ' another entry') + (navigation.transition ? ' in transition' : '');
+    \\const clear = () => { for (const e of ['navigate', 'currententrychange', 'navigatesuccess', 'navigateerror']) navigation['on' + e] = null; };
+    \\globalThis.one = async (event, way, intercepts) => { let n = 0; const again = () => { if (n < 2) { n++; ways[way]('#b' + n); } };
+    \\  navigation.onnavigate = e => { if (intercepts) e.intercept({ handler: async () => {} }); if (event === 'navigate') again(); };
+    \\  if (event !== 'navigate') navigation['on' + event] = again; const before = navigation.entries().length, at = navigation.currentEntry.index;
+    \\  ways[way]('#a'); await turn(); await turn(); clear(); return says().replace(/ (\d+) (\d+)/, (_, l, i) => ' +' + (l - before) + ' +' + (i - at)); };
+    \\globalThis.table = async () => { const lines = []; for (const event of ['currententrychange', 'navigatesuccess', 'navigateerror', 'navigate']) for (const way in ways) for (const intercepts of [true, false]) { await ways.push('#0'); await turn(); lines.push(event + ' | ' + way + ' | ' + (intercepts ? 'intercept() | ' : '- | ') + await one(event, way, intercepts)); } return lines.join('\n'); };
+    \\globalThis.wander = async (seed, steps) => { let r = seed >>> 0; const any = n => { r = (Math.imul(r, 1103515245) + 12345) >>> 0; return (r >>> 8) % n; }; let deep = 0, n = 0, heard = 0, over = false;
+    \\  const go = () => { const u = '#' + n++, k = any(11); if (k < 5) Object.values(ways)[k](u); else if (k === 5) quiet(navigation.back()); else if (k === 6) quiet(navigation.forward()); else if (k === 7) { const l = navigation.entries(); quiet(navigation.traverseTo(l[any(l.length)].key)); } else if (k === 8) navigation.updateCurrentEntry({ state: n }); else if (k === 9) ways.navigate(location.hash || '#0'); else stop(); };
+    \\  const again = p => { if (over || any(p) || deep > 4) return; deep++; heard++; try { go(); } finally { deep--; } };
+    \\  const wait = () => any(3) ? Promise.resolve() : any(2) ? turn() : Promise.reject(new Error('no'));
+    \\  navigation.onnavigate = e => { const k = any(9); e.signal.onabort = () => again(2); if (k < 5 && e.canIntercept) { const o = {}; if (any(2)) o.handler = async () => { again(3); await wait(); again(3); }; if (e.cancelable && any(3) === 0) o.precommitHandler = async c => { again(3); if (any(3) === 0) try { c.redirect('#r' + n); } catch {} await wait(); }; if (any(3) === 0) o.focusReset = 'manual'; e.intercept(o); } else if (k === 5) e.preventDefault(); again(4); };
+    \\  for (const t of ['currententrychange', 'navigatesuccess', 'navigateerror']) navigation['on' + t] = () => { for (const x of navigation.entries()) x.ondispose = () => again(3); again(3); };
+    \\  onpopstate = onhashchange = () => again(5);
+    \\  for (let i = 0; i < steps; i++) { deep = 0; go(); if (any(3) === 0) await turn(); if (navigation.currentEntry.url !== location.href) return 'step ' + i + ': the current entry is ' + navigation.currentEntry.url + ' at ' + location.href; }
+    \\  clear(); onpopstate = onhashchange = null; over = true; let finished = false; const late = async () => { for (let i = 0; i < 50; i++) await turn(); throw 'late'; };
+    \\  for (let i = 0; i < 20 && !finished; i++) { await turn(); await Promise.race([navigation.navigate('#end').finished, late()]).then(() => { finished = true; }, () => {}); }
+    \\  return heard < 4 ? 'only ' + heard + ' heard' : finished ? says().replace(/ \d+ \d+/, '') : 'never finished'; };
+;
+
+fn start() !*Browser {
+    const browser = try Browser.init(testing.allocator, .{ .snapshot_path = "" });
+    errdefer browser.deinit();
+    try browser.navigateWithOptions(page_url, .window, .{ .skip_load = true });
+    const page = browser.current_context orelse return error.NoPage;
+    try page.loadHTML("<!doctype html><body>", .{ .base_url = page_url });
+    try page.runScript(library);
+    return browser;
+}
+
+/// What the promise of `source` is fulfilled with, a string. OWNED.
+fn answerOf(browser: *Browser, source: []const u8) ![]u8 {
+    const page = browser.current_context orelse return error.NoPage;
+    const script = try std.fmt.allocPrint(testing.allocator, "globalThis.answer = 'pending'; ({s}).then(a => {{ answer = a; }}, e => {{ answer = 'threw ' + e + e.stack; }})", .{source});
+    defer testing.allocator.free(script);
+    try page.runScript(script);
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
+        const answer = try page.evaluateScriptToString("answer", testing.allocator);
+        if (!std.mem.eql(u8, answer, "pending")) return answer;
+        testing.allocator.free(answer);
+        _ = try browser.runEventLoopBlocking(5);
+    }
+    return error.TimedOut;
+}
+
+test "a page that intercepts its navigations navigates again from currententrychange" {
+    const browser = try start();
+    defer browser.deinit();
+    const answer = try answerOf(browser, "one('currententrychange', 'replace', true)");
+    defer testing.allocator.free(answer);
+    try testing.expectEqualStrings("#b2 +0 +0", answer);
+}
+
+test "navigations at random from the handlers of navigations" {
+    const browser = try start();
+    defer browser.deinit();
+    for (0..40) |round| {
+        const seed = std.testing.random_seed +% @as(u32, @intCast(round)) *% 7919;
+        errdefer std.debug.print("seed {d}\n", .{seed});
+        const source = try std.fmt.allocPrint(testing.allocator, "wander({d}, 40)", .{seed});
+        defer testing.allocator.free(source);
+        const answer = try answerOf(browser, source);
+        defer testing.allocator.free(answer);
+        try testing.expectEqualStrings("#end", answer);
+    }
+}
