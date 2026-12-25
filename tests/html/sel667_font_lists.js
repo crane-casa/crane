@@ -23,6 +23,8 @@ globalThis.fontLists = () => ({
   // Names of fonts that are not there, and of those that others stand for.
   'Verdana, Arial, sans-serif': 'sans', 'Verdana, Geneva, sans-serif': 'sans', 'Tahoma, Verdana, serif': 'serif', 'Verdana': 'serif', 'Arial': 'sans', 'Helvetica, serif': 'sans', '"DejaVu Sans"': 'dejavu',
   'Arimo, serif': 'sans', 'Tinos, sans-serif': 'serif', 'Cousine, serif': 'courier',
+  // A site's own fonts, one for each script, before those that every system has: the names are longer together than what the layout keeps of a list.
+  'SiteSans, SiteSans-Arab, SiteSans-Cyrl, SiteSans-Grek, SiteSans-Hebr, SiteSans-Thai, SiteSans-Deva, SiteSansFallbackOfAll, "Helvetica Neue", helvetica, arial, "Hiragino Sans"': 'sans',
   // A name in quotes is no generic family, whatever it says.
   '"sans-serif", monospace': 'mono',
 });
