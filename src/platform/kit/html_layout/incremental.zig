@@ -973,6 +973,10 @@ const Pass = struct {
         const box = tree.get(index);
         const node = box.node;
         if (box.node_kind == .text) return false;
+        // The drawing that it is in is made again when it is read next (`readDrawings`):
+        // an earlier round asked the source for the style already, which says that it
+        // changed once, and left the box as it was.
+        if (tree.drawings.count() != 0 and box.parent != none) if (tree.drawings.get(box.parent)) |again| if (again) return false;
         // Whether a value a box reads moved, asked first (GitHub #637): the
         // style engine decided it when it resolved the style, as Blink's
         // LayoutObject::SetStyle, Gecko's RestyleManager and WebKit's
