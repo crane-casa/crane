@@ -176,7 +176,7 @@ test "a trace from below a page's script is whole when it goes through the engin
     for (std.enums.values(Problem)) |p| try testing.expect(p.text().len > 20);
 }
 
-test "the crash smoke starts the program with a home of its own, and reads how it ended and its trace; one that goes on is ended (GitHub #1102)" {
+test "the crash smoke starts the program with a home of its own and no report of its crash, and reads how it ended and its trace; one that goes on is ended (GitHub #1102)" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -188,15 +188,16 @@ test "the crash smoke starts the program with a home of its own, and reads how i
     try environ.put("PATH", "/usr/bin:/bin");
     try environ.put("HOME", "/home/of/the/host");
     try environ.put("XDG_STATE_HOME", "/home/of/the/host/state");
+    try environ.put("CRANE_CRASH_REPORTS", "1");
     try environ.put("WANTED_HOME", home);
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "trace", .data = linux_arm64 });
     // A script stands in for the program; its crash log would go below its home.
     const head = try std.fmt.allocPrint(a,
         \\#!/bin/sh
-        \\[ "$*" = --smoke-crash=script ] && [ "$HOME" = "$WANTED_HOME" ] && [ -d "$HOME" ] && [ -z "$XDG_STATE_HOME" ] || {{ echo "started with $* in $HOME, $XDG_STATE_HOME"; exit 9; }}
+        \\[ "$*" = --smoke-crash=script ] && [ "$HOME" = "$WANTED_HOME" ] && [ -d "$HOME" ] && [ -z "$XDG_STATE_HOME" ] && [ "$CRANE_CRASH_REPORTS" = 0 ] || {{ echo "started with $* in $HOME, $XDG_STATE_HOME, $CRANE_CRASH_REPORTS"; exit 9; }}
         \\
     , .{});
-    for ([_]struct { body: []const u8, timeout_s: u32 = smoke.crash_timeout_s, expected: smoke.Crash }{
+    for ([_]struct { body: []const u8, timeout_s: u32 = smoke.crash_timeout_s, expected: smoke.ScriptCrash }{
         .{ .body = try std.fmt.allocPrint(a, "cat '{s}/trace' >&2\nkill -ABRT $$\n", .{dir}), .expected = .{ .status = 128 + 6, .problem = null } },
         .{ .body = "echo 'crane 9.8.7 (abc123def)'\nexit 0\n", .expected = .{ .status = 0, .problem = .no_crash } },
         .{ .body = "exec sleep 600\n", .timeout_s = 0, .expected = .{ .status = null, .problem = .no_crash } },
@@ -205,7 +206,7 @@ test "the crash smoke starts the program with a home of its own, and reads how i
         try tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = try std.mem.concat(a, u8, &.{ head, c.body }), .flags = .{ .permissions = .executable_file } });
         const log = try std.fmt.allocPrint(a, "{s}/{s}.log", .{ dir, name });
         errdefer std.debug.print("{s}: {s}\n", .{ name, std.Io.Dir.cwd().readFileAlloc(testing.io, log, a, .limited(1 << 20)) catch "" });
-        try testing.expectEqual(c.expected, try smoke.crash(testing.allocator, testing.io, .{
+        try testing.expectEqual(c.expected, try smoke.crashInScript(testing.allocator, testing.io, .{
             .environ = &environ,
             .binary = try std.fs.path.join(a, &.{ dir, name }),
             .home = home,

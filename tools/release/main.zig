@@ -1966,7 +1966,7 @@ fn crashSmoke(c: *Context, t: targets.Target, prefix: []const []const u8, binary
     const log_path = try std.fmt.allocPrint(c.arena, "{s}.log", .{stem});
     const home = try std.fmt.allocPrint(c.arena, "{s}.home", .{stem});
     defer Io.Dir.cwd().deleteTree(c.io, home) catch {};
-    const result = try smoke.crash(c.gpa, c.io, .{ .environ = c.env, .prefix = prefix, .binary = binary, .home = home, .log_path = log_path });
+    const result = try smoke.crashInScript(c.gpa, c.io, .{ .environ = c.env, .prefix = prefix, .binary = binary, .home = home, .log_path = log_path });
     c.log.line("{s}: a crash below a page's script{s}: exit status {?d}; {s}", .{ t.name, if (prefix.len > 0) " under qemu-aarch64" else "", result.status, if (result.problem) |p| p.text() else "its trace goes through the engine down to main" });
     if (result.problem == null) return;
     c.log.line("{s}: the trace is in {s}", .{ t.name, log_path });

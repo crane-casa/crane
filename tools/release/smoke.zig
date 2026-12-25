@@ -125,13 +125,13 @@ pub fn traceProblem(output: []const u8) ?TraceProblem {
 
 /// A crash that the smoke asked for: the exit status (null: it had to be
 /// killed), and what is wrong with its trace.
-pub const Crash = struct { status: ?u8, problem: ?TraceProblem };
+pub const ScriptCrash = struct { status: ?u8, problem: ?TraceProblem };
 
 /// How long a program may take to crash.
 pub const crash_timeout_s = 120;
 
-/// How `crash` starts the program.
-pub const CrashOptions = struct {
+/// How `crashInScript` starts the program.
+pub const ScriptCrashOptions = struct {
     environ: *const std.process.Environ.Map,
     prefix: []const []const u8 = &.{},
     binary: []const u8,
@@ -142,13 +142,15 @@ pub const CrashOptions = struct {
 
 /// Start the program with `--smoke-crash=script`, which panics below a page's
 /// script (GitHub #1102), wait for its end and read its trace. `home` is made
-/// for it: the crash log goes there, and this host's own stays as it is.
-pub fn crash(gpa: Allocator, io: Io, options: CrashOptions) !Crash {
+/// for it: the crash log goes there, and this host's own stays as it is. The
+/// crash is reported to nobody, whatever the builder's settings say.
+pub fn crashInScript(gpa: Allocator, io: Io, options: ScriptCrashOptions) !ScriptCrash {
     try Io.Dir.cwd().createDirPath(io, options.home);
     var environ = try options.environ.clone(gpa);
     defer environ.deinit();
     try environ.put("HOME", options.home);
     for ([_][]const u8{ "XDG_STATE_HOME", "XDG_CONFIG_HOME" }) |name| _ = environ.swapRemove(name);
+    try environ.put("CRANE_CRASH_REPORTS", "0");
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
     try argv.appendSlice(gpa, options.prefix);
