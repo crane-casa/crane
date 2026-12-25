@@ -2889,9 +2889,14 @@ in `remark.txt`: the day on the first line (`2026-12-25`), below it a sentence f
 rounds are made. The page has it under "Every round in numbers", for a round that is shown and for one without a journal
 (`linux_report.zig` `Remark`). Launches that ran beside other work are left out by one count that is not their own
 figure, new processes a second on the host beside them, and by one bar for every browser; a launch is never left out
-because its time looks wrong. The journal as it was measured stays beside the one without them, read-only, with its
-sha256 and the list of the launches, under a name that does not end in `.jsonl`: the report reads every such file below
-a round. Two clean runs of a test are a figure, and the page says how often a test ran at least and at most.
+because its time looks wrong. The kernel numbers processes one by one, and Firefox and Ladybird write theirs into the
+log of each launch (`run/logs/` of the round's own directory), so its counter was read twice a page and run. What the
+launches start themselves goes out against the other runs of the same pages, a minute of them or more, and the launches
+of a page in one run are left out or kept together. The host's own record (`sar -w`) has the same count for every ten
+minutes. The journal as it was measured stays beside the one without them as `journal.as-measured`, read-only, with its
+sha256, the bar and the list of the launches in `left-out.txt`; its name does not end in `.jsonl` because the report
+reads every such file below a round. Two clean runs of a test are a figure, and the page says how often a test ran at
+least and at most.
 
 **Logs and stopping.** The build job's and the window's output are the keeper's job logs on their hosts
 (`~/crane-work/daily-linux-build/tmp/crane-pool-run-<jid>.log` on linux-2, `~/crane-work/daily-linux/tmp/...` on
