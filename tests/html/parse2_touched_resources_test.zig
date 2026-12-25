@@ -5,7 +5,8 @@
 //! Blink does the first where an element's style is made (StyleResolver::ResolveStyle ends with LoadPendingResources). Crane asks
 //! at the next rendering opportunity, for whoever made the style (dom.style resource_loading): a page whose sheets have a url(), a
 //! var() or an attr() - most pages - was updated after every change of its children and its styles, and each update went over all
-//! of its elements, twice with a web font: 3.8 million instructions for 9,000 of them.
+//! of its elements, twice with a web font: 3.8 million instructions for 9,000 of them. (Since GitHub #1418 a var() and an attr()
+//! count for nothing by themselves: what they stand for is written somewhere, and only a url() or a web font counts there.)
 //!
 //! What this file pins:
 //! - what one selection reads after one change: the element, whatever the page holds beside it;
@@ -108,16 +109,20 @@ test "parse2 touched: a selection reads the element that changed, whatever the p
     try helpers.onFreshThread(oneChangeReadsOneElement);
 }
 
-fn noUpdateForNothing() !void {
+const inked = ":root { --ink: rgb(1, 2, 3) } .named { color: var(--ink) } #box::after { content: attr(data-label) } #check:checked { color: red }";
+
+/// A page with `rules` beside `inked`, at rest.
+fn inkedPage(comptime rules: []const u8) !Page {
     const page = try Page.open();
-    defer page.close();
-    // A var() may bring in a url(), and so may an attr().
-    try page.run(
-        \\document.head.innerHTML = '<style>:root { --ink: rgb(1, 2, 3) } .named { color: var(--ink) } #box::after { content: attr(data-label) } #check:checked { color: red }</style>';
-        \\document.body.innerHTML = '<div id=box data-label=a><p id=line>one</p><input type=checkbox id=check><input type=checkbox id=plain></div>';
-        \\globalThis.n = 0;
-    );
+    errdefer page.close();
+    try page.run("document.head.innerHTML = '<style>" ++ rules ++ inked ++ "</style>'; document.body.innerHTML = '<div id=box data-label=a><p id=line>one</p><input type=checkbox id=check><input type=checkbox id=plain></div>'; globalThis.n = 0;");
     try page.settle();
+    return page;
+}
+
+fn noUpdateForNothing() !void {
+    const page = try inkedPage(".nowhere { background: url(data:image/png;base64,AAAA) } ");
+    defer page.close();
     var brought: usize = 0;
     inline for (.{ "line.dataset.n = ++n", "line.className = 'unnamed' + ++n", "line.textContent = 'text ' + ++n", "line.firstChild.data = 'data ' + ++n", "line.append(document.createTextNode('more'))", "line.dataset.label = ++n" }) |change| {
         const before = try updates(page);
@@ -136,8 +141,24 @@ fn noUpdateForNothing() !void {
     }
 }
 
-test "parse2 touched: a page with a var() is updated for a style that is another, and not for a text or a name that no rule reads" {
+test "parse2 touched: a page with an image in a rule is updated for a style that is another, and not for a text or a name that no rule reads" {
     try helpers.onFreshThread(noUpdateForNothing);
+}
+
+fn noUpdateWithoutAnImage() !void {
+    // Neither the var() nor the attr() of this page can bring an image, whatever changes.
+    const page = try inkedPage("");
+    defer page.close();
+    const before = try updates(page);
+    inline for (.{ "line.className = 'named'", "box.dataset.label = 'b'", "check.checked = true", "line.append(document.createElement('b'))", "line.textContent = 'text'", "line.style.setProperty('--ink', 'red')" }) |change| try after(page, change);
+    try testing.expectEqual(before, try updates(page));
+    // Until one is written somewhere.
+    try after(page, "line.style.setProperty('--ink', 'url(data:image/png;base64,AAAA)')");
+    try testing.expectEqual(before + 1, try updates(page));
+}
+
+test "parse2 touched: a page whose var() and attr() stand for no image is updated for nothing" {
+    try helpers.onFreshThread(noUpdateWithoutAnImage);
 }
 
 fn sheetLoadEnds() !void {
