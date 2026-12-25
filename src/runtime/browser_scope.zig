@@ -282,12 +282,13 @@ pub const BrowserScope = struct {
         /// State instead (runtime.OwnState: Node, CharacterData, Text,
         /// Comment, DocumentFragment, DocumentType, ShadowRoot, Element,
         /// HTMLElement, HTMLAnchorElement, HTMLAreaElement,
-        /// HTMLTemplateElement, SVGScriptElement, HTMLSlotElement).
+        /// HTMLTemplateElement, HTMLSlotElement).
         document,
         html_form_element,
         html_image_element,
         html_input_element,
         html_script_element,
+        svg_script_element,
         // dom.orphan_states (lane orphanleak): the states of these node
         // types, so an orphan's has an exit at its Browser's end.
         html_button_element,

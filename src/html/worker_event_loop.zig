@@ -23,8 +23,9 @@
 //!    asynchronous WebAssembly compile settling its promise);
 //! 4. this thread's fetches in flight;
 //! 5. with nothing queued, a wait: until the next timer, a post or a notify
-//!    since the turn began, or - while the engine or the network has work
-//!    in flight that will not post - at most a millisecond;
+//!    since the turn began, or - while the engine has work in flight that
+//!    will not post - at most a millisecond, or as long as this thread's
+//!    fetches say (AgentFetches.sleepBoundMs);
 //! 6. the timers that came due, then a checkpoint.
 //!
 //! Before step 1, the worker's DevTools sessions' tasks run, from its
@@ -313,7 +314,7 @@ pub const WorkerEventLoop = struct {
         }
 
         // 5. Nothing queued: wait for a post, the next timer, or - with work
-        // in flight that will not post - a slice. Not while the inspector
+        // in flight that will not post - a slice (`waitBound`). Not while the inspector
         // channel holds a task: DevTools posts to the channel before it
         // posts the wake to the sink, so the wake of a task posted after
         // step 0 took the channel may already be gone, taken and run by
@@ -498,8 +499,11 @@ pub const WorkerEventLoop = struct {
         if (self.agent) |agent| if (engine.nextEngineTaskDelay(agent)) |ns| {
             bound = @min(bound orelse ns, ns);
         };
-        const busy = (if (self.fetches) |fetches| fetches.inFlight() > 0 else false) or
-            (if (self.agent) |agent| engine.hasPendingEngineWork(agent) else false);
+        if (self.fetches) |fetches| if (fetches.sleepBoundMs()) |ms| {
+            const ns = ms *| std.time.ns_per_ms;
+            bound = @min(bound orelse ns, ns);
+        };
+        const busy = if (self.agent) |agent| engine.hasPendingEngineWork(agent) else false;
         if (busy) bound = @min(bound orelse busy_slice_ns, busy_slice_ns);
         return bound;
     }

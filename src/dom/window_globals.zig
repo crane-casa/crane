@@ -76,7 +76,9 @@ pub const Implementation = struct {
     /// (HTML's scroll to the fragment and process scroll behavior) does
     /// with (0, 0). Instant: Crane lays nothing out, so no scrolling area
     /// bounds the position beyond its origin (as Window's scroll()).
-    perform_scroll: ?*const fn (window: *runtime.Instance, x: f64, y: f64) void = null,
+    perform_scroll: ?*const fn (window: *runtime.Instance, x: f64, y: f64, by: Scroller) void = null,
+    /// How often its viewport was scrolled so far.
+    scrolls: ?*const fn (window: *runtime.Instance) Scrolls = null,
     /// The scroll position of `window`'s viewport, what its scrollX and scrollY read: both in one step, for one who wants both.
     scroll_position: ?*const fn (window: *runtime.Instance) [2]f64 = null,
     /// WindowLocalStorage.localStorage (HTML 12.2.3).
@@ -86,6 +88,18 @@ pub const Implementation = struct {
     /// Whether `window` has initialized Window internal state.
     has_internal: ?*const fn (window: *runtime.Instance) bool = null,
 };
+
+/// Who wants a page scrolled to a place.
+pub const Scroller = enum {
+    /// Nobody: it follows from the fragment of its URL, from what has the focus, or from the entry of its history.
+    nobody,
+    /// A script, that says scroll(), scrollTop, scrollIntoView() and their kind.
+    script,
+    user,
+};
+
+/// How often a script and a user have moved the viewport of a window.
+pub const Scrolls = struct { script: u32 = 0, user: u32 = 0 };
 
 /// What "Location-object navigate" asks of the navigable's engine.
 pub const NavigateRequest = html_core.window.iframe_integration.NavigateRequest;
@@ -184,10 +198,17 @@ pub fn location(window: *runtime.Instance) ?*runtime.Instance {
 
 /// See Implementation.perform_scroll. With no Window installed there is no
 /// viewport to scroll.
-pub fn performScroll(window: *runtime.Instance, x: f64, y: f64) void {
+pub fn performScroll(window: *runtime.Instance, x: f64, y: f64, by: Scroller) void {
     const impl = hooks.read().window orelse return;
     const perform = impl.perform_scroll orelse return;
-    perform(window, x, y);
+    perform(window, x, y, by);
+}
+
+/// See Implementation.scrolls.
+pub fn scrolls(window: *runtime.Instance) Scrolls {
+    const impl = hooks.read().window orelse return .{};
+    const read = impl.scrolls orelse return .{};
+    return read(window);
 }
 
 /// See Implementation.scroll_position. The origin with no Window installed.

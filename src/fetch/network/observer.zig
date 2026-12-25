@@ -42,8 +42,32 @@ pub const CacheBypass = enum {
     reload,
 };
 
+/// What happens to a WebSocket (WebSockets 2.2, 3.1 and 4), in the order in which its Window or worker does it and hears it. The
+/// texts and bytes are BORROWED for the call.
+pub const WebSocketEvent = union(enum) {
+    /// The constructor made it, for this URL.
+    created: []const u8,
+    /// Its handshake went out: the request's head as it was on the wire. (Over HTTP/2: its fields alone, here and below.)
+    handshake_sent: []const u8,
+    /// And was answered so that the connection is established.
+    handshake_answered: struct { request: []const u8, status: u16, response: []const u8 },
+    /// send() was given a message, and one was received: whole, as the page has it.
+    sent: WebSocketMessage,
+    received: WebSocketMessage,
+    /// The connection had to be failed: why, in Chromium's words.
+    failed: []const u8,
+    /// It is closed, whoever closed it and however.
+    closed,
+};
+
+pub const WebSocketMessage = struct { binary: bool, bytes: []const u8 };
+
 pub const Observer = struct {
     context: *anyopaque,
+
+    /// `event` happened to a WebSocket that the Window or the worker with the global object `global` (a *runtime.Instance)
+    /// made. `id` is what the last call for that socket answered, 0 for the first: what the observer names it by.
+    web_socket: ?*const fn (context: *anyopaque, id: u64, global: *anyopaque, event: WebSocketEvent) u64 = null,
 
     /// Fetch begins (main fetch), and again for each redirect it follows
     /// (`redirect_received` told of the response first). Answers the id it
@@ -58,6 +82,11 @@ pub const Observer = struct {
     /// Whether the fetch goes past the HTTP cache, and how (Chrome's
     /// LOAD_BYPASS_CACHE). Asked as fetch begins.
     bypass_cache: ?*const fn (context: *anyopaque, request: *const InternalRequest) CacheBypass = null,
+
+    /// Whether the fetch goes past the service worker that would handle it
+    /// (DevTools' Network.setBypassServiceWorker; Chrome's skip_service_worker):
+    /// its service-workers mode is "none" then. Asked as fetch begins.
+    bypass_service_worker: ?*const fn (context: *anyopaque, request: *const InternalRequest) bool = null,
 
     /// Whether the host refuses the request, before anything of it goes out
     /// (DevTools' Network.setBlockedURLs). Asked as main fetch begins, for
@@ -240,6 +269,14 @@ pub const FailReason = enum {
 pub fn of(request: *const InternalRequest) ?*const Observer {
     const network = request.network orelse return null;
     return network.observerHere();
+}
+
+/// Whether `request`, which another thread is to fetch, goes past the service worker that
+/// would handle it: asked where its client is, on the Browser's thread.
+pub fn bypassesServiceWorker(request: *const InternalRequest) bool {
+    const observer = of(request) orelse return false;
+    const bypasses = observer.bypass_service_worker orelse return false;
+    return bypasses(observer.context, request);
 }
 
 /// Where a held response's whole body goes (`Interception.readBody`):

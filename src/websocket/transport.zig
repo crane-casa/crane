@@ -105,6 +105,11 @@ pub const WebSocketTransport = struct {
     /// partition below it. OWNED.
     client_top_level_site: ?[]const u8 = null,
 
+    /// What the handshake may be sent to (Local Network Access 3.3), and an
+    /// operator's words on addresses (BORROWED from the network context).
+    reach: fetch.network.address_space.Reach = .all,
+    address_overrides: []const fetch.network.address_space.Override = &.{},
+
     /// The handshake's `User-Agent`: the client's Browser's user agent
     /// string (its network context's, BORROWED for the connection's life).
     /// HTTP-network-or-cache fetch step 8.15 appends it to the request the
@@ -118,7 +123,48 @@ pub const WebSocketTransport = struct {
     /// proxy-authentication entry). OWNED.
     proxy_password: ?fetch.network.ProxyPassword = null,
 
+    /// Somebody is told of the handshake: its text is kept (`handshakeText`).
+    keeps_text: bool = false,
+    /// Why the handshake failed, once it has.
+    failure: Failure = .none,
+    /// The status of the answer to it.
+    status: u16 = 0,
+
     const Self = @This();
+
+    pub const Failure = union(enum) {
+        none,
+        /// The request's head never went out.
+        no_connection: platform.TransferOutcome,
+        /// It did, and the connection ended.
+        no_answer,
+        status: u16,
+        /// The answer to it lacks what the protocol asks for (RFC 6455 4.1, the client's checks).
+        unverified,
+        /// Of the subprotocols (`selectSubprotocol`): none was chosen, or one that was not offered.
+        no_subprotocol,
+        other_subprotocol,
+
+        /// As Chromium says it (net/websockets/websocket_stream.cc, websocket_basic_handshake_stream.cc).
+        pub fn print(self: Failure, buffer: []u8) []const u8 {
+            const NetError = fetch.internal.response.NetError;
+            const during = "Error during WebSocket handshake: ";
+            return switch (self) {
+                .none, .no_answer => "Connection closed before receiving a handshake response",
+                .no_connection => |outcome| std.fmt.bufPrint(buffer, "Error in connection establishment: {s}", .{@as(NetError, switch (outcome) {
+                    .dns_failed => .name_not_resolved,
+                    .connect_failed => .connection_refused,
+                    .tls_failed => .ssl_protocol_error,
+                    .timed_out => .connection_timed_out,
+                    else => .failed,
+                }).text()}) catch buffer[0..0],
+                .status => |status| std.fmt.bufPrint(buffer, during ++ "Unexpected response code: {d}", .{status}) catch buffer[0..0],
+                .unverified => during ++ "Incorrect 'Sec-WebSocket-Accept' header value",
+                .no_subprotocol => during ++ "Sent non-empty 'Sec-WebSocket-Protocol' header but no response was received",
+                .other_subprotocol => during ++ "'Sec-WebSocket-Protocol' header value in response does not match any of sent values",
+            };
+        }
+    };
 
     /// Options for WebSocket initialization.
     pub const Options = struct {
@@ -146,6 +192,12 @@ pub const WebSocketTransport = struct {
 
         /// The site at the top of the client's (`client_top_level_site`). COPIED.
         client_top_level_site: ?[]const u8 = null,
+
+        /// Somebody is told of the handshake (`handshakeText`).
+        keeps_text: bool = false,
+
+        /// What the handshake's request may reach (http_fetch.reachOf).
+        reach: fetch.network.address_space.Reach = .all,
     };
 
     /// Initialize a new WebSocket backend.
@@ -198,9 +250,12 @@ pub const WebSocketTransport = struct {
             .origin = origin_copy,
             .client_has_cross_site_ancestor = options.client_has_cross_site_ancestor,
             .client_top_level_site = site_copy,
+            .reach = options.reach,
+            .address_overrides = if (options.network) |network| network.address_overrides else &.{},
             .user_agent = if (options.network) |network| network.userAgent() else null,
             .proxy = if (options.network) |network| network.proxyFor(url) else null,
             .proxy_password = proxy_password,
+            .keeps_text = options.keeps_text,
         };
 
         return self;
@@ -303,6 +358,7 @@ pub const WebSocketTransport = struct {
         const password = if (self.proxy_password) |kept| kept.password else if (proxy) |p| p.password else null;
         self.handle = try platform.openWebSocket(self.allocator, &.{
             .url = .from(self.url),
+            .keeps_text = self.keeps_text,
             .headers = .from(headers[0..count]),
             .network = .{
                 .user_agent = .from(self.user_agent orelse ""),
@@ -311,6 +367,8 @@ pub const WebSocketTransport = struct {
                 .ca_bundle_path = .from(self.cert_options.ca_bundle_path orelse ""),
                 .has_ca_bundle = self.cert_options.ca_bundle_path != null,
                 .trust_store = self.cert_options.trust,
+                .may_reach = if (self.reach == fetch.network.address_space.Reach.all) null else &mayReach,
+                .may_reach_context = self,
                 .proxy_has_credentials = username != null and password != null,
                 .has_no_proxy = if (proxy) |p| p.no_proxy != null else false,
                 .has_proxy = proxy != null,
@@ -324,17 +382,37 @@ pub const WebSocketTransport = struct {
         _ = try self.pollConnect();
     }
 
+    /// "Local Network Access check" (3.1.1) of the connection's address.
+    fn mayReach(context: ?*anyopaque, address: platform.Bytes, port: u16) callconv(.c) bool {
+        const self: *Self = @ptrCast(@alignCast(context.?));
+        return self.reach.has(fetch.network.address_space.of(address.slice(), port, self.address_overrides));
+    }
+
     pub fn pollConnect(self: *Self) !bool {
         if (self.connected) return true;
         const handle = self.handle orelse return error.NotConnected;
         const result = (try platform.pollWebSocketHandshake(handle)) orelse return false;
         self.storeResponseCookies(result.head.headers.slice());
-        if (!result.verified or !acceptsHandshake(result.head.version == .http2, result.head.status)) return error.HandshakeFailed;
-        const selected = try selectSubprotocol(self.protocols, responseHeader(result.head.headers.slice(), "Sec-WebSocket-Protocol"));
+        self.status = result.head.status;
+        if (!result.verified or !acceptsHandshake(result.head.version == .http2, result.head.status)) {
+            const outcome = platform.webSocketHandshakeText(handle).outcome;
+            self.failure = if (outcome != .ok) .{ .no_connection = outcome } else if (result.head.status == 0) .no_answer else if (acceptsHandshake(result.head.version == .http2, result.head.status)) .unverified else .{ .status = result.head.status };
+            return error.HandshakeFailed;
+        }
+        const chosen = responseHeader(result.head.headers.slice(), "Sec-WebSocket-Protocol");
+        const selected = selectSubprotocol(self.protocols, chosen) catch |err| {
+            self.failure = if (chosen == null) .no_subprotocol else .other_subprotocol;
+            return err;
+        };
         if (selected) |value| self.negotiated_protocol = try self.allocator.dupe(u8, value);
         self.negotiated_extensions = try extensionsInUse(self.allocator, result.head.headers.slice());
         self.connected = true;
         return true;
+    }
+
+    /// The handshake as it was on the wire, as far as it has come; borrowed.
+    pub fn handshakeText(self: *const Self) platform.WebSocketHandshakeText {
+        return platform.webSocketHandshakeText(self.handle orelse return .{});
     }
 
     /// Fetch "append a request `Cookie` header" for the handshake: the

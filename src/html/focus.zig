@@ -850,8 +850,8 @@ fn focusUpdateSteps(old_chain_in: Chain, new_chain_in: Chain, new_focus_target: 
         }
         // focus() step 4, here (`focusInView`).
         if (reveal) |how| if (entry == new_focus_target) {
-            _ = scrolling.reveal(entry, how);
-            @import("field_caret.zig").focused(entry);
+            const seen = scrolling.reveal(entry, how);
+            @import("field_caret.zig").focused(entry, if (seen == .in_part) how else null);
         };
         // Steps 4.2-4.4, as 2.2-2.4.
         if (fire_events and i == 0) {

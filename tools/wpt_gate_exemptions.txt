@@ -18,6 +18,9 @@
 #                and the file revisited. Every failure of the file must be one a
 #                renderer would answer: a file that also fails for any other
 #                reason is not this kind.
+#                Crane has a layout since December 2026 (GitHub #53): an entry
+#                of this kind names what that layout has not yet, with its issue,
+#                or a frame that is painted.
 #   needs-decoder  like needs-renderer: the file fails ONLY because the
 #                platform WPT runs on has no decoder for its media - a wait on
 #                canplay, stalled or playing never settles, or a typed <source>
@@ -201,675 +204,9 @@
 #   file, each verified subtest by subtest against generation 229 and the aligned
 #   stable runs at 2358bd4835; the candidates that did not hold are listed there.
 
-# needs-renderer (the user, 2026-11-09, choice (b); lane wptcfg batch 1): the 130 files whose every failure in
-# the production run (validation 2026-11-09 21:57 UTC, server1) is common/security-features' read-back of an
-# image through img.clientWidth; checked by hand on the 9 referrer-policy/generic sources and the img-tag path.
-# referrer-policy/generic/multiple-headers-one-invalid.html is NOT here: it failed in generation 213 for another
-# reason (the referrer it sends), so a renderer would not make it pass.
-
-[referrer-policy/4K+1/gen/top.http-rp/no-referrer-when-downgrade/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K+1/gen/top.http-rp/origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K+1/gen/top.http-rp/same-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K+1/gen/top.http-rp/strict-origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K+1/gen/top.http-rp/unsafe-url/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K+1/gen/top.http-rp/unset/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K+1/gen/top.meta/no-referrer-when-downgrade/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K+1/gen/top.meta/origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K+1/gen/top.meta/same-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K+1/gen/top.meta/strict-origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K+1/gen/top.meta/unsafe-url/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K+1/gen/top.meta/unset/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K-1/gen/top.http-rp/no-referrer-when-downgrade/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K-1/gen/top.http-rp/origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K-1/gen/top.http-rp/same-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K-1/gen/top.http-rp/strict-origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K-1/gen/top.http-rp/unsafe-url/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K-1/gen/top.http-rp/unset/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K-1/gen/top.meta/no-referrer-when-downgrade/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K-1/gen/top.meta/origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K-1/gen/top.meta/same-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K-1/gen/top.meta/strict-origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K-1/gen/top.meta/unsafe-url/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K-1/gen/top.meta/unset/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K/gen/top.http-rp/no-referrer-when-downgrade/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K/gen/top.http-rp/origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K/gen/top.http-rp/same-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K/gen/top.http-rp/strict-origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K/gen/top.http-rp/unsafe-url/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K/gen/top.http-rp/unset/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K/gen/top.meta/no-referrer-when-downgrade/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K/gen/top.meta/origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K/gen/top.meta/same-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K/gen/top.meta/strict-origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K/gen/top.meta/unsafe-url/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/4K/gen/top.meta/unset/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/iframe.http-rp/no-referrer-when-downgrade/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/iframe.http-rp/no-referrer/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/iframe.http-rp/origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/iframe.http-rp/origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/iframe.http-rp/same-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/iframe.http-rp/strict-origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/iframe.http-rp/strict-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/iframe.http-rp/unsafe-url/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/iframe.http-rp/unset/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/iframe.meta/always/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/iframe.meta/default/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/iframe.meta/never/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/iframe.meta/no-referrer-when-downgrade/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/iframe.meta/no-referrer/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/iframe.meta/origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/iframe.meta/origin-when-crossorigin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/iframe.meta/origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/iframe.meta/same-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/iframe.meta/strict-origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/iframe.meta/strict-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/iframe.meta/unsafe-url/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/iframe.meta/unset/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/req.attr/no-referrer-when-downgrade/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/req.attr/no-referrer/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/req.attr/origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/req.attr/origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/req.attr/same-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/req.attr/strict-origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/req.attr/strict-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/req.attr/unsafe-url/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/srcdoc-inherit.http-rp/no-referrer-when-downgrade/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc-inherit.http-rp/no-referrer/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc-inherit.http-rp/origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc-inherit.http-rp/origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc-inherit.http-rp/same-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc-inherit.http-rp/strict-origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc-inherit.http-rp/strict-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc-inherit.http-rp/unsafe-url/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc-inherit.http-rp/unset/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc-inherit.meta/always/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc-inherit.meta/default/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc-inherit.meta/never/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc-inherit.meta/no-referrer-when-downgrade/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc-inherit.meta/no-referrer/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc-inherit.meta/origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc-inherit.meta/origin-when-crossorigin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc-inherit.meta/origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc-inherit.meta/same-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc-inherit.meta/strict-origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc-inherit.meta/strict-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc-inherit.meta/unsafe-url/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc-inherit.meta/unset/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc.meta/always/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc.meta/default/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc.meta/never/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc.meta/no-referrer-when-downgrade/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc.meta/no-referrer/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc.meta/origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc.meta/origin-when-crossorigin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc.meta/origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc.meta/same-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc.meta/strict-origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc.meta/strict-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/srcdoc.meta/unsafe-url/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: "IndexSizeError"
-
-[referrer-policy/gen/top.http-rp/no-referrer-when-downgrade/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/top.http-rp/no-referrer/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/top.http-rp/origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/top.http-rp/origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/top.http-rp/same-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/top.http-rp/strict-origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/top.http-rp/strict-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/top.http-rp/unsafe-url/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/top.http-rp/unset/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/top.meta/always/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/top.meta/default/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/top.meta/never/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/top.meta/no-referrer-when-downgrade/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/top.meta/no-referrer/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/top.meta/origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/top.meta/origin-when-crossorigin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/top.meta/origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/top.meta/same-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/top.meta/strict-origin-when-cross-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/top.meta/strict-origin/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/top.meta/unsafe-url/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/gen/top.meta/unset/img-tag.http.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/generic/link-rel-prefetch.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/generic/meta-tag-in-svg-image.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = Unhandled rejection: IndexSizeError
-
-[referrer-policy/generic/multiple-headers-and-values.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/generic/multiple-headers-combined.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/generic/multiple-headers-one-unknown-token.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/generic/multiple-headers.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/generic/subresource-test/image-decoding.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-[referrer-policy/generic/unsupported-csp-referrer-directive.html]
-kind      = needs-renderer
-why       = common/security-features requestViaImage reads the image back with getImageData(0, 0, img.clientWidth, img.clientHeight) (common.sub.js decodeImageData); with no renderer img.clientWidth is 0 (CSSOM View: no layout box), so getImageData throws IndexSizeError
-assertion = promise_test: Unhandled rejection with value: object "IndexSizeError: IndexSizeError"
-
-# needs-renderer (lane editing5 b4, 2026-11-12; integrator's GRANT 04:34 and ruling 05:17 UTC): a click and a
-# line-end key whose caret positions only a renderer answers. Evidence: the production run's messages (server1,
-# 2026-11-12 05:10 UTC, the b3 runner) and the Crane test crane/ed5-delete-at-renderer-caret.html, which places
-# the caret where the renderer's reads would and passes the rest of each subtest.
-[selection/fire-selectionchange-event-on-deleting-single-character-inside-inline-element.html]
-kind      = needs-renderer
-why       = each subtest clicks a non-empty inline editing host and presses End before Backspace: the click's caret is the renderer's position-for-point (Blink SelectionController / PositionForPoint) and End's target is the line's end (Blink MoveToEndOfLine, Selection.modify lineboundary, a line-box read); with no renderer neither places a caret, so Backspace deletes nothing and no selectionchange fires (Crane test crane/ed5-delete-at-renderer-caret.html: with the caret at the line's end all three cases pass)
-assertion = assert_greater_than: selectionchange should fire when deleting single character from inline contenteditable expected a number greater than 0 but got 0
-
-[editing/other/fire-selection-change-on-deleting-empty-element.html]
-kind      = needs-renderer
-why       = the test clicks the editing host holding "<h1>A</h1>" and presses Backspace: the click's caret is the renderer's position-for-point (Blink SelectionController / PositionForPoint; the host's centre lies past "A" on the heading's line), and with no renderer a click on content places no caret, so Backspace deletes nothing (Crane test crane/ed5-delete-at-renderer-caret.html: with the caret after "A" both Backspaces and the selectionchange count pass, since lane editing5 b4's MakeEditableRootEmpty)
-assertion = assert_equals: Character should be removed expected "<h1><br></h1>" but got "<h1>A</h1>"
+# needs-renderer: 158 of the 172 entries came off on 2026-12-25 (lane parse2, GitHub #53): Crane has a layout, and those files
+# pass (production runs of 982ecaaf1 and 931c73684). The 14 that stay say what each needs now: a frame that is painted, or
+# what the layout has not yet.
 
 # test-bug (lane editing5 b2, 2026-11-11; filed on the user's "File both", integrator 23:58 UTC).
 [editing/other/paste_text_with_text_transform.html]
@@ -931,50 +268,15 @@ revisit         = when https://github.com/web-platform-tests/wpt/issues/65240 is
 # needs-renderer (the user, 2026-11-14 9:15 PM ET, "yes"; lane ifr1 batch 1): lazy iframes far down / across a
 # scroller. Every other lazy-loading behaviour passes (load event, lazy -> eager, srcdoc, javascript:, base URL,
 # adoption). Production run: ifr1's FULL A/B, server1, 2026-11-14.
-[html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-in-scroller-far.html]
-kind      = needs-renderer
-why       = the frame sits 10000vh (or far to the side) inside a 100 px scroller; only layout says it does not intersect the viewport, and with no renderer Crane's lazy-load check treats every frame as being rendered (intersecting), so the lazy frame loads
-assertion = assert_unreached: Lazy-loading iframe far from viewport should not load. Reached unreachable code
-
-[html/semantics/embedded-content/the-iframe-element/cross-site/iframe-loading-lazy-in-scroller-far-cross-site.sub.html]
-kind      = needs-renderer
-why       = the frame sits 10000vh (or far to the side) inside a 100 px scroller; only layout says it does not intersect the viewport, and with no renderer Crane's lazy-load check treats every frame as being rendered (intersecting), so the lazy frame loads (cross-site frame)
-assertion = assert_unreached: Lazy-loading iframe far from viewport should not load. Reached unreachable code
-
 [html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-in-scroller-horizontal-far.html]
 kind      = needs-renderer
-why       = the frame sits 10000vh (or far to the side) inside a 100 px scroller; only layout says it does not intersect the viewport, and with no renderer Crane's lazy-load check treats every frame as being rendered (intersecting), so the lazy frame loads (horizontal scroller); the frame's load then calls iframe_onload, which the test never defines (it defines img_onload), so the harness reports an ERROR - reached only because the frame loads; with layout the frame would not load and the file passes
+why       = the frame sits 10000vw to the side in a scroller that is a flex container, and the layout sets the items of one below each other until it lays flex containers out (GitHub #512): the frame is near and loads, and its load calls iframe_onload, which the test never defines (it defines img_onload), so the harness reports an ERROR; far to the side it would not load and the file passes
 assertion = harness ERROR: ReferenceError: iframe_onload is not defined (its one subtest passes)
-
-[navigation-api/scroll-behavior/after-transition-reload-after-traverse.html]
-kind      = needs-renderer
-why       = every scroll the test compares is "scroll to the fragment" for #frag, a div below 1000px of content: scrolling a target into view reads its box (CSSOM View "scroll a target into view" returns early for an element with no box), so with no renderer #frag's position is never applied - scrollY_frag reads 0 and the reload's after-transition scroll leaves the window where scrollTo(0, scrollY_frag + 30) put it; with layout the reload scrolls back to #frag (Chrome 157, Firefox 160 and Safari 27.2 pass 1/1); the reload's other step, scrolling to the fragment rather than restoring, runs (process scroll behavior, lane blk3)
-assertion = assert_equals: should scroll to the fragment, ignoring any saved scroll position expected 0 but got 30
 
 [performance-timeline/getEntriesByName-sort.html]
 kind      = needs-renderer
 why       = the test waits for the "first-contentful-paint" PerformancePaintTiming entry, which Paint Timing marks only when the rendering of a document paints contentful content ("mark paint timing" in update the rendering, with a contentful paint of the page's text); Crane paints nothing, so the entry never comes and the promise never settles - a renderer's answer, not geometry alone: the integrator's ruling of 2026-11-18 (paint timing is the renderer's; Crane's PerformancePaintTiming stays a stub until a renderer reports what it painted, so a renderer brings that work with it); Chrome 157 and Safari 27.2 pass 1/1, Firefox 160 fails its sort assertion
 assertion = TIMEOUT: getEntriesByName() sorts the paint entry by startTime - Test timed out
-
-[html/semantics/interactive-elements/the-dialog-element/focus-after-close.html]
-kind      = needs-renderer
-why       = 6 of 7 subtests pass; the 7th focuses a button positioned at top: innerHeight + 10px and waits for the scroll event focus() causes when it scrolls the button into view (documentElement.scrollTop > 0), then checks dialog.close() restores focus without scrolling; scrolling an element into view needs its layout box, and with no renderer focus() scrolls nothing, so the scroll event never comes and the file times out
-assertion = TIMEOUT: Focus should not scroll if the previously focused element is outside the viewport (6/7 pass)
-
-[html/semantics/interactive-elements/the-details-element/auto-expand-details-element-fragment.html]
-kind      = needs-renderer
-why       = navigating to #target opens the closed details element (that assertion passes); the second assertion reads window.pageYOffset after the fragment scroll, which needs the target's layout position below a 2000px spacer - with no renderer the scroll position stays 0
-assertion = assert_not_equals: The page should be scrolled down to the <details> element. got disallowed value 0
-
-[html/semantics/forms/the-input-element/range-drag-after-selection.html]
-kind      = needs-renderer
-why       = each subtest first drags the pointer from a paragraph across the slider to another paragraph and expects that drag to select text; a pointer drag selects text by hit-testing laid-out text (a caret position from a point), which needs a renderer (pointer interactions on laid-out text are out of scope without one); the drag of the slider's thumb that follows also maps pointer x to a value through the slider's 200px box
-assertion = assert_not_equals: the drag should have created a selection got disallowed value "" (both subtests)
-
-[html/semantics/interactive-elements/the-dialog-element/dialog-popover-closedby-simple.html]
-kind      = needs-renderer
-why       = every click is geometry: popover-utils clickOn() clicks the centre of element.getBoundingClientRect(), which with no renderer is a 0x0 rect at (0,0), so "clicking on" the popover or the dialog lands outside both and light-dismisses what the test means to click inside; all six subtests fail at their first click assertion. Their Escape steps are not geometry and pass on their own: tests/wpt/crane/blk2-dialog-popover-closedby-escape.html runs the same six setups and Escape sequences (with test_driver.bless() for the user activation the upstream clicks give) - 6/6 on blk2-l-bins/r4
-assertion = assert_true: clicking on popover should always leave everything open expected true got false (3 subtests); assert_true: clicking on dialog should always leave everything open / popover should stay open expected true got false (3 subtests)
 
 # follows-majority (the user, 2026-11-18 2:36 PM ET, "Add the exemption kind"; lane gate1, 3:04 PM ET): files that
 # block although Crane's result is the one golden rule 2 says is correct. Each was verified subtest by subtest
@@ -1761,40 +1063,10 @@ assertion = assert_unreached: Media error handler shouldn't be triggered for all
 # messages (wpt-results/sweep-499dbc7841) and, where the test also exercises something else, by a Crane test that
 # does that something else without the layout read and passes (dom1's tip2, chat2, 2026-11-18).
 
-[html/syntax/parsing-html-fragments/the-input-byte-stream-003.html]
-kind      = needs-renderer
-why       = the test reads the box's offsetWidth, which only a layout box gives (CSSOM View: 0 with none); the UTF-16LE BOM decode it tests is right - crane/dom1-utf16le-bom-decoded.html, the same page asserting document.characterSet and the computed width, passes (characterSet "UTF-16LE", the UTF-8 stylesheet's rule matches the class name: width 100px); Chrome 157, Firefox 160 and Safari 27.2 pass 1/1
-assertion = assert_equals: expected 100 but got 0
-
-[html/syntax/parsing-html-fragments/the-input-byte-stream-004.html]
-kind      = needs-renderer
-why       = the test reads the box's offsetWidth, which only a layout box gives (CSSOM View: 0 with none); the UTF-16BE BOM decode it tests is right - crane/dom1-utf16be-bom-decoded.html, the same page asserting document.characterSet and the computed width, passes (characterSet "UTF-16BE", width 100px); Chrome 157, Firefox 160 and Safari 27.2 pass 1/1
-assertion = assert_equals: expected 100 but got 0
-
-[navigation-api/scroll-behavior/after-transition-traverse-no-fragment.html]
-kind      = needs-renderer
-why       = navigate("#frag") must scroll to the fragment, a div below 200vh of content: scrolling a target into view reads its box (CSSOM View "scroll a target into view" returns early with none), so the window stays at scrollTo's 500 and assert_not_equals fails; the restore the test is for runs - crane/dom1-after-transition-traverse-restores-scroll.html, with the fragment scroll done by scrollTo where a renderer puts #frag, gets 500 back from the intercepted after-transition traverse; Chrome 157, Firefox 160 and Safari 27.2 pass 1/1 (as after-transition-reload-after-traverse.html above)
-assertion = assert_not_equals: got disallowed value 500
-
-[navigation-api/scroll-behavior/after-transition-traverse-to-fragment.html]
-kind      = needs-renderer
-why       = navigate("#frag") and navigate("#other") must scroll to fragments 1000px and 2000px down, which reads their boxes (CSSOM View "scroll a target into view"), so scrollY_frag reads 0 and the window stays at scrollBy's 10, and assert_not_equals fails; the restore the test is for runs - crane/dom1-after-transition-traverse-restores-scroll.html's second subtest, with the fragment scrolls done by scrollTo, gets the saved 1010 back rather than the fragment's 1000; Chrome 157, Firefox 160 and Safari 27.2 pass 1/1
-assertion = assert_not_equals: got disallowed value 10
-
-[dom/events/mouse-event-retarget.html]
-kind      = needs-renderer
-why       = MouseEvent.offsetX (CSSOM View) is the event's x relative to the target's padding edge, which only a layout box gives: the click with clientX 50 at a div below body's 8px margin reads 50 (the no-box answer, offsetX = pageX) where a renderer's box gives 42 (Chrome 157, Firefox 160 and Safari 27.2 pass 1/1); Crane keeps offsetX from the event's coordinates, and reading the box at dispatch comes with the renderer interface
-assertion = assert_equals: expected 42 but got 50
-
-[dom/nodes/moveBefore/moveBefore-into-display-none.html]
-kind      = needs-renderer
-why       = both assertions read span.getBoundingClientRect().width - before the move (> 0) and after moving the span into a display:none parent (0); with no renderer the span has no box, so the first reads 0 and the test stops there (Chrome 157 and Firefox 160 pass 1/1; Safari 27.2 has no moveBefore)
-assertion = assert_greater_than: expected a number greater than 0 but got 0
-
 [editing/other/end-key-with-wbr.html]
 kind      = needs-renderer
-why       = End and Home move the caret to the end or start of the line (Selection.modify "lineboundary", Blink's MoveToEndOfLine / MoveToBeginningOfLine); where a line ends is a read on the renderer (soft wraps, the inline-flex boxes), so with none Crane leaves the caret where it was (src/html/user_input.zig, TODO(renderer)); Chrome 157 passes 2/2, Firefox 160 and Safari 27.2 fail 0/2
-assertion = assert_true: caret should be at the end of the line, got DIV@0 expected true got false
+why       = End and Home move the caret to the end or start of the line (Selection.modify "lineboundary", Blink's MoveToEndOfLine / MoveToBeginningOfLine), over an inline-flex box that is not editable and the wbr beside it; Crane's stops at that box (src/html/user_input.zig); Chrome 157 passes 2/2, Firefox 160 and Safari 27.2 fail 0/2
+assertion = assert_true: caret should be at the end of the line, got DIV@3 expected true got false
 
 # needs-decoder (lane dom1, 2026-11-18): checked with a probe on dom1's tip2 (chat2): the default platform's video
 # element answers canPlayType("video/webm; codecs=\"vp9, opus\"") and canPlayType("video/mp4") with "", and an
@@ -1858,30 +1130,10 @@ revisit         = when Chrome, Firefox or Safari changes its result on a newer a
 # element's laid-out content box; with no renderer every viewport is Crane's default 1024px. Generation 229's
 # messages, unchanged on lane css1's tips.
 
-[css/cssom/getComputedStyle-insets-relpos-inline-002.html]
-kind      = needs-renderer
-why       = the resolved value of a relatively positioned inline's inset is its used value (CSSOM resolved values): top/left 50%/75% of the containing block's laid-out size and bottom/right their negations; with no box Crane answers the computed value (50%, 75%, auto)
-assertion = assert_equals: expected "50px" but got "50%" (top); expected "-50px" but got "auto" (bottom); expected "75px" but got "75%" (left); expected "-75px" but got "auto" (right)
-
-[css/cssom/getComputedStyle-insets-relpos-block-in-inline.html]
-kind      = needs-renderer
-why       = the resolved value of a relatively positioned block-in-inline's inset is its used value (CSSOM resolved values): percentages of the laid-out containing block and the opposite insets' negations; with no box Crane answers the computed value
-assertion = assert_equals: expected "50px" but got "50%" (top); expected "-50px" but got "auto" (bottom); expected "75px" but got "75%" (left); expected "-75px" but got "auto" (right)
-
 [css/cssom/getComputedStyle-inset-inline-containing-block-vertical.html]
 kind      = needs-renderer
-why       = each subtest compares parseFloat of the resolved right/bottom of an abspos box (a used value from layout) with getBoundingClientRect().width/height and offsetLeft/offsetWidth/offsetTop/offsetHeight; with no box the resolved value is the computed auto (parseFloat NaN) and each geometry read is 0
-assertion = assert_equals: expected 0 but got NaN (both subtests)
-
-[web-animations/interfaces/Animatable/getAnimations-iframe.html]
-kind      = needs-renderer
-why       = the iframe document's @media (min-width: 300px) is evaluated against the iframe's viewport, the iframe element's laid-out content box (200px, then 400px after frame.style.width changes); with no renderer every viewport is 1024px, so the animation runs from the start and the first assertion (no animation yet, red) fails
-assertion = assert_equals: expected "rgb(255, 0, 0)" but got "rgb(0, 128, 0)" (both subtests, the first assertion)
-
-[css/css-properties-values-api/at-property-media-query.html]
-kind      = needs-renderer
-why       = the @media (min-width: 200px) wrapping the second @property rules is evaluated against an iframe's viewport, the iframe element's laid-out width (100px, then 300px); with no renderer the iframe's viewport is 1024px, so the conditional registrations apply from the start. The non-geometry half - an unmatched @media's @property is not registered, a condition change re-registers - passes: crane/css1-at-property-conditional.html (lane css1)
-assertion = assert_equals: expected "1px" but got "4px" (the first assertion)
+why       = each subtest compares the resolved right or bottom of an absolutely positioned box whose containing block is an inline box, in a vertical writing mode; the layout places such a box by the block around it (GitHub #1284) and has no vertical lines
+assertion = assert_equals: expected 10 but got 762 (right), expected -10 but got 562 (bottom)
 
 # follows-majority (lane css2, 2026-11-18): TimelineTrigger is in no specification - Animation Triggers 1 (the
 # editor's draft the test links) and webref's curated IDL define only AnimationTrigger, with another shape (a
@@ -1916,17 +1168,8 @@ revisit         = when https://github.com/web-platform-tests/wpt/issues/65463 is
 
 [css/css-grid/parsing/grid-content-sized-columns-resolution.html]
 kind      = needs-renderer
-why       = all 42 subtests read getComputedStyle(grid).gridTemplateColumns, whose resolved value for a grid container is its used track sizes (CSS Grid 7.2.6) - min-content/max-content/auto tracks sized from Ahem items by the track sizing algorithm, which needs layout; with no box Crane answers the computed track list
+why       = all 42 subtests read getComputedStyle(grid).gridTemplateColumns, whose resolved value for a grid container is its used track sizes (CSS Grid 7.2.6) - min-content/max-content/auto tracks sized from Ahem items by the track sizing algorithm; the layout has no grid yet (GitHub #512), so Crane answers the computed track list
 assertion = assert_equals: expected "15px 75px" but got "minmax(min-content, 15px) auto" (the other 41 subtests likewise: the computed track list where the used sizes are expected)
-
-# needs-renderer (lane blk4, 2026-11-19): after lane blk4's :focus-within fix for an open select picker
-# (f8a3769504a), every subtest's focus part passes and each fails only at its hover step. Lane blk4's tip on
-# chat.local (q-f79c9b93770), production runner.
-
-[css/selectors/user-action-pseudo-top-layer.html]
-kind      = needs-renderer
-why       = each subtest's hover step moves the pointer with invoker-utils hoverOver(), which reads button.getBoundingClientRect() and moves to the rect's centre in viewport coordinates; with no renderer the rect is 0x0 at (0,0), so the pointer lands at the viewport's origin - the document element, not the button in the top-layer dialog, popover or select picker - and the button never matches :hover
-assertion = assert_true: button has :hover expected true got false (all four subtests)
 
 # follows-majority (lane blk4, 2026-11-19; the integrator's ruling 9:50 AM ET): two location.reload() calls in a row
 # load the page once more, as in all three browsers (fb23ca56a30, History's reload rule (c)). Lane blk4's tip on
@@ -1998,8 +1241,8 @@ revisit         = when Chrome, Firefox or Safari changes its result on a newer a
 
 [shadow-dom/leaktests/selection.html]
 kind      = needs-renderer
-why       = the test drags the pointer across a closed shadow root's text to select it, and a drag selects by hit-testing laid-out text (a caret from a point: Blink SelectionController / PositionForPoint); with no renderer Crane's press places a caret only where no geometry is needed (src/html/selection_focus.zig caretAtHit), so the drag selects nothing and anchorNode stays null - the mouseup reaches the host as in the browsers
-assertion = assert_equals: getSelection().anchorNode should return the host of the shadow expected Element node <div id="container"><div></div></div> but got null
+why       = the test drags the pointer across a closed shadow root's text; since Crane has a layout the drag selects it, and getSelection() names the Text node in the closed tree, where Chrome and Safari name the host's parent (GitHub #1294)
+assertion = assert_equals: getSelection().anchorNode should return the host of the shadow expected Element node <div id="container"><div></div></div> but got Text node "text_inside_shadow"
 
 # follows-majority (lane blk5, 2026-11-20; main's rulings 1:37 PM ET and its GO for matches = none and
 # renderer-subtests): generation 233 and main 88b12b151's frozen production runner, compared with the aligned
@@ -2070,7 +1313,7 @@ revisit           = when Firefox or Safari changes its result on a newer aligned
 
 [css/css-viewport/zoom/translate-matrix-zoom-anim-accumulated-computed.html]
 kind      = needs-renderer
-why       = the animation accumulates onto the underlying transform translateX(10%), a percentage of the element's reference box (its border box, 50px wide, so 5px); with no renderer there is no box to resolve it against, so Crane combines the keyframes discretely (src/css/transform_interpolation.zig: a list whose matrix needs the reference box cannot be decomposed without layout) and the computed transform at 5s is the end keyframe's translation, 25px, where Firefox and Safari interpolate to 15px and add the 5px
+why       = the animation accumulates onto the underlying transform translateX(10%), a percentage of the element's reference box (its border box, 50px wide, so 5px); Crane combines the two keyframes discretely (src/css/transform_interpolation.zig) and the computed transform at 5s is the end keyframe's translation, 25px, where Firefox interpolates to 15px and adds the 5px; Chrome and Safari fail it too
 assertion = assert_equals: X translation expected 20 but got 25
 
 # follows-majority (lane blk5; the integrator's ruling 2026-11-20 4:25 PM ET): generation 234 (sweep-838c54a8f8)
@@ -2116,21 +1359,6 @@ firefox.result  = wpt.fyi run 4877168468033536: 1/1 (Firefox 160, 2358bd4835)
 safari.result   = wpt.fyi run 6479119966273536: 0/1 (Safari 27.2, 2358bd4835: iframe "B" got 0 events, Crane's message)
 matches         = chrome, safari
 revisit         = when Chrome, Firefox or Safari changes its result on a newer aligned wpt.fyi run, or Crane's result moves
-
-# needs-renderer (lane dnd1, 2026-11-20; the integrator's ruling 3:51 PM ET, superseding lane blk5's follows-majority
-# candidate): the drag starts from pointerMove(0, 0, {origin: host}), whose point Chrome hit-tests into the host's
-# closed shadow child (#doNotExposeThisNode, draggable, 100x100 over the host); with no renderer the element at an
-# element origin's in-view centre is the origin itself (tests/wpt_runner/test_driver.zig moveTarget,
-# user_input.hitTest; the headless platform's hitTest is empty), so the press lands on the host, which is not
-# draggable and has no draggable ancestor, and HTML 6.11.5 step 1 starts no drag ("nothing is being dragged;
-# return"). Chrome 157 1/1; Firefox 160 and Safari 27.2 0/1 (their WebDrivers synthesize no drag from Actions).
-# Its sibling shadow-dom/dragleave-related-target.html drags a light-tree source and passes since lane dnd1's
-# drag and drop (1/1, as Chrome): it is not here.
-
-[shadow-dom/dragenter-related-target.html]
-kind      = needs-renderer
-why       = the drag source is whatever lies under the closed shadow host's centre (Chrome: the draggable shadow child covering it); with no renderer the element-origin hit is the host itself, which is not draggable, so HTML 6.11.5 step 1 starts no drag and no dragenter reaches target1
-assertion = assert_true: dragenter should have fired on target1 expected true got false
 
 # follows-majority (lane edit3, 2026-11-20; main's rulings 3:56 PM ET): proposals tmp/plans/edit3-evidence/exemption-proposals.txt,
 # confirmed by edit3's FULL A/B (server1, tip 8a9728eec vs generation 234).
@@ -2241,7 +1469,6 @@ matches         = chrome, firefox, safari
 renderer-subtests = Speculative parsing, page load: meta-viewport-link-stylesheet-media :: the style sheet's "(min-width: 401px)" is evaluated against the framed document's viewport, its iframe's content box (300 px wide by default, so the browsers fetch nothing speculatively); with no renderer Crane's iframe viewport is not the box's width, the query matches and the speculative fetch happens ("speculative case incorrectly fetched")
 revisit         = when Chrome, Firefox or Safari changes its result on a newer aligned wpt.fyi run, or Crane's result moves
 
-
 [custom-elements/HTMLElement-constructor-customized-builtins.html]
 kind            = follows-majority
 why             = Crane's V8 adapter reads NewTarget.prototype when V8 makes an API function's receiver, before HTML 3.2.3's definition checks (steps 1-8), as Chrome does; both subtests fail at the same assertion as Chrome's ("Should never have gotten .prototype expected 0 but got 1"); Firefox reads it after the checks, as the spec has it; Safari ships no customized built-ins (it fails earlier, at assert_throws_js)
@@ -2252,21 +1479,10 @@ matches         = chrome
 ruling          = the user, 2026-11-21 12:43 PM ET: "I want to make this the responsibility of the js engine protocol" - the adapter owns the receiver and steps 10-11 (engine.HostHooks.htmlConstructor); the V8 adapter follows Chrome's order (relayed by the integrator 12:44 PM ET)
 revisit         = when Chrome, Firefox or Safari changes its result on a newer aligned wpt.fyi run, or Crane's result moves (an adapter that reads the prototype in spec order)
 
-
-[resize-observer/eventloop.html]
-kind            = needs-renderer
-why             = test0 observes three nested divs, takes the initial notification, then sets each one's style.width to 101px and waits for the second notification; with no layout box every observed size stays 0x0 (platform.layoutBox answers nothing), so no resize is seen, the wait times out, and the helper's chain stops (its next step_timeout runs on the finished test), leaving test1, test2 and guard unrun and the file TIMEOUT
-assertion       = test0: multiple notifications inside same event loop: assert_unreached: Timed out waiting for notification. (1000ms) Reached unreachable code
-
 [resize-observer/notify.html]
 kind            = needs-renderer
-why             = test1 (display:none) and test2 (removeChild/appendChild) wait for the notification a 100x100 box going to no box sends; with no layout box the target is 0x0 before and after, so neither change is a resize, both waits time out, and test2's stalled chain leaves test3-test12 and guard unrun and the file TIMEOUT
-assertion       = test1: display:none triggers notification: assert_unreached: Timed out waiting for notification. (1000ms) Reached unreachable code
-
-[resize-observer/svg.html]
-kind            = needs-renderer
-why             = each test observes an SVG element, takes the initial notification, then changes an attribute that moves its bounding box (circle r, ellipse rx, rect width, text font-size, ...) and waits for the second notification; with no layout box every SVG bounding box stays 0x0, so each wait times out (1 s per test) until the harness timeout ends test9 and leaves test10-test17 and guard unrun
-assertion       = test0: observe svg:circle: assert_unreached: Timed out waiting for notification. (1000ms) Reached unreachable code
+why             = all 15 subtests pass; the callback of test8 observes an element again that is observed already, which starts the observation over in Crane, as the specification says, and is nothing in the three browsers: Crane reports a loop, which the harness takes for an error (GitHub #1293)
+assertion       = harness ERROR: ResizeObserver loop completed with undelivered notifications.
 
 # needs-decoder: media-elements/ and webvtt/ (lane vtt1, 2026-11-23; the integrator added the directories to the worklist
 # at 2:08 PM ET). Evidence from the tip's production run on server1 (lane/vtt1 c350fca7e): every file below waits on a
@@ -2772,11 +1988,6 @@ why       = waits for loadeddata on an MP3 audio resource; the default platform 
 media     = /media/sine440.mp3 (audio/mpeg)
 assertion = FAIL: Audio with loading='eager' loads immediately regardless of viewport position - assert_unreached: Eager audio should load data immediately Reached unreachable code
 
-[html/semantics/embedded-content/the-video-element/intrinsic_sizes.htm]
-kind      = needs-renderer
-why       = asserts replaced-element default object sizes (300px x 150px, 400px x 150px, 300px x 100px) from getComputedStyle(v).width/height, which requires layout boxes
-assertion = FAIL: default object size is 300x150 - assert_equals: expected "300px" but got "auto"
-
 [html/semantics/embedded-content/the-video-element/resize-during-playback.html]
 kind      = needs-decoder
 why       = checks video.canPlayType for MP4 and WebM and plays video to observe resize; the default platform decodes no video
@@ -2831,16 +2042,6 @@ matches         = chrome, safari
 ruling          = the integrator, 2026-11-27 6:11 PM ET, under the user's standing instruction of 2026-11-27 ("always go with all of your recommendations"), on lane gate2's evidence (wpt.fyi at Crane's WPT revision 2358bd4835 and a release-console probe)
 revisit         = when Chrome, Firefox or Safari changes its result on a newer aligned wpt.fyi run, or Crane's result moves
 
-[dom/nodes/moveBefore/moveBefore-range-iframe-crash.html]
-kind            = needs-renderer
-why             = the test ends only in the slider's input event, which a test_driver pointer drag from 40% of the <input type=range>'s width (origin: slider, its in-view center point) fires only by changing the value; the value a drag sets comes from the pointer's position along the range's track box, which no renderer answers (getBoundingClientRect is 0x0), so no input event and the crashtest never finishes (Chrome PASS, Firefox PASS, Safari TIMEOUT at 2358bd4835)
-assertion       = TIMEOUT: Crashtest did not finish (load, then test-wait) within 10000ms
-
-[resize-observer/multiple-observers-with-mutation-crash.html]
-kind            = needs-renderer
-why             = Crane delivers each ResizeObserver's initial observation (0x0 without a layout box; probe: ["0x0"]); the test then waits for a second observation of the iframe's inner_element after its body's width changes to 200px - a change of the element's box size that only layout computes - so the crashtest never finishes (Chrome, Firefox and Safari PASS at 2358bd4835)
-assertion       = TIMEOUT: Crashtest did not finish (load, then test-wait) within 10000ms
-
 [html/semantics/embedded-content/the-audio-element/audio-with-replaced-after-pseudo-crash.html]
 kind            = needs-decoder
 why             = getAudioURI (/common/media.js) picks sound_5.mp3 because canPlayType('audio/ogg') answers "", and the test's `await audio.play()` never settles without an MP3 decoder (the default platform decodes WAV only), so the crashtest never finishes (Chrome, Firefox and Safari PASS at 2358bd4835)
@@ -2870,7 +2071,6 @@ kind            = needs-decoder
 why             = the subtest passes at loadeddata within 5 s; with lazy loading in (lane blk9, 2026-11-28) Crane defers the lazy video and its layout-less lazy load observer (being rendered = intersecting, dom.lazy_load_observer) starts the load at the first rendering update, before the scroll, which the test asserts nothing about - so no renderer is needed (re-checked, integrator 9:16 AM ET); loadeddata needs a decoded frame of /media/A4.webm and the default platform decodes WAV only (Chrome, Firefox and Safari 1/1 at 2358bd4835)
 media           = /media/A4.webm (video/webm)
 assertion       = assert_unreached: Timed out while waiting for video to load. Reached unreachable code
-
 
 # follows-majority, matches = none (lane webauthn1; the integrator's rulings 2026-11-28 6:11 AM ET, and 6:12 AM
 # ET approving this form: all three browsers differ and no mechanism majority makes one browser's behaviour, so
@@ -2975,33 +2175,28 @@ revisit         = when Chrome or Safari changes its result on a newer aligned wp
 
 [html/infrastructure/urls/resolving-urls/query-encoding/utf-8.html]
 kind      = needs-renderer
-why       = only ?include=loading does not finish: "loading image <video poster>" polls video.offsetWidth until it is neither 300 nor 0, and with no layout box Crane answers 0 forever, so that variant's harness times out and the file reads TIMEOUT; every other variant finishes OK. Every remaining failing subtest, by name (lane blk8's tip run): (1) GEOMETRY - "loading image <img src>", "loading image <embed src>", "loading image <object data>", "loading image <input src>" (assert_equals on elm.offsetWidth: "expected substring %C3%A5 got undefined expected 2 but got 0") and "loading image <video poster>" (TIMEOUT); (2) DECODER - "loading video <video>", "loading video <video><source>", "loading video <audio>", "loading video <audio><source>" ("assert_not_equals: no supported video format got disallowed value \"\"": canPlayType answers "" for video/webm vp9,opus and video/mp4 avc1, the default platform decoding WAV only). Integrator ruling 2026-11-28 4:46 AM ET (standing instruction of 2026-11-27): needs-renderer, geometry being what keeps the file from finishing, with the decoder subtests named here re-checked when a video-capable platform runs WPT. Browsers on ?include=loading at 2358bd4835: Chrome 157 OK (fails embed and object image: width 300), Firefox 160 OK 22/22, Safari 27.2 TIMEOUT (embed and object image)
+why       = only ?include=loading does not finish: "loading image <video poster>" polls video.offsetWidth until it is neither 300 nor 0, and a video is 300 pixels wide in Crane's layout whatever its poster is (GitHub #1291), so that variant's harness times out and the file reads TIMEOUT; every other variant finishes OK. Every remaining failing subtest, by name (production run of 931c73684, 2026-12-25): (1) GEOMETRY - "loading image <embed src>" and "loading image <object data>" (a picture in them is 300 pixels wide, as in Chrome and Safari: "expected substring %C3%A5 got default intrinsic width expected 2 but got 300") and "loading image <video poster>" (TIMEOUT); (2) DECODER - "loading video <video>", "loading video <video><source>", "loading video <audio>", "loading video <audio><source>" ("assert_not_equals: no supported video format got disallowed value \"\"": canPlayType answers "" for video/webm vp9,opus and video/mp4 avc1, the default platform decoding WAV only). Integrator ruling 2026-11-28 4:46 AM ET (standing instruction of 2026-11-27): needs-renderer, geometry being what keeps the file from finishing, with the decoder subtests named here re-checked when a video-capable platform runs WPT. Browsers on ?include=loading at 2358bd4835: Chrome 157 OK (fails embed and object image: width 300), Firefox 160 OK 22/22, Safari 27.2 TIMEOUT (embed and object image)
 assertion = TIMEOUT: loading image <video poster> - Test timed out
 
 [html/infrastructure/urls/resolving-urls/query-encoding/utf-16le.html]
 kind      = needs-renderer
-why       = only ?include=loading does not finish: "loading image <video poster>" polls video.offsetWidth until it is neither 300 nor 0, and with no layout box Crane answers 0 forever, so that variant's harness times out and the file reads TIMEOUT; every other variant finishes OK. Every remaining failing subtest, by name (lane blk8's tip run): (1) GEOMETRY - "loading image <img src>", "loading image <embed src>", "loading image <object data>", "loading image <input src>" (assert_equals on elm.offsetWidth: "expected substring %C3%A5 got undefined expected 2 but got 0") and "loading image <video poster>" (TIMEOUT); (2) DECODER - "loading video <video>", "loading video <video><source>", "loading video <audio>", "loading video <audio><source>" ("assert_not_equals: no supported video format got disallowed value \"\"": canPlayType answers "" for video/webm vp9,opus and video/mp4 avc1, the default platform decoding WAV only). Integrator ruling 2026-11-28 4:46 AM ET (standing instruction of 2026-11-27): needs-renderer, geometry being what keeps the file from finishing, with the decoder subtests named here re-checked when a video-capable platform runs WPT. Browsers on ?include=loading at 2358bd4835: Chrome 157 OK (fails embed and object image: width 300), Firefox 160 OK 22/22, Safari 27.2 TIMEOUT (embed and object image)
+why       = only ?include=loading does not finish: "loading image <video poster>" polls video.offsetWidth until it is neither 300 nor 0, and a video is 300 pixels wide in Crane's layout whatever its poster is (GitHub #1291), so that variant's harness times out and the file reads TIMEOUT; every other variant finishes OK. Every remaining failing subtest, by name (production run of 931c73684, 2026-12-25): (1) GEOMETRY - "loading image <embed src>" and "loading image <object data>" (a picture in them is 300 pixels wide, as in Chrome and Safari: "expected substring %C3%A5 got default intrinsic width expected 2 but got 300") and "loading image <video poster>" (TIMEOUT); (2) DECODER - "loading video <video>", "loading video <video><source>", "loading video <audio>", "loading video <audio><source>" ("assert_not_equals: no supported video format got disallowed value \"\"": canPlayType answers "" for video/webm vp9,opus and video/mp4 avc1, the default platform decoding WAV only). Integrator ruling 2026-11-28 4:46 AM ET (standing instruction of 2026-11-27): needs-renderer, geometry being what keeps the file from finishing, with the decoder subtests named here re-checked when a video-capable platform runs WPT. Browsers on ?include=loading at 2358bd4835: Chrome 157 OK (fails embed and object image: width 300), Firefox 160 OK 22/22, Safari 27.2 TIMEOUT (embed and object image)
 assertion = TIMEOUT: loading image <video poster> - Test timed out
 
 [html/infrastructure/urls/resolving-urls/query-encoding/utf-16be.html]
 kind      = needs-renderer
-why       = only ?include=loading does not finish: "loading image <video poster>" polls video.offsetWidth until it is neither 300 nor 0, and with no layout box Crane answers 0 forever, so that variant's harness times out and the file reads TIMEOUT; every other variant finishes OK. Every remaining failing subtest, by name (lane blk8's tip run): (1) GEOMETRY - "loading image <img src>", "loading image <embed src>", "loading image <object data>", "loading image <input src>" (assert_equals on elm.offsetWidth: "expected substring %C3%A5 got undefined expected 2 but got 0") and "loading image <video poster>" (TIMEOUT); (2) DECODER - "loading video <video>", "loading video <video><source>", "loading video <audio>", "loading video <audio><source>" ("assert_not_equals: no supported video format got disallowed value \"\"": canPlayType answers "" for video/webm vp9,opus and video/mp4 avc1, the default platform decoding WAV only). Integrator ruling 2026-11-28 4:46 AM ET (standing instruction of 2026-11-27): needs-renderer, geometry being what keeps the file from finishing, with the decoder subtests named here re-checked when a video-capable platform runs WPT. Browsers on ?include=loading at 2358bd4835: Chrome 157 OK (fails embed and object image: width 300), Firefox 160 OK 22/22, Safari 27.2 TIMEOUT (embed and object image)
+why       = only ?include=loading does not finish: "loading image <video poster>" polls video.offsetWidth until it is neither 300 nor 0, and a video is 300 pixels wide in Crane's layout whatever its poster is (GitHub #1291), so that variant's harness times out and the file reads TIMEOUT; every other variant finishes OK. Every remaining failing subtest, by name (production run of 931c73684, 2026-12-25): (1) GEOMETRY - "loading image <embed src>" and "loading image <object data>" (a picture in them is 300 pixels wide, as in Chrome and Safari: "expected substring %C3%A5 got default intrinsic width expected 2 but got 300") and "loading image <video poster>" (TIMEOUT); (2) DECODER - "loading video <video>", "loading video <video><source>", "loading video <audio>", "loading video <audio><source>" ("assert_not_equals: no supported video format got disallowed value \"\"": canPlayType answers "" for video/webm vp9,opus and video/mp4 avc1, the default platform decoding WAV only). Integrator ruling 2026-11-28 4:46 AM ET (standing instruction of 2026-11-27): needs-renderer, geometry being what keeps the file from finishing, with the decoder subtests named here re-checked when a video-capable platform runs WPT. Browsers on ?include=loading at 2358bd4835: Chrome 157 OK (fails embed and object image: width 300), Firefox 160 OK 22/22, Safari 27.2 TIMEOUT (embed and object image)
 assertion = TIMEOUT: loading image <video poster> - Test timed out
 
 [html/infrastructure/urls/resolving-urls/query-encoding/windows-1252.html]
 kind      = needs-renderer
-why       = only ?include=loading does not finish: "loading image <video poster>" polls video.offsetWidth until it is neither 300 nor 0, and with no layout box Crane answers 0 forever, so that variant's harness times out and the file reads TIMEOUT; every other variant finishes OK. Every remaining failing subtest, by name (lane blk8's tip run): (1) GEOMETRY - "loading image <img src>", "loading image <embed src>", "loading image <object data>", "loading image <input src>" (assert_equals on elm.offsetWidth: "expected substring %E5 got undefined expected 1 but got 0") and "loading image <video poster>" (TIMEOUT); (2) DECODER - "loading video <video>", "loading video <video><source>", "loading video <audio>", "loading video <audio><source>" ("assert_not_equals: no supported video format got disallowed value \"\"": canPlayType answers "" for video/webm vp9,opus and video/mp4 avc1, the default platform decoding WAV only). (3) "<?xml-stylesheet?> (CSS)" (?include=xml) fails identically in Chrome 157, Firefox 160 and Safari 27.2 (expected "%C3%A5", got the document encoding's "%E5"): the browsers keep the document encoding for the PI href (Blink processing_instruction.cc, WebKit ProcessingInstruction.cpp, Gecko XMLStylesheetProcessingInstruction.cpp), the integrator's golden-rule-2 ruling of 2026-11-28 4:04 AM ET. Integrator ruling 2026-11-28 4:46 AM ET (standing instruction of 2026-11-27): needs-renderer, geometry being what keeps the file from finishing, with the decoder subtests named here re-checked when a video-capable platform runs WPT and the xml-stylesheet subtest by the 4:04 AM ET ruling. Browsers on ?include=loading at 2358bd4835: Chrome 157 OK (fails embed and object image: width 300), Firefox 160 OK 22/22, Safari 27.2 TIMEOUT (embed and object image)
+why       = only ?include=loading does not finish: "loading image <video poster>" polls video.offsetWidth until it is neither 300 nor 0, and a video is 300 pixels wide in Crane's layout whatever its poster is (GitHub #1291), so that variant's harness times out and the file reads TIMEOUT; every other variant finishes OK. Every remaining failing subtest, by name (production run of 931c73684, 2026-12-25): (1) GEOMETRY - "loading image <embed src>" and "loading image <object data>" (a picture in them is 300 pixels wide, as in Chrome and Safari: "expected substring %E5 got default intrinsic width expected 1 but got 300") and "loading image <video poster>" (TIMEOUT); (2) DECODER - "loading video <video>", "loading video <video><source>", "loading video <audio>", "loading video <audio><source>" ("assert_not_equals: no supported video format got disallowed value \"\"": canPlayType answers "" for video/webm vp9,opus and video/mp4 avc1, the default platform decoding WAV only). (3) "<?xml-stylesheet?> (CSS)" (?include=xml) fails identically in Chrome 157, Firefox 160 and Safari 27.2 (expected "%C3%A5", got the document encoding's "%E5"): the browsers keep the document encoding for the PI href (Blink processing_instruction.cc, WebKit ProcessingInstruction.cpp, Gecko XMLStylesheetProcessingInstruction.cpp), the integrator's golden-rule-2 ruling of 2026-11-28 4:04 AM ET. Integrator ruling 2026-11-28 4:46 AM ET (standing instruction of 2026-11-27): needs-renderer, geometry being what keeps the file from finishing, with the decoder subtests named here re-checked when a video-capable platform runs WPT and the xml-stylesheet subtest by the 4:04 AM ET ruling. Browsers on ?include=loading at 2358bd4835: Chrome 157 OK (fails embed and object image: width 300), Firefox 160 OK 22/22, Safari 27.2 TIMEOUT (embed and object image)
 assertion = TIMEOUT: loading image <video poster> - Test timed out
 
 [html/infrastructure/urls/resolving-urls/query-encoding/windows-1251.html]
 kind      = needs-renderer
-why       = only ?include=loading does not finish: "loading image <video poster>" polls video.offsetWidth until it is neither 300 nor 0, and with no layout box Crane answers 0 forever, so that variant's harness times out and the file reads TIMEOUT; every other variant finishes OK. Every remaining failing subtest, by name (lane blk8's tip run): (1) GEOMETRY - "loading image <img src>", "loading image <embed src>", "loading image <object data>", "loading image <input src>" (assert_equals on elm.offsetWidth: "expected substring %26%23229%3B got undefined expected 1 but got 0") and "loading image <video poster>" (TIMEOUT); (2) DECODER - "loading video <video>", "loading video <video><source>", "loading video <audio>", "loading video <audio><source>" ("assert_not_equals: no supported video format got disallowed value \"\"": canPlayType answers "" for video/webm vp9,opus and video/mp4 avc1, the default platform decoding WAV only). (3) "<?xml-stylesheet?> (CSS)" (?include=xml) fails identically in Chrome 157, Firefox 160 and Safari 27.2 (expected "%C3%A5", got the document encoding's "%26%23229%3B"): the browsers keep the document encoding for the PI href (Blink processing_instruction.cc, WebKit ProcessingInstruction.cpp, Gecko XMLStylesheetProcessingInstruction.cpp), the integrator's golden-rule-2 ruling of 2026-11-28 4:04 AM ET. Integrator ruling 2026-11-28 4:46 AM ET (standing instruction of 2026-11-27): needs-renderer, geometry being what keeps the file from finishing, with the decoder subtests named here re-checked when a video-capable platform runs WPT and the xml-stylesheet subtest by the 4:04 AM ET ruling. Browsers on ?include=loading at 2358bd4835: Chrome 157 OK (fails embed and object image: width 300), Firefox 160 OK 22/22, Safari 27.2 TIMEOUT (embed and object image)
+why       = only ?include=loading does not finish: "loading image <video poster>" polls video.offsetWidth until it is neither 300 nor 0, and a video is 300 pixels wide in Crane's layout whatever its poster is (GitHub #1291), so that variant's harness times out and the file reads TIMEOUT; every other variant finishes OK. Every remaining failing subtest, by name (production run of 931c73684, 2026-12-25): (1) GEOMETRY - "loading image <embed src>" and "loading image <object data>" (a picture in them is 300 pixels wide, as in Chrome and Safari: "expected substring %26%23229%3B got default intrinsic width expected 1 but got 300") and "loading image <video poster>" (TIMEOUT); (2) DECODER - "loading video <video>", "loading video <video><source>", "loading video <audio>", "loading video <audio><source>" ("assert_not_equals: no supported video format got disallowed value \"\"": canPlayType answers "" for video/webm vp9,opus and video/mp4 avc1, the default platform decoding WAV only). (3) "<?xml-stylesheet?> (CSS)" (?include=xml) fails identically in Chrome 157, Firefox 160 and Safari 27.2 (expected "%C3%A5", got the document encoding's "%26%23229%3B"): the browsers keep the document encoding for the PI href (Blink processing_instruction.cc, WebKit ProcessingInstruction.cpp, Gecko XMLStylesheetProcessingInstruction.cpp), the integrator's golden-rule-2 ruling of 2026-11-28 4:04 AM ET. Integrator ruling 2026-11-28 4:46 AM ET (standing instruction of 2026-11-27): needs-renderer, geometry being what keeps the file from finishing, with the decoder subtests named here re-checked when a video-capable platform runs WPT and the xml-stylesheet subtest by the 4:04 AM ET ruling. Browsers on ?include=loading at 2358bd4835: Chrome 157 OK (fails embed and object image: width 300), Firefox 160 OK 22/22, Safari 27.2 TIMEOUT (embed and object image)
 assertion = TIMEOUT: loading image <video poster> - Test timed out
-
-[long-animation-frame/loaf-pointer-without-render-iframe.html]
-kind      = needs-renderer
-why       = the test clicks into a same-origin iframe through test_driver and waits for a LoAF from the iframe's pointerdown listener on body (resources/long-pointerdown.html); with no layout the hit test answers the iframe document's root element (user ruling 2026-10-27, src/html/user_input.zig hitTest), so the listener never runs and no entry comes ([ruling loaf1-8])
-assertion = TIMEOUT: Input events in iframes that don't cause a render should only create LoAF for the iframe - Test timed out
 
 [long-animation-frame/loaf-paint-mixin.html]
 kind      = needs-renderer
@@ -3202,7 +2397,25 @@ why       = the one subtest (the isolated :stalled case of css/selectors/media/m
 media     = /css/selectors/media/support/stall-resume.py, serving /media/movie_300.webm (video/webm)
 assertion = TIMEOUT :stalled reads the existing media loading state - Test timed out
 
-[crane/img-client-size.html]
-kind      = needs-renderer
-why       = both subtests read an img's clientWidth and clientHeight, which are its layout box's (CSSOM View: 0 with no box); the default platform has no renderer, so a connected img has no box and every client size is 0
-assertion = FAIL a connected img's client size is its natural size: assert_equals: expected 32 but got 0; FAIL a width attribute sizes the box, the aspect ratio its height: assert_equals: expected 16 but got 0
+# needs-decoder (lane parse2, 2026-12-25; the integrator's word, 12:50 AM ET): sound and pictures that load lazily, below the
+# viewport. The files joined the worklist when Crane had a layout (GitHub #53): each scrolls its element into view, Crane
+# fetches the resource then, and the default platform cannot decode it. Production runs of 982ecaaf1 and 931c73684 on linux-1;
+# Chrome passes the three. Their siblings of lane media1 stand above.
+
+[html/semantics/embedded-content/the-audio-element/audio-loading-lazy-autoplay-when-visible.html]
+kind      = needs-decoder
+why       = the file waits for the play event of an MP3 that loads once it is scrolled into view; the default platform decodes WAV only, so the resource fails with MEDIA_ERR_SRC_NOT_SUPPORTED and nothing plays
+media     = /media/sine440.mp3 (audio/mpeg)
+assertion = TIMEOUT: Audio with loading=lazy and autoplay does not play while not visible, then plays once scrolled into view - Test timed out
+
+[html/semantics/embedded-content/the-video-element/video-loading-lazy-autoplay-when-visible.html]
+kind      = needs-decoder
+why       = the file waits for the play event of a WebM that loads once it is scrolled into view; the default platform decodes no video, so the resource fails with MEDIA_ERR_SRC_NOT_SUPPORTED and nothing plays
+media     = /media/A4.webm (video/webm)
+assertion = TIMEOUT: Video with loading=lazy and autoplay does not play while not visible, then plays once scrolled into view - Test timed out
+
+[html/semantics/embedded-content/the-video-element/video-loading-lazy-resume-on-loading-attribute-change.html]
+kind      = needs-decoder
+why       = all three subtests wait for loadedmetadata of a WebM whose load goes on when its loading attribute is no longer lazy; the default platform decodes no video, so the resource fails with MEDIA_ERR_SRC_NOT_SUPPORTED and loadedmetadata never fires
+media     = /media/A4.webm (video/webm)
+assertion = TIMEOUT: Deferred loading=lazy video resumes when the loading attribute is eager - Test timed out (the other two likewise)

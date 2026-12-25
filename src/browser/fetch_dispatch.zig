@@ -17,6 +17,7 @@
 //! On the Browser's window thread (NetworkContext.observerHere: a worker's
 //! fetch, on its own thread, never reaches the slot).
 
+const std = @import("std");
 const fetch = @import("fetch");
 const network = fetch.network;
 const Observer = network.observer.Observer;
@@ -35,6 +36,33 @@ pub const FetchDispatch = struct {
     /// What every call is passed on to: DevTools' fetch observer, or null.
     listener: ?Observer = null,
 
+    /// What the Browser itself needs, whether anybody listens or not.
+    const own = [_][]const u8{ "context", "will_send_request", "loading_finished", "loading_failed", "bypass_cache" };
+
+    fn isOwn(comptime name: []const u8) bool {
+        for (own) |its| if (std.mem.eql(u8, its, name)) return true;
+        return false;
+    }
+
+    /// Every other call, passed on where the listener has it. One that the
+    /// observer has and that is not here does not compile (`observer`).
+    const passed: Observer = .{
+        .context = undefined,
+        .redirect_received = redirectReceived,
+        .bypass_service_worker = bypassServiceWorker,
+        .refuses_request = refusesRequest,
+        .served_from_cache = servedFromCache,
+        .request_sent = requestSent,
+        .response_head_received = responseHeadReceived,
+        .response_received = responseReceived,
+        .data_received = dataReceived,
+        .intercept_request = interceptRequest,
+        .intercept_response = interceptResponse,
+        .intercept_auth = interceptAuth,
+        .interception_dropped = interceptionDropped,
+        .web_socket = webSocket,
+    };
+
     /// The Observer the Browser's slot holds: the count's three calls, the
     /// cache's, and each call its listener has.
     pub fn observer(self: *FetchDispatch) Observer {
@@ -46,17 +74,10 @@ pub const FetchDispatch = struct {
             .bypass_cache = bypassCache,
         };
         const l = self.listener orelse return o;
-        if (l.redirect_received != null) o.redirect_received = redirectReceived;
-        if (l.refuses_request != null) o.refuses_request = refusesRequest;
-        if (l.served_from_cache != null) o.served_from_cache = servedFromCache;
-        if (l.request_sent != null) o.request_sent = requestSent;
-        if (l.response_head_received != null) o.response_head_received = responseHeadReceived;
-        if (l.response_received != null) o.response_received = responseReceived;
-        if (l.data_received != null) o.data_received = dataReceived;
-        if (l.intercept_request != null) o.intercept_request = interceptRequest;
-        if (l.intercept_response != null) o.intercept_response = interceptResponse;
-        if (l.intercept_auth != null) o.intercept_auth = interceptAuth;
-        if (l.interception_dropped != null) o.interception_dropped = interceptionDropped;
+        inline for (@typeInfo(Observer).@"struct".field_names) |name| if (comptime !isOwn(name)) {
+            if (comptime @field(passed, name) == null) @compileError("FetchDispatch.passed has no " ++ name ++ ": the Browser's listener would never hear of it");
+            if (@field(l, name) != null) @field(o, name) = @field(passed, name);
+        };
         return o;
     }
 
@@ -113,10 +134,22 @@ pub const FetchDispatch = struct {
         return call(l.context, request);
     }
 
+    fn bypassServiceWorker(context: *anyopaque, request: *const InternalRequest) bool {
+        const l = of(context).listener orelse return false;
+        const call = l.bypass_service_worker orelse return false;
+        return call(l.context, request);
+    }
+
     fn refusesRequest(context: *anyopaque, request: *const InternalRequest) bool {
         const l = of(context).listener orelse return false;
         const call = l.refuses_request orelse return false;
         return call(l.context, request);
+    }
+
+    fn webSocket(context: *anyopaque, id: u64, global: *anyopaque, event: network.observer.WebSocketEvent) u64 {
+        const l = of(context).listener orelse return id;
+        const call = l.web_socket orelse return id;
+        return call(l.context, id, global, event);
     }
 
     fn servedFromCache(context: *anyopaque, request: *const InternalRequest) void {
@@ -173,3 +206,18 @@ pub const FetchDispatch = struct {
         call(l.context, request_id);
     }
 };
+
+test "every hook that a listener has is passed on" {
+    const testing = @import("std").testing;
+    const hooks = @typeInfo(Observer).@"struct";
+    var dispatch: FetchDispatch = .{ .idleness = undefined, .cache_reloads = undefined, .listener = .{ .context = undefined } };
+    inline for (hooks.field_names, hooks.field_types) |name, T| {
+        if (comptime @typeInfo(T) == .optional) @field(dispatch.listener.?, name) = @ptrCast(&FetchDispatch.observer);
+    }
+    const passed = dispatch.observer();
+    inline for (hooks.field_names, hooks.field_types) |name, T| {
+        // Else a listener's hook is one that nobody calls, and nothing says so.
+        errdefer @import("std").debug.print("a listener's {s} is not passed on\n", .{name});
+        if (comptime @typeInfo(T) == .optional) try testing.expect(@field(passed, name) != null);
+    }
+}

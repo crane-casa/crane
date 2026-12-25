@@ -223,10 +223,14 @@ fn runActivationBehavior(target: *runtime.Instance, event: *runtime.Instance, _:
     // HTML 4.6.6: following it sends the element's pings, before the
     // navigation starts.
     @import("html").hyperlink_auditing.audit(target);
-    // "Let userInvolvement be event's user navigation involvement." "If
-    // element has a download attribute ... download the hyperlink created by
-    // element ... with userInvolvement"; otherwise follow it.
-    const user_involvement = @import("html").user_activation.userNavigationInvolvement(event);
+    // Steps 4-7: "Let userInvolvement be event's user navigation
+    // involvement", or "browser UI" where "the user has expressed a preference
+    // to download the hyperlink". "If element has a download attribute, or"
+    // in that case, "download the hyperlink created by element ... with
+    // userInvolvement"; otherwise follow it.
+    const user_activation = @import("html").user_activation;
+    if (user_activation.prefersDownload(event)) return navigables.downloadHyperlink(target, .browser_ui);
+    const user_involvement = user_activation.userNavigationInvolvement(event);
     if (element_data.getAttributeByNamespaceAndLocalName(data, null, "download") != null) return navigables.downloadHyperlink(target, user_involvement);
     navigables.followHyperlink(target, user_involvement);
 }

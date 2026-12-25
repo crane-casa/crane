@@ -70,6 +70,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const sorting = @import("sorting");
 const platform = @import("platform");
 const storage_mod = @import("storage");
 const records = @import("records.zig");
@@ -147,8 +148,13 @@ pub const Storage = struct {
     /// Caches deleted from their map while objects still represent them.
     doomed: std.ArrayListUnmanaged(u64) = .empty,
     /// The caches known to have their index (0x06), so that an operation does
-    /// not ask the store each time.
-    indexed: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    /// not ask the store each time. (This map and the next are ones that
+    /// leave nothing where a cache was, however many are made and deleted.)
+    indexed: std.AutoArrayHashMapUnmanaged(u64, void) = .empty,
+    /// The names of the caches that were opened or looked through, which no
+    /// cache changes: a DevTools client is told in which one a response was
+    /// found. OWNED.
+    names: std.AutoArrayHashMapUnmanaged(u64, []u8) = .empty,
     /// The Browser's storage sequence, which runs every operation of a
     /// Browser with a profile directory (`attachProfile`, before any realm).
     /// Null: they run on the caller's thread.
@@ -165,6 +171,8 @@ pub const Storage = struct {
         self.handles.deinit(self.allocator);
         self.doomed.deinit(self.allocator);
         self.indexed.deinit(self.allocator);
+        for (self.names.values()) |name| self.allocator.free(name);
+        self.names.deinit(self.allocator);
     }
 
     fn lock(self: *Storage) void {
@@ -224,6 +232,7 @@ pub const Storage = struct {
         if (try findName(&txn, self.allocator, storage_key, name)) |found| {
             self.allocator.free(found.key);
             try txn.commit();
+            self.noteName(found.cache, name);
             return found.cache;
         }
         // 2.2-2.3. A new request response list, set at map[cacheName].
@@ -241,7 +250,23 @@ pub const Storage = struct {
         try txn.put(&keyOf(.indexed, .{cache}), "");
         try txn.commit();
         self.hasIndex(cache);
+        self.noteName(cache, name);
         return cache;
+    }
+
+    fn noteName(self: *Storage, cache: u64, name: []const u8) void {
+        const slot = self.names.getOrPut(self.allocator, cache) catch return;
+        if (slot.found_existing) return;
+        slot.value_ptr.* = self.allocator.dupe(u8, name) catch {
+            _ = self.names.swapRemove(cache);
+            return;
+        };
+    }
+
+    /// `entries` were found in `cache`.
+    fn nameEntries(self: *Storage, allocator: Allocator, cache: u64, entries: []Entry) Allocator.Error!void {
+        const name = self.names.get(cache) orelse return;
+        for (entries) |*entry| entry.cache_name = try allocator.dupe(u8, name);
     }
 
     /// delete(cacheName) step 2.3.1: remove map[cacheName]; false when the
@@ -305,7 +330,9 @@ pub const Storage = struct {
             defer kv.free(self.allocator);
             if (kv.value.len < 8) return error.StoreFailed;
             if (name) |only| if (!std.mem.eql(u8, kv.value[8..], only)) continue;
-            try list.append(self.allocator, std.mem.readInt(u64, kv.value[0..8], .big));
+            const cache = std.mem.readInt(u64, kv.value[0..8], .big);
+            try list.append(self.allocator, cache);
+            self.noteName(cache, kv.value[8..]);
         }
         return list.toOwnedSlice(self.allocator);
     }
@@ -328,7 +355,10 @@ pub const Storage = struct {
         var txn = try Txn.begin(browser, .read, self.allocator);
         defer txn.end();
         const by_url = try self.indexedIn(browser, &txn, cache);
-        return queryIn(&txn, allocator, cache, request_query, options, bodies, by_url);
+        const entries = try queryIn(&txn, allocator, cache, request_query, options, bodies, by_url);
+        errdefer records.freeEntries(allocator, entries);
+        try self.nameEntries(allocator, cache, entries);
+        return entries;
     }
 
     /// Query Cache over the caches of `storage_key`'s name to cache map, in
@@ -345,7 +375,11 @@ pub const Storage = struct {
         for (map) |cache| {
             const by_url = try self.indexedIn(browser, &txn, cache);
             const entries = try queryIn(&txn, allocator, cache, request_query, options, bodies, by_url);
-            if (entries.len != 0) return entries;
+            errdefer records.freeEntries(allocator, entries);
+            if (entries.len != 0) {
+                try self.nameEntries(allocator, cache, entries);
+                return entries;
+            }
             allocator.free(entries);
         }
         return allocator.alloc(Entry, 0);
@@ -692,7 +726,8 @@ pub const Storage = struct {
 
     /// Everything that the store keeps of `cache`.
     fn deleteEntries(self: *Storage, txn: *Txn, cache: u64) Error!void {
-        _ = self.indexed.remove(cache);
+        _ = self.indexed.swapRemove(cache);
+        if (self.names.fetchSwapRemove(cache)) |name| self.allocator.free(name.value);
         inline for (.{ Tag.entry, Tag.body, Tag.place }) |tag| {
             try txn.deleteRange(&keyOf(tag, .{cache}), &keyOf(tag, .{cache + 1}));
         }
@@ -790,7 +825,7 @@ const Candidates = struct {
             try seqs.append(allocator, try seqOf(kv.key));
         }
         // The index has the URLs of one path by their queries.
-        if (options.ignore_search) std.mem.sort(u64, seqs.items, {}, std.sort.asc(u64));
+        if (options.ignore_search) sorting.unstable(u64, seqs.items, {}, std.sort.asc(u64));
         self.seqs = try seqs.toOwnedSlice(allocator);
         return self;
     }

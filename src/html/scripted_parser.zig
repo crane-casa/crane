@@ -135,6 +135,7 @@ pub const ByteStream = struct {
     parent_encoding: ?[]const u8 = null,
 };
 
+const PageInput = @import("xml_document_parser.zig").PageInput;
 const encoding_sniffing = html_core.parser.encoding_sniffing;
 const meta_charset_scan = html_core.parser.meta_charset_scan;
 const log = std.log.scoped(.scripted_parser);
@@ -166,6 +167,10 @@ pub const DocumentParser = struct {
     /// The response body this navigation parser reads as it arrives, or null
     /// for input given whole (`ParseOptions.body_stream`).
     network: ?NetworkInput = null,
+    /// An XML document's parse (HTML 14.2), in place of the characters that
+    /// the tokenizer reads and the tree builder that builds from them: both
+    /// are here and empty. Null for an HTML document's.
+    xml: ?*PageInput = null,
     /// Only active native calls root the Document; a suspended parser keeps
     /// no independent root, so an unreachable Document/parser graph collects.
     active_calls: usize = 0,
@@ -275,6 +280,33 @@ pub const DocumentParser = struct {
         body.handTo(.{ .context = self, .alive = &NetworkInput.holds });
         pipe.consumer = .{ .context = self, .notify = &NetworkInput.notify };
         return self;
+    }
+
+    /// The parser of a navigation's XML document, whose characters `source`
+    /// is (OWNED by the parser from here, failing or not): HTML 14.2. The XML
+    /// parser reads where the tokenizer does for HTML; what the parser waits
+    /// for, how it goes on, and how it is stopped, left and freed are one for
+    /// both.
+    ///
+    /// Design: Gecko has one nsParser for both, with a tokenizer that is
+    /// expat's (nsExpatDriver), and suspends it at a script (expat's
+    /// XML_StopParser). Blink and WebKit have two classes below one
+    /// ScriptableDocumentParser, and queue what libxml2 goes on to report
+    /// (XMLDocumentParser::PauseParsing).
+    pub fn createXml(allocator: Allocator, ctx: runtime.Context, document: *runtime.Instance, source: []u8, options: ParseOptions) !*DocumentParser {
+        const self = createWithInput(allocator, ctx, document, "", options, false, &navigationFinished) catch |err| {
+            allocator.free(source);
+            return err;
+        };
+        errdefer self.release();
+        self.xml = try PageInput.create(self, source, .{ .scripting = options.scripting_enabled });
+        return self;
+    }
+
+    /// How many scripts of this parser are under way (HTML "script nesting
+    /// level"): the XML parser counts its own there.
+    pub fn scriptNestingLevel(self: *DocumentParser) *u32 {
+        return &self.tree_builder.script_nesting_level;
     }
 
     /// A script-created parser - it reaches the end of its input only at an
@@ -540,6 +572,7 @@ pub const DocumentParser = struct {
         if (self.references != 0) return;
         invariant.assert(self.pump_depth == 0, @src());
         invariant.assert(self.active_calls == 0, @src());
+        if (self.xml) |page| page.destroy();
         // The structures' counted references end while the adapter that
         // took them is still here.
         self.tree_builder.releaseStructureHolds();
@@ -634,6 +667,7 @@ pub const DocumentParser = struct {
     /// depth).
     pub fn traceHeldNodes(self: *const DocumentParser, tracer: *engine.Tracer) void {
         if (self.document_destroyed or !self.adapter.isAlive()) return;
+        if (self.xml) |page| page.trace(tracer);
         const held = self.tree_builder.heldNodes();
         var previous: ?*dom.NodeBase = null;
         for (held.stack) |tree_node| {
@@ -717,6 +751,7 @@ pub const DocumentParser = struct {
     fn abortProcessor(context: *anyopaque) void {
         const self: *DocumentParser = @ptrCast(@alignCast(context));
         if (self.trace_failure != null) return;
+        if (self.xml) |page| page.abort();
         self.tree_builder.abort();
     }
 
@@ -741,9 +776,25 @@ pub const DocumentParser = struct {
         if (self.pump_depth == 1 and script_execution.pendingParserBlockingScriptReady(self.document)) self.pauseSpeculation();
         parser_scripts.resumeAfterBlockingScript(&self.script_context);
         if (self.detached or !self.isCurrent()) return;
+        if (self.xml) |page| return self.readXml(page);
         try self.tree_builder.parse();
         if (self.trace_failure) |err| return err;
         if (self.pump_depth == 1) self.speculateWhileWaiting();
+    }
+
+    /// The XML document's next stretch: to a script that it has to wait for,
+    /// or to its end, which is the end of the input.
+    fn readXml(self: *DocumentParser, page: *PageInput) void {
+        if (self.input_stream.eof_processed) return;
+        if (script_execution.pendingParsingBlockingScript(self.document) == null) {
+            self.input_stream.eof_processed = page.proceed() catch |err| ended: {
+                // Out of memory: the page has what was read, and ends.
+                log.warn("an XML document's parser stopped: {}", .{err});
+                page.abort();
+                break :ended true;
+            };
+        }
+        if (self.isCurrent()) self.tree_builder.waiting_for_parser_blocking_script = script_execution.pendingParsingBlockingScript(self.document) != null;
     }
 
     /// "Execute the pending parsing-blocking scripts" step 3, "start the
@@ -863,7 +914,7 @@ pub const DocumentParser = struct {
         speculation.destroy();
     }
 
-    fn isCurrent(self: *const DocumentParser) bool {
+    pub fn isCurrent(self: *const DocumentParser) bool {
         if (self.detached or self.document_destroyed or (self.had_engine and !self.ctx.hasEngine())) return false;
         if (runtime.SlabAllocator.generationOf(self.document) != self.document_generation) return false;
         const internal = document_internals.getInternal(self.document) orelse return false;
@@ -1294,8 +1345,6 @@ pub fn parseHTMLWithScripting(
         ctx,
         .{ .ready_state = ._loading_ },
     ) catch return error.OutOfMemory);
-    const document_generation = runtime.SlabAllocator.generationOf(document);
-    const had_engine = ctx.hasEngine();
     errdefer if (owns_document) interfaces.Document.deinit(document);
 
     // Set document type to HTML
@@ -1306,14 +1355,38 @@ pub fn parseHTMLWithScripting(
         dom.document_browsing_context.setWindow(document, window);
     }
 
-    // The initiating call holds its own reference through callbacks. The
-    // association acquires another, so either EOF or a reentrant open can
-    // release Document's ownership without freeing this invocation's state.
     const parser = (if (body_stream) |_| streaming: {
         // createStreaming takes the body, failing or not.
         body_stream = null;
         break :streaming DocumentParser.createStreaming(allocator, ctx, document, options);
     } else DocumentParser.createComplete(allocator, ctx, document, html, options)) catch return error.OutOfMemory;
+    if (!try startParser(document, parser)) {
+        if (options.parser_canceled) |canceled| canceled.* = true;
+    }
+    return document;
+}
+
+/// HTML 14.2 with XML scripting support, for a navigation: parse `source`, the
+/// document's characters (OWNED by the parser from here, failing or not), into
+/// `document`, which the navigation made. It returns with the parse begun: the
+/// document has its parser until the end of it, and "the end" runs then.
+pub fn parseXMLWithScripting(document: *runtime.Instance, source: []u8, scripting_enabled: bool) ParseError!void {
+    const allocator = document.ctx.allocator;
+    const parser = DocumentParser.createXml(allocator, document.ctx, document, source, .{ .scripting_enabled = scripting_enabled }) catch return error.OutOfMemory;
+    _ = try startParser(document, parser);
+}
+
+/// Give `document` its navigation's `parser`, and run it until it ends or has
+/// to wait. Whether the document still has it, or it came to its end: not when
+/// a script opened, left or ended the document meanwhile.
+///
+/// The initiating call holds its own reference through callbacks. The
+/// association acquires another, so either EOF or a reentrant open can
+/// release Document's ownership without freeing this invocation's state.
+fn startParser(document: *runtime.Instance, parser: *DocumentParser) ParseError!bool {
+    const ctx = parser.ctx;
+    const document_generation = parser.document_generation;
+    const had_engine = parser.had_engine;
     var initiating_owner = true;
     defer if (initiating_owner) parser.release();
     if (!dom.document_lifecycle.associateParser(document, parser)) return error.InvalidStateError;
@@ -1355,14 +1428,9 @@ pub fn parseHTMLWithScripting(
     // Actual EOF detaches normally; open/abort/destruction detach without
     // EOF. A returned loading document still owns its suspended parser.
     if ((had_engine and !ctx.hasEngine()) or runtime.SlabAllocator.generationOf(document) != document_generation or
-        (parser.detached and !parser.eof_processed) or
-        ((!parser.detached or parser.eof_processed) and
-            (document_internals.getInternal(document) orelse return document).parser_epoch != parser.document_epoch))
-    {
-        if (options.parser_canceled) |canceled| canceled.* = true;
-    }
-
-    return document;
+        (parser.detached and !parser.eof_processed)) return false;
+    const internal = document_internals.getInternal(document) orelse return true;
+    return internal.parser_epoch == parser.document_epoch;
 }
 
 // =============================================================================

@@ -441,6 +441,7 @@ pub fn call_constructor(instance: *runtime.Instance, scriptURL: typedefs.Trusted
         // request's same-site mode (Fetch "determine the same-site mode"
         // step 4).
         .client_has_cross_site_ancestor = worker_host.creatorHasCrossSiteAncestor(ctx),
+        .client_reach = try dom.local_network.reachOfRealm(ctx),
         // The outside settings' policy container: its CSP decides whether
         // the script may be fetched at all.
         .policy_container = worker_host.creatorPolicyContainer(ctx),

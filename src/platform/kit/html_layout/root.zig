@@ -48,6 +48,7 @@ pub const source = @import("source.zig");
 pub const style = @import("style.zig");
 pub const incremental = @import("incremental.zig");
 pub const control_text = @import("control_text.zig");
+const letters = @import("letters.zig");
 const page_text = @import("page_text.zig");
 pub const verify = @import("verify.zig");
 
@@ -301,6 +302,9 @@ pub const Layout = struct {
     /// GitHub #637): what a test reads to see that a change reaching no box
     /// value (a colour) costs no style read in full.
     rechecks: Rechecks = .{},
+    /// How often the metrics of a font were asked for (`Operations.textMetrics`):
+    /// a test's control.
+    metrics_asked: u64 = 0,
     /// The document `ensure` found last, and its layout: the next read of
     /// the same document takes it with no lookup in `documents` (GitHub
     /// #585: a loop of reads asks for one document). Cleared with the
@@ -1060,7 +1064,8 @@ pub const Layout = struct {
         self.bringOrder(document, &doc.tree) catch return error.OutOfMemory;
         var hits: std.ArrayList(LayoutNode) = .empty;
         defer hits.deinit(allocator);
-        hit_test.hit(&doc.tree, doc.tree.paint_order.?, point, targets, self.frameOf(document, doc), allocator, &hits) catch return error.OutOfMemory;
+        const src = self.source orelse return allocator.alloc(LayoutNode, 0);
+        hit_test.hit(&doc.tree, .{ .source = src, .scratch = doc.scratch.allocator() }, doc.tree.paint_order.?, point, targets, self.frameOf(document, doc), allocator, &hits) catch return error.OutOfMemory;
         return hits.toOwnedSlice(allocator) catch error.OutOfMemory;
     }
 
@@ -1081,6 +1086,11 @@ pub const Layout = struct {
         frame.scroll = doc.scroll;
         if (elements and doc.positions.count() != 0) frame.positions = &doc.positions;
         return frame;
+    }
+
+    /// Protocol 6.9 forceLayout: with what is scrolled within what there is now (`frameOf`).
+    pub fn makeCurrent(self: *Layout, document: LayoutNode) void {
+        if (self.ensure(document)) |doc| _ = self.frameOf(document, doc);
     }
 
     noinline fn clampAll(self: *Layout, document: LayoutNode, doc: *DocumentLayout) void {
@@ -1214,6 +1224,17 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
             return layoutOf(browser).textRects(document, node, first, last, allocator);
         }
 
+        pub fn textMetrics(browser: *BrowserPlatform, family: platform.Str, generic: platform.LayoutGenericFamily, request: platform.FontRequest) ?platform.FontMetrics {
+            layoutOf(browser).metrics_asked += 1;
+            return text_metrics.metricsOf(family.slice(), generic, request.weight >= 600);
+        }
+
+        /// Of no document: nothing is laid out for it.
+        pub fn measureText(browser: *BrowserPlatform, text_style: *const platform.LayoutStyle, text: []const u8, advances: []f64) ?platform.TextMeasure {
+            _ = browser;
+            return letters.measure(text_style, text, advances);
+        }
+
         pub fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: platform.Point, targets: platform.HitTargets, allocator: Allocator) platform.Error![]LayoutNode {
             return layoutOf(browser).hitTest(document, point, targets, allocator);
         }
@@ -1235,7 +1256,7 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
         }
 
         pub fn forceLayout(browser: *BrowserPlatform, document: LayoutNode) void {
-            _ = layoutOf(browser).ensure(document);
+            layoutOf(browser).makeCurrent(document);
         }
 
         pub fn setLayoutSource(browser: *BrowserPlatform, layout_source: platform.LayoutSource) void {
@@ -1258,6 +1279,7 @@ test {
     _ = @import("depth_test.zig");
     _ = @import("scroll_test.zig");
     _ = @import("control_text_test.zig");
+    _ = letters;
     _ = @import("page_text.zig");
     _ = @import("page_text_test.zig");
     _ = @import("inv1_pass_hooks_test.zig");

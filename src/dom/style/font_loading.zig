@@ -87,6 +87,8 @@ pub const Face = struct {
     load: ?*FaceLoad = null,
     binary: bool = false,
     retired: bool = false,
+    /// What the font that it loaded says of itself.
+    metrics: ?platform.FontMetrics = null,
     memberships: std.ArrayList(InstanceLink) = .empty,
 
     pub const Failure = enum { syntax, network };
@@ -219,6 +221,7 @@ pub const Face = struct {
                 set.environmentChanged();
             }
         };
+        self.figuresMoved();
     }
 
     /// A face keeps its native status until script asks for the promise
@@ -255,9 +258,11 @@ pub const Face = struct {
         try self.settleLoaded();
     }
 
-    fn succeed(self: *Face) !void {
+    fn succeed(self: *Face, metrics: ?platform.FontMetrics) !void {
         self.status = .loaded;
+        self.metrics = metrics;
         defer self.notifySets();
+        defer self.figuresMoved();
         try self.settleLoaded();
     }
 
@@ -296,6 +301,14 @@ pub const Face = struct {
         load.queue(.start_buffer);
     }
 
+    /// A set has the font, or has it no more, or it says something else of itself: what lengths were made of it are others (font_figures.zig).
+    fn figuresMoved(self: *Face) void {
+        if (self.metrics == null) return;
+        for (self.memberships.items) |link| if (link.isLive()) {
+            if (hooks.fontSetOf(link.instance)) |set| set.figuresMoved();
+        };
+    }
+
     fn notifySets(self: *Face) void {
         for (self.memberships.items) |link| if (link.isLive()) {
             if (hooks.fontSetOf(link.instance)) |set| set.faceStatusChanged(self);
@@ -322,6 +335,12 @@ const platform = @import("platform");
 const font_limits: platform.FontLimits = .{ .max_bytes = 128 * 1024 * 1024, .max_sfnt_bytes = 128 * 1024 * 1024 };
 
 pub fn validateFontData(allocator: Allocator, bytes: []const u8, fragment: []const u8) Allocator.Error!FontValidation {
+    var metrics: ?platform.FontMetrics = null;
+    return readFontData(allocator, bytes, fragment, &metrics);
+}
+
+/// The same, and what a valid font says of itself.
+fn readFontData(allocator: Allocator, bytes: []const u8, fragment: []const u8, metrics: *?platform.FontMetrics) Allocator.Error!FontValidation {
     if (platform.capabilities.font_decoding != .unsupported) {
         if (bytes.len > font_limits.max_bytes) return .invalid;
         var decoded = platform.decodeFont(allocator, .from(bytes), .from(fragment), font_limits) catch |err| switch (err) {
@@ -329,6 +348,7 @@ pub fn validateFontData(allocator: Allocator, bytes: []const u8, fragment: []con
             else => return .invalid,
         };
         defer decoded.deinit(allocator);
+        metrics.* = decoded.metrics;
         // Row131 Q21 / protocol.zig decodeFont: a successful face-0
         // fallback validates even when the requested name did not match.
         return .valid;
@@ -346,6 +366,7 @@ pub const ResourceEntry = struct {
     key: resource_loading.RequestKey,
     status: enum { pending, complete, failed } = .pending,
     validation: ?FontValidation = null,
+    metrics: ?platform.FontMetrics = null,
     document: ?*runtime.Instance = null,
     document_generation: u64 = 0,
     /// The realm it is fetched for: the document's, or a worker's.
@@ -361,6 +382,7 @@ pub const ResourceEntry = struct {
     fn attach(self: *ResourceEntry, client: *FaceLoad) Allocator.Error!void {
         std.debug.assert(client.resource == null);
         if (self.status != .pending) {
+            client.metrics = self.metrics;
             client.queue(if (self.validation == .valid) .success else .next_source);
             return;
         }
@@ -436,7 +458,7 @@ pub const ResourceEntry = struct {
         // rejection: browsers do not perform the draft's preflight skip.
         var source = @import("api_parser").parseURL(self.allocator, self.key.url, null) catch return self.complete(.invalid);
         defer source.deinit();
-        self.complete(validateFontData(self.allocator, body.getBytes(), source.fragment() orelse "") catch .invalid);
+        self.complete(readFontData(self.allocator, body.getBytes(), source.fragment() orelse "", &self.metrics) catch .invalid);
     }
 
     fn complete(self: *ResourceEntry, validation: FontValidation) void {
@@ -450,6 +472,7 @@ pub const ResourceEntry = struct {
             client.resource = null;
             // Font Loading 3 §2.2: each face gets its own normal outcome
             // task, including a cache hit; no inline promise settlement.
+            client.metrics = self.metrics;
             client.queue(if (validation == .valid) .success else .next_source);
             client.release();
         }
@@ -573,6 +596,8 @@ const FaceLoad = struct {
     sources: ?Sources,
     next_source: usize = 0,
     bytes: ?[]u8,
+    /// What the font says of itself, once it is there.
+    metrics: ?platform.FontMetrics = null,
     resource: ?*ResourceEntry = null,
     /// The fetch of the source under way, in a worker (`ResourceEntry.sole`).
     own: ?*ResourceEntry = null,
@@ -691,13 +716,13 @@ const FaceLoad = struct {
                 face.notifySets();
                 // Loading3 §2.1 step 3: buffer fonts have no URL fragment;
                 // outcome tasks and their existing error names are unchanged.
-                const validation = validateFontData(self.allocator, self.bytes orelse &.{}, "") catch .invalid;
+                const validation = readFontData(self.allocator, self.bytes orelse &.{}, "", &self.metrics) catch .invalid;
                 self.queue(if (validation == .valid) .success else .failure);
             },
             .next_source => self.tryNext(),
             .success, .failure => {
                 defer self.finishPending();
-                if (self.action == .failure) face.reject(if (face.binary) .syntax else .network) catch {} else face.succeed() catch {};
+                if (self.action == .failure) face.reject(if (face.binary) .syntax else .network) catch {} else face.succeed(self.metrics) catch {};
             },
         }
     }
@@ -2782,6 +2807,30 @@ pub const Set = struct {
         kept.destroy(self.allocator);
     }
 
+    /// What the first face of the family `name` that is there says of itself, for `request`, and how large it is drawn; null where no face of
+    /// that name is loaded that has a space (CSS Fonts 4 5.1, "first available font").
+    pub fn figuresOf(self: *Set, name: []const u8, request: MatchRequest) Allocator.Error!?struct { metrics: platform.FontMetrics, scale: f64 } {
+        if (self.members.items.len == 0) return null;
+        const described = try self.takeDescribed();
+        defer self.giveDescribed(described);
+        const at = Described.indexIn(described.families, name) orelse return null;
+        for (described.choose(&described.families[at], request)) |place| {
+            if (!textIntersects(described.faces[place].ranges, " ")) continue;
+            const face = described.faceAt(place) orelse continue;
+            // CSS Fonts 5 4.2.
+            var stream = Stream.init(face.getDescriptor("size-adjust"));
+            const drawn = stream.next();
+            return .{ .metrics = face.metrics orelse continue, .scale = if (drawn.token_type == .percentage) (drawn.numeric_value orelse 100) / 100 else 1 };
+        }
+        return null;
+    }
+
+    /// One of the fonts is there that was not, or the other way round.
+    fn figuresMoved(self: *Set) void {
+        if (self.retired) return;
+        @import("font_figures.zig").moved(self.liveDocument() orelse return);
+    }
+
     /// The members whose family, axes and ranges the shorthand `font` and `text` ask for, in the order of `matchFontForText`;
     /// null for a `font` that is none. The caller frees them.
     fn membersFor(self: *Set, font: []const u8, text: []const u8) Allocator.Error!?[]InstanceLink {
@@ -2980,6 +3029,7 @@ pub const Set = struct {
         // (One that was asked for, or that a script had the bytes of, no text asks for.)
         if (face.status == .unloaded and !face.binary) self.othersMayBeNeeded(face);
         self.facesChanged();
+        if (face.metrics != null) self.figuresMoved();
     }
     fn endMember(self: *Set, member: Member) void {
         self.forgetDescribed();
@@ -2989,6 +3039,7 @@ pub const Set = struct {
                 _ = face.memberships.orderedRemove(index);
                 break;
             };
+            if (face.metrics != null) self.figuresMoved();
         };
         if (self.ownerLive()) {
             var slot_buffer: [64]u8 = undefined;

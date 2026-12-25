@@ -123,6 +123,7 @@ const hooks = @import("hooks.zig");
 const sheet_mod = @import("sheet.zig");
 const painted = @import("painted.zig");
 const engine_mod = @import("engine.zig");
+const generated_text = @import("generated_text.zig");
 const layout_source = @import("../layout_source.zig");
 
 /// How often a change asked the invalidation about a name or a value as text: an element's or an attribute's name compared,
@@ -2199,6 +2200,26 @@ pub fn containerSized(allocator: std.mem.Allocator, container: *NodeBase, docume
     return any;
 }
 
+/// A font of `document` is there that was not, or the other way round: each style that has a length made of a font's figures is stale, and no
+/// other (font_figures.zig). Whether there was any.
+pub fn fontFiguresMoved(document: *NodeBase) bool {
+    const laid_out = if (document.registeredInstance()) |instance| refcount.layoutWatched(instance) else false;
+    var any = false;
+    var walk = @import("../tree_helpers.zig").ShadowIncludingWalk.init(document);
+    while (walk.next()) |node| {
+        if (node.node_type != NodeBase.ELEMENT_NODE) continue;
+        const state = styleOf(node) orelse continue;
+        const asked = (if (state.cached) |cached| cached.deps.font_figures else false) or for (state.pseudo.items) |p| {
+            if (p.cached.deps.font_figures) break true;
+        } else false;
+        if (!asked) continue;
+        any = true;
+        if (laid_out) layoutHears(node, document);
+        _ = invalidateState(node, state, true, null);
+    }
+    return any;
+}
+
 /// `node`'s style state if one was made for it, which the node says itself
 /// first (NodeBase.ChildFacts.styled): most elements of a page that script
 /// changes have none.
@@ -2303,6 +2324,11 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
     // A document whose style was never read has none cached: the move
     // costs nothing.
     if (!engine.hasActiveSheets()) return true;
+    // Quotation marks are a language's (`quotes: auto`), and are written in boxes; and so are the places where a line of its text may end.
+    if (reads.pseudo.lang and old != new) {
+        if (generated_text.languageMoved(engine)) layout_source.changedIn(document_base, element, .style);
+        if (engine.rare) |rare| if (rare.language_laid_out) layout_source.languageMoved(document_base, node);
+    }
     // A change made while a style of the document resolves (an animated
     // attribute) is not modelled: Blink skips invalidation in style recalc
     // (StyleEngine::ShouldSkipInvalidationFor).

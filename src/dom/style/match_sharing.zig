@@ -152,8 +152,9 @@ pub const HintKinds = packed struct(u8) {
     background: bool = false,
     font: bool = false,
     dimension: bool = false,
+    list: bool = false,
     svg: bool = false,
-    _: u4 = 0,
+    _: u3 = 0,
 
     pub fn any(self: HintKinds) bool {
         return self != HintKinds{};

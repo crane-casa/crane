@@ -11,6 +11,26 @@ pub const State = interfaces.Permissions.State;
 pub const InternalState = struct {};
 pub const ImplError = error{ NotImplemented, InvalidStateError, TypeError, OutOfMemory };
 
+pub fn installHooks() void {
+    dom.local_network.install(&reachesLocalNetwork);
+}
+
+/// dom.local_network: whether `global`'s settings object has one of the two
+/// permissions of Local Network Access. Its state is the Browser's word for
+/// its permission key; with none it is "prompt", and nobody is asked.
+fn reachesLocalNetwork(global: *runtime.Instance, permission: dom.local_network.Permission) error{OutOfMemory}!bool {
+    const scope = global.ctx.browserScope() orelse return false;
+    const store = scope.existing(permissions.BrowserStore) orelse return false;
+    const settings = dom.global_settings.of(global) orelse return false;
+    const descriptor: permissions.PermissionDescriptor = .simple(switch (permission) {
+        .local_network => .local_network,
+        .loopback_network => .loopback_network,
+    });
+    const key = (try permissionKey(global.ctx, global, settings, descriptor)) orelse return false;
+    defer global.ctx.allocator.free(key);
+    return store.get(key, descriptor) == .granted;
+}
+
 // These legacy members remain in the pinned IDL; they are not Permissions
 // query algorithms and do not fabricate grants or revoke a Browser's state.
 pub fn call_revoke(instance: *runtime.Instance, permissionDesc: runtime.JSValue) anyerror!runtime.JSValue {

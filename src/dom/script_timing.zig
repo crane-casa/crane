@@ -217,7 +217,7 @@ pub fn createScriptEntryPoint(settings: runtime.Context, invoker_type: InvokerTy
     // 11. Set scriptTimingInfo's window to settings (its global).
     pending.info.window = same_object.Link.to(window);
     // 12. Accumulate style and layout time given frameTimingInfo.
-    accumulateStyleAndLayoutTime(found.state.allocator, info, now);
+    accumulateStyleAndLayoutTime(found.state, info, now);
     // 13. Push "script" onto frameTimingInfo's style and layout stack.
     info.style_and_layout_stack.append(found.state.allocator, .script) catch {
         pending.info.deinit(found.state.allocator);
@@ -585,7 +585,7 @@ fn finishThePendingScript(found: frame_timing.Relevant, now: i64) void {
     // 2. Let scriptTimingInfo be frameTimingInfo's pending script.
     var pending = info.pending_script.?;
     // 3. Accumulate style and layout time given frameTimingInfo.
-    accumulateStyleAndLayoutTime(allocator, info, now);
+    accumulateStyleAndLayoutTime(found.state, info, now);
     // 4-5. Let popped be the result of popping from the style and layout
     //      stack; assert: popped is "script" - any style recalculation or
     //      layout the script forced has ended (every begin is matched by its
@@ -598,6 +598,7 @@ fn finishThePendingScript(found: frame_timing.Relevant, now: i64) void {
     info.pending_script = null;
     // 8. Set scriptTimingInfo's end time to endTime.
     pending.info.end_ns = now;
+    found.state.totals.add(.script, now - pending.info.start_ns - pending.forced_style_ns - pending.forced_layout_ns);
     pending.info.forced_style_duration_ms = frame_timing.msOf(pending.forced_style_ns);
     pending.info.forced_layout_duration_ms = frame_timing.msOf(pending.forced_layout_ns);
     // 9. If the duration between its start and end time is equal or greater
@@ -656,9 +657,10 @@ pub fn beginStyleOrLayoutWork(document: *Instance, kind: frame_timing.StyleOrLay
     const found = frame_timing.relevantFrameTimingInfo(document) orelse return null;
     const info = found.info();
     // 3. Accumulate style and layout time given timingInfo.
-    accumulateStyleAndLayoutTime(found.state.allocator, info, found.state.nowNs());
+    accumulateStyleAndLayoutTime(found.state, info, found.state.nowNs());
     // 4. Push type onto timingInfo's style and layout stack.
     info.style_and_layout_stack.append(found.state.allocator, stackItem(kind)) catch return null;
+    found.state.totals.count(kind);
     return .{ .root = same_object.Link.to(found.root), .kind = kind };
 }
 
@@ -681,12 +683,13 @@ pub fn beginForcedStyleRecalculation(document: *Instance) ?StyleWork {
 pub fn beginLayoutAfterStyle(document: *Instance, style: ?StyleWork) ?StyleWork {
     const found = (if (style) |work| frame_timing.currentFrameTimingInfoOf(work.root) else frame_timing.relevantFrameTimingInfo(document)) orelse return null;
     const info = found.info();
-    accumulateStyleAndLayoutTime(found.state.allocator, info, found.state.nowNs());
+    accumulateStyleAndLayoutTime(found.state, info, found.state.nowNs());
     if (style != null) {
         const popped = info.style_and_layout_stack.pop();
         invariant.assert(popped != null and popped.? == .style, @src());
     }
     info.style_and_layout_stack.append(found.state.allocator, .layout) catch return null;
+    found.state.totals.count(.layout);
     return .{ .root = same_object.Link.to(found.root), .kind = .layout };
 }
 
@@ -703,7 +706,7 @@ pub fn endStyleOrLayoutWork(work: ?StyleWork) void {
     const found = frame_timing.currentFrameTimingInfoOf(w.root) orelse return;
     const info = found.info();
     // 3. Accumulate style and layout time given timingInfo.
-    accumulateStyleAndLayoutTime(found.state.allocator, info, found.state.nowNs());
+    accumulateStyleAndLayoutTime(found.state, info, found.state.nowNs());
     // 4-5. Pop from the stack; assert: what it pops is `kind`.
     const popped = info.style_and_layout_stack.pop();
     invariant.assert(popped != null and popped.? == stackItem(w.kind), @src());
@@ -716,7 +719,7 @@ fn stackItem(kind: frame_timing.StyleOrLayoutKind) frame_timing.StackItem {
     };
 }
 
-fn accumulateStyleAndLayoutTime(allocator: Allocator, info: *FrameTimingInfo, now: i64) void {
+fn accumulateStyleAndLayoutTime(state: *frame_timing.State, info: *FrameTimingInfo, now: i64) void {
     // 2. If timingInfo's style and layout stack is not empty:
     if (info.style_and_layout_stack.getLastOrNull()) |top| {
         // 1. Let type be the result of peeking into the stack.
@@ -731,6 +734,7 @@ fn accumulateStyleAndLayoutTime(allocator: Allocator, info: *FrameTimingInfo, no
                 //    duration between the change time and now, both coarsened.
                 const start_ns = info.coarse(info.style_and_layout_stack_change_ns);
                 const end_ns = info.coarse(now);
+                state.totals.add(if (top == .style) .style else .layout, now - info.style_and_layout_stack_change_ns);
                 if (script) |s| {
                     // 4-5. Forced by the pending script.
                     const duration = @max(0, end_ns - start_ns);
@@ -742,7 +746,7 @@ fn accumulateStyleAndLayoutTime(allocator: Allocator, info: *FrameTimingInfo, no
                 } else {
                     // 6. A style and layout period, for "record rendering
                     //    time" to count when part of the rendering update.
-                    info.periods.append(allocator, .{
+                    info.periods.append(state.allocator, .{
                         .kind = if (top == .style) .style else .layout,
                         .start_ns = start_ns,
                         .end_ns = end_ns,

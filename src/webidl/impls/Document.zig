@@ -411,6 +411,7 @@ pub fn installHooks() void {
         .abort_for_navigation = &lifecycleAbortForNavigation,
         .end_load = &lifecycleEndLoad,
         .stop_load = &lifecycleStopLoad,
+        .ended_load_is_over = &lifecycleEndedLoadIsOver,
         .propagate_abort = &lifecyclePropagateAbort,
         .destroy = &lifecycleDestroy,
         .is_destroyed = &lifecycleIsDestroyed,
@@ -1504,13 +1505,23 @@ fn cookieTarget(document: *runtime.Instance) !?CookieTarget {
         allocator.free(url);
         return null;
     };
-    const same_site = try siteForCookiesIsSameSite(window);
-    return .{ .jar = jar, .url = url, .parts = parts, .same_site = same_site, .partition = try @import("dom").global_settings.cookiePartitionOf(window), .allocator = allocator };
+    // Both are in the window's key for non-storage purposes. A window with none
+    // is answered cross-site: the answer that shares less.
+    const global_settings = @import("dom").global_settings;
+    const key = try global_settings.storageKeyForNonStoragePurposesOf(window);
+    return .{
+        .jar = jar,
+        .url = url,
+        .parts = parts,
+        .same_site = if (key) |its| siteForCookiesIsSameSite(its) else false,
+        .partition = if (key) |its| global_settings.cookiePartitionOfKey(its) else null,
+        .allocator = allocator,
+    };
 }
 
 /// RFC 6265bis 5.2.1, as its "non-HTTP" API steps use it (5.7 step 18.1,
-/// 5.8.2): whether the "site for cookies" of `window`'s document is same-site
-/// with the top-level origin. Steps 3-5 walk the active documents of the
+/// 5.8.2): whether the "site for cookies" of a document, whose window's key is
+/// `key`, is same-site with the top-level origin. Steps 3-5 walk the active documents of the
 /// document's inclusive ancestor navigables and answer an opaque origin -
 /// cross-site - at the first whose origin is not same-site with the
 /// top-level origin. "Same site" is an equivalence, so that is exactly HTML's
@@ -1524,10 +1535,8 @@ fn cookieTarget(document: *runtime.Instance) !?CookieTarget {
 /// is opaque is a SecurityError before the jar (`cookieTarget`). Chrome
 /// computes the frame's SiteForCookies the same way
 /// (content/browser/renderer_host/render_frame_host_impl.cc
-/// ComputeSiteForCookies). A window with no key is answered cross-site: the
-/// answer that shares less.
-fn siteForCookiesIsSameSite(window: *runtime.Instance) error{OutOfMemory}!bool {
-    const key = (try @import("dom").global_settings.storageKeyForNonStoragePurposesOf(window)) orelse return false;
+/// ComputeSiteForCookies).
+fn siteForCookiesIsSameSite(key: @import("storage").StorageKey) bool {
     return !key.has_cross_site_ancestor;
 }
 
@@ -2865,14 +2874,15 @@ pub fn call_exitPictureInPicture(_: *runtime.Instance) anyerror!runtime.JSValue 
 /// a target for hit testing at coordinates x,y ..., return the associated
 /// element. 3. If the document has a root element, return the root element.
 /// 4. Return null." Steps 1-3 are the renderer's hit test (html.layout_reads
-/// .hitTest: its answers end with the root element), retargeted against
-/// this document, as Blink's TreeScope::HitTestPoint retargets: a hit in a
-/// shadow tree answers its host. With no renderer there is no viewport to
-/// hit test in, and every point answers null.
+/// .hitTestOf: its answers end with the root element; a text answers the
+/// element that it is a child of), retargeted against this document, as
+/// Blink's TreeScope::HitTestPoint retargets: a hit in a shadow tree answers
+/// its host. With no renderer there is no viewport to hit test in, and every
+/// point answers null.
 /// Spec: https://drafts.csswg.org/cssom-view/#dom-document-elementfrompoint
 pub fn call_elementFromPoint(instance: *runtime.Instance, x: f64, y: f64) anyerror!?*runtime.Instance {
     const allocator = instance.ctx.allocator;
-    const hits = try @import("html").layout_reads.hitTest(instance, x, y, allocator);
+    const hits = try @import("html").layout_reads.hitTestOf(instance, x, y, .pointer, .child_of, allocator);
     defer allocator.free(hits);
     if (hits.len == 0) return null;
     return @import("dom").retarget.retargetAgainst(hits[0], instance);
@@ -3721,12 +3731,12 @@ pub fn call_getElementsByTagNameNS(instance: *runtime.Instance, namespace: ?runt
 /// associated element to sequence. 4. If the document has a root element,
 /// and the last item in sequence is not the root element, append the root
 /// element to sequence. 5. Return sequence." Steps 2-4 are the renderer's
-/// (html.layout_reads.hitTest), each element retargeted against this
+/// (html.layout_reads.hitTestOf), each element retargeted against this
 /// document and kept once. Empty with no renderer.
 /// Spec: https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint
 pub fn call_elementsFromPoint(instance: *runtime.Instance, x: f64, y: f64) anyerror!runtime.JSValue {
     const allocator = instance.ctx.allocator;
-    const hits = try @import("html").layout_reads.hitTest(instance, x, y, allocator);
+    const hits = try @import("html").layout_reads.hitTestOf(instance, x, y, .pointer, .child_of, allocator);
     defer allocator.free(hits);
     var count: usize = 0;
     for (hits) |hit| {
@@ -4645,9 +4655,9 @@ fn lifecycleParsingStopped(document: *runtime.Instance) void {
     };
 }
 
-/// HTML XML parsing uses the same end steps (§14.2, §13.2.7). Until the
-/// navigation XML parser exists, its received empty document still needs
-/// readiness, queued lifecycle events, and ready-for-post-load state.
+/// HTML XML parsing uses the same end steps (§14.2, §13.2.7). A document that
+/// never had a parser still needs readiness, queued lifecycle events, and
+/// ready-for-post-load state.
 fn lifecycleFinishWithoutParser(document: *runtime.Instance) void {
     const internal = getInternal(document) orelse return;
     if (internal.active_parser != null or internal.ready_state != ._loading_) return;
@@ -4768,6 +4778,20 @@ fn lifecycleStopLoad(document: *runtime.Instance) void {
     @import("dom").content_navigables.loadStopped(document);
     if (runtime.SlabAllocator.generationOf(document) != generation) return;
     @import("dom").content_navigables.loadDelayMayHaveEnded(document);
+}
+
+/// dom.document_lifecycle: the navigation whose start ended `document`'s load
+/// (`lifecycleEndLoad`) made no document - a download, a 204 - and this one
+/// stays. Its load is over as a stopped one is: it fires no load of its own,
+/// and its container's document waits for it no more. So it is in Chrome 160,
+/// where such a page never fires load and the page around its frame does
+/// (Blink's FrameLoader::DidFinishNavigation has the parent check whether it
+/// is complete). Nothing for a document whose load no navigation has ended: a
+/// frame that the page has made since.
+fn lifecycleEndedLoadIsOver(document: *runtime.Instance) void {
+    const internal = getInternal(document) orelse return;
+    // Ended in its parse, which "abort a parser" leaves complete, or after it.
+    if (internal.active_parser_was_aborted or internal.load_aborted) lifecycleStopLoad(document);
 }
 
 /// Only fetch-owner policy distinguishes provisional navigation here;
@@ -4964,7 +4988,7 @@ fn lifecycleFinishLoading(document: *runtime.Instance) void {
     // before DOMContentLoaded, as WebKit (FrameLoader::finishedParsing ->
     // scrollToFragment) and Blink (FragmentAnchor, from
     // Document::FinishedParsing) do - :target then holds in load listeners.
-    @import("dom").fragment_scroll.scrollToTheFragment(document);
+    @import("dom").fragment_scroll.begin(document);
     // Step 6, synchronously: DOMContentLoaded fires now, in the task in which
     // the parser stopped, and not in a task of its own.
     //
@@ -6536,8 +6560,10 @@ fn completeLoading(document: *runtime.Instance) void {
     reportLifecycle(document, window, .load);
     // "Restore persisted state" step 2 at the latest: right after the
     // window's load event, before pageshow (Blink
-    // LocalDOMWindow::DispatchLoadAndPageshowEvents -> RestoreImmediately).
+    // LocalDOMWindow::DispatchLoadAndPageshowEvents -> RestoreImmediately). And
+    // step 1, where a script has scrolled since.
     @import("html").forms.form_state.restoreAll(document);
+    @import("dom").fragment_scroll.settled(document);
     const internal = getInternal(document) orelse return;
     // The window's load listeners ran script: a document they took out of
     // its navigable (they removed its frame) finishes nothing more.
@@ -7137,6 +7163,9 @@ pub fn isScriptingEnabled(instance: *runtime.Instance) bool {
     // back/forward cache still has its browsing context; this does not
     // disable it merely because it is inactive.
     if ((get_defaultView(instance) catch null) == null) return false;
+    // "The user has not disabled scripting for settings at this time": a client of the
+    // tab has (html.emulated_scripting).
+    if (runtime.TabScope.scriptingDisabled(instance.ctx)) return false;
     return internal.scripting_enabled and !internal.active_sandboxing_flags.scripts;
 }
 

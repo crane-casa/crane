@@ -67,6 +67,7 @@ const log = std.log.scoped(.network_context);
 const backend = @import("backend.zig");
 const auth = @import("auth_entries.zig");
 const proxy_rules = @import("proxy_rules.zig");
+const address_space = @import("address_space.zig");
 const platform = @import("platform");
 const user_agent = @import("../internal/user_agent.zig");
 const Share = @import("kit_curl_share").Share;
@@ -160,6 +161,10 @@ pub const NetworkContext = struct {
     /// 0) - every request bypasses it.
     http_cache: ?*HttpCache = null,
     auth_entries: auth.AuthEntries,
+    /// What `configure` was told of the local network, fixed after it, so read
+    /// on any thread without a lock. OWNED.
+    local_network: LocalNetworkPolicy = .permission,
+    address_overrides: []const address_space.Override = &.{},
     /// What clears the Browser's site data for a response's
     /// `Clear-Site-Data` header (Clear Site Data 4.2; Chromium's
     /// NetworkContextClient::OnClearSiteData): set by the Browser before any
@@ -327,6 +332,19 @@ pub const NetworkContext = struct {
         accept_insecure_certs: bool = false,
         /// The HTTP cache's caps; a max_bytes of 0 makes none.
         http_cache: HttpCacheConfig = .{},
+        /// Whether a public page needs a permission to reach the local
+        /// network and this machine (Local Network Access).
+        local_network: LocalNetworkPolicy = .permission,
+        /// An operator's words on the IP address spaces of addresses, a list
+        /// that address_space.Override.valid takes. Copied.
+        address_space_overrides: []const u8 = "",
+    };
+
+    pub const LocalNetworkPolicy = enum {
+        /// As the specification and the browsers have it.
+        permission,
+        /// Any page may, as before there was a specification.
+        allow,
     };
 
     /// Chrome's proxy rules (proxy_rules.zig), for a `rules` configuration.
@@ -425,6 +443,8 @@ pub const NetworkContext = struct {
         if (self.user_agent) |value| self.allocator.free(value);
         self.user_agent = null;
         self.freeProxy();
+        self.allocator.free(self.address_overrides);
+        self.address_overrides = &.{};
     }
 
     fn freeProxy(self: *NetworkContext) void {
@@ -488,6 +508,13 @@ pub const NetworkContext = struct {
             self.tls.verify_peer = false;
             self.tls.verify_host = false;
         }
+        self.local_network = options.local_network;
+        const address_overrides = address_space.Override.parseList(self.allocator, options.address_space_overrides) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidAddressSpaceOverrides => invariant.fail(@src(), "a Browser was made with address space overrides that are none"),
+        };
+        self.allocator.free(self.address_overrides);
+        self.address_overrides = address_overrides;
         // The HTTP cache, once, before any request.
         if (self.http_cache == null and options.http_cache.max_bytes > 0) {
             self.http_cache = try HttpCache.create(self.allocator, options.http_cache);
@@ -545,6 +572,10 @@ pub const NetworkContext = struct {
         if (!optionalEql(self.user_agent, options.user_agent)) return false;
         if (self.shared_insecure_certs != options.accept_insecure_certs) return false;
         if (!std.meta.eql(self.shared_http_cache, options.http_cache)) return false;
+        if (self.local_network != options.local_network) return false;
+        var each = address_space.Override.each(options.address_space_overrides);
+        for (self.address_overrides) |own| if (!std.meta.eql(own, (each.next() catch return false) orelse return false)) return false;
+        if ((each.next() catch return false) != null) return false;
         return proxyEql(self.proxy, options.proxy);
     }
 

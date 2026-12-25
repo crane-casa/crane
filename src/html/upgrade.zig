@@ -52,6 +52,9 @@ pub fn upgradeElement(element: *runtime.Instance, definition: *ce.Definition) !?
     // Steps 1–3: set failed before anything can reenter this algorithm.
     const data = ce.get(element) orelse return null;
     if (data.state != .undefined and data.state != .uncustomized) return null;
+    // A client has switched the page's scripts off, its classes too
+    // (html.emulated_scripting): the element stays as it is.
+    if (runtime.TabScope.scriptingDisabled(element.ctx)) return null;
     const held_definition = definition.retain();
     defer held_definition.deinit();
     // The element is held across its construction, while the definition's

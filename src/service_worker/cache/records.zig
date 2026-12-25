@@ -123,8 +123,11 @@ pub const StoredResponse = struct {
 pub const Entry = struct {
     request: StoredRequest,
     response: StoredResponse,
+    /// The name of the cache that it was found in, where that is known. OWNED.
+    cache_name: []u8 = &.{},
 
     pub fn deinit(self: *Entry, allocator: Allocator) void {
+        allocator.free(self.cache_name);
         self.request.deinit(allocator);
         self.response.deinit(allocator);
     }

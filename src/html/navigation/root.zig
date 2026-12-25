@@ -41,6 +41,7 @@ pub const observer = @import("observer.zig");
 pub const document_start = @import("document_start.zig");
 pub const user_prompts = @import("user_prompts.zig");
 pub const window_open = @import("window_open.zig");
+pub const download_events = @import("download_events.zig");
 pub const file_chooser = @import("file_chooser.zig");
 /// A frame's network idleness (Blink's IdlenessDetector).
 pub const idleness = @import("idleness.zig");

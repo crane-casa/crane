@@ -225,6 +225,11 @@ pub const Navigables = struct {
     /// Page.windowOpen). One slot, which the Browser sets to its own
     /// dispatcher.
     window_open: ?@import("../navigation/window_open.zig").Hook = null,
+    /// The Browser's download hook (navigation/download_events.zig): told as a
+    /// download begins, comes and ends (CDP's Browser.downloadWillBegin and
+    /// downloadProgress). One slot, which the Browser sets to its own
+    /// dispatcher.
+    downloads: ?@import("../navigation/download_events.zig").Hook = null,
     /// The Browser's file chooser hook (navigation/file_chooser.zig): told as
     /// an `<input type="file">` opens a file chooser (CDP's
     /// Page.setInterceptFileChooserDialog / Page.fileChooserOpened).

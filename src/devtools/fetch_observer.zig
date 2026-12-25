@@ -150,6 +150,8 @@ pub const State = struct {
     /// handlers whether to proxy it (devtools_instrumentation.cc
     /// WillCreateURLLoaderFactoryParams). Gone with its navigable.
     clocks: std.AutoHashMapUnmanaged(u64, u64) = .empty,
+    /// The tab of each WebSocket that is open, by its id, which is a request's.
+    web_sockets: std.AutoArrayHashMapUnmanaged(u64, u64) = .empty,
     /// Each map's tombstones, bounded: their keys - navigations, requests,
     /// frames - come and go for as long as the remote end is on the Browser
     /// (infra.tombstones.TombstoneGuard; tools/lint_tombstones.zig).
@@ -159,6 +161,7 @@ pub const State = struct {
 
     pub fn deinit(self: *State, allocator: Allocator) void {
         self.clocks.deinit(allocator);
+        self.web_sockets.deinit(allocator);
         self.navigations.deinit(allocator);
         var it = self.requests.valueIterator();
         while (it.next()) |r| r.deinit(allocator);
@@ -202,7 +205,9 @@ pub fn observerFor(side: *BrowserSide) observer.Observer {
         .intercept_auth = fetch_interception.interceptAuth,
         .interception_dropped = fetch_interception.interceptionDropped,
         .bypass_cache = bypassCache,
+        .bypass_service_worker = bypassServiceWorker,
         .refuses_request = refusesRequest,
+        .web_socket = webSocket,
     };
 }
 
@@ -316,6 +321,23 @@ pub fn attribute(side: *BrowserSide, request: *const InternalRequest) ?Attributi
     return .{ .tab = bc.getTop().id, .frame = bc.id, .loader = loader, .document = frames.documentOf(bc) };
 }
 
+/// Whom the request of a hyperlink's download is for (html.downloads), which has no Window,
+/// for it goes on when its page has gone: its tab, by its main frame. Fetch's sessions on
+/// the tab hold it, as in Chrome 160, where a client answers one in the server's place
+/// (Fetch.fulfillRequest) and no Network event tells of it
+/// (wpt-results/lanes/cmds1/evidence/downloads/downloads2-chrome160.txt,
+/// downloads3-chrome160.txt).
+pub fn downloadOf(side: *BrowserSide, request: *const InternalRequest) ?Attribution {
+    if (request.initiator != .download) return null;
+    const tab = switch (request.traversable_for_user_prompts) {
+        .traversable => |traversable| traversable.tab,
+        else => return null,
+    };
+    const navigables = dom.browser_state.existingNavigablesIn(side.browser.?.scope) orelse return null;
+    const bc = navigables.byId(tab) orelse return null;
+    return .{ .tab = tab, .frame = tab, .loader = if (frames.of(side.browser.?)) |f| f.loaderOf(bc) else 0, .document = null };
+}
+
 /// Whom `request` is for, as `willSendRequest` attributed it - the one
 /// observer call that reads its client's Window, while the Window stands
 /// (bypass_cache too, just before it). Every later call reads what it kept:
@@ -328,6 +350,8 @@ pub fn attribute(side: *BrowserSide, request: *const InternalRequest) ?Attributi
 /// has nothing kept: a navigation's is looked up again by its navigation id,
 /// which reads no Window; any other is no request of a page's.
 pub fn attributed(side: *BrowserSide, request: *const InternalRequest) ?Attribution {
+    // Fetch's sessions alone hear of a hyperlink's download (`downloadOf`).
+    if (request.initiator == .download) return null;
     if (side.fetch_state.requests.getPtr(request.request_id)) |info| {
         return .{ .tab = info.who.tab, .frame = info.who.frame, .loader = info.who.loader, .document = null };
     }
@@ -431,7 +455,7 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
         state.next_request += 1;
         break :blk n | counter_bit;
     };
-    const who = attribute(side, request) orelse return id;
+    const who = attribute(side, request) orelse downloadOf(side, request) orelse return id;
     state.requests_guard.beforeInsert(&state.requests);
     const entry = state.requests.getOrPut(side.allocator, id) catch return id;
     if (!entry.found_existing) {
@@ -451,6 +475,7 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
     info.extra_info = false;
     info.response_seen = false;
     info.pending_data = 0;
+    if (request.initiator == .download) return id;
 
     var buffer: [16]*PageSession = undefined;
     const sessions = sessionsWith(side, who.tab, "Network", &buffer);
@@ -559,7 +584,7 @@ fn responseHeadReceived(context: *anyopaque, request: *const InternalRequest, ne
             .requestId = requestIdText(s, request.request_id, &id_buffer),
             .blockedCookies = &.{},
             .headers = .{ .object = headers },
-            .resourceIPAddressSpace = addressSpaceOf(network_response.remote_ip),
+            .resourceIPAddressSpace = addressSpaceOf(network_response.address_space),
             .statusCode = network_response.status,
         });
     }
@@ -581,7 +606,7 @@ fn responseReceived(context: *anyopaque, request: *const InternalRequest, respon
     const sessions = sessionsWith(side, who.tab, "Network", &buffer);
     if (info) |i| i.response_seen = true;
     if (sessions.len == 0) return;
-    var head = Head.of(side.allocator, response) catch return;
+    var head = Head.answering(side.allocator, request, response) catch return;
     defer head.deinit(side.allocator);
     var id_buffer: [48]u8 = undefined;
     var loader_buffer: [32]u8 = undefined;
@@ -633,7 +658,7 @@ fn dataReceived(context: *anyopaque, request: *const InternalRequest, bytes: []c
 
 fn loadingFinished(context: *anyopaque, request: *const InternalRequest, encoded_length: u64) void {
     const side = sideOf(context) orelse return;
-    const who = attributed(side, request) orelse return;
+    const who = attributed(side, request) orelse return endRequest(side, request.request_id);
     endRequest(side, request.request_id);
     var buffer: [16]*PageSession = undefined;
     var id_buffer: [48]u8 = undefined;
@@ -689,6 +714,23 @@ fn bypassCache(context: *anyopaque, request: *const InternalRequest) CacheBypass
     return .none;
 }
 
+/// Network.setBypassServiceWorker: a request of a tab one of whose sessions
+/// asked for it goes to the network, a navigation's and a frame's too, whose
+/// documents have no controller then (Chrome's NetworkHandler::ApplyOverrides
+/// and Blink's InspectorNetworkAgent::PrepareRequest).
+fn bypassServiceWorker(context: *anyopaque, request: *const InternalRequest) bool {
+    const side = sideOf(context) orelse return false;
+    const tab = if (attribute(side, request)) |who| who.tab else switch (request.traversable_for_user_prompts) {
+        // A worker's script, which its thread fetches.
+        .traversable => |traversable| traversable.tab,
+        else => return false,
+    };
+    for (side.sessions.items) |s| {
+        if (s.tab == tab and s.states.Network.enabled and s.states.Network.bypass_service_worker) return true;
+    }
+    return false;
+}
+
 /// Network.setBlockedURLs: whether a session of the request's tab with
 /// Network enabled refuses its URL. Never a navigation's, a frame's neither:
 /// Chrome's browser process makes those, and asks no page session's list
@@ -720,10 +762,29 @@ test "hostOf is a URL's host and port" {
     try std.testing.expect(hostOf("about:blank") == null);
 }
 
-test "addressSpaceOf: loopback, private ranges, public" {
-    try std.testing.expectEqual(N.IPAddressSpace.Loopback, addressSpaceOf("127.0.0.1"));
-    try std.testing.expectEqual(N.IPAddressSpace.Local, addressSpaceOf("192.168.1.2"));
-    try std.testing.expectEqual(N.IPAddressSpace.Local, addressSpaceOf("172.20.0.1"));
-    try std.testing.expectEqual(N.IPAddressSpace.Public, addressSpaceOf("172.32.0.1"));
+test "addressSpaceOf: loopback, the local network, public, and nobody knows" {
+    try std.testing.expectEqual(N.IPAddressSpace.Loopback, addressSpaceOf(.loopback));
+    try std.testing.expectEqual(N.IPAddressSpace.Local, addressSpaceOf(.local));
+    try std.testing.expectEqual(N.IPAddressSpace.Public, addressSpaceOf(.public));
     try std.testing.expectEqual(N.IPAddressSpace.Unknown, addressSpaceOf(null));
+}
+
+/// Of a WebSocket that the Window `global` made (websocket_events.zig). Whose it is, is asked once, while the Window stands: its
+/// end may come after that has gone.
+fn webSocket(context: *anyopaque, id: u64, global: *anyopaque, event: observer.WebSocketEvent) u64 {
+    const side = sideOf(context) orelse return id;
+    const state = &side.fetch_state;
+    var named = id;
+    if (id == 0) {
+        const bc = dom.browser_state.browsingContextOf(@ptrCast(@alignCast(global))) orelse return 0;
+        named = state.next_request | counter_bit;
+        state.web_sockets.put(side.allocator, named, bc.getTop().id) catch return 0;
+        state.next_request += 1;
+    }
+    const tab = state.web_sockets.get(named) orelse return named;
+    if (event == .closed) _ = state.web_sockets.swapRemove(named);
+    var buffer: [16]*PageSession = undefined;
+    var id_buffer: [48]u8 = undefined;
+    @import("websocket_events.zig").tell(side.allocator, sessionsWith(side, tab, "Network", &buffer), requestIdTextFor(side.token, named, &id_buffer), event);
+    return named;
 }
