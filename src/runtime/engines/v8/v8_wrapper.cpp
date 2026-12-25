@@ -4197,22 +4197,25 @@ static constexpr CppHeapPointerTagRange kNodeAnchorTagRange(kNodeAnchorTag, kNod
 /// What a node wrapper points at (design 4.1): a cppgc object behind the
 /// wrapper's CppHeap pointer, so V8's marker consults the host about the
 /// wrapper - the only way it can (design 2.6). It holds the node's wrapper
-/// SLOT (engine.NodeWrapperSlot: the TracedReference in the node, 8 bytes),
-/// from which the Zig side finds the node (runtime.lifetime.targetOfSlot) -
-/// so its Trace reads its slot with no call into the host, once per live
-/// anchor per major GC. With one word of its own state (its keeps, or its
-/// place among the spare anchors), after the vptr every v8::Object::Wrappable
-/// has (V8 15.7's Object::Wrap takes a Wrappable*; CraneWrappable): 24 bytes
-/// of payload, 32 with cppgc's header (13.1.203: 16 and 24, with no vptr).
+/// SLOT (engine.NodeWrapperSlot: 8 bytes of the node, the TracedReference to
+/// its wrapper, or the way to a young one: "YOUNG NODES"), from which the Zig
+/// side finds the node (runtime.lifetime.targetOfSlot) - so its Trace reads
+/// its slot with no call into the host, once per live anchor per major GC.
+/// With one word of its own state (its keeps, its place among the spare
+/// anchors, or the address of its young wrapper), after the vptr every
+/// v8::Object::Wrappable has (V8 15.7's Object::Wrap takes a Wrappable*;
+/// CraneWrappable): 24 bytes of payload, 32 with cppgc's header (13.1.203: 16
+/// and 24, with no vptr).
 ///
 /// Its wrapper's counted reference is the anchor's: taken before the anchor
 /// exists (node_wrappers.adopt, design 4.2 step 1) and released after the
 /// anchor dies (the registry's drain). `slot_` is null once its wrapper
 /// ended outside a collection - its node's teardown (v8_NodeWrapper_End) or
 /// its agent's end (v8_NodeWrappers_EndAll) - and the anchor then traces
-/// nothing and is dropped when it dies; or once a young-generation
-/// collection dropped its wrapper (NodeWrapperRootsHandler::ResetRoot), and
-/// the anchor is then the next node wrap's (SpareAnchors).
+/// nothing and is dropped when it dies. Once a young-generation collection
+/// dropped its wrapper (NodeWrapperRootsHandler::ResetRoot, "YOUNG NODES") the
+/// anchor is the next node wrap's, and `slot_` says where V8's table of
+/// pointers has it (SpareAnchors).
 /// Its destructor is the base's and does nothing (the CraneWrappable
 /// contract: a Wrappable is a NameProvider, so cppgc finalizes every anchor
 /// on the agent's thread at its sweep, and the finalizer touches no V8 API,
@@ -4233,26 +4236,44 @@ class NodeAnchor final : public CraneWrappable {
     ///    keeps trees (node tracing's JS edges are gone).
     void Trace(cppgc::Visitor* visitor) const override {
         CraneWrappable::Trace(visitor);
-        if (!slot_) return;
-        visitor->Trace(*static_cast<const TracedReference<Object>*>(slot_));
+        void* slot = liveSlot();
+        if (!slot) return;
+        visitor->Trace(*static_cast<const TracedReference<Object>*>(slot));
         IsolateData* record = collectingRecord(this);
-        if (record) traceAnchorTree(record, slot_, visitor);
+        if (record) traceAnchorTree(record, slot, visitor);
     }
     const char* GetHumanReadableName() const override { return "Crane NodeAnchor"; }
 
+    /// Its node's slot: null of one whose wrapper ended, and of a spare one. (Whoever comes to
+    /// an anchor by a wrapper reads `slot_`: a spare anchor has none.)
+    void* liveSlot() const { return reinterpret_cast<uintptr_t>(slot_) & kEntryBit ? nullptr : slot_; }
+
+    /// Whether its wrapper has no handle yet ("YOUNG NODES").
+    bool isYoung() const { return object_ & internal::kHeapObjectTag; }
+
+    /// The slot of its node, or null; or, while the anchor is spare, where V8's table of
+    /// pointers has it, which its next wrapper gets with it: that number, shifted, and
+    /// kEntryBit.
+    static constexpr uintptr_t kEntryBit = 1;
     void* slot_;
     union {
         /// While its wrapper may live, the keeps' roots on the anchor
-        /// (v8_NodeWrapper_Root/Unroot): a kept anchor's slot is
+        /// (v8_NodeWrapper_Root/Unroot), kOneRoot each: a kept anchor's slot is
         /// non-droppable, so a scavenge never drops its wrapper - ResetRoot
         /// checks it in Debug.
         uintptr_t roots_ = 0;
         /// While the anchor is spare, the next spare one (SpareAnchors).
         NodeAnchor* next_spare_;
+        /// While its wrapper is young, the wrapper, by its address, whose low bit no
+        /// other of the three has ("YOUNG NODES"): the node's slot leads here, and V8's
+        /// handles are such words.
+        internal::Address object_;
     };
+    static constexpr uintptr_t kOneRoot = 2;
 };
 
-static_assert(sizeof(NodeAnchor) == 3 * sizeof(void*), "a node anchor is the vptr, its slot, and its roots or its place among the spare: 24 bytes");
+static_assert(sizeof(NodeAnchor) == 3 * sizeof(void*), "a node anchor is the vptr, its slot, and its roots, its place among the spare or its young wrapper: 24 bytes");
+static_assert(internal::kHeapObjectTag == 1 && NodeAnchor::kOneRoot % 2 == 0, "an object's address is told from roots and from an anchor by its low bit");
 static_assert(sizeof(TracedReference<Object>) == sizeof(void*), "a node's wrapper slot holds exactly one TracedReference<Object>");
 
 /// The CppHeapPointerTags a non-node platform object's wrapper is Wrapped
@@ -4388,6 +4409,37 @@ struct CraneYoungShared {
     size_t* bytes_live;
     size_t* bytes_young;
     /// IsolateData::plain_object_wraps.
+    uint64_t* plain_wraps;
+};
+
+/// young_nodes.zig's half of "YOUNG NODES" (`Hooks`, field for field), called with the
+/// agent's registry of node wrappers.
+struct CraneYoungNodeHooks {
+    /// V8 is about to collect its young generation, and has moved nothing: each wrapper
+    /// that script has changed gets its handle.
+    void (*begins)(void* registry);
+    /// As CraneYoungHooks::judge.
+    void (*judge)(void* registry);
+    /// A young collection is over: those that lived get their handles.
+    void (*over)(void* registry);
+    /// Every one gets its handle.
+    void (*settle_all)(void* registry);
+};
+
+/// young_nodes.zig's `Shared`, field for field: what it reads and writes of the
+/// isolate's record.
+struct CraneYoungNodesShared {
+    /// Whether the next young collection asks `judge` (armYoungObjects).
+    const bool* armed;
+    /// The spare anchors (SpareAnchors::nodes).
+    NodeAnchor** spare;
+    /// Wrappers that young collections dropped (IsolateData::node_wrappers_dropped).
+    uint64_t* dropped;
+    /// Counted in the builds that test: the spare ones (SpareAnchors::count), those
+    /// taken again (IsolateData::node_anchors_reused) and the wrappers made in one step
+    /// (IsolateData::plain_node_wraps).
+    size_t* spare_count;
+    uint64_t* reused;
     uint64_t* plain_wraps;
 };
 
@@ -4989,13 +5041,18 @@ static_assert(sizeof(HolderAnchor) == sizeof(PlatformAnchor), "a holder anchor a
 /// SetNativeInfo.)
 ///
 /// What an anchor on the list is: its wrapper is dead and nothing on either
-/// heap reaches it; its link to its node or its record is cut (slot_ null,
-/// link_ with no cell bit: the next one on the list), so its Trace reads
-/// nothing if a stale word of the stack keeps it through a collection. The dead wrapper's CppHeapPointerTable entry
-/// still holds its address, a number nothing reads: the table frees the
-/// unmarked entry at the next full collection without reading its payload
-/// (15.7.112.43 src/sandbox/cppheap-pointer-table.cc:16
-/// CppHeapPointerTable::SweepAndCompact, called only from mark-compact.cc:3419).
+/// heap reaches it; its link to its node or its record is cut (a node's has no
+/// `liveSlot`; another's link_ has no cell bit, and is the next one on the
+/// list), so its Trace reads nothing if a stale word of the stack keeps it
+/// through a collection. V8's table of pointers still has its address, in the
+/// entry of the dead wrapper. A node's anchor keeps that entry for its next
+/// wrapper, which gets the number of it in one store (setTableEntry; GitHub
+/// #1417): `slot_` says where it is meanwhile. Of another's nothing reads the
+/// entry again. The table frees the unmarked ones at the next full collection
+/// without reading their payload (15.7.112.43
+/// src/sandbox/cppheap-pointer-table.cc:16 CppHeapPointerTable::
+/// SweepAndCompact, called only from mark-compact.cc:3419), which takes the
+/// list as well:
 ///
 /// The list and full collections:
 /// - one takes what is on it. The list holds no reference the collector sees,
@@ -5011,7 +5068,8 @@ static_assert(sizeof(HolderAnchor) == sizeof(PlatformAnchor), "a holder anchor a
 ///   anchor taken then is not marked, whether it waited since before the
 ///   marking or was dropped in it: the Wrap's write barrier marks it, its
 ///   wrapper reached or not (src/heap/heap-write-barrier.cc:469-494
-///   WriteBarrier::ForCppHeapPointer), as it marks a new one. Or V8 has
+///   WriteBarrier::ForCppHeapPointer), as it marks a new one (a node's gets a
+///   new entry as well then: anchorNodeWrapper). Or V8 has
 ///   marked it already, with the wrapper it had (CppMarkingState::
 ///   MarkAndPush: the header's bit and a place on the C++ heap's worklist, no
 ///   Trace): it is traced from that worklist in the atomic pause, with its
@@ -5035,8 +5093,10 @@ struct SpareAnchors {
     const void* last_kind = nullptr;
     PlatformAnchor** last_list = nullptr;
 
-    void add(NodeAnchor* anchor) {
-        anchor->slot_ = nullptr;
+    /// `entry`: where V8's table of pointers has it, which its dead wrapper says
+    /// (tableEntryOf).
+    void add(NodeAnchor* anchor, internal::CppHeapPointerHandle entry) {
+        anchor->slot_ = reinterpret_cast<void*>(uintptr_t{entry} << 1 | NodeAnchor::kEntryBit);
         anchor->next_spare_ = nodes;
         nodes = anchor;
         COUNT_FOR_TESTS(count, 1);
@@ -5054,12 +5114,14 @@ struct SpareAnchors {
         COUNT_FOR_TESTS(count, 1);
     }
 
-    /// The newest spare node anchor, `slot`'s from here, or null.
-    NodeAnchor* takeNode(void* slot) {
+    /// The newest spare node anchor, `slot`'s from here, or null; and where V8's table
+    /// has it (`add`).
+    NodeAnchor* takeNode(void* slot, internal::CppHeapPointerHandle* entry) {
         NodeAnchor* anchor = nodes;
         if (!anchor) return nullptr;
         nodes = anchor->next_spare_;
         COUNT_FOR_TESTS(count, -1);
+        *entry = static_cast<internal::CppHeapPointerHandle>(reinterpret_cast<uintptr_t>(anchor->slot_) >> 1);
         anchor->slot_ = slot;
         anchor->roots_ = 0;
         return anchor;
@@ -5111,6 +5173,7 @@ struct SpareAnchors {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Winvalid-offsetof"
 static constexpr size_t kNodeAnchorSlotOffset = offsetof(NodeAnchor, slot_);
+static constexpr size_t kNodeAnchorObjectOffset = offsetof(NodeAnchor, object_);
 static constexpr size_t kPlatformAnchorLinkOffset = offsetof(PlatformAnchor, link_);
 #pragma clang diagnostic pop
 /// An iterator object's internal fields. WebIDL gives a default iterator
@@ -6605,6 +6668,11 @@ struct IsolateData {
     bool young_armed = false;
     TracedReference<Object> young_sentinel;
     Global<ObjectTemplate> young_sentinel_template;
+    /// "YOUNG NODES": the registry's half, which goes with it.
+    CraneYoungNodeHooks young_nodes{};
+    /// V8 marks for a full collection, from its first step to the end of that
+    /// collection (gcMarkingPrologue, gcPauseEpilogue).
+    bool marks = false;
     /// Unwrapped owners holding TracedHold values until they receive a wrapper
     /// (wrapper_cache.zig `traceUnwrapped`; lane rc9): called in every full
     /// collection's atomic pause from NodeWrapperRegistry::Trace.
@@ -6625,14 +6693,15 @@ struct IsolateData {
     uint64_t plain_object_ends = 0;
     /// The runs they were ended in (`endPlainRun`; COUNT_FOR_TESTS).
     uint64_t plain_object_runs = 0;
-    /// What V8 was told of the pointer-table entries dropped wrappers left
-    /// behind (`reportDroppedTableEntries`): the accounter, the bytes it
-    /// holds now, and `node_wrappers_dropped` as it stood at the last full
-    /// collection's start (the entries of every wrapper dropped before it
-    /// were swept in it).
+    /// Wrappers of nodes that got their handle ("YOUNG NODES"; COUNT_FOR_TESTS).
+    uint64_t node_wrapper_handles = 0;
+    /// What V8 was told of the pointer-table entries that dropped wrappers left
+    /// behind (`reportDroppedTableEntries`): how many they are since the last
+    /// full collection's start, which swept all before them, the accounter, and
+    /// the bytes it holds now.
+    uint64_t table_entries_left = 0;
     ExternalMemoryAccounter table_accounter;
     size_t table_bytes_reported = 0;
-    uint64_t table_dropped_base = 0;
     /// What the instances behind LIVE non-node wrappers hold ("What the
     /// instances behind non-node wrappers hold"): the bytes of every record a
     /// wrapper cache holds whose wrapper no collection has found dead
@@ -7216,6 +7285,7 @@ static void gcPausePrologue(Isolate* isolate, GCType, GCCallbackFlags, void* dat
 /// and ends in the pause of the callbacks above. Nothing marks yet.
 static void gcMarkingPrologue(Isolate* isolate, GCType, GCCallbackFlags, void*) {
     settleYoungObjects(isolate);
+    if (IsolateData* record = isolateData(isolate)) record->marks = true;
 }
 
 /// A young-generation collection starts (GCPauses::minor_count).
@@ -7223,7 +7293,10 @@ static void gcMinorPrologue(Isolate* isolate, GCType, GCCallbackFlags, void* dat
     GCPauses* pauses = static_cast<GCPauses*>(data);
     pauses->minor_count += 1;
     noteCollectionBegins(isolate, false);
-    if (IsolateData* record = isolateData(isolate)) record->open_slots = record->dropped_slots;
+    if (IsolateData* record = isolateData(isolate)) {
+        record->open_slots = record->dropped_slots;
+        if (record->young_nodes.begins) record->young_nodes.begins(record->node_wrappers);
+    }
 }
 
 static void droppedCellsDied(IsolateData* record);
@@ -7246,6 +7319,7 @@ static void gcMinorEpilogue(Isolate* isolate, GCType, GCCallbackFlags, void*) {
         if (record->dropped_next) droppedCellsDied(record);
     }
     if (record->young_armed) [[unlikely]] youngObjectsNotAsked("a young collection");
+    if (record->young_nodes.over) record->young_nodes.over(record->node_wrappers);
     // After them: they join the queue behind those.
     if (record->platform_wrappers_reset) record->platform_wrappers_reset(record->platform_wrappers, false);
     wrappedInstancesSurvived(record);
@@ -7257,6 +7331,7 @@ static void gcPauseEpilogue(Isolate* isolate, GCType, GCCallbackFlags, void* dat
     if (IsolateData* record = isolateData(isolate)) {
         if (record->platform_wrappers_reset) record->platform_wrappers_reset(record->platform_wrappers, true);
         wrappedInstancesSurvived(record);
+        record->marks = false;
     }
     GCPauses* pauses = static_cast<GCPauses*>(data);
     // An epilogue with no prologue of ours: a collection already running
@@ -8479,6 +8554,7 @@ struct CraneNodeAnchorStats {
     uint64_t plain_object_wraps;
     uint64_t plain_object_ends;
     uint64_t plain_object_runs;
+    uint64_t node_handles;
     uint64_t weak_ns_max;
     uint64_t weak_slots_max;
     int64_t atomic_us_max;
@@ -8501,7 +8577,7 @@ extern "C" void v8_Debug_NodeAnchorStats(Isolate* isolate, CraneNodeAnchorStats*
     IsolateData* record = isolateData(isolate);
     if (!record) return;
     if (NodeWrapperRegistry* registry = record->node_anchors.Get()) {
-        for (const NodeAnchor* anchor : registry->anchors) out->registered += anchor->slot_ != nullptr;
+        for (const NodeAnchor* anchor : registry->anchors) out->registered += anchor->liveSlot() != nullptr;
     }
     out->dropped_waiting = record->spare_anchors.count;
     out->made = record->node_anchors_made;
@@ -8510,6 +8586,7 @@ extern "C" void v8_Debug_NodeAnchorStats(Isolate* isolate, CraneNodeAnchorStats*
     out->plain_object_wraps = record->plain_object_wraps;
     out->plain_object_ends = record->plain_object_ends;
     out->plain_object_runs = record->plain_object_runs;
+    out->node_handles = record->node_wrapper_handles;
     const GCPhaseStats& phases = record->gc_phases;
     out->weak_ns_max = phases.anchor_weak_ns_max;
     out->weak_slots_max = phases.anchor_weak_slots_max;
@@ -8838,8 +8915,9 @@ void NodeWrapperRegistry::ProcessWeak(const cppgc::LivenessBroker& broker) {
         std::vector<void*> live;
         std::vector<void*> dead;
         for (NodeAnchor* anchor : anchors) {
-            if (!anchor->slot_) continue;
-            (broker.IsHeapObjectAlive(anchor) ? live : dead).push_back(anchor->slot_);
+            void* slot = anchor->liveSlot();
+            if (!slot) continue;
+            (broker.IsHeapObjectAlive(anchor) ? live : dead).push_back(slot);
         }
         record->node_wrapper_trace_check(record->node_wrappers, live.data(), live.size(), dead.data(), dead.size());
     }
@@ -8860,7 +8938,7 @@ void NodeWrapperRegistry::ProcessWeak(const cppgc::LivenessBroker& broker) {
         }
         // A dead anchor's fields read as they were until sweeping (cppgc:
         // weak callbacks run before the sweep).
-        void* slot = anchor->slot_;
+        void* slot = anchor->liveSlot();
         if (!slot) continue;
         if (record->node_wrappers && record->node_wrapper_collected) {
             record->node_wrapper_collected(record->node_wrappers, slot);
@@ -8907,6 +8985,12 @@ void NodeWrapperRegistry::ProcessWeak(const cppgc::LivenessBroker& broker) {
 }
 
 // ---- The young generation (design 4.11, P8) ----
+//
+// (A node's wrapper that no collection has come to has no reference of V8's at
+// all, and is asked for in another way: "YOUNG NODES". This is about the
+// others: one that lived through a young collection, and has another before it;
+// one made where nothing may be young, as in a page with a second world; and
+// every one of a build with -Dv8-young-objects=false.)
 //
 // A node's slot is a DROPPABLE TracedReference (v8_NodeWrapper_Attach): in a
 // young-generation collection V8 treats it as weak instead of as a root when
@@ -9057,6 +9141,28 @@ V8_INLINE static void setKeptField(Local<Object> made, uint32_t cell, uint32_t k
 #endif
 }
 
+/// Where V8's table of pointers has the anchor of the wrapper at `object`: the word of an
+/// API object that Object::Wrap writes, and that v8-sandbox.h's ReadCppHeapPointerField
+/// reads. It is read of a dead one too, by the collection that found it dead.
+V8_INLINE static internal::CppHeapPointerHandle tableEntryOf(internal::Address object) {
+    return internal::Internals::ReadRawField<internal::CppHeapPointerHandle>(object, internal::Internals::kJSObjectHeaderSize);
+}
+
+/// `object`, a new wrapper that has no such place, has `entry` from here, whose anchor's
+/// last wrapper is dead: Object::Wrap without a new place in the table. A place is one
+/// object's at a time, and this one is nobody's. V8's marker finds the place by the object,
+/// and marks both it and the anchor, as those of every wrapper that it reaches
+/// (15.7.112.43 src/heap/marking-visitor-inl.h VisitCppHeapPointer); its compaction of the
+/// table writes the object's word (src/sandbox/cppheap-pointer-table-inl.h Mark,
+/// handle_location); the scavenger reads neither. The one step of Object::Wrap that is left
+/// out is its barrier, which is for an object that V8's marker has been to. It has not been
+/// to one that was made a moment ago and that nothing leads to yet: V8 marks no object of
+/// its young generation as it makes it (src/heap/main-allocator.cc ComputeBlackAllocation).
+/// Object::Wrap has the others that come while V8 marks (anchorNodeWrapper).
+V8_INLINE static void setTableEntry(internal::Address object, internal::CppHeapPointerHandle entry) {
+    __atomic_store_n(reinterpret_cast<internal::CppHeapPointerHandle*>(object - internal::kHeapObjectTag + internal::Internals::kJSObjectHeaderSize), entry, __ATOMIC_RELEASE);
+}
+
 /// There is room for another record in `dropped_cells`: for the first one of a
 /// collection as much as the last one needed. False when nobody hears the end
 /// of the collection under way.
@@ -9129,7 +9235,7 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
         // never drops a wrapper whose anchor a keep's root holds - an anchor
         // another wrap could take would leave the root keeping its node.
         if (anchor->roots_ != 0) {
-            fprintf(stderr, "v8_wrapper: ResetRoot for a kept node's wrapper (%zu roots on its anchor)\n", static_cast<size_t>(anchor->roots_));
+            fprintf(stderr, "v8_wrapper: ResetRoot for a kept node's wrapper (%zu roots on its anchor)\n", static_cast<size_t>(anchor->roots_ / NodeAnchor::kOneRoot));
             abort();
         }
 #endif
@@ -9140,10 +9246,11 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
             return;
         }
         // The anchor names nothing from here and nothing names it - its wrapper
-        // is dead, no root holds it - so the next wrap of a node may have it
-        // (two words written: no V8 call and no C++-heap allocation, which V8
+        // is dead, no root holds it - so the next wrap of a node may have it,
+        // with its place in V8's table, which the dead wrapper still says (two
+        // words written: no V8 call and no C++-heap allocation, which V8
         // forbids here).
-        record->spare_anchors.add(anchor);
+        record->spare_anchors.add(anchor, tableEntryOf(**reinterpret_cast<const internal::Address* const*>(&traced)));
         reference->Reset();
         // The wrapper's reference goes in place or waits for the agent's next
         // safe point, and its node says which. It is asked with all the
@@ -9223,6 +9330,7 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
         record->young_sentinel.Reset();
         record->young_armed = false;
         record->young_hooks.judge(record->young_hooks.data);
+        if (record->young_nodes.judge) record->young_nodes.judge(record->node_wrappers);
     }
 
     /// ResetRoot for a non-node platform object's wrapper (lane wrap1 b3):
@@ -9261,6 +9369,7 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
     /// `cell`'s wrapper was dropped in a collection whose end nobody hears.
     V8_NOINLINE static void droppedAlone(IsolateData* record, CraneWrapperCell* cell) {
         record->node_wrappers_dropped += 1;
+        record->table_entries_left += 1;
         platformWrapperDied(record, cell);
         oweDrain(record);
     }
@@ -9347,6 +9456,10 @@ static void installNodeWrapperRootsHandler(Isolate* isolate) {
 // slower (the integrator's ruling of 2026-11-13, measured first as a
 // patch).
 //
+// Since December 2026 a node's anchor keeps its entry, and its next wrapper takes
+// the two together (SpareAnchors, "YOUNG NODES"; GitHub #1417): the entries that
+// are told are those of the other objects.
+//
 // The figure is an estimate, bounded both ways by one marking cycle's
 // wrappers: an entry made while a full collection marks is born marked and
 // outlives that collection (cppheap-pointer-table-inl.h:17-31), though its
@@ -9377,7 +9490,7 @@ static constexpr size_t kWrapperTableEntryBytes = 0;
 /// a collection (Heap::UpdateExternalMemory), whose prologue takes the whole
 /// figure back - so the figure is recorded before V8 is called.
 static void reportDroppedTableEntries(IsolateData* record) {
-    const size_t owed = static_cast<size_t>(record->node_wrappers_dropped - record->table_dropped_base) * kWrapperTableEntryBytes;
+    const size_t owed = static_cast<size_t>(record->table_entries_left) * kWrapperTableEntryBytes;
     if (owed <= record->table_bytes_reported) return;
     Isolate* isolate = Isolate::GetCurrent();
     if (!isolate) return;
@@ -9395,7 +9508,7 @@ static void reportDroppedTableEntries(IsolateData* record) {
 static void takeBackTableEntries(IsolateData* record, Isolate* isolate) {
     const size_t back = record->table_bytes_reported;
     record->table_bytes_reported = 0;
-    record->table_dropped_base = record->node_wrappers_dropped;
+    record->table_entries_left = 0;
     if (back) record->table_accounter.Decrease(isolate, back);
 }
 
@@ -9635,6 +9748,7 @@ static void droppedCellsDied(IsolateData* record) {
     CraneWrapperCell* const* const cells = record->dropped_cells.get();
     const size_t count = static_cast<size_t>(record->dropped_next - cells);
     record->node_wrappers_dropped += count;
+    record->table_entries_left += count;
     static_assert(sizeof(CraneWrapperCell*) == sizeof(uintptr_t), "a record's word is its address");
     const size_t held = record->platform_wrappers_died(record->platform_wrappers, reinterpret_cast<const uintptr_t*>(cells), count);
     record->unjudged_finalizers.push_cells(cells, count, record->collection_serial);
@@ -10324,6 +10438,7 @@ static void settleYoungObjects(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     if (!record || !record->young_hooks.settle_all) return;
     record->young_hooks.settle_all(record->young_hooks.data);
+    if (record->young_nodes.settle_all) record->young_nodes.settle_all(record->node_wrappers);
     record->young_sentinel.Reset();
     record->young_armed = false;
 }
@@ -10517,7 +10632,10 @@ extern "C" void v8_Isolate_QueueResetWrappers(Isolate* isolate, CraneWrapperCell
     }
     record->unjudged_finalizers.push_cells(cells, n, record->collection_serial);
     // Their pointer-table entries wait for a full collection's sweep.
-    if (young) record->node_wrappers_dropped += anchors;
+    if (young) {
+        record->node_wrappers_dropped += anchors;
+        record->table_entries_left += anchors;
+    }
     noteQueued(record);
 }
 
@@ -10686,6 +10804,8 @@ extern "C" void v8_NodeTracer_TraceSlot(cppgc::Visitor* visitor, void* slot) {
     visitor->Trace(*static_cast<const TracedReference<Object>*>(slot));
 }
 
+static void settleNodeWrapper(Isolate* isolate, NodeAnchor* anchor);
+
 /// engine.keepWrapperInYoungCollections on V8 (refcount step 8): the node
 /// whose non-empty slot `slot` is keeps values for script from now on - a
 /// listener's callback, a registered observer - which the walk traces only
@@ -10716,6 +10836,11 @@ extern "C" void v8_NodeWrapper_KeepInYoungCollections(Isolate* isolate, void* sl
     if (reference->IsEmpty()) return;
     HandleScope scope(isolate);
     Local<Object> wrapper = reference->Get(isolate);
+    {
+        // (Of a cache's record there is nothing to do here: wrapper_cache.zig keepEntryInYoungCollections.)
+        NODE_ANCHOR_IN_FRAME(isolate);
+        if (NodeAnchor* anchor = nodeAnchorOf(isolate, wrapper)) settleNodeWrapper(isolate, anchor);
+    }
     if (keep) {
         reference->Reset(isolate, wrapper);
     } else {
@@ -10991,31 +11116,45 @@ extern "C" bool v8_NodeWrapper_Wrappable(Isolate* isolate, Global<Object>* box) 
 /// TracedReference is made by assignment (Reset), whose store applies V8's
 /// marking barrier when a collection is marking (TracedReferenceStoreMode
 /// kAssigningStore: the slot's holder, the node, is no cppgc object).
-V8_INLINE static void linkNodeWrapper(Isolate* isolate, IsolateData* record, Local<Object> object, void* slot, bool droppable) {
-    // 3. The anchor: one a dropped wrapper left, in the registry already, or
-    //    a new one.
-    NodeAnchor* anchor = record->spare_anchors.takeNode(slot);
-    if (anchor) [[likely]] {
-        COUNT_FOR_TESTS(record->node_anchors_reused, 1);
-    } else {
-        anchor = newNodeAnchor(isolate, record, slot);
-    }
-    // (No NODE_ANCHOR_IN_FRAME: nothing below can ask for a collection.)
-    // 4. The wrapper points at it (while a collection marks,
-    //    WriteBarrier::ForCppHeapPointer marks it: SpareAnchors).
-    Object::Wrap<kNodeAnchorTag>(isolate, object, anchor);
-    // 5. The node's slot holds the wrapper: droppable (design 4.11, P8) -
-    //    V8 may reclaim it in a young-generation collection while it is an
-    //    unmodified API object nothing reaches (NodeWrapperRootsHandler) -
-    //    unless its node keeps values for script (`droppable` false; refcount
-    //    step 8, v8_NodeWrapper_KeepInYoungCollections): a default reference
-    //    then, a root in a young collection.
+V8_INLINE static void holdNodeWrapper(Isolate* isolate, IsolateData* record, Local<Object> object, void* slot, bool droppable) {
     TracedReference<Object>* traced = new (slot) TracedReference<Object>();
     if (droppable) {
         traced->Reset(isolate, object, TracedReference<Object>::IsDroppable{});
     } else {
         traced->Reset(isolate, object);
     }
+    COUNT_FOR_TESTS(record->node_wrapper_handles, 1);
+}
+V8_INLINE static NodeAnchor* anchorNodeWrapper(Isolate* isolate, IsolateData* record, Local<Object> object, void* slot) {
+    // 3. The anchor: one a dropped wrapper left, in the registry already, or
+    //    a new one.
+    internal::CppHeapPointerHandle entry = 0;
+    NodeAnchor* anchor = record->spare_anchors.takeNode(slot, &entry);
+    if (anchor) [[likely]] {
+        COUNT_FOR_TESTS(record->node_anchors_reused, 1);
+    } else {
+        anchor = newNodeAnchor(isolate, record, slot);
+    }
+    // (No NODE_ANCHOR_IN_FRAME: nothing below can ask for a collection.)
+    // 4. The wrapper points at it: with the place that the anchor has in V8's
+    //    table, or, for a new one and while a collection marks, by a new place
+    //    (WriteBarrier::ForCppHeapPointer marks it then: SpareAnchors).
+    if (entry != 0 && !record->marks) [[likely]] {
+        setTableEntry(addressOf(object), entry);
+    } else {
+        Object::Wrap<kNodeAnchorTag>(isolate, object, anchor);
+    }
+    return anchor;
+}
+V8_INLINE static void linkNodeWrapper(Isolate* isolate, IsolateData* record, Local<Object> object, void* slot, bool droppable) {
+    anchorNodeWrapper(isolate, record, object, slot);
+    // 5. The node's slot holds the wrapper: droppable (design 4.11, P8) -
+    //    V8 may reclaim it in a young-generation collection while it is an
+    //    unmodified API object nothing reaches (NodeWrapperRootsHandler) -
+    //    unless its node keeps values for script (`droppable` false; refcount
+    //    step 8, v8_NodeWrapper_KeepInYoungCollections): a default reference
+    //    then, a root in a young collection.
+    holdNodeWrapper(isolate, record, object, slot, droppable);
 }
 
 /// The node wrap's steps 3-5 (`linkNodeWrapper`) for the object `box` holds,
@@ -11060,6 +11199,128 @@ extern "C" void v8_NodeWrapper_MakePlainInCallback(Isolate* isolate, const Globa
     makePlainNodeWrapper(isolate, prepared, slot);
 }
 
+// ---- YOUNG NODES (node650, GitHub #1417) ----
+//
+// A node's wrapper has no handle until a collection finds it alive, as "YOUNG
+// OBJECTS" have it, whose sentinel and whose steps around the collections these are
+// too. It does have its anchor, a spare one with its place in V8's table of pointers,
+// so that whoever asks the wrapper for its node asks as ever. The whole account, and
+// the other half of this, is in young_nodes.zig.
+
+/// The object that `anchor`'s third word leads to, a young wrapper.
+static Local<Object> youngWrapperOf(Isolate* isolate, const NodeAnchor* anchor) {
+    const internal::Address* word = &anchor->object_;
+    return Local<Object>::New(isolate, *reinterpret_cast<const Local<Object>*>(&word));
+}
+
+/// The wrapper of `anchor` is an old one from here: the node's slot has its handle. No
+/// collection can come: a handle's memory is malloc'd. Nothing for an anchor whose
+/// wrapper is no young one.
+static void settleNodeWrapper(Isolate* isolate, NodeAnchor* anchor) {
+    if (!anchor->isYoung()) return;
+    HandleScope scope(isolate);
+    Local<Object> object = youngWrapperOf(isolate, anchor);
+    anchor->roots_ = 0;
+    holdNodeWrapper(isolate, isolateData(isolate), object, anchor->slot_, true);
+}
+extern "C" void v8_NodeWrappers_Settle(Isolate* isolate, NodeAnchor* const* anchors, size_t n) {
+    EnteredIsolate entered(isolate);
+    for (size_t i = 0; i < n; i++) settleNodeWrapper(isolate, anchors[i]);
+}
+
+/// The registry's half of the young nodes, and what they share. False for an isolate
+/// with no record.
+extern "C" bool v8_Isolate_SetYoungNodes(Isolate* isolate, const CraneYoungNodeHooks* hooks, CraneYoungNodesShared* shared) {
+    IsolateData* record = isolateData(isolate);
+    if (!record || !record->node_wrappers) return false;
+    record->young_nodes = *hooks;
+    *shared = {&record->young_armed, &record->spare_anchors.nodes, &record->node_wrappers_dropped,
+               &record->spare_anchors.count, &record->node_anchors_reused, &record->plain_node_wraps};
+    return true;
+}
+
+/// `linkNodeWrapper`, and the wrapper is young, if the next young collection asks about
+/// it: its anchor is the answer then, which the caller has on its list before anything
+/// else of V8's is asked, and null when the wrapper has its handle. It may collect.
+static NodeAnchor* linkYoungNodeWrapper(Isolate* isolate, IsolateData* record, Local<Object> object, void* slot) {
+    NodeAnchor* anchor = anchorNodeWrapper(isolate, record, object, slot);
+    // (A collection of the step before has asked already, and found none.)
+    const internal::Address address = addressOf(object);
+    if (!record->young_armed || !record->young_hooks.is_young(address)) [[unlikely]] {
+        holdNodeWrapper(isolate, record, object, slot, true);
+        return nullptr;
+    }
+    anchor->object_ = address;
+    const internal::Address* word = &anchor->object_;
+    memcpy(slot, &word, sizeof word);
+    return anchor;
+}
+
+/// v8_NodeWrapper_MakePlain and `linkYoungNodeWrapper`: `*young` is what that one
+/// answers. False, with nothing done, when no young collection would ask. Every step
+/// may collect.
+extern "C" bool v8_NodeWrapper_MakeYoung(Isolate* isolate, const Global<Object>* prepared, void* slot, NodeAnchor** young) {
+    IsolateData* record = isolateData(isolate);
+    if (!record->young_armed && !armYoungObjects(isolate, record)) return false;
+    HandleScope scope(isolate);
+    Local<Object> copy = (*reinterpret_cast<const Local<Object>*>(prepared))->Clone(isolate);
+    *young = linkYoungNodeWrapper(isolate, record, copy, slot);
+    COUNT_FOR_TESTS(record->plain_node_wraps, 1);
+    return true;
+}
+
+/// v8_NodeWrapper_TakeReceiver and `linkYoungNodeWrapper`, as v8_NodeWrapper_MakeYoung.
+extern "C" bool v8_NodeWrapper_TakeYoung(const FunctionCallbackInfo<Value>* info, void* slot, NodeAnchor** young) {
+    Isolate* isolate = info->GetIsolate();
+    IsolateData* record = isolateData(isolate);
+    if (!record->young_armed && !armYoungObjects(isolate, record)) return false;
+    HandleScope scope(isolate);
+    *young = linkYoungNodeWrapper(isolate, record, info->This(), slot);
+    return true;
+}
+
+/// Builds with Debug modules: whether the object at `address` is a young one, and what
+/// Object::Clone makes of `prepared`'s, before anybody has changed anything of it.
+extern "C" bool v8_Debug_IsCopy(Isolate* isolate, const Global<Object>* prepared, internal::Address address) {
+    HandleScope scope(isolate);
+    const internal::Address* word = &address;
+    Local<Object> object = Local<Object>::New(isolate, *reinterpret_cast<const Local<Object>*>(&word));
+    Local<Object> pattern = prepared->Get(isolate);
+    if (!object->IsApiWrapper() || object == pattern || object->GetPrototype() != pattern->GetPrototype()) return false;
+    if (object->InternalFieldCount() != pattern->InternalFieldCount() || tableEntryOf(address) != 0) return false;
+    for (int i = 0; i < object->InternalFieldCount(); i++) {
+        if (object->GetInternalField(i) != pattern->GetInternalField(i)) return false;
+    }
+    return isolateData(isolate)->young_hooks.is_young(address);
+}
+
+/// Builds with Debug modules: whether the object at `address` is the young wrapper of the
+/// node whose slot is `slot`, as Object::Wrap makes one, and, with `prepared`, what
+/// Object::Clone makes of its object.
+extern "C" bool v8_Debug_IsYoungWrapper(Isolate* isolate, const Global<Object>* prepared, internal::Address address, void* slot) {
+    HandleScope scope(isolate);
+    const internal::Address* word = &address;
+    Local<Object> object = Local<Object>::New(isolate, *reinterpret_cast<const Local<Object>*>(&word));
+    if (!object->IsApiWrapper() || object->InternalFieldCount() != 0) return false;
+    if (prepared) {
+        Local<Object> pattern = prepared->Get(isolate);
+        if (object == pattern || object->GetPrototype() != pattern->GetPrototype()) return false;
+    }
+    if (!isolateData(isolate)->young_hooks.is_young(address)) return false;
+    NODE_ANCHOR_IN_FRAME(isolate);
+    NodeAnchor* anchor = nodeAnchorOf(isolate, object);
+    return anchor && anchor->isYoung() && anchor->slot_ == slot && static_cast<TracedReference<Object>*>(slot)->Get(isolate) == object;
+}
+
+/// Builds whose adapter is Debug: the wrapper that the node's `slot` holds, a young one,
+/// has a weak handle of V8's beside it, in the caller's word `shadow`, as
+/// v8_YoungObjects_Shadow makes one.
+extern "C" void v8_NodeWrapper_Shadow(Isolate* isolate, void* slot, Global<Object>* shadow) {
+    HandleScope scope(isolate);
+    new (static_cast<void*>(shadow)) Global<Object>(isolate, static_cast<TracedReference<Object>*>(slot)->Get(isolate));
+    shadow->SetWeak();
+}
+
 /// The object V8 made for the construct call `info` is the wrapper of the node
 /// whose empty slot `slot` is from here (plain_node_wrap.takeReceiver): made
 /// from the interface's template for NewTarget, the interface itself or a
@@ -11093,13 +11354,14 @@ extern "C" void* v8_NodeWrapper_Root(Isolate* isolate, void* slot) {
     Local<Object> wrapper = traced->Get(isolate);
     NodeAnchor* anchor = nodeAnchorOf(isolate, wrapper);
     if (!anchor) return nullptr;
+    settleNodeWrapper(isolate, anchor);
     // A kept node's wrapper is never dropped (design 4.11, P8): the slot is
     // made again, NOT droppable - a scavenge never asks the C++ heap, so the
     // Persistent below would not keep a droppable one. It stays so for the
     // wrapper's life (a full collection takes it once nothing reaches it).
     // The slot's address - every borrower's handle - is unchanged.
     traced->Reset(isolate, wrapper);
-    anchor->roots_ += 1;
+    anchor->roots_ += NodeAnchor::kOneRoot;
     return new cppgc::Persistent<NodeAnchor>(anchor);
 }
 
@@ -11108,8 +11370,18 @@ extern "C" void* v8_NodeWrapper_Root(Isolate* isolate, void* slot) {
 extern "C" void v8_NodeWrapper_Unroot(void* root) {
     cppgc::Persistent<NodeAnchor>* persistent = static_cast<cppgc::Persistent<NodeAnchor>*>(root);
     // The Persistent kept its anchor: it is alive here.
-    if (NodeAnchor* anchor = persistent->Get()) anchor->roots_ -= 1;
+    if (NodeAnchor* anchor = persistent->Get()) anchor->roots_ -= NodeAnchor::kOneRoot;
     delete persistent;
+}
+
+/// The wrapper of `anchor`, the node's whose `slot` this is, ends: of a young one the
+/// slot has no handle to give back, and nobody needs to know from here where the object
+/// is. Whether it was one.
+static bool endYoungNode(NodeAnchor* anchor, void* slot) {
+    if (!anchor->isYoung()) return false;
+    anchor->roots_ = 0;
+    memset(slot, 0, sizeof(TracedReference<Object>));
+    return true;
 }
 
 /// The node's wrapper ends outside a collection: its node's teardown began
@@ -11122,6 +11394,7 @@ extern "C" void v8_NodeWrapper_Unroot(void* root) {
 extern "C" void v8_NodeWrapper_End(Isolate* isolate, void* slot) {
     TracedReference<Object>* traced = static_cast<TracedReference<Object>*>(slot);
     if (traced->IsEmpty()) return;
+    bool young = false;
     if (isolate) {
         const bool enter = Isolate::TryGetCurrent() != isolate;
         if (enter) isolate->Enter();
@@ -11129,12 +11402,15 @@ extern "C" void v8_NodeWrapper_End(Isolate* isolate, void* slot) {
             HandleScope scope(isolate);
             NODE_ANCHOR_IN_FRAME(isolate);
             if (NodeAnchor* anchor = nodeAnchorOf(isolate, traced->Get(isolate))) {
-                if (anchor->slot_ == slot) anchor->slot_ = nullptr;
+                if (anchor->slot_ == slot) {
+                    anchor->slot_ = nullptr;
+                    young = endYoungNode(anchor, slot);
+                }
             }
         }
         if (enter) isolate->Exit();
     }
-    traced->Reset();
+    if (!young) traced->Reset();
 }
 
 /// The agent's end (design 4.9 step 2): every live anchor lets go of its
@@ -11151,10 +11427,10 @@ extern "C" void v8_NodeWrappers_EndAll(Isolate* isolate, void* registry_data, vo
     // read afresh at each step all the same.
     for (size_t i = 0; i < registry->anchors.size(); i++) {
         NodeAnchor* anchor = registry->anchors[i];
-        void* slot = anchor->slot_;
+        void* slot = anchor->liveSlot();
         if (!slot) continue;
         anchor->slot_ = nullptr;
-        static_cast<TracedReference<Object>*>(slot)->Reset();
+        if (!endYoungNode(anchor, slot)) static_cast<TracedReference<Object>*>(slot)->Reset();
         ended(registry_data, slot);
     }
 }
@@ -11356,6 +11632,12 @@ extern "C" bool v8_test_NodeWrapper_DropAsYoung(Isolate* isolate, void* slot) {
     IsolateData* record = isolateData(isolate);
     const TracedReference<Object>* wrapper = static_cast<const TracedReference<Object>*>(slot);
     if (!record || !record->roots_handler || wrapper->IsEmpty()) return false;
+    {
+        // (V8 finds one that is young by no handle.)
+        HandleScope scope(isolate);
+        NODE_ANCHOR_IN_FRAME(isolate);
+        if (NodeAnchor* anchor = nodeAnchorOf(isolate, wrapper->Get(isolate))) settleNodeWrapper(isolate, anchor);
+    }
     record->roots_handler->ResetRoot(wrapper->As<Value>());
     return true;
 }
@@ -12183,6 +12465,7 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             // may not have), so no weak callback can find the record gone.
             if (record->node_wrappers && record->node_wrappers_end) record->node_wrappers_end(record->node_wrappers);
             record->node_wrappers = nullptr;
+            record->young_nodes = {};
             record->dropped_slots = nullptr;
             // What V8 was told of dropped wrappers' table entries is taken
             // back: the accounter ends holding nothing.

@@ -1384,6 +1384,9 @@ pub const NodeAnchorStats = extern struct {
     /// (wrapper_cache.zig `endsPlainly`).
     plain_object_ends: u64 = 0,
     plain_object_runs: u64 = 0,
+    /// Wrappers of nodes that got a handle of V8's (young_nodes.zig), in the
+    /// builds that test.
+    node_handles: u64 = 0,
     /// The anchors' weak processing (NodeWrapperRegistry::ProcessWeak): its
     /// walk over the slots, and the slots.
     weak_ns_max: u64 = 0,
@@ -4415,6 +4418,25 @@ pub extern fn v8_NodeWrapper_MakePlain(isolate: *Isolate, prepared: *const Objec
 /// `v8_NodeWrapper_MakePlain` in a callback V8 called, whose handle scope has
 /// the one handle it makes.
 pub extern fn v8_NodeWrapper_MakePlainInCallback(isolate: *Isolate, prepared: *const Object, slot: *anyopaque) void;
+
+/// The registry's half of the agent's young wrappers of nodes (young_nodes.zig `Hooks`), after `v8_Isolate_SetNodeWrappers`; `shared` is
+/// what it reads and writes of the isolate's record from here.
+pub extern fn v8_Isolate_SetYoungNodes(isolate: *Isolate, hooks: *const @import("young_nodes.zig").Hooks, shared: *@import("young_nodes.zig").Shared) bool;
+/// `v8_NodeWrapper_MakePlain` of a wrapper that has no handle until a collection finds it alive: `young` is its anchor, or null when it
+/// has its handle all the same. False, with nothing done, when no young collection would ask about it. Every step may collect.
+pub extern fn v8_NodeWrapper_MakeYoung(isolate: *Isolate, prepared: *const Object, slot: *anyopaque, young: *?*@import("v8_layout.zig").NodeAnchor) bool;
+/// The wrappers of `anchors`, `n` of them, have their handles from here; nothing for one that has it. Nothing collects.
+pub extern fn v8_NodeWrappers_Settle(isolate: *Isolate, anchors: [*]const *@import("v8_layout.zig").NodeAnchor, n: usize) void;
+/// Debug builds: a weak handle of V8's in `shadow`, of the wrapper that the node's `slot` holds (`v8_YoungObjects_Unshadow` ends it).
+pub extern fn v8_NodeWrapper_Shadow(isolate: *Isolate, slot: *anyopaque, shadow: *usize) void;
+/// Debug builds: whether the object at `address` is a young one, and what `Object::Clone` makes of `prepared`'s, of which nobody has changed
+/// anything yet.
+pub extern fn v8_Debug_IsCopy(isolate: *Isolate, prepared: *const Object, address: usize) bool;
+/// `v8_NodeWrapper_TakeReceiver` as `v8_NodeWrapper_MakeYoung`.
+pub extern fn v8_NodeWrapper_TakeYoung(info: *const FunctionCallbackInfo, slot: *anyopaque, young: *?*@import("v8_layout.zig").NodeAnchor) bool;
+/// Debug builds: whether the object at `address` is the young wrapper of the node whose slot is `slot` and, with `prepared`, a copy of its
+/// object.
+pub extern fn v8_Debug_IsYoungWrapper(isolate: *Isolate, prepared: ?*const Object, address: usize, slot: *anyopaque) bool;
 
 /// The object V8 made for the construct call `info` is the wrapper of the node whose empty slot `slot` is (plain_node_wrap.takeReceiver).
 pub extern fn v8_NodeWrapper_TakeReceiver(info: *const FunctionCallbackInfo, slot: *anyopaque) void;

@@ -284,9 +284,11 @@ pub inline fn takeReceiver(cache: *WrapperCache, realm: runtime.Context, info: *
 pub inline fn takeCopy(cache: *WrapperCache, realm: runtime.Context, prepared: *const ffi.Object, record: *Cell, bits: u32, held: u32) bool {
     const names = cache.names orelse return false;
     if (!names.ready(cache, realm, record)) return false;
-    // (It may collect too, and has the next collection ask about the copy.)
-    const object = ffi.v8_YoungObjects_Copy(names.isolate, prepared);
+    // (The second may collect too, and has the next collection ask about the copy.)
+    var object = layout.copyPrepared(names.isolate, prepared);
+    if (object == 0) object = ffi.v8_YoungObjects_Copy(names.isolate, prepared);
     if (object == 0) return false;
+    if (comptime compared) invariant.assert(ffi.v8_Debug_IsCopy(names.isolate, prepared, object), @src());
     take(names, cache, record, object, 0, bits, held);
     return true;
 }

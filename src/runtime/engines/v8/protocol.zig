@@ -1973,6 +1973,9 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 ///   freed without their destruction chain so far (wrapper_cache.zig), and
 ///   `plain_object_runs`, the runs of them that were ended together, counted
 ///   in the builds that test alone;
+/// - `node_wrapper_handles`: the current isolate's node wrappers that got a
+///   handle so far, from the start or from the collection that found them
+///   alive (young_nodes.zig), counted in the builds that test alone;
 /// - `arrays_on_engine_heap`: the Uint8Arrays of a few bytes that the binding
 ///   made on V8's own heap so far (v8_FunctionCallbackInfo_SetReturnUtf8),
 ///   counted in the builds that test alone;
@@ -2074,6 +2077,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "plain_object_wraps", .value = @intCast(anchors.plain_object_wraps) },
         .{ .name = "plain_object_ends", .value = @intCast(anchors.plain_object_ends) },
         .{ .name = "plain_object_runs", .value = @intCast(anchors.plain_object_runs) },
+        .{ .name = "node_wrapper_handles", .value = @intCast(anchors.node_handles) },
         .{ .name = "arrays_on_engine_heap", .value = @intCast(ffi.v8_Debug_ArraysOnHeap(ffi.v8_Isolate_GetCurrent())) },
         .{ .name = "node_anchor_weak_ns_max", .value = @intCast(anchors.weak_ns_max) },
         .{ .name = "node_anchor_weak_slots_max", .value = @intCast(anchors.weak_slots_max) },
