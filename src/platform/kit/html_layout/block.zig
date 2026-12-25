@@ -38,6 +38,7 @@ const style_mod = @import("style.zig");
 const replaced = @import("replaced.zig");
 const inline_layout = @import("inline.zig");
 const flex = @import("flex.zig");
+const frames = @import("frames.zig");
 const text_metrics = @import("text_metrics.zig");
 
 const Box = box_tree.Box;
@@ -639,8 +640,9 @@ pub fn establishesBfc(tree: *const Tree, box: *const Box) bool {
     if (box.out_of_flow != .no or box.kind == .atomic_inline) return true;
     // An inline box, whatever its style says of a block's contents.
     if (box.kind == .inline_box) return false;
-    // A button is a block container that behaves "as 'flow-root'" (HTML 15.5.3).
-    if (box.html_role.isButton()) return true;
+    // A button is a block container that behaves "as 'flow-root'" (HTML 15.5.3). A
+    // frameset has a layout of its own (frames.zig).
+    if (box.html_role.isButton() or box.html_role == .frameset) return true;
     const style = box.style;
     if (style.display.inner != .flow) return true;
     if (style.display.box == .internal) return true;
@@ -827,6 +829,10 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
         .inline_level => try level.layoutLines(ctx, index),
         .blocks => level.flow = try layoutBlockChildren(ctx, index, &level.child_available, level.top_separated, &level.result.top),
         .items => try flex.layout(ctx, index, &level, &available),
+        .frames => {
+            level.content_height = level.child_available.height orelse 0;
+            try frames.layout(ctx, index, level.child_available.width, level.content_height);
+        },
     }
     return level.finish(ctx, index, &available, mode);
 }
@@ -859,7 +865,7 @@ noinline fn takesHeight(ctx: *Context, index: Index, available: *const Available
     const box = tree.get(index);
     const offered = item.offered;
     if (std.math.isNan(offered.height)) return false;
-    if (item.reads_height or box.replaced != .no or box.html_role.isButton() or ctx.quirks == .quirks) return false;
+    if (item.reads_height or box.replaced != .no or box.html_role.isButton() or box.html_role == .frameset or ctx.quirks == .quirks) return false;
     // (Its width may be of its height.)
     if (box.style.aspect_ratio > 0) return false;
     if (box.style.display.inner != .flow and box.style.display.inner != .flow_root) return false;
@@ -929,7 +935,7 @@ pub const Midway = struct {
     /// (CSS 2 9.4.1), the rest share their context's.
     own_floats: FloatContext,
     result: Result,
-    contents: enum { none, inline_level, blocks, items },
+    contents: enum { none, inline_level, blocks, items, frames },
     /// What its block-level children left (`.blocks`), or its items (`.items`: how
     /// high their lines are, and its baseline).
     flow: FlowResult,
@@ -967,6 +973,7 @@ pub const Midway = struct {
         // The line that it is on is by its baseline, which only a layout says.
         if (box.kind == .atomic_inline) ctx.measuring = false;
         if (tree.items.items.len != 0) readsHeight(ctx, index);
+        if (box.html_role == .frameset) try frames.fillWindow(ctx, index);
         const given = givenTo(tree, index);
         const given_width: ?f64 = numberOrNull(given.width);
         const given_height: ?f64 = numberOrNull(given.height);
@@ -1112,7 +1119,7 @@ pub const Midway = struct {
         const may_collapse_through = !top_separated and zero_height and frame_v == 0;
         box.baseline = std.math.nan(f64);
 
-        level.contents = if (box.replaced != .no) .none else if (box.isFlexContainer()) .items else if (hasOnlyInlineChildren(tree, index)) .inline_level else .blocks;
+        level.contents = if (box.replaced != .no) .none else if (box.isFlexContainer()) .items else if (box.html_role == .frameset) .frames else if (hasOnlyInlineChildren(tree, index)) .inline_level else .blocks;
         level.content_height = replaced_height orelse 0;
         if (box.replaced != .no) box.baseline = replaced.baseline(box, tree.naturals.get(index), replaced_height.?) orelse std.math.nan(f64);
         level.lines_end = null;
@@ -2513,7 +2520,7 @@ const Alignment = struct {
             .what_has_no_size => switch (box.replaced) {
                 .no => box.style.display.inner != .table,
                 .text_input, .date_input, .checkbox, .radio, .range, .color, .file, .textarea, .select => true,
-                .image, .video, .canvas, .iframe, .embed, .object, .svg, .audio, .image_input, .meter, .progress => false,
+                .image, .video, .canvas, .iframe, .frame, .embed, .object, .svg, .audio, .image_input, .meter, .progress => false,
             },
         };
     }

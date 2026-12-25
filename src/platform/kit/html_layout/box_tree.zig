@@ -93,6 +93,8 @@ pub const Replaced = enum(u8) {
     video,
     canvas,
     iframe,
+    /// A `<frame>` in a frameset.
+    frame,
     embed,
     object,
     svg,
@@ -473,6 +475,8 @@ pub const HtmlRole = enum(u8) {
     drawing,
     /// A `<wbr>`: a line may end at it (HTML 4.5.28).
     word_break,
+    /// A `<frameset>`: what is in it are frames, and sets of them (frames.zig).
+    frameset,
 
     /// Whether the element uses HTML 15.5.3's button layout (block.zig).
     pub fn isButton(self: HtmlRole) bool {
@@ -1891,7 +1895,7 @@ pub const Builder = struct {
     /// decide (a replaced element or a form control): an attribute change
     /// generates it again (incremental.zig).
     fn readsAttributes(local: []const u8) bool {
-        const names = [_][]const u8{ "img", "video", "canvas", "iframe", "embed", "object", "audio", "textarea", "select", "meter", "progress", "svg", "input" };
+        const names = [_][]const u8{ "img", "video", "canvas", "iframe", "embed", "object", "audio", "textarea", "select", "meter", "progress", "svg", "input", "frameset" };
         for (names) |name| if (std.mem.eql(u8, local, name)) return true;
         return false;
     }
@@ -1927,7 +1931,7 @@ pub const Builder = struct {
         // `local` is borrowed until the next read: what it decides, first.
         const is_br = html and std.mem.eql(u8, local, "br");
         const is_input = html and std.mem.eql(u8, local, "input");
-        var role: HtmlRole = if (!html) .other else if (parent == none) .root else if (std.mem.eql(u8, local, "body")) .body else if (std.mem.eql(u8, local, "table")) .table else if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) .cell else if (std.mem.eql(u8, local, "button")) .button else if (std.mem.eql(u8, local, "wbr")) .word_break else .other;
+        var role: HtmlRole = if (!html) .other else if (parent == none) .root else if (std.mem.eql(u8, local, "body")) .body else if (std.mem.eql(u8, local, "table")) .table else if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) .cell else if (std.mem.eql(u8, local, "button")) .button else if (std.mem.eql(u8, local, "wbr")) .word_break else if (std.mem.eql(u8, local, "frameset")) .frameset else .other;
         const svg = !html and node_kind == .element and std.mem.eql(u8, local, "svg");
         const foreign_svg = svg and parent != none;
         if (svg and parent == none) role = .drawing;
@@ -1935,7 +1939,9 @@ pub const Builder = struct {
         // A customizable select (appearance: base-select) is no replaced
         // box: it lays out its own children (HTML 15.5.16).
         const base_select = html and style.base_select and std.mem.eql(u8, local, "select");
-        const replaced: Replaced = if (base_select) .no else if (html) try self.replacedKind(node, local) else if (foreign_svg) .svg else .no;
+        // (Everything in a set that has a box is one, or a set itself: `isFramed`. A frame that is in none shows nothing, HTML 15.6.)
+        const framed = role != .frameset and parent != none and self.tree.get(parent).html_role == .frameset;
+        const replaced: Replaced = if (base_select) .no else if (framed) .frame else if (html) try self.replacedKind(node, local) else if (foreign_svg) .svg else .no;
         if (is_input and replaced == .no and role == .other) role = .input_button;
         const floats = parent == none or !self.tree.get(parent).isFlexContainer();
         const kind, var out_of_flow = kindOf(style, replaced, if (is_br) .line_break else if (role.isButton()) .button else .other, floats);
@@ -2189,10 +2195,21 @@ pub const Builder = struct {
         if (offered.holds(parent)) try offered.made.append(self.reader.scratch, box);
     }
 
+    /// Whether `child` of a frameset has a rectangle there: a frame, or another set (HTML 15.6 step 6).
+    noinline fn isFramed(self: *Builder, child: LayoutNode) bool {
+        if (self.reader.kind(child) != .element) return false;
+        const local, const namespace = self.reader.name(child);
+        return namespace == .html and (std.mem.eql(u8, local, "frame") or std.mem.eql(u8, local, "frameset"));
+    }
+
     /// Flat-tree child `child` of `parent`: a text has its box here; an element that is to have one (`box`), or its children in
     /// its place (`contents`), is `met`.
     noinline fn meet(self: *Builder, parent: Index, child: LayoutNode, parent_style: *const LayoutStyle, met: *Met) Allocator.Error!enum { passed, contents, box } {
         self.tree.visits += 1;
+        if (parent != none and self.tree.get(parent).html_role == .frameset and !self.isFramed(child)) {
+            self.noBox(child);
+            return .passed;
+        }
         switch (self.reader.kind(child)) {
             .text => {
                 if (self.reader.text(child).len == 0) {

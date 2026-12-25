@@ -149,7 +149,7 @@ pub noinline fn mainSizeOfItem(box: *const Box, own: ?platform.NaturalSize, cb_w
 /// Whether it is a control of a form.
 pub fn isControl(kind: box_tree.Replaced) bool {
     return switch (kind) {
-        .no, .image, .image_input, .svg, .video, .canvas, .iframe, .embed, .object, .audio => false,
+        .no, .image, .image_input, .svg, .video, .canvas, .iframe, .frame, .embed, .object, .audio => false,
         .text_input, .date_input, .file, .textarea, .select, .checkbox, .radio, .range, .color, .meter, .progress => true,
     };
 }
@@ -273,6 +273,8 @@ pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSi
         .video => if (natural.has_width and natural.has_height) natural else sized(300, 150),
         .canvas => natural,
         .iframe, .embed, .object => sized(300, 150),
+        // Its set says how large it is (frames.zig).
+        .frame => sized(0, 0),
         .audio => sized(300, 54),
         // HTML 15.5.3, "converting a character width to pixels".
         .text_input => sized(natural.width * font.averageAdvance() + @max(0, font.widestAdvance() - font.averageAdvance()), field_line),
