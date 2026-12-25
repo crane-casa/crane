@@ -1109,12 +1109,25 @@ fn inSameGroup(instance: *runtime.Instance, other: *runtime.Instance) bool {
 }
 
 /// "The checkedness state of all the other elements in the same radio
-/// button group must be set to false."
+/// button group must be set to false." The styles are told of each that was
+/// on, once the group has been gone through: that may be a list of the
+/// document's own, which they may have made anew while they look for whom
+/// the change reaches (style/form_invalidation.zig).
 fn uncheckOthersInGroup(instance: *runtime.Instance) void {
-    var group = form_associated.radioGroup(instance) orelse return;
-    while (group.next()) |button| if (button != instance) if (madeState(button)) |other| {
-        other.checkedness = false;
-    };
+    // One is on at most, or two where a form that kept them apart has gone: there is another round only for more than there is room for.
+    var turned_off: [4]*runtime.Instance = undefined;
+    while (true) {
+        var len: usize = 0;
+        var group = form_associated.radioGroup(instance) orelse return;
+        while (group.next()) |button| if (button != instance) if (madeState(button)) |other| if (other.checkedness) {
+            other.checkedness = false;
+            turned_off[len] = button;
+            len += 1;
+            if (len == turned_off.len) break;
+        };
+        for (turned_off[0..len]) |button| dom.style.dynamicStateChanged(button);
+        if (len < turned_off.len) return;
+    }
 }
 
 /// The checked radio button in `instance`'s group other than itself, if any.
