@@ -4512,7 +4512,7 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
             // exceptionsEnabled set to true."
             if (url_record) |u| {
                 if (found.integration) |integration| {
-                    integration.navigate(u, .{ .source_document = @ptrCast(source_document), .referrer_policy = referrer_policy });
+                    integration.navigate(u, .{ .source_document = @ptrCast(source_document), .referrer_policy = referrer_policy, .reason = .window_open });
                 } else {
                     const host_document = interfaces.Window.get_document(found.window) catch return null;
                     // A host has no integration. _self takes its existing
@@ -4628,7 +4628,7 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
                 if (!@import("dom").history_traversal.isInstalled()) _ = get_history(created.window) catch {};
                 @import("dom").history_traversal.urlAndHistoryUpdate(created.window, u, null, .replace);
             }
-        } else integration.navigate(u, .{ .source_document = @ptrCast(source_document), .referrer_policy = referrer_policy, .has_transient_activation = source_activated });
+        } else integration.navigate(u, .{ .source_document = @ptrCast(source_document), .referrer_policy = referrer_policy, .has_transient_activation = source_activated, .reason = .window_open });
     }
     // The document that it stays at completes its load before open() returns,
     // as a frame's does. A host's script may listen, and close the window.

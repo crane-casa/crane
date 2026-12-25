@@ -53,7 +53,7 @@ pub const Reason = enum {
     /// A declarative refresh, of a meta element or of the Refresh header.
     meta_refresh,
     header_refresh,
-    /// window.open(), of a navigable that was there.
+    /// window.open().
     window_open,
     /// location.reload() and history.go(0).
     reload,

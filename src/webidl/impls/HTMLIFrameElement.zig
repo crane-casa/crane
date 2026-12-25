@@ -8689,6 +8689,7 @@ fn navigateFromIntegration(integration: *IFrameIntegration, url: []const u8, req
         .outcome = request.outcome,
         .page_transition = request.page_transition,
         .request_headers = request.request_headers,
+        .reason = request.reason,
     });
 }
 

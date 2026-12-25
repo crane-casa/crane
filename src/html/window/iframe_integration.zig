@@ -105,6 +105,8 @@ pub const NavigateRequest = struct {
     /// for it, to the element's own resource: to the entry that the frame is
     /// restored to instead, if it is (`IFrameIntegration.restoredEntry`).
     from_container: bool = false,
+    /// What in a document asks for it, told to the navigation observer.
+    reason: @import("../navigation/observer.zig").Reason = .script,
 };
 
 /// An engine context this integration made for a content navigable it no
