@@ -1588,9 +1588,11 @@ const Pass = struct {
         return self.tree.of(up) == index;
     }
 
-    /// Whether the node of box `index` is where the box is, and so is each node around it.
+    /// Whether the node of box `index` is where the box is, and so is each node around it: so it
+    /// is once every report was read. One that a later round reads may say otherwise, which
+    /// asks about the drawings again.
     fn stands(self: *Pass, index: Index) bool {
-        if (!self.lists_moved) return true;
+        if (!self.lists_moved or self.doc.postponed.items.len == 0) return true;
         var at = index;
         while (true) {
             const up = self.levelParent(at);
