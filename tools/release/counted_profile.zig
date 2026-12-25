@@ -843,8 +843,8 @@ fn runOptimize(gpa: Allocator, arena: Allocator, io: Io, all: []const []const u8
     }
 
     var unread: ?Unread = null;
+    var taken: taken_symbols.Taken = .{};
     if (option(args, "taken")) |path| {
-        var taken: taken_symbols.Taken = .{};
         for (args) |arg| if (std.mem.cutPrefix(u8, arg, "--library=")) |library|
             taken.add(arena, read(arena, io, library)) catch |err| fail("{s}: {t}", .{ library, err });
         var text: Io.Writer.Allocating = .init(arena);
@@ -874,6 +874,11 @@ fn runOptimize(gpa: Allocator, arena: Allocator, io: Io, all: []const []const u8
     if (code != 0) {
         if (unread == null or !unread.?.isAll(code) or !try wroteItsObjects(arena, io, command.items)) return code;
     }
+    if (unread != null) for (try objectsOf(arena, command.items)) |path| {
+        const seen = taken.exposedBy(arena, read(arena, io, path)) catch |err| fail("{s}: {t}", .{ path, err });
+        for (seen) |name| std.debug.print("counted_profile: {s} shows {s} to the last link, and a library uses or has it too: the link could give the library this one, whose arguments the optimizer may have changed (tools/release/taken_symbols.zig; GitHub #1394)\n", .{ path, name });
+        if (seen.len > 0) return 1;
+    };
     if (profile) |p| {
         const least = std.fmt.parseFloat(f64, need(args, "least")) catch fail("--least=: a number", .{});
         write(io, need(args, "report"), try reportText(arena, p, try measure(arena, p, fitted, &refused), least));
@@ -906,16 +911,22 @@ const Unread = struct {
     }
 };
 
+/// The objects that `command`, a link, is to write.
+fn objectsOf(arena: Allocator, command: []const []const u8) ![]const []const u8 {
+    const first = option(command, "lto-obj-path") orelse return &.{};
+    const paths = try arena.alloc([]const u8, std.fmt.parseInt(usize, option(command, "lto-partitions") orelse "1", 10) catch return &.{});
+    for (paths, 0..) |*path, i| path.* = if (i == 0) first else try std.fmt.allocPrint(arena, "{s}{d}", .{ first, i });
+    return paths;
+}
+
 /// Whether every object is there that `command`, a link, was to write.
 fn wroteItsObjects(arena: Allocator, io: Io, command: []const []const u8) !bool {
-    const first = option(command, "lto-obj-path") orelse return false;
-    const parts = std.fmt.parseInt(usize, option(command, "lto-partitions") orelse "1", 10) catch return false;
-    for (0..parts) |i| {
-        const path = if (i == 0) first else try std.fmt.allocPrint(arena, "{s}{d}", .{ first, i });
+    const paths = try objectsOf(arena, command);
+    for (paths) |path| {
         const stat = Io.Dir.cwd().statFile(io, path, .{}) catch return false;
         if (stat.size == 0) return false;
     }
-    return true;
+    return paths.len > 0;
 }
 
 fn runRecord(init: std.process.Init, args: []const []const u8) !u8 {

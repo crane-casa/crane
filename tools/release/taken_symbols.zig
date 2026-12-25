@@ -16,6 +16,11 @@
 //! program's C++ that it reaches from its own code to that address, over
 //! everything between them, and a crash's trace names lines of it for functions
 //! of Zig.
+//!
+//! Its own has to mean that the last link never sees it. The optimizer may give
+//! a function that nobody else calls its arguments in another way, and then the
+//! name stands for something that a library cannot call. So `exposedBy` reads
+//! the machine code that came of it (GitHub #1394).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -30,7 +35,9 @@ pub const Taken = struct {
     /// What their objects use and leave to the link, each name once, in the
     /// order in which they were met.
     used: Names = .empty,
-    /// The functions that one of their objects has for the whole link.
+    /// What one of their objects has for the whole link, and which of it are
+    /// functions.
+    defined: Names = .empty,
     functions: Names = .empty,
 
     /// Reads `file`: an archive's every object, or one object.
@@ -64,9 +71,14 @@ pub const Taken = struct {
         while (at.* < self.used.count()) {
             const name = self.used.keys()[at.*];
             at.* += 1;
-            if (!self.functions.contains(name) or !isOfAHeader(name)) return name;
+            if (self.asks(name)) return name;
         }
         return null;
+    }
+
+    /// Whether the program has to have `name` for the libraries.
+    fn asks(self: *const Taken, name: []const u8) bool {
+        return self.used.contains(name) and !(self.functions.contains(name) and isOfAHeader(name));
     }
 
     /// The names that `object`, one of the program's own once it is optimized,
@@ -75,10 +87,13 @@ pub const Taken = struct {
     /// and the optimizer may have changed how it takes its arguments (GitHub
     /// #1394).
     pub fn exposedBy(self: *const Taken, arena: Allocator, object: []const u8) Error![]const []const u8 {
-        _ = self;
-        _ = arena;
-        _ = object;
-        return &.{};
+        var own: Taken = .{};
+        try own.addObject(arena, object);
+        var seen: std.ArrayList([]const u8) = .empty;
+        for (own.defined.keys()) |name| {
+            if ((self.used.contains(name) or self.defined.contains(name)) and !self.asks(name)) try seen.append(arena, name);
+        }
+        return seen.items;
     }
 
     /// Whether a function that both the libraries and the program can have is a
@@ -113,7 +128,10 @@ pub const Taken = struct {
                         // Defined nowhere in it. A size where a definition has
                         // its address is one: a common symbol.
                         .undf => if (symbol.n_value == 0) try self.used.put(arena, name, {}),
-                        .sect => if (symbol.n_sect >= 1 and symbol.n_sect <= code.items.len and code.items[symbol.n_sect - 1]) try self.functions.put(arena, name, {}),
+                        .sect => {
+                            try self.defined.put(arena, name, {});
+                            if (symbol.n_sect >= 1 and symbol.n_sect <= code.items.len and code.items[symbol.n_sect - 1]) try self.functions.put(arena, name, {});
+                        },
                         else => {},
                     }
                 }

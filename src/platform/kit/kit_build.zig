@@ -168,13 +168,21 @@ pub fn vectorizesAtLink(target: std.Target) bool {
 /// 19.2 GB at their most where eight held 17.3, took no less time, and gave a
 /// program of the same speed.
 ///
-/// One for an Intel Mac. For x86-64 LLVM keeps a table of addresses as their
-/// distances from the table (RelLookupTableConverter), and Mach-O has no
-/// distance to what another object has: "symbol '___anon_1586276' can not be
-/// undefined in a subtraction expression". LLVM itself makes no such tables for
-/// an arm64 Mac.
+/// One for a Mac. What one part has and another uses gets a name for the whole
+/// link, the functions among it that were private by then, and of those LLVM may
+/// have changed how they take their arguments. Some are functions of a C++
+/// header that V8's library has as well. Zig's Mach-O link gave V8's calls of
+/// `std::vector<uint8_t>::emplace_back(const uint8_t&)` Crane's, which took the
+/// byte itself where V8 passes its address: the DevTools protocol then refused
+/// each array and each null (GitHub #1394). An ELF link has read the libraries
+/// before it optimizes, and leaves what they use as it is.
+///
+/// On an Intel Mac there is a second reason. For x86-64 LLVM keeps a table of
+/// addresses as their distances from the table (RelLookupTableConverter), and
+/// Mach-O has no distance to what another object has: "symbol '___anon_1586276'
+/// can not be undefined in a subtraction expression".
 pub fn linkTimeParts(target: std.Target) u8 {
-    return if (target.ofmt == .macho and target.cpu.arch == .x86_64) 1 else 8;
+    return if (target.ofmt == .macho) 1 else 8;
 }
 
 /// A program `optimizeAtLink` optimizes.
