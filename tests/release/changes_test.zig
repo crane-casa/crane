@@ -8,6 +8,7 @@ const std = @import("std");
 const testing = std.testing;
 const changes = @import("release_changes");
 const notes = @import("release_notes");
+const fixtures = @import("release_fixtures");
 
 const prose = changes.prose;
 
@@ -732,6 +733,151 @@ test "the first release's notes point at its changelog in place of a Changes sin
     const text = try changes.firstRelease(a, "crane-casa/crane", "v9.8.7");
     defer a.free(text);
     try testing.expectEqualStrings("## What Crane 9.8.7 delivers\n\nCrane's first release. What it delivers and its known limits are in [CHANGELOG.md](https://github.com/crane-casa/crane/blob/v9.8.7/CHANGELOG.md).\n\n", text);
+}
+
+// ---- a release's notes (GitHub #1500) -------------------------------------
+
+const changelog =
+    \\# Changelog
+    \\
+    \\Every version has a section here: see [the list](#versions).
+    \\
+    \\## [Unreleased]
+    \\
+    \\### Added
+    \\
+    \\- What no release has yet.
+    \\
+    \\## [9.9.0] - 2026-12-31
+    \\
+    \\What a reader should know first.
+    \\
+    \\### New
+    \\
+    \\- **Scrolling** (#640): see [`docs/cli.md`](docs/cli.md), [the site](https://crane.casa/)
+    \\  and [what broke](#breaking). A page writes it as `[text](address)`.
+    \\
+    \\### Breaking
+    \\
+    \\- Nothing.
+    \\
+    \\## [9.8.7] - 2026-12-15
+    \\
+    \\### Added
+    \\
+    \\- Everything.
+    \\
+    \\[Unreleased]: https://github.com/crane-casa/crane/compare/v9.9.0...HEAD
+    \\[9.9.0]: https://github.com/crane-casa/crane/compare/v9.8.7...v9.9.0
+    \\
+;
+
+/// The notes that `tag` gets from `text`, or an error that shows why there are
+/// none.
+fn releaseText(a: std.mem.Allocator, tag: []const u8, previous: ?[]const u8, text: []const u8) ![]const u8 {
+    switch (try changes.releaseSection(a, "crane-casa/crane", tag, previous, text)) {
+        .text => |t| return t,
+        .refused => |why| {
+            std.debug.print("{s}: refused: {s}\n", .{ tag, why });
+            return error.Refused;
+        },
+    }
+}
+
+fn expectRefused(a: std.mem.Allocator, tag: []const u8, text: []const u8, why: []const u8) !void {
+    switch (try changes.releaseSection(a, "crane-casa/crane", tag, null, text)) {
+        .text => |t| {
+            std.debug.print("{s}: taken, {d} bytes\n", .{ tag, t.len });
+            return error.Taken;
+        },
+        .refused => |got| try testing.expectEqualStrings(why, got),
+    }
+}
+
+test "a release's notes are its version's section of CHANGELOG.md, with links that lead out of the release's page, and the full diff (GitHub #1500)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqualStrings(
+        \\## What is new in Crane 9.9.0
+        \\
+        \\What a reader should know first.
+        \\
+        \\### New
+        \\
+        \\- **Scrolling** (#640): see [`docs/cli.md`](https://github.com/crane-casa/crane/blob/v9.9.0/docs/cli.md), [the site](https://crane.casa/)
+        \\  and [what broke](https://github.com/crane-casa/crane/blob/v9.9.0/CHANGELOG.md#breaking). A page writes it as `[text](address)`.
+        \\
+        \\### Breaking
+        \\
+        \\- Nothing.
+        \\
+        \\**Full diff:** https://github.com/crane-casa/crane/compare/v9.8.7...v9.9.0
+        \\
+        \\
+    , try releaseText(arena.allocator(), "v9.9.0", "v9.8.7", changelog));
+    // The last section ends where the file's link definitions begin. The first
+    // release has none before it to be compared with.
+    try testing.expectEqualStrings(
+        \\## What is new in Crane 9.8.7
+        \\
+        \\### Added
+        \\
+        \\- Everything.
+        \\
+        \\
+    , try releaseText(arena.allocator(), "v9.8.7", null, changelog));
+}
+
+test "a release with nothing to say in CHANGELOG.md, or something left to fill in, has no notes: the log says what is missing (GitHub #1500)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try expectRefused(a, "v9.9.1", changelog, "CHANGELOG.md has no section [9.9.1]");
+    try expectRefused(a, "v9.9.1", "## [9.9.1] - 2026-12-31\n\n\n## [9.9.0]\n\n- One.\n", "the section [9.9.1] of CHANGELOG.md is empty");
+    try expectRefused(a, "v9.9.1", "## [9.9.1] - {{RELEASE_DATE}}\n\n- One.\n", "the section [9.9.1] of CHANGELOG.md has a placeholder left: {{RELEASE_DATE}}");
+    try expectRefused(a, "v9.9.1", "## [9.9.1] - 2026-12-31\n\n- {{GEN_PASSED}} of {{GEN_ALL}} pass.\n", "the section [9.9.1] of CHANGELOG.md has a placeholder left: {{GEN_PASSED}}");
+    // Another version's is no matter of this one's.
+    _ = try releaseText(a, "v9.9.1", null, "## [9.9.1]\n\n- One.\n\n## [9.9.0]\n\n- {{GEN_PASSED}}\n");
+}
+
+test "a release's section is refused where GitHub would refuse the notes, and the longest that is taken leaves the rest of them room (GitHub #1500)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const line = "- **A feature** (#640): what it does, in a line of about a hundred characters, as the longest have.\n";
+    var long: std.ArrayList(u8) = .empty;
+    try long.appendSlice(a, "## [9.9.0] - 2026-12-31\n\n");
+    while (long.items.len + line.len <= changes.section_most) try long.appendSlice(a, line);
+    const taken = try releaseText(a, "v9.9.0", "v9.8.7", long.items);
+    // The rest of the notes at its longest: four targets with their symbols.
+    var entries: [8]notes.Entry = undefined;
+    for (&entries) |*e| e.* = .{ .asset = "crane-v9.9.0-macos-x86_64-symbols.tar.gz", .summary = &@as([600]u8, @splat('s')) };
+    const whole = try notes.releaseNotesWith(a, "v9.9.0", "a200f851b", "a200f851bbbdb9b23233dedc494d0f7da7bbcf1d", &entries, "12:13 PM ET 2026-12-31", taken);
+    try testing.expect(whole.len < changes.github_most);
+
+    while (long.items.len <= changes.section_most + line.len) try long.appendSlice(a, line);
+    switch (try changes.releaseSection(a, "crane-casa/crane", "v9.9.0", "v9.8.7", long.items)) {
+        .text => return error.Taken,
+        .refused => |why| try testing.expect(std.mem.endsWith(u8, why, " characters: more than the 100000 that leave the rest of the notes its room in the 125000 that GitHub takes")),
+    }
+}
+
+test "every released version's section of this repository's CHANGELOG.md can be a release's notes (GitHub #1500)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const own = try std.Io.Dir.cwd().readFileAlloc(testing.io, fixtures.changelog, a, .limited(16 << 20));
+    var seen: usize = 0;
+    var lines = std.mem.splitScalar(u8, own, '\n');
+    while (lines.next()) |l| {
+        if (!std.mem.startsWith(u8, l, "## [") or std.mem.startsWith(u8, l, "## [Unreleased]")) continue;
+        const version = l["## [".len..std.mem.indexOfScalar(u8, l, ']').?];
+        const text = try releaseText(a, try std.fmt.allocPrint(a, "v{s}", .{version}), null, own);
+        // None of its links stays in the repository.
+        try testing.expect(std.mem.indexOf(u8, text, "](docs/") == null);
+        seen += 1;
+    }
+    try testing.expect(seen >= 1);
 }
 
 test "the pool's hosts by their names since the 2026-12-15 rename are internal; the release targets' OS names are not" {

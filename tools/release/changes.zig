@@ -165,6 +165,30 @@ pub fn firstRelease(a: Allocator, repo_slug: []const u8, tag: []const u8) ![]u8 
     return std.fmt.allocPrint(a, "## What Crane {s} delivers\n\nCrane's first release. What it delivers and its known limits are in [CHANGELOG.md](https://github.com/{s}/blob/{s}/CHANGELOG.md).\n\n", .{ tag[1..], repo_slug, tag });
 }
 
+/// What GitHub takes as the notes of one release, in characters. The lengths
+/// here are in bytes, which a text has no fewer of.
+pub const github_most = 125_000;
+
+/// The most that a release's section of CHANGELOG.md may be: the rest of the
+/// notes - the assets, how each was checked, how to install it - has room to
+/// spare beside it.
+pub const section_most = 100_000;
+
+/// A release's own part of its notes, or why there can be none.
+pub const ReleaseNotes = union(enum) {
+    text: []const u8,
+    /// What is wrong with CHANGELOG.md, for the log.
+    refused: []const u8,
+};
+
+/// A release's own part of its notes: the section of its version in
+/// `changelog`, CHANGELOG.md at the released commit (GitHub #1500). Nothing
+/// makes it yet.
+pub fn releaseSection(a: Allocator, repo_slug: []const u8, tag: []const u8, previous: ?[]const u8, changelog: []const u8) !ReleaseNotes {
+    _ = .{ a, repo_slug, tag, previous, changelog };
+    return .{ .refused = "" };
+}
+
 fn isNightlyTag(tag: []const u8) bool {
     const prefix = "nightly-";
     if (!std.mem.startsWith(u8, tag, prefix) or tag.len != prefix.len + 10) return false;
