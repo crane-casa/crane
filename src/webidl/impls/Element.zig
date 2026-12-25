@@ -3170,16 +3170,19 @@ pub fn call_getElementsByTagNameNS(instance: *runtime.Instance, namespace: ?runt
     return dom.live_collections.collectionFor(instance, .{ .namespace_local_name = .{ .namespace = if (namespace) |ns| ns.asSlice() else null, .local_name = localName.asSlice() } });
 }
 
-/// Operation: focusableAreas
-/// CSS Spatial Navigation §5 - Returns focusable areas in specified direction
+/// Operation: focusableAreas (CSS Spatial Navigation 1, 5.2)
 /// Spec: https://drafts.csswg.org/css-nav-1/#dom-element-focusableareas
-///
-/// Note: Returns undefined (empty array) - spatial navigation not implemented
 pub fn call_focusableAreas(instance: *runtime.Instance, option: webidl.Opt(dictionaries.FocusableAreasOption)) anyerror!runtime.JSValue {
-    _ = instance;
-    _ = option;
-    // Spatial navigation not implemented - return undefined (empty array)
-    return runtime.JSValue.jsUndefined;
+    dom.style.engine.updateStyleForRead(instance);
+    // 1. "Let visibleOnly be false if option's mode member is present and equal to "all", or true otherwise."
+    const visible_only = !(option.wasPassed() and option.getValue().mode == ._all_);
+    // 2-3.
+    const allocator = instance.ctx.allocator;
+    const areas = try @import("html").spatial_navigation.areasIn(allocator, instance, visible_only);
+    defer allocator.free(areas);
+    // OWNED, handed to the binding.
+    const sequence = try engine.createSequenceOfPlatformObjects(engine.currentRealm() orelse instance.ctx, areas);
+    return sequence.take();
 }
 
 /// Operation: getElementsByClassName
@@ -3223,17 +3226,19 @@ pub fn call_webkitMatchesSelector(instance: *runtime.Instance, selectors: runtim
     return call_matches(instance, selectors);
 }
 
-/// Operation: spatialNavigationSearch
-/// CSS Spatial Navigation §5 - Searches for next focusable element in direction
+/// Operation: spatialNavigationSearch (CSS Spatial Navigation 1, 5.2)
 /// Spec: https://drafts.csswg.org/css-nav-1/#dom-element-spatialnavigationsearch
-///
-/// Note: Returns null - spatial navigation not implemented without layout engine
 pub fn call_spatialNavigationSearch(instance: *runtime.Instance, dir: enums.SpatialNavigationDirection, options: webidl.Opt(dictionaries.SpatialNavigationSearchOptions)) anyerror!?*runtime.Instance {
-    _ = instance;
-    _ = dir;
-    _ = options;
-    // Spatial navigation not implemented without layout engine - return null
-    return null;
+    dom.style.engine.updateStyleForRead(instance);
+    const given: dictionaries.SpatialNavigationSearchOptions = if (options.wasPassed()) options.getValue() else .{};
+    const container = if (given.container.wasPassed()) given.container.getValue() else null;
+    const candidates = if (given.candidates.wasPassed()) given.candidates.getValue() else null;
+    return @import("html").spatial_navigation.search(instance.ctx.allocator, instance, switch (dir) {
+        ._up_ => .up,
+        ._down_ => .down,
+        ._left_ => .left,
+        ._right_ => .right,
+    }, container, candidates);
 }
 
 /// Operation: getElementsByTagName
@@ -3270,15 +3275,11 @@ pub fn call_closest(instance: *runtime.Instance, selectors: runtime.DOMString) a
     return dom.selector_matching.closest(instance, selectors.asSlice());
 }
 
-/// Operation: getSpatialNavigationContainer
-/// CSS Spatial Navigation §5 - Returns spatial navigation container
+/// Operation: getSpatialNavigationContainer (CSS Spatial Navigation 1, 5.2)
 /// Spec: https://drafts.csswg.org/css-nav-1/#dom-element-getspatialnavigationcontainer
-///
-/// Note: Returns null - spatial navigation not implemented
 pub fn call_getSpatialNavigationContainer(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    _ = instance;
-    // Spatial navigation not implemented - return null
-    return error.NotImplemented;
+    dom.style.engine.updateStyleForRead(instance);
+    return @import("html").spatial_navigation.containerAround(instance) orelse error.InvalidStateError;
 }
 
 /// Operation: removeAttribute
