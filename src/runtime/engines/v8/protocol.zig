@@ -154,6 +154,10 @@ pub const capabilities: engine.Capabilities = .{
     // HostHooks.scriptExceededMemoryLimit: an isolate that reaches its
     // heap limit is killed, not the process (memory_limit.zig; GH #418).
     .memory_limit = .native,
+    // ICU's default time zone, which V8 reads, is an object that answers for
+    // the isolate that asks (v8_wrapper.cpp SystemTimeZone;
+    // system_time_zone.zig).
+    .system_time_zone = .native,
 };
 
 /// Every operation is V8 code: a test binary that compiles them all links V8.
@@ -364,6 +368,10 @@ pub fn requestGarbageCollection(agent: *Agent) void {
 
 pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
     protocol_agents.notifyMemoryPressure(agent, level);
+}
+
+pub fn setSystemTimeZone(agent: *Agent, tab: ?*engine.TabScope, identifier: ?[]const u8) engine.SystemTimeZoneError!void {
+    return @import("system_time_zone.zig").setSystemTimeZone(agent, tab, identifier);
 }
 
 // ============================================================================
