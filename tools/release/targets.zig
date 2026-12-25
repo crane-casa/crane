@@ -53,10 +53,12 @@ pub const Target = struct {
     /// The most is the step that optimizes the program as a whole at its link,
     /// with the counted profile (GitHub #790; docs/releasing.md). On the hosts
     /// that make nightlies it held, by 2026-12-25, in MB: linux-x86_64 28,037,
-    /// linux-arm64 31,657, macos-arm64 28,030, macos-x86_64 14,519.
+    /// linux-arm64 31,657, macos-arm64 25,691, macos-x86_64 14,519. A Mac's
+    /// program is made in one part since GitHub #1394 (kit_build.zig
+    /// `linkTimeParts`), which takes longer and holds less than eight did.
     program_memory_gb: u64,
     /// The same for the library's build, which has no such step: its compile
-    /// writes the machine code itself. In that order: 20,823, 32,500, 18,878
+    /// writes the machine code itself. In that order: 20,823, 32,500, 23,703
     /// and 16,360.
     library_memory_gb: u64,
     /// Where qemu-user finds the target's C library: the directory holding
@@ -84,7 +86,7 @@ pub const Target = struct {
 pub const all = [_]Target{
     .{ .name = "linux-x86_64", .builder = .linux, .zig_target = "x86_64-linux-gnu." ++ glibc_floor, .cpu = "baseline", .run = .native, .program_memory_gb = 31, .library_memory_gb = 23 },
     .{ .name = "linux-arm64", .builder = .linux, .zig_target = "aarch64-linux-gnu." ++ glibc_floor, .cpu = "baseline", .run = .qemu, .program_memory_gb = 35, .library_memory_gb = 35, .libc_runtimes = "/usr" },
-    .{ .name = "macos-arm64", .builder = .macos, .zig_target = "aarch64-macos." ++ macos_floor, .cpu = "apple_m1", .run = .native, .program_memory_gb = 31, .library_memory_gb = 21 },
+    .{ .name = "macos-arm64", .builder = .macos, .zig_target = "aarch64-macos." ++ macos_floor, .cpu = "apple_m1", .run = .native, .program_memory_gb = 28, .library_memory_gb = 26 },
     .{ .name = "macos-x86_64", .builder = .macos, .zig_target = "x86_64-macos." ++ macos_floor, .cpu = "baseline", .run = .rosetta, .program_memory_gb = 16, .library_memory_gb = 18 },
 };
 

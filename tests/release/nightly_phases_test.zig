@@ -442,7 +442,7 @@ fn buildsOn(a: std.mem.Allocator, builder: targets.Builder) ![]const phases.Buil
     return phases.buildsOf(a, if (builder == .linux) targets.package_check_memory_gb * 1024 else null, memory_of.items);
 }
 
-test "what the four targets really take: the Linux host makes its builds in two rounds beside the lanes', and a Mac two or three at a time" {
+test "what the four targets really take: the Linux host makes its builds in two rounds beside the lanes', and a Mac two at a time" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     // The Linux host had 89 GB free at 2:09 AM ET on 2026-12-24.
@@ -468,8 +468,12 @@ test "what the four targets really take: the Linux host makes its builds in two 
     defer mac.deinit();
     try mac.begin();
     try mac.expectUnderWay(&.{ 0, 1 });
+    // The larger library has room beside either program, and the other library
+    // beside the larger one alone.
+    mac.end(1, true);
+    try mac.expectUnderWay(&.{ 0, 2 });
     mac.end(0, true);
-    try mac.expectUnderWay(&.{ 1, 2, 3 });
+    try mac.expectUnderWay(&.{ 2, 3 });
     try testing.expectEqual(@as(usize, 0), mac.finished());
 }
 
