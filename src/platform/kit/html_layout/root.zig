@@ -1430,6 +1430,7 @@ test {
     _ = text_metrics;
     _ = style;
     _ = replaced;
+    _ = @import("bidi.zig");
     _ = @import("inline.zig");
     _ = @import("layout_test.zig");
     _ = @import("incremental_test.zig");
