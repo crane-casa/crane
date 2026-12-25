@@ -55,4 +55,10 @@ perf.add('fetch.request-construct', {
   setup() { if (typeof Request !== 'function') throw new perf.Unsupported('Request'); },
   run(n) { let k = 0; for (let i = 0; i < n; i++) k += new Request('/api/orders?page=' + (i & 7)).url.length; this.sink = k; },
 });
+// The headers of a response, read once, as a page does that asks for one of them (GitHub #950).
+perf.add('fetch.response-headers', {
+  ops: 20000,
+  setup() { if (typeof Response !== 'function') throw new perf.Unsupported('Response'); },
+  run(n) { for (let i = 0; i < n; i++) this.sink = new Response().headers; },
+});
 </script>

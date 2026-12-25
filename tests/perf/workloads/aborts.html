@@ -30,6 +30,11 @@ perf.add('signals.any', {
   setup() { this.sources = [new AbortController().signal, new AbortController().signal]; },
   run(n) { const { sources } = this; for (let i = 0; i < n; i++) last = AbortSignal.any(sources); },
 });
+// The signal of a new controller, read once: what a page hands to a fetch() or to a listener (GitHub #950).
+perf.add('signals.first-read', {
+  ops: 20000,
+  run(n) { for (let i = 0; i < n; i++) last = new AbortController().signal; },
+});
 perf.add('exceptions.construct', {
   ops: 20000,
   run(n) { for (let i = 0; i < n; i++) last = new DOMException('stopped', 'AbortError'); },

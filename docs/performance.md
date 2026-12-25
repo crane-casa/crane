@@ -462,6 +462,7 @@ touched: both its sides run the harness of one tree.
 | `signals.controller-heard` | an AbortController made, its signal given one `abort` listener, and aborted with a number (GitHub #927; this row to `exceptions.failed-call`: workloads/aborts.html) | |
 | `signals.controller-unheard` | one whose signal nobody listens to, aborted with no reason: the browser makes the DOMException | |
 | `signals.any` | `AbortSignal.any()` of two signals | |
+| `signals.first-read` | an AbortController made and its `signal` read, once (GitHub #950) | |
 | `exceptions.construct` | `new DOMException(message, name)` (GitHub #928) | |
 | `exceptions.failed-call` | a DOM call that throws, caught | |
 | `dom.tree-walker-next` | a TreeWalker's `nextNode()` over 1,000 elements that script holds, round and round (GitHub #785; this row to `dom.node-iterator-next`: workloads/traversal.html) | |
@@ -508,6 +509,7 @@ touched: both its sides run the harness of one tree.
 | `url.set-parts` | `pathname`, `search` and `hash` of one URL set in turn, and its `href` read (GitHub #829) | |
 | `url.reflect` | `script.src`, `link.href` and `form.action` of references to the page's own host read (GitHub #829) | |
 | `fetch.request-construct` | `new Request('/api/orders?page=' + n)` and its `url` read, as every `fetch()` makes one (GitHub #920) | |
+| `fetch.response-headers` | `new Response()` and its `headers` read, once (GitHub #950) | |
 | `encoding.decode-view` | `decoder.decode(memory.subarray(from, to))` of eight short strings in turn, out of a WebAssembly memory (GitHub #906) | |
 | `encoding.encode-text` | `encoder.encode(text)` of eight short strings in turn (GitHub #906) | |
 | `encoding.encode-into` | `encoder.encodeInto(text, memory)` of the same eight, into a WebAssembly memory (GitHub #906) | |
