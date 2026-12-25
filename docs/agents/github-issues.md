@@ -12,7 +12,7 @@ AGENTS.md ("GitHub issues") has the rules. This file has the forms, the commands
 ```bash
 gh api repos/crane-casa/crane/issues -X POST \
   -f title='img.width answers the size from before a style change' \
-  -F body=@body.md -f type=Bug -F milestone=2 \
+  -F body=@body.md -f type=Bug -F milestone=<number> \
   -f 'labels[]=conformance' -f 'labels[]=geometry' --jq '.number'
 echo '{"issue_field_values":[{"field_id":37195766,"value":"High"}]}' |
   gh api repos/crane-casa/crane/issues/<n>/issue-field-values -X POST --input -
@@ -21,6 +21,31 @@ echo '{"issue_field_values":[{"field_id":37195766,"value":"High"}]}' |
 `milestone` is the milestone's number (`gh api 'repos/crane-casa/crane/milestones?state=open' --jq '.[]|"\(.number) \(.title)"'`), field 37195766 is Priority. Quote `'labels[]=...'`: zsh reads the brackets as a pattern.
 
 Done when the issue has a type, a kind label where the type alone does not say it, an area label, a Priority and, unless it is `upstream`, an open milestone.
+
+## Which milestone
+
+Ask it of each issue before filing, and name the reason in the table that puts it into the current version. 0.2 is to be finished, so the question is not "is it a bug?" but "does the version keep its promise without it?" (the user, 2026-12-24, after 0.2 had grown to 259 open issues).
+
+**The current version, 0.2**, when one of these holds:
+
+| Reason | What it means |
+|---|---|
+| `promise` | A page has a layout: things stand where Chrome puts them and can be clicked, typed into and selected. Real sites come up with their pictures. The commands that Playwright and Puppeteer send do what they do in Chrome. A logout forgets, and a public page does not reach the local network. A page, an agent or a client meets the fault. |
+| `holds` | It holds up a merge or a release: a crash, a leak, a use-after-free, a flaky test, a gate, the installer, the nightly. |
+| `worse` | It worked, was faster or was smaller in an earlier build. |
+| `site` | It is what makes one of the five real sites of 0.2 slow or wrong (#447, #500, #1121, #263, #416), or it is a picture's speed, or one of the eight widest gaps to Chrome. |
+| `inwork` | A lane repairs it with what it has open, and it lands in a day or two. |
+
+**Another version**, otherwise:
+
+| Version | What goes there |
+|---|---|
+| 0.3 | Performance. A new ability that nothing of today waits for. A fault in a feature that few pages have, met by nobody yet: read in the specification or found by a test. Windows. Inner refactoring and test tooling. |
+| 0.4 | An application that embeds Crane, its C interface, a native renderer, decoders, Apple's JavaScript engine. |
+| 0.5 | The large web APIs: WebGL, WebGPU, WebRTC, Web Audio, HTTP/3. |
+| 0.6 | More than one process. |
+
+In doubt between two, the later one: an issue moves forward when somebody meets it. Look at the milestones again once a day, at the issues opened since the last look.
 
 ## The body forms
 
