@@ -1,7 +1,8 @@
 //! Lane bst598 (GitHub #1532): a frame that leaves its place has its document hear `pagehide` and `unload` in the middle of the call that moves, removes or
 //! replaces it, and a handler may change the tree under that call. A release build ended there, with every page in it.
 //!
-//! - Guarded: 21 calls with 14 things that a handler does, held against Firefox 162, which runs the handlers there too (moved_frames_firefox_162.txt); and
+//! - Guarded: 21 calls with 14 things that a handler does, held against Firefox 162, which runs the handlers there too (moved_frames_firefox_162.txt,
+//!   asked once the page had loaded: document.open() does nothing in a script that the parser runs); and
 //!   trees changed at random by script and by handlers in handlers, whose links have to be those of trees after each change. A Debug build asks the counts too.
 const std = @import("std");
 const helpers = @import("edges_node_holders_helpers.zig");

@@ -267,7 +267,7 @@ surround | moves the other frame | ok | ran | main(from(x(a)) to(before ref last
 surround | empties the parent | ok | ran | main(from(x(a) b) to other) + ref + y
 surround | removes where it was | ok | ran | main(x(a) to(before ref last) other) + y
 surround | puts one where it was | ok | ran | main(from(x(a) y b) to(before ref last) other)
-surround | opens the document anew | ok | ran | main(from(x(a) b) to(before ref last) other) + y
+surround | opens the document anew | HierarchyRequestError | ran | main(from(b) to(before ref last) other) + x + y
 innerHTML | - | ok | - | main(from(i("new")) to(before ref last) other) + a + b + x + y
 innerHTML | removes the reference | ok | ran | main(from(i("new")) to(before last) other) + a + b + ref + x + y
 innerHTML | moves the reference | ok | ran | main(from(i("new")) to(before last) other(ref)) + a + b + x + y
