@@ -1,0 +1,21 @@
+// GitHub #223: every kind of member that the template of an impl writes a function for.
+[Exposed=Window]
+interface Thing {
+  constructor(DOMString name, optional long count = 0);
+  readonly attribute DOMString label;
+  readonly attribute DOMString? title;
+  attribute Thing? next;
+  static readonly attribute Thing? first;
+  undefined close();
+  Thing? find(DOMString name);
+  Thing? around(DOMString name);
+  Thing? around(long index);
+  static Thing? last();
+  getter DOMString? (unsigned long index);
+};
+
+[Exposed=Window]
+interface Twice {
+  constructor();
+  constructor(DOMString name);
+};
