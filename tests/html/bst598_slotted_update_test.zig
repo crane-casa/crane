@@ -12,11 +12,12 @@ const std = @import("std");
 const builtin = @import("builtin");
 const dom = @import("dom");
 const helpers = @import("edges_node_holders_helpers.zig");
+const give_up = @import("give_up");
 
 const a = std.testing.allocator;
 
 const setup =
-    \\globalThis.page = (inner) => { document.head.innerHTML = '<style>p { transition: color 1s } .d { display: none } .e { opacity: 0.5 }</style>'; document.body.innerHTML = `<section>${inner}</section>`; const r = document.body.firstChild.attachShadow({ mode: 'open' }); r.innerHTML = '<slot></slot>'; globalThis.slot = r.firstChild; globalThis.i = document.getElementById('i'); globalThis.ran = []; };
+    \\globalThis.page = (inner) => { document.head.innerHTML = '<style>p { transition: color 50ms } .d { display: none } .e { opacity: 0.5 }</style>'; document.body.innerHTML = `<section>${inner}</section>`; const r = document.body.firstChild.attachShadow({ mode: 'open' }); r.innerHTML = '<slot></slot>'; globalThis.slot = r.firstChild; globalThis.i = document.getElementById('i'); globalThis.ran = []; };
     \\addEventListener('transitionrun', (e) => ran.push(e.target.id + ' ' + e.propertyName));
     \\globalThis.red = () => { slot.style.color = 'rgb(255, 0, 0)'; };
 ;
@@ -141,6 +142,20 @@ const random_page =
     \\globalThis.steps = () => { for (let n = 1 + next(4); n; n--) step(); }; }
 ;
 
+/// Turns the loop until a frame has been made with the changes of `script`. (Not until it is idle: what is let go of here, the page gives back to the system some
+/// seconds later, and a loop is not idle before that.)
+fn frameWith(page: helpers.Page, comptime script: []const u8) !void {
+    try page.run(script ++ " globalThis.framed = false; requestAnimationFrame(() => setTimeout(() => { framed = true; }));");
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("a frame")) {
+        const framed = try page.evaluate("String(framed)");
+        defer a.free(framed);
+        if (std.mem.eql(u8, framed, "true")) return;
+        try page.turn();
+    }
+    return error.NoFrame;
+}
+
 fn onRandomPages() !void {
     var prng = std.Random.DefaultPrng.init(std.testing.random_seed ^ 0x1454);
     for (0..6) |_| {
@@ -152,11 +167,10 @@ fn onRandomPages() !void {
         const script = try std.mem.replaceOwned(u8, a, random_page, "@SEED@", try std.fmt.bufPrint(&number, "{d}", .{seed}));
         defer a.free(script);
         try page.run(script);
-        for (0..2) |_| try page.settle();
+        try frameWith(page, "");
         for (0..40) |round| {
             errdefer std.debug.print("round {d}\n", .{round});
-            try page.run("steps();");
-            for (0..2) |_| try page.settle();
+            try frameWith(page, "steps();");
             try std.testing.expectEqual(0, try dom.style.engine.leftBehindForTest(try documentOf(page)));
         }
     }

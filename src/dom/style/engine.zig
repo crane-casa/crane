@@ -10295,10 +10295,10 @@ fn anyMarked(root: *NodeBase) bool {
 /// Each element is gone to before all that inherits from it, wherever that is
 /// in the document (GitHub #1454): what is marked below it, or slotted there,
 /// is next. The marked ones are found in tree order, a host's shadow tree
-/// before its children, and so a slot is before what is slotted into it. Were
-/// that gone to after something in it which changed too, its style had been
-/// made anew by that one's read, and all else in it was passed over as below
-/// an element that keeps its style. The browsers go down the flat tree (Blink's
+/// before its children, and so a slot is before what is slotted into it. After
+/// something in it that changed too, that would have its new style already,
+/// from that one's read, and all else in it would be left out as below an
+/// element that keeps its style. The browsers go down the flat tree (Blink's
 /// HTMLSlotElement::RecalcStyleForSlotChildren, WebKit's
 /// Style::TreeResolver::resolveComposedTree, Gecko's
 /// GeckoElement::traversal_children).
