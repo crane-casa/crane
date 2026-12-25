@@ -432,6 +432,7 @@ src/dom/activation.zig	dom/events,html/semantics,html/interaction	activation beh
 src/dom/ancestor_revealing.zig	html/dom,html/semantics/interactive-elements,html/browsers	hidden=until-found
 src/dom/bitmap_serialization.zig	html/semantics/embedded-content,webmessaging,html/webappapis	image bitmaps
 src/dom/image_bitmaps.zig	html/semantics/embedded-content,webmessaging,html/webappapis	image bitmaps
+src/dom/import_map.zig	import-maps,html/semantics/scripting-1,subresource-integrity	import maps
 src/dom/blob_*.zig	FileAPI,fetch,xhr,url,IndexedDB,webmessaging,streams	Blob
 src/dom/file_lists.zig	FileAPI,html/semantics/forms	FileList
 src/dom/boundary_points.zig	dom/ranges,selection,editing,dom/nodes	ranges
