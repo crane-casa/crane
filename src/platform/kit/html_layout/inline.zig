@@ -930,7 +930,8 @@ const Breaker = struct {
             for (try tree.setLineTops(self.ctx.allocator, index, lines.len), lines) |*own, *line| own.* = line.top;
             try keepFragments(self.ctx, self.allocator, placing.spans.items, lines, cut);
         } else {
-            for (lines) |*line| try place(self.ctx, index, self.width, pieces, line);
+            const in_flow = holdsMore(pieces);
+            for (lines) |*line| try place(self.ctx, index, self.width, pieces, line, in_flow);
             // The text of a control is asked for its lines, and for nothing else.
             if (self.ctx.lines_of_text) |out| try keepLines(pieces, lines, out) else {
                 try keepFragments(self.ctx, self.allocator, try spansOf(tree, self.allocator, pieces, lines), lines, cut);
@@ -1464,16 +1465,25 @@ fn hasEdge(b: *const Box, side: usize) bool {
     return b.margin[side] != 0 or b.border()[side] != 0 or b.padding[side] != 0;
 }
 
+/// Whether `pieces` are more than boxes out of the flow and the white space between
+/// those.
+fn holdsMore(pieces: []const Piece) bool {
+    return for (pieces) |*p| {
+        if (p.kind != .out_of_flow and !(p.kind == .space and p.collapsible)) break true;
+    } else false;
+}
+
 /// Positions on `line` of block container `index`, which is `width` wide: x by
-/// text-align, each piece's line, atomic boxes' positions.
-fn place(ctx: *block.Context, index: Index, width: f64, pieces: []Piece, line: *const Line) Allocator.Error!void {
+/// text-align, each piece's line, atomic boxes' positions. `in_flow`: something is on
+/// its lines (`holdsMore`).
+fn place(ctx: *block.Context, index: Index, width: f64, pieces: []Piece, line: *const Line, in_flow: bool) Allocator.Error!void {
     // `Breaker.placeBlock` put the block there: `text-align` does not move it.
     if (line.block) return;
     const tree = ctx.tree;
     const style = tree.get(index).style;
     // (Of a control alone it may be a right-to-left one: what is on the line begins at its right side.)
     const shift = aligned(style, style.direction == .rtl, line.room - (line.width - line.left));
-    var shown: Shown = .{ .asked = line.start };
+    var shown: Shown = .{ .asked = line.start, .in_flow = in_flow };
     for (pieces[line.start..line.end], line.start..) |*p, i| {
         p.x += shift;
         switch (p.kind) {
@@ -1498,6 +1508,8 @@ pub fn placeAtomic(tree: *Tree, line: *const Line, p: *const Piece) void {
 pub const Shown = struct {
     asked: usize,
     first: ?usize = null,
+    /// Anything is on the lines of the container but boxes out of the flow.
+    in_flow: bool = true,
 
     fn before(self: *Shown, tree: *const Tree, pieces: []const Piece, at: usize) bool {
         while (self.first == null and self.asked < at) : (self.asked += 1) {
@@ -1511,15 +1523,21 @@ pub const Shown = struct {
 /// `line`: where its first box would be, had it not been positioned (CSS 2 10.3.7,
 /// 10.6.4) - an inline one there, a block's under what the line has before it, at
 /// the side where the lines begin. In a right-to-left block it goes on to the left.
+///
+/// Its self-alignment is about that point and as high as the line, for a block too
+/// (Chrome; Firefox aligns neither). By CSS Position 3 3.5.3 the rectangle of a block
+/// is as wide as the container here as it is among blocks. In a container with nothing
+/// on its lines it stands as in one of blocks, an inline one unaligned.
 pub fn placePositioned(ctx: *block.Context, index: Index, width: f64, pieces: []const Piece, line: *const Line, at: usize, shown: *Shown) Allocator.Error!void {
     const tree = ctx.tree;
     const p = &pieces[at];
     const o = tree.get(p.box);
     // Placed as the lines were built (Breaker).
     if (!o.out_of_flow.isPositioned()) return;
-    if (o.style.display.was_inline) return block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = p.x, .y = line.top, .aligns = true, .height = line.height });
+    if (o.style.display.was_inline) return block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = p.x, .y = line.top, .aligns = shown.in_flow, .height = line.height });
     const y = if (shown.before(tree, pieces, at)) line.top + line.height else line.top;
-    try block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = 0, .y = y, .aligns = true, .width = width });
+    if (!shown.in_flow) return block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = 0, .y = y, .aligns = true, .width = width });
+    try block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = block.startSide(tree.get(index).style, width), .y = y, .aligns = true, .height = line.height });
 }
 
 /// What an inline box or a text has of a line, from its left to its right.

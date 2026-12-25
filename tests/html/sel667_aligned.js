@@ -111,8 +111,21 @@ globalThis.alignedRows = [
   // One on a line is at its place there, and one with nothing beside it is not aligned.
   ['', 'display: inline; width: 20px; height: 20px', '', 'XXX ', ' YYYY',
     'normal, stretch, start at 40,0 20x20; F:end at 20,-10 20x20; F:center at 30,-5 20x20'],
+  ['', 'display: inline; width: 20px; height: 20px', '', 'XXX<br>', '',
+    'normal, stretch, start at 0,10 20x20; F:end at -20,-10 20x20; F:center at -10,0 20x20'],
   ['', 'display: inline; width: 20px; height: 20px', '', '<div>', '</div>',
     'normal, stretch, start, end, center at 0,0 20x20'],
+  ['', 'display: inline; width: 20px; height: 20px', '', '<p style="height: 15px"></p>', '',
+    'normal, stretch, start, end, center at 0,15 20x20'],
+  // A block that is met on a line is under it, and in Chrome its rectangle is no wider there than that of the others.
+  ['', 'width: 20px; height: 20px', '', 'XXX ', ' YYYY',
+    'normal, stretch, start at 0,10 20x20; F:end at -20,0 20x20; F:center at -10,5 20x20; F:right at -20,10 20x20'],
+  ['', 'width: 20px; height: 20px', '', 'XXX<br>', '',
+    'normal, stretch, start at 0,10 20x20; F:end at -20,-10 20x20; F:center at -10,0 20x20'],
+  ['', 'width: 20px; height: 20px', '', '<b></b>', '',
+    'normal, stretch, start at 0,0 20x20; F:end at -20,-20 20x20; F:center at -10,-10 20x20'],
+  ['direction: rtl', 'width: 20px; height: 20px', '', 'XXX ', '',
+    'normal, stretch, start at 380,10 20x20; F:end at 400,0 20x20; F:center at 390,5 20x20'],
 ];
 // Without insets and with `auto`, by the container's `justify-items` and `align-items`: its style, what is before the box, and where that is.
 globalThis.itemsRows = [
@@ -122,6 +135,10 @@ globalThis.itemsRows = [
     'normal, stretch, baseline, start, self-start, flex-start, left at 0,0 20x20; last baseline, end, self-end, flex-end, safe end, unsafe end at 380,80 20x20; center, safe center, unsafe center at 190,40 20x20; right, legacy right at 380,0 20x20; legacy center at 190,0 20x20'],
   ['', 'XXX',
     'normal, stretch, baseline, last baseline, start, end, center, self-start, self-end, flex-start, flex-end, safe end, unsafe end, safe center, unsafe center, left, right, legacy center, legacy right at 0,10 20x20'],
+  ['', 'XXX<br>',
+    'normal, stretch, start, end, center, right, legacy right at 0,10 20x20'],
+  ['', '<b></b>',
+    'normal, stretch, start, end, center, right, legacy right at 0,0 20x20'],
 ];
 globalThis.aligned = () => {
   const off = [], host = document.createElement('div'), margins = document.createElement('style'); host.style.cssText = 'position: absolute; left: 500px; top: 150px; font: 10px/1 Ahem';
