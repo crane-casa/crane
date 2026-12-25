@@ -11,11 +11,14 @@ It came out through the random pages of another change, which ask whether a font
 
 A random test was made for it that asks after each frame which displayed element has a style that is not of now. In a build with the fault it said nothing on 360 pages. Each of these pages had a rule for `::slotted()`, and that has what is slotted told of whatever its slot does. With half of the rules in each page, another half each time, 64 of 100 runs of it found the fault.
 
+The same question found the next one on the build that was mended, on 2 of 3,000 pages (#1474), and it is the same mistake turned round. An element that has just come into the page has no style, and that is how the update knew it: "none" was the mark. A script that read the computed style of what it had put in gave it one, and the update passed it by with all that was in it. No picture there was fetched and no animation started, on any page that does what a library does before it animates something.
+
 **Fix**:
 
 1. Go in the order in which the values hang on one another, so that nobody is read before his turn: here down the flat tree, with a stack in place of a list that grows at its end.
 2. Where a value may have been read before the pass began, whoever knows that its source is another marks it as one to go through whole. Compare nothing.
-3. Ask for the outcome itself, in a test: which items are not of now? (`leftBehindForTest` in src/dom/style/engine.zig walks the page and names them.) To read the values repairs them.
-4. Give a random page a random part of the features, not all of them at once: one feature may answer for the lack of another. And count its finds in a build that has the fault before you trust its silence.
+3. Where the lack of a value is what says "new", whoever fills it in outside the pass leaves another mark in its place.
+4. Ask for the outcome itself, in a test: which items are not of now? (`leftBehindForTest` in src/dom/style/engine.zig walks the page and names them.) To read the values repairs them.
+5. Give a random page a random part of the features, not all of them at once: one feature may answer for the lack of another. And count its finds in a build that has the fault before you trust its silence.
 
 **Takeaway**: **A pass that skips what looks unchanged is right only if nobody looked before it. Test it by asking what it left behind: to read the values repairs them.**
