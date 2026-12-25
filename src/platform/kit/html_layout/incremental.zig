@@ -272,7 +272,8 @@ const Pass = struct {
             }
             var state = try foreign.stateOf(tree, self.reader, index, self.lists_moved);
             it = tree.children(index);
-            while (it.next()) |child| if (self.remade.nodes.contains(tree.get(child).node.id)) {
+            // (Nor is a box one for its node that had another meanwhile, in a place that is gone.)
+            while (it.next()) |child| if (self.remade.nodes.contains(tree.get(child).node.id) or self.stale(child)) {
                 state = .others;
             };
             switch (state) {
