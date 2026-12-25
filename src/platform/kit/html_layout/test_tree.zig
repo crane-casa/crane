@@ -64,9 +64,11 @@ pub const TestTree = struct {
     /// inherit another style (`.inherited`), in the middle of a pass. None:
     /// the source reports nothing by itself.
     resolves: ?struct { context: *anyopaque, tell: *const fn (context: *anyopaque, node: LayoutNode) void } = null,
-    /// How often the source answered a style, and a flat-tree parent.
+    /// How often the source answered a style, a flat-tree parent, and a list of
+    /// children.
     styles_read: u64 = 0,
     parents_asked: u64 = 0,
+    lists_read: u64 = 0,
     /// Whether the source has a number for each style of a pass, as Crane's
     /// has (LayoutSource.styleNumber); set before the layout is given it.
     numbers: bool = false,
@@ -364,6 +366,7 @@ pub const TestTree = struct {
 
     fn childrenOf(context: ?*anyopaque, node: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 {
         const self = of(context);
+        self.lists_read += 1;
         const n = self.nodeOf(node) orelse return 0;
         if (!self.keeps_marks) n.marked = false;
         for (n.children.items, 0..) |child, i| {

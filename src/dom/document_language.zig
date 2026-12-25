@@ -3,6 +3,7 @@
 //! this only after exhausting lang attributes, including shadow hosts.
 //!
 //! lint-impls: hook for Document
+const std = @import("std");
 const runtime = @import("runtime");
 const Hook = @import("hook.zig").Hook;
 
@@ -25,7 +26,10 @@ pub fn get(document: *runtime.Instance) ?[]const u8 {
     return impl.get(document);
 }
 
+/// `language` is the default from now on, for the styles of `document` too.
 pub fn set(document: *runtime.Instance, language: []const u8) Error!void {
     const impl = implementation.get() orelse return error.InvalidStateError;
-    return impl.set(document, language);
+    const same = std.mem.eql(u8, impl.get(document) orelse "", language);
+    try impl.set(document, language);
+    if (!same) if (@import("style/hooks.zig").engineOf(document)) |engine| engine.defaultLanguageChanged(document);
 }
