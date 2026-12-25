@@ -1719,15 +1719,21 @@ pub const Drawing = struct {
         return .{ try self.textOf(text), placed.matrix };
     }
 
+    /// Letters of a Text node that stand side by side: the smallest rectangle around them on the page, and which characters of the node's data
+    /// they are, in bytes.
+    pub const Stretch = struct { rect: Rect, first: usize, last: usize };
+
     /// Where the characters of the Text node `node` from `first` to `last`, in bytes of its data, are on the page: a rectangle for each stretch
-    /// of letters that stand side by side, the smallest around them; one of no width where the two are one place (CSSOM View 9). OWNED. None
-    /// where the node is in no text that is shown.
-    pub fn rectsIn(self: *Drawing, allocator: Allocator, node: *NodeBase, first: usize, last: usize) Error![]Rect {
-        var out: std.ArrayList(Rect) = .empty;
+    /// of letters that stand side by side, the smallest around them; one of no width where the two are one place (CSSOM View 9). With `apart`
+    /// a stretch ends in front of a character that has no letter, too: a space that is collapsed (protocol 6.9 textBoxes). OWNED. None where the
+    /// node is in no text that is shown.
+    pub fn stretchesIn(self: *Drawing, allocator: Allocator, node: *NodeBase, first: usize, last: usize, apart: bool) Error![]Stretch {
+        var out: std.ArrayList(Stretch) = .empty;
         errdefer out.deinit(allocator);
         const text, const matrix = (try self.shownTextOf(node)) orelse return out.toOwnedSlice(allocator);
-        // The stretch that the walk is in, and its last letter.
+        // The stretch that the walk is in, its first letter and its last one.
         var stretch: Bounds = .{};
+        var start: usize = 0;
         var before: ?usize = null;
         for (text.from, 0..) |from, i| {
             if (text.runs[from.run].node != node or text.letters[i].hidden) continue;
@@ -1735,21 +1741,27 @@ pub const Drawing = struct {
                 // In front of the letter that begins there or has the place in it, or behind the last one.
                 before = i;
                 if (from.end <= first) continue;
-                try out.append(allocator, self.placedRect(sideOf(text, i, false, matrix) orelse break));
+                try out.append(allocator, .{ .rect = self.placedRect(sideOf(text, i, false, matrix) orelse break), .first = first, .last = last });
                 return out.toOwnedSlice(allocator);
             }
             if (from.end <= first or from.first >= last) continue;
-            if (before) |other| if (!goesOn(text, other, i)) {
-                if (stretch.box) |box| try out.append(allocator, self.placedRect(box));
-                stretch = .{};
-            };
+            if (before) |other| {
+                if (!goesOn(text, other, i) or (apart and text.from[other].end != from.first)) {
+                    if (stretch.box) |box| try out.append(allocator, .{ .rect = self.placedRect(box), .first = start, .last = text.from[other].end });
+                    stretch = .{};
+                    start = from.first;
+                }
+            } else start = from.first;
             before = i;
             for (text.cornersOf(i, 0)) |corner| stretch.point(matrix.apply(.{ .x = corner[0], .y = corner[1] }));
         }
-        if (first == last) if (before) |i| {
-            if (sideOf(text, i, true, matrix)) |side| try out.append(allocator, self.placedRect(side));
-        };
-        if (stretch.box) |box| try out.append(allocator, self.placedRect(box));
+        if (before) |i| {
+            if (first == last) {
+                if (sideOf(text, i, true, matrix)) |side| try out.append(allocator, .{ .rect = self.placedRect(side), .first = first, .last = last });
+            } else if (stretch.box) |box| {
+                try out.append(allocator, .{ .rect = self.placedRect(box), .first = start, .last = text.from[i].end });
+            }
+        }
         return out.toOwnedSlice(allocator);
     }
 

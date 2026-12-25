@@ -743,9 +743,11 @@ const Capture = struct {
             },
             node_types.text, node_types.cdata_section => {
                 const holder = around orelse return;
-                if (nodeTypeOf(holder) != node_types.element or !html.layout_reads.isShown(node)) return;
+                if (nodeTypeOf(holder) != node_types.element) return;
                 const data = dom.character_data.dataOf(node) orelse return;
                 const boxes = try html.layout_reads.textBoxes(node, .none, arena);
+                // (A drawing knows of a text only where its letters are.)
+                if (boxes.len == 0 and !html.layout_reads.isShown(node)) return;
                 const row = try self.addRow(t, .{
                     .node = node_index,
                     .styles = try self.stylesFor(holder, null),

@@ -576,9 +576,7 @@ pub fn textRects(text: *runtime.Instance, first: usize, last: usize, allocator: 
         return allocator.alloc(platform.Rect, 0);
     } else {
         const browser, const document = laidOut(text, .place) orelse return allocator.alloc(platform.Rect, 0);
-        if (dom.instance_bridge.getNodeBase(text)) |node| if (node.parent_node) |around| if (around.registeredInstance()) |holder| {
-            if (isDrawn(holder)) return rectsInDrawing(holder, node, first, last, allocator);
-        };
+        if (holderInDrawing(text)) |holder| return rectsInDrawing(holder, dom.instance_bridge.getNodeBase(text).?, first, last, allocator);
         return platform.textRects(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(text), first, last, allocator);
     }
 }
@@ -590,6 +588,7 @@ pub fn textBoxes(node: *runtime.Instance, pseudo: dom.layout_source.Pseudo, allo
         return allocator.alloc(platform.TextBox, 0);
     } else {
         const browser, const document = laidOut(node, .place) orelse return allocator.alloc(platform.TextBox, 0);
+        if (pseudo == .none) if (holderInDrawing(node)) |holder| return boxesInDrawing(holder, dom.instance_bridge.getNodeBase(node).?, allocator);
         return platform.textBoxes(browser, dom.layout_source.nodeId(document), dom.layout_source.idOf(node, pseudo), allocator);
     }
 }
@@ -650,11 +649,31 @@ pub fn stretchOf(element: *runtime.Instance) [2]f64 {
 fn rectsInDrawing(holder: *runtime.Instance, text: *dom.NodeBase, first: usize, last: usize, allocator: std.mem.Allocator) ![]platform.Rect {
     const inside = (try drawingOf(holder, allocator)) orelse return allocator.alloc(platform.Rect, 0);
     defer inside.deinit();
-    const rects = try inside.drawing.rectsIn(allocator, text, first, last);
-    defer allocator.free(rects);
-    const out = try allocator.alloc(platform.Rect, rects.len);
-    for (out, rects) |*rect, its| rect.* = .{ .x = its.x, .y = its.y, .width = its.width, .height = its.height };
+    const stretches = try inside.drawing.stretchesIn(allocator, text, first, last, false);
+    defer allocator.free(stretches);
+    const out = try allocator.alloc(platform.Rect, stretches.len);
+    for (out, stretches) |*rect, its| rect.* = .{ .x = its.rect.x, .y = its.rect.y, .width = its.rect.width, .height = its.rect.height };
     return out;
+}
+
+/// `textBoxes`, of the Text node `text` in an element of a drawing: its pieces are where its letters stand side by side.
+fn boxesInDrawing(holder: *runtime.Instance, text: *dom.NodeBase, allocator: std.mem.Allocator) ![]platform.TextBox {
+    const inside = (try drawingOf(holder, allocator)) orelse return allocator.alloc(platform.TextBox, 0);
+    defer inside.deinit();
+    const stretches = try inside.drawing.stretchesIn(allocator, text, 0, std.math.maxInt(usize), true);
+    defer allocator.free(stretches);
+    const out = try allocator.alloc(platform.TextBox, stretches.len);
+    for (out, stretches) |*box, its| {
+        box.* = .{ .rect = .{ .x = its.rect.x, .y = its.rect.y, .width = its.rect.width, .height = its.rect.height }, .first = @intCast(its.first), .last = @intCast(its.last) };
+    }
+    return out;
+}
+
+/// The element that the Text node `text` is in, where that is one of a drawing: the drawing has its text's place (protocol 6.9).
+fn holderInDrawing(text: *runtime.Instance) ?*runtime.Instance {
+    const node = dom.instance_bridge.getNodeBase(text) orelse return null;
+    const holder = (node.parent_node orelse return null).registeredInstance() orelse return null;
+    return if (isDrawn(holder)) holder else null;
 }
 
 /// An element whose box shows only a part of what is in it (platform.Clip).
