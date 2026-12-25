@@ -147,7 +147,7 @@ fn sendObserved(allocator: Allocator, job: *FetchJob, needed: FetchJob.NetworkSt
     var chain: u32 = 0;
     while (true) {
         const request = job.pendingNetworkRequest() orelse return NetworkError.Unknown;
-        if (job.isPreflight() or job.isRetry()) break;
+        if (job.isRetry()) break;
         var hold: BlockingHold = .{ .allocator = allocator };
         defer hold.deinit();
         if (!hold.ask(.request, job, request, .none, chain)) break;
@@ -163,7 +163,6 @@ fn sendObserved(allocator: Allocator, job: *FetchJob, needed: FetchJob.NetworkSt
     job.observeRequestSent();
     var answer = sendBlocking(allocator, job, .{ .request = request });
     if (answer) |*response| job.observeResponseHead(response) else |_| {}
-    if (job.isPreflight()) return answer;
     // A challenge HTTP-network-or-cache fetch will prompt for: whoever
     // answers prompts is asked first (Chrome: OnAuthRequired before the
     // response reaches the interceptor's response stage), and Fetch's
@@ -237,19 +236,20 @@ const BlockingHold = struct {
     /// terminating one), then the Browser's (lane cdpworker1 F3c2a).
     fn ask(self: *BlockingHold, stage: network.observer.Stage, job: *FetchJob, request: ?*const network.NetworkRequest, asked: Asked, chain: u32) bool {
         const o = job.observer() orelse return false;
+        const watched = job.watchedRequest() orelse return false;
         const interception: network.observer.Interception = .{
             .context = self,
             .resume_fn = resumed,
-            .request_id = job.request.request_id,
+            .request_id = watched.request_id,
             .stage = stage,
             .any_thread = true,
             .chain = chain,
             .read_body_fn = if (stage == .response) readBody else null,
         };
         const held = switch (stage) {
-            .request => if (o.intercept_request) |intercept| intercept(o.context, job.request, request.?, interception) else false,
-            .response => if (o.intercept_response) |intercept| intercept(o.context, job.request, request.?, asked.answer, interception) else false,
-            .auth => if (o.intercept_auth) |intercept| intercept(o.context, job.request, asked.challenge, interception) else false,
+            .request => if (o.intercept_request) |intercept| intercept(o.context, watched, request.?, interception) else false,
+            .response => if (o.intercept_response) |intercept| intercept(o.context, watched, request.?, asked.answer, interception) else false,
+            .auth => if (o.intercept_auth) |intercept| intercept(o.context, watched, asked.challenge, interception) else false,
         };
         if (!held) return false;
         while (self.decided.load(.acquire) == 0) {

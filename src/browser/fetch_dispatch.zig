@@ -77,9 +77,12 @@ pub const FetchDispatch = struct {
         return @ptrCast(@alignCast(context));
     }
 
+    // A CORS preflight is no request of the document's: the one that it is for
+    // is counted (Blink's fetcher never hears of it).
+
     fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
         const self = of(context);
-        self.idleness.requestStarted(request);
+        if (request.preflight_of == null) self.idleness.requestStarted(request);
         const l = self.listener orelse return 0;
         const call = l.will_send_request orelse return 0;
         return call(l.context, request);
@@ -88,13 +91,13 @@ pub const FetchDispatch = struct {
     fn loadingFinished(context: *anyopaque, request: *const InternalRequest, encoded_length: u64) void {
         const self = of(context);
         if (self.listener) |l| if (l.loading_finished) |call| call(l.context, request, encoded_length);
-        self.idleness.requestEnded(request);
+        if (request.preflight_of == null) self.idleness.requestEnded(request);
     }
 
     fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_text: []const u8, canceled: bool) void {
         const self = of(context);
         if (self.listener) |l| if (l.loading_failed) |call| call(l.context, request, error_text, canceled);
-        self.idleness.requestEnded(request);
+        if (request.preflight_of == null) self.idleness.requestEnded(request);
     }
 
     // Passed on as they are, but for the cache's.

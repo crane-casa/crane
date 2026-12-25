@@ -1792,6 +1792,7 @@ fn addOwnedHeader(allocator: Allocator, added: *std.ArrayListUnmanaged(NetworkRe
 /// Who builds `request`, in Chrome's terms (network/wire_order.zig): a
 /// navigation, a document's renderer, a worker's, or a worker's own script.
 fn wireInitiator(request: *const InternalRequest) network.wire_order.Initiator {
+    if (request.preflight_of != null) return .preflight;
     if (request.mode == .navigate) return .navigation;
     switch (request.destination) {
         .worker, .sharedworker, .serviceworker => return .worker_script,
@@ -2614,6 +2615,48 @@ fn buildPreflightRequest(allocator: Allocator, request: *InternalRequest) !Netwo
         .max_send_speed_bps = net_cond.upload_bps,
         .owned_values = owned_values,
     };
+}
+
+/// The CORS-preflight request that `sent` is, of `request`, for whoever watches
+/// the Browser's requests: the one that CORS-preflight fetch step 1 makes, with
+/// the header list that steps 2 to 5 give it. Its `Origin` and its
+/// `Sec-Fetch-Mode` stand there too, as Chrome's network service sets them with
+/// the rest (services/network/cors/preflight_controller.cc
+/// CreatePreflightRequest; BSD-3, reproduced, not copied). OWNED.
+pub fn preflightRequest(allocator: Allocator, request: *const InternalRequest, sent: *const NetworkRequest) !*InternalRequest {
+    const preflight = try InternalRequest.init(allocator, request.currentUrl());
+    errdefer preflight.deinit();
+    try preflight.setMethod(sent.method);
+    preflight.preflight_of = request.request_id;
+    preflight.initiator = request.initiator;
+    preflight.initiator_type = request.initiator_type;
+    preflight.destination = request.destination;
+    preflight.mode = .cors;
+    preflight.response_tainting = .cors;
+    preflight.referrer_policy = request.referrer_policy;
+    if (request.referrer == .url) try preflight.setReferrerUrl(request.referrer.url);
+    if (request.origin == .origin) try preflight.setOrigin(request.origin.origin);
+    // Whose it is: read as it begins (FetchJob.observePreflight).
+    preflight.network = request.network;
+    preflight.traversable_for_user_prompts = request.traversable_for_user_prompts;
+    preflight.user_agent_client = request.user_agent_client;
+    for (sent.headers) |header| for ([_][]const u8{ "Accept", "Access-Control-Request-Method", "Access-Control-Request-Headers", "Origin", "Sec-Fetch-Mode" }) |own| {
+        if (std.ascii.eqlIgnoreCase(header.name, own)) try preflight.header_list.append(header.name, header.value);
+    };
+    return preflight;
+}
+
+/// The network's answer to `preflight`, for whoever watches the Browser's
+/// requests. OWNED.
+pub fn preflightResponse(allocator: Allocator, preflight: *const InternalRequest, answer: *const NetworkResponse) !*InternalResponse {
+    const response = try InternalResponse.init(allocator);
+    errdefer response.deinit();
+    response.status = answer.status;
+    response.http_version = answer.http_version;
+    try response.setStatusMessage(answer.status_message);
+    try response.addUrl(preflight.currentUrl());
+    for (answer.headers) |header| try response.header_list.append(header.name, header.value);
+    return response;
 }
 
 /// CORS-preflight fetch step 7, once the network answered the preflight

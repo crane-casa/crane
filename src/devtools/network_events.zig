@@ -224,6 +224,34 @@ pub fn resourceTypeOf(request: *const InternalRequest) N.ResourceType {
     };
 }
 
+/// The type that `request` has in the Network events of its answer: a CORS
+/// preflight's is "Preflight", which its requestWillBeSent does not say yet
+/// (Chrome 160: preflight-chrome160.txt).
+pub fn answeredTypeOf(request: *const InternalRequest) N.ResourceType {
+    return if (request.preflight_of != null) .Preflight else resourceTypeOf(request);
+}
+
+/// Network.requestWillBeSent of the CORS preflight `request`, `request_id`, for
+/// the request that the client knows as `for_id`: it is no frame's and no
+/// document's, by which clients tell it from the page's own requests (Chrome:
+/// content/browser/devtools/protocol/network_handler.cc NetworkHandler::
+/// RequestSent, which the network service calls for it). In `arena`.
+pub fn preflightWillBeSent(arena: Allocator, request: *const InternalRequest, request_id: []const u8, for_id: []const u8) !N.requestWillBeSent.Params {
+    const n_request = try requestOf(arena, request, 0);
+    return .{
+        .requestId = request_id,
+        .loaderId = "",
+        .documentURL = n_request.url,
+        .request = n_request,
+        .timestamp = monotonicSeconds(),
+        .wallTime = wallSeconds(),
+        .initiator = .{ .type = .preflight, .url = n_request.url, .requestId = for_id },
+        .redirectHasExtraInfo = false,
+        .type = .Other,
+        .hasUserGesture = false,
+    };
+}
+
 pub fn isDataUrl(request: *const InternalRequest) bool {
     const url = request.getUrl();
     return url.len >= 5 and std.ascii.eqlIgnoreCase(url[0..5], "data:");

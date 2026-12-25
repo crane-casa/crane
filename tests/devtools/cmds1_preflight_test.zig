@@ -154,7 +154,7 @@ test "a preflight that its client refuses or fails ends the request that it was 
         const asked = try c.begin(try put(&c, "1"));
         const from = c.from;
         const preflight = try c.held();
-        if (i == 0) try preflight.answer(204, &.{}, "") else _ = try c.tab.ok("Fetch.failRequest", .{ .requestId = preflight.id, .errorReason = "AccessDenied" });
+        if (i == 0) try preflight.answer(204, &.{}, "") else _ = try c.tab.ok("Fetch.failRequest", .{ .requestId = preflight.id, .errorReason = "NameNotResolved" });
         try testing.expectEqualStrings("TypeError: Failed to fetch", try c.tab.end(asked));
         try ended(&c, from, "Network.loadingFailed");
         try testing.expectEqualStrings(if (i == 0)
@@ -168,8 +168,8 @@ test "a preflight that its client refuses or fails ends the request that it was 
             \\M requestWillBeSent Fetch
             \\P requestWillBeSent Other
             \\P requestPaused
-            \\P loadingFailed Preflight net::ERR_ACCESS_DENIED
-            \\M loadingFailed Fetch net::ERR_ACCESS_DENIED
+            \\P loadingFailed Preflight net::ERR_NAME_NOT_RESOLVED
+            \\M loadingFailed Fetch net::ERR_NAME_NOT_RESOLVED
         , try heard(&c, from));
     }
 }

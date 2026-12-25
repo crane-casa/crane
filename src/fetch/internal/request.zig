@@ -901,6 +901,10 @@ pub const InternalRequest = struct {
     /// navigation ID: CDP's loaderId, and its navigation request's
     /// requestId); 0 for any other request.
     navigation_id: u64 = 0,
+    /// The `request_id` of the request whose CORS preflight this one is: what
+    /// a Browser's fetch observer is told of a preflight, a request of its own
+    /// (http_fetch.preflightRequest). Null for any other request.
+    preflight_of: ?u64 = null,
     /// The redirect-taint the hops this request's URL list no longer holds
     /// gave it: set when it is not "same-origin". Fetch computes a request's
     /// redirect-taint from its URL list; a copy that keeps only the

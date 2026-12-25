@@ -461,6 +461,11 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
     const arena = arena_state.allocator();
     const post_bytes = postBytesOf(request);
     var id_buffer: [48]u8 = undefined;
+    if (request.preflight_of) |main| {
+        var main_buffer: [48]u8 = undefined;
+        for (sessions) |s| s.emit(N.requestWillBeSent, events.preflightWillBeSent(arena, request, requestIdText(s, id, &id_buffer), requestIdText(s, main, &main_buffer)) catch continue);
+        return id;
+    }
     var loader_buffer: [32]u8 = undefined;
     var frame_buffer: [32]u8 = ids.frameId(side.token, who.frame).text;
     const document_url = documentUrlOf(arena, who, request);
@@ -571,8 +576,11 @@ fn responseReceived(context: *anyopaque, request: *const InternalRequest, respon
     // Log.entryAdded "Failed to load resource: the server responded with a
     // status of N (text)" for the tab's Log sessions (lane cdph's
     // domains/log.zig; Blink's ResourceLoadObserverForFrame::
-    // DidReceiveResponse, status >= 400) - whether or not Network is on.
-    if (response.status >= 400) {
+    // DidReceiveResponse, status >= 400) - whether or not Network is on. Of a
+    // CORS preflight Blink hears nothing: what comes of the request it is for
+    // says it.
+    const preflight = request.preflight_of != null;
+    if (response.status >= 400 and !preflight) {
         var log_id_buffer: [48]u8 = undefined;
         @import("domains/log.zig").errorResponse(side, who.tab, request.getUrl(), requestIdTextFor(side.token, request.request_id, &log_id_buffer), response.status, response.status_message);
     }
@@ -591,17 +599,17 @@ fn responseReceived(context: *anyopaque, request: *const InternalRequest, respon
     if (info) |i| i.pending_data = 0;
     const static_data = isStaticData(request);
     for (sessions) |s| {
-        if (s.states.Network.resources) |*res| res.responseReceived(request.request_id, head.mime_type, head.charset) catch {};
+        if (!preflight) if (s.states.Network.resources) |*res| res.responseReceived(request.request_id, head.mime_type, head.charset) catch {};
         const request_id = requestIdText(s, request.request_id, &id_buffer);
         if (static_data) s.emit(N.requestServedFromCache, .{ .requestId = request_id });
         s.emit(N.responseReceived, .{
             .requestId = request_id,
-            .loaderId = loaderText(s, who.loader, &loader_buffer),
+            .loaderId = if (preflight) "" else loaderText(s, who.loader, &loader_buffer),
             .timestamp = monotonicSeconds(),
-            .type = resourceTypeOf(request),
+            .type = events.answeredTypeOf(request),
             .response = head.toResponse(0),
             .hasExtraInfo = has_extra_info,
-            .frameId = &frame_buffer,
+            .frameId = if (preflight) null else &frame_buffer,
         });
         // Bytes that came before it (a body fetch waited for whole).
         if (pending > 0) s.emit(N.dataReceived, .{ .requestId = request_id, .timestamp = monotonicSeconds(), .dataLength = @intCast(pending), .encodedDataLength = 0 });
@@ -663,7 +671,7 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
         s.emit(N.loadingFailed, .{
             .requestId = requestIdText(s, request.request_id, &id_buffer),
             .timestamp = monotonicSeconds(),
-            .type = resourceTypeOf(request),
+            .type = events.answeredTypeOf(request),
             // A request refused by a list says why and names no error, as in
             // Chrome (Blink's InspectorNetworkAgent::DidBlockRequest).
             .errorText = if (canceled) "net::ERR_ABORTED" else if (refused) "" else error_text,
@@ -674,8 +682,9 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
     // Log.entryAdded "Failed to load resource: ..." for the tab's Log
     // sessions - not for a cancellation, nor for a request refused before it
     // went (lane cdph's domains/log.zig; Blink's
-    // FrameConsole::DidFailLoading, which hears of neither).
-    if (!canceled and !refused) @import("domains/log.zig").loadingFailed(side, who.tab, request.getUrl(), requestIdTextFor(side.token, request.request_id, &id_buffer), error_text);
+    // FrameConsole::DidFailLoading, which hears of neither, nor of a CORS
+    // preflight).
+    if (!canceled and !refused and request.preflight_of == null) @import("domains/log.zig").loadingFailed(side, who.tab, request.getUrl(), requestIdTextFor(side.token, request.request_id, &id_buffer), error_text);
 }
 
 /// Network.setCacheDisabled: a tab whose session disabled the cache sends

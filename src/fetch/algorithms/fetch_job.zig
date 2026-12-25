@@ -150,6 +150,9 @@ pub const FetchJob = struct {
     /// Whether `network_request` is a CORS-preflight fetch's: its answer
     /// decides whether the request itself goes out.
     network_request_is_preflight: bool = false,
+    /// That CORS-preflight request as the fetch's observer sees it, a request of
+    /// its own; null while there is none, and for one that nobody watches. OWNED.
+    preflight: ?*InternalRequest = null,
     /// Whether `network_request` is HTTP-network-or-cache fetch's own retry
     /// of the request it sent - with credentials (steps 15.4, 16.5) or on a
     /// new connection (17.2): the same request to its observer, which held
@@ -481,7 +484,9 @@ pub const FetchJob = struct {
     pub fn destroy(self: *FetchJob) void {
         const allocator = self.allocator;
         // A fetch its observer saw begin and never saw end: canceled (its
-        // client went, or it was aborted).
+        // client went, or it was aborted). And its preflight, if it waits for
+        // one.
+        self.observePreflightEnd(.{ .failed = .{ .text = "net::ERR_ABORTED", .canceled = true } });
         if (self.observed_start and !self.observed_end) {
             self.observed_end = true;
             if (self.observer()) |o| if (o.loading_failed) |failed| failed(o.context, self.request, "net::ERR_ABORTED", true);
@@ -675,7 +680,7 @@ pub const FetchJob = struct {
                 copy.* = .{ .name = try ownedCopy(allocator, &owned, header.name), .value = try ownedCopy(allocator, &owned, header.value) };
                 if (std.ascii.eqlIgnoreCase(header.name, "Cookie")) cookie_given = true;
             }
-            headers = try told_headers.continued(allocator, self.request, request.headers, copies);
+            headers = try told_headers.continued(allocator, self.watchedRequest() orelse self.request, request.headers, copies);
         } else try headers.appendSlice(allocator, request.headers);
         if (!cookie_given and !self.network_request_is_preflight) {
             const cookies_now = if (http_fetch.httpNetworkFetchUsesCookies(self.request)) cookies.requestCookieHeaderTo(allocator, self.request, url) catch return error.OutOfMemory else null;
@@ -778,10 +783,51 @@ pub const FetchJob = struct {
     }
 
     /// Whether the request the last `.network` step asked for is a
-    /// CORS-preflight request's (its observer hears nothing of it: Chrome
-    /// reports a preflight as no request of the page's).
+    /// CORS-preflight request.
     pub fn isPreflight(self: *const FetchJob) bool {
         return self.network_request_is_preflight;
+    }
+
+    /// The request that the one the last `.network` step asked for is, to the
+    /// fetch's observer: the fetch's own, or its CORS preflight; null for a
+    /// preflight that nobody watches.
+    pub fn watchedRequest(self: *const FetchJob) ?*const InternalRequest {
+        return if (self.network_request_is_preflight) self.preflight else self.request;
+    }
+
+    /// A CORS-preflight request is about to go out. Whoever hears what goes over
+    /// the network (Observer.request_sent) hears of it as of a request of its
+    /// own, which its holder may answer: Chrome's network service reports it to
+    /// the frame's NetworkHandler, and DevToolsURLLoaderInterceptor stands before
+    /// the loader that sends it (content/browser/devtools/). The count of a
+    /// document's requests alone (browser.FetchDispatch) has the request that it
+    /// is for.
+    fn observePreflight(self: *FetchJob) void {
+        const o = self.observer() orelse return;
+        if (o.request_sent == null) return;
+        const will_send = o.will_send_request orelse return;
+        const preflight = http_fetch.preflightRequest(self.allocator, self.request, &self.network_request.?) catch return;
+        preflight.request_id = will_send(o.context, preflight);
+        // Its client may go before it (AsyncFetch.keep), and nothing asks again.
+        preflight.traversable_for_user_prompts = .no_traversable;
+        preflight.user_agent_client = null;
+        self.preflight = preflight;
+    }
+
+    /// The CORS-preflight request is over, answered or not: its observer hears it.
+    fn observePreflightEnd(self: *FetchJob, end: union(enum) { answered: *const NetworkResponse, failed: struct { text: []const u8, canceled: bool = false } }) void {
+        const preflight = self.preflight orelse return;
+        self.preflight = null;
+        defer preflight.deinit();
+        const o = self.observer() orelse return;
+        switch (end) {
+            .answered => |answer| if (http_fetch.preflightResponse(self.allocator, preflight, answer)) |response| {
+                defer response.deinit();
+                if (o.response_received) |received| received(o.context, preflight, response);
+                if (o.loading_finished) |finished| finished(o.context, preflight, 0);
+            } else |_| if (o.loading_failed) |failed| failed(o.context, preflight, internal_response.NetError.failed.text(), false),
+            .failed => |why| if (o.loading_failed) |failed| failed(o.context, preflight, why.text, why.canceled),
+        }
     }
 
     /// Whether the waiting request is HTTP-network-or-cache fetch's retry
@@ -820,22 +866,22 @@ pub const FetchJob = struct {
     /// The driver hands the waiting network request to the network now:
     /// its observer hears the headers it goes with (request_sent).
     pub fn observeRequestSent(self: *FetchJob) void {
-        if (self.network_request_is_preflight) return;
         // From here a request for the same cache key waits for this one's
         // response (cache Transaction.requestSent) - after a DevTools hold
         // at the request stage, which the driver has asked by now.
-        if (self.cache_transaction) |*transaction| transaction.requestSent();
+        if (!self.network_request_is_preflight) if (self.cache_transaction) |*transaction| transaction.requestSent();
         const request = if (self.network_request) |*r| r else return;
+        const watched = self.watchedRequest() orelse return;
         const o = self.observer() orelse return;
-        if (o.request_sent) |sent| sent(o.context, self.request, request);
+        if (o.request_sent) |sent| sent(o.context, watched, request);
     }
 
     /// The network answered the waiting request with `head`, as it came:
     /// its observer hears it (response_head_received).
     pub fn observeResponseHead(self: *FetchJob, head: *const NetworkResponse) void {
-        if (self.network_request_is_preflight) return;
+        const watched = self.watchedRequest() orelse return;
         const o = self.observer() orelse return;
-        if (o.response_head_received) |received| received(o.context, self.request, head);
+        if (o.response_head_received) |received| received(o.context, watched, head);
     }
 
     /// More of the response's body, as the driver delivers it (the
@@ -1363,6 +1409,7 @@ pub const FetchJob = struct {
         self.network_request_is_preflight = true;
         self.empty_response_retried = false;
         self.network_start_time = http_fetch.getCurrentTimeMs();
+        self.observePreflight();
         // A CORS-preflight request never carries credentials: its
         // credentials mode is "same-origin" and its tainting "cors".
         return .{ .network = .{ .request = &self.network_request.? } };
@@ -1372,6 +1419,7 @@ pub const FetchJob = struct {
     /// preflight: a network error, or on to HTTP fetch step 4.3.
     fn corsPreflightAnswered(self: *FetchJob, network_response: *const NetworkResponse) FetchError!Step {
         self.network_request_is_preflight = false;
+        self.observePreflightEnd(.{ .answered = network_response });
         const allowed = http_fetch.corsPreflightFetchFinish(self.allocator, self.request, network_response) catch {
             return FetchError.OutOfMemory;
         };
@@ -1910,8 +1958,10 @@ pub const FetchJob = struct {
 
     fn transportFailed(self: *FetchJob, err: NetworkError) FetchError!Step {
         const response = try networkError(self.allocator);
-        if (!self.network_request_is_preflight) response.network_error_cause = .transport;
         response.net_error = internal_response.NetError.fromNetwork(err);
+        if (self.network_request_is_preflight) {
+            self.observePreflightEnd(.{ .failed = .{ .text = response.net_error.text() } });
+        } else response.network_error_cause = .transport;
         return self.mainFetchFetched(response);
     }
 

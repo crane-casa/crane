@@ -48,7 +48,9 @@ pub const Observer = struct {
     /// Fetch begins (main fetch), and again for each redirect it follows
     /// (`redirect_received` told of the response first). Answers the id it
     /// names the fetch by (InternalRequest.request_id), kept across its
-    /// redirects; 0 names none.
+    /// redirects; 0 names none. A CORS preflight that the fetch needs is told as
+    /// a request of its own (InternalRequest.preflight_of), where `request_sent`
+    /// is asked for: it begins, is held, answered and over like any other.
     will_send_request: ?*const fn (context: *anyopaque, request: *const InternalRequest) u64 = null,
 
     /// HTTP fetch is about to follow `response`, a redirect, with

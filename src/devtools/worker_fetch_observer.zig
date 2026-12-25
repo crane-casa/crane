@@ -228,6 +228,10 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
     info.response_seen = false;
     info.pending_data = 0;
 
+    if (request.preflight_of) |main| {
+        preflightStarts(relay, request, id, main) catch {};
+        return id;
+    }
     if (mainScriptStarts(relay, request, id)) pageScriptRequest(relay, request);
 
     var buffer: [16]*WorkerSession = undefined;
@@ -261,6 +265,28 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
         });
     }
     return id;
+}
+
+/// The CORS preflight `request`, by its id `id`, of the worker's request `main`
+/// begins.
+fn preflightStarts(relay: *WorkerRelay, request: *const InternalRequest, id: u64, main: u64) !void {
+    var arena_state = std.heap.ArenaAllocator.init(relay.allocator);
+    defer arena_state.deinit();
+    var id_buffer: [48]u8 = undefined;
+    var main_buffer: [48]u8 = undefined;
+    preflightEvent(relay, request, N.requestWillBeSent, try events.preflightWillBeSent(arena_state.allocator(), request, requestIdText(relay, id, &id_buffer), requestIdText(relay, main, &main_buffer)));
+}
+
+/// An event of a CORS preflight where Chrome sends it, which is where the
+/// ExtraInfo of its worker's requests goes: a dedicated worker's to its page
+/// (the network service reports it to the frame's handler: preflight2-
+/// chrome160.txt), a service worker's to its own sessions. And a shared
+/// worker's to its own too, where Chrome tells nobody: it is as much a request
+/// of the worker's as the one it is for.
+fn preflightEvent(relay: *WorkerRelay, request: *const InternalRequest, comptime E: type, params: E.Params) void {
+    if (relay.kind == .dedicated) return PageExtraInfo.post(relay, request, E.method, json_rpc.encodeParams(relay.allocator, E, params) catch return);
+    var buffer: [16]*WorkerSession = undefined;
+    for (sessionsOn(relay, &buffer)) |s| s.emit(E, params);
 }
 
 /// Whether `request` (its id `id`) is the start of the relay's main script:
@@ -412,15 +438,24 @@ fn responseReceived(context: *anyopaque, request: *const InternalRequest, respon
     const relay = relayOf(context);
     const info = relay.net.requests.getPtr(request.request_id);
     if (info) |i| i.response_seen = true;
+    const preflight = request.preflight_of != null;
     var buffer: [16]*WorkerSession = undefined;
     const list = sessionsOn(relay, &buffer);
-    if (list.len == 0) return;
+    if (list.len == 0 and !preflight) return;
     var head = events.Head.of(relay.allocator, response) catch return;
     defer head.deinit(relay.allocator);
     var id_buffer: [48]u8 = undefined;
     const request_id = requestIdText(relay, request.request_id, &id_buffer);
     // A shared worker's request has no ExtraInfo (result-chrome-4.txt).
     const has_extra_info = relay.kind != .shared and if (info) |i| i.extra_info else false;
+    if (preflight) return preflightEvent(relay, request, N.responseReceived, .{
+        .requestId = request_id,
+        .loaderId = "",
+        .timestamp = events.monotonicSeconds(),
+        .type = events.answeredTypeOf(request),
+        .response = head.toResponse(0),
+        .hasExtraInfo = has_extra_info,
+    });
     const pending = if (info) |i| i.pending_data else 0;
     if (info) |i| i.pending_data = 0;
     const static_data = events.isStaticData(request);
@@ -463,6 +498,11 @@ fn loadingFinished(context: *anyopaque, request: *const InternalRequest, encoded
     relay.holds.table.forget(request.request_id);
     var buffer: [16]*WorkerSession = undefined;
     var id_buffer: [48]u8 = undefined;
+    if (request.preflight_of != null) return preflightEvent(relay, request, N.loadingFinished, .{
+        .requestId = requestIdText(relay, request.request_id, &id_buffer),
+        .timestamp = events.monotonicSeconds(),
+        .encodedDataLength = 0,
+    });
     const reported_length: u64 = if (events.isStaticData(request)) 0 else encoded_length;
     for (sessionsOn(relay, &buffer)) |s| {
         if (s.network.resources) |*res| res.finished(request.request_id);
@@ -481,6 +521,13 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
     relay.holds.table.forget(request.request_id);
     var buffer: [16]*WorkerSession = undefined;
     var id_buffer: [48]u8 = undefined;
+    if (request.preflight_of != null) return preflightEvent(relay, request, N.loadingFailed, .{
+        .requestId = requestIdText(relay, request.request_id, &id_buffer),
+        .timestamp = events.monotonicSeconds(),
+        .type = events.answeredTypeOf(request),
+        .errorText = error_text,
+        .canceled = if (canceled) true else null,
+    });
     for (sessionsOn(relay, &buffer)) |s| {
         s.emit(N.loadingFailed, .{
             .requestId = requestIdText(relay, request.request_id, &id_buffer),

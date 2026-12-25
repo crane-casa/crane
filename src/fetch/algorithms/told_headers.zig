@@ -79,7 +79,7 @@ pub fn asItBegins(arena: Allocator, request: *const InternalRequest) ![]const He
         try list.append(arena, .{ .name = "Upgrade-Insecure-Requests", .value = "1" });
     }
     const policy = main_fetch.referrerPolicyOf(request);
-    if (try originOf(arena, request, policy)) |origin| try list.append(arena, .{ .name = "Origin", .value = origin });
+    if (!own.contains("Origin")) if (try originOf(arena, request, policy)) |origin| try list.append(arena, .{ .name = "Origin", .value = origin });
     if (request.referrer == .url) if (try main_fetch.determineRequestReferrer(arena, policy, request.referrer.url, request.currentUrl())) |referrer| {
         try list.append(arena, .{ .name = "Referer", .value = referrer });
     };
