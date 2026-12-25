@@ -108,10 +108,11 @@ pub const Policy = struct {
     message: []const u8 = "",
 
     pub fn deinit(self: *Policy) void {
-        self.freeClient();
+        self.forgetClient();
     }
 
-    fn freeClient(self: *Policy) void {
+    /// The client has gone, and what it listed with it.
+    pub fn forgetClient(self: *Policy) void {
         const roots = self.client orelse return;
         for (roots) |r| {
             self.allocator.free(r.uri);
@@ -138,7 +139,7 @@ pub const Policy = struct {
             copy[i] = .{ .uri = uri, .name = try self.allocator.dupe(u8, r.name) };
             made += 1;
         }
-        self.freeClient();
+        self.forgetClient();
         self.client = copy;
     }
 

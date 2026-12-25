@@ -57,7 +57,10 @@ tail -f ~/crane-mcp.log
 
 The daemon (`crane` without `--mcp`) serves MCP at `http://127.0.0.1:9223/mcp` beside CDP, so several agents - or an agent and Playwright - can share one browser. Every request carries the bearer token the daemon prints on start (`Authorization: Bearer <token>`): any program on the machine can reach a loopback port, and a web page can reach it through DNS rebinding, so the token is what keeps them from driving your browser.
 
-A client that comes to a browser that is already open finds what its pages have asked for since they were loaded (`list_network_requests`). The bodies of the answers are kept from the first client on, up to 200 MB for each page, and not before: `get_network_request` says of an earlier one that it is not available. With `--mcp-port=off` there is no server and nothing is kept.
+Crane attaches to the browser's pages when the first client comes, and lets go of them when the last one has gone: when it has ended its session, or has asked for nothing for 30 minutes. While nobody uses it over MCP, a browser is what it is with `--mcp-port=off`. (Not with `--blockedUrlPattern` or `--allowedUrlPattern`: those hold from the start on.) A page has the same number for the next client.
+
+- **A client that comes to a page that is already open** finds what the page has written to its console, and its requests from then on. To see all of them, reload the page.
+- **What a page does while its client is silent** is read as it happens and kept for the next call: the last 10,000 messages and 1,000 requests of each of the last three documents, and 16 MB of either. A list says how many older ones are gone. The bodies of the answers are kept beside them, up to 200 MB for each page.
 
 In Claude Code:
 

@@ -67,15 +67,34 @@ pub const Daemon = struct {
         allocator.free(try self.host.navigate(allocator, self.tab, url, .{ .wait = .complete, .timeout_ms = give_up.hostCall(give_up.default_ms) }));
     }
 
-    /// Whether a DevTools client is attached to the page at `path`.
+    /// Whether a DevTools client is attached to the page at `path`, once there is one.
     pub fn attached(self: *Daemon, path: []const u8) !bool {
+        const waiting: give_up.Deadline = .default();
+        while (true) {
+            if (try self.look(path)) |is| return is;
+            try waiting.check(path);
+        }
+    }
+
+    fn look(self: *Daemon, path: []const u8) !?bool {
         var answer = try self.looker.call("Target.getTargets", "{}", "", give_up.default_ms);
         defer answer.deinit();
         for (answer.result().?.object.get("targetInfos").?.array.items) |info| {
             if (!std.mem.eql(u8, info.object.get("type").?.string, "page") or !std.mem.endsWith(u8, info.object.get("url").?.string, path)) continue;
             return info.object.get("attached").?.bool;
         }
-        return error.NoSuchPage;
+        return null;
+    }
+
+    /// How many pages the browser has, one that waits to begin among them.
+    pub fn pageCount(self: *Daemon) !usize {
+        var answer = try self.looker.call("Target.getTargets", "{}", "", give_up.default_ms);
+        defer answer.deinit();
+        var count: usize = 0;
+        for (answer.result().?.object.get("targetInfos").?.array.items) |info| {
+            if (std.mem.eql(u8, info.object.get("type").?.string, "page")) count += 1;
+        }
+        return count;
     }
 
     /// Until nobody is attached to the page at `path` any more.

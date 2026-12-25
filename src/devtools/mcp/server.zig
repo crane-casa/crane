@@ -147,9 +147,8 @@ pub const McpServer = struct {
         errdefer allocator.destroy(self);
         const link = try devtools.openLocal();
         errdefer link.close();
-        // --blockedUrlPattern / --allowedUrlPattern: in place before the
-        // first target attaches (Puppeteer's launch hands its TargetManager
-        // the lists).
+        // --blockedUrlPattern / --allowedUrlPattern (Puppeteer's launch hands
+        // its TargetManager the lists).
         const policy = try url_policy.Policy.init(allocator, options.blocked_url_patterns, options.allowed_url_patterns);
         const session = try Session.createWithPolicy(allocator, link, policy);
         errdefer session.destroy();
@@ -204,7 +203,16 @@ pub const McpServer = struct {
         self.protocol.handler.tools_json = self.tools_json;
         self.roots_timeout_ms = options.roots_timeout_ms;
         self.clock = options.clock;
+        session.watcher = &self.watcher;
         try self.watcher.start();
+        errdefer self.watcher.stop();
+        // A client's first message attaches it to the pages. URL rules hold from
+        // the start on, whoever comes.
+        if (session.url_policy.active()) {
+            self.watcher.acquire();
+            defer self.watcher.release();
+            try session.attach();
+        }
         return self;
     }
 

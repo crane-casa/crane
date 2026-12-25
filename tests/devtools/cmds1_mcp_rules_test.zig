@@ -60,14 +60,15 @@ test "a page that waits for its rules goes on when the client goes at that momen
     defer d.stop();
     try d.open("/start");
     var client: Client = try .come(&d);
-    // While the lock is held nobody uses the server's session, so nobody lets the new pages go on.
+    // While the lock is held nobody uses the server's session, so nobody lets a new page go on, nor the page that opens it: its `open()` waits too.
     const watcher = &d.http.mcp_server.watcher;
     watcher.acquire();
     const leaving = opened: {
         errdefer watcher.release();
-        _ = try d.host.evaluate(d.arena.allocator(), d.tab, "open('/speaks'); open('/refused'); 0", .{}, give_up.hostCall(give_up.default_ms));
-        const thread = try std.Thread.spawn(.{}, leave, .{&client});
+        _ = try d.host.evaluate(d.arena.allocator(), d.tab, "setTimeout(() => { open('/speaks'); open('/refused') }); 0", .{}, give_up.hostCall(give_up.default_ms));
         const waiting: give_up.Deadline = .default();
+        while (try d.pageCount() != 2) try waiting.check("the new page");
+        const thread = try std.Thread.spawn(.{}, leave, .{&client});
         while (d.http.sessionCount() != 0) try waiting.check("the client's session to end");
         break :opened thread;
     };

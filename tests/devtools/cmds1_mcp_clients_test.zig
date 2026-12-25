@@ -25,10 +25,19 @@ const pages = [_]events.Page{
     .{ "/large", "<!doctype html><title>large</title><script>fetch('/go').then(() => { const large = 'x'.repeat(1 << 20); for (let i = 0; i < 40; i++) console.warn(large + i); console.log('the last'); fetch('/said') })</script>", "" },
     // Its thread waits in a request until the site answers.
     .{ "/busy", "<!doctype html><title>busy</title><script>onload = () => setTimeout(() => { const r = new XMLHttpRequest(); r.open('GET', '/go', false); r.send(); document.title = 'free' })</script>", "" },
+    .{ "/mocks", "<!doctype html><title>mocks</title><script>fetch('/go').then(() => fetch('/mocked')).then(r => r.text()).then(text => fetch('/' + text))</script>", "" },
+    .{ "/answer", "mocked-ran", "" },
+    .{ "/mocked-ran", "ran", "" },
+    .{ "/speaks", "<!doctype html><title>speaks</title><script>opener.postMessage('it speaks', '*')</script>", "" },
+    .{ "/refused", "<!doctype html><title>refused</title><script>opener.postMessage('it was let in', '*')</script>", "" },
     .{ "/dedicated.js", "fetch('/dedicated-ran')", "" },
     .{ "/shared.js", "fetch('/shared-ran')", "" },
     .{ "/service.js", "fetch('/service-ran')", "" },
     .{ "/go", "go", "" },
+    .{ "/said", "said", "" },
+    .{ "/dedicated-ran", "ran", "" },
+    .{ "/shared-ran", "ran", "" },
+    .{ "/service-ran", "ran", "" },
 };
 
 test "the workers of a page run while nobody is at the MCP port" {
@@ -53,6 +62,18 @@ test "a worker that a page starts between two calls runs, and waits for no other
     _ = try d.site.takeAsked(d.arena.allocator());
     try d.open("/workers");
     for ([_][]const u8{ "/dedicated-ran", "/shared-ran", "/service-ran" }) |ran| try d.asked(ran);
+}
+
+test "a request that a client has mocked is answered while the client is silent" {
+    var d: Daemon = .{};
+    try d.start(&pages, .{ .category_network_mocks = true });
+    defer d.stop();
+    var client: Client = try .come(&d);
+    d.site.hold("/go");
+    try client.expect("/mocks", "new_page", try d.format("{{\"url\":\"{s}/mocks\"}}", .{d.origin}));
+    try client.expect("Network mock configured.", "mock_network", try d.format("{{\"pageId\":2,\"route\":\"*://*:*/mocked\",\"upstream\":\"{s}/answer\"}}", .{d.origin}));
+    d.site.letGo();
+    try d.asked("/mocked-ran");
 }
 
 test "the MCP server is attached to the pages while a client is there, and to none before and after" {
@@ -101,8 +122,8 @@ test "a page keeps its number while no client is there, and is the next one's as
 
     var second: Client = try .come(&d);
     const listed = try second.run("list_pages", "{}");
-    try testing.expect(std.mem.indexOf(u8, listed, try d.format("1: {s}/workers", .{d.origin})) != null);
-    try testing.expect(std.mem.indexOf(u8, listed, try d.format("2: {s}/later", .{d.origin})) != null);
+    try testing.expect(std.mem.indexOf(u8, listed, try d.format("1: workers ({s}/workers)", .{d.origin})) != null);
+    try testing.expect(std.mem.indexOf(u8, listed, try d.format("2: later ({s}/later)", .{d.origin})) != null);
     try second.expect("later", "evaluate_script", "{\"pageId\":2,\"function\":\"() => document.title\"}");
     try second.expect("Successfully reloaded the page.", "navigate_page", "{\"pageId\":2,\"type\":\"reload\"}");
     try second.expect(try d.format("GET {s}/later [200]", .{d.origin}), "list_network_requests", "{\"pageId\":2}");
@@ -164,18 +185,21 @@ test "a client that comes while a page is busy is answered at once" {
     try client.expect("free", "evaluate_script", "{\"pageId\":1,\"function\":\"() => document.title\"}");
 }
 
-test "the URL rules hold for a page and its workers while nobody is at the port" {
+test "the URL rules hold for a page, for its workers and for what it opens, from their first request on, and while nobody is at the port" {
     var d: Daemon = .{};
-    try d.start(&pages, .{ .blocked_url_patterns = &.{"*://*:*/shared-ran"} });
+    try d.start(&pages, .{ .blocked_url_patterns = &.{ "*://*:*/shared-ran", "*://*:*/refused" } });
     defer d.stop();
     try d.open("/workers");
     for ([_][]const u8{ "/dedicated-ran", "/service-ran" }) |ran| try d.asked(ran);
     try testing.expect(try d.attached("/workers"));
     // The shared worker ran as well, and what it asked for was refused.
     try d.asked("/shared.js");
+
+    // What a page opens while a tool works on it waits for its rules, and not for the tool.
     var client: Client = try .come(&d);
+    try client.expect("it speaks", "evaluate_script", "{\"pageId\":1,\"function\":\"() => new Promise(done => { onmessage = e => done(e.data); open('/refused'); open('/speaks') })\"}");
     try client.leave();
     try testing.expect(try d.attached("/workers"));
     const all = try d.site.takeAsked(d.arena.allocator());
-    try testing.expect(std.mem.indexOf(u8, all, "/shared-ran") == null);
+    for ([_][]const u8{ "/shared-ran", "/refused" }) |refused| try testing.expect(std.mem.indexOf(u8, all, refused) == null);
 }
