@@ -279,8 +279,9 @@ pub fn beginInputTask(document: *Instance) ?InputTask {
     if (frame_timing.relevantFrameTimingInfo(document)) |found| {
         if (found.info().task_open) return null;
     }
-    if (frame_timing.recordTaskStartTimeFound(document, frame_timing.nowNs(document)) == null) return null;
-    return .{ .document = same_object.Link.to(document), .timed = long_tasks.inputBegins(document) };
+    const now = frame_timing.nowNs(document);
+    if (frame_timing.recordTaskStartTimeFound(document, now) == null) return null;
+    return .{ .document = same_object.Link.to(document), .timed = long_tasks.inputBegins(document, now) };
 }
 
 /// HTML 8.1.7.3 step 4.4 for the input task `beginInputTask` began: "record

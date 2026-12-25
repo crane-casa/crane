@@ -4998,6 +4998,8 @@ fn fireDOMContentLoaded(document: *runtime.Instance) void {
     // A navigation that replaced the document before its parser stopped
     // leaves nothing to fire.
     if (!isShownByItsWindow(document)) return;
+    // A task of its own in the standard (Long Tasks; so are the two below).
+    @import("dom").long_tasks.another(document);
     engine.runInRealm(document.ctx, domContentLoadedSteps, document) catch |err| {
         log.debug("DOMContentLoaded not fired: {}", .{err});
     };
@@ -6445,6 +6447,7 @@ fn completeLoading(document: *runtime.Instance) void {
         return;
     };
     traceLoadDelay(document, "load (step 9)");
+    @import("dom").long_tasks.another(document);
     // Step 9.1: "Update the current document readiness to "complete"."
     updateReadiness(document, ._complete_);
     // Steps 9.2-9.3: no browsing context, nothing more.
@@ -6502,7 +6505,11 @@ fn completeLoading(document: *runtime.Instance) void {
     const container = @import("dom").navigable_container.of(window);
     const was_showing = internal.page_showing;
     internal.page_showing = true;
-    if (container) |element| runContainerLoadEventSteps(element);
+    if (container) |element| {
+        @import("dom").long_tasks.another(document);
+        runContainerLoadEventSteps(element);
+        @import("dom").long_tasks.another(document);
+    }
     // Step 9.11: pageshow, persisted false - unless the document was showing
     // already, or the container's listeners left it not fully active (they
     // removed the frame: its document is destroyed, and had its pagehide).

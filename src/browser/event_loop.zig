@@ -2105,8 +2105,12 @@ pub const EventLoop = struct {
         // reads (GH #573); the throttling below keeps real time.
         const document = if (!self.documents_are_real) null else if (task.document) |named| dom.frame_timing.documentOfTask(named, task.document_generation) else null;
         const document_generation = if (document) |d| runtime.SlabAllocator.generationOf(d) else 0;
-        if (document) |d| dom.frame_timing.recordTaskStartTime(d, self.nowNs());
-        const timed = if (document) |d| dom.long_tasks.taskBegins(d) else null;
+        var timed: ?*dom.long_tasks.Current = null;
+        if (document) |d| {
+            const start_ns = self.nowNs();
+            dom.frame_timing.recordTaskStartTime(d, start_ns);
+            timed = dom.long_tasks.taskBegins(d, start_ns);
+        }
         defer if (document) |d| {
             // Steps 3 and 4.4: taskEndTime, after the task's microtask
             // checkpoint, and "record task end time" - which ends the frame

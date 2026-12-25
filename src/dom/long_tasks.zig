@@ -11,6 +11,11 @@
 //! another frame's document, one for each root of a page's origins. To a page they are one task: while the time of a whole one is taken
 //! (`Current.timed`), what ends inside it is a part, of which nobody is told by itself, and the task's end tells of all of it.
 //!
+//! WHERE ONE ENDS. "The end" of a document queues its DOMContentLoaded and its load, and "completely finish loading" the load event of the
+//! frame that it is in, each a task of its own. The browsers run them as the parser stops, and so does Crane (Document.zig
+//! `lifecycleFinishLoading`, which has why). To a page they are what the standard has: a long script of a frame's is the frame's task,
+//! and not one of two windows because the page above hears of the frame's load in the same go (`another`).
+//!
 //! WHOSE. The specification keeps the settings objects of the scripts that a task ran in a set, and asks it for one of three answers: no
 //! script's, one window's, or more than one's. That is what an agent has (`Current`), noted where a script entry point is made.
 //!
@@ -40,8 +45,9 @@ const Instance = runtime.Instance;
 pub const threshold_ms: f64 = 50;
 
 /// A span below this cannot have 50 ms between its two moments once they are coarse, whose grid is 125 us at most
-/// (src/hr_time/coarsen.zig).
+/// (src/hr_time/coarsen.zig); and one above the second has, on every grid.
 const shortest_ns: i64 = 49 * std.time.ns_per_ms;
+const surely_long_ns: i64 = 51 * std.time.ns_per_ms;
 
 /// What an agent knows of the task that its event loop is at, as far as a report asks.
 pub const Current = struct {
@@ -50,6 +56,8 @@ pub const Current = struct {
     several: bool = false,
     /// Its time is taken as a whole, by the event loop, by an update of the rendering, or as an input event's.
     timed: bool = false,
+    /// When it began, on the Browser's clock, where `timed`.
+    since: i64 = 0,
     /// It has been told of. (An update of the rendering ends once for each document that it renders.)
     told: bool = false,
 
@@ -75,16 +83,31 @@ inline fn currentOf(realm: runtime.Context) ?*Current {
 
 /// A task of `document`'s begins, whose time is taken as a whole. Whoever takes it calls `over` for what this gives when the task is
 /// over, whatever became of the document.
-pub inline fn taskBegins(document: *Instance) ?*Current {
+pub inline fn taskBegins(document: *Instance, start_ns: i64) ?*Current {
     const current = currentOf(document.ctx) orelse return null;
-    current.* = .{ .timed = true };
+    current.* = .{ .timed = true, .since = start_ns };
     return current;
 }
 
 /// The same for an input event's, which may come in the middle of another task: then it is a part of that one, and null.
-pub fn inputBegins(document: *Instance) ?*Current {
+pub fn inputBegins(document: *Instance, start_ns: i64) ?*Current {
     const current = currentOf(document.ctx) orelse return null;
-    return if (current.timed) null else taskBegins(document);
+    return if (current.timed) null else taskBegins(document, start_ns);
+}
+
+/// What follows is a task of its own in the standard, "the end" of `document` or of the frame that it is in, and runs in the one at
+/// hand (WHERE ONE ENDS, above). That one is told of here, where it was long already, and what follows begins now. One that was not
+/// goes on: the event loop had nothing between the two, and was kept as long as both took.
+///
+/// In the middle of a script, whose document.close() loads the document, the task is the script's, and goes on behind it.
+pub fn another(document: *Instance) void {
+    const host = agent_hosts.ofOwnAgent(document.ctx) orelse return;
+    const current = &host.script_timing.task;
+    if (!current.timed or host.script_timing.len != 0) return;
+    const now = frame_timing.nowNs(document);
+    if (now - current.since < surely_long_ns) return;
+    if (!current.told) report(document, current.*, current.since, now);
+    current.* = .{ .timed = true, .since = now };
 }
 
 /// The task is over: what is noted from here is another one's.
@@ -99,9 +122,11 @@ pub inline fn taskEnded(document: *Instance, start_ns: i64, end_ns: i64) void {
     if (end_ns - start_ns >= shortest_ns) {
         @branchHint(.unlikely);
         const current = currentOf(document.ctx) orelse return;
-        if (current.told) return;
+        // (`another` may have told of the first part of it.)
+        const since = if (current.timed) current.since else start_ns;
+        if (current.told or end_ns - since < shortest_ns) return;
         current.told = true;
-        report(document, current.*, start_ns, end_ns);
+        report(document, current.*, since, end_ns);
     }
 }
 

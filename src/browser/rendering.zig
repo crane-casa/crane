@@ -1226,7 +1226,7 @@ fn updateTheRendering(frames: *Frames) void {
     for (documents.items) |document| {
         if (!document.current()) continue;
         dom_mod.frame_timing.recordTaskStartTime(document.document, task_start);
-        timed = dom_mod.long_tasks.taskBegins(document.document);
+        timed = dom_mod.long_tasks.taskBegins(document.document, task_start);
         // Its frame is in its update-the-rendering phase until step 21: a
         // promise resolved there opens no script entry point (Chrome's
         // single-shipper behaviour - dom.script_timing
