@@ -1279,20 +1279,20 @@ pub fn createAgentWithYoungGeneration(options: engine.AgentOptions, young_genera
     // initializes - V8 may make its random number generator then. None of
     // either: an isolate exactly as before (v8_wrapper.cpp IsolateData).
     // The young generation's limit: the isolate's ResourceConstraints, read
-    // once when its heap is configured (young_generation.zig); null leaves
-    // V8's own ceiling.
+    // once when its heap is configured (young_generation.zig), and less than
+    // the build's where many agents share the cage (cage_budget.youngMaxAt).
     // [memory_limit] The agent's share of the process's one
     // pointer-compression cage (cage_budget.zig; GH #422): its start
     // ceiling, or no agent. install takes the grant over; until then a
     // failure gives it back.
-    const grant = memory_limit.grantAtStart(options.memory_limit) orelse return error.OutOfMemory;
+    const grant = memory_limit.grantAtStart(options.memory_limit, cage_budget.maxYoungOf(young_generation_limit)) orelse return error.OutOfMemory;
     errdefer memory_limit.giveBack(grant);
     const isolate_options: ffi.IsolateOptions = .{
         .seeded = options.random_seed != null,
         .random_seed = options.random_seed orelse 0,
         .clock_context = if (options.clock) |agent_clock| agent_clock.context else null,
         .clock_wall_now = if (options.clock) |agent_clock| agent_clock.wall_now else null,
-        .max_young_generation_bytes = young_generation.maxYoungGenerationBytes(young_generation_limit),
+        .max_young_generation_bytes = grant.young_max,
         // The agent's start ceiling, under its memory limit (GH #418): its
         // old generation's ceiling until the budget grants it more.
         .max_old_generation_bytes = grant.old,
@@ -1695,6 +1695,7 @@ pub fn endAgent(agent: *Agent) void {
 /// isolate.
 const isolate_templates = @import("isolate_templates.zig");
 const memory_limit = @import("memory_limit.zig");
+const cage_budget = @import("cage_budget.zig");
 
 pub const EnteredIsolate = struct {
     isolate: *ffi.Isolate,

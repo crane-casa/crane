@@ -6,11 +6,11 @@
 //! lived in ~/crane-release-assets/bin on linux-1 (tools/AGENTS.md, "Tools
 //! are Zig").
 //!
-//!     crane_release nightly [--dry-run [--commit=<full sha>]] [--targets=<t>,...]
+//!     crane_release nightly [--dry-run [--commit=<full sha>] [--tool=<full sha>]] [--targets=<t>,...]
 //!     crane_release changes <nightly tag> [--repo=<git dir>]
 //!     crane_release nightly-hold
 //!     crane_release nightly-end
-//!     crane_release build-target <target> --tag=<tag> --sha=<short> --out=<dir> [--repo=<dir>]
+//!     crane_release build-target <target>,... --tag=<tag> --sha=<short> --out=<dir> [--repo=<dir>] [--hold [--dry-run]]
 //!     crane_release prune [--dry-run]
 //!     crane_release symbols-upload <nightly tag>
 //!     crane_release panic-sites [--dry-run] <nightly tag> <target> <module offset>
@@ -22,12 +22,13 @@
 //!     crane_release scan <asset.tar.gz>... [--home=<dir>] [--user=<name>]
 //!     crane_release mac-check
 //!
-//! Every build this tool runs on a pool host - a target, the package check
-//! - holds a pool build slot on that host first, the way a crane-remote.sh
-//! job does, so it waits out a timed window (an overnight sweep, a cost
-//! pair) and a window's drain waits for it (main's ruling, 2026-11-28;
-//! tools/release/pool_slot.zig). A build already inside a slot (a
-//! crane-remote job, the CI job, `slot-exec`) or a window takes none.
+//! Every build this tool runs on a pool host - a target's program, its
+//! library, the package check - holds a pool build slot of its own on that
+//! host first, the way a crane-remote.sh job does, so it waits out a timed
+//! window (an overnight sweep, a cost pair) and a window's drain waits for
+//! it (main's ruling, 2026-11-28; tools/release/pool_slot.zig). A build
+//! already inside a slot (a crane-remote job, the CI job, `slot-exec`) or a
+//! window takes none.
 //! `slot-exec` holds one around another command: the systemd unit and the
 //! macOS host's script build this tool itself under the previous build of
 //! it. `ci-hook` is the CI runner's job hook: every job on the runner holds
@@ -52,32 +53,44 @@
 //! tools/release/nightly_hold.zig). A held window queue starts no lane
 //! window: a drain in progress goes back to the head of its queue, and
 //! builds run as usual. The unit's first step, `nightly-hold`, holds this
-//! host's queue; `nightly` builds the Mac targets beside the Linux ones
-//! (tools/release/phases.zig, queue 261: the 12-06 dry run held the macOS
-//! host 157 min for 80 min of Mac builds) and holds the macOS host's queue
-//! from the Mac phase's start; each queue goes back when the last build on
-//! that host ends, and on every return. A slot wait past an hour raises an ALERT on its host's
-//! window queue, naming why it waits. The unit's ExecStopPost,
-//! `nightly-end`, runs after every end systemd sees: it releases the holds
-//! and writes one line to linux-1's window-queue events, which the relay
-//! copies into held-files.md - a note when the nightly published, an ALERT
-//! for every other end (12-05's timeout was silent).
+//! host's queue, and `nightly` holds the macOS host's when its part begins
+//! there. What runs beside what is tools/release/phases.zig's: both hosts at
+//! the same time, and on each all of its builds that its memory has room for
+//! (tools/release/host_memory.zig). Each queue goes back when the last build
+//! on that host is over, and on every return: the checks, the smokes, the
+//! archives, the symbols and the upload come after it. A slot wait past an
+//! hour raises an ALERT on its host's window queue, naming why it waits. The
+//! unit's ExecStopPost, `nightly-end`, runs after every end systemd sees: it
+//! releases the holds and writes one line to linux-1's window-queue events,
+//! which the relay copies into held-files.md - a note when the nightly
+//! published, an ALERT for every other end (12-05's timeout was silent).
 //!
-//! `build-target`: one target, in the checkout `--repo` (default: the
-//! current directory; the nightly's is the root's src/), with the root's
-//! warm per-target Zig cache <root>/cache/<target>, its global cache and
-//! its links to the toolchain's lib directory and to the V8 archives
-//! (~/crane-release-assets/v8/<version>/<target>-static, reached as
-//! <root>/v8/...): `zig build crane-release` and `crane-lib-release`, the
-//! linkage check and floors (tools/release/linkage.zig), the smoke
-//! (tools/release/smoke.zig) where the binary can run, then the asset and
-//! its record in `--out`, and the scan of every file of the asset for this
-//! machine's paths. The root is CRANE_RELEASE_ROOT, default /opt/crane.
+//! `build-target`: one target of this host or several, in the checkout
+//! `--repo` (default: the current directory; the nightly's is the root's
+//! src/), with the root's warm per-target Zig cache <root>/cache/<target>,
+//! its global cache and its links to the toolchain's lib directory and to
+//! the V8 archives (~/crane-release-assets/v8/<version>/<target>-static,
+//! reached as <root>/v8/...): `zig build crane-release` and
+//! `crane-lib-release`, at the same time, into the target's own
+//! zig-out/<target>, then the linkage check and floors
+//! (tools/release/linkage.zig), the smoke (tools/release/smoke.zig) where
+//! the binary can run, then the asset and its record in `--out`, and the
+//! scan of every file of the asset for this machine's paths. `--hold`: it
+//! holds this host's window queue until the last build is over (as a dry run
+//! holds it, with `--dry-run`). What a build writes is in `--out`, in
+//! crane-<tag>-<target>-<part>.build.log, while it runs, and a failed one's
+//! in this tool's log, whole. The root is CRANE_RELEASE_ROOT, default
+//! /opt/crane.
 //! The binary is built with the DSN its opt-in crash reports go to
 //! (-Dcrash-report-dsn, GitHub #129), which is never in the tree: from
 //! CRANE_SENTRY_DSN, else the owner-only file ~/crane-release-assets/
 //! sentry-dsn on the host that builds (each release build host keeps
 //! one); with neither, the build never sends, and the log says so.
+//!
+//! `--tool=<full sha>`, in a dry run: the macOS targets are made by the tool
+//! of that commit, not by the tool of the commit that is built. So a changed
+//! tool makes a published nightly once more (`--commit` names its commit, on
+//! its own day), and what it makes is compared with what is published.
 //!
 //! `package-check`: crane-lib as a downstream project gets it - fetched by
 //! URL and hash, not by path. The source tarball (what `git archive` of the
@@ -127,6 +140,7 @@ const linkage = @import("release_linkage");
 const notes_text = @import("release_notes");
 const changes = @import("release_changes");
 const phases = @import("release_phases");
+const output = phases.output;
 const package = @import("release_package");
 const pool_slot = @import("release_pool_slot");
 const workflows = @import("release_workflows");
@@ -182,23 +196,54 @@ const Paths = struct {
 };
 
 /// What a run prints, to stdout (the journal under systemd) and to its log
-/// file, each line stamped with the US Eastern time.
+/// file: each line with the US Eastern time and, since several builds write at
+/// the same time, with whose it is.
 const Log = struct {
     io: Io,
+    gpa: Allocator,
+    /// One line, or one piece, at a time.
+    mutex: *Io.Mutex,
     file: ?Io.File = null,
-    /// The nightly's Mac phase writes from a thread of its own
-    /// (tools/release/phases.zig): one line at a time.
-    mutex: Io.Mutex = .init,
+    /// Whose lines these are ("linux-arm64", "linux-arm64 library"); nothing
+    /// for the run's own.
+    from: []const u8 = "",
 
-    pub fn line(log: *Log, comptime fmt: []const u8, args: anytype) void {
+    /// A text of several lines is one piece, its first line the head.
+    pub fn line(log: *const Log, comptime fmt: []const u8, args: anytype) void {
+        const text = std.fmt.allocPrint(log.gpa, fmt, args) catch return;
+        defer log.gpa.free(text);
+        const end = std.mem.indexOfScalar(u8, text, '\n') orelse return log.say(text, null);
+        log.say(text[0..end], text[end + 1 ..]);
+    }
+
+    /// `head`, and under it the lines of `under`: nobody else's line comes
+    /// between them.
+    fn say(log: *const Log, head: []const u8, under: ?[]const u8) void {
         var stamp_buffer: [40]u8 = undefined;
         const stamp = window_common.easternTime(&stamp_buffer, nowSeconds(log.io), false);
-        var buffer: [4096]u8 = undefined;
-        const text = std.fmt.bufPrint(&buffer, "[{s}] " ++ fmt ++ "\n", .{stamp} ++ args) catch return;
+        // A text that begins with whose it is does not say it twice.
+        const named = log.from.len == 0 or std.mem.startsWith(u8, head, log.from);
+        const first = std.fmt.allocPrint(log.gpa, "[{s}] {s}{s}{s}", .{ stamp, if (named) "" else log.from, if (named) "" else ": ", head }) catch return;
+        defer log.gpa.free(first);
+        const each = if (log.from.len == 0) log.gpa.dupe(u8, "") catch return else std.fmt.allocPrint(log.gpa, "{s}:", .{log.from}) catch return;
+        defer log.gpa.free(each);
+        const text = if (under) |u| output.piece(log.gpa, first, each, u) catch return else std.fmt.allocPrint(log.gpa, "{s}\n", .{first}) catch return;
+        defer log.gpa.free(text);
+        log.raw(text);
+    }
+
+    /// Whole lines as they are: the tool on the other host has said whose.
+    fn raw(log: *const Log, text: []const u8) void {
         log.mutex.lockUncancelable(log.io);
         defer log.mutex.unlock(log.io);
         Io.File.stdout().writeStreamingAll(log.io, text) catch {};
         if (log.file) |f| f.writeStreamingAll(log.io, text) catch {};
+    }
+
+    /// What a command wrote, when it wrote anything.
+    fn wrote(log: *const Log, text: []const u8) void {
+        const lines = std.mem.trim(u8, text, "\r\n");
+        if (lines.len > 0) log.line("{s}", .{lines});
     }
 };
 
@@ -261,20 +306,35 @@ const Context = struct {
         pool_slot.release(c.arena, c.io, .{ .home = c.paths.home }, held, c.log);
     }
 
-    /// Run `argv` in `cwd`, its output to this run's stdout; error.CommandFailed
-    /// unless it exits 0.
+    /// Run `argv` in `cwd`; what it wrote goes to the log when it has ended.
+    /// error.CommandFailed unless it exits 0.
     fn exec(c: *Context, cwd: ?[]const u8, argv: []const []const u8) !void {
         c.log.line("$ {s}", .{try std.mem.join(c.arena, " ", argv)});
-        var child = try std.process.spawn(c.io, .{
+        const result = try std.process.run(c.arena, c.io, .{
             .argv = argv,
             .cwd = if (cwd) |d| .{ .path = d } else .inherit,
-            .stdin = .ignore,
         });
-        const term = try child.wait(c.io);
-        switch (term) {
-            .exited => |code| if (code == 0) return else c.log.line("  exited {d}", .{code}),
-            else => c.log.line("  ended: {any}", .{term}),
+        c.log.wrote(result.stdout);
+        c.log.wrote(result.stderr);
+        if (result.term.success()) return;
+        c.log.line("  {f}", .{result.term});
+        return error.CommandFailed;
+    }
+
+    /// Run a build: `argv` in `cwd`, all that it writes into the file `path`
+    /// while it runs, its process in `pid`. The log has how long it took and
+    /// what its largest process held, which is answered in MB, and all that a
+    /// failed one wrote, in one piece. error.CommandFailed unless it exits 0.
+    fn make(c: *Context, cwd: []const u8, argv: []const []const u8, path: []const u8, pid: ?*std.atomic.Value(i64)) !u64 {
+        c.log.line("$ {s} > {s}", .{ try std.mem.join(c.arena, " ", argv), path });
+        const began = nowSeconds(c.io);
+        const ended = try output.into(c.arena, c.io, .{ .argv = argv, .cwd = cwd, .path = path, .pid = pid });
+        const minutes = @divFloor(nowSeconds(c.io) - began + 30, 60);
+        if (ended.term.success()) {
+            c.log.line("made in {d} min; its largest process held {d} MB", .{ minutes, ended.largest_mb orelse 0 });
+            return ended.largest_mb orelse 0;
         }
+        c.log.say(try std.fmt.allocPrint(c.arena, "FAILED after {d} min: {f}. It wrote", .{ minutes, ended.term }), ended.text);
         return error.CommandFailed;
     }
 
@@ -294,6 +354,28 @@ const Context = struct {
     }
 };
 
+/// The context of one of the things that a run does at the same time: an arena
+/// of its own, and its name in the log.
+const Own = struct {
+    arena: std.heap.ArenaAllocator,
+    log: Log,
+    c: Context,
+
+    fn init(own: *Own, c: *const Context, from: []const u8) *Context {
+        own.arena = .init(c.gpa);
+        own.log = c.log.*;
+        own.log.from = from;
+        own.c = c.*;
+        own.c.arena = own.arena.allocator();
+        own.c.log = &own.log;
+        return &own.c;
+    }
+
+    fn deinit(own: *Own) void {
+        own.arena.deinit();
+    }
+};
+
 /// The log a release build's slot claim writes to: `Log`'s lines, and the
 /// wait alert (pool_slot.claim) as an ALERT on this host's window queue.
 const SlotLog = struct {
@@ -310,12 +392,12 @@ const SlotLog = struct {
 };
 
 const usage =
-    \\usage: crane_release nightly [--dry-run [--commit=<full sha>]] [--targets=<target>,...]
+    \\usage: crane_release nightly [--dry-run [--commit=<full sha>] [--tool=<full sha>]] [--targets=<target>,...]
     \\       crane_release release <vX.Y.Z> --commit=<full sha> [--dry-run] [--targets=<target>,...]
     \\       crane_release changes <nightly tag> [--repo=<git dir>]
     \\       crane_release nightly-hold
     \\       crane_release nightly-end
-    \\       crane_release build-target <target> --tag=<tag> --sha=<short sha> --out=<dir> [--repo=<dir>]
+    \\       crane_release build-target <target>,... --tag=<tag> --sha=<short sha> --out=<dir> [--repo=<dir>] [--hold [--dry-run]]
     \\       crane_release prune [--dry-run]
     \\       crane_release symbols-upload <nightly tag>
     \\       crane_release panic-sites [--dry-run] <nightly tag> <target> <module offset>
@@ -334,7 +416,8 @@ pub fn main(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
     const io = init.io;
     const args = try init.minimal.args.toSlice(arena);
-    var log: Log = .{ .io = io };
+    var log_mutex: Io.Mutex = .init;
+    var log: Log = .{ .io = io, .gpa = std.heap.c_allocator, .mutex = &log_mutex };
     if (args.len < 2) {
         try Io.File.stderr().writeStreamingAll(io, usage);
         return 2;
@@ -396,9 +479,13 @@ pub fn main(init: std.process.Init) !u8 {
     var source: ?[]const u8 = null;
     var engine: ?[]const u8 = null;
     var commit: ?[]const u8 = null;
+    var tool: ?[]const u8 = null;
+    var hold = false;
     for (args[2..]) |arg| {
         if (std.mem.eql(u8, arg, "--dry-run")) {
             c.dry_run = true;
+        } else if (std.mem.eql(u8, arg, "--hold")) {
+            hold = true;
         } else if (std.mem.startsWith(u8, arg, "--targets=")) {
             target_list = arg["--targets=".len..];
         } else if (std.mem.startsWith(u8, arg, "--tag=")) {
@@ -415,6 +502,8 @@ pub fn main(init: std.process.Init) !u8 {
             engine = arg["--engine=".len..];
         } else if (std.mem.startsWith(u8, arg, "--commit=")) {
             commit = arg["--commit=".len..];
+        } else if (std.mem.startsWith(u8, arg, "--tool=")) {
+            tool = arg["--tool=".len..];
         } else if (positional == null and !std.mem.startsWith(u8, arg, "-")) {
             positional = arg;
         } else {
@@ -428,7 +517,11 @@ pub fn main(init: std.process.Init) !u8 {
             log.line("crane_release: --commit=<full sha> builds that commit in a dry run only ({t})", .{err});
             return 2;
         };
-        return publishRun(&c, .nightly, target_list, ref);
+        const tool_ref = if (tool) |t| phases.sourceRef(c.dry_run, t) catch |err| {
+            log.line("crane_release: --tool=<full sha> takes that commit's tool in a dry run only ({t})", .{err});
+            return 2;
+        } else null;
+        return publishRun(&c, .nightly, target_list, ref, tool_ref);
     }
     if (std.mem.eql(u8, command, "release")) {
         const release_tag = positional orelse "";
@@ -441,22 +534,18 @@ pub fn main(init: std.process.Init) !u8 {
             log.line("crane_release release {s}: --commit=<the full 40-digit commit the tag names> is required", .{release_tag});
             return 2;
         }
-        return publishRun(&c, .{ .release = release_tag }, target_list, full);
+        return publishRun(&c, .{ .release = release_tag }, target_list, full, null);
     }
     if (std.mem.eql(u8, command, "build-target")) {
-        const t = targets.byName(positional orelse "") orelse {
-            log.line("crane_release: build-target needs one of the targets", .{});
-            return 2;
-        };
+        const list = try targetsNamed(&c, positional orelse "") orelse return 2;
         if (tag == null or sha == null or out == null) {
             log.line("crane_release: build-target needs --tag, --sha and --out", .{});
             return 2;
         }
-        buildTarget(&c, t, repo orelse ".", tag.?, sha.?, out.?) catch |err| {
-            log.line("{s}: FAILED: {t}", .{ t.name, err });
+        return buildTargets(&c, list, repo orelse ".", tag.?, sha.?, out.?, hold) catch |err| {
+            log.line("build-target: FAILED: {t}", .{err});
             return 1;
         };
-        return 0;
     }
     if (std.mem.eql(u8, command, "symbols-upload")) {
         if (args.len < 3) {
@@ -480,7 +569,7 @@ pub fn main(init: std.process.Init) !u8 {
             log.line("crane_release: package-check needs --source and --engine", .{});
             return 2;
         }
-        packageCheck(&c, repo orelse ".", source.?, engine.?, null) catch |err| {
+        _ = packageCheck(&c, repo orelse ".", source.?, engine.?, null, null) catch |err| {
             log.line("package-check: FAILED: {t}", .{err});
             return 1;
         };
@@ -519,8 +608,21 @@ const Run = union(enum) {
     }
 };
 
-/// The nightly, or a release: see the file's comment.
-fn publishRun(c: *Context, what: Run, target_list: ?[]const u8, ref: []const u8) !u8 {
+/// The targets of a comma-separated list; null, and a line in the log, when
+/// one is none.
+fn targetsNamed(c: *Context, list: []const u8) !?[]targets.Target {
+    var named: std.ArrayList(targets.Target) = .empty;
+    var it = std.mem.splitScalar(u8, list, ',');
+    while (it.next()) |name| try named.append(c.arena, targets.byName(name) orelse {
+        c.log.line("crane_release: '{s}': not a target", .{name});
+        return null;
+    });
+    return named.items;
+}
+
+/// The nightly, or a release: see the file's comment. `tool`: the commit whose
+/// tool works on the macOS host, when that is not the one that is built.
+fn publishRun(c: *Context, what: Run, target_list: ?[]const u8, ref: []const u8, tool: ?[]const u8) !u8 {
     const io = c.io;
     try Io.Dir.cwd().createDirPath(io, c.paths.logs);
     try Io.Dir.cwd().createDirPath(io, c.paths.builds);
@@ -548,18 +650,12 @@ fn publishRun(c: *Context, what: Run, target_list: ?[]const u8, ref: []const u8)
     c.log.line("=== Crane {t} {s} ({s}) ===", .{ channel, tag, if (c.dry_run) "dry run: nothing is published or pruned on GitHub" else "publishing" });
 
     var chosen: std.ArrayList(targets.Target) = .empty;
-    if (target_list) |list| {
-        var it = std.mem.splitScalar(u8, list, ',');
-        while (it.next()) |name| try chosen.append(c.arena, targets.byName(name) orelse {
-            c.log.line("crane_release: {s}: not a target", .{name});
-            return 2;
-        });
-    } else try chosen.appendSlice(c.arena, &targets.all);
+    try chosen.appendSlice(c.arena, if (target_list) |list| try targetsNamed(c, list) orelse return 2 else &targets.all);
 
     // The window queues of the hosts it builds on: this host's from the
     // start (the unit's nightly-hold took it already), the macOS host's from
-    // the Mac phase's start (tools/release/phases.zig, queue 261); each
-    // given back after its last build there, and here on every return.
+    // the start of its part (tools/release/phases.zig); each given back when
+    // the last build on it is over, and here on every return.
     var holds: Holds = .{};
     const ended_note = try std.fmt.allocPrint(c.arena, "{s}: the run ended", .{tag});
     defer releaseQueues(c, &holds, ended_note);
@@ -631,29 +727,33 @@ fn publishRun(c: *Context, what: Run, target_list: ?[]const u8, ref: []const u8)
         break;
     };
 
-    // The Mac phase runs on a thread of its own with its own arena; the log
-    // is shared (one line at a time).
-    var mac_arena: std.heap.ArenaAllocator = .init(c.gpa);
-    defer mac_arena.deinit();
-    var mac_c = c.*;
-    mac_c.arena = mac_arena.allocator();
-    var builders: std.ArrayList(phases.Builder) = .empty;
-    for (chosen.items) |t| try builders.append(c.arena, switch (t.builder) {
-        .linux => .linux,
-        .macos => .macos,
+    // What is built here, and beside it what is built on the Mac.
+    var here: std.ArrayList(targets.Target) = .empty;
+    var there: std.ArrayList(targets.Target) = .empty;
+    for (chosen.items) |t| try (if (t.builder == .linux) &here else &there).append(c.arena, t);
+    var host: HostWork = try .init(c, .{
+        .targets = here.items,
+        .repo = c.paths.repo,
+        .tag = tag,
+        .short_sha = short_sha,
+        .out = staging,
+        .package_check = true,
+        .held = &holds.here,
     });
-    var nr: NightlyRunner = .{
-        .c = c,
-        .mac_c = &mac_c,
-        .holds = &holds,
+    var mac_own: Own = undefined;
+    defer mac_own.deinit();
+    var mac: MacWork = .{
+        .c = mac_own.init(c, c.mac_host),
+        .targets = there.items,
+        .held = &holds.mac,
         .tag = tag,
         .full_sha = full_sha,
         .short_sha = short_sha,
+        .tool_sha = tool orelse full_sha,
         .staging = staging,
-        .chosen = chosen.items,
-        .done_note = try nightly_hold.doneNote(c.arena, tag, c.dry_run),
+        .done_note = host.done_note,
     };
-    const failed = phases.run(nr.runner(), builders.items);
+    const failed = host.unready + phases.run(io, host.runner(), host.builds, if (there.items.len > 0) mac.other() else null);
     if (failed != 0) {
         c.log.line("=== {d} failed (of {d} targets and the package check): nothing is published; the assets that built are in {s} ===", .{ failed, chosen.items.len, staging });
         return 1;
@@ -718,9 +818,9 @@ fn publishRun(c: *Context, what: Run, target_list: ?[]const u8, ref: []const u8)
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(c.arena, &.{ lib_staging, "SHA256SUMS.txt" }), .data = lib_sums.items });
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(c.arena, &.{ lib_staging, "NOTES.md" }), .data = try notes_text.libraryNotesWith(c.arena, lib_tag, short_sha, full_sha, lib_entries.items, built_at, if (since) |s| s.pointer else null) });
 
-    // The debug information goes to Sentry (a dry run uploads too: debug
-    // files are keyed by their IDs) and to linux-1's 90-day archive before
-    // anything is published; a failed upload publishes nothing (queue 268a).
+    // The debug information goes to Sentry (a dry run's does not:
+    // sentry.delivery) and to this host's 90-day archive before anything is
+    // published; a failed upload publishes nothing (queue 268a).
     // A dry run's assets never replace a nightly's (package.localDirs).
     const dirs = try package.localDirs(c.arena, c.paths.assets, tag, lib_tag, c.dry_run);
     for (dirs.replaced) |d| {
@@ -785,7 +885,9 @@ fn sentryCli(c: *Context) ![]const u8 {
 /// Every target's debug information (the symbols assets in `dir`) to
 /// Sentry: each file checked (`debug-files check`), then one `debug-files
 /// upload --wait`. The token reaches sentry-cli only through its
-/// environment: never a command line, never the log.
+/// environment: never a command line, never the log. A dry run needs the
+/// token and the project like a nightly, checks the same files, and says in
+/// its log what a nightly would have sent (sentry.delivery).
 fn uploadSymbols(c: *Context, dir: []const u8, tag: []const u8, chosen: []const targets.Target) !void {
     const a = c.arena;
     const io = c.io;
@@ -810,7 +912,7 @@ fn uploadSymbols(c: *Context, dir: []const u8, tag: []const u8, chosen: []const 
     Io.Dir.cwd().deleteTree(io, unpacked) catch {};
     try Io.Dir.cwd().createDirPath(io, unpacked);
     defer Io.Dir.cwd().deleteTree(io, unpacked) catch {};
-    var files: std.ArrayList([]const u8) = .empty;
+    var files: std.ArrayList(sentry.DebugFile) = .empty;
     for (chosen) |t| {
         const asset = try std.fmt.allocPrint(a, "{s}/{s}.tar.gz", .{ dir, try package.assetName(a, .symbols, tag, t.name) });
         try c.exec(null, &.{ "tar", "-xzf", asset, "-C", unpacked });
@@ -827,11 +929,17 @@ fn uploadSymbols(c: *Context, dir: []const u8, tag: []const u8, chosen: []const 
         };
         const report = try c.capture(null, try sentry.checkArgv(a, cli, file));
         c.log.line("symbols: {s}: {s}", .{ t.name, report[0..@min(report.len, 400)] });
-        try files.append(a, file);
+        try files.append(a, .{ .target = t.name, .path = file, .bytes = (try Io.Dir.cwd().statFile(io, file, .{})).size });
     }
+    const argv = switch (try sentry.delivery(a, cli, project, files.items, c.dry_run)) {
+        .upload => |argv| argv,
+        .only_say => |lines| {
+            for (lines) |l| c.log.line("symbols: {s}", .{l});
+            return;
+        },
+    };
     var env = try c.env.clone(a);
     try env.put(sentry.token_variable, token);
-    const argv = try sentry.uploadArgv(a, cli, project, files.items);
     c.log.line("$ {s} (the token in its environment)", .{try std.mem.join(a, " ", argv)});
     const result = try std.process.run(a, io, .{ .argv = argv, .environ_map = &env });
     var lines = std.mem.splitScalar(u8, std.mem.trim(u8, result.stdout, " \t\r\n"), '\n');
@@ -967,70 +1075,169 @@ fn chainText(a: std.mem.Allocator, chain: []const panic_sites.InlineFrame) []con
     return text.items;
 }
 
-/// The nightly's builds and holds, as tools/release/phases.zig runs them:
-/// this host's work on `c`, the Mac phase's (its own thread) on `mac_c`,
-/// each with its own arena. Each host's hold flag is touched only by the
-/// phase that holds it.
-const NightlyRunner = struct {
+/// One host's part of a run, on that host, as tools/release/phases.zig
+/// schedules it: the Linux host's in the nightly itself, the macOS host's in
+/// the `build-target` that the nightly starts over there.
+const HostWork = struct {
     c: *Context,
-    mac_c: *Context,
-    holds: *Holds,
-    tag: []const u8,
-    full_sha: []const u8,
-    short_sha: []const u8,
-    staging: []const u8,
-    chosen: []const targets.Target,
+    what: What,
+    work: []const TargetWork,
+    builds: []const phases.Build,
+    /// Each build's name in the log, and its `zig build` while it runs, else 0.
+    names: []const []const u8,
+    pids: []std.atomic.Value(i64),
+    /// Targets that could not even begin.
+    unready: usize,
+    /// What the window queue is told when the last build is over.
     done_note: []const u8,
 
-    fn runner(nr: *NightlyRunner) phases.Runner {
-        return .{ .ctx = nr, .hold = hold, .release = release, .packageCheck = packageCheckStep, .build = build };
-    }
+    const What = struct {
+        targets: []const targets.Target,
+        repo: []const u8,
+        tag: []const u8,
+        short_sha: []const u8,
+        out: []const u8,
+        package_check: bool = false,
+        /// Whether this run holds the host's window queue; null: it never does.
+        held: ?*bool,
+    };
 
-    fn hold(ctx: *anyopaque, host: phases.Host) void {
-        const nr: *NightlyRunner = @ptrCast(@alignCast(ctx));
-        switch (host) {
-            .here => holdQueue(nr.c, nr.tag, &nr.holds.here, .here),
-            .mac => holdQueue(nr.mac_c, nr.tag, &nr.holds.mac, .{ .host = nr.mac_c.mac_host }),
+    fn init(c: *Context, what: What) !HostWork {
+        const a = c.arena;
+        var work: std.ArrayList(TargetWork) = .empty;
+        var memory_of: std.ArrayList(phases.TargetMemory) = .empty;
+        var unready: usize = 0;
+        // What the builds install is made anew each time, each target's in a
+        // directory of its own below this one.
+        if (what.targets.len > 0) Io.Dir.cwd().deleteTree(c.io, try std.fs.path.join(a, &.{ what.repo, "zig-out" })) catch {};
+        for (what.targets) |t| {
+            try work.append(a, prepareTarget(c, t, what) catch |err| {
+                c.log.line("{s}: FAILED: {t}", .{ t.name, err });
+                unready += 1;
+                continue;
+            });
+            try memory_of.append(a, .{ .program_mb = t.program_memory_gb * 1024, .library_mb = t.library_memory_gb * 1024 });
         }
-    }
-
-    fn release(ctx: *anyopaque, host: phases.Host) void {
-        const nr: *NightlyRunner = @ptrCast(@alignCast(ctx));
-        switch (host) {
-            .here => releaseQueue(nr.c, &nr.holds.here, .here, nr.done_note),
-            .mac => releaseQueue(nr.mac_c, &nr.holds.mac, .{ .host = nr.mac_c.mac_host }, nr.done_note),
+        const builds = try phases.buildsOf(a, if (what.package_check) targets.package_check_memory_gb * 1024 else null, memory_of.items);
+        const names = try a.alloc([]const u8, builds.len);
+        const pids = try a.alloc(std.atomic.Value(i64), builds.len);
+        for (builds, names, pids) |b, *name, *pid| {
+            name.* = if (b.target) |t| try std.fmt.allocPrint(a, "{s} {t}", .{ work.items[t].t.name, b.part }) else "package-check";
+            pid.* = .init(0);
         }
+        return .{ .c = c, .what = what, .work = work.items, .builds = builds, .names = names, .pids = pids, .unready = unready, .done_note = try nightly_hold.doneNote(a, what.tag, c.dry_run) };
     }
 
-    fn packageCheckStep(ctx: *anyopaque) bool {
-        const nr: *NightlyRunner = @ptrCast(@alignCast(ctx));
-        nightlyPackageCheck(nr.c, nr.short_sha, nr.staging) catch |err| {
-            nr.c.log.line("package-check: FAILED: {t}", .{err});
+    fn runner(w: *HostWork) phases.Runner {
+        return .{ .ctx = w, .hold = hold, .release = release, .memory = memory, .waits = waits, .build = build, .finish = finish };
+    }
+
+    fn of(ctx: *anyopaque) *HostWork {
+        return @ptrCast(@alignCast(ctx));
+    }
+
+    fn hold(ctx: *anyopaque) void {
+        const w = of(ctx);
+        if (w.what.held) |held| holdQueue(w.c, w.what.tag, held, .here);
+    }
+
+    fn release(ctx: *anyopaque) void {
+        const w = of(ctx);
+        if (w.what.held) |held| releaseQueue(w.c, held, .here, w.done_note);
+    }
+
+    /// A host whose memory cannot be read makes one build at a time.
+    fn memory(ctx: *anyopaque, held: []u64) u64 {
+        const w = of(ctx);
+        const roots = w.c.gpa.alloc(i64, held.len) catch return 0;
+        defer w.c.gpa.free(roots);
+        for (roots, w.pids) |*root, *pid| root.* = pid.load(.acquire);
+        return phases.memory.now(w.c.gpa, w.c.io, roots, held) catch |err| {
+            w.c.log.line("this host's memory could not be read ({t}): one build at a time", .{err});
+            @memset(held, 0);
+            return 0;
+        };
+    }
+
+    fn waits(ctx: *anyopaque, index: usize, room_mb: u64) void {
+        const w = of(ctx);
+        w.c.log.line("{s}: waits for another build to end: it needs {d} GB of memory, and {d} GB are left for it", .{ w.names[index], w.builds[index].memory_mb >> 10, room_mb >> 10 });
+    }
+
+    fn build(ctx: *anyopaque, index: usize) bool {
+        const w = of(ctx);
+        var own: Own = undefined;
+        const c = own.init(w.c, w.names[index]);
+        defer own.deinit();
+        const b = w.builds[index];
+        const largest_mb = (if (b.target) |t| makePart(c, &w.work[t], b.part, &w.pids[index]) else nightlyPackageCheck(c, w.what.short_sha, w.what.out, &w.pids[index])) catch |err| {
+            // A build that failed has said so, with all that it wrote.
+            if (err != error.CommandFailed) c.log.line("FAILED: {t}", .{err});
+            return false;
+        };
+        if (largest_mb > b.memory_mb) c.log.line("WARNING: its largest process held {d} MB, and {d} MB are kept free for it: tools/release/targets.zig says too little", .{ largest_mb, b.memory_mb });
+        return true;
+    }
+
+    fn finish(ctx: *anyopaque, target: usize) bool {
+        const w = of(ctx);
+        const t = &w.work[target];
+        var own: Own = undefined;
+        const c = own.init(w.c, t.t.name);
+        defer own.deinit();
+        finishTarget(c, t) catch |err| {
+            c.log.line("FAILED: {t}", .{err});
             return false;
         };
         return true;
     }
+};
 
-    fn build(ctx: *anyopaque, index: usize) bool {
-        const nr: *NightlyRunner = @ptrCast(@alignCast(ctx));
-        const t = nr.chosen[index];
-        switch (t.builder) {
-            .linux => buildTarget(nr.c, t, nr.c.paths.repo, nr.tag, nr.short_sha, nr.staging) catch |err| {
-                nr.c.log.line("{s}: FAILED: {t}", .{ t.name, err });
-                return false;
-            },
-            .macos => buildOnMac(nr.mac_c, t, nr.tag, nr.full_sha, nr.short_sha, nr.staging) catch |err| {
-                nr.mac_c.log.line("{s}: FAILED on {s}: {t}", .{ t.name, nr.mac_c.mac_host, err });
-                return false;
-            },
-        }
-        return true;
+/// The macOS host's part of a run, seen from this host.
+const MacWork = struct {
+    /// Its own context: it is used on a thread of its own.
+    c: *Context,
+    targets: []const targets.Target,
+    held: *bool,
+    tag: []const u8,
+    full_sha: []const u8,
+    short_sha: []const u8,
+    tool_sha: []const u8,
+    staging: []const u8,
+    done_note: []const u8,
+
+    fn other(m: *MacWork) phases.Other {
+        return .{ .ctx = m, .hold = hold, .part = part, .release = release };
+    }
+
+    fn of(ctx: *anyopaque) *MacWork {
+        return @ptrCast(@alignCast(ctx));
+    }
+
+    fn hold(ctx: *anyopaque) void {
+        const m = of(ctx);
+        holdQueue(m.c, m.tag, m.held, .{ .host = m.c.mac_host });
+    }
+
+    /// The tool over there has given the queue back when its last build was
+    /// over; this covers one that ended before it could.
+    fn release(ctx: *anyopaque) void {
+        const m = of(ctx);
+        releaseQueue(m.c, m.held, .{ .host = m.c.mac_host }, m.done_note);
+    }
+
+    fn part(ctx: *anyopaque) usize {
+        const m = of(ctx);
+        return buildOnMac(m) catch |err| {
+            m.c.log.line("FAILED: {t}", .{err});
+            return m.targets.len;
+        };
     }
 };
 
-/// crane-lib as a dependent project fetches it (`package-check`), first: a
-/// nightly whose package does not build for a consumer is not published.
-fn nightlyPackageCheck(c: *Context, short_sha: []const u8, staging: []const u8) !void {
+/// crane-lib as a dependent project fetches it (`package-check`): a nightly
+/// whose package does not build for a consumer is not published.
+fn nightlyPackageCheck(c: *Context, short_sha: []const u8, staging: []const u8, pid: *std.atomic.Value(i64)) !u64 {
     const io = c.io;
     const t = targets.byName("linux-x86_64").?;
     var engine_buffer: [std.fs.max_path_bytes]u8 = undefined;
@@ -1041,7 +1248,11 @@ fn nightlyPackageCheck(c: *Context, short_sha: []const u8, staging: []const u8) 
         return err;
     };
     defer Io.Dir.cwd().deleteFile(io, source) catch {};
-    try packageCheck(c, c.paths.repo, source, engine_dir, try std.fs.path.join(c.arena, &.{ c.paths.caches, "package-check" }));
+    const cache = try std.fs.path.join(c.arena, &.{ c.paths.caches, "package-check" });
+    // Here, and not before the builds begin: 124 GB take a minute to delete,
+    // and nobody but this check waits for that.
+    try cacheUnderCap(c, "package-check", cache);
+    return packageCheck(c, c.paths.repo, source, engine_dir, cache, pid);
 }
 
 /// Tonight's tag: the US Eastern date (retention.nightlyTag).
@@ -1238,8 +1449,8 @@ fn releaseQueues(c: *Context, holds: *Holds, note: []const u8) void {
 
 /// `nightly-hold`: the unit's first step, before the fetch and the tool's
 /// own build (12-05's first wait was that build's slot). It holds this
-/// host's window queue - the macOS host's is held by the Mac phase from its
-/// start (queue 261; `nightly_hold.hold_mac_at_start`); it always exits 0
+/// host's window queue - the macOS host's is held when its part begins
+/// (queue 261; `nightly_hold.hold_mac_at_start`); it always exits 0
 /// (the unit runs it with `-`), an ALERT naming a queue it could not hold.
 fn nightlyHold(c: *Context) !u8 {
     const tag = try tonightTag(c);
@@ -1318,7 +1529,7 @@ fn chooseDryRunMac(c: *Context, list: []const u8) ![]const u8 {
     }
     c.log.line("dry run: the macOS hosts ({s}): {s}", .{ nightly_hold.mac_hosts_env, try nightly_hold.macSummary(c.arena, probes) });
     const host = nightly_hold.chooseMac(probes, c.mac_host) orelse return error.NoMacHost;
-    c.log.line("dry run: the macOS targets build on {s}; its window queue is held from the Mac phase's start, as the nightly's is", .{host});
+    c.log.line("dry run: the macOS targets build on {s}; its window queue is held from the start of its part, as the nightly's is", .{host});
     return host;
 }
 
@@ -1347,13 +1558,18 @@ fn checkSigningHost(c: *Context) !void {
 }
 
 /// The macOS targets are built on the macOS host, by this tool built there
-/// from the same commit, and their assets copied back. There, too, each
-/// build holds a pool build slot: the tool's own build under the previous
-/// build of the tool (`slot-exec`, run from a copy so the build can replace
-/// it), then `build-target`, which takes its own.
-fn buildOnMac(c: *Context, t: targets.Target, tag: []const u8, full_sha: []const u8, short_sha: []const u8, staging: []const u8) !void {
-    const zig = mac_zig;
-    const remote = try std.fmt.allocPrint(c.arena,
+/// from the same commit (or from `--tool`'s), and their assets copied back.
+/// There, too, each build holds a pool build slot: the tool's own build under
+/// the previous build of the tool (`slot-exec`, run from a copy so the build
+/// can replace it), then `build-target`, which takes one for each of its own
+/// and gives the host's window queue back when the last of them is over.
+/// Answers how many of the targets failed.
+fn buildOnMac(m: *MacWork) !usize {
+    const c = m.c;
+    const a = c.arena;
+    var names: std.ArrayList(u8) = .empty;
+    for (m.targets, 0..) |t, i| try names.print(a, "{s}{s}", .{ if (i == 0) "" else ",", t.name });
+    const script = try std.fmt.allocPrint(a,
         \\set -e
         \\export CRANE_RELEASE_ROOT={s}
         \\R="$CRANE_RELEASE_ROOT/src"
@@ -1361,7 +1577,6 @@ fn buildOnMac(c: *Context, t: targets.Target, tag: []const u8, full_sha: []const
         \\[ -d "$R/.git" ] || git clone --depth 1 {s} "$R"
         \\git -C "$R" fetch --depth 1 origin {s}
         \\git -C "$R" reset --hard FETCH_HEAD
-        \\test "$(git -C "$R" rev-parse HEAD)" = {s}
         \\mkdir -p "$HOME/crane-release-assets/dist" "$HOME/crane-release-assets/caches/release-tool"
         \\rm -f "$HOME/crane-release-assets/dist/"crane-* "$HOME/crane-release-assets/dist/"libcrane-*
         \\cd "$R"
@@ -1371,23 +1586,50 @@ fn buildOnMac(c: *Context, t: targets.Target, tag: []const u8, full_sha: []const
         \\C="$HOME/crane-release-assets/caches/release-tool"; P="$HOME/crane-release-assets/tool"
         \\if [ -x "$T" ]; then cp "$T" "$S"; "$S" slot-exec --name=release-tool -- {s} build release-tool -j2 --cache-dir "$C" --prefix "$P"
         \\else {s} build release-tool -j2 --cache-dir "$C" --prefix "$P"; fi
-        \\CRANE_RELEASE_ZIG={s} "$T" build-target {s} --tag={s} --sha={s} --out="$HOME/crane-release-assets/dist"
-    , .{ c.paths.root_dir, repo_url, full_sha, full_sha, zig, zig, zig, t.name, tag, short_sha });
-    c.log.line("--- {s}: on {s} ---", .{ t.name, c.mac_host });
+        \\git -C "$R" fetch --depth 1 origin {s}
+        \\git -C "$R" reset --hard FETCH_HEAD
+        \\test "$(git -C "$R" rev-parse HEAD)" = {s}
+        \\CRANE_RELEASE_ZIG={s} "$T" build-target {s} --tag={s} --sha={s} --out="$HOME/crane-release-assets/dist" --hold{s}
+    , .{ c.paths.root_dir, repo_url, m.tool_sha, mac_zig, mac_zig, m.full_sha, m.full_sha, mac_zig, names.items, m.tag, m.short_sha, if (c.dry_run) " --dry-run" else "" });
+    c.log.line("{s} at {s}, by the tool of {s}", .{ names.items, m.full_sha, m.tool_sha });
     // Under bash, whatever the macOS host's login shell is: zsh's NOMATCH
-    // stopped this script on an empty dist (tools/release/remote.zig).
-    try c.exec(null, &.{ "ssh", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=30", c.mac_host, try remote_shell.bashCommand(c.arena, remote) });
-    inline for (.{ "crane-{s}-{s}.tar.gz", "crane-{s}-{s}-symbols.tar.gz", "libcrane-{s}-{s}.tar.gz", "crane-{s}-{s}.info" }) |pattern| {
-        const name = try std.fmt.allocPrint(c.arena, pattern, .{ tag, t.name });
-        try c.exec(null, &.{ "scp", "-q", "-o", "BatchMode=yes", try std.fmt.allocPrint(c.arena, "{s}:crane-release-assets/dist/{s}", .{ c.mac_host, name }), try std.fs.path.join(c.arena, &.{ staging, name }) });
+    // stopped this script on an empty dist (tools/release/remote.zig). What
+    // it writes comes as it is written, a failed build's log in one piece.
+    var lines: MacLines = .{ .log = c.log };
+    const term = try output.relay(c.gpa, c.io, &.{ "ssh", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=30", c.mac_host, try remote_shell.bashCommand(a, script) }, &lines);
+    if (!term.success()) c.log.line("build-target {f}", .{term});
+    var failed: usize = 0;
+    for (m.targets) |t| copyFromMac(c, t, m.tag, m.staging) catch |err| {
+        c.log.line("{s}: FAILED on {s}: {t}", .{ t.name, c.mac_host, err });
+        failed += 1;
+    };
+    if (failed != 0 or !term.success()) return @max(failed, 1);
+    // The macOS host keeps no assets: they live on linux-1 (and GitHub). Of a
+    // part that failed everything stays, for whoever reads why - a smoke's
+    // output, a trace that the log names - and the next run takes it away
+    // before it begins.
+    c.exec(null, &.{ "ssh", "-o", "BatchMode=yes", c.mac_host, try remote_shell.bashCommand(a, "rm -f \"$HOME/crane-release-assets/dist/\"crane-* \"$HOME/crane-release-assets/dist/\"libcrane-*") }) catch {};
+    return 0;
+}
+
+/// What the macOS host writes: the tool's lines have their time and their
+/// target already; git's and the compiler's get the host's name.
+const MacLines = struct {
+    log: *const Log,
+
+    pub fn piece(l: *MacLines, text: []const u8) void {
+        if (std.mem.startsWith(u8, text, "[")) l.log.raw(text) else l.log.wrote(text);
     }
+};
+
+/// One target's assets from the macOS host. Its record is the first: a target
+/// that failed over there has none.
+fn copyFromMac(c: *Context, t: targets.Target, tag: []const u8, staging: []const u8) !void {
+    var assets: std.ArrayList([]const u8) = .empty;
+    inline for (.{ "crane-{s}-{s}.info", "crane-{s}-{s}.tar.gz", "crane-{s}-{s}-symbols.tar.gz", "libcrane-{s}-{s}.tar.gz" }) |pattern| try assets.append(c.arena, try std.fmt.allocPrint(c.arena, pattern, .{ tag, t.name }));
     // A release's notarization log, an asset of its release.
-    if (signing.required(targets.channelOf(tag) orelse .nightly, true)) {
-        const name = try notaryLogName(c.arena, tag, t.name);
-        try c.exec(null, &.{ "scp", "-q", "-o", "BatchMode=yes", try std.fmt.allocPrint(c.arena, "{s}:crane-release-assets/dist/{s}", .{ c.mac_host, name }), try std.fs.path.join(c.arena, &.{ staging, name }) });
-    }
-    // The macOS host keeps no assets: they live on linux-1 (and GitHub).
-    try c.exec(null, &.{ "ssh", "-o", "BatchMode=yes", c.mac_host, try remote_shell.bashCommand(c.arena, "rm -f \"$HOME/crane-release-assets/dist/\"crane-* \"$HOME/crane-release-assets/dist/\"libcrane-*") });
+    if (signing.required(targets.channelOf(tag) orelse .nightly, true)) try assets.append(c.arena, try notaryLogName(c.arena, tag, t.name));
+    for (assets.items) |name| try c.exec(null, &.{ "scp", "-q", "-o", "BatchMode=yes", try std.fmt.allocPrint(c.arena, "{s}:crane-release-assets/dist/{s}", .{ c.mac_host, name }), try std.fs.path.join(c.arena, &.{ staging, name }) });
 }
 
 /// The DSN the published builds' opt-in crash reports go to (GitHub #129):
@@ -1404,25 +1646,15 @@ fn crashReportDsn(c: *Context) ![]const u8 {
     return std.mem.trim(u8, line, " \t\r");
 }
 
-/// The size of everything under `path`, in bytes (0 when it is absent).
-fn treeSize(arena: Allocator, io: Io, path: []const u8) !u64 {
-    var dir = Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch |err| switch (err) {
-        error.FileNotFound => return 0,
-        else => return err,
-    };
-    defer dir.close(io);
-    var walker = try dir.walk(arena);
-    defer walker.deinit();
-    var total: u64 = 0;
-    while (try walker.next(io)) |entry| {
-        if (entry.kind != .file) continue;
-        const stat = entry.dir.statFile(io, entry.basename, .{}) catch continue;
-        total += stat.size;
-    }
-    return total;
+/// A Zig cache only grows: one over the cap is deleted whole before a build
+/// that uses it (tools/release/retention.zig).
+fn cacheUnderCap(c: *Context, name: []const u8, path: []const u8) !void {
+    const kept = try retention.keepUnderCap(c.arena, c.io, path, retention.cache_cap_bytes);
+    if (kept.emptied) {
+        c.log.line("{s}: its Zig cache was {d} MB, over the {d} MB cap: deleted whole (the build fills it again)", .{ name, kept.size >> 20, retention.cache_cap_bytes >> 20 });
+    } else c.log.line("{s}: Zig cache {s}, {d} MB", .{ name, path, kept.size >> 20 });
 }
 
-/// One target: see the file's comment.
 /// `slot-exec --name=<holder> -- <command...>`: the command, holding a pool
 /// build slot on this host (or the one this run inherits); the command sees
 /// CRANE_POOL_SLOT, so a build inside it takes no second slot. Its exit
@@ -1550,61 +1782,129 @@ fn installHooks(c: *Context, dir: []const u8) !void {
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = env_path, .data = text.items });
 }
 
-fn buildTarget(c: *Context, t: targets.Target, repo: []const u8, tag: []const u8, short_sha: []const u8, out: []const u8) !void {
+/// `build-target`: targets of this host, side by side as its memory allows:
+/// see the file's comment. `hold`: it holds the host's window queue from here
+/// to the end of the last build.
+fn buildTargets(c: *Context, list: []const targets.Target, repo: []const u8, tag: []const u8, short_sha: []const u8, out: []const u8, hold: bool) !u8 {
+    try prepareRoot(c);
+    try Io.Dir.cwd().createDirPath(c.io, out);
+    var holds: Holds = .{};
+    var host: HostWork = try .init(c, .{
+        .targets = list,
+        .repo = try Io.Dir.cwd().realPathFileAlloc(c.io, repo, c.arena),
+        .tag = tag,
+        .short_sha = short_sha,
+        .out = out,
+        .held = if (hold) &holds.here else null,
+    });
+    const failed = host.unready + phases.runHost(c.io, host.runner(), host.builds);
+    return if (failed == 0) 0 else 1;
+}
+
+/// One target on the host that builds it: where its files go, and what its two
+/// builds are told.
+const TargetWork = struct {
+    t: targets.Target,
+    repo: []const u8,
+    tag: []const u8,
+    short_sha: []const u8,
+    out: []const u8,
+    channel: Channel,
+    engine_dir: []const u8,
+    cache: []const u8,
+    /// What its builds install, in a directory of its own: another target's
+    /// are made at the same time.
+    zig_out: []const u8,
+    /// `zig build`'s arguments after the step.
+    args: []const []const u8,
+};
+
+/// Before either of a target's builds: its cache, its directories and its
+/// arguments.
+fn prepareTarget(c: *Context, t: targets.Target, what: HostWork.What) !TargetWork {
     const io = c.io;
     const a = c.arena;
-    c.log.line("--- {s}: building in {s} ---", .{ t.name, repo });
-    try prepareRoot(c);
-    const held = try c.slot(try std.fmt.allocPrint(a, "release-{s}", .{t.name}));
-    defer c.releaseSlot(held);
     const cache = try std.fs.path.join(a, &.{ c.paths.caches, t.name });
-    const size = try treeSize(a, io, cache);
-    if (retention.cacheOverCap(size, retention.cache_cap_bytes)) {
-        c.log.line("{s}: its Zig cache is {d} MB, over the {d} MB cap: deleted whole (the build fills it again)", .{ t.name, size >> 20, retention.cache_cap_bytes >> 20 });
-        try Io.Dir.cwd().deleteTree(io, cache);
-    } else c.log.line("{s}: Zig cache {s}, {d} MB", .{ t.name, cache, size >> 20 });
+    try cacheUnderCap(c, t.name, cache);
     var engine_buffer: [std.fs.max_path_bytes]u8 = undefined;
     const engine_dir = try a.dupe(u8, try targets.engineDir(&engine_buffer, c.paths.engine_root, t));
-    const zig_out = try std.fs.path.join(a, &.{ repo, "zig-out" });
-    Io.Dir.cwd().deleteTree(io, zig_out) catch {};
-    try Io.Dir.cwd().createDirPath(io, out);
+    const zig_out = try std.fs.path.join(a, &.{ what.repo, "zig-out", t.name });
 
     // The tag says the channel: a nightly's binary is crane-nightly
     // (tools/crane_channel.zig), a release's crane. A release builds only the
     // tree whose build.zig.zon names its version. The build is told the
     // full commit (CDP's Browser.getVersion revision states it; the version
     // line shows nine digits).
-    const channel = targets.channelOf(tag) orelse {
-        c.log.line("{s}: {s} is neither a release's tag (vX.Y.Z) nor a nightly's", .{ t.name, tag });
+    const channel = targets.channelOf(what.tag) orelse {
+        c.log.line("{s}: {s} is neither a release's tag (vX.Y.Z) nor a nightly's", .{ t.name, what.tag });
         return error.NotAReleaseTag;
     };
-    const full_sha = try c.capture(repo, &.{ "git", "rev-parse", "HEAD" });
+    const full_sha = try c.capture(what.repo, &.{ "git", "rev-parse", "HEAD" });
     const version = switch (channel) {
-        .nightly => targets.versionOf(.nightly, tag),
-        .release => targets.releaseVersion(tag, try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ repo, "build.zig.zon" }), a, .limited(1 << 20))) catch |err| {
-            c.log.line("{s}: build.zig.zon does not say {s} ({t})", .{ t.name, tag, err });
+        .nightly => targets.versionOf(.nightly, what.tag),
+        .release => targets.releaseVersion(what.tag, try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ what.repo, "build.zig.zon" }), a, .limited(1 << 20))) catch |err| {
+            c.log.line("{s}: build.zig.zon does not say {s} ({t})", .{ t.name, what.tag, err });
             return err;
         },
     };
-    const zig_args = try targets.zigArgs(a, t, engine_dir, channel, version, full_sha);
+    var args: std.ArrayList([]const u8) = .empty;
+    try args.appendSlice(a, try targets.zigArgs(a, t, engine_dir, channel, version, full_sha));
     const dsn = try crashReportDsn(c);
-    if (dsn.len == 0) c.log.line("{s}: no crash-report DSN (CRANE_SENTRY_DSN or {s}/sentry-dsn): this build never sends crash reports", .{ t.name, c.paths.assets });
-    for ([_][]const u8{ "crane-release", "crane-lib-release" }) |step| {
-        var argv: std.ArrayList([]const u8) = .empty;
-        // Under qemu-user the target's C library comes from QEMU_LD_PREFIX:
-        // with qemu registered in binfmt_misc the kernel starts a foreign
-        // program itself, and the build runner's own `qemu -L` (-fqemu
-        // --libc-runtimes) is never used ("qemu-aarch64: Could not open
-        // '/lib/ld-linux-aarch64.so.1'", linux-1 2026-11-27).
-        // Every zig it runs uses the root's lib directory and global cache
-        // (targets.Root), through the pool's zig shim (-j budget, QoS).
-        try argv.appendSlice(a, try c.paths.root.zigEnv(a));
-        if (t.run == .qemu) try argv.append(a, try std.fmt.allocPrint(a, "QEMU_LD_PREFIX={s}", .{try t.qemuLdPrefix(a)}));
-        try argv.appendSlice(a, &.{ c.zig, "build", step, "-j2", "--cache-dir", cache });
-        try argv.appendSlice(a, zig_args);
-        if (dsn.len != 0) try argv.append(a, try std.fmt.allocPrint(a, "-Dcrash-report-dsn={s}", .{dsn}));
-        try c.exec(repo, argv.items);
-    }
+    if (dsn.len != 0) try args.append(a, try std.fmt.allocPrint(a, "-Dcrash-report-dsn={s}", .{dsn})) else c.log.line("{s}: no crash-report DSN (CRANE_SENTRY_DSN or {s}/sentry-dsn): this build never sends crash reports", .{ t.name, c.paths.assets });
+    return .{
+        .t = t,
+        .repo = what.repo,
+        .tag = what.tag,
+        .short_sha = what.short_sha,
+        .out = what.out,
+        .channel = channel,
+        .engine_dir = engine_dir,
+        .cache = cache,
+        .zig_out = zig_out,
+        .args = args.items,
+    };
+}
+
+/// A target's program or its library: one `zig build`, in a pool build slot of
+/// its own. The two share the target's cache, in which the one waits for what
+/// the other is making. Answers what the largest process held, in MB.
+fn makePart(c: *Context, w: *const TargetWork, part: phases.Part, pid: *std.atomic.Value(i64)) !u64 {
+    const a = c.arena;
+    const step = switch (part) {
+        .program => "crane-release",
+        .library => "crane-lib-release",
+        .package_check => unreachable,
+    };
+    const held = try c.slot(try std.fmt.allocPrint(a, "release-{s}-{t}", .{ w.t.name, part }));
+    defer c.releaseSlot(held);
+    var argv: std.ArrayList([]const u8) = .empty;
+    // Every zig it runs uses the root's lib directory and global cache
+    // (targets.Root), through the pool's zig shim (-j budget, QoS).
+    try argv.appendSlice(a, try c.paths.root.zigEnv(a));
+    // Under qemu-user the target's C library comes from QEMU_LD_PREFIX:
+    // with qemu registered in binfmt_misc the kernel starts a foreign
+    // program itself, and the build runner's own `qemu -L` (-fqemu
+    // --libc-runtimes) is never used ("qemu-aarch64: Could not open
+    // '/lib/ld-linux-aarch64.so.1'", linux-1 2026-11-27).
+    if (w.t.run == .qemu) try argv.append(a, try std.fmt.allocPrint(a, "QEMU_LD_PREFIX={s}", .{try w.t.qemuLdPrefix(a)}));
+    try argv.appendSlice(a, &.{ c.zig, "build", step, "-j2", "--cache-dir", w.cache, "--prefix", w.zig_out });
+    try argv.appendSlice(a, w.args);
+    return c.make(w.repo, argv.items, try std.fmt.allocPrint(a, "{s}/crane-{s}-{s}-{t}.build.log", .{ w.out, w.tag, w.t.name, part }), pid);
+}
+
+/// What is left of a target when its program and its library are made: the
+/// checks, the smoke, the assets and theirs. No build, and so no hold.
+fn finishTarget(c: *Context, w: *const TargetWork) !void {
+    const io = c.io;
+    const a = c.arena;
+    const t = w.t;
+    const repo = w.repo;
+    const tag = w.tag;
+    const short_sha = w.short_sha;
+    const out = w.out;
+    const channel = w.channel;
+    const engine_dir = w.engine_dir;
+    const zig_out = w.zig_out;
 
     // What was built is the release build, by its own modes file.
     const modes_path = try std.fs.path.join(a, &.{ zig_out, "bin", try std.fmt.allocPrint(a, "{s}.modes", .{channel.binaryName()}) });
@@ -1713,7 +2013,9 @@ fn buildTarget(c: *Context, t: targets.Target, repo: []const u8, tag: []const u8
         .smoke = ran,
         .summary = summary_line,
     });
-    const info_path = try std.fmt.allocPrint(a, "{s}/{s}.info", .{ out, name });
+    // The record has its name when everything of the target has passed.
+    const record_path = try std.fmt.allocPrint(a, "{s}/{s}.info", .{ out, name });
+    const info_path = try std.fmt.allocPrint(a, "{s}.part", .{record_path});
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = info_path, .data = build_info });
 
     // The three assets (queue 268): the program, its symbols, the library.
@@ -1739,6 +2041,7 @@ fn buildTarget(c: *Context, t: targets.Target, repo: []const u8, tag: []const u8
     }
     // GitHub #116: a C program links the library asset alone and runs.
     try libraryConsumerCheck(c, t, repo, out, tag);
+    try Io.Dir.cwd().rename(info_path, Io.Dir.cwd(), record_path, io);
 }
 
 /// A release's macOS program, signed with the Developer ID and notarized
@@ -2115,7 +2418,8 @@ fn installUnits(c: *Context) !void {
 }
 
 /// crane-lib fetched as a dependency by URL and hash: see the file's comment.
-fn packageCheck(c: *Context, repo: []const u8, source: []const u8, engine_dir: []const u8, cache: ?[]const u8) !void {
+/// Answers what the largest process of its build held, in MB.
+fn packageCheck(c: *Context, repo: []const u8, source: []const u8, engine_dir: []const u8, cache: ?[]const u8, pid: ?*std.atomic.Value(i64)) !u64 {
     const io = c.io;
     const a = c.arena;
     const held = try c.slot("release-package-check");
@@ -2153,9 +2457,10 @@ fn packageCheck(c: *Context, repo: []const u8, source: []const u8, engine_dir: [
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(a, &.{ c.zig, "build", "test", "-j2", try std.fmt.allocPrint(a, "-Dv8-dir={s}", .{engine_dir}) });
     if (cache) |dir| try argv.appendSlice(a, &.{ "--cache-dir", dir });
-    try c.exec(consumer, argv.items);
+    const largest_mb = try c.make(consumer, argv.items, try std.fs.path.join(a, &.{ work, "build.log" }), pid);
     c.log.line("package-check: OK - crane fetched by URL and hash built both consumers, and both ran", .{});
     Io.Dir.cwd().deleteTree(io, work) catch {};
+    return largest_mb;
 }
 
 /// The runner's label and name, the ones tools/release/workflows.zig holds

@@ -51,9 +51,10 @@ pub const InternalState = struct {
     keeps_signal: bool = false,
 
     /// A page's abort() came before anybody asked for the signal
-    /// (`direct_abort`). There is none yet: it is made when it is asked for,
-    /// aborted, and until then the controller's wrapper keeps the reason in
-    /// the place that will be the signal's.
+    /// (`direct_abort`), which has not been told of it: there is none yet, or
+    /// the one read that makes it is under way (`first_signal`). Until then the
+    /// controller's wrapper keeps the reason, in the place that will be the
+    /// signal's.
     aborted: bool = false,
 
     /// The generation of the signal as this controller made it. A context's
@@ -163,15 +164,21 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
 
 /// This's signal, made now if nobody asked before (the constructor's two steps) - and aborted, if a page's abort() came first.
 fn signalOf(instance: *runtime.Instance, internal: *InternalState) !*runtime.Instance {
-    if (internal.signal) |signal| return signal;
-    const signal = try interfaces.AbortSignal.init(instance.ctx.allocator, instance.ctx);
+    const signal = try madeSignal(instance, internal);
     if (internal.aborted) {
-        errdefer runtime.gc.releaseOwned(signal);
         // Out of its place before the signal's wrapper takes that.
         const reason = engine.valueInPlace(instance, signal_place) orelse return error.InvalidState;
         defer reason.release();
         try abort_algorithms.signalAbort(signal, reason.value, .unasked);
+        internal.aborted = false;
     }
+    return signal;
+}
+
+/// This's signal, made now if nobody asked before, which may have an abort() still to be told of (`aborted`).
+fn madeSignal(instance: *runtime.Instance, internal: *InternalState) !*runtime.Instance {
+    if (internal.signal) |signal| return signal;
+    const signal = try interfaces.AbortSignal.init(instance.ctx.allocator, instance.ctx);
     internal.signal = signal;
     internal.signal_generation = runtime.SlabAllocator.generationOf(signal);
     return signal;
@@ -192,13 +199,24 @@ pub const first_signal = struct {
     pub const owner_field = signal_place;
     pub const object_field: ?u8 = null;
     pub const how: dom.same_object_cache.Made = .impl_keeps;
+    /// Where the signal's wrapper takes over what the controller's had in that field before it, when there was something.
+    pub const passed_on = abort_algorithms.reason_place;
 
     pub inline fn make(instance: *runtime.Instance) anyerror!*runtime.Instance {
-        return signalOf(instance, Own.get(instance) orelse return error.InvalidState);
+        return madeSignal(instance, Own.get(instance) orelse return error.InvalidState);
     }
 
-    pub inline fn name(instance: *runtime.Instance, _: *runtime.Instance) void {
-        instance.getState(State)._embedded.keeps_signal = true;
+    /// The reason of an abort() that came before the signal.
+    pub inline fn hasSomethingOf(instance: *runtime.Instance) bool {
+        return instance.getState(State)._embedded.aborted;
+    }
+
+    pub inline fn name(instance: *runtime.Instance, signal: *runtime.Instance) void {
+        const internal = &instance.getState(State)._embedded;
+        internal.keeps_signal = true;
+        if (!internal.aborted) return;
+        internal.aborted = false;
+        abort_algorithms.signalAbortInPlace(signal);
     }
 };
 

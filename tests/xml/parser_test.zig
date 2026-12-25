@@ -60,8 +60,78 @@ const Trace = struct {
     }
 };
 
+/// `Trace`, which asks the parser for a pause at each thing that it hears.
+const PausingTrace = struct {
+    trace: Trace,
+    parser: *xml.Parser,
+
+    pub fn xmlDeclaration(self: *PausingTrace, decl: xml.XmlDeclaration) !void {
+        self.parser.pause();
+        try self.trace.xmlDeclaration(decl);
+    }
+
+    pub fn doctype(self: *PausingTrace, name: []const u8, public_id: []const u8, system_id: []const u8) !void {
+        self.parser.pause();
+        try self.trace.doctype(name, public_id, system_id);
+    }
+
+    pub fn startElement(self: *PausingTrace, name: xml.Name, attributes: []const xml.Attribute) !void {
+        self.parser.pause();
+        try self.trace.startElement(name, attributes);
+    }
+
+    pub fn endElement(self: *PausingTrace, name: xml.Name) !void {
+        self.parser.pause();
+        try self.trace.endElement(name);
+    }
+
+    pub fn text(self: *PausingTrace, data: []const u8) !void {
+        self.parser.pause();
+        try self.trace.text(data);
+    }
+
+    pub fn cdata(self: *PausingTrace, data: []const u8) !void {
+        self.parser.pause();
+        try self.trace.cdata(data);
+    }
+
+    pub fn comment(self: *PausingTrace, data: []const u8) !void {
+        self.parser.pause();
+        try self.trace.comment(data);
+    }
+
+    pub fn processingInstruction(self: *PausingTrace, target: []const u8, data: []const u8) !void {
+        self.parser.pause();
+        try self.trace.processingInstruction(target, data);
+    }
+};
+
+/// Parse `input` with a pause at each thing in it, and expect what a parse
+/// without one said: `whole`.
+fn expectSameWithPauses(input: []const u8, options: xml.Options, whole: []const u8) !void {
+    const allocator = std.testing.allocator;
+    var parser = xml.Parser.init(allocator, options);
+    defer parser.deinit();
+    var sink: PausingTrace = .{ .trace = .{ .allocator = allocator }, .parser = &parser };
+    defer sink.trace.deinit();
+    try parser.begin(input);
+    while (true) {
+        const before = sink.trace.out.items.len;
+        switch (try parser.proceed(&sink)) {
+            .ended => break,
+            // Something was read since the last pause.
+            .paused => try std.testing.expect(sink.trace.out.items.len > before),
+            .failed => |failure| {
+                try sink.trace.line("error {d}:{d} {s}", .{ failure.position.line, failure.position.column, failure.message });
+                break;
+            },
+        }
+    }
+    try std.testing.expectEqualStrings(whole, sink.trace.out.items);
+}
+
 /// Parse `input`; return the trace, ending in "error L:C <message>" when the
-/// parse failed.
+/// parse failed. A parse that pauses all the time says the same.
 fn run(input: []const u8, options: xml.Options) ![]u8 {
     const allocator = std.testing.allocator;
     var trace: Trace = .{ .allocator = allocator };
@@ -71,6 +141,7 @@ fn run(input: []const u8, options: xml.Options) ![]u8 {
     if (try parser.parse(input, &trace)) |failure| {
         try trace.line("error {d}:{d} {s}", .{ failure.position.line, failure.position.column, failure.message });
     }
+    try expectSameWithPauses(input, options, trace.out.items);
     return trace.out.toOwnedSlice(allocator);
 }
 
@@ -404,6 +475,35 @@ test "an entity that expands past the limit is an error, not a hang" {
     defer parser.deinit();
     const failure = (try parser.parse(lol, &trace)) orelse return error.TestExpectedError;
     try std.testing.expect(std.mem.indexOf(u8, failure.message, "amplification") != null);
+}
+
+test "a pause stops the parser before the next thing, and what is to come waits" {
+    const Stopping = struct {
+        parser: *xml.Parser,
+        names: std.ArrayList(u8) = .empty,
+
+        pub fn startElement(self: *@This(), name: xml.Name, _: []const xml.Attribute) !void {
+            try self.names.appendSlice(std.testing.allocator, name.local);
+        }
+
+        pub fn endElement(self: *@This(), name: xml.Name) !void {
+            try self.names.append(std.testing.allocator, '/');
+            if (std.mem.eql(u8, name.local, "s")) self.parser.pause();
+        }
+    };
+    var parser = xml.Parser.init(std.testing.allocator, .{});
+    defer parser.deinit();
+    var sink: Stopping = .{ .parser = &parser };
+    defer sink.names.deinit(std.testing.allocator);
+    // An entity whose text ends inside a pause goes on in it.
+    try parser.begin("<!DOCTYPE a [<!ENTITY e '<b><s/><c/></b>'>]>\n<a>\n&e;<s/>\n<d/><s></s></a><?after?>");
+    for ([_][]const u8{ "abs/", "abs/c//s/", "abs/c//s/d/s/" }) |names| {
+        try std.testing.expectEqual(xml.Outcome.paused, try parser.proceed(&sink));
+        try std.testing.expectEqualStrings(names, sink.names.items);
+    }
+    try std.testing.expectEqual(xml.Outcome.ended, try parser.proceed(&sink));
+    try std.testing.expectEqualStrings("abs/c//s/d/s//", sink.names.items);
+    try std.testing.expectEqual(xml.Position{ .line = 4, .column = 25 }, parser.place());
 }
 
 test "a sink's error stops the parse and propagates" {

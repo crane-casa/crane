@@ -17,7 +17,9 @@
 //! (core/script/script_loader.h), which holds this state (already_started_,
 //! parser_inserted_, will_be_parser_executed_, ready_to_be_parser_executed_,
 //! force_async_, resource_keep_alive_) and runs PrepareScript. WebKit's
-//! ScriptElement (Source/WebCore/dom/ScriptElement.h) is the same object.
+//! ScriptElement (Source/WebCore/dom/ScriptElement.h) is the same object. An
+//! SVG script element has one too, in all three browsers and here: what the
+//! two impls keep and do is script_element_owner.zig's.
 //!
 //! What the state owns: the cached source text and the script URL, which it
 //! frees. What it does not: a module script result points at html's
@@ -27,7 +29,7 @@
 //!
 //! Spec: https://html.spec.whatwg.org/multipage/scripting.html#script-processing-model
 //!
-//! lint-impls: hook for HTMLScriptElement
+//! lint-impls: hook for HTMLScriptElement, SVGScriptElement
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -310,25 +312,30 @@ pub fn parserPosition(document: *runtime.Instance) ?engine.SourcePosition {
     return .{ .line = at.line, .column = at.column };
 }
 
-/// What HTMLScriptElement supplies: an HTML script element's state, or null
-/// for any other object.
+/// What HTMLScriptElement supplies, and SVGScriptElement: the state of an
+/// element of the interface, or null for any other object.
 pub const Implementation = struct {
     state: *const fn (element: *runtime.Instance) ?*State,
 };
+const Kind = @import("dom").script_elements.Kind;
+const Implementations = struct { html: ?Implementation = null, svg: ?Implementation = null };
 
 /// Process-wide, written once at start-up (dom.Hook).
-var implementation: @import("dom").Hook(?Implementation) = .init(null);
+var implementations: @import("dom").Hook(Implementations) = .init(.{});
 
-/// Called by HTMLScriptElement's installHooks, once, at process start (process_start.zig).
-pub fn install(impl: Implementation) void {
-    implementation.install(impl);
+/// Called by an interface's installHooks, once, at process start (process_start.zig).
+pub fn install(comptime kind: Kind, impl: Implementation) void {
+    implementations.installField(@tagName(kind), impl);
 }
 
-/// `element`'s script element state if it is an HTML script element, else
-/// null - also before any script element exists to install the hook.
+/// `element`'s script element state if it is a script element, HTML's or
+/// SVG's, else null - also before any script element exists to install the
+/// hook.
 pub fn of(element: *runtime.Instance) ?*State {
-    const impl = implementation.get() orelse return null;
-    return impl.state(element);
+    const all = implementations.read();
+    if (all.html) |html| if (html.state(element)) |state| return state;
+    const svg = all.svg orelse return null;
+    return svg.state(element);
 }
 
 /// Take `element` out of every script list of its documents - its
@@ -380,7 +387,7 @@ fn removeAll(list: *std.ArrayList(*runtime.Instance), element: *runtime.Instance
 }
 
 test "without an installed implementation no element has script element state" {
-    const override = implementation.overrideForTest(null);
+    const override = implementations.overrideForTest(.{});
     defer override.restore();
     // Never dereferenced: with no implementation nothing reads it.
     var element: runtime.Instance = undefined;

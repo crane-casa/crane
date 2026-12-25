@@ -128,8 +128,8 @@ test "a nightly's banner is its own name's version line: crane-nightly <date> (<
 // The crash below a page's script (GitHub #1102). The traces are those of
 // real programs of the release tool's targets, each shortened to some lines
 // of what it goes through (2026-12-24, 8286292e6).
-/// Under qemu-aarch64, stripped, its `.debug` file beside it: V8's functions
-/// have no debug information, and so no name here.
+/// Under qemu-aarch64, stripped, its `.debug` file beside it. V8's functions
+/// have no debug information, and had no name there before GitHub #1103.
 const linux_arm64 =
     \\========================================================================
     \\Crane crashed unexpectedly!

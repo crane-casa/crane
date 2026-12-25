@@ -274,6 +274,18 @@ typedef struct {
                                    program and tells its pages so:
                                    navigator.webdriver is true (Chrome's
                                    --enable-automation); false, the default */
+    bool allow_local_network;   /* every page may ask the network around this
+                                   machine, and the machine itself, without
+                                   a permission (Local Network Access): for
+                                   an embedder whose pages are its own and
+                                   talk to a device beside it; false, the
+                                   default, as the browsers */
+    const char *address_space_overrides; /* addresses that are not what that
+                                   specification's table says, as Chrome's
+                                   --ip-address-space-overrides has them:
+                                   "203.0.113.0/24=local,127.0.0.1:80=public";
+                                   NULL, the default, none. A list that is
+                                   none is CRANE_ERR_INVALID_ARGUMENT */
 } crane_browser_options_t;
 
 typedef enum {

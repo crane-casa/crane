@@ -672,6 +672,7 @@ pub fn copyRequestForWorker(allocator: Allocator, request: *const InternalReques
     copy.history_navigation = request.history_navigation;
     copy.referrer_policy = request.referrer_policy;
     copy.service_workers_mode = request.service_workers_mode;
+    copy.target_address_space = request.target_address_space;
     switch (request.referrer) {
         .url => |url| try copy.setReferrerUrl(url),
         .no_referrer => copy.setReferrer(.no_referrer),
@@ -716,6 +717,10 @@ pub const WorkerStart = struct {
     worker_type: registry_mod.WorkerType,
     /// The script resource: the main script's body.
     source: []const u8,
+    /// Its MIME type.
+    source_type: []const u8,
+    /// The worker has not run before: its script was fetched for this start.
+    script_is_new: bool,
     /// The script resource's policy container (`Host.start` clones it), or
     /// null.
     policy: ?*anyopaque,
@@ -3428,6 +3433,8 @@ pub const Manager = struct {
             errdefer allocator.free(storage_key);
             const main = worker.mainScript();
             const source = try allocator.dupe(u8, if (main) |m| m.body else "");
+            errdefer allocator.free(source);
+            const source_type = try allocator.dupe(u8, if (main) |m| m.content_type else "");
             return .{ .start = .{
                 .worker_id = worker.id,
                 .registration_id = worker.registration.id,
@@ -3436,6 +3443,8 @@ pub const Manager = struct {
                 .storage_key = storage_key,
                 .worker_type = worker.worker_type,
                 .source = source,
+                .source_type = source_type,
+                .script_is_new = worker.state == .parsed,
                 .policy = worker.policy,
                 .force_bypass_cache = force,
             } };
@@ -3446,6 +3455,7 @@ pub const Manager = struct {
             allocator.free(self.start.scope_url);
             allocator.free(self.start.storage_key);
             allocator.free(self.start.source);
+            allocator.free(self.start.source_type);
         }
     };
 

@@ -326,9 +326,16 @@ test "F3c2a 8: Fetch.enable on a service worker held for the debugger pauses its
     // request, reported on its session as Chrome does (networkId 94514.7 in
     // result-chrome-5e-held-fixed.txt) - type Script, under the networkId
     // the pause names.
+    // Before it come the events of the worker's own script (GitHub #1233).
+    var url_buffer: [96]u8 = undefined;
+    const own = try fx.awaitEvent("Network.requestWillBeSent", sw.session(), null);
+    defer own.deinit();
+    try testing.expectEqualStrings(try fx.url(&url_buffer, "/sw-import.js"), cdp.stringAt(own.value, "params.request.url").?);
+    const own_end = try fx.awaitEvent("Network.loadingFinished", sw.session(), null);
+    defer own_end.deinit();
+    try testing.expectEqualStrings(cdp.stringAt(own.value, "params.requestId").?, cdp.stringAt(own_end.value, "params.requestId").?);
     const sent = try fx.awaitEvent("Network.requestWillBeSent", sw.session(), null);
     defer sent.deinit();
-    var url_buffer: [96]u8 = undefined;
     try testing.expectEqualStrings(try fx.url(&url_buffer, "/import.js"), cdp.stringAt(sent.value, "params.request.url").?);
     try testing.expectEqualStrings("Script", cdp.stringAt(sent.value, "params.type").?);
     const network_id = cdp.stringAt(sent.value, "params.requestId").?;

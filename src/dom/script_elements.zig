@@ -9,11 +9,9 @@
 //! as part of the HTML fragment parsing algorithm, then set the script
 //! element's already started to true"). That state is the script element's:
 //! HTMLScriptElement's and SVGScriptElement's impls each install their half
-//! here, once, at process start (their installHooks).
-//!
-//! An SVG script shares HTML's processing model (SVG 2 §15.2: "A script
-//! element is equivalent to the script element in HTML"), which html's
-//! script_execution runs for it; its state is reached through `svgFlags`.
+//! here, once, at process start (their installHooks). An SVG script shares
+//! HTML's processing model (SVG 2 §15.2: "A script element is equivalent to
+//! the script element in HTML"), and its state (html.script_element_owner).
 //!
 //! Spec: https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inhead
 //!
@@ -25,8 +23,11 @@ const Hook = @import("hook.zig").Hook;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 
-/// What HTMLScriptElement supplies. Each step is a no-op for an element that
-/// is not an HTML script element.
+/// The interfaces of script elements.
+pub const Kind = enum { html, svg };
+
+/// What HTMLScriptElement supplies, and SVGScriptElement. Each step is a no-op
+/// for an element that is not one of the interface's.
 pub const Implementation = struct {
     mark_parser_inserted: *const fn (element: *runtime.Instance, parser_document: *runtime.Instance) void,
     mark_already_started: *const fn (element: *runtime.Instance) void,
@@ -48,9 +49,9 @@ pub const Implementation = struct {
     /// lets the Document go (html.parser_script_execution's adapter, at its
     /// end). Optional.
     clear_parser_document: ?*const fn (element: *runtime.Instance, document: *runtime.Instance) void = null,
-    /// The element's script text, if it is an HTML script element.
+    /// The element's script text, if it is one of the interface's.
     script_text: ?*const fn (element: *runtime.Instance) ?*ScriptText = null,
-    /// A prepared HTML script's flag delays its preparation-time document.
+    /// A prepared script's flag delays its preparation-time document.
     delays_load_event: *const fn (document: *runtime.Instance) bool,
 };
 
@@ -81,100 +82,66 @@ pub const ScriptText = struct {
     }
 };
 
-/// The script element state an SVG script keeps: HTML's parser-inserted (its
-/// "parser document" is not null) and already started.
-pub const ScriptFlags = struct {
-    parser_inserted: bool = false,
-    already_started: bool = false,
-    /// Where the parser found the element - its position after the start
-    /// tag - for a CSP violation its inline check reports when no script is
-    /// running (as an HTML script's state records it); null when not
-    /// parser-made or unknown.
-    start: ?StartPosition = null,
-    /// Trusted Types 4.1.2.1 (an SVG script element has one too). Freed by
-    /// SVGScriptElement's teardown.
-    script_text: ScriptText = .{},
-};
+/// Process-wide, written once at start-up (process_start.zig): one of each
+/// kind.
+var implementations: Hook(Implementations) = .init(.{});
+const Implementations = struct { html: ?Implementation = null, svg: ?Implementation = null };
 
-/// A 1-based line and column in the element's document.
-pub const StartPosition = struct { line: u32, column: u32 };
-
-/// What SVGScriptElement supplies: an SVG script element's flags, or null for
-/// any other element.
-pub const SvgImplementation = struct {
-    flags: *const fn (element: *runtime.Instance) ?*ScriptFlags,
-};
-
-/// Process-wide, written once at start-up (process_start.zig).
-var implementation: Hook(?Implementation) = .init(null);
-var svg_implementation: Hook(?SvgImplementation) = .init(null);
-
-/// Called by HTMLScriptElement's installHooks, once, at process start (process_start.zig).
-pub fn install(impl: Implementation) void {
-    implementation.install(impl);
+/// Called by an interface's installHooks, once, at process start (process_start.zig).
+pub fn install(comptime kind: Kind, impl: Implementation) void {
+    implementations.installField(@tagName(kind), impl);
 }
 
-/// Called by SVGScriptElement's installHooks, once, at process start (process_start.zig).
-pub fn installSvg(impl: SvgImplementation) void {
-    svg_implementation.install(impl);
+/// Both, for a step that asks each.
+inline fn each() [2]*const ?Implementation {
+    const all = implementations.read();
+    return .{ &all.html, &all.svg };
 }
 
 /// Set `element`'s parser document to `parser_document`, and its force async
-/// to false - for an SVG script, mark it parser-inserted. A no-op for an
-/// element that is no script element.
+/// to false. A no-op for an element that is no script element.
 pub fn markParserInserted(element: *runtime.Instance, parser_document: *runtime.Instance) void {
-    if (implementation.get()) |impl| impl.mark_parser_inserted(element, parser_document);
-    if (svgFlags(element)) |flags| flags.parser_inserted = true;
+    for (each()) |given| if (given.*) |impl| impl.mark_parser_inserted(element, parser_document);
 }
 
 /// Set `element`'s intended document to `document` ("in head", a script
 /// start tag, step 3, when the parser's script target document is not its
 /// Document). markParserInserted sets it to the parser document first. A
-/// no-op for an element that is no HTML script element.
+/// no-op for an element that is no script element.
 pub fn setIntendedDocument(element: *runtime.Instance, document: *runtime.Instance) void {
-    const impl = implementation.get() orelse return;
-    if (impl.set_intended_document) |set| set(element, document);
+    for (each()) |given| if (given.*) |impl| if (impl.set_intended_document) |set| set(element, document);
 }
 
 /// Set `element`'s parser document to null if it is `document` (its intended
-/// document too). A no-op for an element that is no HTML script element.
+/// document too). A no-op for an element that is no script element.
 pub fn clearParserDocument(element: *runtime.Instance, document: *runtime.Instance) void {
-    const impl = implementation.get() orelse return;
-    if (impl.clear_parser_document) |clear| clear(element, document);
+    for (each()) |given| if (given.*) |impl| if (impl.clear_parser_document) |clear| clear(element, document);
 }
 
 /// Set `element`'s force async to false, leaving its parser document null
 /// ("in head", a start tag whose tag name is "script", steps 3-4, in the
-/// Fragment scripting mode). A no-op for an element that is no HTML script
-/// element: an SVG script has no force async.
+/// Fragment scripting mode). A no-op for an element that is no script element.
 pub fn clearForceAsync(element: *runtime.Instance) void {
-    const impl = implementation.get() orelse return;
-    if (impl.clear_force_async) |clear| clear(element);
+    for (each()) |given| if (given.*) |impl| if (impl.clear_force_async) |clear| clear(element);
 }
 
 /// Set `element`'s already started to true. A no-op for an element that is
 /// no script element.
 pub fn markAlreadyStarted(element: *runtime.Instance) void {
-    if (implementation.get()) |impl| impl.mark_already_started(element);
-    if (svgFlags(element)) |flags| flags.already_started = true;
+    for (each()) |given| if (given.*) |impl| impl.mark_already_started(element);
 }
 
-/// HTML "delaying the load event" on any prepared HTML script element,
-/// including elements removed from their document or executing off a queue.
+/// HTML "delaying the load event" on any prepared script element, including
+/// elements removed from their document or executing off a queue.
 pub fn delaysLoadEvent(document: *runtime.Instance) bool {
-    const impl = implementation.get() orelse return false;
-    return impl.delays_load_event(document);
+    for (each()) |given| if (given.*) |impl| if (impl.delays_load_event(document)) return true;
+    return false;
 }
 
 /// `element`'s script text (Trusted Types 4.1.2.1), if it is an HTML or SVG
 /// script element.
 pub fn scriptTextOf(element: *runtime.Instance) ?*ScriptText {
-    if (implementation.get()) |impl| {
-        if (impl.script_text) |of| {
-            if (of(element)) |text| return text;
-        }
-    }
-    if (svgFlags(element)) |flags| return &flags.script_text;
+    for (each()) |given| if (given.*) |impl| if (impl.script_text) |of| if (of(element)) |text| return text;
     return null;
 }
 
@@ -211,23 +178,14 @@ pub fn setScriptText(element: *runtime.Instance, text: []const u8) error{OutOfMe
     try slot.set(element.ctx.allocator, text);
 }
 
-/// `element`'s script element state if it is an SVG script element, else
-/// null.
-pub fn svgFlags(element: *runtime.Instance) ?*ScriptFlags {
-    const impl = svg_implementation.get() orelse return null;
-    return impl.flags(element);
-}
-
 test "without an installed implementation the steps do nothing" {
-    const override = implementation.overrideForTest(null);
+    const override = implementations.overrideForTest(.{});
     defer override.restore();
-    const svg_override = svg_implementation.overrideForTest(null);
-    defer svg_override.restore();
     // Never dereferenced: with no implementation nothing reads them.
     var element: runtime.Instance = undefined;
     var document: runtime.Instance = undefined;
     markParserInserted(&element, &document);
     markAlreadyStarted(&element);
-    try @import("std").testing.expect(svgFlags(&element) == null);
+    try @import("std").testing.expect(scriptTextOf(&element) == null);
     try @import("std").testing.expect(!delaysLoadEvent(&document));
 }

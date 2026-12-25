@@ -97,7 +97,7 @@ pub const ParserWait = enum {
     /// The parser stops at the script's end tag and goes on from the task that hands the script over: a document's own
     /// (scripted_parser.DocumentParser), which outlives the call.
     waits,
-    /// The parser lives on the native stack (a fragment's, XML's), so its script is fetched before the call returns.
+    /// The parser lives on the native stack (a fragment's), so its script is fetched before the call returns.
     blocks,
 };
 
@@ -159,9 +159,13 @@ fn prepareScriptElementFor(
     script_element: *runtime.Instance,
     wait: ParserWait,
 ) ScriptExecutionError!bool {
-    // Only an HTML script element has the state this algorithm runs on; its
+    // Only a script element has the state this algorithm runs on, HTML's or
+    // SVG's: SVG 2 15.9, an SVG one "must be processed as an HTML script
+    // element is, following prepare the script element, with its 'href'
+    // attribute in place of the HTML 'src' attribute" (`sourceAttribute`). Its
     // callers - the element's insertion, children changed and attribute
     // change steps, and the parsers' script end tag - never pass another.
+    const is_svg = isSvgScript(script_element);
     const state = script_element_state.of(script_element) orelse return false;
 
     // Step 1: If el's already started is true, then return
@@ -170,13 +174,18 @@ fn prepareScriptElementFor(
     }
 
     // SVG 2 5.5.1: "Within a use-element shadow tree, script elements are
-    // inert (do not execute)" - an instance, or a script put there. Gecko
-    // returns here, before the algorithm changes anything
+    // inert (do not execute)" - an instance, or a script put there: neither is
+    // ever prepared, and the "already started" of an instance stays as cloned.
+    // Gecko returns here, before the algorithm changes anything
     // (ScriptElement::MaybeProcessScript: IsInSVGUseShadowTree; firefox
-    // 8f4b9076fe39); no HTML element is instanced (dom.svg_use_shadow
-    // isLeftOut), so this one was inserted by script, which Chrome 157 runs
-    // and Firefox 161 does not (crane/useclone1-use-instances-svg-subtree.html):
-    // the spec and Firefox (ruling useclone1-1).
+    // 8f4b9076fe39), which covers a clone that never started - a type made
+    // JavaScript after it became connected, a script another document's parser
+    // made - as svg/struct/scripted/use-script-not-executed.html pins (all
+    // three pass; Blink and WebKit instance no script). No HTML element is
+    // instanced (dom.svg_use_shadow isLeftOut), so an HTML script there was
+    // inserted by script, which Chrome 157 runs and Firefox 161 does not
+    // (crane/useclone1-use-instances-svg-subtree.html): the spec and Firefox
+    // (ruling useclone1-1).
     if (dom.svg_use_shadow.isInUseTree(script_element)) return false;
 
     // Step 2: Let parser document be el's parser document
@@ -215,7 +224,7 @@ fn prepareScriptElementFor(
     // Step 5 (Trusted Types 4.1.2.7): "Execute the Prepare the script text
     // algorithm on el. If that algorithm threw an error, then return."
     // Step 6: "Let source text be el's script text value."
-    const source_text = prepareTheScriptText(allocator, script_element, "HTMLScriptElement text") catch |err| {
+    const source_text = prepareTheScriptText(allocator, script_element, if (is_svg) "SVGScriptElement text" else "HTMLScriptElement text") catch |err| {
         if (err == error.OutOfMemory) return ScriptExecutionError.OutOfMemory;
         return false; // Abort on other errors
     } orelse return false;
@@ -309,8 +318,9 @@ fn prepareScriptElementFor(
         }
     }
 
-    // Step 22: Handle obsolete event/for attributes for classic scripts
-    if (script_type == .classic) {
+    // Step 22: Handle obsolete event/for attributes for classic scripts, HTML
+    // ones (`hasHtmlsAttributes`).
+    if (script_type == .classic and hasHtmlsAttributes(script_element)) {
         if (hasEventAttribute(script_element) and hasForAttribute(script_element)) {
             const for_attr = getForAttribute(script_element);
             const event_attr = getEventAttribute(script_element);
@@ -465,9 +475,9 @@ fn prepareScriptElementFor(
             // for a parser-blocking script the parser waits at the
             // script end tag while the event loop spins, and resumes
             // from that task (parser_script_execution's
-            // resumeAfterBlockingScript). A temporary parser (fragment,
-            // XML) cannot survive a suspension, so its blocking scripts
-            // are still fetched here, synchronously.
+            // resumeAfterBlockingScript). A temporary parser (a
+            // fragment's) cannot survive a suspension, so its blocking
+            // scripts are still fetched here, synchronously.
             if (!parser_blocking or wait == .waits) {
                 if (node_document) |doc| {
                     if (startClassicScriptFetch(script_element, doc, script_url, credentials_mode, encoding)) {
@@ -1462,11 +1472,6 @@ fn runClassicScript(script_element: *runtime.Instance, document: *runtime.Instan
     runClassicScriptSource(script_element, document, text, url, script.base_url, if (from_external) url else null, script.muted_errors, script.credentials_mode);
 }
 
-/// `runClassicScriptSource` for text that is a resource of its own.
-fn runClassicScriptText(element: *runtime.Instance, document: *runtime.Instance, source: []const u8, url: []const u8, base_url: []const u8, original_source_url: ?[]const u8, muted: bool, credentials_mode: fetch.internal.CredentialsMode) void {
-    runClassicScriptSource(element, document, .{ .utf8 = source }, url, base_url, original_source_url, muted, credentials_mode);
-}
-
 /// "Create a classic script" from `source` with `base_url`, and "run a classic
 /// script" with rethrow errors false, in the realm of `document`, the node
 /// document of `element` (an HTML or SVG script) - its settings object's: the
@@ -1484,6 +1489,7 @@ fn runClassicScriptSource(element: *runtime.Instance, document: *runtime.Instanc
     // Create-a-classic-script's settings object: the node document's
     // relevant settings object, whose realm is the document's own.
     const realm = document.ctx;
+    if (!canRunScript(realm)) return;
     // Create-classic step 1 sanitizes a muted script's import base, while
     // its resource name remains the response URL for error reporting.
     // HTML PR 5753 (2020-07-24), WPT 23560: Chrome 155 ships it; Firefox 158
@@ -1511,6 +1517,13 @@ fn runClassicScriptSource(element: *runtime.Instance, document: *runtime.Instanc
         error.ExceptionReported => {},
         else => log.debug("classic script not run: {}", .{err}),
     };
+}
+
+/// "Run a classic script" and "run a module script" step 2, "check if we can run
+/// script": a client may have switched the tab's scripts off since the element was
+/// prepared, which asked for the rest (`scriptingEnabled`; html.emulated_scripting).
+fn canRunScript(realm: runtime.Context) bool {
+    return !runtime.TabScope.scriptingDisabled(realm);
 }
 
 /// "Run a classic script" step 3, the engine's evaluation_starting: Long
@@ -1712,316 +1725,6 @@ fn registerInlineImportMap(allocator: std.mem.Allocator, doc: *runtime.Instance,
     return true;
 }
 
-// =============================================================================
-// SVG script elements
-// =============================================================================
-
-const xlink_namespace = "http://www.w3.org/1999/xlink";
-const script_elements = @import("dom").script_elements;
-
-/// `element`'s script element state - parser-inserted, already started - if
-/// it is an SVG script element (SVGScriptElement keeps it; the hook reaches
-/// it).
-fn svgScriptState(element: *runtime.Instance) ?*script_elements.ScriptFlags {
-    return script_elements.svgFlags(element);
-}
-
-/// Whether `element` is an SVG script element.
-pub fn isSvgScriptElement(element: *runtime.Instance) bool {
-    return svgScriptState(element) != null;
-}
-
-/// An SVG script became connected, or its children changed while connected:
-/// HTML's post-connection and children-changed steps, which prepare a script
-/// that is not parser-inserted.
-pub fn svgScriptInsertionOrChildrenChanged(allocator: std.mem.Allocator, element: *runtime.Instance) void {
-    const state = svgScriptState(element) orelse return;
-    if (state.parser_inserted or state.already_started) return;
-    if (!isConnected(element)) return;
-    prepareSvgScriptElement(allocator, element, false);
-}
-
-/// "Process the SVG script element according to the SVG rules" - the parser's
-/// end-tag step for an SVG script.
-///
-/// Spec: https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inforeign
-/// ("An end tag whose tag name is "script", if the current node is an SVG
-/// script element")
-pub fn processSvgScriptElement(allocator: std.mem.Allocator, element: *runtime.Instance) void {
-    prepareSvgScriptElement(allocator, element, true);
-}
-
-/// "Prepare the script element" for an SVG script.
-///
-/// SVG 2 §15.2: "A script element is equivalent to the script element in
-/// HTML", so this is HTML's algorithm with SVG's differences - Blink runs its
-/// SVGScriptElement through the same ScriptLoader as HTMLScriptElement. Its URL
-/// is its `href`, or the deprecated `xlink:href`, never `src`; and it has no
-/// async or defer. So an external script the parser meets is fetched and run
-/// at its end tag, as a parser-blocking HTML script is; one inserted by script
-/// is fetched at insertion and run from a task, as a force-async HTML script
-/// is.
-///
-/// Deviation, stated: type="module" is not supported for SVG. An inline
-/// type="importmap" is (step 34.2), as in Chrome 157, Firefox 160 and Safari
-/// 27.2 (trusted-types/script-enforcement-007.html and -009.https.html's
-/// SVGScriptElement importmap cases).
-fn prepareSvgScriptElement(allocator: std.mem.Allocator, element: *runtime.Instance, from_parser_end_tag: bool) void {
-    const state = svgScriptState(element) orelse return;
-    // Step 1.
-    if (state.already_started) return;
-    // SVG 2 5.5.1: "Within a use-element shadow tree, script elements are
-    // inert (do not execute)": an instanced script - or one script put in a
-    // use tree - is never prepared, its "already started" left as cloned.
-    // Gecko returns here (ScriptElement::MaybeProcessScript:
-    // IsInSVGUseShadowTree; firefox 8f4b9076fe39), which covers a clone that
-    // never started - a type made JavaScript after it became connected, a
-    // script another document's parser made - as svg/struct/scripted/
-    // use-script-not-executed.html pins (all three pass; Blink and WebKit
-    // instance no script). Ruling useclone1-1.
-    if (dom.svg_use_shadow.isInUseTree(element)) return;
-    // Steps 2-3: the parser document is let go of; step 14 restores it.
-    const parser_inserted = state.parser_inserted or from_parser_end_tag;
-    state.parser_inserted = false;
-
-    // The href's value is HELD - a count on its record (dom.element_data.Hold)
-    // - for this whole algorithm: step 5 can run script (a Trusted Types
-    // default policy), which can change or remove the attribute, and the
-    // steps after it still read the value read here (lane nd2 batch 2's
-    // audit: a borrowed value across that point read freed bytes).
-    const href_hold: ?dom.element_data.Hold = if (dom.element_data.of(element)) |attributes|
-        attributes.holdAttribute(null, "href") orelse attributes.holdAttribute(xlink_namespace, "href")
-    else
-        null;
-    defer if (href_hold) |held| held.end();
-    const href: ?[]const u8 = if (href_hold) |held| held.value() else null;
-
-    // Step 5 (Trusted Types 4.1.2.7, as the spec asks of SVG scripts too):
-    // prepare the script text; the source is the script text. Step 6: no
-    // href and no source - return before "already started", so text added
-    // later runs it.
-    const source = (prepareTheScriptText(allocator, element, "SVGScriptElement text") catch return) orelse return;
-    defer allocator.free(source);
-    if (href == null and source.len == 0) return;
-
-    // Step 7.
-    if (!isConnected(element)) return;
-
-    // Steps 8-13: the type. A JavaScript MIME type, or none, is classic.
-    const script_type = determineScriptType(element);
-    if (script_type != .classic and script_type != .importmap) return;
-
-    // Step 14.
-    if (parser_inserted) state.parser_inserted = true;
-    // Step 15.
-    state.already_started = true;
-
-    // Step 18.
-    const document = getNodeDocument(element) orelse return;
-    if (!scriptingEnabled(document)) return;
-
-    // Step 21: "If el does not have a src content attribute" - an SVG
-    // script's is href - "and the Should element's inline behavior be blocked
-    // by Content Security Policy? algorithm returns "Blocked" when given el,
-    // "script", and source text, then return." As HTML's (prepareScript);
-    // an SVG document a navigation loads with a script-src policy runs none
-    // of its inline scripts (content-security-policy/svg/svg-policy-with-
-    // resource.html).
-    // A violation reports the script's start in its document when no
-    // script is running - the parser blocking it - as an HTML script's does
-    // (nonce-enforce-blocked.html's SVG case expects its line).
-    if (href == null) {
-        const nonce = getNonceAttribute(element);
-        const start: ?script_elements.StartPosition = if (parser_inserted) state.start else null;
-        if (dom.csp_violations.shouldBlockInline(element, .script, source, .{
-            .nonce = if (nonce.len > 0) nonce else null,
-            .parser_inserted = parser_inserted,
-            .position = if (start) |at| .{ .line = at.line, .column = at.column } else null,
-        })) {
-            log.debug("CSP blocked inline SVG script", .{});
-            return;
-        }
-    }
-
-    const credentials_mode = scriptCredentialsMode(element);
-
-    if (script_type == .importmap) {
-        // Step 33.1: an external import map is not supported - queue an
-        // element task to fire error at el.
-        if (href != null) return queueErrorEventTask(element);
-        // Step 34.2, "importmap": register it, with the document base URL
-        // (step 34.1).
-        const base_url = documentBaseUrlAlloc(allocator, document, element) orelse return;
-        defer allocator.free(base_url);
-        _ = registerInlineImportMap(allocator, document, source, base_url);
-        return;
-    }
-
-    if (href) |raw| {
-        // Step 33.3: an empty URL queues an element task to fire error at the
-        // element - and fetches nothing: resolved, "" is the document's own
-        // URL, which ran the page as script (execution-timing/137).
-        if (raw.len == 0) return queueErrorEventTask(element);
-        // Step 33.5: the URL, relative to the document base URL. Step 33.6:
-        // failure queues the error event too.
-        const base_url = documentBaseUrlAlloc(allocator, document, element) orelse return;
-        defer allocator.free(base_url);
-        // Encoding-parsed with the node document's encoding, as an HTML
-        // script's src is (step 33.5 above).
-        const url = (dom.encoding_parse.encodingParseAndSerializeAgainst(element.ctx.allocator, element, raw, base_url) catch null) orelse return queueErrorEventTask(element);
-        defer element.ctx.allocator.free(url);
-
-        // A script-inserted one is fetched in parallel and runs from the
-        // task that delivers its response, as a force-async HTML script runs
-        // "as soon as possible" (step 35.2) - not in the order it was
-        // inserted, and never before a script whose fetch ended first
-        // (execution-timing/136.html: a DOM-added external SVG script, its
-        // response trickled over 2 s, runs after an in-order HTML script
-        // inserted after it; Chrome 157, Firefox 160 and Safari 27.2 pass
-        // 1/1). It was fetched synchronously at insertion and queued from
-        // there, so it ran first. Blink and WebKit run SVG scripts through
-        // the HTML script loader (SVGScriptElement's ScriptLoader).
-        if (!from_parser_end_tag) {
-            if (startSvgScriptFetch(element, document, url, credentials_mode, documentEncoding(document))) return;
-        }
-
-        var fetched = fetchClassicScriptSource(allocator, element, document, url, documentEncoding(document));
-        defer fetched.deinit();
-        const response_url = fetched.final_url orelse url;
-        if (from_parser_end_tag) {
-            // A parser-blocking script, whose result is in hand: run it now.
-            const body = fetched.body orelse return fireErrorEvent(allocator, element);
-            runSvgScriptSource(document, element, body, response_url, response_url, true, fetched.muted, credentials_mode);
-            fireLoadEvent(allocator, element);
-        } else {
-            // A script-inserted one runs from a task, as step 35's force-async
-            // HTML scripts do.
-            queueSvgScriptRun(element, fetched.body, response_url, fetched.muted, credentials_mode);
-        }
-        return;
-    }
-
-    // Step 36.3: an inline script runs immediately, with the document base URL
-    // (step 34.1) as its base URL and the document's URL as its resource name.
-    const base_url = documentBaseUrlAlloc(allocator, document, element) orelse return;
-    defer allocator.free(base_url);
-    runSvgScriptSource(document, element, source, documentUrl(document, element), base_url, false, false, credentials_mode);
-}
-
-/// A script-inserted external SVG script's run, queued: the element as
-/// (address, slab generation), kept alive by the task, the fetched source
-/// (owned), and its URL.
-///
-/// The task keeps its element until it has fired load at it, as the browsers'
-/// pending script does (Blink's PendingScript traces Member<ScriptElementBase>
-/// element_, WebKit's PendingScript holds Ref<ScriptElement>) and as Crane's
-/// HTML script queues do (script_element.State.execution_root): a script that
-/// removes its own element and lets every reference go still gets its load
-/// event. The task once held only the address and generation, checked once
-/// before the script ran - and load was fired at whatever took the freed slot
-/// (crane/ed-svg-script-removed-gc.html).
-const QueuedSvgScript = struct {
-    element: *runtime.Instance,
-    generation: u64,
-    /// The element's wrapper, held from queueing until the task is done or
-    /// dropped. Null with no engine behind the element's realm (nothing to
-    /// collect it), or when holding it failed.
-    element_root: ?engine.Owned = null,
-    /// The element's counted reference beside `element_root`, from
-    /// queueing to the task's end (refcount step 5d: the design's
-    /// QueuedSvgScript GCReachableRef; WebKit's PendingScript holds
-    /// `Ref<ScriptElement>`).
-    element_ref: dom.node_holds.CountedRef = .{},
-    /// Null for a failed fetch: the task fires error.
-    source: ?[]u8,
-    url: []u8,
-    /// The script's muted errors.
-    muted: bool,
-    credentials_mode: fetch.internal.CredentialsMode = .same_origin,
-    /// The node document whose load event the queued run delays, with its
-    /// slab generation (embedded_content's delay holder): undelayed when the
-    /// task is done or dropped, skipped for a document that is gone.
-    delayed_document: ?*runtime.Instance = null,
-    delayed_document_generation: u64 = 0,
-    allocator: std.mem.Allocator,
-
-    fn destroy(self: *QueuedSvgScript) void {
-        const alloc = self.allocator;
-        if (self.delayed_document) |document| {
-            self.delayed_document = null;
-            if (runtime.SlabAllocator.generationOf(document) == self.delayed_document_generation) dom.document_lifecycle.undelayLoadEvent(document);
-        }
-        const root = self.element_root;
-        self.element_ref.release(self.element);
-        if (self.source) |b| alloc.free(b);
-        alloc.free(self.url);
-        alloc.destroy(self);
-        if (root) |value| value.release();
-    }
-};
-
-fn queueSvgScriptRun(element: *runtime.Instance, body: ?[]const u8, url: []const u8, muted: bool, credentials_mode: fetch.internal.CredentialsMode) void {
-    if (element.ctx.getOptionalEventLoop() == null) return;
-    const alloc = runtime.allocatorOf(element);
-    const task = alloc.create(QueuedSvgScript) catch return;
-    task.* = .{
-        .allocator = alloc,
-        .element = element,
-        .generation = runtime.SlabAllocator.generationOf(element),
-        .source = if (body) |b| alloc.dupe(u8, b) catch null else null,
-        .url = alloc.dupe(u8, url) catch {
-            alloc.destroy(task);
-            return;
-        },
-        .muted = muted,
-        .credentials_mode = credentials_mode,
-    };
-    // The element lives until the task is done with it. Without the hold
-    // (out of memory) the generation checks below still keep a freed
-    // element from being run or fired at.
-    if (element.ctx.hasEngine()) task.element_root = engine.retainValue(element.ctx, .{ .instance = element }) catch null;
-    task.element_ref.take(element, dom.instance_bridge.getNodeBase(element));
-    // The queued run delays its document's load event until it has run, as
-    // HTML's force-async script does: "prepare the script element" step 35.2
-    // appends it to the preparation-time document's "set of scripts that will
-    // execute as soon as possible", which "the end" step 7 waits on. With the
-    // load completed at the end of the parse when nothing delays it
-    // (Document's completeLoadUnlessDelayed), the run of an external SVG
-    // script an inline one inserted came after the load:
-    // execution-timing/135.html (passes in Chrome, Firefox and Safari) wants
-    // "external script #1" before onload.
-    if (getNodeDocument(element)) |document| {
-        task.delayed_document = document;
-        task.delayed_document_generation = runtime.SlabAllocator.generationOf(document);
-        dom.document_lifecycle.delayLoadEvent(document);
-    }
-    // The fetch's task (Fetch "queue a fetch task": a global task on the
-    // networking task source given the element's global; lane queuetask1).
-    dom.element_tasks.queueElementTask(element, .networking, &runQueuedSvgScript, task, &dropQueuedSvgScript) catch dropQueuedSvgScript(task);
-}
-
-fn dropQueuedSvgScript(data: ?*anyopaque) void {
-    const task: *QueuedSvgScript = @ptrCast(@alignCast(data orelse return));
-    task.destroy();
-}
-
-fn runQueuedSvgScript(data: ?*anyopaque) void {
-    const task: *QueuedSvgScript = @ptrCast(@alignCast(data orelse return));
-    // The hold goes after load is fired.
-    defer task.destroy();
-    // The teardown net: an element freed while queued - its realm's
-    // teardown frees it whatever the task holds - has nobody left to run.
-    if (runtime.SlabAllocator.generationOf(task.element) != task.generation) return;
-    const document = getNodeDocument(task.element) orelse return;
-    const allocator = task.element.ctx.allocator;
-    const source = task.source orelse return fireErrorEvent(allocator, task.element);
-    runSvgScriptSource(document, task.element, source, task.url, task.url, true, task.muted, task.credentials_mode);
-    // Again after the script: the task's hold keeps the element through
-    // anything the script does, but not through a teardown it starts.
-    if (runtime.SlabAllocator.generationOf(task.element) != task.generation) return;
-    fireLoadEvent(allocator, task.element);
-}
-
 /// Set `document`'s currentScript to `script`, returning what it was.
 fn swapCurrentScript(document: *runtime.Instance, script: ?*runtime.Instance) ?*runtime.Instance {
     const lists = document_scripts.of(document) orelse return null;
@@ -2040,17 +1743,6 @@ fn currentScriptAtEntry(element: *runtime.Instance) ?*runtime.Instance {
 /// "Scripting is enabled" for `document`.
 fn scriptingEnabled(document: *runtime.Instance) bool {
     return document_scripts.scriptingEnabled(document);
-}
-
-/// Run `source` as a classic script for an SVG script element, with `url` as
-/// its resource name, `base_url` as its base URL and `muted` as its muted
-/// errors. The HTMLOrSVGScriptElement currentScript attribute uses the same
-/// execution-entry shadow-root rule as HTML; clean-up's microtask checkpoint
-/// follows. SVG 2, 15.9.1; HTML execute-script classic step 6.2.
-fn runSvgScriptSource(document: *runtime.Instance, element: *runtime.Instance, source: []const u8, url: []const u8, base_url: []const u8, external: bool, muted: bool, credentials_mode: fetch.internal.CredentialsMode) void {
-    const old_current_script = swapCurrentScript(document, currentScriptAtEntry(element));
-    defer _ = swapCurrentScript(document, old_current_script);
-    runClassicScriptText(element, document, source, url, base_url, if (external) url else null, muted, credentials_mode);
 }
 
 // =============================================================================
@@ -2853,6 +2545,8 @@ fn runModuleScript(script_element: *runtime.Instance, document: *runtime.Instanc
     };
     const env = moduleEnvironment(script_element, document) orelse return;
     const realm = env.realm();
+    // Step 2.
+    if (!canRunScript(realm)) return;
 
     // Step 3: Long Animation Frames "record module script execution start
     // time" given script - its entry point; ended by step 9's checkpoint, or
@@ -2975,19 +2669,45 @@ fn hasDeferAttribute(element: *runtime.Instance) bool {
     return hasAttribute(element, "defer");
 }
 
+/// Whether `element` is an SVG script element.
+fn isSvgScript(element: *runtime.Instance) bool {
+    return element.stateAs(interfaces.SVGScriptElement.State) != null;
+}
+
+/// Whether what `nomodule`, `language`, `for` and `event` say of `element`
+/// counts: of an HTML script. SVG never had them (SVG 2 15.9's attributes are
+/// `type`, `href`, `crossorigin` and `referrerpolicy`), though it says that a
+/// script "must be processed as an HTML script element is", steps that read
+/// them included. An SVG script runs whatever they say, as in all three
+/// browsers: Blink's SVGScriptElement answers empty for each of them, WebKit's
+/// too, and Gecko asks for an HTML element first (ScriptLoader.cpp
+/// ProcessScriptElement and IsScriptEventHandler, ScriptElement.cpp
+/// DetermineKindFromType). docs/deviations.md, GitHub #1196.
+fn hasHtmlsAttributes(element: *runtime.Instance) bool {
+    return !isSvgScript(element);
+}
+
+/// Where a script element says that its source is: an HTML one's `src`, an SVG
+/// one's `href`, or its deprecated `xlink:href` (SVG 2 15.9). Borrowed from the
+/// element's attribute list.
+fn sourceAttribute(element: *runtime.Instance) ?[]const u8 {
+    if (!isSvgScript(element)) return getAttribute(element, "src");
+    return getAttribute(element, "href") orelse getAttributeNS(element, "http://www.w3.org/1999/xlink", "href");
+}
+
 /// Check if element has src attribute
 fn hasSrcAttribute(element: *runtime.Instance) bool {
-    return hasAttribute(element, "src");
+    return sourceAttribute(element) != null;
 }
 
 /// Get src attribute value
 fn getSrcAttribute(element: *runtime.Instance) []const u8 {
-    return getAttribute(element, "src") orelse "";
+    return sourceAttribute(element) orelse "";
 }
 
 /// Check if element has nomodule attribute
 fn hasNoModuleAttribute(element: *runtime.Instance) bool {
-    return hasAttribute(element, "nomodule");
+    return hasAttribute(element, "nomodule") and hasHtmlsAttributes(element);
 }
 
 /// Borrow the private nonce slot, not the hidden content attribute.
@@ -3057,9 +2777,10 @@ fn getAttributeNS(element: *runtime.Instance, namespace: ?[]const u8, name: []co
     return null;
 }
 
-/// Get the language attribute value (obsolete)
+/// Get the language attribute value (obsolete).
 fn getLanguageAttribute(element: *runtime.Instance) []const u8 {
-    return getAttribute(element, "language") orelse "";
+    const language = getAttribute(element, "language") orelse return "";
+    return if (hasHtmlsAttributes(element)) language else "";
 }
 
 /// Determine script type from type attribute
@@ -3536,16 +3257,11 @@ fn setUpScriptRequest(request: *fetch.internal.InternalRequest, element: *runtim
     try request.setIntegrityMetadata(getAttribute(element, "integrity") orelse "");
     const state = script_element_state.of(element);
     // Step 32: "Let parser metadata be "parser-inserted" if el is
-    // parser-inserted, and "not-parser-inserted" otherwise" - for an SVG
-    // script too, which is HTML's (SVG 2 15.2) and keeps its own flag
-    // (prepareSvgScriptElement step 14). CSP 3 6.7.1.1 step 1.3.1: under
-    // 'strict-dynamic' "If the request's parser metadata is
-    // "parser-inserted", return "Blocked"" - read from the HTML state alone,
-    // a parsed or document.write()n SVG <script href> was fetched as
-    // not-parser-inserted and ran (svg/struct/scripted/use-script-not-
-    // executed.html, crane/useclone1-svg-script-strict-dynamic.html; Chrome,
-    // Firefox and Safari block it). Ruling useclone1-6.
-    const parser_inserted = if (state) |s| s.parser_document != null else if (svgScriptState(element)) |flags| flags.parser_inserted else false;
+    // parser-inserted, and "not-parser-inserted" otherwise". CSP 3 6.7.1.1
+    // step 1.3.1: under 'strict-dynamic' "If the request's parser metadata is
+    // "parser-inserted", return "Blocked"", an SVG script's too
+    // (crane/useclone1-svg-script-strict-dynamic.html; ruling useclone1-6).
+    const parser_inserted = if (state) |s| s.parser_document != null else false;
     request.parser_metadata = if (parser_inserted) .parser_inserted else .not_parser_inserted;
     request.render_blocking = if (state) |s| s.fetch_render_blocking else false;
     request.referrer_policy = fetch.internal.policy_container.referrerPolicyFromAttribute(getAttribute(element, "referrerpolicy"));
@@ -3771,16 +3487,6 @@ const ClassicScriptFetch = struct {
     /// fetch's start to its end (refcount step 5d's GCReachableRef; WebKit's
     /// PendingScript holds `Ref<ScriptElement>`).
     hold: dom.node_holds.ReachableHold = .{},
-    /// A script-inserted SVG script's fetch (`startSvgScriptFetch`): the
-    /// delivery runs the script and fires load, with no HTML script state
-    /// (the SVG script has none), and `url` is this fetch's own copy.
-    svg: bool = false,
-    /// `url`, owned (allocator) - an SVG script's, which no element state keeps.
-    owned_url: ?[]u8 = null,
-    /// An SVG script's fetch delays its document's load event from its start
-    /// to its end, as HTML's force-async script does by being in the "set of
-    /// scripts that will execute as soon as possible" ("the end" step 7).
-    delays_load: bool = false,
 
     fn elementIsLive(self: *const ClassicScriptFetch) bool {
         return runtime.SlabAllocator.generationOf(self.element) == self.element_generation;
@@ -3872,25 +3578,6 @@ fn startScriptFetch(element: *runtime.Instance, document: *runtime.Instance, url
     return self;
 }
 
-/// `startClassicScriptFetch` for a script-inserted external SVG script: the
-/// same fetch (SVG 2 15.2: "a script element is equivalent to the script
-/// element in HTML"), owning its URL, delaying its document's load event, and
-/// delivering to `svgFetchedSteps`. False when it cannot run in parallel.
-fn startSvgScriptFetch(element: *runtime.Instance, document: *runtime.Instance, url: []const u8, credentials_mode: fetch.internal.CredentialsMode, encoding: script_encodings.Encoding) bool {
-    if (element.ctx.getOptionalEventLoop() == null) return false;
-    const allocator = element.ctx.allocator;
-    const owned_url = allocator.dupe(u8, url) catch return false;
-    const self = startScriptFetch(element, document, owned_url, credentials_mode, encoding) orelse {
-        allocator.free(owned_url);
-        return false;
-    };
-    self.svg = true;
-    self.owned_url = owned_url;
-    self.delays_load = true;
-    dom.document_lifecycle.delayLoadEvent(document);
-    return true;
-}
-
 fn abandonStart(self: *ClassicScriptFetch) ?*ClassicScriptFetch {
     forgetFetch(self);
     self.allocator.destroy(self);
@@ -3937,22 +3624,7 @@ fn fetchDone(context: *anyopaque, outcome: fetch.algorithms.FetchError!fetch.alg
             self.muted = response.response_type == .@"opaque" or response.response_type == .opaqueredirect;
             // Fetch-classic step 5.6: the result's base URL is the response's.
             // Reuse the element's existing URL owner; the fetch borrows it.
-            if (self.svg) {
-                // An SVG script's result URL is the response's (fetch-classic
-                // step 5.6), kept in its own copy.
-                if (response.url()) |final_url| {
-                    if (!std.mem.eql(u8, final_url, self.url)) {
-                        if (self.allocator.dupe(u8, final_url)) |copy| {
-                            if (self.owned_url) |old| self.allocator.free(old);
-                            self.owned_url = copy;
-                            self.url = copy;
-                        } else |_| {
-                            if (self.body) |body| self.allocator.free(body);
-                            self.body = null;
-                        }
-                    }
-                }
-            } else if (self.elementIsLive()) {
+            if (self.elementIsLive()) {
                 if (script_element_state.of(self.element)) |state| {
                     if (response.url()) |final_url| {
                         if (!std.mem.eql(u8, final_url, self.url)) {
@@ -3987,22 +3659,8 @@ fn runFetchedTask(data: ?*anyopaque) void {
     if (!self.elementIsLive() or !self.documentIsLive()) return;
     // A realm retired by a navigation runs none of its tasks.
     if (self.realm.engine_ctx == null) return;
-    engine.runTaskInRealm(self.element.ctx, if (self.svg) svgFetchedSteps else fetchedSteps, self) catch return;
+    engine.runTaskInRealm(self.element.ctx, fetchedSteps, self) catch return;
     ending = .settled;
-}
-
-/// A script-inserted SVG script's fetch has delivered: run it - or, with no
-/// body, fire error at it - and fire load, as `runQueuedSvgScript` does.
-fn svgFetchedSteps(data: ?*anyopaque) void {
-    const self: *ClassicScriptFetch = @ptrCast(@alignCast(data.?));
-    forgetFetch(self);
-    const allocator = self.element.ctx.allocator;
-    const source = self.body orelse return fireErrorEvent(allocator, self.element);
-    runSvgScriptSource(self.document, self.element, source, self.url, self.url, true, self.muted, self.credentials_mode);
-    // Again after the script: the hold keeps the element through anything
-    // the script does, but not through a teardown it starts.
-    if (!self.elementIsLive()) return;
-    fireLoadEvent(allocator, self.element);
 }
 
 fn fetchedSteps(data: ?*anyopaque) void {
@@ -4126,17 +3784,12 @@ fn finishFetch(self: *ClassicScriptFetch, ending: FetchEnding) void {
         self.fetch = null;
         f.terminate();
     }
-    // An SVG script has no HTML script state to discard.
-    if (ending == .teardown and !self.svg)
+    if (ending == .teardown)
         discardUndeliveredScript(self.element, self.element_generation, self.document, self.document_generation);
     self.hold.release();
     if (self.body) |b| self.allocator.free(b);
-    if (self.owned_url) |u| self.allocator.free(u);
     const document = self.document;
     const document_live = self.documentIsLive();
-    // The load event delay an SVG script's fetch took, given back - unless
-    // its document is already gone.
-    if (self.delays_load and document_live) dom.document_lifecycle.undelayLoadEvent(document);
     self.allocator.destroy(self);
     // A script that never ran still leaves nothing to wait for once its
     // fetch is over - unless the page itself is going.

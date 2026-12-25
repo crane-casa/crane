@@ -250,8 +250,8 @@ test "the names of SVG's and MathML's that a document prepares elements of are t
     inline for (.{ .{ dom.CallText.Tabled.svg, &tables.svg_tag_names }, .{ dom.CallText.Tabled.mathml, &tables.mathml_tag_names } }) |table| {
         inline for (table[1]) |name| {
             const prepared = comptime dom.prepared_elements.prepares(InterfaceOf(table[0], name));
-            // An image, a script, a style and a use have a load or a sheet; an animation has its place in a timeline.
-            const own = for ([_][]const u8{ "image", "script", "style", "use", "feImage", "animate", "animateMotion", "animateTransform", "set" }) |one| {
+            // An image, a style and a use have a load or a sheet; an animation has its place in a timeline.
+            const own = for ([_][]const u8{ "image", "style", "use", "feImage", "animate", "animateMotion", "animateTransform", "set" }) |one| {
                 if (table[0] == .svg and std.mem.eql(u8, name, one)) break true;
             } else false;
             errdefer std.debug.print("{s}\n", .{name});
@@ -259,7 +259,7 @@ test "the names of SVG's and MathML's that a document prepares elements of are t
             steps += @intFromBool(own);
         }
     }
-    try testing.expectEqual(9, steps);
+    try testing.expectEqual(8, steps);
 }
 
 test "an SVG animation element takes a style that script gives it, as any other element does" {

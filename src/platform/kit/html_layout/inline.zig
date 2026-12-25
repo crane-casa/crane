@@ -8,9 +8,9 @@
 //! one ending a line hangs and is not measured, and a preserved one hangs as
 //! far as the line has no room for it). Lines are filled greedily
 //! and broken at the last soft wrap opportunity (CSS Text 3 5: after a
-//! space, after a hyphen, around ideographs and atomic inlines, anywhere
-//! under word-break: break-all; nowhere under text-wrap-mode: nowrap); a
-//! piece that fits on no line overflows it, or breaks under overflow-wrap.
+//! space, around an atomic inline, and where line_breaks has one between two
+//! characters; nowhere under text-wrap-mode: nowrap); a piece that fits on no
+//! line overflows it, or breaks under overflow-wrap.
 //!
 //! Each line's height is CSS 2 10.8.1's: the strut of the block container
 //! and each inline box on the line contribute their font's ascent and
@@ -26,6 +26,7 @@ const sorting = @import("sorting");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
+const line_breaks = @import("line_breaks.zig");
 const style_mod = @import("style.zig");
 const text_metrics = @import("text_metrics.zig");
 
@@ -56,8 +57,9 @@ const Piece = struct {
     /// A preserved space that hangs at a line's end as far as it has no room
     /// there (`white-space: pre-wrap`).
     hangs: bool = false,
-    /// A letter of a word that is too long for a line, but not its last: a line
-    /// that has no better place breaks after it (`Collector.splitLongWords`).
+    /// A letter of a word that is too long for a line, or the last one of an
+    /// element that the word goes on from: a line that has no better place
+    /// breaks after it (`Collector.splitLongWords`, `Collector.goesOn`).
     splits: bool = false,
     /// Which bytes of its box's text a word, a space or a line break there is.
     from: u32 = 0,
@@ -68,6 +70,13 @@ const Piece = struct {
     /// A float piece already placed (line building may pass a piece twice).
     placed: bool = false,
 };
+
+/// How much wider than its room what stands on a line may be: a 64th of a px, so
+/// that a box as wide as its letters holds them - "aaaaa" is 60.01 px in 20 px
+/// Courier New, `width: 5ch` 60.01 as well, and `width: 60px` holds it in every
+/// browser. (Blink's LineBreaker::AvailableWidthToFit adds one unit of its
+/// lengths; Gecko's lengths are 60ths, to which it rounds.)
+const grain = 1.0 / 64.0;
 
 pub const Lines = struct {
     height: f64 = 0,
@@ -104,12 +113,27 @@ const Collector = struct {
     /// line with, and the nearest box around both (`meets`).
     last: ?usize = null,
     around: Index = box_tree.none,
+    /// The last letter, or space, that text which comes next may be a pair with, and its piece (`joins`).
+    letter: ?struct { cp: u21, piece: usize, face: *const text_metrics.Face, size: f64 } = null,
+    /// What is before the text that comes next, for where a line may end: the
+    /// texts of a line are one, through the elements that they are in (CSS
+    /// Text 3 5.5: "inline box boundaries do not introduce a ... soft wrap
+    /// opportunity").
+    place: line_breaks.Before = .{},
 
     fn emit(self: *Collector, piece: Piece) Allocator.Error!void {
         try self.pieces.append(self.allocator, piece);
         switch (piece.kind) {
-            .forced_break, .block => self.last = null,
-            else => {},
+            .word, .space => {},
+            .open, .close => if (piece.width != 0) {
+                self.letter = null;
+            },
+            .atomic, .out_of_flow => self.letter = null,
+            .forced_break, .block => {
+                self.last = null;
+                self.letter = null;
+                self.place = .{};
+            },
         }
     }
 
@@ -119,14 +143,25 @@ const Collector = struct {
         self.around = parent;
     }
 
-    /// A word or, if `atomic`, an atomic inline comes next. A line may break
-    /// before and after an atomic inline (CSS Text 3 5.1), where "the white-space
-    /// property on the nearest common ancestor" of what is on both sides has it
-    /// wrap; between two words nothing but the text itself says so.
+    /// A word or, if `atomic`, an atomic inline comes next, before which a line
+    /// may end. It ends there where "the white-space property on the nearest
+    /// common ancestor" of what is on both sides has it wrap (CSS Text 3 5.5);
+    /// behind a space, where the space's own style has it.
     fn meets(self: *Collector, atomic: bool) void {
         const before = &self.pieces.items[self.last orelse return];
-        if (!atomic and before.kind != .atomic) return;
+        if (!atomic and before.kind == .space) return;
         if (self.ctx.tree.get(self.around).style.text_wrap_mode == .wrap) before.break_after = true;
+    }
+
+    /// A word goes on from the last piece, in the text of another element. Where no line has room for it, one may end between the two, by the nearest
+    /// box around both (`meets`), if the text before lets its words be taken apart. (CSS Text 3 5.5 leaves open whose `overflow-wrap` that is: it is
+    /// that of the text before in Blink.)
+    fn goesOn(self: *Collector) void {
+        const before = &self.pieces.items[self.last orelse return];
+        const tree = self.ctx.tree;
+        if (before.kind != .word or tree.get(before.box).style.overflow_wrap == .normal or tree.get(self.around).style.text_wrap_mode != .wrap) return;
+        before.splits = true;
+        self.may_split = true;
     }
 
     /// Inline box `child` of box `parent` ends.
@@ -226,13 +261,37 @@ const Collector = struct {
     /// Atomic inline `child` of box `parent` was laid out.
     noinline fn stand(self: *Collector, child: Index, parent: Index) Allocator.Error!void {
         const a = self.ctx.tree.get(child);
-        self.meets(true);
+        if (self.place.takesObject()) self.meets(true);
         try self.emit(.{ .kind = .atomic, .box = child, .width = a.width + a.margin[left] + a.margin[right] });
         self.stands(parent);
         self.after_space = false;
     }
 
-    /// White-space processing and segmentation of one text box.
+    /// One text while it is gone over.
+    const Passage = struct {
+        index: Index,
+        font: Font,
+        /// What the letters of the word that is begun come to, and the last one of all, which the next is a pair with.
+        word: text_metrics.Reading = .{},
+        /// Where that word begins.
+        start: ?usize = null,
+        /// The piece that the last letter before the word ends.
+        ended: usize = 0,
+        /// `ended` is a word or a space of this text.
+        stands: bool = false,
+        /// What is before the next letter: what `Collector.place` says, or a space or a letter or digit of ASCII, of which it was not told yet.
+        behind: enum { told, space, alphanumeric } = .told,
+        /// How wide a space is, once there was one.
+        space: ?f64 = null,
+
+        fn spaceWidth(self: *Passage) f64 {
+            if (self.space == null) self.space = self.font.width(" ");
+            return self.space.?;
+        }
+    };
+
+    /// White-space processing, segmentation and the widths of one text box, all as its letters are read, once: most of a page's text is words of
+    /// ASCII with a space behind each, and nothing asks what a line's end is in one (`Reading.addWord`).
     fn text(self: *Collector, index: Index) Allocator.Error!void {
         const box = self.ctx.tree.get(index);
         const style = box.style;
@@ -240,76 +299,145 @@ const Collector = struct {
         // reads it again before the text is segmented).
         const source_text = box_tree.textOf(self.ctx.tree, self.ctx.reader, index);
         const font = Font.of(style);
+        const face = font.face;
         const collapse = style.white_space_collapse == .collapse or style.white_space_collapse == .preserve_breaks;
         const keep_newlines = style.white_space_collapse != .collapse;
+        const spaces_as_letters = style.white_space_collapse == .break_spaces;
         const wrap = style.text_wrap_mode == .wrap;
-        const break_all = style.word_break == .break_all;
+        const rules = rulesOf(style);
+        // Between two letters or digits of ASCII a line ends in these alone.
+        const whole = rules.words != .break_all and rules.strictness != .anywhere;
         if (wrap and style.overflow_wrap != .normal) self.may_split = true;
         const data = try text_metrics.transformed(self.allocator, source_text, style.text_transform);
+        var it: Passage = .{ .index = index, .font = font };
+        // A text is shaped as one through the elements that it is in, as far as its font goes (Blink's InlineNode::ShapeText).
+        if (self.letter) |last| if (last.face == face and last.size == font.size) {
+            it.word.before = last.cp;
+            it.ended = last.piece;
+        };
         var i: usize = 0;
-        var word_start: ?usize = null;
         while (i < data.len) {
-            const len = std.unicode.utf8ByteSequenceLength(data[i]) catch 1;
-            const n = @min(len, data.len - i);
-            const cp: u21 = std.unicode.utf8Decode(data[i .. i + n]) catch 0xFFFD;
-            const is_newline = cp == '\n' or cp == '\r';
-            const is_space = cp == ' ' or cp == '\t' or cp == 0x0c or (is_newline and !keep_newlines);
-            if (is_newline and keep_newlines) {
-                if (word_start) |s| try self.word(index, font, data, s, i, false);
-                word_start = null;
-                try self.emit(.{ .kind = .forced_break, .box = index, .from = @intCast(i), .len = @intCast(n) });
-                self.after_space = true;
-                i += n;
-                continue;
-            }
-            if (is_space) {
-                if (word_start) |s| try self.word(index, font, data, s, i, false);
-                word_start = null;
-                if (collapse) {
-                    if (!self.after_space) {
-                        try self.emit(.{ .kind = .space, .box = index, .width = font.width(" "), .collapsible = true, .break_after = wrap, .from = @intCast(i), .len = @intCast(n) });
-                        self.stands(box.parent);
-                    }
-                    self.after_space = true;
-                } else {
-                    const width = if (cp == '\t') 8 * font.width(" ") else font.width(" ");
-                    // Under break-spaces one takes up room as a letter does,
-                    // with a break after it (CSS Text 3 3, `break-spaces`).
-                    const letter = style.white_space_collapse == .break_spaces;
-                    try self.emit(.{ .kind = if (letter) .word else .space, .box = index, .width = width, .break_after = wrap, .hangs = wrap and !letter, .from = @intCast(i), .len = @intCast(n) });
-                    self.stands(box.parent);
-                    self.after_space = false;
+            const first = data[i];
+            // A word begins behind a space, or goes on.
+            if (whole and it.behind != .told and face.letters[first] != 0) {
+                if (it.start == null) {
+                    self.joins(&it, first);
+                    it.start = i;
                 }
-                i += n;
+                i = it.word.addWord(face, data, i);
+                it.behind = .alphanumeric;
                 continue;
             }
-            // Ideographs, and every character under break-all, are words
-            // of their own; a hyphen ends a word with a break after it.
-            const own_word = wrap and (break_all or isIdeographic(cp));
-            if (own_word) {
-                if (word_start) |s| try self.word(index, font, data, s, i, false);
-                word_start = null;
-                try self.word(index, font, data, i, i + n, true);
-                i += n;
-                continue;
+            if (first <= ' ') {
+                const is_newline = first == '\n' or first == '\r';
+                if (is_newline and keep_newlines) {
+                    if (it.start != null) try self.wordEnds(&it, i, false);
+                    try self.emit(.{ .kind = .forced_break, .box = index, .from = @intCast(i), .len = 1 });
+                    self.after_space = true;
+                    it.word.before = 0;
+                    it.stands = false;
+                    it.behind = .told;
+                    i += 1;
+                    continue;
+                }
+                if (is_newline or first == ' ' or first == '\t' or first == 0x0c) {
+                    // (Under `line-break: anywhere` a line may end before a space that takes up room too, CSS Text 3 5.2.)
+                    if (it.start != null) try self.wordEnds(&it, i, wrap and rules.strictness == .anywhere and spaces_as_letters);
+                    if (!collapse) {
+                        const tab = first == '\t';
+                        if (!tab) self.joins(&it, ' ');
+                        // Under break-spaces one takes up room as a letter does,
+                        // with a break after it (CSS Text 3 3, `break-spaces`).
+                        const width = it.spaceWidth();
+                        try self.append(.{ .kind = if (spaces_as_letters) .word else .space, .box = index, .width = if (tab) 8 * width else width, .break_after = wrap, .hangs = wrap and !spaces_as_letters, .from = @intCast(i), .len = 1 });
+                        self.stood(&it, if (tab) 0 else ' ');
+                        self.after_space = false;
+                    } else if (!self.after_space) {
+                        self.joins(&it, ' ');
+                        try self.append(.{ .kind = .space, .box = index, .width = it.spaceWidth(), .collapsible = true, .break_after = wrap, .from = @intCast(i), .len = 1 });
+                        self.stood(&it, ' ');
+                        self.after_space = true;
+                    } else if (wrap and !it.stands) if (self.last) |at| {
+                        // It collapses into one that may be of another element, which wraps nothing: it "retains its soft wrap opportunity"
+                        // (CSS Text 3 4.1.1).
+                        const before = &self.pieces.items[at];
+                        if (before.kind == .space) before.break_after = true;
+                    };
+                    it.behind = .space;
+                    i += 1;
+                    continue;
+                }
             }
-            if (word_start == null) word_start = i;
-            i += n;
-            if (wrap and cp == '-' and i < data.len) {
-                try self.word(index, font, data, word_start.?, i, true);
-                word_start = null;
+            var next = i;
+            const cp = text_metrics.decoded(data, &next);
+            const space_before = it.behind == .space;
+            self.settle(&it, data[0..i]);
+            const goes_on = it.start == null and !space_before and self.place.parts(cp);
+            // (A line that ends at a soft hyphen shows a hyphen there, which is not laid out yet: GitHub #1150.)
+            const may_end = if (cp == 0xAD) false else self.place.takes(rules, cp, data[next..]);
+            if (it.start == null) {
+                // (A space of this text says itself whether a line may end at it.)
+                if (may_end and !space_before) self.meets(false) else if (goes_on) self.goesOn();
+                self.joins(&it, cp);
+                it.start = i;
+            } else if (may_end and wrap) {
+                try self.wordEnds(&it, i, true);
+                self.joins(&it, cp);
+                it.start = i;
             }
+            it.word.add(face, cp);
+            if (whole and face.letters[first] != 0) it.behind = .alphanumeric;
+            i = next;
         }
-        if (word_start) |s| try self.word(index, font, data, s, data.len, false);
+        if (it.start != null) try self.wordEnds(&it, data.len, false);
+        self.settle(&it, data);
+        if (it.word.before != 0) self.letter = .{ .cp = it.word.before, .piece = it.ended, .face = face, .size = font.size };
+        if (it.stands) {
+            self.last = it.ended;
+            self.around = box.parent;
+        }
     }
 
-    /// What is from `from` to `to` in the text `data` of box `index`.
-    fn word(self: *Collector, index: Index, font: Font, data: []const u8, from: usize, to: usize, break_after: bool) Allocator.Error!void {
-        if (from == to) return;
-        self.meets(false);
-        try self.emit(.{ .kind = .word, .box = index, .width = font.width(data[from..to]), .break_after = break_after, .from = @intCast(from), .len = @intCast(to - from) });
-        self.stands(self.ctx.tree.get(index).parent);
+    /// (`ArrayList.append` calls for room each time, and a text has a piece for every three letters.)
+    inline fn append(self: *Collector, piece: Piece) Allocator.Error!void {
+        if (self.pieces.items.len == self.pieces.capacity) try self.pieces.ensureUnusedCapacity(self.allocator, 1);
+        self.pieces.appendAssumeCapacity(piece);
+    }
+
+    /// The letter `cp` begins a piece: what the face has between the one before and it is in the width of the piece before.
+    inline fn joins(self: *Collector, it: *Passage, cp: u21) void {
+        const units = it.font.face.kerning.between(it.word.before, cp);
+        if (units != 0) self.pieces.items[it.ended].width += @as(f64, @floatFromInt(units)) * it.font.size / text_metrics.units_per_em;
+        it.word.before = 0;
+    }
+
+    /// The last piece is a word or a space of `it`, which ends with the letter `last`; 0 for none.
+    inline fn stood(self: *Collector, it: *Passage, last: u21) void {
+        it.word.before = last;
+        it.ended = self.pieces.items.len - 1;
+        it.stands = true;
+        if (last == 0) self.letter = null;
+    }
+
+    /// The word that `it` has begun ends before `to`.
+    inline fn wordEnds(self: *Collector, it: *Passage, to: usize, break_after: bool) Allocator.Error!void {
+        const from = it.start.?;
+        try self.append(.{ .kind = .word, .box = it.index, .width = it.word.width(it.font), .break_after = break_after, .from = @intCast(from), .len = @intCast(to - from) });
+        it.start = null;
+        it.ended = self.pieces.items.len - 1;
+        it.stands = true;
+        it.word = .{ .before = it.word.before };
         self.after_space = false;
+    }
+
+    /// `place` is told of what is before the letter that comes behind `data`.
+    inline fn settle(self: *Collector, it: *Passage, data: []const u8) void {
+        switch (it.behind) {
+            .told => {},
+            .space => self.place = .space,
+            .alphanumeric => self.place = .alphanumeric(data[data.len - 1]),
+        }
+        it.behind = .told;
     }
 
     /// CSS Text 3 5.5, `overflow-wrap` other than `normal`: "an otherwise
@@ -347,7 +475,7 @@ const Collector = struct {
                 if (p.break_after) break;
             }
             end = @min(end + 1, old.len);
-            if (run > room + 0.001) {
+            if (run > room + grain) {
                 try fresh.appendSlice(self.allocator, old[kept..start]);
                 for (old[start..end]) |p| try self.appendLetters(&fresh, &letters, p);
                 kept = end;
@@ -377,13 +505,17 @@ const Collector = struct {
         if (piece.kind != .word or style.overflow_wrap == .normal or style.text_wrap_mode != .wrap) return out.append(self.allocator, piece);
         const font = Font.of(style);
         var rest = try letters.of(self.ctx, self.allocator, &piece);
+        // The last one has what stands between it and what comes after the word.
+        var width = piece.width;
         while (rest.len > 0) {
             const len = text_metrics.letterLength(rest);
-            try out.append(self.allocator, .{ .kind = .word, .box = piece.box, .width = font.width(rest[0..len]), .splits = true, .from = piece.from + piece.len - @as(u32, @intCast(rest.len)), .len = @intCast(len) });
+            const own = if (len == rest.len) width else font.width(rest[0..len]) + font.between(text_metrics.ends(rest[0..len])[0], text_metrics.ends(rest[len..])[0]);
+            width -= own;
+            try out.append(self.allocator, .{ .kind = .word, .box = piece.box, .width = own, .splits = true, .from = piece.from + piece.len - @as(u32, @intCast(rest.len)), .len = @intCast(len) });
             rest = rest[len..];
         }
         const last = &out.items[out.items.len - 1];
-        last.splits = false;
+        last.splits = piece.splits;
         last.break_after = piece.break_after;
     }
 };
@@ -396,8 +528,22 @@ fn breaksAnywhere(style: *const LayoutStyle) bool {
     return style.overflow_wrap == .anywhere and style.text_wrap_mode == .wrap;
 }
 
-fn isIdeographic(cp: u21) bool {
-    return (cp >= 0x2E80 and cp <= 0x9FFF) or (cp >= 0xAC00 and cp <= 0xD7A3) or (cp >= 0xF900 and cp <= 0xFAFF) or (cp >= 0xFF00 and cp <= 0xFF60) or (cp >= 0x20000 and cp <= 0x3FFFD);
+/// Where the text of `style` has a line end (CSS Text 3 5.1, 5.2).
+fn rulesOf(style: *const LayoutStyle) line_breaks.Rules {
+    return .{
+        .words = switch (style.word_break) {
+            .normal, .break_word => .normal,
+            .break_all => .break_all,
+            .keep_all => .keep_all,
+        },
+        .strictness = switch (style.line_break) {
+            .auto, .strict => .strict,
+            .normal => .normal,
+            .loose => .loose,
+            .anywhere => .anywhere,
+        },
+        .ideographic = style.line_break_ideographic,
+    };
 }
 
 const Line = struct {
@@ -807,7 +953,7 @@ const Breaker = struct {
                             // goes with it.
                             if (in_word) if (last_break) |at| {
                                 const beside = if (fits) width else 0;
-                                if (x + beside + restOfWord(pieces, i) > band_right + 0.001) {
+                                if (x + beside + restOfWord(pieces, i) > band_right + grain) {
                                     end = at + 1;
                                     break;
                                 }
@@ -831,12 +977,12 @@ const Breaker = struct {
                             // in the same line on the other side of the float."
                             if (!has_content and !stays and self.wraps and band_right - band_left < self.width - 0.001) {
                                 const word = x + p.width + if (p.break_after) 0 else restOfWord(pieces, i);
-                                if (word > band_right + 0.001) if (self.below(y)) |lower| {
+                                if (word > band_right + grain) if (self.below(y)) |lower| {
                                     y = lower;
                                     continue :line;
                                 };
                             }
-                            if (has_content and x + p.width > band_right + 0.001) if (last_break orelse last_split) |at| {
+                            if (has_content and x + p.width > band_right + grain) if (last_break orelse last_split) |at| {
                                 end = at + 1;
                                 break;
                             };
@@ -1331,7 +1477,16 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
     // counts for nothing here (CSS Text 3 8.1).
     var indent = indentOf(collector.ctx.tree, index, 0);
     var letters: Collector.Letters = .{};
+    // The last thing on the line is a letter that a line may end behind.
+    var taken_apart = false;
     for (collector.pieces.items) |*p| {
+        if (taken_apart and p.kind != .close) {
+            if (p.kind != .space) {
+                out.min = @max(out.min, run);
+                run = 0;
+            }
+            taken_apart = false;
+        }
         switch (p.kind) {
             .forced_break, .block => {
                 indent = 0;
@@ -1368,18 +1523,22 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                 line += indent + p.width;
                 run += indent;
                 indent = 0;
-                if (p.kind == .word and breaksAnywhere(collector.ctx.tree.get(p.box).style)) {
-                    // Each of its letters may end a line.
-                    const text = try letters.of(collector.ctx, collector.allocator, p);
-                    const font = Font.of(collector.ctx.tree.get(p.box).style);
-                    var at: usize = 0;
-                    while (at < text.len) {
-                        const len = text_metrics.letterLength(text[at..]);
-                        if (at > 0) run = 0;
-                        run += font.width(text[at..][0..len]);
-                        out.min = @max(out.min, run);
-                        at += len;
-                    }
+                if (p.kind == .word) {
+                    const style = collector.ctx.tree.get(p.box).style;
+                    if (breaksAnywhere(style)) {
+                        // Each of its letters may end a line.
+                        const text = try letters.of(collector.ctx, collector.allocator, p);
+                        const font = Font.of(style);
+                        var at: usize = 0;
+                        while (at < text.len) {
+                            const len = text_metrics.letterLength(text[at..]);
+                            if (at > 0) run = 0;
+                            run += font.width(text[at..][0..len]);
+                            out.min = @max(out.min, run);
+                            at += len;
+                        }
+                    } else run += p.width;
+                    taken_apart = p.splits and style.overflow_wrap == .anywhere;
                 } else run += if (p.kind == .atomic) p.x else p.width;
                 if (p.kind == .word or p.kind == .atomic) {
                     at_line_start = false;
@@ -1448,7 +1607,7 @@ noinline fn flattenEnd(collector: *Collector, child: Index, parent: Index) Alloc
 noinline fn flattenMeasured(collector: *Collector, child: Index, parent: Index, outer: block.Intrinsic) Allocator.Error!void {
     const c = collector.ctx.tree.get(child);
     const kind: PieceKind = if (c.out_of_flow.isFloat()) .out_of_flow else if (c.kind == .atomic_inline) .atomic else .block;
-    if (kind == .atomic) collector.meets(true);
+    if (kind == .atomic and collector.place.takesObject()) collector.meets(true);
     try collector.emit(.{ .kind = kind, .box = child, .width = outer.max, .x = outer.min });
     switch (kind) {
         .atomic => {
@@ -1484,12 +1643,12 @@ test "a line that looks for room passes each edge of a float once: its steps are
         for (0..8) |_| {
             // A word as wide as the room somewhere, or within a hair of it, or wider than all.
             const room_left, const room_right = breaker.band(length(random, 120));
-            const word = room_right - room_left + ([_]f64{ -0.0015, -0.001, -0.0005, 0, 0.0005, 0.001, 0.0015, 60 })[random.uintLessThan(usize, 8)];
+            const word = room_right - room_left + ([_]f64{ -1.5 * grain, -grain, -0.5 * grain, 0, 0.5 * grain, grain, 1.5 * grain, 60 })[random.uintLessThan(usize, 8)];
             var y = length(random, 60);
             var steps: usize = 0;
             while (true) {
                 const from, const to = breaker.band(y);
-                if (from + word <= to + 0.001) break;
+                if (from + word <= to + grain) break;
                 const lower = breaker.below(y) orelse break;
                 try testing.expect(lower > y);
                 y = lower;

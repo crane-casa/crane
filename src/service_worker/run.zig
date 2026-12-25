@@ -63,6 +63,9 @@ pub const FetchClient = struct {
     /// step 4) - a registration a frame under a cross-site ancestor makes
     /// fetches its script cross-site.
     has_cross_site_ancestor: bool,
+    /// What it may reach of the local network, by value
+    /// (dom.local_network).
+    reach: fetch.network.address_space.Reach,
 
     /// In `memory` - its manager's, the job thread's, which frees it once
     /// the job is done: the client's Browser may have ended by then (a
@@ -83,6 +86,7 @@ pub const FetchClient = struct {
             .network = client.network,
             .blob_url_store = client.blob_url_store,
             .has_cross_site_ancestor = client.has_cross_site_ancestor,
+            .reach = client.reach,
         };
         return self;
     }
@@ -194,6 +198,7 @@ const Fetcher = struct {
             .policy_container = if (client) |c| if (c.policy_container) |*p| p else null else null,
             .cookie_jar = if (client) |c| c.cookie_jar else null,
             .client_has_cross_site_ancestor = self.has_cross_site_ancestor,
+            .client_reach = if (client) |c| c.reach else .all,
             .network = if (client) |c| c.network else self.networkOfManager(),
             .blob_url_store = if (client) |c| c.blob_url_store else null,
             .network_partition_key = self.partition_key,
@@ -238,6 +243,8 @@ fn start(manager: *Manager, values: *const manager_mod.WorkerStart) anyerror!man
     const partition = html_core.web_storage.StorageKey.parse(values.storage_key);
     var thread_start: worker_host.ServiceWorkerStart = .{
         .source = values.source,
+        .source_type = values.source_type,
+        .script_is_new = values.script_is_new,
         .script_url = values.script_url,
         .worker_type = switch (values.worker_type) {
             .classic => .classic,
@@ -383,6 +390,7 @@ fn importScript(manager_ptr: *anyopaque, worker_id: u64, ctx: runtime.Context, u
                 // Its client's "has cross-site ancestor": the worker's own,
                 // its registration's storage key bit.
                 .client_has_cross_site_ancestor = client.request.has_cross_site_ancestor,
+                .client_reach = client.request.reach,
                 .network = client.request.network,
                 .blob_url_store = client.request.blob_url_store,
                 .network_partition_key = partition,
