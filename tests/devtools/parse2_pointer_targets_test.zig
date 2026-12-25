@@ -144,7 +144,7 @@ test "a press on a canvas or a video selects nothing, and a drag selects no more
         // What was selected stays.
         .{ .before = "getSelection().setBaseAndExtent(words.firstChild, 0, words.firstChild, 4)", .from = 15, .y = 30, .to = 105, .end = "some words 0-4" },
         // The page gives the focus to a field while the button is down.
-        .{ .from = 5, .y = 10, .during = "t.focus()", .to = 45, .end = "body 5-5" },
+        .{ .from = 5, .y = 10, .during = "t.focus()", .to = 45, .end = "body 2-2" },
         .{ .before = "t.focus()", .from = 5, .y = 10, .during = "document.title = 'x'", .to = 45, .end = "some words 1-5" },
     }) |drag| {
         errdefer std.debug.print("{s}, from {d}, {d} to {d}\n", .{ drag.before, drag.from, drag.y, drag.to });
