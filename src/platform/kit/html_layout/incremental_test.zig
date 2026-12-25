@@ -2528,6 +2528,36 @@ test "what left a size container for contents that are skipped has no box there:
     }
 }
 
+test "an element in a size container comes to pass its children on, and a report of what it holds is read before its own is, with what is around the container: its children have boxes (GitHub #1366)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const guest = try f.tree.element(body, "div", test_tree.contents());
+    _ = try f.tree.element(guest, "div", sized(test_tree.block(), null, 5));
+    const container = try f.tree.element(body, "div", sizeContainer(300));
+    const passes_on = try f.tree.element(container, "div", test_tree.none());
+    const hidden = try f.tree.element(passes_on, "div", test_tree.none());
+    const shown = try ofContainer(&f, passes_on, 50, test_tree.block());
+    try f.start();
+    try f.expectWhole();
+    // The guest's children were in the body's level: where it is now nothing has a box, so
+    // that is the last place that is known of them.
+    f.tree.remove(guest);
+    f.removed(body, guest);
+    try f.tree.insertBefore(hidden, guest, 0);
+    f.inserted(hidden, guest);
+    try f.expectWhole();
+    f.tree.at(passes_on).style = test_tree.contents();
+    f.restyled(passes_on);
+    f.tree.remove(guest);
+    f.removed(hidden, guest);
+    // (Another change of the body's level: neither is read alone.)
+    f.inserted(body, try f.tree.element(body, "div", sized(test_tree.block(), null, 5)));
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 150), (try f.rect(shown)).width);
+    try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
+}
+
 test "a details element that was display: contents elsewhere and is in a select now: what leaves it has the select's labels measured again (GitHub #1050)" {
     var f = try Fixture.init();
     defer f.deinit();
