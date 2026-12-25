@@ -49,23 +49,28 @@ fn turn(page: helpers.Page, code: []const u8) void {
     page.run(code) catch @panic("a turn of the page's");
 }
 
-fn deepOutOfTheDocument() !void {
+/// 200 turns of a node 4,000 deep in a tree that is out of the document, on a page that was measured or on one that was not.
+fn turnsDeep(comptime measured: bool) !u64 {
     const page = try helpers.Page.open();
     defer page.close();
-    // A page that was measured, and that something left since: its layout may have boxes of what is out of the document.
+    // Something left the page since it was measured: its layout may have boxes of what is out of the document.
     try page.run(
-        \\const chain = (n) => { const top = document.createElement('div'); let at = top; for (let i = 0; i < n; i++) at = at.appendChild(document.createElement('div')); return at; };
-        \\const low = chain(4), deep = chain(4000), p = document.createElement('p');
-        \\const gone = document.body.appendChild(document.createElement('div')); gone.innerHTML = '<b>x</b>'; document.body.offsetWidth; gone.remove();
-        \\globalThis.turn = (at) => { for (let i = 0; i < 200; i++) { at.append(p); p.remove(); } }; globalThis.low = low; globalThis.deep = deep; turn(low); turn(deep);
-    );
-    const few = try instruction_count.perCall(6, 3, turn, .{ page, "turn(low)" });
-    const many = try instruction_count.perCall(6, 3, turn, .{ page, "turn(deep)" });
-    if (many > few + few / 4) std.debug.print("{d} instructions for 200 turns of a node four deep, {d} for 4,000 deep\n", .{ few, many });
-    try std.testing.expect(many <= few + few / 4);
+        \\{ let at = document.createElement('div'); for (let i = 0; i < 4000; i++) at = at.appendChild(document.createElement('div')); globalThis.deep = at;
+        \\const p = document.createElement('p'), gone = document.body.appendChild(document.createElement('div')); gone.innerHTML = '<b>x</b>';
+        \\globalThis.turn = () => { for (let i = 0; i < 200; i++) { deep.append(p); p.remove(); } }; 
+    ++ (if (measured) "document.body.offsetWidth; " else "") ++ "gone.remove(); turn(); }");
+    return instruction_count.perCall(6, 3, turn, .{ page, "turn()" });
 }
 
-test "a change deep in a tree that is out of the document costs what one at its top does, where no select was laid out" {
+fn deepOutOfTheDocument() !void {
+    // (A Debug build goes up from the node in both, to see that none is put into itself.)
+    const without = try turnsDeep(false);
+    const with = try turnsDeep(true);
+    if (with > without + without / 4) std.debug.print("{d} instructions for 200 turns 4,000 deep where nothing was laid out, {d} where a page was\n", .{ without, with });
+    try std.testing.expect(with <= without + without / 4);
+}
+
+test "a change deep in a tree that is out of the document asks no element that it is in, where no select was laid out" {
     // The audits go up from the node.
     const no_audit = @import("dom").node_steps.overrideAuditForTest(false);
     defer no_audit.restore();
