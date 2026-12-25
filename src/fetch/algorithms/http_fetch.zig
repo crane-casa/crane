@@ -2517,6 +2517,7 @@ fn withoutFragment(url: []const u8) []const u8 {
 ///
 /// Spec: https://fetch.spec.whatwg.org/#cors-preflight-fetch-0
 pub fn corsPreflightFetchStart(allocator: Allocator, request: *InternalRequest) HttpFetchError!NetworkRequest {
+    if (request.network) |context| request.preflight_clearings = context.preflight_cache.clearings.load(.acquire);
     return buildPreflightRequest(allocator, request) catch HttpFetchError.OutOfMemory;
 }
 
@@ -2725,8 +2726,9 @@ fn preflightAllows(allocator: Allocator, request: *InternalRequest, network_resp
         if (!header_names.containsIgnoreCase(name) and (include or !header_names.containsExact("*"))) return false;
     }
 
-    // 8-15. Cache the permissions, each with its own monotonic expiry.
-    if (request.network) |context| if (request.network_partition_key) |partition| {
+    // 8-15. Cache the permissions, each with its own monotonic expiry - but
+    // those that were asked for before the cache was cleared (GitHub #1214).
+    if (request.network) |context| if (request.network_partition_key) |partition| if (context.preflight_cache.clearings.load(.acquire) == request.preflight_clearings) {
         const origin = try request.serializeOrigin(allocator);
         defer allocator.free(origin);
         const age_value = try response.header_list.get(allocator, "Access-Control-Max-Age");

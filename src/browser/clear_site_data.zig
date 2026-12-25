@@ -109,7 +109,7 @@ pub const ProfileBrowsers = struct {
 fn clearProfile(context: *anyopaque, site: Site, types: Types) void {
     const profile_scope: *runtime.BrowserScope = @ptrCast(@alignCast(context));
     logClear(site, types);
-    if (types.cache) clearCache(profile_scope, site.origin);
+    if (types.cache) clearCaches(profile_scope, site);
     const key = storageKeyOf(site) orelse return;
     if (!types.storage) return;
     clearShared(profile_scope, key);
@@ -129,7 +129,7 @@ fn clearProfile(context: *anyopaque, site: Site, types: Types) void {
 fn clear(context: *anyopaque, site: Site, types: Types) void {
     const scope: *runtime.BrowserScope = @ptrCast(@alignCast(context));
     logClear(site, types);
-    if (types.cache) clearCache(scope, site.origin);
+    if (types.cache) clearCaches(scope, site);
     const key = storageKeyOf(site) orelse return;
     if (!types.storage) return;
     clearShared(scope, key);
@@ -226,7 +226,7 @@ const WindowTask = struct {
 
 /// 4.2.3 "clear cache for origin", in the HTTP cache of `scope`'s network
 /// context (a Profile's when `scope` is one).
-fn clearCache(scope: *runtime.BrowserScope, origin: []const u8) void {
+fn clearCaches(scope: *runtime.BrowserScope, site: Site) void {
     // 4.2.3 "clear cache for origin": the spec removes every network
     // cache entry whose target URI's host is the origin's host - any
     // scheme or port. Chrome and Safari clear the exact origin instead:
@@ -237,10 +237,13 @@ fn clearCache(scope: *runtime.BrowserScope, origin: []const u8) void {
     // response URL's (NetworkResourceLoader.cpp). Golden rule 2: the two
     // shipping browsers agree, no newer spec text - the exact origin, in
     // every partition of the Browser's HTTP cache.
-    // TODO(Clear-Site-Data cache): the CORS-preflight cache's entries
-    // (NetworkContext.preflight_cache) and any script or module cache
-    // keyed by the origin.
-    if (scope.existing(fetch.network.NetworkContext)) |network| {
-        if (network.http_cache) |http_cache| http_cache.clearOrigin(origin);
-    }
+    //
+    // "If a user agent implements caches beyond a pure network cache, it MUST
+    // remove all entries from those caches which match origin": the
+    // permissions that preflights gave (PreflightCache.clearOrigin says whose
+    // and what the browsers do; GitHub #1214).
+    //
+    // TODO(Clear-Site-Data cache): a page of the origin that is kept for
+    // going back to (session history's), which Chrome clears too.
+    if (scope.existing(fetch.network.NetworkContext)) |network| network.clearCachesOf(site.origin, site.writer);
 }

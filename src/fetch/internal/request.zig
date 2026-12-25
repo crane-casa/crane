@@ -835,6 +835,10 @@ pub const InternalRequest = struct {
 
     /// Use CORS preflight flag
     use_cors_preflight: bool = false,
+    /// How often the preflights' cache had been cleared when this request's
+    /// preflight was sent (PreflightCache.clearings): what its answer permits
+    /// is remembered only if nothing was cleared since (GitHub #1214).
+    preflight_clearings: u32 = 0,
 
     /// Credentials mode
     credentials_mode: CredentialsMode = .same_origin,
