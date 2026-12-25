@@ -134,7 +134,7 @@ pub const Before = struct {
             // LB10.
             unit = .{ .class = .al, .letter = true };
         }
-        const may = self.unit.class != .start and if (rules.strictness == .anywhere) self.ends(unit) else self.mayEnd(own, rules, unit, cp, rest);
+        const may = self.unit.class != .start and if (rules.strictness == .anywhere) self.ends(unit, cp) else self.mayEnd(own, rules, unit, cp, rest);
         // (By itself: a field that is written here is one that `contextOf` reads.)
         const context = self.contextOf(unit);
         self.* = .{ .unit = unit, .cp = cp, .joined = joiner, .context = context };
@@ -166,18 +166,24 @@ pub const Before = struct {
     /// line has room for may be taken apart between the two.
     pub fn parts(self: *const Before, cp: u21) bool {
         const next = classes.of(cp);
-        return self.unit.class != .start and next.class != .cm and next.class != .zwj and self.ends(next);
+        return self.unit.class != .start and next.class != .cm and next.class != .zwj and self.ends(next, cp);
     }
 
     /// `line-break: anywhere`: "a soft wrap opportunity around every typographic character unit", which is what is one character for a reader
     /// (UAX #29's clusters: a syllable of Korean letters, a flag, an emoji of several).
-    fn ends(self: *const Before, next: Unit) bool {
+    fn ends(self: *const Before, next: Unit, cp: u21) bool {
         const a = self.unit.class;
         const b = next.class;
         if (a == .cr and b == .lf) return false;
-        // (GB11: a joiner makes one emoji of two. Behind a letter, or before one, it says how those look.)
-        if (self.joined and !self.unit.letter and !next.letter and in(b, &.{ .id, .eb, .em, .al })) return false;
+        // (GB11: a joiner makes one emoji of two pictures. Behind a letter, or before one, it says how those look.)
+        if (self.joined and isPicture(self.cp) and isPicture(cp)) return false;
         return !(syllable(a, b) or a == .ri and b == .ri and self.context.odd or b == .em and (a == .eb or a == .pl));
+    }
+
+    /// Whether `cp` is among the characters that an emoji is made of (Unicode's Extended_Pictographic, and the skin tones): the arrows, the signs and
+    /// the pictures. (The few that it has before those, as the copyright sign, are in no emoji of several.)
+    fn isPicture(cp: u21) bool {
+        return (cp >= 0x2190 and cp < 0x2C00) or (cp >= 0x1F000 and cp < 0x20000);
     }
 
     fn mayEnd(self: *const Before, comptime own: bool, rules: Rules, next: Unit, cp: u21, rest: []const u8) bool {
