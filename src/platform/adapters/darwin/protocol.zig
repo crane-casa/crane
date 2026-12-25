@@ -52,6 +52,7 @@ const crypto = @import("kit_crypto");
 const browser_state = @import("kit_browser_state");
 const memory_clipboard = @import("kit_memory_clipboard");
 const memory_pressure = @import("memory_pressure.zig");
+const thread_locals = @import("thread_locals.zig");
 
 /// CoreText (fonts.zig, decision 20), unless font_decoding is compiled out
 /// - or this platform is built for another OS, as the conformance test
@@ -262,9 +263,14 @@ pub const protocol = struct {
     pub const destroyDeflateDecoder = if (bundled_zlib) inflate.zlib_inflate.destroyDeflateDecoder else headless.destroyDeflateDecoder;
     pub const createBrowserPlatform = State.create;
     pub const destroyBrowserPlatform = State.destroy;
-    pub const initializeBeforeThreadCreation = posix.initializeBeforeThreadCreation;
+    /// kit/posix's, and the one thread-local that puts the program's others in their places (thread_locals.zig): every program comes here.
+    pub fn initializeBeforeThreadCreation() void {
+        thread_locals.keep();
+        posix.initializeBeforeThreadCreation();
+    }
     pub const initializePlatform = posix.initializePlatform;
     pub const deinitializePlatform = posix.deinitializePlatform;
+    pub const endProcess = posix.endProcess;
     pub const defaultDataDirectory = posix.defaultDataDirectory;
     pub const defaultLogDirectory = posix.defaultLogDirectory;
     pub const defaultConfigDirectory = posix.defaultConfigDirectory;
@@ -375,6 +381,8 @@ pub const protocol = struct {
     pub const contentBox = layout_ops.contentBox;
     pub const usedBox = layout_ops.usedBox;
     pub const clipAround = layout_ops.clipAround;
+    pub const textPlace = layout_ops.textPlace;
+    pub const textRects = layout_ops.textRects;
     pub const clientRects = layout_ops.clientRects;
     pub const scrollPosition = layout_ops.scrollPosition;
     pub const setScrollPosition = layout_ops.setScrollPosition;

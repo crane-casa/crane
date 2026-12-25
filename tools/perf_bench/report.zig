@@ -107,6 +107,10 @@ pub const Cell = struct {
     /// Each of its runs was a task of its own, with the page's event loop
     /// emptied before both marks (journal `own_tasks`).
     own_tasks: bool = false,
+    /// What its page was made of, and the run's settings (journal `inputs`,
+    /// `settings`): of the run whose page was served the most.
+    inputs: ?[]const journal.Input = null,
+    settings: ?[]const u8 = null,
     /// Median over runs of the footprint at the end (bytes).
     footprint: ?u64 = null,
     /// ... once the workload was over and the page idle (steady), when read.
@@ -526,6 +530,10 @@ fn summarise(arena: Allocator, c: *Cell, runs: []const journal.Record) !void {
             c.warmup_min_ms = wu.min_ms;
         }
         if (r.own_tasks orelse false) c.own_tasks = true;
+        if (r.inputs) |inputs| if (c.inputs == null or inputs.len > c.inputs.?.len) {
+            c.inputs = inputs;
+            c.settings = r.settings;
+        };
         if (r.memory) |m| {
             try foot.append(arena, m.footprint_end);
             if (m.footprint_settled) |v| try settled.append(arena, v);
@@ -1996,6 +2004,21 @@ pub fn ownTasksFrom(m: *const Model) ?u32 {
     for (m.rounds) |r| {
         if (!hasEngine(m, r, .crane)) continue;
         for (m.cells) |c| if (c.round == r and c.engine == .crane and c.own_tasks) return if (before) r else null;
+        before = true;
+    }
+    return null;
+}
+
+/// The round from which Crane's release (`crane`) is built with a count of how
+/// often each block of its code runs (its modes' `journal.counted_profile`,
+/// GitHub #790). That round's step is the build's, and no change's that landed
+/// since the round before. Null where no round has it, or no earlier one of
+/// Crane's to change from.
+pub fn countedFrom(m: *const Model) ?u32 {
+    var before = false;
+    for (m.rounds) |r| {
+        if (!hasEngine(m, r, .crane)) continue;
+        for (m.cells) |c| if (c.round == r and c.engine == .crane and journal.hasCountedProfile(c.engine_info.optimize orelse "")) return if (before) r else null;
         before = true;
     }
     return null;

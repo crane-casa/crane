@@ -153,11 +153,22 @@ pub const Flags = packed struct(u16) {
 /// per style holding it (ComputedStyle.held).
 pub const Group = struct {
     refs: u32,
-    len: u16,
+    /// In one word with `refs`, so that the header stays three of them.
+    about: packed struct(u32) {
+        len: u8,
+        /// A number that no other group had, for what remembers one longer than it
+        /// holds it, as its address is given out again (dom/style/
+        /// matched_properties_cache.zig `traceOf`). 0 until it was asked for.
+        number: u24 = 0,
+    },
     allocator: Allocator,
 
     const header = std.mem.alignForward(usize, @sizeOf(Group), @alignOf(Value));
     const alignment: std.mem.Alignment = .of(Group);
+
+    comptime {
+        if (@sizeOf(usize) == 8 and header != 24) @compileError("a group's header is not three words");
+    }
 
     fn bytes(len: usize) usize {
         return header + len * @sizeOf(Value);
@@ -168,7 +179,7 @@ pub const Group = struct {
     fn copy(allocator: Allocator, from: []const Value) Allocator.Error!*Group {
         const memory = allocator.rawAlloc(bytes(from.len), alignment, @returnAddress()) orelse return error.OutOfMemory;
         const self: *Group = @ptrCast(@alignCast(memory));
-        self.* = .{ .refs = 1, .len = @intCast(from.len), .allocator = allocator };
+        self.* = .{ .refs = 1, .about = .{ .len = @intCast(from.len) }, .allocator = allocator };
         const slots = self.values();
         @memcpy(slots[0..from.len], from);
         for (slots[0..from.len]) |v| retainValue(v);
@@ -188,9 +199,9 @@ pub const Group = struct {
         self.refs -= 1;
         if (self.refs != 0) return;
         const slots = self.values();
-        for (slots[0..self.len]) |v| releaseValue(v);
+        for (slots[0..self.about.len]) |v| releaseValue(v);
         const memory: [*]u8 = @ptrCast(self);
-        owned_room.giveBack(self.allocator, memory[0..bytes(self.len)], alignment);
+        owned_room.giveBack(self.allocator, memory[0..bytes(self.about.len)], alignment);
     }
 };
 

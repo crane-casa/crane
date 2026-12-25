@@ -34,15 +34,25 @@ pub const Sink = struct {
     onMark: *const fn (ctx: *anyopaque, body: []const u8) void,
 };
 
+/// Who hears of each file that a page is served, just before it is sent: the
+/// runner, whose rows say what their page was made of (`journal.Input`).
+pub const Listener = struct {
+    ctx: *anyopaque,
+    onServed: *const fn (ctx: *anyopaque, file: []const u8) void,
+};
+
 pub const Options = struct {
     root: []const u8,
     /// 0: the kernel picks.
     port: u16 = 0,
     sink: ?Sink = null,
+    listener: ?Listener = null,
 };
 
-/// The largest body /__perf/bytes serves, and the largest mark accepted.
+/// The largest body /__perf/bytes serves, the largest file, and the largest
+/// mark accepted.
 pub const max_bytes = 64 * 1024 * 1024;
+pub const max_file = 64 * 1024 * 1024;
 pub const max_mark = 4 * 1024 * 1024;
 
 pub const Server = struct {
@@ -51,6 +61,7 @@ pub const Server = struct {
     root: Io.Dir,
     listener: Io.net.Server,
     sink: ?Sink,
+    heard: ?Listener,
     thread: ?std.Thread = null,
     stopping: std.atomic.Value(bool) = .init(false),
     active: std.atomic.Value(u32) = .init(0),
@@ -68,6 +79,7 @@ pub const Server = struct {
             .root = root,
             .listener = try address.listen(io, .{ .reuse_address = true }),
             .sink = options.sink,
+            .heard = options.listener,
         };
         errdefer self.listener.deinit(io);
         self.thread = try std.Thread.spawn(.{}, acceptLoop, .{self});
@@ -203,8 +215,9 @@ pub const Server = struct {
         const rel = safeRelative(path) orelse return respondStatus(request, .not_found);
         const file_path = if (rel.len == 0 or rel[rel.len - 1] == '/') try std.fmt.allocPrint(self.gpa, "{s}index.html", .{rel}) else try self.gpa.dupe(u8, rel);
         defer self.gpa.free(file_path);
-        const bytes = self.root.readFileAlloc(self.io, file_path, self.gpa, .limited(64 * 1024 * 1024)) catch return respondStatus(request, .not_found);
+        const bytes = self.root.readFileAlloc(self.io, file_path, self.gpa, .limited(max_file)) catch return respondStatus(request, .not_found);
         defer self.gpa.free(bytes);
+        if (self.heard) |l| l.onServed(l.ctx, file_path);
         // A precompressed file: its type is the name's without the coding's
         // extension, and the coding is sent for the engine to undo.
         const coding = contentEncoding(file_path);
@@ -401,6 +414,33 @@ test "the server: a file, isolation headers, loopback bytes, a mark, a 404" {
     const missing = try fetchRaw(testing.allocator, server.port(), "GET /../secret HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
     defer testing.allocator.free(missing);
     try testing.expect(std.mem.startsWith(u8, missing, "HTTP/1.1 404 Not Found\r\n"));
+}
+
+const TestListener = struct {
+    files: std.ArrayList(u8) = .empty,
+    fn onServed(ctx: *anyopaque, file: []const u8) void {
+        const self: *TestListener = @ptrCast(@alignCast(ctx));
+        self.files.print(testing.allocator, "{s};", .{file}) catch {};
+    }
+};
+
+test "the listener hears of each file that a page is served, and of nothing else" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "load");
+    for ([_][]const u8{ "page.html", "load/site.css", "load/index.html" }) |f| try tmp.dir.writeFile(testing.io, .{ .sub_path = f, .data = "x" });
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+    var listener: TestListener = .{};
+    defer listener.files.deinit(testing.allocator);
+    const server = try Server.start(testing.allocator, testing.io, .{ .root = root, .listener = .{ .ctx = &listener, .onServed = TestListener.onServed } });
+    defer server.stop();
+    for ([_][]const u8{ "/page.html?perf=t.0", "/load/site.css", "/gone.js", "/__perf/bytes?n=10", "/favicon.ico", "/load/", "/page.html" }) |path| {
+        const request = try std.fmt.allocPrint(testing.allocator, "GET {s} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", .{path});
+        defer testing.allocator.free(request);
+        testing.allocator.free(try fetchRaw(testing.allocator, server.port(), request));
+    }
+    try testing.expectEqualStrings("page.html;load/site.css;load/index.html;page.html;", listener.files.items);
 }
 
 test "a .gz or .br file is sent as stored, with its coding and its own type" {

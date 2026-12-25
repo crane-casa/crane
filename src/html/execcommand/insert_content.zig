@@ -55,7 +55,7 @@ fn insertHtmlSteps(edit: *Edit, value: []const u8) anyerror!bool {
     // Chrome and Safari agree on every row this keeps: "", the script and
     // style rows, "plaintext"). No spec covers it: the Editing draft
     // predates plaintext-only's insertHTML.
-    if (try hostIsPlaintextOnly(edit)) try replaceWithText(edit, fragment, start.node);
+    if (try common.hostIsPlaintextOnly(edit)) try replaceWithText(edit, fragment, start.node);
     // Steps 5-6: "Let last child be the lastChild of frag. If last child is
     // null, return true."
     const last_child = (try common.lastChild(fragment)) orelse return true;
@@ -116,7 +116,7 @@ fn insertHtmlSteps(edit: *Edit, value: []const u8) anyerror!bool {
     // re-applies their style to the block's contents (editing/run/
     // inserthtml.html's "<font color=blue>foo[]bar</font>" + "<p>abc" rows,
     // which Crane passes). A plaintext-only host takes text and no split.
-    const phrasing = !try hostIsPlaintextOnly(edit) and try isPhrasingFragment(fragment);
+    const phrasing = !try common.hostIsPlaintextOnly(edit) and try isPhrasingFragment(fragment);
     if (phrasing) try avoidStyledInlineAncestors(edit);
     // Step 9: "Call insertNode(frag) on the active range."
     const range = (try edit.activeRange()) orelse return true;
@@ -423,22 +423,6 @@ fn isHtmlDocument(document: *Instance) bool {
     var content_type = interfaces.Document.get_contentType(document) catch return true;
     defer content_type.deinit(document.ctx.allocator);
     return std.mem.eql(u8, content_type.asSlice(), "text/html");
-}
-
-fn hostIsPlaintextOnly(edit: *Edit) !bool {
-    // In design mode the whole document is rich text: a plaintext-only
-    // element inside still takes the HTML (editing/plaintext-only/
-    // plaintext-only-in-designMode.html "should not suppress style of
-    // inserting HTML": Chrome 156, Firefox 158 and Safari 27 pass).
-    var mode = try interfaces.Document.get_designMode(edit.document);
-    defer mode.deinit(edit.document.ctx.allocator);
-    if (std.mem.eql(u8, mode.asSlice(), "on")) return false;
-    const start = (try edit.rangeStart()) orelse return false;
-    const host = (try common.editingHostOf(start.node)) orelse return false;
-    if (!try common.isHtmlElement(host)) return false;
-    var state = try interfaces.HTMLElement.get_contentEditable(host);
-    defer state.deinit(host.ctx.allocator);
-    return std.mem.eql(u8, state.asSlice(), "plaintext-only");
 }
 
 const skipped_names = [_][]const u8{ "script", "style", "noscript", "noframes", "template", "title", "head", "meta", "link" };

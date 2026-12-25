@@ -190,6 +190,8 @@ pub const Server = struct {
     /// on them (`endPages`): a shutdown. Any thread sets it; the devtools
     /// thread reads it wherever it is about to wait on a renderer of its own.
     ending_pages: std.atomic.Value(bool) = .init(false),
+    /// The process ends behind the server (`endsWithProcess`).
+    leaves: std.atomic.Value(bool) = .init(false),
     /// How many waits for a connection the acceptor began (its test's
     /// measure: an idle server begins one).
     accept_waits: std.atomic.Value(u32) = .init(0),
@@ -414,11 +416,25 @@ pub const Server = struct {
         _ = self.postTask(EndPagesTask, .{});
     }
 
+    /// Any thread, right before `endPages`: the process ends behind this
+    /// server's `stop`, so every Browser it made is left as it stands
+    /// (BrowserHost.endsWithProcess), and what their Profiles keep is written.
+    /// For a program's own end (tools/crane.zig, GitHub #1106).
+    pub fn endsWithProcess(self: *Server) void {
+        self.leaves.store(true, .release);
+    }
+
+    /// The end of the pages of `context`, a Browser that the server made.
+    fn endPagesOf(self: *Server, context: *targets.Context) void {
+        if (self.leaves.load(.acquire)) context.host.endsWithProcess();
+        context.host.endPages();
+    }
+
     /// The devtools thread: `endPages`'s kills, of every renderer the server
     /// made that is not disposed yet.
     fn endOwnedPages(self: *Server) void {
         for (self.contexts.items) |c| {
-            if (c.owned and !c.disposed) c.host.endPages();
+            if (c.owned and !c.disposed) self.endPagesOf(c);
         }
     }
 
@@ -426,7 +442,7 @@ pub const Server = struct {
     /// shutdown (`ending_pages`), a renderer the server made is killed first,
     /// so that the wait never waits on its page.
     fn endPagesIfEnding(self: *Server, context: *targets.Context) void {
-        if (context.owned and self.ending_pages.load(.acquire)) context.host.endPages();
+        if (context.owned and self.ending_pages.load(.acquire)) self.endPagesOf(context);
     }
 
     /// `stop`'s first check: no in-process link may be open.
@@ -984,7 +1000,7 @@ pub const Server = struct {
         if (context.proxy_bypass) |p| self.allocator.free(p);
         // The server's reference to a Profile it made: its renderers hold
         // their own while their Browsers run.
-        if (context.profile_owned) context.profile.?.release();
+        if (context.profile_owned) if (self.leaves.load(.acquire) and self.ending_pages.load(.acquire)) context.profile.?.leave() else context.profile.?.release();
         self.allocator.destroy(context);
     }
 

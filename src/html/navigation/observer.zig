@@ -229,7 +229,7 @@ pub const Event = union(enum) {
     /// A document's load fired (HTML "the end" step 9).
     load: struct { document: DocumentRef },
     /// The document's network has been almost quiet - no more than two of
-    /// its fetches in flight - for 500 ms (idleness.zig, Blink's
+    /// its fetches in flight, its icon's aside - for 500 ms (idleness.zig, Blink's
     /// IdlenessDetector: LocalFrame::NetworkBecameAlmostIdle; CDP
     /// lifecycleEvent networkAlmostIdle, Puppeteer's networkidle2). Once
     /// for the document's life; not for a document that no navigation's

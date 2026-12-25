@@ -85,11 +85,10 @@ pub const Options = struct {
     wrapper_trace_check: bool,
     /// `-Dv8-young-objects`: whether a platform object's wrapper goes without
     /// an anchor, a place in V8's pointer table and a handle until a
-    /// collection finds it alive (young_objects.zig), with the V8 whose
-    /// collections it was read from. Not given: no, not yet. A page that keeps
-    /// many objects has 32 bytes more for each that lives through a
-    /// collection: V8 gives the room of a weak handle back to nobody
-    /// (GitHub #1014).
+    /// collection finds it alive (young_objects.zig). Not given: yes. It
+    /// compiles for the V8 whose collections it was read from alone: whoever
+    /// moves the pin makes the default no, until it is read again. Off is also
+    /// for telling a fault of it from another's.
     young_objects: bool,
     /// `-Dv8-memory-pool-timeout-s`: how many seconds V8's page pool keeps a
     /// page a collection freed before the operating system gets it back; 0
@@ -220,8 +219,8 @@ pub fn declareOptions(b: *std.Build, target: std.Build.ResolvedTarget) Options {
         .young_objects = b.option(
             bool,
             "v8-young-objects",
-            "V8: give a platform object's wrapper its anchor and its handle when the first collection finds it alive, not when it is made (default: false; for the V8 this was read from: src/runtime/engines/v8/young_objects.zig)",
-        ) orelse false,
+            "V8: give a platform object's wrapper its anchor and its handle when the first collection finds it alive, not when it is made (default: true; it compiles only for the V8 that it was read from, src/runtime/engines/v8/young_objects.zig: whoever moves the pin makes this false until it is read again)",
+        ) orelse true,
         .memory_pool_timeout_s = b.option(
             u32,
             "v8-memory-pool-timeout-s",
@@ -629,7 +628,8 @@ fn addSource(b: *std.Build, module: *std.Build.Module, resolved: *const Resolved
 /// The wrapper as LLVM code, for the optimizer of the program `module` links
 /// (`request.code`): compiled exactly as into `module` - its target, mode and
 /// C sanitizer - with the compiler stopping before machine code. An object of
-/// one C++ file in Zig's full link-time mode is that code itself.
+/// one C++ file in Zig's full link-time mode is that code itself. Zig has the
+/// mode for ELF alone; for Mach-O clang is asked for the code.
 fn sourceAsCode(b: *std.Build, module: *std.Build.Module, resolved: *const Resolved, extra: []const []const u8) std.Build.LazyPath {
     const wrapper = b.addObject(.{
         .name = "v8_wrapper",
@@ -641,8 +641,9 @@ fn sourceAsCode(b: *std.Build, module: *std.Build.Module, resolved: *const Resol
             .strip = module.strip,
         }),
     });
-    wrapper.lto = .full;
-    addSourceTo(b, wrapper.root_module, resolved, wrapper_source, extra);
+    const elf = module.resolved_target.?.result.ofmt == .elf;
+    if (elf) wrapper.lto = .full;
+    addSourceTo(b, wrapper.root_module, resolved, wrapper_source, if (elf) extra else std.mem.concat(b.allocator, []const u8, &.{ extra, &.{"-emit-llvm"} }) catch @panic("OOM"));
     return wrapper.getEmittedBin();
 }
 

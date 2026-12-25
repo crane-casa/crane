@@ -2107,11 +2107,7 @@ pub fn httpNetworkFetchFinish(
     // the credentials flag being includeCredentials. Before the response is
     // handed on, by the request's Browser (clear_site_data.zig).
     if (httpNetworkFetchUsesCookies(request) and response.header_list.contains(clear_site_data.header_name)) {
-        if (request.network) |context| if (context.site_data) |clearer| {
-            clear_site_data.clearSiteDataForResponse(allocator, clearer, request.currentUrl(), &response.header_list) catch {
-                return HttpFetchError.OutOfMemory;
-            };
-        };
+        clear_site_data.clearSiteDataForResponse(allocator, request, &response.header_list) catch return HttpFetchError.OutOfMemory;
     }
 
     // Set body if present

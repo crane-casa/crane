@@ -138,8 +138,8 @@ fn conversions() !void {
         \\const line = (err, i) => /at (?:new )?(\w+)/.exec(err.stack.split('\n')[i])?.[1];
         \\wants([line(plain, 1), line(derived, 1), line(derived, 2)], 'caller,Mine,caller', 'the stack');
         \\wants([derived.name, derived.code, derived.more, derived instanceof Mine, Object.getPrototypeOf(derived) === Mine.prototype, derived.message], 'Mine,20,1,true,true,n', 'derived');
-        \\wants(Object.getOwnPropertyNames(plain), 'stack', 'its own properties');
-        \\const d = Object.getOwnPropertyDescriptor(plain, 'stack');
+        \\wants(Object.getOwnPropertyNames(plain), '', 'its own properties');
+        \\const d = Object.getOwnPropertyDescriptor(Error.prototype, 'stack');
         \\wants([d.enumerable, d.configurable], 'false,true', 'the property');
         \\plain.stack = 'set'; wants(plain.stack, 'set', 'written');
         \\// No limit, no lines.

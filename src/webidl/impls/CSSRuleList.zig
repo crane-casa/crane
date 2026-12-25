@@ -90,6 +90,9 @@ inline fn listed(state: *const State) error{AskGeneric}![]const *dom.style.Rule 
 
 /// `length`.
 pub fn direct_length(state: *const State) error{AskGeneric}!u32 {
+    const internal = Own.ofState(state) orelse return error.AskGeneric;
+    // (Of a text that several sheets have the rules are counted where they are.)
+    if (internal.of == .sheet) if (internal.of.sheet.record.?.same) |same| if (same.read.rules) |list| return @intCast(list.items.len);
     return @intCast((try listed(state)).len);
 }
 
@@ -111,7 +114,11 @@ pub fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const ru
 ///
 /// Spec: https://drafts.csswg.org/cssom-1/#dom-cssrulelist-length
 pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
-    return @intCast((try items(instance)).len);
+    const internal = Own.get(instance) orelse return 0;
+    return @intCast(switch (internal.of) {
+        .sheet => |*view| try view.record.?.ruleCount(instance),
+        .rule => (try items(instance)).len,
+    });
 }
 
 /// item(index), and the indexed getter: "the indexth CSSRule object in the

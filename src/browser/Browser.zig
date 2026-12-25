@@ -876,6 +876,57 @@ pub const Browser = struct {
         return browser;
     }
 
+    /// How long `leave` waits at most for what its pages want sent: time for
+    /// the address, the connection and the handshake of a far server. Chrome
+    /// gives such requests no time when it closes, or up to five seconds
+    /// where an administrator says so (its policy
+    /// FetchKeepaliveDurationSecondsOnShutdown): it closes when somebody
+    /// closes it, long after the page was read, and a run of crane's ends as
+    /// soon as the page is printed.
+    const send_limit_ms = 1000;
+
+    /// The Browser's end where its process ends right behind it: a program's
+    /// that printed its page, or was told to go (tools/crane.zig, GitHub
+    /// #1106). `deinit` takes every page apart first, object by object, which
+    /// is a tenth to a third of the instructions of a whole `--dump-dom` run,
+    /// and the system takes all of the memory back at once.
+    ///
+    /// Here only what is there after the process is seen to: what the pages
+    /// want sent whatever becomes of them has left (AgentFetches.sendKept) -
+    /// a beacon, a fetch with keepalive, a fetchLater(), which a page's end
+    /// sends - or `send_limit_ms` have gone by; the workers end, which may be
+    /// writing; what the stores have pending is written, with the Profile's
+    /// where this Browser is its last holder; whoever waits on another thread
+    /// for what it asked of the Browser is told that it is gone. As at `deinit`
+    /// no page hears of its end. Everything else stands as it is, and the
+    /// Browser runs nothing any more.
+    ///
+    /// The browsers end so: Chrome's renderer processes are terminated with
+    /// no destructor run (RenderProcessHostImpl::FastShutdownIfPossible), as
+    /// WebKit's web process leaves by itself when its UI process has gone
+    /// (AuxiliaryProcess, callExit), and Firefox leaves by _exit once its
+    /// profile is written (AppShutdown::DoImmediateExit).
+    pub fn leave(self: *Browser) void {
+        @import("dom").deferred_fetches.terminateAll(self.scope);
+        self.agent_host.fetches.sendKept(send_limit_ms);
+        if (self.scope.existing(@import("html").WorkerRegistry)) |registry| {
+            registry.terminateAll();
+            registry.joinAll();
+        }
+        self.failPendingEvaluations();
+        // As at `deinit`: this Browser's own writes, then its stores'.
+        @import("dom").storage_checkpoint.finish(self.scope);
+        @import("profile_stores.zig").flush(self.scope);
+        // What other threads asked is dropped, for which they may wait, and
+        // they ask nothing more: their tasks for the loop, and the messages of
+        // the pages' sessions, which wait beside it (BrowserHost.
+        // postSessionMessage; DevTools' thread ends its sessions by one).
+        if (self.event_loop) |event_loop| event_loop.leave();
+        if (self.scope.existing(runtime.BrowserPause)) |messages| messages.close();
+        if (self.config.profile) |profile| profile.leave();
+        self.config.profile = null;
+    }
+
     /// Deinitialize the browser and release all resources
     ///
     /// This destroys the V8 isolate and all associated contexts.
@@ -2528,7 +2579,8 @@ pub const Browser = struct {
 
     /// Every host evaluation still awaiting a promise hears that the Browser
     /// ended; its reaction, which the engine drops with the agent, then only
-    /// frees it.
+    /// frees it. The list is there after it, and empty: `leave` asks for it,
+    /// and in a build that looks for leaks `deinit` does so again behind it.
     fn failPendingEvaluations(self: *Browser) void {
         while (self.pending_evaluations.pop()) |pending| {
             pending.browser = null;
@@ -2536,7 +2588,7 @@ pub const Browser = struct {
             pending.answered = true;
             callback.done(callback.context, error.BrowserEnded);
         }
-        self.pending_evaluations.deinit(self.allocator);
+        self.pending_evaluations.clearAndFree(self.allocator);
     }
 
     /// One host evaluation awaiting its promise.

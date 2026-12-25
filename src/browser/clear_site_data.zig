@@ -18,12 +18,19 @@
 //! A Browser that shares a Profile clears what the Profile's Browsers share
 //! (lane conc1 B5b, [ruling conc1-33]): the handler is the Profile's
 //! (`clearerForProfile`, which Profile.create gives the Profile's network
-//! context), and clears the Profile's HTTP cache once and every one of its
-//! Browsers' service worker registrations for the origin - the user agent's
-//! (4.2.5 step 4), as Chrome's ClearSiteDataHandler clears the whole browser
-//! context's through its BrowsingDataRemover - whichever Browser fetched
-//! the response. Each Browser of the Profile is on its list
-//! (`ProfileBrowsers`) from its start to its end.
+//! context), and clears the Profile's HTTP cache and storages once and every
+//! one of its Browsers' own - the user agent's (4.2.5), as Chrome's
+//! ClearSiteDataHandler clears the whole browser context's through its
+//! BrowsingDataRemover - whichever Browser fetched the response. Each Browser
+//! of the Profile is on its list (`ProfileBrowsers`) from its start to its
+//! end.
+//!
+//! Of the storages it clears the response's own partition: its origin below
+//! the site that it was fetched under (fetch.algorithms.clear_site_data.
+//! Site). What one window thread alone touches - session storage, and the
+//! local storage of a Browser with no Profile - is cleared there: at once when
+//! that thread fetched the response, so its page finds nothing left; else by
+//! a task of its loop, ahead of what the fetching thread sends the page next.
 //!
 //! Spec: https://w3c.github.io/webappsec-clear-site-data/#clear-response
 
@@ -32,7 +39,11 @@ const invariant = @import("invariant");
 const runtime = @import("runtime");
 const fetch = @import("fetch");
 const service_worker = @import("service_worker");
+const storage = @import("storage");
+const dom = @import("dom");
+const platform_events = @import("platform_events.zig");
 
+const Site = fetch.algorithms.clear_site_data.Site;
 const Types = fetch.algorithms.clear_site_data.Types;
 const SiteDataClearer = fetch.network.NetworkContext.SiteDataClearer;
 
@@ -95,27 +106,123 @@ pub const ProfileBrowsers = struct {
 
 /// 4.2 steps 4-6 for a Profile's Browsers: what they share once, then
 /// each one's own.
-fn clearProfile(context: *anyopaque, origin: []const u8, types: Types) void {
+fn clearProfile(context: *anyopaque, site: Site, types: Types) void {
     const profile_scope: *runtime.BrowserScope = @ptrCast(@alignCast(context));
-    log.debug("Clear-Site-Data for {s}, the Profile's Browsers", .{origin});
-    // The HTTP cache is the Profile's network context's.
-    if (types.cache) clearCache(profile_scope, origin);
-    // So are the service worker registrations (lane conc1 B6a-2): cleared
-    // once, not once per Browser (`clearOwn` skips a Profile's).
-    if (types.storage) if (profile_scope.existing(service_worker.Manager)) |manager| manager.clearOrigin(origin);
+    logClear(site, types);
+    if (types.cache) clearCache(profile_scope, site.origin);
+    const key = storageKeyOf(site) orelse return;
+    if (!types.storage) return;
+    clearShared(profile_scope, key);
     const browsers = profile_scope.existing(ProfileBrowsers) orelse return;
     std.Io.Threaded.mutexLockUncancelable(&browsers.mutex);
     defer std.Io.Threaded.mutexUnlock(&browsers.mutex);
-    for (browsers.scopes.items) |scope| clearOwn(scope, origin, types);
+    // Their one local storage; the Browser whose page fetched, if this is its
+    // thread, knows of it at once.
+    const here = for (browsers.scopes.items) |scope| {
+        if (platform_events.of(scope)) |events| if (events.onWindowThread()) break scope;
+    } else null;
+    if (profile_scope.existing(storage.UserAgentStorage)) |local| dom.storage_events.clearLocal(local, key, here);
+    for (browsers.scopes.items) |scope| clearInWindow(scope, key, false);
 }
 
-/// 4.2 steps 4-6 for `origin` (serialized) and `types`, for a Browser with
-/// no Profile: its own state.
-fn clear(context: *anyopaque, origin: []const u8, types: Types) void {
+/// 4.2 steps 4-6 for a Browser with no Profile: its own state.
+fn clear(context: *anyopaque, site: Site, types: Types) void {
     const scope: *runtime.BrowserScope = @ptrCast(@alignCast(context));
-    if (types.cache) clearCache(scope, origin);
-    clearOwn(scope, origin, types);
+    logClear(site, types);
+    if (types.cache) clearCache(scope, site.origin);
+    const key = storageKeyOf(site) orelse return;
+    if (!types.storage) return;
+    clearShared(scope, key);
+    clearInWindow(scope, key, true);
 }
+
+// Of 4.2's other steps: "cookies" (4.2.4) is fetch's own, whose request
+// carries the jar and the authentication entries.
+//
+// TODO(Clear-Site-Data executionContexts): 4, "prepare to clear origin's
+// data" (4.2.1), an empty sandboxing directive for every browsing context of
+// the origin, and 6, their reload (4.2.2). Safari alone does it, by a reload.
+//
+// TODO(Clear-Site-Data clientHints): 5, empty the Accept-CH cache[origin].
+// Crane keeps no Accept-CH cache yet.
+
+fn logClear(site: Site, types: Types) void {
+    log.debug("Clear-Site-Data for {s} below {s}: cache={} cookies={} storage={} executionContexts={} clientHints={}", .{
+        site.origin, if (site.partition) |partition| partition.top_level_site else "no site", types.cache, types.cookies, types.storage, types.execution_contexts, types.client_hints,
+    });
+}
+
+/// The key of the storages that a page of `site` has (dom.global_settings
+/// storageKeyOf). BORROWED from it.
+fn storageKeyOf(site: Site) ?storage.StorageKey {
+    const partition = site.partition orelse return null;
+    return .initBorrowed(site.origin, partition.top_level_site, partition.has_cross_site_ancestor);
+}
+
+/// 4.2.5 "clear DOM-accessible storage for origin" for what `scope` - a
+/// Browser's, or the Profile's of several - keeps under a lock of its own.
+fn clearShared(scope: *runtime.BrowserScope, key: storage.StorageKey) void {
+    const serialized = key.serialize(scope.allocator) catch |err| return log.err("a site's storage could not be cleared ({s})", .{@errorName(err)});
+    defer scope.allocator.free(serialized);
+    // 3. "For each database in the set of databases with the origin (...),
+    // delete the database." By force, as the browsers do (IDBServer.clear).
+    if (scope.existing(storage.indexeddb.IDBServer)) |databases| databases.clear(key);
+    // 4. Every service worker registration whose scope URL's origin is the
+    // origin: unregistered - at once, as Chrome and Safari do
+    // (Registry.clearStorageKey says why).
+    if (scope.existing(service_worker.Manager)) |manager| manager.clearStorageKey(serialized);
+    // 6. "Clear any other data that is accessible to script": Cache Storage.
+    // TODO(Clear-Site-Data storage): the origin private file system, once
+    // navigator.storage.getDirectory() is there.
+    if (scope.existing(service_worker.cache.store.Storage)) |caches| {
+        if (scope.existing(@import("html").platform_state.PlatformState)) |state| if (state.browser) |browser| caches.clear(browser, serialized);
+    }
+}
+
+/// 4.2.5 steps 1 and 2 for `scope`'s Browser: "execute clear()" on the
+/// session storage area that each of its tabs has of `key` - and with
+/// `local`, the storage being its own, on its local storage area - on its
+/// window thread.
+fn clearInWindow(scope: *runtime.BrowserScope, key: storage.StorageKey, local: bool) void {
+    const events = platform_events.of(scope) orelse return;
+    if (events.onWindowThread()) return clearAreas(scope, key, local);
+    const task = WindowTask.create(events.allocator, scope, key, local) catch |err| return log.err("a site's storage could not be cleared ({s})", .{@errorName(err)});
+    events.postToWindow(.{ .run = WindowTask.run, .drop = WindowTask.drop, .data = task, .source = .internal });
+}
+
+fn clearAreas(scope: *runtime.BrowserScope, key: storage.StorageKey, local: bool) void {
+    if (local) if (scope.existing(storage.UserAgentStorage)) |areas| dom.storage_events.clearLocal(areas, key, scope);
+    dom.storage_events.clearSessions(scope, key);
+}
+
+/// `clearAreas`, posted from another thread. The scope outlives its loop.
+const WindowTask = struct {
+    allocator: std.mem.Allocator,
+    scope: *runtime.BrowserScope,
+    /// OWNED.
+    key: storage.StorageKey,
+    local: bool,
+
+    fn create(allocator: std.mem.Allocator, scope: *runtime.BrowserScope, key: storage.StorageKey, local: bool) !*WindowTask {
+        const self = try allocator.create(WindowTask);
+        errdefer allocator.destroy(self);
+        self.* = .{ .allocator = allocator, .scope = scope, .key = try key.clone(allocator), .local = local };
+        return self;
+    }
+
+    fn run(data: ?*anyopaque) void {
+        const self: *WindowTask = @ptrCast(@alignCast(data.?));
+        clearAreas(self.scope, self.key, self.local);
+        drop(self);
+    }
+
+    fn drop(data: ?*anyopaque) void {
+        const self: *WindowTask = @ptrCast(@alignCast(data.?));
+        const allocator = self.allocator;
+        self.key.deinit();
+        allocator.destroy(self);
+    }
+};
 
 /// 4.2.3 "clear cache for origin", in the HTTP cache of `scope`'s network
 /// context (a Profile's when `scope` is one).
@@ -136,56 +243,4 @@ fn clearCache(scope: *runtime.BrowserScope, origin: []const u8) void {
     if (scope.existing(fetch.network.NetworkContext)) |network| {
         if (network.http_cache) |http_cache| http_cache.clearOrigin(origin);
     }
-}
-
-/// 4.2 steps 4-6 but the HTTP cache, for one Browser's own state.
-fn clearOwn(scope: *runtime.BrowserScope, origin: []const u8, types: Types) void {
-    log.debug("Clear-Site-Data for {s}: cache={} cookies={} storage={} executionContexts={} clientHints={}", .{
-        origin, types.cache, types.cookies, types.storage, types.execution_contexts, types.client_hints,
-    });
-
-    // 4. "Prepare to clear origin's data" (4.2.1): with
-    // "executionContexts", every browsing context whose active document's
-    // origin is `origin` gets an empty sandboxing directive parsed into its
-    // active sandboxing flag set, so it cannot recreate what is cleared.
-    // TODO(Clear-Site-Data executionContexts): the browsing contexts of
-    // the Browser's navigables, sandboxed here; the list then reloads in
-    // step 6.
-
-    // 5. Each type (the HTTP cache's, 4.2.3, is `clearCache`).
-    if (types.cookies) {
-        // 4.2.4 "clear cookies for origin": every cookie in the jar whose
-        // domain domain-matches the registered domain of the origin's host
-        // (the host itself for an IP address or a host with no registered
-        // domain, as Chrome does), with the CookieStore change events that
-        // removal fires; then the authentication entries
-        // (NetworkContext.auth_entries) of origins of that registered
-        // domain. TODO(Clear-Site-Data cookies): the jar has no
-        // registered-domain removal yet (src/cookiestore).
-    }
-    if (types.storage) {
-        // 4.2.5 "clear DOM-accessible storage for origin".
-        // 4. Every service worker registration whose scope URL's origin is
-        // `origin`: unregistered - at once, as Chrome and Safari do
-        // (Registry.clearOrigin says why).
-        // A Browser of a Profile shares the Profile's manager, which
-        // `clearProfile` clears once.
-        if (scope.profile == null) if (scope.existing(service_worker.Manager)) |manager| manager.clearOrigin(origin);
-        // TODO(Clear-Site-Data storage): 1-2. clear() on the origin's
-        // localStorage and sessionStorage areas (with their storage events'
-        // rules); 3. delete each of the origin's IndexedDB databases; 6.
-        // the origin's other script-accessible storage - Cache Storage, the
-        // origin private file system (Chrome's DATA_TYPE_DOM_STORAGE, WebKit's
-        // LocalStorage, SessionStorage, IndexedDBDatabases, DOMCache,
-        // FileSystem).
-    }
-    if (types.client_hints) {
-        // Empty the Accept-CH cache[origin]. TODO(Clear-Site-Data
-        // clientHints): Crane keeps no Accept-CH cache yet.
-    }
-
-    // 6. With "executionContexts", reload the browsing contexts step 4
-    // sandboxed (4.2.2: their Location's reload()). TODO(Clear-Site-Data
-    // executionContexts): a navigation of each, queued on its own event
-    // loop - WebKit's ReloadExecutionContextsForOrigin.
 }

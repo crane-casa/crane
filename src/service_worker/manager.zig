@@ -1126,20 +1126,20 @@ pub const Manager = struct {
         self.registry.setEnvironmentCached(environment, cached);
     }
 
-    /// Clear-Site-Data's "storage" type for the serialized origin `origin`
-    /// (Clear Site Data 4.2.5 step 4; the Browser's handler,
-    /// src/browser/clear_site_data.zig): the origin's registrations are
-    /// unregistered and cleared at once (`Registry.clearOrigin`). Runs on
+    /// Clear-Site-Data's "storage" type for `storage_key`, serialized (Clear
+    /// Site Data 4.2.5 step 4; the Browser's handler,
+    /// src/browser/clear_site_data.zig): its registrations are
+    /// unregistered and cleared at once (`Registry.clearStorageKey`). Runs on
     /// the fetching thread - any of the Browser's - with the lock held, as a
     /// realm's atomic steps do: what a client sees (its controller gone,
     /// controllerchange, statechange, a rejected job promise) is posted to
     /// its realm's loop, and each worker ends on its own thread
     /// (`terminateWorker`), reporting back to the job thread.
-    pub fn clearOrigin(self: *Manager, origin: []const u8) void {
+    pub fn clearStorageKey(self: *Manager, storage_key: []const u8) void {
         self.lock();
         defer self.unlock();
-        self.registry.clearOrigin(origin) catch |err| {
-            log.debug("Clear-Site-Data: {s}'s registrations were not cleared: {s}", .{ origin, @errorName(err) });
+        self.registry.clearStorageKey(storage_key) catch |err| {
+            log.debug("Clear-Site-Data: {s}'s registrations were not cleared: {s}", .{ storage_key, @errorName(err) });
         };
     }
 
@@ -2676,8 +2676,12 @@ pub const Manager = struct {
             if (registration.active == null) continue;
             // 2.1-2.3. A registration a frame with a cross-site ancestor made
             // hears of what its worker's cookieStore reads (GitHub #472).
-            const cross_site = if (html_core.web_storage.StorageKey.parse(registration.storage_key)) |key| key.has_cross_site_ancestor else false;
-            if (!cookiestore.registrationObserves(registration.scope_url, registration.cookie_subscriptions.items, cookie, if (cross_site) .none else .strict_or_less)) continue;
+            const key = html_core.web_storage.StorageKey.parse(registration.storage_key);
+            const cross_site = if (key) |own| own.has_cross_site_ancestor else false;
+            // Its partition, as its worker's cookieStore has it (dom.global_settings.cookiePartitionOf).
+            var partition: ?cookiestore.PartitionKey = if (key) |own| if (std.mem.eql(u8, own.top_level_site, "null")) null else .initBorrowed(own.top_level_site) else null;
+            if (partition) |*own| own.has_cross_site_ancestor = cross_site;
+            if (!cookiestore.registrationObserves(registration.scope_url, registration.cookie_subscriptions.items, cookie, if (cross_site) .none else .strict_or_less, partition)) continue;
             // 2.4.
             var lists = try CookieChangeLists.ofChange(self.allocator, change_type, cookie);
             const event = FunctionalEvent.create(self.allocator, registration.id, .{ .cookie_change = lists }) catch |err| {

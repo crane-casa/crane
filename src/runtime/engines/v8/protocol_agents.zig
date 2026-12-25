@@ -242,6 +242,8 @@ pub const ReadPathCounts = struct {
     /// frame's words come to (direct_members.zig tryAnswerMade): the node and
     /// the table of the receiver, the tag of the name.
     maker_lookups: DebugCount = debug_zero,
+    /// Calls of overloaded operations whose overload the type of one argument told, with no handle of it (interface.chooseOverload).
+    overloads_told_at_once: DebugCount = debug_zero,
     /// GitHub #653: those of them that wrote: the change of one attribute that
     /// nothing is told of.
     direct_writes: DebugCount = debug_zero,
@@ -271,6 +273,9 @@ pub const ReadPathCounts = struct {
     kept_objects_made: DebugCount = debug_zero,
     /// Objects of numbers that became the wrapper of an instance (number_objects.zig `become`).
     number_objects_bound: DebugCount = debug_zero,
+    /// GitHub #650: how often a member looked an object with no anchor up by the name it has in its last field (young_objects.zig
+    /// `recordAsked`).
+    young_name_reads: DebugCount = debug_zero,
     /// GitHub #766: the CSS properties set through a kept object with a String
     /// the argument table had or took (interface.setKeptCssProperty).
     kept_property_writes: DebugCount = debug_zero,
@@ -701,6 +706,16 @@ pub fn replSessionOf(isolate: *ffi.Isolate) ?*protocol_repl.Session {
 pub fn observableArraysOf(isolate: *ffi.Isolate) ?*observable_array.Registry {
     const record = callbackRecordOf(isolate) orelse return null;
     if (record.observable_arrays == null) record.observable_arrays = observable_array.Registry.create(record.allocator) catch null;
+    return record.observable_arrays;
+}
+
+/// `observableArraysOf` for a call that `isolate`'s own script made, which has it
+/// entered: what `fastRecordOf` reads, and none is made. BORROWED, for the call: the
+/// registry is its agent record's, which frees it at the agent's end; null once that
+/// has begun.
+pub inline fn observableArraysInCall(isolate: *ffi.Isolate) ?*observable_array.Registry {
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
+    const record: *AgentRecord = @ptrCast(@alignCast(storage.agent_record orelse return null));
     return record.observable_arrays;
 }
 
@@ -1364,6 +1379,7 @@ pub fn createAgentWithYoungGeneration(options: engine.AgentOptions, young_genera
     // wrapper (Chrome 157 and Firefox 160 pass
     // webidl/ecmascript-binding/es-exceptions/DOMException-is-error.any.js).
     ffi.v8_Isolate_SetNativeErrorInstancePredicate(isolate, &@import("conversions.zig").isDOMExceptionInstance);
+    ffi.v8_Isolate_SetExceptionTexts(isolate, &@import("exception_stacks.zig").textsOf);
     // An object of an interface that has no state asks its realm for the instance that stands for all of them.
     @import("stateless_objects.zig").install(isolate);
     // One whose state is numbers becomes an instance's wrapper when something asks for the platform object itself.

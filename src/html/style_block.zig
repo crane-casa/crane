@@ -125,11 +125,12 @@ pub fn update(element: *runtime.Instance, internal: *StyleBlock) void {
         const value = type_attr.asSlice();
         if (value.len != 0 and !std.ascii.eqlIgnoreCase(value, "text/css")) return;
     }
-    const text = childTextContent(element) catch |err| {
+    const child_text = ChildText.of(element) catch |err| {
         log.warn("style block not updated: {}", .{err});
         return;
     };
-    defer element.ctx.allocator.free(text);
+    defer child_text.free(element);
+    const text = child_text.text;
     // 5. "If the Should element's inline behavior be blocked by Content
     // Security Policy? algorithm returns "Blocked" when executed upon
     // element, "style", and element's child text content, then return."
@@ -148,7 +149,8 @@ pub fn update(element: *runtime.Instance, internal: *StyleBlock) void {
     createSheet(element, internal, document, text) catch |err| log.warn("style sheet not created: {}", .{err});
     const parser_created = internal.parser_document == document and
         runtime.SlabAllocator.generationOf(document) == internal.parser_document_generation;
-    internal.load = style_sheet_loading.startStyle(element, text, parser_created);
+    const imports_nothing = if (internal.sheet) |record| record.importsNothing() else false;
+    internal.load = style_sheet_loading.startStyle(element, if (imports_nothing) "" else text, parser_created);
 }
 
 /// HTML "create a CSS style sheet" (step 6): type text/css, owner node the
@@ -165,19 +167,23 @@ fn createSheet(element: *runtime.Instance, internal: *StyleBlock, document: *run
     const in_document_tree = if (root) |r| r.node_type == NodeBase.DOCUMENT_NODE else false;
     const title = if (in_document_tree) attributeValue(element, "title") else null;
     defer if (title) |t| allocator.free(t);
-    const base = interfaces.Node.get_baseURI(document) catch null;
-    defer if (base) |b| document.ctx.allocator.free(b);
-    const record = try dom_module.style.SheetRecord.create(allocator, text, .{
+    const base = try dom_module.document_internals.keptBaseURL(document);
+    defer if (base) |url| url.unref();
+    const engine = dom_module.style.engine.engineOf(document);
+    const options: dom_module.style.SheetRecord.Options = .{
         .owner_node = element,
         .title = title orelse "",
         .media = media orelse "",
-        .base_url = base orelse "",
+        .base_url = if (base) |url| url.text else "",
+        .document_url = base,
         .mode = .{ .quirks = dom_module.document_internals.getMode(document) == .quirks },
-    });
+    };
+    // (Where another element of the document has the text, the sheet reads what that one's was read to: GitHub #1129.)
+    const record = if (engine) |its| try its.sheetOfText(allocator, text, options) else try dom_module.style.SheetRecord.create(allocator, text, options);
     internal.sheet = record;
     internal.sheet_document = document;
     internal.sheet_document_generation = runtime.SlabAllocator.generationOf(document);
-    if (dom_module.style.engine.engineOf(document)) |engine| try engine.addOwner(document, record);
+    if (engine) |its| try its.addOwner(document, record);
 }
 
 /// HTML step 2, "remove the CSS style sheet in question" (CSSOM "remove a
@@ -212,8 +218,30 @@ fn nonceOf(element: *runtime.Instance) ?[]const u8 {
     return if (value.len == 0) null else value;
 }
 
-/// DOM "child text content": the data of the element's Text node children,
-/// in tree order.
+/// DOM "child text content" of a style element.
+const ChildText = struct {
+    /// Of the one text that most have, BORROWED until that changes, and put
+    /// together in `own` otherwise.
+    text: []const u8,
+    own: ?[]u8 = null,
+
+    fn of(element: *runtime.Instance) !ChildText {
+        if (instance_bridge.getNodeBase(element)) |node| {
+            const only = node.firstChild() orelse return .{ .text = "" };
+            if (only.next_sibling == null and (only.node_type == NodeBase.TEXT_NODE or only.node_type == NodeBase.CDATA_SECTION_NODE)) {
+                if (only.registeredInstance()) |text| if (dom_module.character_data.dataOf(text)) |data| return .{ .text = data };
+            }
+        }
+        const own = try childTextContent(element);
+        return .{ .text = own, .own = own };
+    }
+
+    fn free(self: ChildText, element: *runtime.Instance) void {
+        if (self.own) |text| element.ctx.allocator.free(text);
+    }
+};
+
+/// The data of the element's Text node children, in tree order.
 fn childTextContent(element: *runtime.Instance) ![]u8 {
     const allocator = element.ctx.allocator;
     var out: std.ArrayList(u8) = .empty;
