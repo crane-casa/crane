@@ -3,7 +3,7 @@
 //! the text of a section's header given twice, the bullets and the generated text of what is hidden, a canvas that is not there though
 //! its contents are, and the words that a video, an audio, a progress or a meter has for a browser that does not know it.
 //!
-//! The trees are Chrome 160's. The names are what Chrome 160 and Firefox 162 have, but for two that are said beside them.
+//! The trees are Chrome 160's. The names are what Chrome 160 and Firefox 162 have, but where it is said.
 const std = @import("std");
 const testing = std.testing;
 const Harness = @import("cdpd1_harness.zig").Harness;
@@ -96,6 +96,9 @@ test "a picture's alternative text, a label, a title and a control are words of 
         .{ .html = "<button>one<canvas aria-label=two width=9 height=9></canvas></button>", .name = "one two" },
         .{ .html = "<h2>one<a href=%23 aria-label=two>x</a>three</h2>", .name = "one two three" },
         .{ .html = "<h2>one<button style='display: inline'>two</button></h2>", .name = "one two" },
+        .{ .html = "<h2>one<span role=button>two</span></h2>", .name = "one two" },
+        // (Firefox 162 leaves the text of a drawing out of the name.)
+        .{ .html = "<h2>one<svg width=50 height=20><text>two</text></svg></h2>", .name = "one two" },
     });
 }
 
@@ -114,15 +117,19 @@ test "the letters of one word stay together in a name" {
         .{ .html = "<a href=%23>one<img alt='' src='data:,'>two</a>", .name = "onetwo" },
         .{ .html = "<a href=%23>one<svg aria-hidden=true width=9 height=9><title>x</title></svg>two</a>", .name = "onetwo" },
         .{ .html = "<a href=%23>one<span aria-label=''>two</span></a>", .name = "onetwo" },
+        .{ .html = "<h2>one<a href=%23>two</a></h2>", .name = "onetwo" },
+        .{ .html = "<div contenteditable><h2>one<b>two</b></h2></div>", .name = "onetwo" },
     });
 }
 
 test "a title names what has nothing in it but empty boxes" {
     try expectNames("", &.{
         .{ .html = "<a href=%23 title=two><i style='display: inline-block; width: 9px; height: 9px'></i></a>", .name = "two" },
-        .{ .html = "<button title=two><div></div></button>", .name = "two" },
-        // Firefox 162. (Chrome 160 names it with two spaces.)
+        .{ .html = "<a href=%23 title=two> </a>", .name = "two" },
+        .{ .html = "<button title=two> <div></div> </button>", .name = "two" },
+        // Firefox 162. (Chrome 160 names them with two spaces and with a no-break space.)
         .{ .html = "<a href=%23 title=two><br></a>", .name = "two" },
+        .{ .html = "<a href=%23 title=two>&nbsp;</a>", .name = "two" },
     });
 }
 
@@ -132,13 +139,14 @@ test "the header and the footer of a section have no name of what is in them" {
     defer h.deinit();
     const read = try Reader.of(&h, head ++ "<section><header>text <a href=%23>and links</a> of a header</header><footer>foot</footer></section><article><header aria-label=named>x</header></article>");
     try testing.expectEqualStrings(
-        \\sectionheader ""
-        \\ StaticText "text "
-        \\ link "and links"
-        \\  StaticText "and links"
-        \\ StaticText " of a header"
-        \\sectionfooter ""
-        \\ StaticText "foot"
+        \\generic ""
+        \\ sectionheader ""
+        \\  StaticText "text "
+        \\  link "and links"
+        \\   StaticText "and links"
+        \\  StaticText " of a header"
+        \\ sectionfooter ""
+        \\  StaticText "foot"
         \\article ""
         \\ sectionheader "named"
         \\  StaticText "x"
@@ -172,17 +180,18 @@ test "a canvas that has something in it is told, with the text in it" {
     const read = try Reader.of(&h, head ++ "<canvas width=100 height=50></canvas><canvas width=100 height=50 aria-label=named></canvas><canvas width=1 height=1><p>in <b>it</b></p></canvas>" ++
         "<canvas width=100 height=50> <button>press</button> text</canvas><canvas style='display: none'>no</canvas>");
     try testing.expectEqualStrings(
-        \\Canvas "named"
-        \\Canvas ""
-        \\ paragraph ""
-        \\  StaticText "in "
-        \\  generic ""
-        \\   StaticText "it"
-        \\Canvas ""
-        \\ StaticText " "
-        \\ button "press"
-        \\  StaticText "press"
-        \\ StaticText " text"
+        \\generic ""
+        \\ Canvas "named"
+        \\ Canvas ""
+        \\  paragraph ""
+        \\   StaticText "in "
+        \\   generic ""
+        \\    StaticText "it"
+        \\ Canvas ""
+        \\  StaticText " "
+        \\  button "press"
+        \\   StaticText "press"
+        \\  StaticText " text"
         \\
     , read.out.items);
 }
@@ -195,12 +204,13 @@ test "a drawing that has nothing to read in it is an image" {
         "<svg width=9 height=9><a href=%23><rect width=9 height=9 /></a></svg><svg width=9 height=9></svg><svg width=9 height=9><g aria-label=group><rect width=9 height=9 /></g></svg>" ++
         "<svg width=9 height=9 aria-hidden=true><rect width=9 height=9 /></svg>");
     try testing.expectEqualStrings(
-        \\image ""
-        \\image "titled"
-        \\SvgRoot ""
-        \\ link ""
-        \\SvgRoot ""
-        \\ group "group"
+        \\generic ""
+        \\ image ""
+        \\ image "titled"
+        \\ SvgRoot ""
+        \\  link ""
+        \\ SvgRoot ""
+        \\  group "group"
         \\
     , read.out.items);
 }
@@ -213,13 +223,14 @@ test "what a video, an audio, a progress and a meter have for a browser that doe
         "<button><video>no video</video>play</button>");
     // (Chrome 160 tells the controls of the audio too.)
     try testing.expectEqualStrings(
-        \\Video ""
-        \\Audio ""
-        \\progressbar ""
-        \\meter ""
-        \\button "play"
+        \\generic ""
         \\ Video ""
-        \\ StaticText "play"
+        \\ Audio ""
+        \\ progressbar ""
+        \\ meter ""
+        \\ button "play"
+        \\  Video ""
+        \\  StaticText "play"
         \\
     , read.out.items);
 }
