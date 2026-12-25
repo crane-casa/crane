@@ -4187,10 +4187,10 @@ test "fuzz (version 28): positioned boxes that are aligned between their insets 
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 28, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
 }
 
-test "fuzz rounds that once differed (version 29): a list in a drawing that changed twice between two layouts was told of no more; a box came to a drawing that had been elsewhere; a foreignObject's box is another one by its style; an svg element skipped what is in it; a foreignObject inherits from an element that has no box; an svg element, or what had a box and has none in a drawing, went into one out of a size container (GitHub #1117)" {
-    for ([_]u64{ 0x89b1c875884e4a0a, 0x7bc19054598930f7, 0x415fd371c4cb0303, 0x580209b9ec86fa51, 0x3ff6a7759df791c9, 0xe614a619116c0191 }) |seed| try fuzzRoundWith(seed, 29, .{ .marks = true, .changes = 40 });
+test "fuzz rounds that once differed (version 29): a list in a drawing that changed twice between two layouts was told of no more; a box came to a drawing that had been elsewhere; a foreignObject's box is another one by its style; an svg element skipped what is in it; a foreignObject inherits from an element that has no box; an svg element, or what had a box and has none in a drawing, went into one out of a size container; a foreignObject was another box in a drawing that was elsewhere by then, which a later round read (GitHub #1117)" {
+    for ([_]u64{ 0x89b1c875884e4a0a, 0x7bc19054598930f7, 0x415fd371c4cb0303, 0x580209b9ec86fa51, 0x3ff6a7759df791c9, 0xe614a619116c0191, 0xe79fb0893352526b, 0x11fd07db3f479a19 }) |seed| try fuzzRoundWith(seed, 29, .{ .marks = true, .changes = 40 });
     for ([_]u64{ 0x750dcd7b35cbd4bf, 0x4a6921cf33b01fed, 0x247b48296835577b }) |seed| try fuzzRoundWith(seed, 29, .{ .marks = true });
-    try fuzzRoundWith(0x677879f870337a92, 29, .{ .changes = 40 });
+    for ([_]u64{ 0x677879f870337a92, 0xcb3fbbfe616d54cc, 0x286c3cb717d8081e }) |seed| try fuzzRoundWith(seed, 29, .{ .changes = 40 });
 }
 
 test "fuzz (version 29): drawings whose foreignObjects come and go, grow, turn and move with anything in them: each box is where the whole layout has it, and is hit there (GitHub #1117)" {
