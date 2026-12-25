@@ -242,6 +242,10 @@ pub fn countedName(b: *std.Build, target: std.Target) []const u8 {
     return b.fmt("{t}-{t}", .{ target.cpu.arch, target.os.tag });
 }
 
+/// The targets, by those names, that build.zig.zon's package `counted_profile`
+/// has a profile of: `<name>.profile`, recorded on that target.
+pub const counted_targets = [_][]const u8{ "x86_64-linux", "aarch64-linux", "aarch64-macos", "x86_64-macos" };
+
 /// What `optimizeAtLink` makes.
 pub const Optimized = struct {
     /// The machine code, in `linkTimeParts` objects.

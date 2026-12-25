@@ -313,7 +313,7 @@ gh release create counted-profile-<n> --prerelease --latest=false --title "Count
 zig fetch --save=counted_profile https://github.com/crane-casa/crane/releases/download/counted-profile-<n>/counted-profile-<n>.tar.gz
 ```
 
-An asset is never replaced: another profile is another number. A release is then rebuilt from its commit alone, byte for byte. A target that has its first profile joins `counted_targets` in `build.zig`.
+An asset is never replaced: another profile is another number. A release is then rebuilt from its commit alone, byte for byte. A target that has its first profile joins `counted_targets` in `src/platform/kit/kit_build.zig`.
 
 **When to record again: once a day, on the commit that the nightly builds.** The new package entry lands with the day's first merges. A release records one of its own, on its own commit, and pins that. A function that changed has lost its counts, and what the profile gives goes with them. Measured on x86-64 Linux over the whole performance suite, against the same program without a profile:
 

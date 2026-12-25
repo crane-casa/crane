@@ -9254,10 +9254,6 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
     return .{ .exe = exe, .program = runner.program, .lto = runner.lto, .install = install, .check = check };
 }
 
-/// The targets that build.zig.zon's package `counted_profile` has a profile of:
-/// `<target>.profile`, recorded on that target.
-const counted_targets = [_][]const u8{ "x86_64-linux", "aarch64-linux", "aarch64-macos", "x86_64-macos" };
-
 /// What the optimizer of the release programs is told, as -Dcounted-profile
 /// says (`said`); where that is nothing, why.
 fn releaseCounts(b: *std.Build, target: std.Target, modes: runner_build_mode.RunnerModes, said: []const u8) struct { kit_build.Counts, []const u8 } {
@@ -9266,7 +9262,7 @@ fn releaseCounts(b: *std.Build, target: std.Target, modes: runner_build_mode.Run
         return .{ .none, "only a program that is optimized as one at its link can have one" };
     if (!std.mem.eql(u8, said, "pinned")) return .{ .{ .profile = .{ .cwd_relative = said } }, "" };
     const name = kit_build.countedName(b, target);
-    for (counted_targets) |counted| if (std.mem.eql(u8, counted, name)) {
+    for (kit_build.counted_targets) |counted| if (std.mem.eql(u8, counted, name)) {
         // Null once: the package is fetched, and the build configured again.
         const package = b.lazyDependency("counted_profile", .{}) orelse return .{ .none, "its package has yet to be fetched" };
         return .{ .{ .profile = package.path(b.fmt("{s}.profile", .{name})) }, "" };
