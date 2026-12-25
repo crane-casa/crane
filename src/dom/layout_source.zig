@@ -1472,7 +1472,8 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
     const state = element_style.existingOf(element) orelse return true;
     switch (resolved.pseudo) {
         .none => {
-            if (source.holdsSize(held.style)) {
+            // (A foreignObject's box is none, whatever its style says: `asForeign`.)
+            if (source.holdsSize(held.style) and !isForeignObject(element)) {
                 // Its pseudo-elements are in it: which it has, and as what, is read
                 // when the layout knows how large it is.
                 if (state.pseudo.items.len != 0 or (state.cached orelse return true).generated != element_style.Generated{}) changed(element, .inherited);
