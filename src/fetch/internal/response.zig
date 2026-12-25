@@ -455,6 +455,10 @@ pub const NetError = enum(u8) {
     content_length_mismatch,
     incomplete_chunked_encoding,
     invalid_chunked_encoding,
+    /// The proxy opened no tunnel to the https: site; and it asked for a
+    /// password that nobody gave.
+    tunnel_connection_failed,
+    invalid_auth_credentials,
     /// HTTP fetch step 4.4's opaque-response-safelist check blocked the
     /// response (algorithms/orb.zig; Chromium's ERR_BLOCKED_BY_ORB).
     blocked_by_orb,
@@ -485,6 +489,7 @@ pub const NetError = enum(u8) {
             error.ContentLengthMismatch => .content_length_mismatch,
             error.IncompleteChunkedEncoding => .incomplete_chunked_encoding,
             error.InvalidChunkedEncoding => .invalid_chunked_encoding,
+            error.TunnelFailed => .tunnel_connection_failed,
             error.OutOfMemory, error.Unknown => .failed,
         };
     }
@@ -513,6 +518,8 @@ pub const NetError = enum(u8) {
             .content_length_mismatch => "net::ERR_CONTENT_LENGTH_MISMATCH",
             .incomplete_chunked_encoding => "net::ERR_INCOMPLETE_CHUNKED_ENCODING",
             .invalid_chunked_encoding => "net::ERR_INVALID_CHUNKED_ENCODING",
+            .tunnel_connection_failed => "net::ERR_TUNNEL_CONNECTION_FAILED",
+            .invalid_auth_credentials => "net::ERR_INVALID_AUTH_CREDENTIALS",
             .blocked_by_orb => "net::ERR_BLOCKED_BY_ORB",
             .blocked_by_client => "net::ERR_BLOCKED_BY_CLIENT",
         };

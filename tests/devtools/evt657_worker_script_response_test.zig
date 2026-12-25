@@ -241,7 +241,7 @@ test "a script the network never answers: the page's session hears that it faile
 
     try run(&fx, "window.log = []; window.w = new Worker('/gone.js'); w.onerror = () => log.push('error'); 0");
     try fx.expectLog(1, "error");
-    const sent = try fx.awaitEvent("Network.requestWillBeSent", fx.page_session, null);
+    const sent = try requestSent(&fx, "/gone.js");
     defer sent.deinit();
     const failed = try fx.awaitEvent("Network.loadingFailed", fx.page_session, null);
     defer failed.deinit();
@@ -308,15 +308,21 @@ test "a worker that is terminated while its script is on its way, and one that i
     try expectEvents(&fx, worker.session(), worker.id(), "");
 }
 
+/// The page's session heard of the request for the script `suffix`: the page's
+/// own, its icon's, can come before it. OWNED.
+fn requestSent(fx: *Fixture, suffix: []const u8) !std.json.Parsed(std.json.Value) {
+    while (true) {
+        const event = try fx.awaitEvent("Network.requestWillBeSent", fx.page_session, null);
+        if (std.mem.endsWith(u8, cdp.stringAt(event.value, "params.request.url").?, suffix)) return event;
+        event.deinit();
+    }
+}
+
 /// The page's session heard of the request for the script `suffix`; `source`,
 /// which ends its worker, runs on the page, and the session hears that the
 /// request was canceled.
 fn expectCanceled(fx: *Fixture, suffix: []const u8, source: []const u8) !void {
-    const sent = while (true) {
-        const event = try fx.awaitEvent("Network.requestWillBeSent", fx.page_session, null);
-        if (std.mem.endsWith(u8, cdp.stringAt(event.value, "params.request.url").?, suffix)) break event;
-        event.deinit();
-    };
+    const sent = try requestSent(fx, suffix);
     defer sent.deinit();
     try run(fx, source);
     const failed = try fx.awaitEvent("Network.loadingFailed", fx.page_session, null);
