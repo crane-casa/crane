@@ -269,7 +269,7 @@ Zig's own speed-ups for this loop, tried in the same window: `--watch` works ove
 a pool mirror (crane-remote's rsync renames each file into place, and the host's
 file events see it), but saves only the restart - a tests/dom file 241 s, a
 src/dom leaf 250 s, rebuild and run under `-Dspec=dom`. `-fincremental` cannot
-build anything on aarch64-macos with the pinned Zig (0.17.1-dev+77c319a0f0): each
+build anything on aarch64-macos with the pinned Zig (0.17.1): each
 compile panics `TODO(MachO2): load archive` (a hello world too) - known and
 expected upstream: `-fincremental` on macOS selects the new Mach-O linker, still
 a stub, and the old one cannot do incremental either (ziglang/zig on Codeberg:

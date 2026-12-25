@@ -6,7 +6,7 @@
 //! function it follows the entry's `DW_AT_abstract_origin`, and it reads the
 //! entry found there with the abbreviation table of the unit it came FROM
 //! ("wrong abbrev table for different cu", Dwarf.zig `scanAllFunctions`, Zig
-//! 0.17.1-dev+77c319a0f0). Without link-time optimization that is always the
+//! 0.17.1). Without link-time optimization that is always the
 //! right table, because nothing is inlined across units. With it the origin is
 //! often in another unit, the read fails, and std then refuses the whole
 //! program's debug information: every frame of every trace came out as

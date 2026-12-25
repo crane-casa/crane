@@ -60,7 +60,7 @@ A patch release must rebuild from tags alone, years later, after any third-party
 | The counted profile ([below](#the-counted-profile)) | release asset of this repository, `counted-profile-1`, content hash; a build with `-Dcounted-profile=none` does without | that release, never replaced |
 | V8 15.7.112.43 with ICU (Chrome 157) | `jsengines/v8/15.7.112.43-3` on each host, `~/crane-release-assets/v8/15.7.112.43-3/<target>-static` on the release hosts; built by [`scripts/build-v8-15.7.sh`](../scripts/build-v8-15.7.sh) from tag 15.7.112.43 (`307108153d1e`), depot_tools pinned at `c4cdaeebba9b` | crane-casa/crane release `v8-prebuilt-15.7.112.43-3`, frozen: `build-v8.yml` refuses to replace an asset, so a rebuild is a new number (the script's `V8_BUILD`), tag and directory |
 | The profiles that V8's archives are compiled with (GitHub #51): V8's own of its builtins and Chrome's of the C++, below | names and SHA-256 in [`scripts/build-v8-15.7.sh`](../scripts/build-v8-15.7.sh); fetched from Google's public buckets by its `profile` step | not mirrored: counts that steer the compiler, of which no byte is in an archive, and which Crane does not pass on. The release hosts keep what they fetched; a file that Google has deleted ends the rebuilding of that archive, not its use |
-| Zig 0.17.1-dev+77c319a0f0 | [`tools/zig_toolchain.zig`](../tools/zig_toolchain.zig), `~/crane-toolchains/zig-0.17.1-dev+77c319a0f0` | crane-casa/crane release `toolchain-zig-0.17.1-dev.77c319a0f0`, frozen the same way (`build-zig-toolchain.yml`) |
+| Zig 0.17.1 | [`tools/zig_toolchain.zig`](../tools/zig_toolchain.zig), `~/crane-toolchains/zig-0.17.1` | crane-casa/crane release `toolchain-zig-0.17.1`: ziglang.org's four archives, unchanged, never replaced. (v0.1.0 and the nightlies before it build from `toolchain-zig-0.17.1-dev.77c319a0f0`, which stays) |
 | WPT (Crane's fork, tests only) | the `tests/wpt` gitlink | tag `crane-X.Y.Z` on crane-casa/wpt |
 | sentry-cli 3.8.2 | [`tools/release/sentry.zig`](../tools/release/sentry.zig) (URL and SHA-256) | its SHA-256; a missing release fails the upload, never the build |
 | CI | `.github/actions/setup-zig-pinned`, `setup-v8-prebuilt` (the two releases above) | the frozen releases |
@@ -114,13 +114,13 @@ gh release create deps-v$V deps/*.tar.gz deps/SHA256SUMS --repo crane-casa/crane
 
 # 3. The frozen releases: present, and the release hosts' V8 the published one.
 gh release view v8-prebuilt-15.7.112.43-3 --repo crane-casa/crane --json assets -q '.assets[].name'
-gh release view toolchain-zig-0.17.1-dev.77c319a0f0 --repo crane-casa/crane --json assets -q '.assets[].name'
+gh release view toolchain-zig-0.17.1 --repo crane-casa/crane --json assets -q '.assets[].name'
 #    On each release host, per <target>-static archive: its SHA256SUMS passes, and is the one
 #    inside the published v8-15.7.112.43-3-<target>-static.tar.gz.
 (cd ~/crane-release-assets/v8/15.7.112.43-3/<target>-static && sha256sum -c SHA256SUMS >/dev/null && sha256sum SHA256SUMS)
 ```
 
-**Rebuilding from tags alone** (a patch release, after an upstream is gone): download the `deps-vX.Y.Z` assets (`gh release download deps-vX.Y.Z --repo crane-casa/crane`), check them (`sha256sum -c SHA256SUMS`) and copy them unchanged into the build's global cache (`mkdir -p "$ZIG_GLOBAL_CACHE_DIR/p" && cp *.tar.gz "$ZIG_GLOBAL_CACHE_DIR/p/"`). Never `zig fetch <asset>`: Zig 0.17 stores a local tarball one directory too deep, and the build then rejects every package it holds with a hash mismatch (the 0.1.0 mirror's proof, 2026-12-15: with the copied cache and the network cut by a dead proxy, every package resolved and the build configured). Then the forks resolve by their `crane-X.Y.Z` tags' commits, V8 from `v8-prebuilt-15.7.112.43-3` (`.github/actions/setup-v8-prebuilt`), Zig from `toolchain-zig-0.17.1-dev.77c319a0f0` (`.github/actions/setup-zig-pinned`): nothing reaches a third-party host.
+**Rebuilding from tags alone** (a patch release, after an upstream is gone): download the `deps-vX.Y.Z` assets (`gh release download deps-vX.Y.Z --repo crane-casa/crane`), check them (`sha256sum -c SHA256SUMS`) and copy them unchanged into the build's global cache (`mkdir -p "$ZIG_GLOBAL_CACHE_DIR/p" && cp *.tar.gz "$ZIG_GLOBAL_CACHE_DIR/p/"`). Never `zig fetch <asset>`: Zig 0.17 stores a local tarball one directory too deep, and the build then rejects every package it holds with a hash mismatch (the 0.1.0 mirror's proof, 2026-12-15: with the copied cache and the network cut by a dead proxy, every package resolved and the build configured). Then the forks resolve by their `crane-X.Y.Z` tags' commits, V8 from `v8-prebuilt-15.7.112.43-3` (`.github/actions/setup-v8-prebuilt`), Zig from `toolchain-zig-0.17.1` (`.github/actions/setup-zig-pinned`): nothing reaches a third-party host.
 
 ## Branches and tags
 

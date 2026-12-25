@@ -351,7 +351,7 @@ Everything below is compiled into the `crane` program, into `libcrane.a`, or int
 
 ### The Zig runtime
 
-- What the pinned Zig toolchain (0.17.1-dev+77c319a0f0, https://codeberg.org/ziglang/zig at `77c319a0f00a`) compiles into every Crane program and library: its standard library and `compiler_rt`.
+- What the Zig toolchain (0.17.1, https://codeberg.org/ziglang/zig at `0.17.1`) compiles into every Crane program and library: its standard library and `compiler_rt`.
 - Copyright (c) Zig contributors. License: MIT, Zig's LICENSE (text AB below).
 - Some of `compiler_rt`'s math functions are ported from musl (Copyright © 2005-2020 Rich Felker, et al., and the copyright lines musl's COPYRIGHT lists for its math code): musl's COPYRIGHT (text AC below), as the toolchain ships it in `lib/libc/musl/COPYRIGHT`.
 - Linux programs also link LLVM's libunwind as the toolchain ships it (`lib/libunwind`), under LLVM's LICENSE.TXT: Apache License 2.0 with LLVM Exceptions (text H below; libunwind's file names libunwind where libc++'s names libc++), and the GNU C Library's start files (`crt1.o`, `crti.o`, `crtn.o`, built by Zig from `lib/libc/glibc`; for example Copyright (C) 2001-2026 Free Software Foundation, Inc. in `sysdeps/x86_64/start.S`), under the LGPL with the exception that lets their compiled form link into any program: The GNU C Library's start files: their notice (text AD below).
@@ -2974,7 +2974,7 @@ Copyright notices are retained in src/* files where relevant.
 
 ### AB. Zig's LICENSE
 
-Source: `LICENSE` in ziglang/zig at `77c319a0f00a`.
+Source: `LICENSE` in ziglang/zig at `0.17.1`.
 
 ```
 The MIT License (Expat)
@@ -3002,7 +3002,7 @@ THE SOFTWARE.
 
 ### AC. musl's COPYRIGHT
 
-Source: `lib/libc/musl/COPYRIGHT` in the pinned Zig toolchain (0.17.1-dev+77c319a0f0).
+Source: `lib/libc/musl/COPYRIGHT` in the Zig toolchain (0.17.1).
 
 ```
 musl as a whole is licensed under the following standard MIT license:
