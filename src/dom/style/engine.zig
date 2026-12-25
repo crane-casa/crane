@@ -9968,22 +9968,33 @@ pub fn leftBehindForTest(document: *runtime.Instance) Error!usize {
     var nodes = @import("../tree_helpers.zig").ShadowIncludingWalk.init(instance_bridge.getNodeBase(document) orelse return 0);
     while (nodes.next()) |node| {
         if (node.node_type != NodeBase.ELEMENT_NODE) continue;
-        var slotted = false;
-        const shown = isInFlatTree(node) and !isSkippedContent(node) and switch (flatParent(node, &slotted)) {
-            .none => false,
-            .root => true,
-            .element => |parent| if (element_style.existingOfNode(parent)) |state| if (state.cached) |cached| cached.rendered else true else true,
-        };
-        if (!shown) {
+        if (!isShownForTest(node)) {
             nodes.passOver(node);
             continue;
         }
         const check = explainInvalid(prepared, instanceOf(node) orelse continue, node) orelse continue;
         if (check == .cache_volatile or check == .parent_volatile) continue;
+        var slotted = false;
+        _ = flatParent(node, &slotted);
         if (count < 8) std.debug.print("left behind by the update: a {s}{s}, by its {t}\n", .{ if (element_data.ofNode(node)) |data| data.localName() else "?", if (slotted) " in a slot" else "", check });
         count += 1;
     }
     return count;
+}
+
+/// Whether `node` is in the flat tree, and nothing hides what it is in there.
+fn isShownForTest(node: *NodeBase) bool {
+    var at = node;
+    while (true) {
+        if (isSkippedContent(at)) return false;
+        var slotted = false;
+        at = switch (flatParent(at, &slotted)) {
+            .root => return true,
+            .none => return false,
+            .element => |parent| parent,
+        };
+        if (element_style.existingOfNode(at)) |state| if (state.cached) |cached| if (!cached.rendered) return false;
+    }
 }
 
 /// Notify the style engine that `element`'s dynamic pseudo-class state
