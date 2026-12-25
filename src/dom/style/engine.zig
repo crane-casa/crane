@@ -8098,7 +8098,8 @@ const ContainerEvaluation = struct {
             // parsed as one numeric value (else false), and compared.
             .range => |range| {
                 var values: [3]css.substitution.Numeric = undefined;
-                const math = self.mathContext();
+                var around = self.unitsAround();
+                const math = self.mathContextWith(&around);
                 for (range.operands, 0..) |operand, i| {
                     const text = if (std.mem.startsWith(u8, operand, "--") and css.custom_properties.isName(operand))
                         (self.container.style.customValue(operand) orelse return .false).computed().text

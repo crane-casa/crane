@@ -109,7 +109,7 @@ globalThis.smallCounts = () => {
   now('first'); at.querySelector('i').remove(); now('one less'); at.append(document.createElement('i')); now('one more'); at.remove(); return said.join('\n');
 };
 // And in the ranges of style(), in if() on the element itself and in @container on the container. Each word is a list item's: "yes" where the range holds. (Firefox 162 has no if(). Chrome 160 has
-// all of these but the last word: in a rule from outside of the element's shadow tree its counts are 0, and 1 here, docs/deviations.md.)
+// all of these but the last word: in a custom property it counts the siblings for a rule from outside of the element's shadow tree too, docs/deviations.md.)
 globalThis.smallRanges = () => {
   const at = smallAt(`<style>@property --smallL { syntax: "<length>"; inherits: false; initial-value: 0px }
     p { --smallL: calc(100px * sibling-index()); --is-two: if(style(sibling-index() = 2): yes; else: no); --even: if(style(mod(sibling-index(), 2) = 0): yes; else: no); --more: if(style(sibling-index() > 1): yes; else: no);

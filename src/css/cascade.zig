@@ -1273,6 +1273,9 @@ const Builder = struct {
     /// Where the custom properties that the value being substituted asks for
     /// are written down, if what it comes out as may be kept.
     asking: ?*Asking = null,
+    /// The value that is substituted now may count siblings (`ValueSource.tree_count_allowed`): in
+    /// the ranges of style() too.
+    counts_trees: bool = true,
 
     const Original = struct {
         content_attributes: ?@import("generated_content.zig").AttributeLookup = null,
@@ -1641,7 +1644,7 @@ const Builder = struct {
     /// context, serialized (owned by `allocator`); null when the syntax
     /// does not match.
     fn computeTyped(self: *Builder, allocator: Allocator, reg: *const registered_mod.Snapshot.Entry, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending) Allocator.Error!?[]u8 {
-        return (try self.computeSyntaxResult(allocator, &reg.syntax, text, taint, pending, .width, true)).bytes;
+        return (try self.computeSyntaxResult(allocator, &reg.syntax, text, taint, pending, .width, self.counts_trees)).bytes;
     }
 
     // Q102: a synchronous return value, never a flag in custom storage.
@@ -1660,10 +1663,8 @@ const Builder = struct {
         else
             try definition.parseValue(.{ .allocator = allocator, .tainted_ranges = taint }, text)) orelse return .{};
         defer value.deinit();
-        var math = self.mathContext(math_longhand);
-        if (counts_trees) math.tree_count_provider = .{ .context = self, .get = pendingTreeCounts } else math.tree_counts = .alone;
         var computed = try value.compute(allocator, .{
-            .math = math,
+            .math = self.countingContext(math_longhand, counts_trees),
             .color = .{ .scheme = self.used_scheme, .forced_colors = self.style.flags.forced_colors_active },
             .writing_mode = self.writing_mode,
             .direction = self.direction,
@@ -2055,7 +2056,10 @@ const Builder = struct {
         const candidate_input = self.ctx.container;
         defer self.ctx.container = candidate_input;
         if (self.ctx.container) |*input| input.note = &control_note;
-        var host = self.substitutionHost(self.mathContext(.width));
+        const outer = self.counts_trees;
+        self.counts_trees = c.source.tree_count_allowed;
+        defer self.counts_trees = outer;
+        var host = self.substitutionHost(self.countingContext(.width, self.counts_trees));
         host.tree_scope = c.source.tree_scope.serial;
         const outcome = try pending.substituteCustom(self.allocatorFor(pending), host, name);
         if (!unavailableContainerInput(control_note, false)) return outcome;
@@ -2292,7 +2296,7 @@ const Builder = struct {
         const source = substitution.originalText(text);
         if (!substitution.mentionsFunction(source)) return .{ .text = source, .tainted = false };
         const nodes = try substitution.parse(allocator, source);
-        const rendered = try substitution.substituteAndRender(allocator, nodes, self.substitutionHost(self.mathContext(.width)), .{});
+        const rendered = try substitution.substituteAndRender(allocator, nodes, self.substitutionHost(self.countingContext(.width, self.counts_trees)), .{});
         return .{ .text = rendered.text, .tainted = rendered.taint.len != 0 };
     }
 
@@ -2300,7 +2304,7 @@ const Builder = struct {
     /// or a math function - computed with the shared math in this element's
     /// context and converted to canonical units.
     fn numeric(self: *Builder, allocator: Allocator, text: []const u8) Allocator.Error!?substitution.Numeric {
-        return numericOperand(allocator, text, self.mathContext(.width));
+        return numericOperand(allocator, text, self.countingContext(.width, self.counts_trees));
     }
 
     /// attr() (Codex row 122): the element's attribute through the DOM's
@@ -2368,7 +2372,7 @@ const Builder = struct {
                 if (deps.line_height) try self.ensureLineHeight();
             }
         }
-        const result = try self.computeSyntaxResult(allocator, definition, text, taint, null, calling orelse .width, true);
+        const result = try self.computeSyntaxResult(allocator, definition, text, taint, null, calling orelse .width, self.counts_trees);
         if (result.unavailable) return error.Unavailable;
         return result.bytes;
     }
@@ -2464,9 +2468,10 @@ const Builder = struct {
     fn substitutedProperty(self: *Builder, pending: *const Pending, l: Longhand, source: ValueSource) Allocator.Error!pending_values.Outcome {
         // Pending key math may need counts; the selected assignment's
         // normal dependency query still runs after substitution.
-        var context = self.mathContext(l);
-        if (!source.tree_count_allowed) context.tree_counts = .alone else context.tree_count_provider = .{ .context = self, .get = pendingTreeCounts };
-        var host = self.substitutionHost(context);
+        const outer = self.counts_trees;
+        self.counts_trees = source.tree_count_allowed;
+        defer self.counts_trees = outer;
+        var host = self.substitutionHost(self.countingContext(l, self.counts_trees));
         host.tree_scope = source.tree_scope.serial;
         // CSS Mixins 1 §3: the calling context's property.
         host.calling_longhand = l;
@@ -3253,6 +3258,14 @@ const Builder = struct {
             self.cached_tree_counts = if (self.ctx.tree_counts) |provider| provider.get(provider.context) else .alone;
         }
         return self.cached_tree_counts.?;
+    }
+
+    /// `mathContext` for a value that may ask for its element's place among its siblings before it is known whether it does; `counts_trees`: as
+    /// its rule may (`TreeCounts.alone`).
+    fn countingContext(self: *Builder, l: Longhand, counts_trees: bool) @import("math_values.zig").Context {
+        var context = self.mathContext(l);
+        if (counts_trees) context.tree_count_provider = .{ .context = self, .get = pendingTreeCounts } else context.tree_counts = .alone;
+        return context;
     }
 
     /// Values 5 §10: the source restriction belongs to the winning value,
