@@ -1111,6 +1111,8 @@ pub const DocumentEntry = struct {
     generation: u64,
     /// The navigable whose active document this is; null for the root.
     browsing_context: ?*BrowsingContext,
+    /// How many frames it is in, from the root on.
+    depth: u32 = 0,
 };
 
 /// `document` and the active documents of its descendant navigables, parents
@@ -1141,6 +1143,7 @@ pub fn inclusiveDescendantDocuments(document: *runtime.Instance, allocator: std.
                 .document = child_document,
                 .generation = runtime.SlabAllocator.generationOf(child_document),
                 .browsing_context = child.browsing_context,
+                .depth = out.items[index].depth + 1,
             }) catch break;
         }
     }

@@ -421,7 +421,7 @@ pub fn installHooks() void {
         .abort = &lifecycleAbort,
         .abort_for_navigation = &lifecycleAbortForNavigation,
         .end_load = &lifecycleEndLoad,
-        .stop_load = &lifecycleStopLoad,
+        .stop = &lifecycleStop,
         .ended_load_is_over = &lifecycleEndedLoadIsOver,
         .propagate_abort = &lifecyclePropagateAbort,
         .destroy = &lifecycleDestroy,
@@ -3158,7 +3158,7 @@ pub fn call_open(instance: *runtime.Instance, unused1: webidl.Opt(runtime.DOMStr
     if (zeroTimeRefreshAwaitingNavigation(instance, internal)) |refresh| {
         internal.declarative_refresh = null;
         refresh.cancel();
-        @import("dom").content_navigables.stopLoading(instance);
+        @import("dom").content_navigables.stopLoading(instance, .open);
     } else {
         @import("dom").content_navigables.stopLoadingIfNavigating(instance);
     }
@@ -4738,11 +4738,51 @@ fn lifecycleEndLoad(document: *runtime.Instance) void {
     if (internal.ready_state != ._complete_) internal.load_aborted = true;
 }
 
-/// dom.document_lifecycle: window.stop() aborted `document` (HTML "stop
-/// loading" step 3) before its load event: its load ends now. Its readiness
-/// becomes "complete", it fires no load, pageshow or container load
-/// (completeLoading's load_aborted branch), and it is ready for post-load
-/// tasks, so its container stops delaying the container's document.
+/// dom.document_lifecycle: window.stop() reached `document` (HTML "stop loading"
+/// step 3), after its frames (HTMLIFrameElement's stopLoadingDocument): it is
+/// aborted, and its load is over. Script may run, and end the document.
+///
+/// One that waited for nothing but those frames has its load now, `load` and
+/// pageshow and all: Blink's FrameLoader::DidFinishNavigation has the document
+/// around a frame check whether it is complete as the frame stops, and so does
+/// Gecko's nsDocLoader::DocLoaderIsEmpty. One that waits for something of its own,
+/// or is still parsed, has not loaded (`endLoadWithoutEvent`). It is called off
+/// before the abort, which cancels what the load waits for: the last of these
+/// would queue it otherwise, and it came after stop() had returned (GitHub #1444).
+///
+/// Then the document around this one looks whether it waits for anything else, in
+/// this call too: Chrome 160 and Firefox 162 fire its load before a frame's own
+/// stop() returns.
+fn lifecycleStop(document: *runtime.Instance) void {
+    const realm = document.ctx;
+    const had_engine = realm.hasEngine();
+    const generation = runtime.SlabAllocator.generationOf(document);
+    const internal = getInternal(document) orelse return;
+    const loads = !internal.ready_for_post_load_tasks;
+    if (loads) {
+        internal.load_aborted = true;
+        internal.load_waiting_on_delay = false;
+    } else if (takeQueuedLoad(document)) {
+        completeLoading(document);
+        if ((had_engine and !realm.hasEngine()) or runtime.SlabAllocator.generationOf(document) != generation) return;
+    }
+    abortDocument(document, false);
+    if ((had_engine and !realm.hasEngine()) or runtime.SlabAllocator.generationOf(document) != generation) return;
+    if (loads) {
+        endLoadWithoutEvent(document);
+        if ((had_engine and !realm.hasEngine()) or runtime.SlabAllocator.generationOf(document) != generation) return;
+        if (get_defaultView(document) catch null) |window| if (!@import("dom").content_navigables.isNavigating(document)) reportLifecycle(document, window, .stopped_loading);
+    }
+    const window = (get_defaultView(document) catch null) orelse return;
+    completeLoadingWithChild(@import("dom").navigable_container.of(window) orelse return);
+}
+
+/// The load of `document` ended before its load event, for good: window.stop()
+/// called it off, or a navigation that made no document (lifecycleStop,
+/// lifecycleEndedLoadIsOver). Its readiness becomes "complete", it fires no load,
+/// pageshow or container load (completeLoading's load_aborted branch), and it is
+/// ready for post-load tasks, so its container stops delaying the container's
+/// document.
 ///
 /// Stated deviation, golden rule 2 mechanism by mechanism (no newer spec;
 /// the three browsers differ, html/browsers/browsing-the-web/
@@ -4763,7 +4803,7 @@ fn lifecycleEndLoad(document: *runtime.Instance) void {
 ///   4.8.5's first delay predicate - an aborted parser's document never
 ///   reaches "the end" step 11, ready for post-load tasks.
 /// Each majority is Chrome's behaviour, so Crane does what Chrome does.
-fn lifecycleStopLoad(document: *runtime.Instance) void {
+fn endLoadWithoutEvent(document: *runtime.Instance) void {
     const internal = getInternal(document) orelse return;
     // Its load already ran, or ended: nothing is left to stop.
     if (internal.ready_for_post_load_tasks) return;
@@ -4804,7 +4844,7 @@ fn lifecycleStopLoad(document: *runtime.Instance) void {
 fn lifecycleEndedLoadIsOver(document: *runtime.Instance) void {
     const internal = getInternal(document) orelse return;
     // Ended in its parse, which "abort a parser" leaves complete, or after it.
-    if (internal.active_parser_was_aborted or internal.load_aborted) lifecycleStopLoad(document);
+    if (internal.active_parser_was_aborted or internal.load_aborted) endLoadWithoutEvent(document);
 }
 
 /// Only fetch-owner policy distinguishes provisional navigation here;
@@ -6532,13 +6572,18 @@ fn styleAsItLoads(document: *runtime.Instance) void {
 /// which dispatched both).
 fn completeLoadingWithChild(container: *runtime.Instance) void {
     const document = (interfaces.Node.get_ownerDocument(container) catch null) orelse return;
-    const internal = getInternal(document) orelse return;
-    if (internal.pending_load_token == 0) return;
-    if (!isShownByItsWindow(document)) return;
+    if (!takeQueuedLoad(document) or stylesHoldLoad(document)) return;
+    completeLoading(document);
+}
+
+/// Whether "the end" has queued the load of `document`: it is the caller's then,
+/// to complete in its own task, and the queued one finds nothing to do.
+fn takeQueuedLoad(document: *runtime.Instance) bool {
+    const internal = getInternal(document) orelse return false;
+    if (internal.pending_load_token == 0 or !isShownByItsWindow(document)) return false;
     internal.early_load_token = internal.pending_load_token;
     internal.pending_load_token = 0;
-    if (stylesHoldLoad(document)) return;
-    completeLoading(document);
+    return true;
 }
 
 /// "The end" step 9's task: readiness "complete", load at the window, the

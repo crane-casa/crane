@@ -484,7 +484,7 @@ pub fn incrementUnloadCounter(instance: *runtime.Instance) void {
 /// never completed its load is never "running unload" here; the back/forward
 /// cache keeps none such (dom.bfcache.mayKeep), which is what this answers
 /// for. (A window.stop() also marks a document completely loaded without
-/// showing it - lifecycleStopLoad - but that abort leaves it unsalvageable,
+/// showing it - lifecycleStop - but that abort leaves it unsalvageable,
 /// so the cache never keeps it either.)
 ///
 /// What it is for: a request a page's own pagehide or unload listeners start

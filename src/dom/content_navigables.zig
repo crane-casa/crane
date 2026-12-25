@@ -32,8 +32,9 @@ pub const Implementation = struct {
     /// caller fires the load event itself.
     run_load_event_steps: *const fn (container: *runtime.Instance) bool,
     /// HTML "stop loading" the navigable whose active document is
-    /// `document`, if a container owns one: its ongoing navigation ends.
-    stop_loading: *const fn (document: *runtime.Instance) void,
+    /// `document`: its ongoing navigation ends, if a container owns one, and
+    /// what its frames and it load.
+    stop_loading: *const fn (document: *runtime.Instance, by: StoppedBy) void,
     /// Document.open step 8's condition: ongoing navigation is an ID.
     is_navigating: *const fn (document: *runtime.Instance) bool,
     /// A resource in an active child document stopped delaying its load.
@@ -43,6 +44,15 @@ pub const Implementation = struct {
     /// its container's document, whose load the container's load event steps
     /// would otherwise have released.
     load_stopped: *const fn (document: *runtime.Instance) void,
+};
+
+/// What stops a navigable.
+pub const StoppedBy = enum {
+    /// window.stop(): the load of its document is over.
+    stop,
+    /// document.open(), which writes the document anew: its load goes on with
+    /// what is written.
+    open,
 };
 
 var implementation: Hook(?Implementation) = .init(null);
@@ -74,10 +84,11 @@ pub fn runLoadEventSteps(container: *runtime.Instance) bool {
 }
 
 /// HTML "stop loading" `document`'s node navigable, including aborting the
-/// document and its descendants. Window.stop uses this unconditionally.
-pub fn stopLoading(document: *runtime.Instance) void {
+/// document and its descendants. Window.stop uses this unconditionally. Script
+/// may run, and end the document.
+pub fn stopLoading(document: *runtime.Instance, by: StoppedBy) void {
     const impl = implementation.get() orelse return;
-    impl.stop_loading(document);
+    impl.stop_loading(document, by);
 }
 
 /// The document open steps, step 8: stop only if this document's node
@@ -87,7 +98,7 @@ pub fn stopLoading(document: *runtime.Instance) void {
 /// then, Firefox 162 the page again). Ordinary open preserves fetches.
 pub fn stopLoadingIfNavigating(document: *runtime.Instance) void {
     const impl = implementation.get() orelse return;
-    if (impl.is_navigating(document) or reloadWaits(document)) impl.stop_loading(document);
+    if (impl.is_navigating(document) or reloadWaits(document)) impl.stop_loading(document, .open);
 }
 
 fn reloadWaits(document: *runtime.Instance) bool {
@@ -118,7 +129,7 @@ test "without an installed implementation nothing delays a load event" {
     try @import("std").testing.expect(!delaysLoadEvent(&document));
     try @import("std").testing.expect(!runLoadEventSteps(&document));
     loadDelayMayHaveEnded(&document);
-    stopLoading(&document);
+    stopLoading(&document, .stop);
     stopLoadingIfNavigating(&document);
     loadStopped(&document);
 }
