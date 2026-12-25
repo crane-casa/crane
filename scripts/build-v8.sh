@@ -1748,6 +1748,16 @@ step_licenses() {
   log "licenses: $(grep -c '^component ' "$out_file") components, $(grep -c '^text ' "$out_file") license texts -> $out_file"
 }
 
+# V8's public headers, in the new directory $1, with those that the build makes: the defines it was built with (v8-gn.h), and the
+# DevTools protocol's types that v8-inspector-protocol.h names (inspector/{Debugger,Runtime,Schema}.h), of which
+# V8InspectorSession::wrapObject returns one.
+install_headers() {
+  cp -R include "$1"
+  cp -R "$OUT/gen/include/." "$1/"
+  local f
+  for f in v8-gn.h inspector/Debugger.h inspector/Runtime.h inspector/Schema.h; do [ -s "$1/$f" ] || die "the install lacks include/$f"; done
+}
+
 step_install() {
   check_stop install
   if [ "$V8_LINK" = dynamic ]; then
@@ -1766,8 +1776,7 @@ step_install() {
     for lib in $(dynamic_libs); do
       [ -f "$DYN_NEW/$lib" ] || die "dynamic install missing $lib"
     done
-    cp -R include "$DYN_NEW/include"
-    cp "$OUT/gen/include/v8-gn.h" "$DYN_NEW/include/v8-gn.h"
+    install_headers "$DYN_NEW/include"
     cp -R third_party/libc++/src/include "$DYN_NEW/libcxx/include"
     cp -R third_party/libc++abi/src/include "$DYN_NEW/libcxx/abi-include"
     mkdir -p "$DYN_NEW/libcxx/config"
@@ -1811,8 +1820,7 @@ step_install() {
   cd "$V8"
   cp $(for a in $(archives); do echo "$OUT/obj/$a"; done) "$DEST/out/static/obj/"
   [ ! -s "$OUT/checks.tsv" ] || cp "$OUT/checks.tsv" "$DEST/checks.tsv"
-  cp -R include "$DEST/include"
-  cp "$OUT/gen/include/v8-gn.h" "$DEST/include/v8-gn.h"
+  install_headers "$DEST/include"
   # Chromium's libc++ for consumers: its headers and the flags, rewritten to the installed copies.
   cp -R third_party/libc++/src/include "$DEST/libcxx/include"
   cp -R third_party/libc++abi/src/include "$DEST/libcxx/abi-include"

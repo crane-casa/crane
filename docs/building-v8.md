@@ -262,7 +262,7 @@ It runs each in a realm of its own of a page of the release crane, in sloppy and
 
 ```text
 jsengines/v8/16.0.141.32-1/
-├── include/                      # V8 & cppgc headers + generated v8-gn.h
+├── include/                      # V8 & cppgc headers + the generated v8-gn.h and inspector/*.h
 ├── out/static/obj/
 │   ├── libv8_monolith.a          # V8 + embedded ICU code & data
 │   ├── libv8_libplatform_fat.a   # Regular archive of v8_libplatform
