@@ -980,13 +980,21 @@ const Flex = struct {
         }
     };
 
+    /// How wide the content box of `item` is where the item fills the container, which a
+    /// picture does that has a ratio and no size of its own (CSS 2 10.3.2; replaced.zig
+    /// `contentSize`), and gets smaller from there. Null in a container that is as wide as
+    /// what is in it.
+    fn roomFor(self: *const Flex, item: *const Item) ?f64 {
+        return @max(0, (self.width orelse return null) - item.margin[left] - item.margin[right] - item.frame_width);
+    }
+
     fn contentsOf(self: *Flex, box: *const Box, item: *const Item) Allocator.Error!Contents {
         const tree = self.ctx.tree;
         const across = self.axes.across;
         const cross = self.crossBefore(box, item);
         if (box.replaced != .no) {
             const own = try tree.naturalOf(self.ctx.reader, item.box);
-            const size = replaced.mainSizeOfItem(box, own, self.width, self.height, item.extra_width, item.extra_height, across, cross orelse if (across or self.width != null) null else item.cross - item.frame_width);
+            const size = replaced.mainSizeOfItem(box, own, self.width, self.height, item.extra_width, item.extra_height, across, cross orelse if (across or self.width != null) null else item.cross - item.frame_width, self.roomFor(item));
             return .{ .least = size, .most = size, .suggested = size };
         }
         const record = tree.itemOf(item.box).?;
@@ -1051,7 +1059,7 @@ const Flex = struct {
         const style = box.style;
         if (!block.isHeldHigh(style)) return null;
         const tree = self.ctx.tree;
-        if (box.replaced != .no) return replaced.mainSizeOfItem(box, tree.naturals.get(item.box), self.width, self.height, item.extra_width, item.extra_height, false, width);
+        if (box.replaced != .no) return replaced.mainSizeOfItem(box, tree.naturals.get(item.box), self.width, self.height, item.extra_width, item.extra_height, false, width, self.roomFor(item));
         const main = width orelse return null;
         return block.ratioHeight(style, main, item.extra_width, item.extra_height) orelse tree.itemOf(item.box).?.measured.contents;
     }
@@ -1060,7 +1068,7 @@ const Flex = struct {
     /// may be. A picture's are its own width, by its `height` where it has that.
     fn widthsOf(self: *const Flex, box: *const Box, item: *const Item, height: ?f64) ?block.Intrinsic {
         if (box.replaced == .no or !block.isHeldByContents(box.style)) return item.widths;
-        const width = replaced.sizeOfItem(box, self.ctx.tree.naturals.get(item.box), self.width, self.height, item.extra_width, item.extra_height, null, height)[0];
+        const width = replaced.sizeOfItem(box, self.ctx.tree.naturals.get(item.box), self.width, self.height, item.extra_width, item.extra_height, null, height, self.roomFor(item))[0];
         return .{ .min = width, .max = width };
     }
 

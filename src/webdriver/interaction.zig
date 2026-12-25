@@ -216,6 +216,7 @@ pub const ActionsRun = struct {
             .document = document,
             .resolver = resolveOrigin,
             .resolver_context = self,
+            .now_ns = if (self.remote.browser.event_loop) |loop| loop.nowNs() else 0,
             // Release Actions' undo actions are the cancel list itself.
             .record_undo = self.kind != .release,
         }, tick);
