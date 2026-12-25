@@ -5591,14 +5591,18 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             // The update finds what is new in the document by its having no
             // style, and makes the styles of all that is in it (`collectMarked`).
             // This one has its own from here on, by a read of a script's or of
-            // the layout's, so a mark says it (GitHub #1474). (Such a read brings
-            // the whole document up to date in the browsers: Blink's
+            // the layout's, so a mark leads the update on (GitHub #1474). (Such a
+            // read brings the whole document up to date in the browsers: Blink's
             // Document::UpdateStyleAndLayoutTreeForElement, WebKit's
             // Document::updateStyleIfNeeded, Gecko's FlushPendingNotifications.)
-            if (new_to_update and hasMoreToStyle(entry.node, res.generated)) {
-                state.walk.subtree = true;
-                state.walk.resolved = true;
-            }
+            if (new_to_update) switch (leftToStyle(entry.node, res.generated, engine)) {
+                .nothing => {},
+                .below => state.walk.descendants = true,
+                .whole => {
+                    state.walk.subtree = true;
+                    state.walk.resolved = true;
+                },
+            };
             if (layout_same) state.layout.own = layout_was.own;
             if (alone) @import("../layout_source.zig").restyled(e, entry.node, !layout_same, reaches_layout, res.generated);
             if (laid_out and !told_alone) {
@@ -10759,13 +10763,20 @@ fn countWalkVisit(element: *runtime.Instance) void {
     rare.update_walk_visits += 1;
 }
 
-/// Whether an update has more to do at `node`, an element, than to make its own style: what is in it, and its pseudo-elements that have boxes (`generated`).
-/// A page that adds elements with a text each and reads the style of each leaves it nothing.
-fn hasMoreToStyle(node: *NodeBase, generated: element_style.Generated) bool {
-    if (node.is_shadow_host or generated != element_style.Generated{}) return true;
+/// What an update has left to do at `node`, an element of `engine`'s document that has just had its first style from a read.
+fn leftToStyle(node: *NodeBase, generated: element_style.Generated, engine: *StyleEngine) enum {
+    /// Nothing: a page that adds elements with a text each, and reads the style of each.
+    nothing,
+    /// The styles of what is in it and has none yet.
+    below,
+    /// Those of what is slotted into it, or the animations of its pseudo-elements that have boxes (`generated`).
+    whole,
+} {
+    if (slot_helpers.ownSlotState(node) != null or generated != element_style.Generated{} and engine.declaresAnimations()) return .whole;
+    if (node.is_shadow_host) return .below;
     var child = node.firstChild();
-    while (child) |c| : (child = c.next_sibling) if (c.node_type == NodeBase.ELEMENT_NODE) return true;
-    return slot_helpers.slotState(node) != null;
+    while (child) |c| : (child = c.next_sibling) if (c.node_type == NodeBase.ELEMENT_NODE) return .below;
+    return .nothing;
 }
 
 /// The serial of `node`'s cached style; 0 when it has none.

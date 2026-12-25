@@ -104,7 +104,7 @@ const counts = [_]struct { what: []const u8, change: []const u8, made: [2]u64, v
     .{ .what = "the slot has another color", .change = "red();", .made = .{ 400, 480 }, .visits = .{ 400, 480 } },
     .{ .what = "and one of them another class", .change = "slot.style.color = 'blue'; i.className = '';", .made = .{ 400, 480 }, .visits = .{ 400, 480 } },
     .{ .what = "and what is slotted", .change = "slot.style.color = 'green'; i.parentNode.className = 'e';", .made = .{ 400, 480 }, .visits = .{ 400, 480 } },
-    .{ .what = "as many come, and a script reads the style of what they are in", .change = "{ const d = document.createElement('div'); d.innerHTML = '<b>x</b>'.repeat(400); document.body.append(d); getComputedStyle(d).color; }", .made = .{ 401, 420 }, .visits = .{ 401, 420 } },
+    .{ .what = "as many come, and a script reads the style of what they are in", .change = "{ const d = document.createElement('div'); d.innerHTML = '<b>x</b>'.repeat(400); document.body.append(d); getComputedStyle(d).color; }", .made = .{ 401, 420 }, .visits = .{ 400, 420 } },
 };
 
 fn counted() !void {
