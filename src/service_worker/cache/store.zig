@@ -70,6 +70,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const sorting = @import("sorting");
 const platform = @import("platform");
 const storage_mod = @import("storage");
 const records = @import("records.zig");
@@ -147,12 +148,13 @@ pub const Storage = struct {
     /// Caches deleted from their map while objects still represent them.
     doomed: std.ArrayListUnmanaged(u64) = .empty,
     /// The caches known to have their index (0x06), so that an operation does
-    /// not ask the store each time.
-    indexed: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    /// not ask the store each time. (This map and the next are ones that
+    /// leave nothing where a cache was, however many are made and deleted.)
+    indexed: std.AutoArrayHashMapUnmanaged(u64, void) = .empty,
     /// The names of the caches that were opened or looked through, which no
     /// cache changes: a DevTools client is told in which one a response was
     /// found. OWNED.
-    names: std.AutoHashMapUnmanaged(u64, []u8) = .empty,
+    names: std.AutoArrayHashMapUnmanaged(u64, []u8) = .empty,
     /// The Browser's storage sequence, which runs every operation of a
     /// Browser with a profile directory (`attachProfile`, before any realm).
     /// Null: they run on the caller's thread.
@@ -169,8 +171,7 @@ pub const Storage = struct {
         self.handles.deinit(self.allocator);
         self.doomed.deinit(self.allocator);
         self.indexed.deinit(self.allocator);
-        var names = self.names.valueIterator();
-        while (names.next()) |name| self.allocator.free(name.*);
+        for (self.names.values()) |name| self.allocator.free(name);
         self.names.deinit(self.allocator);
     }
 
@@ -257,7 +258,7 @@ pub const Storage = struct {
         const slot = self.names.getOrPut(self.allocator, cache) catch return;
         if (slot.found_existing) return;
         slot.value_ptr.* = self.allocator.dupe(u8, name) catch {
-            _ = self.names.remove(cache);
+            _ = self.names.swapRemove(cache);
             return;
         };
     }
@@ -725,8 +726,8 @@ pub const Storage = struct {
 
     /// Everything that the store keeps of `cache`.
     fn deleteEntries(self: *Storage, txn: *Txn, cache: u64) Error!void {
-        _ = self.indexed.remove(cache);
-        if (self.names.fetchRemove(cache)) |name| self.allocator.free(name.value);
+        _ = self.indexed.swapRemove(cache);
+        if (self.names.fetchSwapRemove(cache)) |name| self.allocator.free(name.value);
         inline for (.{ Tag.entry, Tag.body, Tag.place }) |tag| {
             try txn.deleteRange(&keyOf(tag, .{cache}), &keyOf(tag, .{cache + 1}));
         }
@@ -824,7 +825,7 @@ const Candidates = struct {
             try seqs.append(allocator, try seqOf(kv.key));
         }
         // The index has the URLs of one path by their queries.
-        if (options.ignore_search) std.mem.sort(u64, seqs.items, {}, std.sort.asc(u64));
+        if (options.ignore_search) sorting.unstable(u64, seqs.items, {}, std.sort.asc(u64));
         self.seqs = try seqs.toOwnedSlice(allocator);
         return self;
     }
