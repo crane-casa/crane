@@ -65,7 +65,7 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, 
         // that does not depend on it. Where it does it asks for nothing, but a
         // percentage of it for the default width (Chrome 160 and Firefox 162:
         // GitHub #1277).
-        const all = room orelse if (style.width.has_percent) 300 else 0;
+        const all: f64 = room orelse if (style.width.has_percent) 300 else 0;
         break :around .{ all, all / r };
     };
     return withinLimits(style_mod.bounded(w), style_mod.bounded(h), least, most);
