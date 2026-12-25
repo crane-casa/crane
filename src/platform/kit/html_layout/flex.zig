@@ -1095,11 +1095,42 @@ const Flex = struct {
         return item.frame_width + block.within(style, own, self.width, item.extra_width, self.widthsOf(box, item, item.main), own);
     }
 
+    /// The border box across its line of an item that is not stretched, where its least or its
+    /// largest size there is `stretch`: no less, or no more, than the line has room for, once
+    /// that is known (Chrome). Until then it was what the container has room for. NaN where that
+    /// comes to the same, and of any other item: it makes that itself.
+    noinline fn heldByLine(self: *const Flex, item: *const Item, line: f64) f64 {
+        if (self.line_cross != null) return nan;
+        const axes = self.axes;
+        const box = self.ctx.tree.get(item.box);
+        const style = box.style;
+        const least = if (axes.across) style.min_height else style.min_width;
+        const most = if (axes.across) style.max_height else style.max_width;
+        if (least.kind != .stretch and most.kind != .stretch) return nan;
+        const frame = item.crossFrame(axes);
+        const room = @max(0, line - axes.crossOf(&item.margin) - frame);
+        // As large as it says, or as its contents are, held to what the other of the two says.
+        const own = if (axes.across) high: {
+            const height = style_mod.contentSize(style, style.height, self.height, item.extra_height) orelse self.heightByWidth(box, item, item.main).?;
+            break :high block.withinHeight(style, height, self.height, item.extra_height, self.ofItself(box, item, item.main));
+        } else wide: {
+            const width = style_mod.contentSize(style, style.width, self.width, item.extra_width) orelse item.cross - frame;
+            break :wide block.within(style, width, self.width, item.extra_width, self.widthsOf(box, item, item.main), width);
+        };
+        const below = if (most.kind == .stretch) @min(own, room) else own;
+        const size = frame + if (least.kind == .stretch) @max(below, room) else below;
+        return if (size == item.cross) nan else size;
+    }
+
     /// How high an item of a row is of itself, `width` wide, where that holds it (block.zig
     /// `withinHeight`). Null of one that is not held so, or was not measured yet.
     fn ofItself(self: *const Flex, box: *const Box, item: *const Item, width: ?f64) ?f64 {
+        return if (block.isHeldHigh(box.style)) self.heightByWidth(box, item, width) else null;
+    }
+
+    /// The same of any: what its ratio makes of `width`, or how high its contents are.
+    fn heightByWidth(self: *const Flex, box: *const Box, item: *const Item, width: ?f64) ?f64 {
         const style = box.style;
-        if (!block.isHeldHigh(style)) return null;
         const tree = self.ctx.tree;
         if (box.replaced != .no) return replaced.mainSizeOfItem(box, tree.naturals.get(item.box), self.width, self.height, item.extra_width, item.extra_height, false, width, self.roomFor(item));
         const main = width orelse return null;
@@ -1562,7 +1593,7 @@ const Flex = struct {
     /// (9.8 cases 3 and 4); in a column where the container's is, where its flex basis
     /// was, and where it is of its width (cases 1 and 2).
     noinline fn give(self: *Flex, line: *const Line, item: *const Item) void {
-        self.ctx.tree.itemOf(item.box).?.offered = self.givenTo(item, if (item.stretches) self.stretchedAcross(item, line.cross) else nan);
+        self.ctx.tree.itemOf(item.box).?.offered = self.givenTo(item, if (item.stretches) self.stretchedAcross(item, line.cross) else self.heldByLine(item, line.cross));
         self.offer.baseline = self.baselineAsked(item);
     }
 
