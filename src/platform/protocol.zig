@@ -2703,6 +2703,10 @@ pub inline fn setScrollPosition(browser: *BrowserPlatform, document: LayoutNode,
 /// hit on a text run or a pseudo-element's box answers its element. Empty
 /// with no layout, and for a point outside the viewport.
 ///
+/// The id of a Text node may be among them, before that of the element whose box
+/// the text is in: it may be the child of one that has none (`display: contents`),
+/// which the renderer need not know. Crane finds it from the text.
+///
 /// An svg element whose box is there is among them whatever its
 /// `pointer-events` and its `visibility` are: what is drawn in it may be seen
 /// and take a pointer where the element does not, and Crane knows what is

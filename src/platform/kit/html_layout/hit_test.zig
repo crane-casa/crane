@@ -7,7 +7,9 @@
 //! with visibility other than visible or pointer-events: none is not hit
 //! (its descendants still may be), but for an svg element; a point outside an ancestor scroll
 //! container's padding box does not hit what that container clips. A hit
-//! on text or a pseudo-element's box answers its element; the root element
+//! on text or a pseudo-element's box answers the element that it is in the
+//! box of, and on a text before that the text itself where the page has
+//! elements without a box: it may be one's (`display: contents`). The root element
 //! answers any point in the viewport no box covers (Blink's hit test ends
 //! at the LayoutView, which answers the document element).
 
@@ -195,7 +197,8 @@ fn clipped(tree: *const Tree, at_origins: Origins, moved: ?[]const platform.Poin
 }
 
 /// The elements at `point` (in the initial containing block's coordinates),
-/// topmost first, each once: those of `targets`.
+/// topmost first, each once: those of `targets`. A text comes before its box's
+/// element where an element without a box may be between them.
 pub fn hit(tree: *const Tree, order: []const Index, point: platform.Point, targets: platform.HitTargets, frame: fragments.Frame, allocator: Allocator, out: *std.ArrayList(platform.LayoutNode)) Allocator.Error!void {
     const at_origins = try origins(tree, allocator);
     defer allocator.free(at_origins);
@@ -218,6 +221,7 @@ pub fn hit(tree: *const Tree, order: []const Index, point: platform.Point, targe
         const element = tree.elementOf(order[i]);
         if (element.id == 0) continue;
         if (clipped(tree, at_origins, moved, order[i], at)) continue;
+        if (box.node_kind == .text and box.node.id != 0 and tree.contents.count() != 0) try out.append(allocator, box.node);
         if (has(out.items, element)) continue;
         try out.append(allocator, element);
     }

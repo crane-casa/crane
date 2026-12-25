@@ -614,12 +614,33 @@ pub fn clipAround(element: *runtime.Instance, within: ?*runtime.Instance) ?Clip 
 /// Empty with no renderer, for a document no Window shows, and for a point
 /// outside the viewport.
 pub fn hitTest(document: *runtime.Instance, x: f64, y: f64, allocator: std.mem.Allocator) ![]*runtime.Instance {
-    return hitTestOf(document, x, y, .pointer, allocator);
+    return hitTestOf(document, x, y, .pointer, .of_the_box, allocator);
 }
+
+/// Which element a text at the point is hit for, beside the one whose box it is in: it may be in one that has none
+/// (`display: contents`), and a click on the text of such a link is one on the link.
+pub const TextTarget = enum {
+    /// No other: who asks reads the box.
+    of_the_box,
+    /// Its parent as the page is shown, a slot among them: where a pointer's events go, past what the shadow tree around a slot
+    /// listens to (Blink's MouseEventManager::SetElementUnderMouse, FlatTreeTraversal::Parent).
+    shown_in,
+    /// The element that it is a child of, or the host of the shadow root: elementFromPoint() (Blink's TreeScope::HitTestPointInternal,
+    /// ParentOrShadowHostElement).
+    child_of,
+
+    fn of(self: TextTarget, text: *runtime.Instance) ?*runtime.Instance {
+        return switch (self) {
+            .of_the_box => null,
+            .shown_in => dom.style.engine.flatTreeParentElement(text),
+            .child_of => dom.retarget.parentElementOrHost(text),
+        };
+    }
+};
 
 /// `hitTest` of `targets`: those with `pointer-events: none` too, and the inert
 /// ones, for a debugger that asks for them.
-pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.HitTargets, allocator: std.mem.Allocator) ![]*runtime.Instance {
+pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.HitTargets, text_target: TextTarget, allocator: std.mem.Allocator) ![]*runtime.Instance {
     if (platform.capabilities.layout == .unsupported) {
         return allocator.alloc(*runtime.Instance, 0);
     } else {
@@ -635,7 +656,10 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
         // page inert and moves no box.
         var inert: focus.InertWalk = .{};
         for (nodes, 1..) |id, count| {
-            const node = dom.layout_source.nodeOf(document, id) orelse continue;
+            const found = dom.layout_source.nodeOf(document, id) orelse continue;
+            const is_text = if (dom.instance_bridge.getNodeBase(found)) |base| base.node_type == dom.NodeBase.TEXT_NODE else false;
+            const node = if (is_text) text_target.of(found) orelse continue else found;
+            if (std.mem.indexOfScalar(*runtime.Instance, out.items, node) != null) continue;
             if (isDrawn(node)) continue;
             if (targets == .pointer and count != nodes.len and inert.isInert(node)) continue;
             const is_hit = try drawnAt(node, x, y, targets, allocator, &out);

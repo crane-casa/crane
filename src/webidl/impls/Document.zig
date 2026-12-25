@@ -2873,14 +2873,15 @@ pub fn call_exitPictureInPicture(_: *runtime.Instance) anyerror!runtime.JSValue 
 /// a target for hit testing at coordinates x,y ..., return the associated
 /// element. 3. If the document has a root element, return the root element.
 /// 4. Return null." Steps 1-3 are the renderer's hit test (html.layout_reads
-/// .hitTest: its answers end with the root element), retargeted against
-/// this document, as Blink's TreeScope::HitTestPoint retargets: a hit in a
-/// shadow tree answers its host. With no renderer there is no viewport to
-/// hit test in, and every point answers null.
+/// .hitTestOf: its answers end with the root element; a text answers the
+/// element that it is a child of), retargeted against this document, as
+/// Blink's TreeScope::HitTestPoint retargets: a hit in a shadow tree answers
+/// its host. With no renderer there is no viewport to hit test in, and every
+/// point answers null.
 /// Spec: https://drafts.csswg.org/cssom-view/#dom-document-elementfrompoint
 pub fn call_elementFromPoint(instance: *runtime.Instance, x: f64, y: f64) anyerror!?*runtime.Instance {
     const allocator = instance.ctx.allocator;
-    const hits = try @import("html").layout_reads.hitTest(instance, x, y, allocator);
+    const hits = try @import("html").layout_reads.hitTestOf(instance, x, y, .pointer, .child_of, allocator);
     defer allocator.free(hits);
     if (hits.len == 0) return null;
     return @import("dom").retarget.retargetAgainst(hits[0], instance);
@@ -3729,12 +3730,12 @@ pub fn call_getElementsByTagNameNS(instance: *runtime.Instance, namespace: ?runt
 /// associated element to sequence. 4. If the document has a root element,
 /// and the last item in sequence is not the root element, append the root
 /// element to sequence. 5. Return sequence." Steps 2-4 are the renderer's
-/// (html.layout_reads.hitTest), each element retargeted against this
+/// (html.layout_reads.hitTestOf), each element retargeted against this
 /// document and kept once. Empty with no renderer.
 /// Spec: https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint
 pub fn call_elementsFromPoint(instance: *runtime.Instance, x: f64, y: f64) anyerror!runtime.JSValue {
     const allocator = instance.ctx.allocator;
-    const hits = try @import("html").layout_reads.hitTest(instance, x, y, allocator);
+    const hits = try @import("html").layout_reads.hitTestOf(instance, x, y, .pointer, .child_of, allocator);
     defer allocator.free(hits);
     var count: usize = 0;
     for (hits) |hit| {
