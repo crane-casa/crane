@@ -812,9 +812,10 @@ pub const Tree = struct {
     /// children moved (incremental.zig `removed`; GitHub #584). The node, not
     /// the box: that box may be freed since and its slot another box's (an
     /// anonymous block's, emptied when read as the level: fuzz seed
-    /// 0x22ce696a284c6eb7). An entry goes with the element's removal or a
-    /// whole layout; one left for an element no longer display: contents
-    /// costs a level generated again, never a wrong box.
+    /// 0x22ce696a284c6eb7). An entry goes with the element's removal, with a
+    /// whole layout, and once the element has a box of its own or none: what
+    /// moves into it then is in its level, and in no other one's
+    /// (incremental.zig `levelNow`).
     contents: std.AutoArrayHashMapUnmanaged(u64, Contents) = .empty,
     /// Each replaced box's natural size; an <input>'s or <textarea>'s
     /// size/cols/rows attribute in `width`/`height` when it has no natural
@@ -2179,6 +2180,7 @@ pub const Builder = struct {
             .flags = .{ .reads_attributes = reads_attributes or base_select },
         });
         try self.tree.by_node.put(self.allocator, node.id, index);
+        self.passesNoneOn(node);
         if (style.position == .sticky) try self.tree.sticky.put(self.allocator, index, {});
         if (style.size_container and node_kind == .element) try self.tree.keepContainer(self.allocator, index, self.tree.get(index).isChildless() or self.tree.skips(style));
         if (replaced != .no) {
@@ -2471,6 +2473,7 @@ pub const Builder = struct {
                     .none => {
                         self.tree.styles.release(self.allocator, style);
                         self.noBox(child);
+                        self.passesNoneOn(child);
                         return .passed;
                     },
                     .contents => {
@@ -2568,6 +2571,11 @@ pub const Builder = struct {
     /// check of the answer panicked (GitHub #671).
     fn noBox(self: *Builder, node: LayoutNode) void {
         _ = self.tree.by_node.swapRemove(node.id);
+    }
+
+    /// `node` is no `display: contents` element, whatever it was (`Tree.contents`).
+    inline fn passesNoneOn(self: *Builder, node: LayoutNode) void {
+        if (self.tree.contents.count() != 0) _ = self.tree.contents.swapRemove(node.id);
     }
 
     /// HTML 15.4 and 15.5: which elements are replaced, and as what.

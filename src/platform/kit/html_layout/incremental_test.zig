@@ -2722,6 +2722,37 @@ test "what moves into a new element of its level, in a document with a size cont
     try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
 }
 
+test "what moves into an element that passed its children on until it got a box comes there without its own old box, when both move in one batch, and a size container with them (GitHub #1366)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const around = try f.tree.element(body, "div", test_tree.block());
+    const holder = try f.tree.element(around, "div", test_tree.contents());
+    // The only one of the document.
+    const container = try f.tree.element(holder, "div", sizeContainer(300));
+    _ = try f.tree.element(container, "div", sized(test_tree.block(), null, 5));
+    const mover = try f.tree.element(body, "div", test_tree.block());
+    const gone = try f.tree.element(mover, "div", sized(test_tree.block(), null, 30));
+    _ = try f.tree.element(mover, "div", sized(test_tree.block(), null, 10));
+    try f.start();
+    f.tree.at(holder).style = test_tree.block();
+    f.restyled(holder);
+    try f.expectWhole();
+    f.tree.remove(gone);
+    f.removed(mover, gone);
+    f.tree.remove(holder);
+    f.removed(around, holder);
+    try f.tree.insertBefore(body, holder, 0);
+    f.inserted(body, holder);
+    f.tree.remove(mover);
+    f.removed(body, mover);
+    try f.tree.insertBefore(holder, mover, 0);
+    f.inserted(holder, mover);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 10), (try f.rect(mover)).height);
+    try testing.expectEqual(@as(f64, 15), (try f.rect(holder)).height);
+}
+
 test "a details element that was display: contents elsewhere and is in a select now: what leaves it has the select's labels measured again (GitHub #1050)" {
     var f = try Fixture.init();
     defer f.deinit();
