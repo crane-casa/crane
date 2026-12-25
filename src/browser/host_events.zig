@@ -149,6 +149,9 @@ pub const Event = union(enum) {
         /// The URL its first navigation will go to ("about:blank" when it
         /// stays on its initial document). BORROWED for the call.
         url: []const u8 = "about:blank",
+        /// It waits until the host releases it, for a page opened it while
+        /// the host has such tabs wait (Browser.holdTabsOpenedByPages).
+        held: bool = false,
     };
 };
 

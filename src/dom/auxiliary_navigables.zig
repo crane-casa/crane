@@ -41,6 +41,8 @@ pub const Created = struct {
 /// What HTMLIFrameElement supplies.
 pub const Implementation = struct {
     create: *const fn (allocator: std.mem.Allocator, opener_browsing_context: *anyopaque, is_popup: bool, popup_sandboxing_flags: SandboxingFlagSet, noopener: bool, first_url: []const u8) ?Created,
+    /// A navigable that `create` made stays at its initial about:blank (`stay`).
+    stay: *const fn (integration: *anyopaque) void,
     /// HTML "definitely close" the top-level traversable whose active window
     /// is `window` (`definitelyClose`).
     definitely_close: *const fn (window: *runtime.Instance, prompt: Prompt) CloseOutcome,
@@ -136,6 +138,15 @@ pub fn chooseTopLevel(current_window: *runtime.Instance, target: []const u8, noo
 pub fn create(allocator: std.mem.Allocator, opener_browsing_context: *anyopaque, is_popup: bool, popup_sandboxing_flags: SandboxingFlagSet, noopener: bool, first_url: []const u8) ?Created {
     const impl = implementation.get() orelse return null;
     return impl.create(allocator, opener_browsing_context, is_popup, popup_sandboxing_flags, noopener, first_url);
+}
+
+/// The navigable of `integration` (a `Created.integration`) is given no address
+/// other than about:blank by who had it made: its initial about:blank document
+/// completes its load - now, or when a host that holds the tab lets it go.
+/// Script may run, and close it.
+pub fn stay(integration: *anyopaque) void {
+    const impl = implementation.get() orelse return;
+    impl.stay(integration);
 }
 
 /// Whether closing a top-level traversable prompts to unload: HTML

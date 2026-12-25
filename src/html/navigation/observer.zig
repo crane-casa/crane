@@ -25,10 +25,13 @@
 //! saw committed carries its navigation id from then on (N4) - the observer
 //! keys its own documents, so a Document carries no field for it.
 //!
-//! The hold point (N3, CDP's waitForDebuggerOnStart; Chrome's TargetHandler
-//! throttle defers a paused target's navigation request at WillStartRequest):
-//! when `hold_first_navigation` answers true for a navigable, its navigation parks
-//! after beforeunload, before its fetch, until `release` resumes it.
+//! The hold point (N3, CDP's waitForDebuggerOnStart): a tab that a host holds
+//! (`hold_first_navigation`) begins no navigation before `release`. Where it
+//! waits is `Hold`'s, and Chrome's: a target that the client made at
+//! WillStartRequest, where TargetHandler's throttle defers it, and a tab that a
+//! page opened before anything of its navigation, on its empty first document,
+//! which answers the client meanwhile (GitHub #1245). window.open() waits for
+//! the second in its caller's script (`waitWhileHeld`).
 const std = @import("std");
 const browsing_context = @import("../window/browsing_context.zig");
 
@@ -115,6 +118,16 @@ pub const AbortReason = enum {
 
 /// Who made a top-level traversable.
 pub const CreatedBy = enum { host, page };
+
+/// Where a navigable's first navigation waits for the host.
+pub const Hold = enum {
+    /// It does not wait.
+    none,
+    /// Once it has begun, before its fetch.
+    before_fetch,
+    /// Before it begins.
+    before_start,
+};
 
 /// Why a document was committed - Blink's CommitReason
 /// (third_party/blink/renderer/core/loader/frame_loader_types.h, BSD). Only
@@ -215,6 +228,12 @@ pub const Event = union(enum) {
     /// BackForwardCacheRestore: Blink's InspectorPageAgent::
     /// DidRestoreFromBackForwardCache.)
     reactivated: struct { document: DocumentRef },
+    /// A tab that a page opened stays at its initial about:blank: nothing gave
+    /// it another address (window.open() with none, or with about:blank). Told
+    /// once, as that document's load begins, for nothing navigates; `url` is the
+    /// document's. (CDP frameNavigated: Chrome loads such a tab with another
+    /// about:blank, which commits there and then.)
+    stayed: struct { url: []const u8, document: DocumentRef },
     /// A same-document navigation updated the URL (CDP
     /// navigatedWithinDocument). One of kind `intercept` goes on until the
     /// navigation API's event is done, and the navigable has then
@@ -274,12 +293,16 @@ pub const Event = union(enum) {
 pub const Observer = struct {
     context: *anyopaque,
     notify: *const fn (context: *anyopaque, milestone: *const Milestone) void,
-    /// Whether the navigable's navigation must wait before its fetch until
-    /// `release` (N3: a target created paused - CDP waitForDebuggerOnStart -
-    /// holds its first navigation). Asked for each navigation that reaches
-    /// its fetch; the observer answers true while the navigable is paused.
-    /// Null never holds.
-    hold_first_navigation: ?*const fn (context: *anyopaque, navigable_id: u64) bool = null,
+    /// Whether the navigable's navigation must wait until `release`, and where
+    /// (N3: a target created paused - CDP waitForDebuggerOnStart - holds its
+    /// first navigation). Asked as each navigation begins, and again before its
+    /// fetch, for as long as the navigable is paused. Null never holds.
+    hold_first_navigation: ?*const fn (context: *anyopaque, navigable_id: u64) Hold = null,
+    /// Run the host's messages, and nothing else, until navigable
+    /// `navigable_id` is held no longer: for a script of tab `opener`, which
+    /// opened it. It ends too when one of the two tabs is to be closed. The
+    /// messages may run script. Null does not wait.
+    wait_while_held: ?*const fn (context: *anyopaque, navigable_id: u64, opener: u64) void = null,
     /// Whether the host is the external software that HTML hands a download
     /// to: `ready_to_commit` has the whole body of one then, and Crane saves
     /// none. Null never is.
@@ -294,12 +317,20 @@ pub fn notify(navigables: ?*const Navigables, milestone: Milestone) void {
 }
 
 /// Whether `navigables`' observer holds navigable `navigable_id`'s
-/// navigation before its fetch.
-pub fn holds(navigables: ?*const Navigables, navigable_id: u64) bool {
-    const list = navigables orelse return false;
-    const observer = list.observer orelse return false;
-    const hold = observer.hold_first_navigation orelse return false;
+/// navigation, and where.
+pub fn holds(navigables: ?*const Navigables, navigable_id: u64) Hold {
+    const list = navigables orelse return .none;
+    const observer = list.observer orelse return .none;
+    const hold = observer.hold_first_navigation orelse return .none;
     return hold(observer.context, navigable_id);
+}
+
+/// Wait in a script of tab `opener` until navigable `navigable_id`, which it
+/// has opened, is held no longer (`Observer.wait_while_held`). Script may run.
+pub fn waitWhileHeld(navigables: ?*const Navigables, navigable_id: u64, opener: u64) void {
+    if (holds(navigables, navigable_id) == .none) return;
+    const observer = navigables.?.observer.?;
+    if (observer.wait_while_held) |wait| wait(observer.context, navigable_id, opener);
 }
 
 /// Whether `navigables`' observer takes the downloads of their navigations.
@@ -309,9 +340,10 @@ pub fn takesDownloads(navigables: ?*const Navigables) bool {
     return takes(observer.context);
 }
 
-/// Resume navigable `navigable_id`'s navigations held before their fetch
-/// (CDP Runtime.runIfWaitingForDebugger): each goes on from a task of its
-/// navigable's event loop. The window thread.
+/// Resume what navigable `navigable_id` has held (CDP
+/// Runtime.runIfWaitingForDebugger): each navigation, and the load of an
+/// initial about:blank that it stays at, goes on from a task of its event
+/// loop. The window thread.
 pub fn release(navigables: *Navigables, navigable_id: u64) void {
     @import("dom").navigables.resumeHeldNavigations(navigables, navigable_id);
 }

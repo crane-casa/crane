@@ -4589,6 +4589,23 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
         }
     }
 
+    // Not a spec step (GitHub #1245, [ruling cmds1-11]): a DevTools client that
+    // asks for it has every new tab first (waitForDebuggerOnStart), and open()
+    // returns once the client lets this one go, as in Chrome 160 - Playwright's
+    // and Puppeteer's scripts, functions and headers are for the opener's next
+    // line already. Its messages alone run meanwhile. A noopener window, which
+    // open() gives nobody, waits by itself.
+    if (!new_noopener) if (integration.browsing_context) |bc| if (html_core.navigation.observer.holds(bc.navigables, bc.id) != .none) {
+        // They may run script, which may take each of these away.
+        const used = [_]*runtime.Instance{ created.window, this, instance, source_document };
+        var generations: [used.len]u64 = undefined;
+        for (used, &generations) |one, *generation| generation.* = runtime.SlabAllocator.generationOf(one);
+        const list = bc.navigables.?;
+        const id = bc.id;
+        html_core.navigation.observer.waitWhileHeld(list, id, internal.browsing_context.getTop().id);
+        for (used, generations) |one, generation| if (runtime.SlabAllocator.generationOf(one) != generation) return null;
+        if (list.byId(id) != bc or bc.is_closed) return created.window;
+    };
     // Steps 15.3-15.5: navigate it, unless the URL is about:blank - the
     // initial document it already has. "Navigate" fetches in parallel and
     // commits in a later task, so open() returns the window before its page
@@ -4614,14 +4631,10 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
         } else integration.navigate(u, .{ .source_document = @ptrCast(source_document), .referrer_policy = referrer_policy, .has_transient_activation = source_activated });
     }
     // The document that it stays at completes its load before open() returns,
-    // as a frame's does (Document's lifecycleLoadInitialAboutBlank, the
-    // stated deviation). A host's script may listen, and close the window.
+    // as a frame's does. A host's script may listen, and close the window.
     if (stays) {
         const generation = runtime.SlabAllocator.generationOf(created.window);
-        const document_lifecycle = @import("dom").document_lifecycle;
-        if (interfaces.Window.get_document(created.window)) |document| {
-            if (document_lifecycle.loadInitialAboutBlank(document)) document_lifecycle.showInitialAboutBlank(document);
-        } else |_| {}
+        @import("dom").auxiliary_navigables.stay(integration);
         if (runtime.SlabAllocator.generationOf(created.window) != generation) return null;
     }
 

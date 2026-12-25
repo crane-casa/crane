@@ -349,11 +349,14 @@ pub const Browser = struct {
     fetch_dispatch: FetchDispatch,
     /// `announceCrash` has told the listeners (once).
     crash_announced: bool = false,
-    /// Tabs whose navigations wait before their fetch until the host
-    /// releases them (`createTab`'s hold_first_navigation, CDP's
-    /// waitForDebuggerOnStart): the navigation observer's hold point
-    /// (html.navigation.observer, N3), released by `releaseTab`.
-    paused_tabs: std.ArrayListUnmanaged(TabId) = .empty,
+    /// Tabs whose navigations wait until the host releases them
+    /// (`createTab`'s hold_first_navigation, CDP's waitForDebuggerOnStart):
+    /// the navigation observer's hold points (html.navigation.observer, N3),
+    /// released by `releaseTab`.
+    paused_tabs: std.ArrayListUnmanaged(PausedTab) = .empty,
+    /// The innermost window.open() that waits for the host to release its tab
+    /// (`waitForRelease`); null when none does.
+    open_wait: ?*OpenWait = null,
     /// The open tabs the host has been told of (`tab_created`), so that
     /// each is told gone (`tab_destroyed`) exactly once.
     known_tabs: std.ArrayListUnmanaged(TabId) = .empty,
@@ -825,9 +828,9 @@ pub const Browser = struct {
         // The Browser's navigation observer (html.navigation.observer): its
         // one slot, set once to the Browser's own dispatcher, which fans each
         // milestone out to the host's listeners (host_events) and answers
-        // the hold point for paused tabs.
+        // the hold points for paused tabs.
         const navigables = try scope.table(.navigables, html_mod.Navigables);
-        navigables.observer = .{ .context = browser, .notify = notifyMilestone, .hold_first_navigation = holdsNavigation, .takes_downloads = takesDownloads };
+        navigables.observer = .{ .context = browser, .notify = notifyMilestone, .hold_first_navigation = holdsNavigation, .wait_while_held = waitForRelease, .takes_downloads = takesDownloads };
         // And its document-start hook (html.navigation.document_start): the
         // host's scripts for each new document, fanned out the same way.
         navigables.document_start = .{ .context = browser, .run = runDocumentStart };
@@ -2173,7 +2176,7 @@ pub const Browser = struct {
         // navigation observer's navigable_created). A held tab's navigation
         // parks at the observer's hold point, after beforeunload and before
         // its fetch (N3), until `releaseTab`.
-        if (options.hold_first_navigation) try self.paused_tabs.append(self.allocator, id);
+        if (options.hold_first_navigation) try self.paused_tabs.append(self.allocator, .{ .tab = id, .opened_by = .host });
         if (options.restore) |saved| {
             try self.restoreHistory(bc, saved, options.restore_current);
             return id;
@@ -2257,10 +2260,11 @@ pub const Browser = struct {
         events.releaseMemory();
     }
 
-    /// Release tab `tab`'s navigations held before their fetch (CDP
-    /// Runtime.runIfWaitingForDebugger): it is no longer paused, and a
-    /// navigation parked at the hold point goes on from a task
-    /// (html.navigation.observer.release). Nothing for a tab not paused.
+    /// Release tab `tab`'s navigations held (CDP
+    /// Runtime.runIfWaitingForDebugger): it is no longer paused, a
+    /// navigation parked at a hold point goes on from a task
+    /// (html.navigation.observer.release), and a window.open() that waits for
+    /// the tab returns. Nothing for a tab not paused.
     pub fn releaseTab(self: *Browser, tab: TabId) void {
         const index = self.pausedIndex(tab) orelse return;
         _ = self.paused_tabs.orderedRemove(index);
@@ -2279,6 +2283,53 @@ pub const Browser = struct {
     /// false, starts as usual.
     pub fn holdTabsOpenedByPages(self: *Browser, hold: bool) void {
         self.hold_page_tabs = hold;
+    }
+
+    const PausedTab = struct { tab: TabId, opened_by: html_mod.navigation.observer.CreatedBy };
+
+    /// A window.open() that waits, on the script's stack, for the host to
+    /// release the tab it opened.
+    const OpenWait = struct {
+        browser: *Browser,
+        tab: TabId,
+        opener: TabId,
+        /// One of the two is to be closed: nobody waits any longer.
+        over: bool = false,
+        outer: ?*OpenWait,
+
+        fn met(context: *anyopaque) bool {
+            const self: *OpenWait = @ptrCast(@alignCast(context));
+            return self.over or self.browser.pausedIndex(self.tab) == null;
+        }
+    };
+
+    /// html.navigation.observer `wait_while_held`: a script of tab `opener`
+    /// that opened tab `tab` stands in window.open() until the host releases
+    /// that tab (GitHub #1245, [ruling cmds1-11]). The sessions' messages run
+    /// meanwhile, in order, and nothing else of the thread: the nested loop of
+    /// a debugger's pause (runtime.BrowserPause). It ends too when either tab
+    /// is to be closed (`endOpenWaits`), when the Browser ends and when its
+    /// agent is killed.
+    fn waitForRelease(context: *anyopaque, tab: u64, opener: u64) void {
+        const self: *Browser = @ptrCast(@alignCast(context));
+        const pause = self.scope.of(runtime.BrowserPause) catch return;
+        var wait: OpenWait = .{ .browser = self, .tab = tab, .opener = opener, .outer = self.open_wait };
+        self.open_wait = &wait;
+        defer self.open_wait = wait.outer;
+        pause.pauseUntil(.{ .context = &wait, .met = OpenWait.met }, .debugger);
+    }
+
+    /// Tab `tab` is to be closed: no window.open() waits for it any longer, nor
+    /// in a script of its own. Whether one did, which returns after this: the
+    /// tab closes once that script has ended.
+    pub fn endOpenWaits(self: *Browser, tab: TabId) bool {
+        var waited = false;
+        var wait = self.open_wait;
+        while (wait) |one| : (wait = one.outer) if (one.tab == tab or one.opener == tab) {
+            one.over = true;
+            waited = true;
+        };
+        return waited;
     }
 
     /// Make tab `tab` the active one (BiDi browsingContext.activate, CDP
@@ -2758,7 +2809,8 @@ pub const Browser = struct {
     }
 
     fn pausedIndex(self: *Browser, tab: TabId) ?usize {
-        return std.mem.indexOfScalar(TabId, self.paused_tabs.items, tab);
+        for (self.paused_tabs.items, 0..) |paused, index| if (paused.tab == tab) return index;
+        return null;
     }
 
     /// Whether `tab` was known (and now is not).
@@ -2791,7 +2843,7 @@ pub const Browser = struct {
                 self.known_tabs.append(self.allocator, id) catch {};
                 // CDP's waitForDebuggerOnStart: a popup starts paused.
                 if (created.created_by == .page and self.hold_page_tabs and self.pausedIndex(id) == null) {
-                    self.paused_tabs.append(self.allocator, id) catch {};
+                    self.paused_tabs.append(self.allocator, .{ .tab = id, .opened_by = .page }) catch {};
                 }
                 // Where its first navigation goes: a page's popup's is the
                 // milestone's (the open steps know it), the host's own tab's
@@ -2808,6 +2860,7 @@ pub const Browser = struct {
                         .page => .page,
                     },
                     .url = first_url,
+                    .held = self.pausedIndex(id) != null,
                 } });
             },
             .navigable_destroyed => {
@@ -2948,11 +3001,15 @@ pub const Browser = struct {
         if (self.scope.existing(runtime.BrowserPause)) |pause| pause.notify();
     }
 
-    /// html.navigation.observer: whether navigable `navigable_id`'s
-    /// navigation waits before its fetch - while its tab is paused.
-    fn holdsNavigation(context: *anyopaque, navigable_id: u64) bool {
+    /// html.navigation.observer: where navigable `navigable_id`'s navigation
+    /// waits, while its tab is paused.
+    fn holdsNavigation(context: *anyopaque, navigable_id: u64) html_mod.navigation.observer.Hold {
         const self: *Browser = @ptrCast(@alignCast(context));
-        return self.pausedIndex(navigable_id) != null;
+        const index = self.pausedIndex(navigable_id) orelse return .none;
+        return switch (self.paused_tabs.items[index].opened_by) {
+            .host => .before_fetch,
+            .page => .before_start,
+        };
     }
 
     // ========================================================================

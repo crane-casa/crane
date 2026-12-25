@@ -398,6 +398,11 @@ pub const IFrameIntegration = struct {
     /// !committedFirstRealDocumentLoad (PolicyChecker::checkNavigationPolicy).
     first_navigation_pending: bool = true,
 
+    /// A tab that a page opened, was given no address other than about:blank and
+    /// is held by a host: the load of its document waits until the host lets it
+    /// go (HTMLIFrameElement's stayAtInitialAboutBlank; GitHub #1245).
+    stays_when_let_go: bool = false,
+
     /// HTML "is delaying load events": set by "navigate" step 15 and held
     /// until the container's load event steps have run for a navigation (or
     /// it ends without a document). While it is set the container delays its
