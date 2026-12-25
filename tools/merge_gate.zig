@@ -9695,7 +9695,7 @@ test "native items: verify must have verified something, and nothing failed" {
 /// release crane built as published on macOS, then its page dump of the
 /// smoke page.
 const smoke_cmd = "zig build crane-release crane-smoke -j2 -Dcpu=apple_m1 --summary line && ./zig-out/bin/crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>'";
-const smoke_body = "crane-smoke: PASS: crane 0.2.0-dev (abc): ran 42, from its built-in snapshot; an evaluation with arguments over the DevTools port answered right, over MCP answered right; exit status after SIGINT: 0\nBuild Summary: 6/6 steps succeeded\n<html><head></head><body>42</body></html>\n";
+const smoke_body = "crane-smoke: PASS: crane 9.8.7 (abc): ran 42, from its built-in snapshot; an evaluation with arguments over the DevTools port answered right, over MCP answered right; exit status after SIGINT: 0\nBuild Summary: 6/6 steps succeeded\n<html><head></head><body>42</body></html>\n";
 
 test "the smoke: the release crane built as published on macOS, its dump of the smoke page exactly the one line, no start without the snapshot (lane norepl1)" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -9957,7 +9957,7 @@ test "fixture, lane norepl1's release smoke on a pool Mac: the release crane bui
     const recorded = try nativeItems(ar, "smoke.log", parseRemoteLog(fixture_smoke).?);
     try testing.expect(mem.indexOf(u8, recorded[0].shape.?, "no `crane-smoke` beside `crane-release`") != null);
     const with_step = try mem.replaceOwned(u8, ar, fixture_smoke, "crane-release -j2", "crane-release crane-smoke -j2");
-    const passed = try mem.replaceOwned(u8, ar, with_step, "Build Summary: 160/160", "crane-smoke: PASS: crane 0.2.0-dev (69ece51fd)\nBuild Summary: 160/160");
+    const passed = try mem.replaceOwned(u8, ar, with_step, "Build Summary: 160/160", "crane-smoke: PASS: crane 9.8.7 (69ece51fd)\nBuild Summary: 160/160");
     const log = parseRemoteLog(passed).?;
     try testing.expectEqual(Os.macos, log.os.?);
     const items = try nativeItems(ar, "smoke.log", log);
