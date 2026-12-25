@@ -1,8 +1,8 @@
 //! A soft hyphen (GitHub #1150): it has no width, and a word may break there, where a hyphen is seen then. It had the width of a hyphen
 //! wherever it stood, and no line broke at it.
 //!
-//! CSS Text 3 5.3 `hyphens`; Unicode Standard Annex 14, 5.4. The rows are those of Chrome 160 and Firefox 162 on Linux but where one says so
-//! (wpt-results/lanes/str652/1150-evidence/shy.txt); Chrome has the hyphen's rectangle beside that of the letters.
+//! CSS Text 3 5.3 `hyphens`; Unicode Standard Annex 14, 5.4. The rows are those of Chrome 160 and Firefox 162 on Linux but where one says so;
+//! Chrome has the hyphen's rectangle beside that of the letters.
 
 const std = @import("std");
 const testing = std.testing;
