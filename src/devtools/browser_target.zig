@@ -613,6 +613,9 @@ pub const TargetDomain = struct {
             host.stop();
             return err;
         };
+        // What the browser's session said of certificates holds here too
+        // (SecurityDomain.setIgnoreCertificateErrors).
+        if (server.insecure_certs) |ignore| @import("domains/security.zig").InsecureCertsTask.post(context.side, ignore);
         if (profile) |p| {
             context.profile = p;
             context.profile_owned = true;
