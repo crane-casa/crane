@@ -640,6 +640,7 @@ INCLUDE = [
     # --- Element interfaces. -----------------------------------------------
     ('html/semantics/forms/',              'form controls: value, checkedness, validation, submission'),
     ('html/semantics/scripting-1/',        '<script> loading and execution'),
+    ('import-maps/',                       'import maps: what a module\'s name stands for, by folders, scopes, several maps and with integrity'),
     ('html/semantics/document-metadata/',  'title, link, style, meta, base'),
     ('html/semantics/selectors/',          'querySelector / matches'),
     ('html/semantics/tabular-data/',       'table element parsing quirks'),
