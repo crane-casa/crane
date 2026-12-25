@@ -1954,6 +1954,14 @@ pub const ScriptAbort = struct {
     /// ScriptAbort.
     fn interrupted(agent: *engine.Agent, data: ?*anyopaque) callconv(.c) void {
         const self: *ScriptAbort = @ptrCast(@alignCast(data.?));
+        // The engine takes an interrupt in the host's own calls too: the end
+        // of a closed tab's realm puts the wrappers that somebody keeps into a
+        // Set, in that realm. No script of the tab runs there, and an abort
+        // would find none to end but the next, another tab's. The request
+        // stays for the settle task, which no script comes before. (A popup
+        // that a client closed ended the next script of the page that had
+        // opened it, tests/devtools/evt657_close_popup_test.zig.)
+        if (!engine.hasRunningScript(agent)) return;
         // Whose script this is - read before the lock (the order above).
         const entry = engine.entryRealm();
         const tab: ?Browser.TabId = if (entry) |realm| Browser.tabOfRealm(realm) else null;
