@@ -5,9 +5,12 @@
 //! inside a slotted one came before that in the list, and to read its style is to read the slotted one's: that had its new style by its own turn, and looked as if
 //! nothing had happened to it. What else was in it kept the style that it had until somebody read it, so no transition ran there and no web font was asked for.
 //!
-//! - Said: the transitions that run, with the answers of Chrome 160 and Firefox 162.
+//! And what a script puts into the page has no style, by which an update finds it (GitHub #1474). A script that read the computed style of its root before the
+//! frame gave it one, and the update passed it by with all that is in it: no animation ran there, and no picture and no web font was asked for.
+//!
+//! - Said: the transitions and the animations that run, with the answers of Chrome 160 and Firefox 162.
 //! - Counted: the styles that are made where a slot changes nothing for what is in it, and the elements that an update goes to.
-//! - Guarded: on random pages an update leaves no element that is displayed with a style of before.
+//! - Guarded: on random pages an update leaves no element that is displayed without a style or with one of before.
 const std = @import("std");
 const builtin = @import("builtin");
 const dom = @import("dom");
@@ -17,8 +20,9 @@ const give_up = @import("give_up");
 const a = std.testing.allocator;
 
 const setup =
-    \\globalThis.page = (inner) => { document.head.innerHTML = '<style>p { transition: color 50ms } .d { display: none } .e { opacity: 0.5 }</style>'; document.body.innerHTML = `<section>${inner}</section>`; const r = document.body.firstChild.attachShadow({ mode: 'open' }); r.innerHTML = '<slot></slot>'; globalThis.slot = r.firstChild; globalThis.i = document.getElementById('i'); globalThis.ran = []; };
+    \\globalThis.page = (inner) => { document.head.innerHTML = '<style>p { transition: color 50ms } .d { display: none } .e { opacity: 0.5 } @keyframes k { to { opacity: 0 } } .k { animation: k 50ms }</style>'; document.body.innerHTML = `<section>${inner}</section>`; const r = document.body.firstChild.attachShadow({ mode: 'open' }); r.innerHTML = '<slot></slot>'; globalThis.slot = r.firstChild; globalThis.i = document.getElementById('i'); globalThis.ran = []; };
     \\addEventListener('transitionrun', (e) => ran.push(e.target.id + ' ' + e.propertyName));
+    \\addEventListener('animationstart', (e) => ran.push(e.target.id + ' ' + e.animationName));
     \\globalThis.red = () => { slot.style.color = 'rgb(255, 0, 0)'; };
 ;
 
@@ -39,6 +43,10 @@ const cases = [_]Case{
     .{ .what = "or of the slot and what is in it", .inner = "<div><p id=p>x</p></div>", .change = "red(); slot.getAnimations({ subtree: true })" },
     .{ .what = "above the slot, whose own does not change, and something in it does", .inner = "<div><p id=p>x</p><input id=i></div>", .change = "slot.getRootNode().host.style.opacity = 0.9; red(); i.className = 'e'" },
     .{ .what = "five thousand others have another class", .inner = "<div>" ++ "${'<b>x</b>'.repeat(5000)}" ++ "</div><div><p id=p>x</p></div>", .change = "for (const b of document.querySelectorAll('b')) b.className = 'e'; red()" },
+    .{ .what = "something comes with an animation in it", .inner = "<div id=i></div>", .change = "i.innerHTML = '<b><i><p id=p class=k>x</p></i></b>'", .runs = "p k" },
+    .{ .what = "and a script reads its style", .inner = "<div id=i></div>", .change = "i.innerHTML = '<b><i><p id=p class=k>x</p></i></b>'; getComputedStyle(i.firstChild).color", .runs = "p k" },
+    .{ .what = "or of something in it", .inner = "<div id=i></div>", .change = "i.innerHTML = '<b><i><p id=p class=k>x</p></i></b>'; getComputedStyle(i.firstChild.firstChild).color", .runs = "p k" },
+    .{ .what = "or asks for its animations", .inner = "<div id=i></div>", .change = "i.innerHTML = '<b><i><p id=p class=k>x</p></i></b>'; i.firstChild.getAnimations()", .runs = "p k" },
     .{ .what = "the slot has a style that is nothing to them", .inner = "<div><p id=p>x</p><input id=i></div>", .change = "slot.style.outlineColor = 'red'; i.className = 'e'", .runs = "" },
 };
 
@@ -96,6 +104,7 @@ const counts = [_]struct { what: []const u8, change: []const u8, made: [2]u64, v
     .{ .what = "the slot has another color", .change = "red();", .made = .{ 400, 480 }, .visits = .{ 400, 480 } },
     .{ .what = "and one of them another class", .change = "slot.style.color = 'blue'; i.className = '';", .made = .{ 400, 480 }, .visits = .{ 400, 480 } },
     .{ .what = "and what is slotted", .change = "slot.style.color = 'green'; i.parentNode.className = 'e';", .made = .{ 400, 480 }, .visits = .{ 400, 480 } },
+    .{ .what = "as many come, and a script reads the style of what they are in", .change = "{ const d = document.createElement('div'); d.innerHTML = '<b>x</b>'.repeat(400); document.body.append(d); getComputedStyle(d).color; }", .made = .{ 401, 420 }, .visits = .{ 401, 420 } },
 };
 
 fn counted() !void {
@@ -157,26 +166,36 @@ fn frameWith(page: helpers.Page, comptime script: []const u8) !void {
     return error.NoFrame;
 }
 
+fn onPageOf(seed: u32) !void {
+    errdefer std.debug.print("a random page of seed {d}\n", .{seed});
+    const page = try helpers.Page.open();
+    defer page.close();
+    var number: [16]u8 = undefined;
+    const script = try std.mem.replaceOwned(u8, a, random_page, "@SEED@", try std.fmt.bufPrint(&number, "{d}", .{seed}));
+    defer a.free(script);
+    try page.run(script);
+    try frameWith(page, "");
+    for (0..40) |round| {
+        errdefer std.debug.print("round {d}\n", .{round});
+        try frameWith(page, "steps();");
+        try std.testing.expectEqual(0, try dom.style.engine.leftBehindForTest(try documentOf(page)));
+    }
+}
+
 fn onRandomPages() !void {
     var prng = std.Random.DefaultPrng.init(std.testing.random_seed ^ 0x1454);
-    for (0..6) |_| {
-        const seed = prng.random().int(u31) | 1;
-        errdefer std.debug.print("a random page of seed {d}\n", .{seed});
-        const page = try helpers.Page.open();
-        defer page.close();
-        var number: [16]u8 = undefined;
-        const script = try std.mem.replaceOwned(u8, a, random_page, "@SEED@", try std.fmt.bufPrint(&number, "{d}", .{seed}));
-        defer a.free(script);
-        try page.run(script);
-        try frameWith(page, "");
-        for (0..40) |round| {
-            errdefer std.debug.print("round {d}\n", .{round});
-            try frameWith(page, "steps();");
-            try std.testing.expectEqual(0, try dom.style.engine.leftBehindForTest(try documentOf(page)));
-        }
-    }
+    for (0..6) |_| try onPageOf(prng.random().int(u31) | 1);
 }
 
 test "on random pages with slots an update leaves nothing that is displayed with a style of before" {
     try helpers.onFreshThread(onRandomPages);
+}
+
+/// GitHub #1474: a script puts an element in and reads its style before the frame.
+fn onThePagesOfReads() !void {
+    for ([_]u32{ 356797217, 497701741 }) |seed| try onPageOf(seed);
+}
+
+test "nor what is in an element that a script put in and read the style of" {
+    try helpers.onFreshThread(onThePagesOfReads);
 }

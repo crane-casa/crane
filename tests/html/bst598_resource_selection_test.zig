@@ -181,6 +181,9 @@ const cases =
     \\  'a text comes while there is no face at all': async (say) => { const f = new FontFace('F', good(36)); document.fonts.add(f); document.body.innerHTML = '<p>x</p>'; await say(); document.fonts.delete(f); document.body.insertAdjacentHTML('beforeend', '<p style="font-family: G">y</p>'); await say(); document.fonts.add(new FontFace('G', good(37))); await say(); },
     \\  'a script writes to the family of a face': async (say) => { document.body.innerHTML = '<p style="font-family: G">x</p>'; const f = new FontFace('F', good(38)); document.fonts.add(f); await say(); f.family = 'G'; await say(); },
     \\  'a slot hands the family down, and something beside the text is hidden': async (say) => { document.body.innerHTML = '<section><div><p>text</p><input class=d></div></section>'; const r = document.body.firstChild.attachShadow({ mode: 'open' }); r.innerHTML = '<slot></slot>'; sheet(face('F', good(39))); await say(); r.firstChild.style.fontFamily = 'F'; sheet('.d { display: none }'); await say(); },
+    \\  'a script puts something in and reads its style': async (say) => { sheet(face('F', good(40))); document.body.innerHTML = '<section></section>'; await say(); document.body.firstChild.innerHTML = '<div><p><b style="font-family: F">x</b></p></div>'; getComputedStyle(document.querySelector('div')).color; await say(); },
+    \\  'or its size, and it has a drawing in it': async (say) => { sheet(face('F', good(41))); document.body.innerHTML = '<section></section>'; await say(); document.body.firstChild.innerHTML = '<div><svg width=9 height=9><g><text style="font-family: F">x</text></g></svg></div>'; document.querySelector('div').offsetWidth; await say(); },
+    \\  'or the style of something in it': async (say) => { sheet(face('F', good(42))); document.body.innerHTML = '<section></section>'; await say(); document.body.firstChild.innerHTML = '<div><p>x<b style="font-family: F">x</b></p></div>'; getComputedStyle(document.querySelector('p')).display; await say(); },
     \\  'media that comes to match': async (say) => { document.body.innerHTML = '<p style="font-family: F">x</p>'; const s = sheet(face('F', good(22))); s.media = 'print'; await say(); s.media = 'all'; await say(); },
     \\};
 ;
@@ -209,6 +212,9 @@ const answers =
     \\a text comes while there is no face at all: F unloaded | none | G loaded
     \\a script writes to the family of a face: F unloaded | G loaded
     \\a slot hands the family down, and something beside the text is hidden: F unloaded | F loaded
+    \\a script puts something in and reads its style: F unloaded | F loaded
+    \\or its size, and it has a drawing in it: F unloaded | F loaded
+    \\or the style of something in it: F unloaded | F loaded
     \\media that comes to match: none | F loaded
 ;
 
