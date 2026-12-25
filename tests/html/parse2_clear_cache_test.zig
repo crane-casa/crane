@@ -9,6 +9,7 @@
 //! counts what it is asked for: a preflight is one more request for the same path.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");
 const http = @import("hc1_http_server.zig");
 const loop_settle = @import("loop_settle.zig");
@@ -59,10 +60,18 @@ const Site = struct {
         const source = try std.fmt.allocPrint(testing.allocator, "run(async () => {{ {s} }})", .{steps});
         defer testing.allocator.free(source);
         try context.runScript(source);
-        try loop_settle.settle(self.browser);
-        const answer = try context.evaluateScriptToString("answer", testing.allocator);
-        defer testing.allocator.free(answer);
-        try testing.expectEqualStrings(want, answer);
+        // Not until the loop is idle: it is not while an answer is held back.
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("the steps to end")) {
+            const answer = try context.evaluateScriptToString("answer", testing.allocator);
+            defer testing.allocator.free(answer);
+            if (std.mem.eql(u8, answer, "pending")) {
+                _ = try self.browser.runEventLoopBlocking(10);
+                continue;
+            }
+            try testing.expectEqualStrings(want, answer);
+            break;
+        } else return error.NeverEnded;
         try testing.expectEqual(asked, self.server.count(path));
     }
 };
