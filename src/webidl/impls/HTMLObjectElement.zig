@@ -70,6 +70,12 @@ fn representsNestedContent(instance: *runtime.Instance) bool {
     return internal.content.represents == .fallback;
 }
 
+/// dom.embedded_rendering: whether that is what it has to show.
+fn showsNestedContent(instance: *runtime.Instance) bool {
+    const internal = getInternal(instance) orelse return false;
+    return embedded_content.showsContents(internal.content);
+}
+
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
     return Own.get(instance);
 }
@@ -99,7 +105,7 @@ pub fn installHooks() void {
     dom.form_controls.install(.{ .is = &isValidationControl, .validity_flags = &constraintFlags });
     // Its layout box: replaced, or (fallback) an ordinary element (HTML
     // 15.4.1; dom.embedded_rendering).
-    dom.embedded_rendering.install(.{ .represents_nested_content = &representsNestedContent });
+    dom.embedded_rendering.install(.{ .represents_nested_content = &representsNestedContent, .shows_nested_content = &showsNestedContent });
     embedded_content.installDocumentAbort();
     // "The element is popped off the stack of open elements of an HTML
     // parser": its children - the fallback content - are parsed.

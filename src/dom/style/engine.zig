@@ -697,7 +697,7 @@ pub const StyleEngine = struct {
     /// HTML 4.2.5.1, "the page's supported color schemes": the color scheme
     /// support the first valid color-scheme meta element names
     /// (`Support.none` for null), as of the last style read that found
-    /// `page_color_schemes_dirty` set. The engine is embedded in Document's
+    /// `page_colors_dirty` set. The engine is embedded in Document's
     /// state, so both bytes sit in this struct's tail padding: see
     /// tests/dom/style_engine_size_test.zig before adding a field.
     page_color_schemes: css.color_scheme.Support = .none,
@@ -706,9 +706,11 @@ pub const StyleEngine = struct {
     /// was found ("user agents must re-run the above algorithm"): the next
     /// style read runs it, once for a whole batch of changes (Blink's
     /// Document::ColorSchemeMetaChanged and WebKit's
-    /// metaElementColorSchemeChanged walk on every change). Set at first:
+    /// metaElementColorSchemeChanged walk on every change). Or the colors that
+    /// the body names for the document's links may be others
+    /// (`linkColorsChanged`), which are found at the same time. Set at first:
     /// nothing has run it for this document.
-    page_color_schemes_dirty: bool = true,
+    page_colors_dirty: bool = true,
     /// A registered sheet owner moved by DOM "move" (`movingSteps`): it ran
     /// no removing or insertion steps, so `owners` may be out of tree order
     /// until `orderOwners` sorts it - once, at the next read of the list.
@@ -818,6 +820,8 @@ pub const StyleEngine = struct {
         /// only (`collectMatched`). Null while no transition wrote rules.
         view_transitions: @import("../view_transitions.zig").DocumentState = .{},
         view_transition_sheet: ?*Contents = null,
+        /// `StyleEngine.linkColors`.
+        link_colors: css.color.LinkColors = .{},
         /// The style invalidation's state (invalidation.zig).
         invalidation: InvalidationState = .{},
         /// The document's inspector style sheet (Blink's StyleEngine::
@@ -2049,7 +2053,20 @@ pub const StyleEngine = struct {
     /// (HTMLMetaElement's own steps call it): the next style read finds
     /// them again.
     pub fn pageColorSchemesChanged(self: *StyleEngine) void {
-        self.page_color_schemes_dirty = true;
+        self.page_colors_dirty = true;
+    }
+
+    /// Another body may be the document's, or name other colors for its links
+    /// (HTMLBodyElement's own steps call it): the next style read finds them
+    /// again (dimension_hints.linkColors).
+    pub fn linkColorsChanged(self: *StyleEngine) void {
+        self.page_colors_dirty = true;
+    }
+
+    /// The colors that the document's body names for its links, as of the last
+    /// style read that found `page_colors_dirty` set.
+    pub fn linkColors(self: *const StyleEngine) css.color.LinkColors {
+        return if (self.rare) |rare| rare.link_colors else .{};
     }
 
     /// The default language of `document`, whose engine this is, is another one
@@ -2313,7 +2330,7 @@ pub const StyleEngine = struct {
         // The active sheets (`ensureActive`): changed ones move
         // `sheets_version` when each reports here.
         const active = if (self.active) |*a| a else return false;
-        if (active.sheets_version != self.sheets_version or !active.reported() or active.quirks != (state.mode == .quirks) or self.page_color_schemes_dirty) return false;
+        if (active.sheets_version != self.sheets_version or !active.reported() or active.quirks != (state.mode == .quirks) or self.page_colors_dirty) return false;
         // What `ensureActive` observes.
         const top_layer: u64 = if (state.interaction_state) |shared| (if (shared.top_layer) |layer| layer.revision else 0) else 0;
         if (top_layer != rare.top_layer_revision or environment.variablesRevision() != rare.environment_revision) return false;
@@ -3182,7 +3199,7 @@ fn flatParent(node: *NodeBase, slotted: *bool) FlatParent {
         NodeBase.ELEMENT_NODE => {
             // A host's light child is in the flat tree only through a slot.
             if (parent.is_shadow_host) return .none;
-            if (showsAssignedNodes(parent)) return .none;
+            if (hidesItsChildren(parent)) return .none;
             return .{ .element = parent };
         },
         NodeBase.DOCUMENT_FRAGMENT_NODE => {
@@ -3194,11 +3211,20 @@ fn flatParent(node: *NodeBase, slotted: *bool) FlatParent {
     }
 }
 
-/// Whether `element` is a slot with a node assigned to it, which it shows in place of its own children.
-inline fn showsAssignedNodes(element: *NodeBase) bool {
-    const instance = instanceOf(element) orelse return false;
-    if (instance.vtable != &interfaces.HTMLSlotElement.vtable) return false;
-    return (slot_helpers.slotState(element) orelse return false).hasAssignedNodes();
+/// Whether `element` shows something else in place of its own children: a slot the nodes that are assigned to it, and a video, an
+/// audio, a progress or a meter itself, as if it were the host of a shadow tree that has no slot (what is in one is for a browser
+/// that does not know it: HTML 4.8.8, 4.8.9, 4.10.13, 4.10.14; GitHub #1411). Blink has such a tree in each of the four, and Gecko
+/// in the first two.
+inline fn hidesItsChildren(element: *NodeBase) bool {
+    const vtable = (instanceOf(element) orelse return false).vtable;
+    if (vtable == &interfaces.HTMLSlotElement.vtable) return (slot_helpers.slotState(element) orelse return false).hasAssignedNodes();
+    return vtable == &interfaces.HTMLVideoElement.vtable or vtable == &interfaces.HTMLAudioElement.vtable or
+        vtable == &interfaces.HTMLProgressElement.vtable or vtable == &interfaces.HTMLMeterElement.vtable;
+}
+
+/// Whether `element` is an object that shows its resource, and so not what is in it (HTML 4.8.7), which has a style all the same.
+inline fn showsResource(element: *runtime.Instance) bool {
+    return element.vtable == &interfaces.HTMLObjectElement.vtable and !@import("../embedded_rendering.zig").representsNestedContent(element);
 }
 
 /// Whether `node`, an element of a document, is in its flat tree.
@@ -5110,17 +5136,22 @@ fn prepare(engine: *StyleEngine, document: *runtime.Instance, into: *?Prepared) 
         rare.prepares += 1;
     };
     const active = try engine.ensureActive(document);
-    // HTML 4.2.5.1's re-run, when a meta element's own steps asked for it.
+    // HTML 4.2.5.1's re-run, when a meta element's own steps asked for it, and
+    // the link colors of 15.3.2, when a body's did.
     // A changed answer moves the generation every cached style is keyed
     // on: the meta's post-connection steps run after the whole batch was
     // inserted, so a style read in between (a script earlier in the same
     // fragment) has cached styles under the tree version that is still
     // current.
-    if (engine.page_color_schemes_dirty) {
+    if (engine.page_colors_dirty) {
         const found = try pageColorSchemes(engine.allocator, document);
-        engine.page_color_schemes_dirty = false;
-        if (!found.eql(engine.page_color_schemes)) {
+        const links = dimension_hints.linkColors(document);
+        // (Only a document whose body names one has them.)
+        if (links.any()) _ = try engine.ensureRare();
+        engine.page_colors_dirty = false;
+        if (!found.eql(engine.page_color_schemes) or !links.eql(engine.linkColors())) {
             engine.page_color_schemes = found;
+            if (engine.rare) |rare| rare.link_colors = links;
             engine.moveGeneration(.color_schemes);
         }
     }
@@ -6597,6 +6628,7 @@ inline fn contextOf(res: *Resolution, providers: *Providers, element: *runtime.I
         .is_root = is_root and pseudo == null,
         .page_color_scheme = res.page_color_scheme,
         .preferred_color_scheme = res.preferred_color_scheme,
+        .link_colors = if (res.engine.rare) |rare| &rare.link_colors else null,
         // CSS Variables 1 §2.1: a url() substitution brings in resolves
         // against the consuming declaration's base, in this element's realm.
         .url_resolver = .{ .context = element, .resolve = substitutedUrl },
@@ -8313,29 +8345,6 @@ fn isGeneratedPseudo(name: []const u8) bool {
     return std.mem.eql(u8, name, "before") or std.mem.eql(u8, name, "after") or std.mem.eql(u8, name, "marker");
 }
 
-/// The cellpadding attribute of the HTML table cell `cell`'s table: its
-/// row's parent when that is a table, else the row group's parent (HTML
-/// 4.9's table model: a cell's row is a tr child of the table or of a
-/// thead, tbody or tfoot child of it).
-fn tableCellpadding(cell: *NodeBase) ?[]const u8 {
-    const row = cell.parent_node orelse return null;
-    if (!isHtmlNamed(row, "tr")) return null;
-    var table = row.parent_node orelse return null;
-    if (isHtmlNamed(table, "thead") or isHtmlNamed(table, "tbody") or isHtmlNamed(table, "tfoot")) table = table.parent_node orelse return null;
-    if (!isHtmlNamed(table, "table")) return null;
-    const instance = table.registeredInstance() orelse return null;
-    const data = element_data.of(instance) orelse return null;
-    return data.findValue(null, "cellpadding");
-}
-
-fn isHtmlNamed(node: *NodeBase, local: []const u8) bool {
-    if (node.node_type != NodeBase.ELEMENT_NODE) return false;
-    const instance = node.registeredInstance() orelse return false;
-    const data = element_data.of(instance) orelse return false;
-    const ns = data.namespaceSlice() orelse return false;
-    return std.mem.eql(u8, ns, html_namespace) and std.mem.eql(u8, data.localName(), local);
-}
-
 /// The root of `element`'s tree (a document or a shadow root).
 fn rootOf(element: *runtime.Instance) ?*NodeBase {
     var root = instance_bridge.getNodeBase(element) orelse return null;
@@ -9036,9 +9045,9 @@ noinline fn appendHints(res: *Resolution, element: *runtime.Instance, node: *Nod
     if (kinds.font) try appendHint(res, try font_hints.fontHint(state, given.font), .{});
     if (kinds.dimension) {
         var attributes = given.dimension;
-        // 15.3.8: a td's or th's table's cellpadding (the table the cell's
-        // row is in: tr, then a row group or the table itself).
-        if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) attributes.set(.table_cellpadding, tableCellpadding(node));
+        // 15.3.8: a td's or th's table's cellpadding and border (the table the
+        // cell's row is in: tr, then a row group or the table itself).
+        if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) attributes.takeTableOf(node);
         try appendHint(res, try dimension_hints.dimensionHint(state, local, attributes), .{ .serial = own_scope });
     }
     // (Few items of a list have any, and few had.)
@@ -10233,7 +10242,7 @@ fn isKnownRendered(element: *runtime.Instance, comptime as: enum { focus, frame 
     if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return false;
     const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return false;
     const engine = hooks.engineOf(document) orelse return false;
-    if (!engine.settled(document) or engine.page_color_schemes_dirty) return false;
+    if (!engine.settled(document) or engine.page_colors_dirty) return false;
     if (engine.rare) |rare| if (containersMove(rare, document)) return false;
     const registry = animations.registry.of(document.ctx) orelse return false;
     // A read would begin another epoch (effect_stack.beginStyleReadOn).
@@ -11173,6 +11182,7 @@ fn ancestorsRendered(selection: ?*ResourceSelection, node: *NodeBase, comptime s
                 if (skipped == .hidden and details_contents.skips(p, current)) return false;
                 current = p;
                 const e = instanceOf(current) orelse return false;
+                if (showsResource(e)) return false;
                 ResourceSelection.noteRead(selection);
                 const st = element_style.existingOf(e) orelse return false;
                 const c = st.cached orelse return false;
@@ -11305,6 +11315,7 @@ fn sharedLineage(selection: *ResourceSelection, node: *NodeBase) Error!bool {
             .element => |parent| {
                 if (details_contents.skips(parent, current)) break false;
                 const e = instanceOf(parent) orelse break false;
+                if (showsResource(e)) break false;
                 ResourceSelection.noteRead(selection);
                 const st = element_style.existingOf(e) orelse break false;
                 const c = st.cached orelse break false;

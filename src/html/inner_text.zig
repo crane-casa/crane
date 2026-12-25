@@ -462,7 +462,7 @@ fn firstSummary(details: *NodeBase) ?*NodeBase {
 
 fn ignoresChildren(element: *runtime.Instance) bool {
     const data = dom.element_data.of(element) orelse return false;
-    return kindOf(data.name).ignoresChildren();
+    return kindAt(dom.instance_bridge.getNodeBase(element) orelse return false, data.name).ignoresChildren();
 }
 
 /// What the collection asks of an element's name, found once per element
@@ -483,6 +483,8 @@ const Kind = enum {
     iframe,
     embed,
     object,
+    progress,
+    meter,
     p,
     br,
     details,
@@ -496,19 +498,29 @@ const Kind = enum {
     /// (the collection's own list).
     fn ignoresChildren(self: Kind) bool {
         return switch (self) {
-            .input, .textarea, .img, .canvas, .video, .audio, .iframe, .embed, .object => true,
+            .input, .textarea, .img, .canvas, .video, .audio, .iframe, .embed, .object, .progress, .meter => true,
             else => false,
         };
     }
 };
 
 const html_kinds = std.StaticStringMap(Kind).initComptime(.{
-    .{ "input", .input },   .{ "textarea", .textarea }, .{ "img", .img },
-    .{ "canvas", .canvas }, .{ "video", .video },       .{ "audio", .audio },
-    .{ "iframe", .iframe }, .{ "embed", .embed },       .{ "object", .object },
-    .{ "p", .p },           .{ "br", .br },             .{ "details", .details },
-    .{ "option", .option }, .{ "optgroup", .optgroup }, .{ "select", .select },
+    .{ "input", .input },       .{ "textarea", .textarea }, .{ "img", .img },
+    .{ "canvas", .canvas },     .{ "video", .video },       .{ "audio", .audio },
+    .{ "iframe", .iframe },     .{ "embed", .embed },       .{ "object", .object },
+    .{ "progress", .progress }, .{ "meter", .meter },       .{ "p", .p },
+    .{ "br", .br },             .{ "details", .details },   .{ "option", .option },
+    .{ "optgroup", .optgroup }, .{ "select", .select },
 });
+
+/// The kind of the element `node`, whose name is `name`. An object that has
+/// nothing to show but its contents is an element as any other (HTML 4.8.7,
+/// 15.4.1; GitHub #1411).
+inline fn kindAt(node: *NodeBase, name: *const dom.element_name.ElementName) Kind {
+    const kind = kindOf(name);
+    if (kind != .object) return kind;
+    return if (dom.embedded_rendering.showsNestedContent(instanceOf(node) orelse return kind)) .other else kind;
+}
 
 inline fn kindOf(name: *const dom.element_name.ElementName) Kind {
     return switch (name.namespace) {
@@ -536,6 +548,7 @@ inline fn htmlKind(local_name: []const u8) Kind {
             'v' => .{ .name = "video", .kind = .video },
             'a' => .{ .name = "audio", .kind = .audio },
             'e' => .{ .name = "embed", .kind = .embed },
+            'm' => .{ .name = "meter", .kind = .meter },
             else => return .other,
         },
         6 => switch (local_name[0]) {
@@ -549,6 +562,7 @@ inline fn htmlKind(local_name: []const u8) Kind {
         8 => switch (local_name[0]) {
             't' => .{ .name = "textarea", .kind = .textarea },
             'o' => .{ .name = "optgroup", .kind = .optgroup },
+            'p' => .{ .name = "progress", .kind = .progress },
             else => return .other,
         },
         else => return .other,
@@ -581,7 +595,7 @@ fn rootParticipates(element: *runtime.Instance, node: *NodeBase) !bool {
         const e = instanceOf(parent) orelse return false;
         // Its kind from its name record, once (GitHub #669 B2: two name
         // tests compared strings at every ancestor of every call).
-        const kind = if (dom.element_data.of(e)) |data| kindOf(data.name) else .other;
+        const kind = if (dom.element_data.of(e)) |data| kindAt(parent, data.name) else .other;
         if (kind.ignoresChildren()) return false;
         if (kind == .details and !hasAttribute(e, "open") and firstSummary(parent) != child) return false;
         // For a contents root, validate the first ancestor that has its own
@@ -1254,7 +1268,7 @@ const Collector = struct {
         // Steps 1-3: a display:none subtree has no rendered descendants.
         if (facts.box == .none) return;
         const data = self.elements.?.viewOf(node);
-        const kind = kindOf(data.name);
+        const kind = kindAt(node, data.name);
         if (kind == .audio and !dom.element_data.hasAttribute(data, "controls")) return;
         if (bounded) self.current_span = self.range.?.boundarySpan(node, false);
         const childless = kind.ignoresChildren();

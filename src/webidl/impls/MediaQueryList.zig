@@ -78,11 +78,15 @@ fn getInternal(instance: *runtime.Instance) ?*InternalState {
 
 /// The lists of a Browser that are kept for their change listeners, for the
 /// end of their global (`endKeepsInRealm`). They are Windows' alone, so it is
-/// read and written on the window agent's thread.
+/// read and written on the window agent's thread, which a Debug build checks.
 const KeptLists = struct {
     list: List = .empty,
 
     const List = dom.style.engine.MediaQueryLists;
+
+    fn checkThread(scope: *runtime.BrowserScope) void {
+        dom.browser_state.checkWindowAgentThread(scope, "kept media query lists");
+    }
 
     pub fn init(_: std.mem.Allocator) KeptLists {
         return .{};
@@ -98,8 +102,9 @@ pub fn installHooks() void {
     dom.event_listener_changes.installStep(&listenersChanged);
     // The global's end, not a document's: a page in the back/forward cache is
     // unloaded and hears of its changes when it is shown again, and a Window that
-    // the next document takes over is the same global (dom.unloading_cleanup).
-    dom.unloading_cleanup.installGlobalTeardown(&endKeepsInRealm);
+    // the next document takes over is the same global (dom.unloading_cleanup). A
+    // worker's end, on the worker's thread, has none of them.
+    dom.unloading_cleanup.installWindowTeardown(&endKeepsInRealm);
 }
 
 /// dom.event_listener_changes: the listeners of `target` are others. Kept while
@@ -114,6 +119,7 @@ fn listenersChanged(target: *runtime.Instance) void {
     // architecture-a-keep-on-an-unwrapped-object-can-fail-silently.md).
     if (!engine.hasWrapper(target)) return;
     const scope = target.ctx.browser_scope orelse return;
+    KeptLists.checkThread(scope);
     const lists = scope.of(KeptLists) catch return;
     // One that the engine could not record is not taken: the next change of the
     // listeners tries again.
@@ -126,11 +132,12 @@ fn endKeep(list: *runtime.Instance, internal: *InternalState) void {
     engine.releasePlatformObject(list);
 }
 
-/// A global teardown step (dom.unloading_cleanup): the lists of `realm` are kept
+/// A Window's teardown step (dom.unloading_cleanup): the lists of `realm` are kept
 /// no longer. None can hear of a change any more, and what their listeners hold
 /// would keep the realm.
 fn endKeepsInRealm(realm: runtime.Context) void {
     const scope = realm.browser_scope orelse return;
+    KeptLists.checkThread(scope);
     const lists = scope.existing(KeptLists) orelse return;
     var walk: KeptLists.List.Walk = undefined;
     lists.list.beginWalk(&walk);
