@@ -148,10 +148,10 @@ pub fn inImageMap(hit: *Instance, point: Point) *Instance {
     if (!form_associated.isElementNamed(hit, "img")) return hit;
     const user_input = @import("user_input.zig");
     const map = user_input.imageMapOf(hit) orelse return hit;
-    // A shape is measured from the image itself, in the size that it has on the page.
-    const at = point.minus(contentBoxOrigin(hit) orelse return hit);
+    // A shape is measured from the image itself, in the size that it has where nothing turns or scales it.
+    const inside = intoContentBox(hit, .{ .x = point.x, .y = point.y }) orelse return hit;
     const box = layout_reads.contentBox(hit) orelse return hit;
-    return user_input.areaOf(map, .{ at.x, at.y }, .{ box.content.width, box.content.height }) orelse hit;
+    return user_input.areaOf(map, .{ inside.x, inside.y }, .{ box.content.width, box.content.height }) orelse hit;
 }
 
 fn isFrame(element: *Instance) bool {
