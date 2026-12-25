@@ -127,6 +127,10 @@ pub const DocumentLayout = struct {
     postponed: std.ArrayList(Report) = .empty,
     /// The reports' `alone` are known, for all the rounds of the pass.
     children_planned: bool = false,
+    /// The nodes with no box whose style a round of the pass found to be another one
+    /// than the boxes around them are made with, for the rounds after it
+    /// (incremental.zig `unboxedMoved`). In `scratch`.
+    unboxed_moved: std.AutoHashMapUnmanaged(u64, void) = .empty,
     /// The pass makes the boxes of what is in a size container, from the source
     /// as it is: what that reports of the styles that it computes for it is known.
     reading_contents: bool = false,
@@ -655,6 +659,7 @@ pub const Layout = struct {
         doc.postponed.clearRetainingCapacity();
         doc.reports_overflowed = false;
         doc.children_planned = false;
+        doc.unboxed_moved = .empty;
     }
 
     /// Whether the pass of `doc` has had more `rounds` than it can need, each

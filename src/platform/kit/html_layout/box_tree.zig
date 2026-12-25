@@ -472,6 +472,8 @@ pub const Item = struct {
     /// (`block.definiteHeight`).
     widths_by_height: bool = false,
     widths_height: f64 = nan,
+    /// They are other ones than when its container was laid out last.
+    widths_moved: bool = false,
     /// Whether nothing in it is another one since that was asked, and since it was
     /// measured.
     widths_hold: bool = false,
@@ -749,6 +751,27 @@ pub const Tree = struct {
             item.widths_hold = false;
             item.measure_holds = false;
         }
+    }
+
+    /// What the items around box `index` answered, itself among them, is old.
+    pub fn outdateAround(self: *Tree, index: Index) void {
+        if (self.items.items.len == 0) return;
+        var at = index;
+        while (at != none) : (at = self.get(at).parent) if (self.itemOf(at)) |item| {
+            item.widths_hold = false;
+            item.measure_holds = false;
+        };
+    }
+
+    /// Box `index` is in another one now: it is laid out again, and what the one
+    /// before asked it is nothing to this one.
+    pub fn putElsewhere(self: *Tree, index: Index) void {
+        self.mark(index);
+        const box = self.get(index);
+        box.more.asked = .first;
+        if (self.itemOf(index) == null) return;
+        self.free_items.appendAssumeCapacity(box.fragment_start - 1);
+        box.fragment_start = 0;
     }
 
     /// Whether `index` is in contents that a box around it skips.

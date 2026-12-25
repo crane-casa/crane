@@ -481,7 +481,7 @@ const Pass = struct {
         for (reports.items, places) |report, place| {
             switch (place) {
                 .depth => |depth| if (depth != least) {
-                    try self.doc.postponed.append(self.allocator, report);
+                    try self.postpone(report);
                     continue;
                 },
                 .nowhere => {},
@@ -503,8 +503,16 @@ const Pass = struct {
             .nowhere => return false,
             .waiting => return true,
         }
-        try self.doc.postponed.append(self.allocator, report);
+        try self.postpone(report);
         return true;
+    }
+
+    /// `report` is read in a later round. A text that says something else is laid out
+    /// as it is now by this one already, if anything lays out the lines that it is on:
+    /// what the items around it answered is not what they would answer.
+    fn postpone(self: *Pass, report: root_mod.Report) Error!void {
+        try self.doc.postponed.append(self.allocator, report);
+        if (report.reason == .text) if (self.tree.of(report.node)) |index| self.tree.outdateAround(index);
     }
 
     /// Make the boxes of what is in the containers of this depth that wait for
@@ -1284,11 +1292,14 @@ const Pass = struct {
     /// (LayoutSource.styleChanged), and the node's own report may come after
     /// it: to its child's, `display: none` says that there is nothing to do;
     /// to its own, which was `display: contents`, that its children's boxes go.
+    /// (That one may be read in a later round of the pass, which asks again, since
+    /// a container's size may have changed its style: `DocumentLayout.unboxed_moved`.)
     fn unboxedMoved(self: *Pass, node: LayoutNode) Error!bool {
         const asked = try self.unboxed.getOrPut(self.scratch, node.id);
         if (!asked.found_existing) {
-            asked.value_ptr.* = self.reader.styleChanged(node);
+            asked.value_ptr.* = self.reader.styleChanged(node) or self.doc.unboxed_moved.contains(node.id);
             try self.allKept();
+            if (asked.value_ptr.*) try self.doc.unboxed_moved.put(self.scratch, node.id, {});
         }
         return asked.value_ptr.*;
     }
@@ -1636,7 +1647,7 @@ const Pass = struct {
             const linked = tree.get(entry.box);
             const moved = linked.parent != entry.parent or
                 entry.parent != index and !std.meta.eql(entry.around, box_tree.Offered.Around.of(tree.get(linked.parent)));
-            if (moved) tree.mark(entry.box);
+            if (moved) tree.putElsewhere(entry.box);
             if (linked.kind == .inline_box and (moved or entry.parent != index)) self.layOutBlocksOf(entry.box);
         }
         try self.markLayout(index);

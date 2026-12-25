@@ -96,6 +96,8 @@ pub const Known = struct {
     width: ?f64 = null,
     /// Where it is definite.
     height: ?f64 = null,
+    /// What a percentage of its height is of in quirks mode (`Available.quirk_height`).
+    quirk_height: ?f64 = null,
 };
 
 /// What an absolutely positioned box's insets say of its size (CSS 2 10.3.7,
@@ -885,7 +887,11 @@ pub const Midway = struct {
         const height_basis = percentHeightBasis(ctx, box, available);
         const own_height: ?f64 = if (given_height) |h| @max(0, h - frame_v) else style_mod.contentSize(style, style.height, height_basis, extra_v) orelse placed_height;
         const known_height: ?f64 = if (given_height != null) (if (available.given.definite) own_height else null) else if (own_height) |h| style_mod.clamp(style, h, style.min_height, style.max_height, height_basis, extra_v) else null;
-        const sizes: ?Intrinsic = if (box.replaced == .no and isHeldByContents(style) and (given_width == null or growsWithContents(style))) try widthsAt(ctx, index, known_height) else null;
+        // (An anonymous box is ignored by a percentage in it, CSS 2 9.2.1.1: that is of
+        // what the box is in.)
+        const ignored = box.kind == .anonymous_block;
+        const known: Known = .{ .box = index, .height = if (ignored) available.height else known_height, .quirk_height = known_height orelse if (passesQuirkHeight(box)) available.quirk_height else null };
+        const sizes: ?Intrinsic = if (box.replaced == .no and isHeldByContents(style) and (given_width == null or growsWithContents(style))) try widthsAs(ctx, known) else null;
         if (box.replaced != .no) {
             const own = try tree.naturalOf(ctx.reader, index);
             const size = if (available.given.isNone())
@@ -907,7 +913,7 @@ pub const Midway = struct {
             // through the preferred aspect ratio (the box-sizing box's).
             content_width = ratioWidth(style, known_height.?, extra_h, extra_v);
             if (hasRatioMinimum(style)) {
-                content_width = @max(content_width, (sizes orelse try widthsAt(ctx, index, known_height)).min);
+                content_width = @max(content_width, (sizes orelse try widthsAs(ctx, known)).min);
                 box.flags.shrink = true;
             }
             content_width = within(style, content_width, cb_width, extra_h, sizes, fill);
@@ -918,7 +924,7 @@ pub const Midway = struct {
             // From its content: a change inside it may change its width
             // (incremental.zig lays it out again).
             box.flags.shrink = width_mode == .shrink or isNamed(style.width);
-            content_width = if (box.flags.shrink) ofContents(sizes orelse try widthsAt(ctx, index, known_height), fill, if (isNamed(style.width)) style.width.kind else .fit_content) else fill;
+            content_width = if (box.flags.shrink) ofContents(sizes orelse try widthsAs(ctx, known), fill, if (isNamed(style.width)) style.width.kind else .fit_content) else fill;
             content_width = within(style, content_width, cb_width, extra_h, sizes, fill);
         }
         if (sizes != null) box.flags.shrink = true;
@@ -956,9 +962,6 @@ pub const Midway = struct {
         const definite_height = if (replaced_height == null and (given_height != null or own_height != null))
             known_height
         else if (specified_height orelse ratio_height) |h| style_mod.clamp(style, h, style.min_height, style.max_height, height_basis, extra_v) else null;
-        // An anonymous box is ignored by a percentage in it (CSS 2 9.2.1.1): it
-        // is of what the box is in.
-        const ignored = box.kind == .anonymous_block;
         level.child_available = .{
             .width = content_width,
             .height = if (ignored) available.height else definite_height,
@@ -970,7 +973,7 @@ pub const Midway = struct {
             // walk here; an auto-height block container passes its own
             // ancestor's on; anything else (absolutely positioned, not a block
             // container, a table cell) stops it at auto.
-            .quirk_height = definite_height orelse if (passesQuirkHeight(box)) available.quirk_height else null,
+            .quirk_height = definite_height orelse known.quirk_height,
             .baseline = askedInside(box, available.baseline),
         };
 
@@ -1729,12 +1732,11 @@ pub fn within(style: *const LayoutStyle, width: f64, basis: ?f64, extra: f64, si
 
 pub const Intrinsic = struct { min: f64 = 0, max: f64 = 0 };
 
-/// `intrinsicContent` of a box that is laid out now, whose content box is `height`
-/// high where that is definite.
-fn widthsAt(ctx: *Context, index: Index, height: ?f64) Allocator.Error!Intrinsic {
+/// `intrinsicContent` of the box that is laid out now, of which so much is known.
+fn widthsAs(ctx: *Context, known: Known) Allocator.Error!Intrinsic {
     const before = ctx.known;
-    ctx.known = .{ .box = index, .height = height };
-    const widths = try intrinsicContent(ctx, index);
+    ctx.known = known;
+    const widths = try intrinsicContent(ctx, known.box);
     ctx.known = before;
     return widths;
 }
@@ -1753,7 +1755,7 @@ pub noinline fn definiteHeight(ctx: *const Context, index: Index) ?f64 {
     var at = index;
     var height: ?f64 = while (at != box_tree.none) : (at = tree.get(at).parent) {
         if (tree.itemOf(at)) |item| item.widths_by_height = true;
-        if (at == ctx.known.box) break ctx.known.height;
+        if (at == ctx.known.box) break if (count != 0 and ctx.quirks == .quirks) ctx.known.quirk_height else ctx.known.height;
         const box = tree.get(at);
         const style = box.style;
         // CSS 2 9.2.1.1: a percentage is of what an anonymous block is in.
@@ -1826,6 +1828,7 @@ pub fn intrinsicContent(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
 /// (Nobody needs them of one with a size of its own: `replaced.contentSize`.)
 fn remembered(ctx: *const Context, index: Index, widths: Intrinsic) Intrinsic {
     if (ctx.tree.itemOf(index)) |item| if (ctx.tree.get(index).replaced == .no) {
+        if (item.least != widths.min or item.most != widths.max) item.widths_moved = true;
         item.least = widths.min;
         item.most = widths.max;
         item.widths_hold = true;
@@ -1840,7 +1843,8 @@ fn remembered(ctx: *const Context, index: Index, widths: Intrinsic) Intrinsic {
 noinline fn intrinsicOfItself(ctx: *Context, index: Index, out: *Intrinsic) Allocator.Error!bool {
     const box = ctx.tree.get(index);
     if (ctx.tree.itemOf(index)) |item| {
-        if (item.widths_hold and (!item.widths_by_height or box_tree.Item.same(item.widths_height, optional(definiteHeight(ctx, index))))) {
+        // (In quirks mode they may be of a height further up: asked again.)
+        if (item.widths_hold and (!item.widths_by_height or (ctx.quirks != .quirks and box_tree.Item.same(item.widths_height, optional(definiteHeight(ctx, index)))))) {
             out.* = .{ .min = item.least, .max = item.most };
             return true;
         }

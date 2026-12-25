@@ -202,7 +202,7 @@ pub fn layout(ctx: *block.Context, index: Index, level: *block.Midway, available
     const scratch = try ctx.scratch.enter();
     defer scratch.leave();
     const flex = try Flex.begin(ctx, index, scratch, level.child_available.width, level.child_available.height, level.child_available.baseline);
-    ctx.known = .{ .box = index, .width = flex.width, .height = flex.height };
+    ctx.known = .{ .box = index, .width = flex.width, .height = flex.height, .quirk_height = flex.height };
     for (flex.items) |*item| try flex.sizeItem(item);
     ctx.known = flex.known_before;
     try flex.flexLines(level, available);
@@ -281,8 +281,9 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     const box = tree.get(index).*;
     // One with a size of its own is asked for that each time (`Flex.contentsOf`),
     // one whose widths are of its height for each that it might have, and one that
-    // was measured for the widths of its container at another width too.
-    if (box.replaced != .no or before.widths_by_height or before.measured_for_widths) return false;
+    // was measured for the widths of its container at another width too. One may have
+    // answered already, to a box around the container that asked for its widths.
+    if (box.replaced != .no or before.widths_by_height or before.measured_for_widths or before.widths_moved) return false;
     if (!std.math.isNan(before.least)) {
         const known = ctx.known;
         ctx.known = .{ .box = index };
@@ -291,10 +292,11 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
         if (tree.itemOf(index).?.widths_by_height or now.min != before.least or now.max != before.most) return false;
     }
     const measured = &before.measured;
-    var offer: block.Available = .{ .width = box.cache.width, .height = block.numberOrNull(box.cache.height), .quirk_height = block.numberOrNull(box.cache.quirk_height), .baseline = box.more.asked };
+    var offer: block.Available = .{ .width = box.cache.width, .height = null, .baseline = box.more.asked };
     if (!std.math.isNan(measured.height)) {
         offer.width = measured.available_width;
         offer.height = block.numberOrNull(measured.available_height);
+        offer.quirk_height = offer.height;
         offer.given = .{ .width = measured.given_width };
         const measuring = ctx.measuring;
         // (One that its container gives no height is laid out so once.)
@@ -307,6 +309,7 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     }
     offer.width = box.cache.width;
     offer.height = block.numberOrNull(box.cache.height);
+    offer.quirk_height = offer.height;
     offer.given = before.given;
     _ = try block.layoutBlockLevel(ctx, index, offer, .shrink);
     const now = tree.get(index);
@@ -453,7 +456,9 @@ const Flex = struct {
             .line_gap = if (axes.row) row_gap else column_gap,
             .asked = asked,
             .known_before = ctx.known,
-            .offer = .{ .width = width orelse 0, .height = height },
+            // (Quirks Mode 3.5: the walk of a percentage in an item with no height
+            // ends at the container.)
+            .offer = .{ .width = width orelse 0, .height = height, .quirk_height = height },
         };
         var count: usize = 0;
         var it = tree.children(index);
@@ -1145,6 +1150,7 @@ const Flex = struct {
         box.x = if (axes.across) on_main else on_cross;
         box.y = if (axes.across) on_cross else on_main;
         box.margin = margin;
+        self.ctx.tree.itemOf(item.box).?.widths_moved = false;
         self.end = @max(self.end, box.y + box.height + margin[bottom]);
     }
 

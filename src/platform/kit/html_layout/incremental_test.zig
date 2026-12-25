@@ -2765,6 +2765,9 @@ const Fuzz = struct {
         }
         if (r.uintLessThan(u8, 4) == 0) s.min_height = LayoutLength.fixed(@floatFromInt(r.uintLessThan(u32, 60)));
         if (self.version < 22) return s;
+        // (As an item it would be as wide as its contents make it high, and they are
+        // as wide as it: no size container's width is of what it holds.)
+        if (s.size_container) s.aspect_ratio = 0;
         self.asContainer(&s);
         self.asItem(&s);
         return s;
@@ -3546,4 +3549,8 @@ test "fuzz (version 22): flex containers in one another, rows and columns that w
 test "fuzz (version 22), of few changes: what a container keeps of its items is old once something in one of them is another one (GitHub #512)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1512);
     for (0..60) |_| try fuzzRoundWith(prng.random().int(u64), 22, .{ .changes = 1 });
+}
+
+test "zzreplay0" {
+    try fuzzRoundWith(0x92d77155134dccba, 22, .{ .marks = true, .changes = 40 });
 }
