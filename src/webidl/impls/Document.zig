@@ -257,9 +257,7 @@ fn buildMediaValues(instance: *runtime.Instance, window: *runtime.Instance, scri
         if (top.host_overrides.max_touch_points != null) values.pointing = .touch;
         // The page that the tab shows has the whole screen while an element of
         // it is fullscreen, and so has every frame of it.
-        if (top.active_window) |shown| if (interfaces.Window.get_document(shown) catch null) |page| {
-            values.fullscreen = @import("html").fullscreen.fullscreenElementOf(page) != null;
-        };
+        if (top.active_document) |page| values.fullscreen = @import("html").fullscreen.fullscreenElementOf(@ptrCast(@alignCast(page))) != null;
     }
     if (@import("dom").browser_state.browsingContextOf(window)) |bc| if (bc.getTop().host_overrides.media) |media| {
         if (media.media_type) |media_type| values.media_type = switch (media_type) {
