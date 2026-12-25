@@ -60,6 +60,7 @@ const page_lines = @import("page_lines.zig");
 const page_press = @import("page_press.zig");
 const still_pointer = @import("still_pointer.zig");
 const range_control = @import("forms/range_control.zig");
+const select_picker = @import("forms/select_picker.zig");
 const date_parts = @import("forms/date_parts.zig");
 const undo = @import("execcommand/undo.zig");
 const touch_pan = @import("touch_pan.zig");
@@ -683,6 +684,8 @@ pub const Pointer = struct {
     /// What the primary button went down on, while it is down: the text of a field or of the page. The
     /// selection follows the pointer, whose events go where they go.
     selecting: ?union(enum) { field: field_press.Hold, page: page_press.Hold } = null,
+    /// ... and the picker of the select that it went down on, which that press opened.
+    opening: ?select_picker.OpeningPress = null,
     /// Where the embedder last put the pointer, and where the primary
     /// button went down (`Position`).
     position: ?Position = null,
@@ -1578,13 +1581,17 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
     // row61 Q19; the helper must not swallow this click-focus default.
     if (mouseTargetNow(pointer, target)) |current| {
         const platform = @import("platform").identity.navigator_platform.slice();
-        const picked = @import("forms/select_picker.zig").mouseDown(current, button, .{
+        const pressed = select_picker.mouseDown(current, button, .{
             .touch = device.pointer_type == .touch,
             .toggle = isCommandModifier(platform, modifiers),
             .range = modifiers.shift,
             .anchor = liveTarget(device.listbox_anchor),
         });
-        if (picked) |option| device.listbox_anchor = Weak.of(option);
+        if (pressed.anchor) |option| device.listbox_anchor = Weak.of(option);
+        // (A tap is over when it comes here.)
+        if (pressed.opened) if (pointer) |p| {
+            p.opening = .{ .at = p.point };
+        };
     }
 }
 
@@ -1719,7 +1726,11 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     // Whatever becomes of the release, the slider is not held after it.
     defer if (button == 0) letGoOfSlider(pointer);
     const selecting = if (button == 0) pointer.selecting else null;
-    if (button == 0) pointer.selecting = null;
+    const opening = if (button == 0) pointer.opening else null;
+    if (button == 0) {
+        pointer.selecting = null;
+        pointer.opening = null;
+    }
     defer if (selecting) |held| if (held == .field) held.field.ended();
     if (pointer.eventsGoTo()) |over| noteDiscreteInput(over);
     if (pointer.drag != null) {
@@ -1767,7 +1778,8 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     }
     const up_target = if (captured) target else pointer.eventsGoTo() orelse return;
     if (!suppressed and isReachable(up_target) and fireMouseEvent(up_target, "mouseup", modifiers, @intCast(button), pointer, detail, null)) {
-        if (mouseTargetNow(if (captured) null else pointer, up_target)) |current| @import("forms/select_picker.zig").mouseUp(current, button);
+        const opened = if (opening) |press| press.holds(pointer.point) else false;
+        if (!opened) if (mouseTargetNow(if (captured) null else pointer, up_target)) |current| select_picker.mouseUp(current, button);
         if (selecting) |held| switch (held) {
             inline else => |*own| own.released(),
         };
@@ -2029,6 +2041,7 @@ pub fn pointerGone(pointer: *Pointer) void {
     pointer.drag_press = null;
     pointer.slider = null;
     pointer.selecting = null;
+    pointer.opening = null;
     const near = liveTarget(pointer.touch_start) orelse liveTarget(pointer.touch_hit) orelse liveTarget(pointer.hit) orelse return;
     const pointers = activePointersOf(near) orelse return;
     if (pointer.pointer_type == .mouse) {
@@ -2460,7 +2473,7 @@ fn tap(point: *Pointer, modifiers: Modifiers) void {
     if (pressed) mousedownDefaults(null, target, 0, modifiers, point);
     if (!isReachable(target)) return;
     if (fireMouseEvent(target, "mouseup", modifiers, 0, point, 1, null)) {
-        if (isReachable(target)) @import("forms/select_picker.zig").mouseUp(target, 0);
+        if (isReachable(target)) select_picker.mouseUp(target, 0);
     }
     if (!isReachable(target) or isInDisabledFormControl(target)) return;
     _ = firePointerEventOnly(target, "click", point, modifiers, 0, 1, null);
@@ -2696,7 +2709,7 @@ fn keyDownSteps(keyboard: *Keyboard, document: *Instance, key: Key, modifiers: M
     // The key may have moved the focus: the default action is the focused
     // element's now.
     const focused = keyTarget(document) orelse return;
-    if (@import("forms/select_picker.zig").keyDown(focused, key.key, modifiers.ctrl or modifiers.alt or modifiers.meta)) return;
+    if (select_picker.keyDown(focused, key.key, modifiers.ctrl or modifiers.alt or modifiers.meta)) return;
     if (runEditorCommands(keyboard, focused, key.commands)) return;
     const produces_character = key.text != null and !modifiers.ctrl and !modifiers.meta;
     if (produces_character or isKey(key, "Enter")) {
@@ -2706,7 +2719,7 @@ fn keyDownSteps(keyboard: *Keyboard, document: *Instance, key: Key, modifiers: M
         // Typeahead is a printable-keypress default. Script can cancel it;
         // Ctrl/Alt/Meta shortcuts never enter the select's prefix session.
         if (produces_character and !modifiers.alt) {
-            if (@import("forms/select_picker.zig").typeAhead(focused, key.text.?)) return;
+            if (select_picker.typeAhead(focused, key.text.?)) return;
         }
     }
     defaultKeyDownAction(keyboard, focused, key, modifiers);
@@ -4322,4 +4335,5 @@ test {
     // Their own tests run with these.
     _ = @import("touch_pan.zig");
     _ = @import("forms/date_parts.zig");
+    _ = @import("forms/validity.zig");
 }

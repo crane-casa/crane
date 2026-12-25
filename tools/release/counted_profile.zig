@@ -1,0 +1,1380 @@
+//! The counted profile of the release (GitHub #790): how often each block of
+//! Crane's own code runs while pages do what pages do. The optimizer that makes
+//! the release one program at its link (kit_build.zig `optimizeAtLink`) takes
+//! it, inlines the calls that matter, and lays blocks and functions out by use.
+//!
+//! It is made in two builds of one tree. In the first the optimizer puts a
+//! counter on each block: the recording program (`zig build recording-crane`).
+//! The training pages run in it (tests/profile/README.md), every process of it
+//! leaves its counters in a file (counted_runtime.zig), and `record` adds them
+//! up. The second build is any release: `optimize` gives the counts to the
+//! optimizer, at the place in its passes where the counters stood.
+//!
+//! A profile names functions, never addresses, and with each the shape of the
+//! function that was counted (LLVM's hash of its flow graph). A function whose
+//! shape is another one today is compiled as without a profile, and one that no
+//! page ran is too: what the profile does not know costs speed and nothing
+//! else. It never changes what a program computes, and no check goes with it.
+//!
+//!   counted_profile optimize [--profile=<file> --indexed=<out> --report=<out> --least=<percent> | --record=<out>]
+//!                            [--code=<LLVM code>...] [--taken=<out> --library=<file>...]
+//!                            -- <the linker and its arguments>
+//!       the step that optimizes a program at its link, with a profile: the
+//!       counts are handed over, and the report says how much of the profile
+//!       the program still has, and that it is to be recorded again when that
+//!       is less than --least; or for the recording program: each block gets
+//!       its counter, and the names of the program's functions are written.
+//!       With --taken the program is a Mach-O one (`Unread`): the linker is
+//!       told what those libraries take from it (taken_symbols.zig)
+//!   counted_profile check <report> [--warn=true]
+//!       says the report: exit 1 when there is no profile or it is to be
+//!       recorded again, with --warn 0
+//!   counted_profile record --program=<recording program> --functions=<names>
+//!                          --target=<name> --commit=<sha> --out=<file> --work=<directory>
+//!                          --pages=<tests/profile> --wpt=<tests/wpt> --fw-matrix=<tool>
+//!                          --frameworks-dir=<directory> [--at-once=<n>]
+//!       the training pages (training.zig) run in the recording program, and
+//!       what they counted as a profile
+//!   counted_profile merge --program=<recording program> --functions=<names>
+//!                         --target=<name> --commit=<sha> --out=<file> <directory>[:<weight>]...
+//!       the profile of the counters that the recording program's processes left
+//!       in those directories: each directory counts by its weight, and in it
+//!       each process for as much as any other
+//!
+//! LLVM's formats are read and written here, not by its tools: neither the
+//! toolchain nor a release host has them. The ones that are used are the text
+//! of the two sections that instrumentation leaves in a program
+//! (llvm/include/llvm/ProfileData/InstrProfData.inc) and the indexed profile
+//! that the optimizer opens (llvm/include/llvm/ProfileData/InstrProf.h
+//! `IndexedInstrProf`), as LLVM 22 has them; the tests hold both to a program
+//! that the pinned toolchain makes.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+const testing = std.testing;
+const taken_symbols = @import("taken_symbols.zig");
+const BitcodeReader = std.zig.llvm.BitcodeReader;
+
+// ----------------------------------------------------------------------------
+// The names of a program's functions.
+
+/// Every kind of name that Zig ends in a number of its own. The number changes
+/// with any edit that comes before it in the program.
+const numbered = [_][]const u8{ "__anon_", "__struct_", "__func_", "__enum_", "__union_", "__opaque_" };
+
+/// `name` with each of those numbers taken out; `name` itself when it has none.
+pub fn withoutNumbers(arena: Allocator, name: []const u8) Allocator.Error![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var from: usize = 0;
+    var i: usize = 0;
+    while (nextNumber(name, i)) |number| {
+        try out.appendSlice(arena, name[from..number.at]);
+        from = number.end;
+        i = number.end;
+    }
+    if (from == 0) return name;
+    try out.appendSlice(arena, name[from..]);
+    return out.items;
+}
+
+const Number = struct { at: usize, end: usize };
+
+/// The first of Zig's numbers in `name` from `start` on: its digits' place.
+fn nextNumber(name: []const u8, start: usize) ?Number {
+    var i = start;
+    while (std.mem.indexOfPos(u8, name, i, "__")) |at| {
+        i = at + 2;
+        for (numbered) |kind| {
+            if (!std.mem.startsWith(u8, name[at..], kind)) continue;
+            const digits = at + kind.len;
+            var end = digits;
+            while (end < name.len and std.ascii.isDigit(name[end])) end += 1;
+            if (end > digits) return .{ .at = digits, .end = end };
+            break;
+        }
+    }
+    return null;
+}
+
+/// Whether `a` stands before `b` among the functions that have one name but for
+/// their numbers: by the first number that differs. Zig numbers in the order in
+/// which it meets things, so an edit elsewhere moves the numbers and keeps
+/// their order.
+fn numberedBefore(_: void, a: []const u8, b: []const u8) bool {
+    var i: usize = 0;
+    var j: usize = 0;
+    while (true) {
+        const x = nextNumber(a, i) orelse return false;
+        const y = nextNumber(b, j) orelse return false;
+        const m = std.fmt.parseInt(u64, a[x.at..x.end], 10) catch 0;
+        const n = std.fmt.parseInt(u64, b[y.at..y.end], 10) catch 0;
+        if (m != n) return m < n;
+        i = x.end;
+        j = y.end;
+    }
+}
+
+/// The functions that a program defines, by their names without numbers. Those
+/// that share one stand in their numbers' order.
+pub const Functions = struct {
+    groups: std.StringArrayHashMapUnmanaged(std.ArrayList([]const u8)) = .empty,
+    exact: std.StringHashMapUnmanaged(void) = .empty,
+
+    pub fn add(self: *Functions, arena: Allocator, name: []const u8) Allocator.Error!void {
+        // A name with one of these cannot stand in the profile's lines.
+        if (name.len == 0 or std.mem.indexOfAny(u8, name, "\t\r\n") != null) return;
+        if ((try self.exact.getOrPut(arena, name)).found_existing) return;
+        const group = try self.groups.getOrPut(arena, try withoutNumbers(arena, name));
+        if (!group.found_existing) group.value_ptr.* = .empty;
+        try group.value_ptr.append(arena, name);
+    }
+
+    /// Once every function is there.
+    pub fn sort(self: *Functions) void {
+        for (self.groups.values()) |group| std.mem.sortUnstable([]const u8, group.items, {}, numberedBefore);
+    }
+
+    pub fn count(self: *const Functions) usize {
+        return self.exact.count();
+    }
+};
+
+/// LLVM's numbers for the blocks and records read here
+/// (llvm/include/llvm/Bitcode/LLVMBitCodes.h).
+const module_block = 8;
+const string_table_block = 23;
+const string_table_blob = 1;
+const module_function = 8;
+
+/// What LLVM writes before its code for Mach-O: where the code begins in the
+/// file, and how long it is (llvm/lib/Bitcode/Writer/BitcodeWriter.cpp
+/// `emitDarwinBCHeaderAndTrailer`).
+const CodeWrapper = extern struct {
+    magic: u32,
+    version: u32,
+    offset: u32,
+    size: u32,
+    cpu: u32,
+
+    const its_magic = 0x0b17c0de;
+};
+
+/// Adds the functions that one file of LLVM code defines.
+pub fn addDefined(gpa: Allocator, arena: Allocator, file: *Io.Reader, functions: *Functions) !void {
+    var inside_buffer: [4096]u8 = undefined;
+    var inside: Io.Reader.Limited = undefined;
+    var reader = file;
+    if (try file.peekInt(u32, .little) == CodeWrapper.its_magic) {
+        const wrapper = try file.takeStruct(CodeWrapper, .little);
+        if (wrapper.offset < @sizeOf(CodeWrapper)) return error.NotAWrapper;
+        try file.discardAll(wrapper.offset - @sizeOf(CodeWrapper));
+        inside = .init(file, .limited(wrapper.size), &inside_buffer);
+        reader = &inside.interface;
+    }
+    var code: BitcodeReader = .init(gpa, .{ .reader = reader });
+    defer code.deinit();
+    try code.checkMagic("BC\xc0\xde");
+    // A module says where in the string table each function's name stands, and
+    // the table comes after it.
+    const Name = struct { offset: usize, len: usize };
+    var defined: std.ArrayList(Name) = .empty;
+    defer defined.deinit(gpa);
+    var strings: ?[]const u8 = null;
+    while (try code.next()) |item| switch (item) {
+        .start_block => |block| switch (block.id) {
+            module_block, string_table_block => {},
+            else => try code.skipBlock(block),
+        },
+        .record => |record| {
+            if (record.blob.len > 0 and record.id == string_table_blob) {
+                strings = try arena.dupe(u8, record.blob);
+            } else if (record.id == module_function and record.operands.len > 4 and record.operands[4] == 0) {
+                // [name's offset, its length, type, calling convention, only declared, ...]
+                try defined.append(gpa, .{ .offset = @intCast(record.operands[0]), .len = @intCast(record.operands[1]) });
+            }
+        },
+        .end_block => {},
+    };
+    const table = strings orelse return error.NoStringTable;
+    for (defined.items) |name| {
+        if (name.offset > table.len or name.len > table.len - name.offset) return error.NameOutsideTheTable;
+        try functions.add(arena, table[name.offset..][0..name.len]);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// The profile.
+
+/// What a page's run said of one function.
+pub const Counted = struct {
+    /// Its name without Zig's numbers, and which of the functions with that
+    /// name it is: the `rank`th (from 0) of `of`.
+    bare: []const u8,
+    rank: u32 = 0,
+    of: u32 = 1,
+    /// LLVM's hash of its flow graph when it was counted.
+    shape: u64,
+    /// How often each counter of it was passed, in LLVM's order.
+    counts: []const u64,
+
+    fn total(counted: Counted) u64 {
+        var sum: u64 = 0;
+        for (counted.counts) |c| sum +|= c;
+        return sum;
+    }
+
+    fn before(_: void, a: Counted, b: Counted) bool {
+        return switch (std.mem.order(u8, a.bare, b.bare)) {
+            .lt => true,
+            .gt => false,
+            .eq => if (a.rank != b.rank) a.rank < b.rank else a.shape < b.shape,
+        };
+    }
+};
+
+pub const Profile = struct {
+    /// The program that was counted: `<arch>-<os>`, and the commit of its tree.
+    target: []const u8,
+    commit: []const u8,
+    functions: []const Counted,
+};
+
+const first_line = "crane counted profile 1";
+
+/// The profile's text: its head, then a line for each function that ran.
+pub fn writeProfile(out: *Io.Writer, profile: Profile) Io.Writer.Error!void {
+    try out.print("{s}\ntarget: {s}\ncommit: {s}\nfunctions: {d}\n", .{ first_line, profile.target, profile.commit, profile.functions.len });
+    for (profile.functions) |f| {
+        try out.print("{s}\t{d}/{d}\t{x}\t", .{ f.bare, f.rank + 1, f.of, f.shape });
+        for (f.counts, 0..) |c, i| try out.print("{s}{d}", .{ if (i == 0) "" else " ", c });
+        try out.writeByte('\n');
+    }
+}
+
+pub const ParseError = error{ NotAProfile, BadLine } || Allocator.Error;
+
+/// `text` as a profile; its strings point into it.
+pub fn parseProfile(arena: Allocator, text: []const u8) ParseError!Profile {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    if (!std.mem.eql(u8, lines.first(), first_line)) return error.NotAProfile;
+    const target = std.mem.cutPrefix(u8, lines.next() orelse "", "target: ") orelse return error.NotAProfile;
+    const commit = std.mem.cutPrefix(u8, lines.next() orelse "", "commit: ") orelse return error.NotAProfile;
+    const said = std.mem.cutPrefix(u8, lines.next() orelse "", "functions: ") orelse return error.NotAProfile;
+    const functions = try arena.alloc(Counted, std.fmt.parseInt(u32, said, 10) catch return error.NotAProfile);
+    for (functions) |*f| {
+        var parts = std.mem.splitScalar(u8, lines.next() orelse return error.BadLine, '\t');
+        f.bare = parts.first();
+        const place = parts.next() orelse return error.BadLine;
+        const slash = std.mem.indexOfScalar(u8, place, '/') orelse return error.BadLine;
+        const rank = std.fmt.parseInt(u32, place[0..slash], 10) catch return error.BadLine;
+        f.of = std.fmt.parseInt(u32, place[slash + 1 ..], 10) catch return error.BadLine;
+        if (rank == 0 or rank > f.of) return error.BadLine;
+        f.rank = rank - 1;
+        f.shape = std.fmt.parseInt(u64, parts.next() orelse return error.BadLine, 16) catch return error.BadLine;
+        const numbers = parts.next() orelse return error.BadLine;
+        if (parts.next() != null) return error.BadLine;
+        const counts = try arena.alloc(u64, 1 + std.mem.countScalar(u8, numbers, ' '));
+        var each = std.mem.splitScalar(u8, numbers, ' ');
+        for (counts) |*c| c.* = std.fmt.parseInt(u64, each.next().?, 10) catch return error.BadLine;
+        f.counts = counts;
+    }
+    if (lines.next()) |last| if (last.len != 0) return error.BadLine;
+    return .{ .target = target, .commit = commit, .functions = functions };
+}
+
+// ----------------------------------------------------------------------------
+// The profile for one program.
+
+/// One function's counts under the name it has in the program.
+pub const Record = struct { name: []const u8, shape: u64, counts: []const u64 };
+
+/// A profile laid over a program's functions.
+pub const Fitted = struct {
+    /// What the optimizer is given, sorted by name.
+    records: []const Record,
+    /// For each function of the profile, the program's functions that got it.
+    given: []const []const []const u8,
+};
+
+/// `profile` under the names that the program's functions have today. Where as
+/// many functions share a name as did when it was made, each gets its own
+/// counts, by its place among them. Where that number changed nobody can say
+/// which is which, and each gets those of all: the optimizer takes the ones
+/// whose shape it has.
+pub fn fit(arena: Allocator, profile: Profile, functions: *const Functions) Allocator.Error!Fitted {
+    var records: std.ArrayList(Record) = .empty;
+    const given = try arena.alloc([]const []const u8, profile.functions.len);
+    for (profile.functions, given) |counted, *names| {
+        names.* = &.{};
+        const group = functions.groups.get(counted.bare) orelse continue;
+        names.* = if (group.items.len == counted.of) group.items[counted.rank..][0..1] else group.items;
+        for (names.*) |name| try records.append(arena, .{ .name = name, .shape = counted.shape, .counts = counted.counts });
+    }
+    std.mem.sort(Record, records.items, {}, struct {
+        fn before(_: void, a: Record, b: Record) bool {
+            return switch (std.mem.order(u8, a.name, b.name)) {
+                .lt => true,
+                .gt => false,
+                .eq => a.shape < b.shape,
+            };
+        }
+    }.before);
+    // Two sets of counts of one shape under one name: added up.
+    var kept: usize = 0;
+    for (records.items) |record| {
+        if (kept > 0) {
+            const last = &records.items[kept - 1];
+            if (last.shape == record.shape and last.counts.len == record.counts.len and std.mem.eql(u8, last.name, record.name)) {
+                const sum = try arena.alloc(u64, record.counts.len);
+                for (sum, last.counts, record.counts) |*s, a, b| s.* = a +| b;
+                last.counts = sum;
+                continue;
+            }
+        }
+        records.items[kept] = record;
+        kept += 1;
+    }
+    return .{ .records = records.items[0..kept], .given = given };
+}
+
+/// How much of a profile a program still has.
+pub const Fit = struct {
+    functions: usize = 0,
+    functions_kept: usize = 0,
+    counts: u64 = 0,
+    counts_kept: u64 = 0,
+    /// The functions that it has no longer as they were counted, those with the
+    /// most counts first, up to `named`.
+    gone: []const Counted = &.{},
+
+    /// How many of them a report names.
+    pub const named = 10;
+
+    pub fn percent(kept: Fit) f64 {
+        if (kept.counts == 0) return 0;
+        return 100.0 * @as(f64, @floatFromInt(kept.counts_kept)) / @as(f64, @floatFromInt(kept.counts));
+    }
+};
+
+/// What is left of `profile` when the optimizer refused the counts of the
+/// functions in `refused`, whose shape is another one today.
+pub fn measure(arena: Allocator, profile: Profile, fitted: Fitted, refused: *const std.StringHashMapUnmanaged(void)) Allocator.Error!Fit {
+    var all: Fit = .{ .functions = profile.functions.len };
+    var gone: std.ArrayList(Counted) = .empty;
+    for (profile.functions, fitted.given) |counted, names| {
+        const weight = counted.total();
+        all.counts +|= weight;
+        for (names) |name| {
+            if (refused.contains(name)) continue;
+            all.functions_kept += 1;
+            all.counts_kept +|= weight;
+            break;
+        } else try gone.append(arena, counted);
+    }
+    std.mem.sort(Counted, gone.items, {}, struct {
+        fn heavier(_: void, a: Counted, b: Counted) bool {
+            return a.total() > b.total();
+        }
+    }.heavier);
+    all.gone = gone.items[0..@min(gone.items.len, Fit.named)];
+    return all;
+}
+
+/// The function that a line of the optimizer's refuses the counts of, or null
+/// (llvm/lib/Transforms/Instrumentation/PGOInstrumentation.cpp
+/// `PGOUseFunc::handleInstrProfError`).
+pub fn refusedIn(line: []const u8) ?[]const u8 {
+    const said = "function control flow change detected (hash mismatch) ";
+    const at = std.mem.indexOf(u8, line, said) orelse return null;
+    const rest = line[at + said.len ..];
+    return rest[0 .. std.mem.lastIndexOf(u8, rest, " Hash = ") orelse return null];
+}
+
+// ----------------------------------------------------------------------------
+// LLVM's indexed profile.
+
+const indexed = struct {
+    const magic: u64 = 0x8169666f72706cff; // "\xfflprofi\x81"
+    /// The version with a summary and without the parts that came after it
+    /// (records of memory, of the order in time, of coverage).
+    const version: u64 = 4;
+    /// The counters stand where LLVM's own passes put them, not a front end.
+    const by_optimizer: u64 = 1 << 56;
+    const md5: u64 = 0;
+    const header_words = 5;
+    /// The shares of all counts, in millionths, for which the summary says how
+    /// often the coldest block that makes up the share runs: LLVM's own list
+    /// (llvm/lib/ProfileData/ProfileSummaryBuilder.cpp `DefaultCutoffsData`).
+    const cutoffs = [_]u64{ 10_000, 100_000, 200_000, 300_000, 400_000, 500_000, 600_000, 700_000, 800_000, 900_000, 950_000, 990_000, 999_000, 999_900, 999_990, 999_999 };
+    /// How many functions, counters; the most of an entry, of any counter, of
+    /// one inside; all counts together.
+    const summary_fields = 6;
+};
+
+/// The key of a function's name in the index: the first half of its MD5.
+pub fn keyOf(name: []const u8) u64 {
+    var digest: [16]u8 = undefined;
+    std.crypto.hash.Md5.hash(name, &digest, .{});
+    return std.mem.readInt(u64, digest[0..8], .little);
+}
+
+/// `records`, sorted by name, as the file that the optimizer opens. Each stands
+/// there under two names: once the linker has made the program one module, a
+/// function that nothing outside it names is `ld-temp.o;<name>` to the
+/// optimizer, and any other `<name>`. Which are which is the link's to say.
+pub fn writeIndexed(gpa: Allocator, records: []const Record, out: *Io.Writer) !void {
+    const Entry = struct { key: u64, prefix: []const u8, records: []const Record };
+    const prefixes = [_][]const u8{ "", "ld-temp.o;" };
+    var entries: std.ArrayList(Entry) = .empty;
+    defer entries.deinit(gpa);
+    var from: usize = 0;
+    while (from < records.len) {
+        var to = from + 1;
+        while (to < records.len and std.mem.eql(u8, records[to].name, records[from].name)) to += 1;
+        for (prefixes) |prefix| {
+            var md5: std.crypto.hash.Md5 = .init(.{});
+            md5.update(prefix);
+            md5.update(records[from].name);
+            var digest: [16]u8 = undefined;
+            md5.final(&digest);
+            try entries.append(gpa, .{ .key = std.mem.readInt(u64, digest[0..8], .little), .prefix = prefix, .records = records[from..to] });
+        }
+        from = to;
+    }
+
+    const summary = try summaryOf(gpa, records);
+    const buckets: u64 = if (entries.items.len <= 2) 1 else try std.math.ceilPowerOfTwo(u64, entries.items.len * 4 / 3 + 1);
+    // An entry's bucket is its key's low bits: sorted by them, the buckets'
+    // contents follow one another.
+    const mask = buckets - 1;
+    std.mem.sort(Entry, entries.items, mask, struct {
+        fn before(m: u64, a: Entry, b: Entry) bool {
+            return a.key & m < b.key & m;
+        }
+    }.before);
+    const places = try gpa.alloc(u64, buckets);
+    defer gpa.free(places);
+    @memset(places, 0);
+
+    var at: u64 = (indexed.header_words + summary.len) * 8;
+    var i: usize = 0;
+    while (i < entries.items.len) {
+        const bucket = entries.items[i].key & mask;
+        places[bucket] = at;
+        at += 2;
+        while (i < entries.items.len and entries.items[i].key & mask == bucket) : (i += 1) {
+            const e = entries.items[i];
+            at += 3 * 8 + e.prefix.len + e.records[0].name.len + dataLen(e.records);
+        }
+    }
+    const table = std.mem.alignForward(u64, at, 8);
+
+    for ([indexed.header_words]u64{ indexed.magic, indexed.version | indexed.by_optimizer, 0, indexed.md5, table }) |word| try out.writeInt(u64, word, .little);
+    for (summary) |word| try out.writeInt(u64, word, .little);
+    i = 0;
+    while (i < entries.items.len) {
+        const bucket = entries.items[i].key & mask;
+        var end = i;
+        while (end < entries.items.len and entries.items[end].key & mask == bucket) end += 1;
+        try out.writeInt(u16, @intCast(end - i), .little);
+        for (entries.items[i..end]) |e| {
+            try out.writeInt(u64, e.key, .little);
+            try out.writeInt(u64, e.prefix.len + e.records[0].name.len, .little);
+            try out.writeInt(u64, dataLen(e.records), .little);
+            try out.writeAll(e.prefix);
+            try out.writeAll(e.records[0].name);
+            for (e.records) |record| {
+                try out.writeInt(u64, record.shape, .little);
+                try out.writeInt(u64, record.counts.len, .little);
+                for (record.counts) |c| try out.writeInt(u64, c, .little);
+                // The values that ran through the function (what it called, how
+                // much it copied): none, in the 8 bytes that say so.
+                try out.writeInt(u32, 8, .little);
+                try out.writeInt(u32, 0, .little);
+            }
+        }
+        i = end;
+    }
+    try out.splatByteAll(0, @intCast(table - at));
+    try out.writeInt(u64, buckets, .little);
+    try out.writeInt(u64, entries.items.len, .little);
+    for (places) |place| try out.writeInt(u64, place, .little);
+}
+
+fn dataLen(records: []const Record) u64 {
+    var len: u64 = 0;
+    for (records) |record| len += (3 + record.counts.len) * 8;
+    return len;
+}
+
+/// The summary's words, which tell the optimizer what is hot in the whole
+/// program (llvm/lib/ProfileData/ProfileSummaryBuilder.cpp
+/// `computeDetailedSummary`).
+fn summaryOf(gpa: Allocator, records: []const Record) Allocator.Error![2 + indexed.summary_fields + 3 * indexed.cutoffs.len]u64 {
+    var counts: std.ArrayList(u64) = .empty;
+    defer counts.deinit(gpa);
+    var all: u64 = 0;
+    var most_entry: u64 = 0;
+    var most_inside: u64 = 0;
+    for (records) |record| for (record.counts, 0..) |c, i| {
+        try counts.append(gpa, c);
+        all +|= c;
+        if (i == 0) most_entry = @max(most_entry, c) else most_inside = @max(most_inside, c);
+    };
+    std.mem.sortUnstable(u64, counts.items, {}, std.sort.desc(u64));
+    var words: [2 + indexed.summary_fields + 3 * indexed.cutoffs.len]u64 = undefined;
+    words[0..2].* = .{ indexed.summary_fields, indexed.cutoffs.len };
+    words[2..][0..indexed.summary_fields].* = .{ records.len, counts.items.len, most_entry, @max(most_entry, most_inside), most_inside, all };
+    var seen: usize = 0;
+    var sum: u64 = 0;
+    var least: u64 = 0;
+    for (indexed.cutoffs, 0..) |cutoff, i| {
+        const wanted: u64 = @intCast(@as(u128, all) * cutoff / 1_000_000);
+        while (sum < wanted and seen < counts.items.len) {
+            least = counts.items[seen];
+            // LLVM takes all counters of one count together.
+            while (seen < counts.items.len and counts.items[seen] == least) : (seen += 1) sum +|= least;
+        }
+        words[2 + indexed.summary_fields + 3 * i ..][0..3].* = .{ cutoff, least, seen };
+    }
+    return words;
+}
+
+// ----------------------------------------------------------------------------
+// The recording program.
+
+/// Where a recording program keeps its counters, read from its file.
+pub const Program = struct {
+    /// How many bytes all its counters take.
+    bytes: usize,
+    functions: []const Function,
+
+    pub const Function = struct {
+        /// `keyOf` its name, and the hash of its flow graph.
+        key: u64,
+        shape: u64,
+        /// Its counters: the first, and how many.
+        first: usize,
+        len: usize,
+    };
+};
+
+/// LLVM's record of an instrumented function (`__llvm_profile_data`,
+/// llvm/include/llvm/ProfileData/InstrProfData.inc `INSTR_PROF_DATA`).
+const FunctionData = extern struct {
+    name: u64,
+    shape: u64,
+    /// The counters' address, from the record's own.
+    counters: i64,
+    bitmap: i64,
+    function: u64,
+    values: u64,
+    counters_len: u32,
+    value_sites: [3]u16,
+    bitmap_len: u32,
+};
+
+comptime {
+    std.debug.assert(@sizeOf(FunctionData) == 64);
+}
+
+pub const ProgramError = error{ NotAProgram, NoCounters } || Allocator.Error;
+
+/// Reads `file`, a recording program.
+pub fn readProgram(arena: Allocator, file: []const u8) ProgramError!Program {
+    const counters = try sectionOf(file, "__llvm_prf_cnts") orelse return error.NoCounters;
+    const data = try sectionOf(file, "__llvm_prf_data") orelse return error.NoCounters;
+    if (data.bytes.len % @sizeOf(FunctionData) != 0) return error.NotAProgram;
+    var functions: std.ArrayList(Program.Function) = .empty;
+    for (0..data.bytes.len / @sizeOf(FunctionData)) |i| {
+        const at = i * @sizeOf(FunctionData);
+        const record = std.mem.bytesToValue(FunctionData, data.bytes[at..][0..@sizeOf(FunctionData)]);
+        if (record.counters_len == 0) continue;
+        const address = (data.address + at) +% @as(u64, @bitCast(record.counters));
+        const end = address +% @as(u64, record.counters_len) * 8;
+        if (address < counters.address or end > counters.address + counters.len or (address - counters.address) % 8 != 0) return error.NotAProgram;
+        try functions.append(arena, .{
+            .key = record.name,
+            .shape = record.shape,
+            .first = @intCast((address - counters.address) / 8),
+            .len = record.counters_len,
+        });
+    }
+    return .{ .bytes = @intCast(counters.len), .functions = functions.items };
+}
+
+const Section = struct { address: u64, len: u64, bytes: []const u8 };
+
+/// The section `name` of `file`, an ELF or a Mach-O program, or null: it has
+/// none.
+fn sectionOf(file: []const u8, name: []const u8) error{NotAProgram}!?Section {
+    if (file.len >= 4 and std.mem.readInt(u32, file[0..4], .little) == std.macho.MH_MAGIC_64) return sectionOfMachO(file, name);
+    const elf = std.elf;
+    if (file.len < @sizeOf(elf.Elf64_Ehdr) or !std.mem.eql(u8, file[0..4], elf.MAGIC)) return error.NotAProgram;
+    const head = std.mem.bytesToValue(elf.Elf64_Ehdr, file[0..@sizeOf(elf.Elf64_Ehdr)]);
+    if (head.e_shentsize != @sizeOf(elf.Elf64_Shdr)) return error.NotAProgram;
+    const names = try sectionAt(file, head, head.e_shstrndx);
+    for (0..head.e_shnum) |i| {
+        const section = try sectionAt(file, head, i);
+        if (section.sh_name >= names.sh_size) return error.NotAProgram;
+        const said = try bytesOf(file, names.sh_offset + section.sh_name, names.sh_size - section.sh_name);
+        if (!std.mem.eql(u8, std.mem.sliceTo(said, 0), name)) continue;
+        const empty = section.sh_type == @backingInt(elf.SHT.NOBITS);
+        return .{ .address = section.sh_addr, .len = section.sh_size, .bytes = if (empty) "" else try bytesOf(file, section.sh_offset, section.sh_size) };
+    }
+    return null;
+}
+
+fn sectionOfMachO(file: []const u8, name: []const u8) error{NotAProgram}!?Section {
+    const macho = std.macho;
+    const head = std.mem.bytesToValue(macho.mach_header_64, (try bytesOf(file, 0, @sizeOf(macho.mach_header_64)))[0..@sizeOf(macho.mach_header_64)]);
+    var commands = macho.LoadCommandIterator.init(&head, file[@sizeOf(macho.mach_header_64)..]) catch return error.NotAProgram;
+    while (commands.next() catch return error.NotAProgram) |command| {
+        if (command.hdr.cmd != .SEGMENT_64) continue;
+        const segment = command.cast(macho.segment_command_64) orelse return error.NotAProgram;
+        if (@as(u64, segment.nsects) * @sizeOf(macho.section_64) > command.data.len - @sizeOf(macho.segment_command_64)) return error.NotAProgram;
+        for (command.getSections()) |unaligned| {
+            const section = unaligned;
+            if (!std.mem.eql(u8, section.sectName(), name)) continue;
+            return .{ .address = section.addr, .len = section.size, .bytes = if (section.isZerofill()) "" else try bytesOf(file, section.offset, section.size) };
+        }
+    }
+    return null;
+}
+
+fn sectionAt(file: []const u8, head: std.elf.Elf64_Ehdr, index: usize) error{NotAProgram}!std.elf.Elf64_Shdr {
+    const size = @sizeOf(std.elf.Elf64_Shdr);
+    return std.mem.bytesToValue(std.elf.Elf64_Shdr, (try bytesOf(file, head.e_shoff + index * size, size))[0..size]);
+}
+
+fn bytesOf(file: []const u8, offset: u64, len: u64) error{NotAProgram}![]const u8 {
+    if (offset > file.len or len > file.len - offset) return error.NotAProgram;
+    return file[@intCast(offset)..][0..@intCast(len)];
+}
+
+/// Where in a process's file its first counter stands, as the file's name says,
+/// or null: it is no such name (counted_runtime.zig
+/// `<process>-<n>-<first counter>.counters`).
+fn firstCounter(name: []const u8) ?usize {
+    const stem = std.mem.cutSuffix(u8, name, ".counters") orelse return null;
+    return std.fmt.parseInt(usize, stem[(std.mem.lastIndexOfScalar(u8, stem, '-') orelse return null) + 1 ..], 10) catch null;
+}
+
+/// What processes of a recording program passed, added up.
+pub const Tally = struct {
+    sums: []f64,
+
+    /// A process that passed fewer blocks than this did nothing for a page.
+    pub const least = 1_000_000;
+
+    pub fn init(arena: Allocator, program: Program) Allocator.Error!Tally {
+        const sums = try arena.alloc(f64, program.bytes / 8);
+        @memset(sums, 0);
+        return .{ .sums = sums };
+    }
+
+    /// Adds one process's file, whose name is `name`. Whatever it ran, it
+    /// counts for `weight`: a page that runs one loop a million times says no
+    /// more than any other about what pages do. False: the file is another
+    /// program's, or a process that did nothing.
+    pub fn add(tally: *Tally, program: Program, name: []const u8, file: []const u8, weight: f64) bool {
+        const first = firstCounter(name) orelse return false;
+        if (file.len < program.bytes or first > file.len - program.bytes) return false;
+        const counters = file[first..][0..program.bytes];
+        var all: f64 = 0;
+        for (0..tally.sums.len) |i| all += @floatFromInt(std.mem.readInt(u64, counters[i * 8 ..][0..8], .little));
+        if (all < least) return false;
+        const scale = weight / all;
+        for (tally.sums, 0..) |*sum, i| sum.* += @as(f64, @floatFromInt(std.mem.readInt(u64, counters[i * 8 ..][0..8], .little))) * scale;
+        return true;
+    }
+
+    /// The functions that ran, by the names in `functions`. A counter that was
+    /// ever passed says at least 1: nought means never.
+    pub fn functionsOf(tally: Tally, arena: Allocator, program: Program, functions: *const Functions) Allocator.Error![]const Counted {
+        const Place = struct { bare: []const u8, rank: u32, of: u32 };
+        var places: std.AutoHashMapUnmanaged(u64, Place) = .empty;
+        for (functions.groups.keys(), functions.groups.values()) |bare, group| for (group.items, 0..) |name, rank| {
+            const place: Place = .{ .bare = bare, .rank = @intCast(rank), .of = @intCast(group.items.len) };
+            try places.put(arena, keyOf(name), place);
+            try places.put(arena, keyOf(try std.fmt.allocPrint(arena, "ld-temp.o;{s}", .{name})), place);
+        };
+        var counted: std.ArrayList(Counted) = .empty;
+        var seen: std.AutoHashMapUnmanaged([2]u64, void) = .empty;
+        for (program.functions) |f| {
+            const sums = tally.sums[f.first..][0..f.len];
+            for (sums) |sum| {
+                if (sum > 0) break;
+            } else continue;
+            const place = places.get(f.key) orelse continue;
+            if ((try seen.getOrPut(arena, .{ f.key, f.shape })).found_existing) continue;
+            const counts = try arena.alloc(u64, f.len);
+            for (counts, sums) |*c, sum| c.* = if (sum == 0) 0 else @max(1, @as(u64, @intFromFloat(@round(sum))));
+            try counted.append(arena, .{ .bare = place.bare, .rank = place.rank, .of = place.of, .shape = f.shape, .counts = counts });
+        }
+        std.mem.sort(Counted, counted.items, {}, Counted.before);
+        return counted.items;
+    }
+};
+
+// ----------------------------------------------------------------------------
+// The commands.
+
+fn fail(comptime fmt: []const u8, args: anytype) noreturn {
+    std.debug.print("counted_profile: " ++ fmt ++ "\n", args);
+    std.process.exit(2);
+}
+
+/// `--key=value` among `args`, or null.
+pub fn option(args: []const []const u8, comptime key: []const u8) ?[]const u8 {
+    for (args) |arg| if (std.mem.cutPrefix(u8, arg, "--" ++ key ++ "=")) |value| return value;
+    return null;
+}
+
+pub fn need(args: []const []const u8, comptime key: []const u8) []const u8 {
+    return option(args, key) orelse fail("--{s}= is required", .{key});
+}
+
+pub fn read(arena: Allocator, io: Io, path: []const u8) []const u8 {
+    return Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(4 << 30)) catch |err| fail("{s}: {t}", .{ path, err });
+}
+
+pub fn write(io: Io, path: []const u8, bytes: []const u8) void {
+    Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = bytes }) catch |err| fail("{s}: {t}", .{ path, err });
+}
+
+/// The functions named in `text`, one a line (`--functions=`).
+pub fn parseFunctions(arena: Allocator, text: []const u8) Allocator.Error!Functions {
+    var functions: Functions = .{};
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| try functions.add(arena, line);
+    functions.sort();
+    return functions;
+}
+
+pub fn main(init: std.process.Init) !u8 {
+    const arena = init.arena.allocator();
+    const argv = try init.minimal.args.toSlice(arena);
+    const args: []const []const u8 = @ptrCast(argv[@min(argv.len, 2)..]);
+    const verb: []const u8 = if (argv.len > 1) argv[1] else "";
+    if (std.mem.eql(u8, verb, "optimize")) return runOptimize(init.gpa, arena, init.io, args);
+    if (std.mem.eql(u8, verb, "record")) return runRecord(init, args);
+    if (std.mem.eql(u8, verb, "merge")) {
+        var directories: std.ArrayList([]const u8) = .empty;
+        for (args) |arg| if (!std.mem.startsWith(u8, arg, "--")) try directories.append(arena, arg);
+        return merge(arena, init.io, args, directories.items);
+    }
+    if (std.mem.eql(u8, verb, "check")) return runCheck(arena, init.io, args);
+    fail("optimize, record, merge or check (tools/release/counted_profile.zig says how)", .{});
+}
+
+/// What the optimizer is told beside its own arguments, with a profile and for
+/// the recording program. The passes in front of the ones that every link
+/// runs ("lto<O3>") are the ones that put the counters in, and the ones that
+/// read the counts at the very same places.
+const with_counts = [_][]const u8{
+    "--lto-newpm-passes=pgo-instr-use,lto<O3>",
+    // No values were recorded (`writeIndexed`): it need not say so of each function.
+    "-mllvm",
+    "-disable-vp=true",
+    // Which blocks follow each other: by the calls and jumps that were counted
+    // ("extended TSP", Newell and Pupyrev, 2020).
+    "-mllvm",
+    "-enable-ext-tsp-block-placement=1",
+};
+/// And for an ELF program: what never ran of a function that did stands apart
+/// from it. (LLVM has no place for that in a Mach-O program: "Cannot switch to
+/// a null section!".) Without the second option it also moves what ran seldom
+/// beside all the rest of the program, which is most of what a page uses that
+/// is not in a loop: the parts of one short function would lie in two places.
+const apart_with_counts = [_][]const u8{ "-mllvm", "-enable-split-machine-functions", "-mllvm", "-mfs-psi-cutoff=0" };
+const for_recording = [_][]const u8{ "--lto-newpm-passes=pgo-instr-gen,instrprof,lto<O3>", "-mllvm", "-disable-vp=true" };
+
+fn runOptimize(gpa: Allocator, arena: Allocator, io: Io, all: []const []const u8) !u8 {
+    const divide = for (all, 0..) |arg, i| {
+        if (std.mem.eql(u8, arg, "--")) break i;
+    } else fail("optimize: name the linker after --", .{});
+    const args = all[0..divide];
+    var command: std.ArrayList([]const u8) = .empty;
+    try command.appendSlice(arena, all[divide + 1 ..]);
+
+    const profile_path = option(args, "profile");
+    const record_path = option(args, "record");
+    if (profile_path != null and record_path != null) fail("optimize: either --profile= or --record=", .{});
+    var functions: Functions = .{};
+    for (args) |arg| {
+        const path = std.mem.cutPrefix(u8, arg, "--code=") orelse continue;
+        var file = Io.Dir.cwd().openFile(io, path, .{}) catch |err| fail("{s}: {t}", .{ path, err });
+        defer file.close(io);
+        const buffer = try arena.alloc(u8, 1 << 20);
+        var reader = file.reader(io, buffer);
+        addDefined(gpa, arena, &reader.interface, &functions) catch |err| fail("{s}: not LLVM code that this reads ({t})", .{ path, err });
+    }
+    functions.sort();
+
+    if (record_path) |path| {
+        try command.appendSlice(arena, &for_recording);
+        var names: Io.Writer.Allocating = .init(arena);
+        var it = functions.exact.keyIterator();
+        var sorted: std.ArrayList([]const u8) = .empty;
+        while (it.next()) |name| try sorted.append(arena, name.*);
+        std.mem.sortUnstable([]const u8, sorted.items, {}, struct {
+            fn before(_: void, a: []const u8, b: []const u8) bool {
+                return std.mem.lessThan(u8, a, b);
+            }
+        }.before);
+        for (sorted.items) |name| try names.writer.print("{s}\n", .{name});
+        write(io, path, names.written());
+    }
+    var profile: ?Profile = null;
+    var fitted: Fitted = .{ .records = &.{}, .given = &.{} };
+    if (profile_path) |path| {
+        profile = parseProfile(arena, read(arena, io, path)) catch |err| fail("{s}: not a counted profile ({t})", .{ path, err });
+        fitted = try fit(arena, profile.?, &functions);
+        const indexed_path = need(args, "indexed");
+        var bytes: Io.Writer.Allocating = .init(gpa);
+        defer bytes.deinit();
+        try writeIndexed(gpa, fitted.records, &bytes.writer);
+        write(io, indexed_path, bytes.written());
+        try command.appendSlice(arena, &with_counts);
+        if (option(args, "taken") == null) try command.appendSlice(arena, &apart_with_counts);
+        try command.appendSlice(arena, &.{ "-mllvm", try std.fmt.allocPrint(arena, "-pgo-test-profile-file={s}", .{indexed_path}) });
+    }
+
+    var unread: ?Unread = null;
+    if (option(args, "taken")) |path| {
+        var taken: taken_symbols.Taken = .{};
+        for (args) |arg| if (std.mem.cutPrefix(u8, arg, "--library=")) |library|
+            taken.add(arena, read(arena, io, library)) catch |err| fail("{s}: {t}", .{ library, err });
+        var text: Io.Writer.Allocating = .init(arena);
+        var at: usize = 0;
+        while (taken.next(&at)) |name| try text.writer.print("-u\n{s}\n", .{name});
+        write(io, path, text.written());
+        try command.append(arena, try std.fmt.allocPrint(arena, "@{s}", .{path}));
+        unread = .{};
+    }
+
+    var child = std.process.spawn(io, .{ .argv = command.items, .stdin = .ignore, .stderr = .pipe }) catch |err| fail("{s}: {t}", .{ command.items[0], err });
+    var refused: std.StringHashMapUnmanaged(void) = .empty;
+    var buffer: [64 * 1024]u8 = undefined;
+    var reader = child.stderr.?.reader(io, &buffer);
+    while (reader.interface.takeDelimiter('\n') catch null) |line| {
+        if (refusedIn(line)) |name| {
+            _ = try refused.getOrPut(arena, try arena.dupe(u8, name));
+            continue;
+        }
+        if (unread) |*u| if (u.expects(line)) continue;
+        std.debug.print("{s}\n", .{line});
+    }
+    const code: u8 = switch (try child.wait(io)) {
+        .exited => |code| code,
+        else => 1,
+    };
+    if (code != 0) {
+        if (unread == null or !unread.?.isAll(code) or !try wroteItsObjects(arena, io, command.items)) return code;
+    }
+    if (profile) |p| {
+        const least = std.fmt.parseFloat(f64, need(args, "least")) catch fail("--least=: a number", .{});
+        write(io, need(args, "report"), try reportText(arena, p, try measure(arena, p, fitted, &refused), least));
+    }
+    return 0;
+}
+
+/// How the linker ends with a Mach-O program. The toolchain's ELF linker is the
+/// one that optimizes at a link. It makes a Mach-O program's machine code as
+/// the code itself asks for, writes the objects (--lto-obj-path), goes on to
+/// link them, and cannot read them. That error is its last word when all went
+/// well, and its only one.
+const Unread = struct {
+    said: bool = false,
+    others: usize = 0,
+
+    /// Whether `line` is that error. Any other error is counted.
+    fn expects(self: *Unread, line: []const u8) bool {
+        if (std.mem.endsWith(u8, line, ".lto.o: not an ELF file")) {
+            self.said = true;
+            return true;
+        }
+        if (std.mem.indexOf(u8, line, "error: ") != null) self.others += 1;
+        return false;
+    }
+
+    /// Whether the exit code `code` came of it alone.
+    fn isAll(self: Unread, code: u8) bool {
+        return code == 1 and self.said and self.others == 0;
+    }
+};
+
+/// Whether every object is there that `command`, a link, was to write.
+fn wroteItsObjects(arena: Allocator, io: Io, command: []const []const u8) !bool {
+    const first = option(command, "lto-obj-path") orelse return false;
+    const parts = std.fmt.parseInt(usize, option(command, "lto-partitions") orelse "1", 10) catch return false;
+    for (0..parts) |i| {
+        const path = if (i == 0) first else try std.fmt.allocPrint(arena, "{s}{d}", .{ first, i });
+        const stat = Io.Dir.cwd().statFile(io, path, .{}) catch return false;
+        if (stat.size == 0) return false;
+    }
+    return true;
+}
+
+fn runRecord(init: std.process.Init, args: []const []const u8) !u8 {
+    const training = @import("training.zig");
+    const arena = init.arena.allocator();
+    const io = init.io;
+    const work = need(args, "work");
+    // What an earlier run left there would be counted again.
+    try Io.Dir.cwd().deleteTree(io, work);
+    try Io.Dir.cwd().createDirPath(io, work);
+    try training.run(init.gpa, arena, io, .{
+        .program = need(args, "program"),
+        .commit = need(args, "commit"),
+        .fw_matrix = need(args, "fw-matrix"),
+        .frameworks_dir = need(args, "frameworks-dir"),
+        .pages = need(args, "pages"),
+        .wpt = need(args, "wpt"),
+        .work = work,
+        .at_once = if (option(args, "at-once")) |n| std.fmt.parseInt(usize, n, 10) catch fail("--at-once=: a number", .{}) else @max(1, (std.Thread.getCpuCount() catch 4) / 2),
+        .environ = init.environ_map,
+    });
+    var directories: [training.groups.len][]const u8 = undefined;
+    for (&directories, training.groups) |*path, group| path.* = try std.fs.path.join(arena, &.{ work, group });
+    const code = try merge(arena, io, args, &directories);
+    try Io.Dir.cwd().deleteTree(io, work);
+    return code;
+}
+
+/// Writes the profile of what `directories` hold, each `<path>[:<weight>]`.
+fn merge(arena: Allocator, io: Io, args: []const []const u8, directories: []const []const u8) !u8 {
+    const program_path = need(args, "program");
+    const program = readProgram(arena, read(arena, io, program_path)) catch |err| fail("{s}: no recording program ({t})", .{ program_path, err });
+    const functions = try parseFunctions(arena, read(arena, io, need(args, "functions")));
+    var tally: Tally = try .init(arena, program);
+    for (directories) |arg| {
+        const colon = std.mem.lastIndexOfScalar(u8, arg, ':');
+        const path = arg[0 .. colon orelse arg.len];
+        const weight = if (colon) |at| std.fmt.parseFloat(f64, arg[at + 1 ..]) catch fail("{s}: not a weight", .{arg}) else 1;
+        const found = try addDirectory(arena, io, path, program, &tally, weight);
+        std.debug.print("counted_profile: {s}: {d} processes\n", .{ path, found });
+        if (found == 0) fail("{s}: no process of this program left its counters there", .{path});
+    }
+    const counted = try tally.functionsOf(arena, program, &functions);
+    var text: Io.Writer.Allocating = .init(arena);
+    try writeProfile(&text.writer, .{ .target = need(args, "target"), .commit = need(args, "commit"), .functions = counted });
+    write(io, need(args, "out"), text.written());
+    std.debug.print("counted_profile: {d} of {d} functions ran; {d} bytes in {s}\n", .{ counted.len, functions.count(), text.written().len, need(args, "out") });
+    return 0;
+}
+
+/// All that the directory `path` holds of the program's processes counts for
+/// `weight`, each process for as much as any other. Says how many they were.
+fn addDirectory(arena: Allocator, io: Io, path: []const u8, program: Program, tally: *Tally, weight: f64) !usize {
+    var dir = Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch |err| fail("{s}: {t}", .{ path, err });
+    defer dir.close(io);
+    var alone: Tally = try .init(arena, program);
+    var found: usize = 0;
+    var it = dir.iterate();
+    while (try it.next(io)) |entry| {
+        if (entry.kind != .file or firstCounter(entry.name) == null) continue;
+        const file = dir.readFileAlloc(io, entry.name, std.heap.smp_allocator, .limited(1 << 30)) catch |err| fail("{s}/{s}: {t}", .{ path, entry.name, err });
+        defer std.heap.smp_allocator.free(file);
+        if (alone.add(program, entry.name, file, 1)) found += 1;
+    }
+    if (found == 0) return 0;
+    // A whole directory's counts add up to this much.
+    const scale = weight * 1e12 / @as(f64, @floatFromInt(found));
+    for (tally.sums, alone.sums) |*sum, part| sum.* += part * scale;
+    return found;
+}
+
+/// What a program has of its profile. Less than `least` percent of the counts
+/// is too little (`too_old`).
+fn reportText(arena: Allocator, profile: Profile, kept: Fit, least: f64) Allocator.Error![]const u8 {
+    var text: std.ArrayList(u8) = .empty;
+    try text.print(arena, "{d:.1} percent of the counts are of functions that this program has as they were counted: {d} of {d} functions, counted on {s} at {s}\n", .{ kept.percent(), kept.functions_kept, kept.functions, profile.target, profile.commit });
+    if (kept.percent() < least) try text.print(arena, "TOO OLD: less than {d} percent. Too much of Crane has changed since the profile was recorded, which costs speed and nothing else: record it again (docs/releasing.md, \"The counted profile\").\n", .{least});
+    if (kept.gone.len > 0) try text.print(arena, "the most of the others, in percent of all counts:\n", .{});
+    for (kept.gone) |counted| try text.print(arena, "{d:>6.2}  {s}\n", .{ 100.0 * @as(f64, @floatFromInt(counted.total())) / @as(f64, @floatFromInt(kept.counts)), counted.bare[0..@min(counted.bare.len, 150)] });
+    return text.items;
+}
+
+/// The share that a report names, or null when it names none.
+fn reportedPercent(report: []const u8) ?f64 {
+    const end = std.mem.indexOf(u8, report, " percent ") orelse return null;
+    return std.fmt.parseFloat(f64, report[0..end]) catch null;
+}
+
+/// What a report says of the profile's age. Without a profile the build writes
+/// why there is none (build.zig).
+const Age = enum { fits, too_old, no_profile };
+
+fn ageOf(report: []const u8) Age {
+    if (reportedPercent(report) == null) return .no_profile;
+    return if (std.mem.indexOf(u8, report, too_old) == null) .fits else .too_old;
+}
+
+/// What each reader of a report looks for: the check, the daily performance
+/// report, and the nightly's notes (tools/release/notes.zig `countedText`).
+const too_old = "\nTOO OLD: less than ";
+
+fn runCheck(arena: Allocator, io: Io, args: []const []const u8) !u8 {
+    if (args.len == 0) fail("check: name the report", .{});
+    const report = read(arena, io, args[0]);
+    std.debug.print("counted_profile: {s}", .{report});
+    return if (ageOf(report) == .fits or option(args, "warn") != null) 0 else 1;
+}
+
+// ----------------------------------------------------------------------------
+// Tests.
+
+/// `names` as a program's functions.
+fn functionsNamed(arena: Allocator, names: []const []const u8) !Functions {
+    var functions: Functions = .{};
+    for (names) |name| try functions.add(arena, name);
+    functions.sort();
+    return functions;
+}
+
+test "a function's name without the numbers that Zig gave it" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    try testing.expectEqualStrings("dom.node.append", try withoutNumbers(arena, "dom.node.append"));
+    try testing.expectEqualStrings("walk__func_.step__anon_", try withoutNumbers(arena, "walk__func_123.step__anon_45"));
+    try testing.expectEqualStrings("map.Map(u8,__struct_).get", try withoutNumbers(arena, "map.Map(u8,__struct_9065).get"));
+    // No number of Zig's: a name of its own, and one that ends there.
+    try testing.expectEqualStrings("a__other_12", try withoutNumbers(arena, "a__other_12"));
+    try testing.expectEqualStrings("a__anon_", try withoutNumbers(arena, "a__anon_"));
+}
+
+test "functions that share a name stand in the order of their numbers" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const functions = try functionsNamed(state.allocator(), &.{ "end__struct_1000", "end__struct_99", "end__struct_100", "alone", "end__struct_99" });
+    try testing.expectEqual(4, functions.count());
+    const group = functions.groups.get("end__struct_").?.items;
+    try testing.expectEqual(3, group.len);
+    try testing.expectEqualStrings("end__struct_99", group[0]);
+    try testing.expectEqualStrings("end__struct_100", group[1]);
+    try testing.expectEqualStrings("end__struct_1000", group[2]);
+}
+
+const small: Profile = .{ .target = "x86_64-linux", .commit = "0123456789abcdef0123456789abcdef01234567", .functions = &.{
+    .{ .bare = "end__struct_", .rank = 0, .of = 2, .shape = 0xabc, .counts = &.{ 10, 0 } },
+    .{ .bare = "end__struct_", .rank = 1, .of = 2, .shape = 0xabc, .counts = &.{ 1, 7 } },
+    .{ .bare = "gone", .shape = 5, .counts = &.{100} },
+    .{ .bare = "same", .shape = 0xffffffffffffffff, .counts = &.{ 1000, 900, 100 } },
+} };
+
+test "a profile's text says what the profile says" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    var out: Io.Writer.Allocating = .init(arena);
+    try writeProfile(&out.writer, small);
+    try testing.expectEqualStrings("crane counted profile 1\n" ++
+        "target: x86_64-linux\n" ++
+        "commit: 0123456789abcdef0123456789abcdef01234567\n" ++
+        "functions: 4\n" ++
+        "end__struct_\t1/2\tabc\t10 0\n" ++
+        "end__struct_\t2/2\tabc\t1 7\n" ++
+        "gone\t1/1\t5\t100\n" ++
+        "same\t1/1\tffffffffffffffff\t1000 900 100\n", out.written());
+    try testing.expectEqualDeep(small, try parseProfile(arena, out.written()));
+}
+
+test "a text that is no profile, or a profile cut short, is refused" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const head = "crane counted profile 1\ntarget: t\ncommit: c\nfunctions: 1\n";
+    try testing.expectError(error.NotAProfile, parseProfile(arena, "main:1:2\n 1: 3\n"));
+    try testing.expectError(error.NotAProfile, parseProfile(arena, "crane counted profile 2\ntarget: t\ncommit: c\nfunctions: 0\n"));
+    try testing.expectError(error.BadLine, parseProfile(arena, head));
+    try testing.expectError(error.BadLine, parseProfile(arena, head ++ "f\t1/1\tzz\t1\n"));
+    try testing.expectError(error.BadLine, parseProfile(arena, head ++ "f\t2/1\ta\t1\n"));
+    try testing.expectError(error.BadLine, parseProfile(arena, head ++ "f\t1/1\ta\t\n"));
+    try testing.expectError(error.BadLine, parseProfile(arena, head ++ "f\t1/1\ta\t1 2\ng\t1/1\ta\t1\n"));
+    try testing.expectEqual(1, (try parseProfile(arena, head ++ "f\t1/1\ta\t1 2\n")).functions.len);
+}
+
+test "each function gets its own counts under the number that it has today" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const fitted = try fit(arena, small, &try functionsNamed(arena, &.{ "same", "new", "end__struct_4001", "end__struct_321" }));
+    try testing.expectEqual(3, fitted.records.len);
+    try testing.expectEqualStrings("end__struct_321", fitted.records[0].name);
+    try testing.expectEqualSlices(u64, &.{ 10, 0 }, fitted.records[0].counts);
+    try testing.expectEqualStrings("end__struct_4001", fitted.records[1].name);
+    try testing.expectEqualSlices(u64, &.{ 1, 7 }, fitted.records[1].counts);
+    try testing.expectEqualStrings("same", fitted.records[2].name);
+    try testing.expectEqual(0, fitted.given[2].len);
+}
+
+test "where another number of functions share a name today, each gets the counts of all" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const fitted = try fit(arena, small, &try functionsNamed(arena, &.{ "end__struct_1", "end__struct_2", "end__struct_3" }));
+    try testing.expectEqual(3, fitted.records.len);
+    for (fitted.records) |record| try testing.expectEqualSlices(u64, &.{ 11, 7 }, record.counts);
+    // Of two shapes, both: the optimizer takes the one that the function has.
+    const two: Profile = .{ .target = "", .commit = "", .functions = &.{
+        .{ .bare = "f__anon_", .rank = 0, .of = 2, .shape = 1, .counts = &.{3} },
+        .{ .bare = "f__anon_", .rank = 1, .of = 2, .shape = 2, .counts = &.{ 4, 5 } },
+    } };
+    const both = try fit(arena, two, &try functionsNamed(arena, &.{"f__anon_7"}));
+    try testing.expectEqual(2, both.records.len);
+    try testing.expectEqual(1, both.records[0].shape);
+    try testing.expectEqual(2, both.records[1].shape);
+}
+
+test "what is left of a profile: neither the functions that are gone nor those of another shape" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const fitted = try fit(arena, small, &try functionsNamed(arena, &.{ "same", "end__struct_1", "end__struct_2" }));
+    var refused: std.StringHashMapUnmanaged(void) = .empty;
+    const whole = try measure(arena, small, fitted, &refused);
+    try testing.expectEqual(4, whole.functions);
+    try testing.expectEqual(3, whole.functions_kept);
+    try testing.expectEqual(10 + 8 + 100 + 2000, whole.counts);
+    try testing.expectEqual(10 + 8 + 2000, whole.counts_kept);
+    try testing.expectEqual(1, whole.gone.len);
+    try testing.expectEqualStrings("gone", whole.gone[0].bare);
+    try refused.put(arena, "same", {});
+    const less = try measure(arena, small, fitted, &refused);
+    try testing.expectEqual(2, less.functions_kept);
+    // The heavier one first.
+    try testing.expectEqual(2, less.gone.len);
+    try testing.expectEqualStrings("same", less.gone[0].bare);
+    try testing.expectEqualStrings("gone", less.gone[1].bare);
+    try testing.expectApproxEqAbs(100.0 * 18.0 / 2118.0, less.percent(), 0.0001);
+    try testing.expectEqual(0, (Fit{}).percent());
+}
+
+test "the optimizer names the functions whose counts it refuses" {
+    try testing.expectEqualStrings("direct.Fast(Event,\"a b\"[0..3]).call", refusedIn("ld.lld: warning: ld-temp.o: function control flow change detected (hash mismatch) direct.Fast(Event,\"a b\"[0..3]).call Hash = 742261418966908927 up to 12 count discarded").?);
+    try testing.expectEqual(null, refusedIn("ld.lld: error: undefined symbol: x"));
+    try testing.expectEqual(null, refusedIn(""));
+}
+
+/// The counts that an indexed profile has for `name` and `shape`, as the
+/// optimizer looks them up (llvm/include/llvm/Support/OnDiskHashTable.h
+/// `find`).
+fn lookUp(file: []const u8, name: []const u8, shape: u64, counts: []u64) ?[]u64 {
+    const word = struct {
+        fn at(bytes: []const u8, offset: u64) u64 {
+            return std.mem.readInt(u64, bytes[@intCast(offset)..][0..8], .little);
+        }
+    }.at;
+    const table = word(file, 4 * 8);
+    const key = keyOf(name);
+    var place = word(file, table + 16 + (key & (word(file, table) - 1)) * 8);
+    if (place == 0) return null;
+    const items = std.mem.readInt(u16, file[@intCast(place)..][0..2], .little);
+    place += 2;
+    for (0..items) |_| {
+        const hash, const name_len, const data_len = .{ word(file, place), word(file, place + 8), word(file, place + 16) };
+        place += 24;
+        const said = file[@intCast(place)..][0..@intCast(name_len)];
+        var at = place + name_len;
+        const end = at + data_len;
+        place = end;
+        if (hash != key or !std.mem.eql(u8, said, name)) continue;
+        while (at < end) {
+            const this, const len = .{ word(file, at), word(file, at + 8) };
+            at += 16;
+            if (this == shape) {
+                for (counts[0..@intCast(len)], 0..) |*c, i| c.* = word(file, at + i * 8);
+                return counts[0..@intCast(len)];
+            }
+            at += len * 8 + 8;
+        }
+    }
+    return null;
+}
+
+test "the indexed profile answers for every function, under both names that a link gives it" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    // Enough of them that buckets hold several.
+    const records = try arena.alloc(Record, 700);
+    for (records, 0..) |*record, i| record.* = .{ .name = try std.fmt.allocPrint(arena, "function.{d:0>4}", .{i / 2}), .shape = i, .counts = try arena.dupe(u64, &.{ i, i * i, 7 }) };
+    var out: Io.Writer.Allocating = .init(arena);
+    try writeIndexed(testing.allocator, records, &out.writer);
+    const file = out.written();
+    try testing.expectEqualStrings("\xfflprofi\x81", file[0..8]);
+    try testing.expectEqual(0, std.mem.readInt(u64, file[4 * 8 ..][0..8], .little) % 8);
+    var counts: [3]u64 = undefined;
+    for (records) |record| {
+        try testing.expectEqualSlices(u64, record.counts, lookUp(file, record.name, record.shape, &counts).?);
+        try testing.expectEqualSlices(u64, record.counts, lookUp(file, try std.fmt.allocPrint(arena, "ld-temp.o;{s}", .{record.name}), record.shape, &counts).?);
+        try testing.expectEqual(null, lookUp(file, record.name, 9999, &counts));
+    }
+    try testing.expectEqual(null, lookUp(file, "function.0350", 700, &counts));
+}
+
+test "the summary says how often the coldest block of each share of the counts runs" {
+    const words = try summaryOf(testing.allocator, &.{
+        .{ .name = "a", .shape = 1, .counts = &.{ 10, 900, 80 } },
+        .{ .name = "b", .shape = 1, .counts = &.{ 10, 0 } },
+    });
+    try testing.expectEqualSlices(u64, &.{ 6, 16, 2, 5, 10, 900, 900, 1000 }, words[0..8]);
+    // 1 % of the counts: one block that ran 900 times is enough.
+    try testing.expectEqualSlices(u64, &.{ 10_000, 900, 1 }, words[8..11]);
+    // 95 %: the one of 80 as well. 99 %: both of 10, which count as one step.
+    try testing.expectEqualSlices(u64, &.{ 950_000, 80, 2 }, words[8 + 10 * 3 ..][0..3]);
+    try testing.expectEqualSlices(u64, &.{ 990_000, 10, 4 }, words[8 + 11 * 3 ..][0..3]);
+    try testing.expectEqualSlices(u64, &.{ 999_999, 10, 4 }, words[8 + 15 * 3 ..][0..3]);
+}
+
+const Format = enum { elf, macho };
+
+/// A program of `format` with the two sections of a recording program:
+/// counters from `address` on, and `records` behind them.
+fn programFile(arena: Allocator, format: Format, address: u64, counters: usize, records: []const FunctionData) ![]const u8 {
+    if (format == .macho) return machOFile(arena, address, counters, records);
+    const elf = std.elf;
+    const names = "\x00.shstrtab\x00__llvm_prf_cnts\x00__llvm_prf_data\x00";
+    const data = std.mem.sliceAsBytes(records);
+    var out: Io.Writer.Allocating = .init(arena);
+    var head = std.mem.zeroes(elf.Elf64_Ehdr);
+    head.e_ident[0..4].* = elf.MAGIC.*;
+    head.e_shentsize = @sizeOf(elf.Elf64_Shdr);
+    head.e_shnum = 4;
+    head.e_shstrndx = 1;
+    head.e_shoff = @sizeOf(elf.Elf64_Ehdr) + names.len + data.len;
+    var sections = std.mem.zeroes([4]elf.Elf64_Shdr);
+    sections[1] = std.mem.zeroInit(elf.Elf64_Shdr, .{ .sh_name = 1, .sh_offset = @sizeOf(elf.Elf64_Ehdr), .sh_size = names.len });
+    sections[2] = std.mem.zeroInit(elf.Elf64_Shdr, .{ .sh_name = 11, .sh_type = @backingInt(elf.SHT.NOBITS), .sh_addr = address, .sh_size = counters * 8 });
+    sections[3] = std.mem.zeroInit(elf.Elf64_Shdr, .{ .sh_name = 27, .sh_addr = address + counters * 8, .sh_offset = @sizeOf(elf.Elf64_Ehdr) + names.len, .sh_size = data.len });
+    try out.writer.writeAll(std.mem.asBytes(&head));
+    try out.writer.writeAll(names);
+    try out.writer.writeAll(data);
+    try out.writer.writeAll(std.mem.sliceAsBytes(&sections));
+    return out.written();
+}
+
+fn machOFile(arena: Allocator, address: u64, counters: usize, records: []const FunctionData) ![]const u8 {
+    const macho = std.macho;
+    const data = std.mem.sliceAsBytes(records);
+    const commands = @sizeOf(macho.uuid_command) + @sizeOf(macho.segment_command_64) + 2 * @sizeOf(macho.section_64);
+    const at = @sizeOf(macho.mach_header_64) + commands;
+    const segment: [16]u8 = "__DATA".* ++ @as([10]u8, @splat(0));
+    var sections: [2]macho.section_64 = @splat(std.mem.zeroes(macho.section_64));
+    for (&sections, [_][15]u8{ "__llvm_prf_cnts".*, "__llvm_prf_data".* }) |*section, name| {
+        section.segname = segment;
+        section.sectname = name ++ [_]u8{0};
+    }
+    sections[0].addr = address;
+    sections[0].size = counters * 8;
+    sections[0].flags = macho.S_ZEROFILL;
+    sections[1].addr = address + counters * 8;
+    sections[1].size = data.len;
+    sections[1].offset = at;
+    var out: Io.Writer.Allocating = .init(arena);
+    try out.writer.writeAll(std.mem.asBytes(&macho.mach_header_64{ .cputype = macho.CPU_TYPE_ARM64, .filetype = macho.MH_EXECUTE, .ncmds = 2, .sizeofcmds = commands }));
+    try out.writer.writeAll(std.mem.asBytes(&std.mem.zeroInit(macho.uuid_command, .{ .cmd = .UUID, .cmdsize = @sizeOf(macho.uuid_command) })));
+    try out.writer.writeAll(std.mem.asBytes(&std.mem.zeroInit(macho.segment_command_64, .{ .cmd = .SEGMENT_64, .cmdsize = commands - @sizeOf(macho.uuid_command), .segname = segment, .nsects = 2 })));
+    try out.writer.writeAll(std.mem.sliceAsBytes(&sections));
+    try out.writer.writeAll(data);
+    return out.written();
+}
+
+test "the counters of two processes are added up, each counting for as much as the other" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const address = 0x212340;
+    var records: [3]FunctionData = undefined;
+    // Five counters: two of `hot`, two of a function behind a number, one of a function that never runs.
+    for (&records, [_][]const u8{ "hot", "ld-temp.o;step__anon_12", "never" }, [_]u32{ 2, 2, 1 }, [_]u64{ 0, 2, 4 }, 0..) |*record, name, len, first, i| {
+        record.* = std.mem.zeroes(FunctionData);
+        record.name = keyOf(name);
+        record.shape = 100 + i;
+        record.counters_len = len;
+        record.counters = @as(i64, @intCast(address + first * 8)) - @as(i64, @intCast(address + 5 * 8 + i * @sizeOf(FunctionData)));
+    }
+    const program = try readProgram(arena, try programFile(arena, .elf, address, 5, &records));
+    try testing.expectEqual(5 * 8, program.bytes);
+    try testing.expectEqual(3, program.functions.len);
+    // A Mach-O program says the same.
+    try testing.expectEqualDeep(program, try readProgram(arena, try programFile(arena, .macho, address, 5, &records)));
+
+    var tally: Tally = try .init(arena, program);
+    // The pages of a process say themselves where in them the counters stand:
+    // an arm64 Mac has pages four times as large as those of an Intel Mac's
+    // program that runs on it.
+    const pages = try arena.alloc(u8, 16 * 1024);
+    for ([_][5]u64{ .{ 3_000_000, 0, 1_000_000, 0, 0 }, .{ 0, 0, 0, 500_000_000, 0 } }, [_]usize{ 0x2340, 0x340 }, [_][]const u8{ "81-0-9024.counters", "82-0-832.counters" }) |counters, first, name| {
+        @memset(pages, 0xaa);
+        for (counters, 0..) |c, i| std.mem.writeInt(u64, pages[first + i * 8 ..][0..8], c, .little);
+        try testing.expect(tally.add(program, name, pages, 1000));
+    }
+    // One that did nothing, a file of another program, and what is no such file.
+    @memset(pages, 0);
+    try testing.expect(!tally.add(program, "83-0-832.counters", pages, 1000));
+    try testing.expect(!tally.add(program, "84-0-832.counters", pages[0..840], 1000));
+    try testing.expect(!tally.add(program, "84-0-90000.counters", pages, 1000));
+    for ([_][]const u8{ "crane.functions", "85.counters", "85-0-x.counters", "85-0-8" }) |name| try testing.expectEqual(null, firstCounter(name));
+
+    const functions = try functionsNamed(arena, &.{ "hot", "never", "step__anon_12", "step__anon_9" });
+    const counted = try tally.functionsOf(arena, program, &functions);
+    try testing.expectEqual(2, counted.len);
+    try testing.expectEqualStrings("hot", counted[0].bare);
+    try testing.expectEqualSlices(u64, &.{ 750, 0 }, counted[0].counts);
+    try testing.expectEqualStrings("step__anon_", counted[1].bare);
+    try testing.expectEqual(1, counted[1].rank);
+    try testing.expectEqual(2, counted[1].of);
+    try testing.expectEqual(101, counted[1].shape);
+    try testing.expectEqualSlices(u64, &.{ 250, 1000 }, counted[1].counts);
+}
+
+test "a file that is no recording program is refused" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    try testing.expectError(error.NotAProgram, readProgram(arena, "#!/bin/sh\n"));
+    try testing.expectError(error.NotAProgram, readProgram(arena, "\x7fELF"));
+    // A record whose counters lie outside the counters.
+    var record = std.mem.zeroes(FunctionData);
+    record.counters_len = 9;
+    record.counters = -8;
+    for ([_]Format{ .elf, .macho }) |format| try testing.expectError(error.NotAProgram, readProgram(arena, try programFile(arena, format, 0x1000, 1, &.{record})));
+    const whole = try programFile(arena, .macho, 0x1000, 1, &.{std.mem.zeroes(FunctionData)});
+    try testing.expectError(error.NotAProgram, readProgram(arena, whole[0 .. whole.len - 1]));
+    try testing.expectError(error.NotAProgram, readProgram(arena, whole[0..100]));
+}
+
+test "a link that wrote Mach-O objects ends with one error of its own, and any other is a failure" {
+    const last = "ld.lld: error: /dev/null.lto.o: not an ELF file";
+    var alone: Unread = .{};
+    try testing.expect(!alone.isAll(1));
+    try testing.expect(!alone.expects("ld.lld: warning: something else"));
+    try testing.expect(alone.expects(last));
+    try testing.expect(alone.isAll(1));
+    try testing.expect(!alone.isAll(139));
+    var beside: Unread = .{};
+    try testing.expect(!beside.expects("ld.lld: error: undefined symbol: x"));
+    try testing.expect(beside.expects(last));
+    try testing.expect(!beside.isAll(1));
+}
+
+test "a report says its share, and another text says none" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const kept: Fit = .{ .functions = 4, .functions_kept = 3, .counts = 1000, .counts_kept = 987, .gone = &.{.{ .bare = "gone", .shape = 7, .counts = &.{ 9, 4 } }} };
+    const text = try reportText(state.allocator(), small, kept, 98.7);
+    try testing.expectEqual(98.7, reportedPercent(text).?);
+    try testing.expect(std.mem.endsWith(u8, text, "\nthe most of the others, in percent of all counts:\n  1.30  gone\n"));
+    try testing.expectEqual(null, reportedPercent("no such report\n"));
+    // What is asked for is enough; less than that is said, and nothing else changes.
+    try testing.expectEqual(.fits, ageOf(text));
+    const old = try reportText(state.allocator(), small, kept, 99);
+    try testing.expectEqual(.too_old, ageOf(old));
+    try testing.expectEqual(98.7, reportedPercent(old).?);
+    try testing.expectEqual(.no_profile, ageOf("no counted profile: -Dcounted-profile=none\n"));
+}

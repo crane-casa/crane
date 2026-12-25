@@ -120,38 +120,72 @@ pub fn expectedSanitizer(library: []const u8, as_shipped: bool) ?std.zig.Sanitiz
 /// `RunnerModes.linkTimeOptimization`) gets there - or null: not at all. A
 /// list of the targets it works on: any other gets none until it is tried.
 ///
-/// - x86_64 Linux: as one program, by a step of its own (`optimizeAtLink`).
-/// - arm64 Linux: null. LLVM's loop vectorizer stops the toolchain on an
-///   assertion of its own while it optimizes the linked program (LLVM 22,
-///   llvm/lib/Transforms/Vectorize/LoopVectorize.cpp, computeBestVF: "VPlan
-///   cost model and legacy cost model disagreed"): two of its cost models
-///   name different widths for one loop. GitHub #746 has the reduced case.
-/// - macOS: null. The toolchain optimizes at link time only through LLD
-///   ("LTO requires using LLD"), and does not link Mach-O with it ("using LLD
-///   to link macho files is unsupported").
-///
-/// Both to look at again when the pinned toolchain changes: remove the target
-/// from the test below, build the release crane for it, and run it.
+/// - Linux and macOS, x86_64 and arm64: as one program, by a step of its own
+///   (`optimizeAtLink`). On arm64 the link leaves the loops as the compile made
+///   them (`vectorizesAtLink`).
 pub fn linkTimeOptimization(target: std.Target) ?std.zig.LtoMode {
-    if (target.ofmt != .elf) return null;
+    switch (target.os.tag) {
+        .linux, .macos => {},
+        else => return null,
+    }
     return switch (target.cpu.arch) {
-        .x86_64 => .full,
+        .x86_64, .aarch64 => .full,
         else => null,
     };
 }
 
-/// How many parts `optimizeAtLink` makes a program's machine code in. Eight is
-/// measured on the release crane (GitHub #805): four held 19.2 GB at their most
-/// where eight held 17.3, took no less time, and gave a program of the same
-/// speed.
-pub const link_time_parts = 8;
+/// What the compile of a program that is optimized at its link says of that
+/// (`lto`): it leaves the link the work that is done better there, its loops
+/// among it. Null: it compiles as for a program that is not, and the link
+/// optimizes that once more.
+///
+/// The compiler has the mode for what it links with LLD alone ("LTO requires
+/// using LLD"), and it links no Mach-O with it ("using LLD to link macho files
+/// is unsupported").
+pub fn compiledForLink(target: std.Target) ?std.zig.LtoMode {
+    if (target.ofmt != .elf or !vectorizesAtLink(target)) return null;
+    return linkTimeOptimization(target);
+}
+
+/// Whether the optimizer that makes a program for `target` one at its link
+/// vectorizes its loops as well, as it does where a compile step's `lto` asks
+/// for it: the compile leaves them to it then.
+///
+/// Not on arm64. LLVM's loop vectorizer stops the toolchain there on an
+/// assertion of its own (LLVM 22, llvm/lib/Transforms/Vectorize/
+/// LoopVectorize.cpp, computeBestVF: "VPlan cost model and legacy cost model
+/// disagreed"): two of its cost models name different widths for one loop.
+/// GitHub #746 has the reduced case. So the compile's own -O3 vectorizes them,
+/// as in a program without an optimization at its link, and the link does all
+/// the rest. To look at again when the pinned toolchain changes: remove the
+/// test's line, and build the release crane for arm64 Linux.
+pub fn vectorizesAtLink(target: std.Target) bool {
+    return target.cpu.arch != .aarch64;
+}
+
+/// How many parts `optimizeAtLink` makes the machine code of a program for
+/// `target` in. Eight is measured on the release crane (GitHub #805): four held
+/// 19.2 GB at their most where eight held 17.3, took no less time, and gave a
+/// program of the same speed.
+///
+/// One for an Intel Mac. For x86-64 LLVM keeps a table of addresses as their
+/// distances from the table (RelLookupTableConverter), and Mach-O has no
+/// distance to what another object has: "symbol '___anon_1586276' can not be
+/// undefined in a subtraction expression". LLVM itself makes no such tables for
+/// an arm64 Mac.
+pub fn linkTimeParts(target: std.Target) u8 {
+    return if (target.ofmt == .macho and target.cpu.arch == .x86_64) 1 else 8;
+}
 
 /// A program `optimizeAtLink` optimizes.
 pub const LinkedCode = struct {
     name: []const u8,
     target: std.Target,
-    /// Its LLVM code: the engine adapter's own C++, and Crane's Zig as the
-    /// compiler's -O3 leaves it for a link (`lto`).
+    /// tools/release/counted_profile.zig, which runs the optimizer where that
+    /// is more than one program can say in its arguments.
+    tool: *std.Build.Step.Compile,
+    /// Its LLVM code: the engine adapter's own C++, and Crane's Zig
+    /// (`compiledForLink`).
     code: []const std.Build.LazyPath,
     /// Every archive of machine code it is linked with. What they use of the
     /// code, or define as well (a function of a C++ header), stays a symbol the
@@ -161,10 +195,70 @@ pub const LinkedCode = struct {
     /// by then, is thrown away under the code that calls it ("relocation refers
     /// to a symbol in a discarded section").
     archives: []const std.Build.LazyPath,
+    /// What the optimizer is told of how often its blocks run.
+    counts: Counts = .none,
+};
+
+/// How often the blocks of a program run, for the optimizer that makes it one
+/// (GitHub #790). tools/release/counted_profile.zig, which runs the optimizer
+/// then, says what a counted profile is and how one is made.
+pub const Counts = union(enum) {
+    /// Nobody says, and the optimizer guesses.
+    none,
+    /// This profile does.
+    profile: std.Build.LazyPath,
+    /// The program is the one that a profile is recorded in: its blocks count
+    /// themselves.
+    record,
+};
+
+/// A counted profile is recorded again once a program has less of its counts
+/// than this, in percent. A day's changes take about ten, and with them an
+/// eighth of what the profile gives (GitHub #790).
+const least_counted_percent = 75;
+
+/// Has the link of a program that a counted profile is recorded in
+/// (`Counts.record`) keep the records that say which counters are whose. The
+/// recorder reads them from the program's file, and nothing in the program
+/// names them. LLVM marks them as needed wherever their function is, which
+/// an ELF link heeds; Zig's Mach-O link drops them with what is not used.
+pub fn keepRecords(exe: *std.Build.Step.Compile) void {
+    if (exe.root_module.resolved_target.?.result.ofmt == .macho) exe.link_gc_sections = false;
+}
+
+/// What the link of `program`'s objects is called in the build. Not the
+/// program's name, which its compile has: a build host learns by a name what
+/// the step takes, and the two take very different amounts. A Mach-O program
+/// has it all the same: the linker writes the name into the program's signature,
+/// and its debug information is a bundle of that name (`<name>.dSYM`).
+pub fn linkName(b: *std.Build, target: std.Target, program: []const u8) []const u8 {
+    return if (target.ofmt == .macho) program else b.fmt("{s}-linked", .{program});
+}
+
+/// The name of `target` among the counted profiles: `<architecture>-<system>`.
+/// The programs of two targets with one name have the same functions, but for
+/// what the compiler makes of them on another processor of the kind.
+pub fn countedName(b: *std.Build, target: std.Target) []const u8 {
+    return b.fmt("{t}-{t}", .{ target.cpu.arch, target.os.tag });
+}
+
+/// The targets, by those names, that build.zig.zon's package `counted_profile`
+/// has a profile of: `<name>.profile`, recorded on that target.
+pub const counted_targets = [_][]const u8{ "x86_64-linux", "aarch64-linux", "aarch64-macos", "x86_64-macos" };
+
+/// What `optimizeAtLink` makes.
+pub const Optimized = struct {
+    /// The machine code, in `linkTimeParts` objects.
+    objects: []const std.Build.LazyPath,
+    /// With a profile: how much of it the program has, in a line of text.
+    report: ?std.Build.LazyPath = null,
+    /// Of the program that a profile is recorded in: its functions' names, one
+    /// a line.
+    functions: ?std.Build.LazyPath = null,
 };
 
 /// The machine code of a program optimized as a whole (`linkTimeOptimization`),
-/// in `link_time_parts` objects, each made by a thread of its own (GitHub
+/// in `linkTimeParts` objects, each made by a thread of its own (GitHub
 /// #805). It is the optimization a compile step's `lto` asks of the linker, the
 /// same passes over the same code; the build system has no word for the
 /// linker's `--lto-partitions`, and without it one thread makes the machine
@@ -175,27 +269,58 @@ pub const LinkedCode = struct {
 /// The step is a link of the executable that lacks its libraries: only the
 /// objects it makes on the way are kept, and the program's own link takes them
 /// with everything else.
-pub fn optimizeAtLink(b: *std.Build, linked: LinkedCode) []const std.Build.LazyPath {
-    const run = std.Build.Step.Run.create(b, b.fmt("optimize {s} as one program", .{linked.name}));
+///
+/// For macOS it is the toolchain's ELF linker as well. The code says itself
+/// what machine code it wants, so the objects are Mach-O ones, and Zig's own
+/// linker links them with the rest. The ELF linker reads no Mach-O library: the
+/// tool reads what they take from the code (tools/release/taken_symbols.zig).
+pub fn optimizeAtLink(b: *std.Build, linked: LinkedCode) Optimized {
+    var made: Optimized = .{ .objects = &.{} };
+    const macho = linked.target.ofmt == .macho;
+    const by_tool = macho or linked.counts != .none;
+    const run = if (by_tool) b.addRunArtifact(linked.tool) else std.Build.Step.Run.create(b, "optimize");
+    run.setName(b.fmt("optimize {s} as one program", .{linked.name}));
+    if (by_tool) run.addArg("optimize");
+    switch (linked.counts) {
+        .none => {},
+        .profile => |file| {
+            run.addPrefixedFileArg("--profile=", file);
+            _ = run.addPrefixedOutputFileArg("--indexed=", b.fmt("{s}.profdata", .{linked.name}));
+            made.report = run.addPrefixedOutputFileArg("--report=", b.fmt("{s}.counted", .{linked.name}));
+            run.addArg(b.fmt("--least={d}", .{least_counted_percent}));
+        },
+        .record => made.functions = run.addPrefixedOutputFileArg("--record=", b.fmt("{s}.functions", .{linked.name})),
+    }
+    if (linked.counts != .none) for (linked.code) |file| run.addPrefixedFileArg("--code=", file);
+    if (macho) {
+        _ = run.addPrefixedOutputFileArg("--taken=", b.fmt("{s}.taken", .{linked.name}));
+        for (linked.archives) |file| run.addPrefixedFileArg("--library=", file);
+    }
+    if (by_tool) run.addArg("--");
     run.addFileArg(.zig_exe);
     run.addArgs(&.{ "ld.lld", "--lto-O3", "-O3", "--disable-verify" });
-    run.addArg(b.fmt("--lto-partitions={d}", .{link_time_parts}));
+    const parts = linkTimeParts(linked.target);
+    run.addArg(b.fmt("--lto-partitions={d}", .{parts}));
     // What the compiler itself tells the linker about the target.
     if (linked.target.cpu.arch == .x86_64) run.addArgs(&.{ "-mllvm", "-float-abi=hard" });
-    run.addArgs(&.{ "--entry=main", "--unresolved-symbols=ignore-all", "-o", "/dev/null" });
+    if (!vectorizesAtLink(linked.target)) run.addArgs(&.{ "-mllvm", "-vectorize-loops=false" });
+    // A Mach-O name begins with an underscore, and its code runs at any address.
+    if (macho) run.addArgs(&.{ "-m", if (linked.target.cpu.arch == .aarch64) "aarch64linux" else "elf_x86_64", "-pie", "--entry=_main" }) else run.addArg("--entry=main");
+    run.addArgs(&.{ "--unresolved-symbols=ignore-all", "-o", "/dev/null" });
     // The linker writes one object a part: "<name>.o", "<name>.o1", "<name>.o2".
     const first = run.addPrefixedOutputFileArg("--lto-obj-path=", b.fmt("{s}.o", .{linked.name}));
     for (linked.code) |file| run.addFileArg(file);
-    for (linked.archives) |file| run.addFileArg(file);
+    if (!macho) for (linked.archives) |file| run.addFileArg(file);
 
-    const objects = b.allocator.alloc(std.Build.LazyPath, link_time_parts) catch @panic("OOM");
+    const objects = b.allocator.alloc(std.Build.LazyPath, parts) catch @panic("OOM");
     // Each under a name that says what it is.
     const named = b.addWriteFiles();
     for (objects, 0..) |*object, part| {
         const written = if (part == 0) first else first.dirname().path(b, b.fmt("{s}.o{d}", .{ linked.name, part }));
         object.* = named.addCopyFile(written, b.fmt("{s}-{d}.o", .{ linked.name, part }));
     }
-    return objects;
+    made.objects = objects;
+    return made;
 }
 
 /// Whether an unoptimized program for `target` is compiled with a section for
@@ -706,16 +831,20 @@ test "libcurl keeps its own C sanitizer, off in every mode; zlib none as shipped
     try testing.expectEqual(@as(?std.zig.SanitizeC, null), expectedSanitizer("z", false));
 }
 
-test "the targets that are optimized at link time: x86_64 Linux, and no other the release is built for" {
-    const Expected = struct { target: []const u8, lto: ?std.zig.LtoMode };
+test "the targets that are optimized at link time: all that the release is built for, on arm64 but for their loops, and the compile leaves its loops to the link on x86-64 Linux" {
+    const Expected = struct { target: []const u8, lto: ?std.zig.LtoMode = .full, vectorizes: bool = true, compile: ?std.zig.LtoMode = null, parts: u8 = 8 };
     for ([_]Expected{
-        .{ .target = "x86_64-linux-gnu.2.31", .lto = .full },
-        .{ .target = "aarch64-linux-gnu.2.31", .lto = null },
-        .{ .target = "aarch64-macos.13.0", .lto = null },
-        .{ .target = "x86_64-macos.13.0", .lto = null },
+        .{ .target = "x86_64-linux-gnu.2.31", .compile = .full },
+        .{ .target = "aarch64-linux-gnu.2.31", .vectorizes = false },
+        .{ .target = "aarch64-macos.13.0", .vectorizes = false },
+        .{ .target = "x86_64-macos.13.0", .parts = 1 },
+        .{ .target = "aarch64-ios.17.0", .lto = null, .vectorizes = false },
     }) |expected| {
         const target = try std.zig.system.resolveTargetQuery(testing.io, try std.Target.Query.parse(.{ .arch_os_abi = expected.target }));
         try testing.expectEqual(expected.lto, linkTimeOptimization(target));
+        try testing.expectEqual(expected.vectorizes, vectorizesAtLink(target));
+        try testing.expectEqual(expected.compile, compiledForLink(target));
+        try testing.expectEqual(expected.parts, linkTimeParts(target));
     }
 }
 

@@ -1,7 +1,11 @@
 #!/bin/sh
 # Crane's one-line installer:
 #
-#   curl -fsSL https://raw.githubusercontent.com/crane-casa/crane/main/install | bash
+#   curl -fsSL https://crane.casa/install | bash
+#   curl -fsSL https://crane.casa/install-nightly | bash   (--channel nightly)
+#
+# Both addresses download this file, by this path on main, and run it with the
+# options that they are given (GitHub #579): it stays at the repository's root.
 #
 # It installs the newest Crane release (vX.Y.Z) - or, with --channel
 # nightly, the newest nightly; or the one --version names - built for this
@@ -42,7 +46,8 @@ api=${CRANE_INSTALL_API:-https://api.github.com/repos/$repo/releases?per_page=10
 feed=${CRANE_INSTALL_FEED:-https://github.com/$repo/releases.atom}
 base=${CRANE_INSTALL_BASE:-https://github.com/$repo/releases/download}
 from_source=https://github.com/$repo#building-from-source
-one_liner="curl -fsSL https://raw.githubusercontent.com/$repo/main/install | bash"
+one_liner="curl -fsSL https://crane.casa/install | bash"
+nightly_one_liner="curl -fsSL https://crane.casa/install-nightly | bash"
 
 usage() {
 	cat <<EOF
@@ -52,6 +57,10 @@ C library and its debug symbols, in ~/.crane/release (~/.crane/nightly).
 
   $one_liner
   $one_liner -s -- [options]
+
+and the newest nightly, beside a release and never in its place:
+
+  $nightly_one_liner
 
 On a terminal, with no option, a menu chooses what to install. These
 choose instead and skip the menu (CI, Docker, a plain terminal):

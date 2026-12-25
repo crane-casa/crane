@@ -3,6 +3,7 @@
 //! Design: Chromium 154 HttpAuthCache::LookupByPath/AddPath; RFC 7617 2.2.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const cookiestore = @import("cookiestore");
 
 const Key = struct {
     partition: []const u8,
@@ -193,6 +194,40 @@ pub const AuthEntries = struct {
             return;
         }
     }
+    /// Clear Site Data 4.2.4 step 6: "Clear authentication entries (...) associated with origins whose host's registered domain is registered",
+    /// that of `url`, in `partition` alone, as with all that a response clears (algorithms/clear_site_data.zig `Site`).
+    pub fn removeSite(self: *AuthEntries, partition: []const u8, url: []const u8) Allocator.Error!void {
+        if (self.isEmpty()) return;
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        const domain = try domainOf(self.allocator, url) orelse return;
+        defer self.allocator.free(domain);
+        // A bucket that goes moves the others: from the start again after each. There are `max_entries` at most.
+        again: while (true) {
+            var it = self.entries.iterator();
+            while (it.next()) |bucket| {
+                const key = bucket.key_ptr.*;
+                if (!std.mem.eql(u8, key.partition, partition)) continue;
+                const own = try domainOf(self.allocator, key.origin) orelse continue;
+                defer self.allocator.free(own);
+                if (!std.mem.eql(u8, own, domain)) continue;
+                // The last one takes the key with it.
+                var left = bucket.value_ptr.items.len;
+                while (left != 0) {
+                    left -= 1;
+                    self.removeAt(key, left);
+                }
+                continue :again;
+            }
+            return;
+        }
+    }
+
+    fn domainOf(a: Allocator, url: []const u8) Allocator.Error!?[]const u8 {
+        const parts = cookiestore.RequestUrl.of(url) orelse return null;
+        return try cookiestore.siteDomain(a, parts.host);
+    }
+
     pub fn clear(self: *AuthEntries) void {
         if (self.isEmpty()) return;
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);

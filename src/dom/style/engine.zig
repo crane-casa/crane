@@ -134,6 +134,7 @@ const ResolveError = Error || error{Unsized};
 /// A document's MediaQueryLists (CSSOM View 4.2).
 pub const MediaQueryLists = @import("../live_range_list.zig").LiveList(*runtime.Instance);
 const media_texts = @import("media_texts.zig");
+const text_sheets = @import("text_sheets.zig");
 
 /// The style sheet of an element or a processing instruction that is in the
 /// document, at its owner's place among the others (GitHub #1119).
@@ -184,6 +185,9 @@ const ActiveSheet = struct {
     /// Held while the active sheets are: a sheet removed since they were
     /// built is still here, and freed, when they are next rebuilt.
     record: *SheetRecord,
+    /// Held with them, where they are of a text that several sheets have: the
+    /// record may have left it since.
+    same: ?*text_sheets.TextSheet,
     contents: *Contents,
     contents_version: u64,
     /// Order of appearance base: the sheet's index, shifted past every rule
@@ -199,7 +203,7 @@ const ActiveSheet = struct {
     facts: Contents.Facts,
     use: Use,
 
-    /// What `SheetRecord.active_uses` says of the sheet.
+    /// What `uses` says of the sheet.
     const Use = enum(u8) {
         /// It counts this one, beside another tree's.
         again,
@@ -209,6 +213,11 @@ const ActiveSheet = struct {
         /// no tree's any more (`uncount`).
         uncounted,
     };
+
+    /// The count that this one is in.
+    fn uses(self: *const ActiveSheet) *sheet_mod.ActiveUses {
+        return if (self.same) |same| &same.active else &self.record.active;
+    }
 };
 
 /// A shadow tree's sheets in the cascade (CSS Scoping 3: a shadow root's
@@ -281,6 +290,7 @@ fn freeSheets(allocator: Allocator, sheets: *std.ArrayList(ActiveSheet)) void {
     _ = uncount(sheets.items);
     for (sheets.items) |s| {
         allocator.free(s.layer_order);
+        if (s.same) |same| same.release();
         s.record.unref();
     }
     sheets.deinit(allocator);
@@ -296,9 +306,10 @@ fn uncount(sheets: []ActiveSheet) bool {
             continue;
         }
         s.use = .uncounted;
-        s.record.active_uses -= 1;
-        if (s.record.active_uses != 0) continue;
-        s.record.active_in = null;
+        const uses = s.uses();
+        uses.count -= 1;
+        if (uses.count != 0) continue;
+        uses.engine = null;
         left = true;
     }
     return left;
@@ -666,6 +677,10 @@ pub const StyleEngine = struct {
     /// `sheetObject`): the document's walk names those that live. Never
     /// cleared. A byte of the tail padding, as the three above.
     names_sheet_objects: bool = false,
+    /// An owner's sheet has left: the next one may have its text
+    /// (`sheetOfText`). Never cleared. A byte of the tail padding, as the four
+    /// above.
+    lost_owners: bool = false,
 
     /// What `rare` holds.
     pub const Rare = struct {
@@ -703,6 +718,8 @@ pub const StyleEngine = struct {
         media_query_lists: MediaQueryLists = .empty,
         /// The last texts matchMedia() was asked for, parsed.
         media_texts: media_texts.MediaTexts = .{},
+        /// The sheets of its style elements by their texts.
+        text_sheets: text_sheets.TextSheets = .{},
         changed: SheetChanges,
         /// The shadow roots in the document that have adopted sheets.
         adopting: TreeRefs = .empty,
@@ -814,6 +831,10 @@ pub const StyleEngine = struct {
         /// exists. A test reads it
         /// (tests/html/load119_ancestor_filter_walk_test.zig).
         ancestor_filter_pushes: usize = 0,
+        /// Debug builds (GitHub #1086): the nodes that the updates' walks to
+        /// the marked elements took up (`collectMarked`) while this Rare
+        /// exists. A test reads it (tests/html/bst598_marks_walk_test.zig).
+        marks_walked: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// GitHub #597: the reader every style read of this document goes
         /// through while a whole-tree walk holds it open
         /// (TreeStyleReader.open), and how many scopes are open: a walk that
@@ -1019,6 +1040,7 @@ pub const StyleEngine = struct {
             }
             if (self.registered) |snapshot| snapshot.release();
             self.media_texts.deinit();
+            self.text_sheets.deinit(allocator);
             self.view_transitions.deinit(allocator);
             if (self.view_transition_sheet) |contents| contents.destroy();
             self.changed.trees.deinit(allocator);
@@ -1080,6 +1102,8 @@ pub const StyleEngine = struct {
         /// The names the active sheets' selectors reach other elements
         /// through; built when first asked, dropped with the active sheets.
         features: ?*invalidation.Features = null,
+        /// How often those were gathered (`Contents.isNewTo`).
+        gathering: u32 = 0,
 
         fn dropFeatures(self: *InvalidationState, allocator: Allocator) void {
             const features = self.features orelse return;
@@ -1251,13 +1275,11 @@ pub const StyleEngine = struct {
         if (ua_sheet.get()) |ua| for (ua.all()) |contents| {
             try features.addContents(contents);
         };
-        for (active.sheets.items) |s| try features.addContents(s.contents);
-        // Each component of a page has the one sheet of its kind.
-        var added: std.AutoHashMapUnmanaged(*const Contents, void) = .empty;
-        defer added.deinit(self.allocator);
-        for (active.scopes.values()) |*scope| for (scope.sheets.items) |s| {
-            if (!(try added.getOrPut(self.allocator, s.contents)).found_existing) try features.addContents(s.contents);
-        };
+        // (A component's sheet is in the tree of each, and many sheets may have one index: text_sheets.zig.)
+        rare.invalidation.gathering +%= 1;
+        const gathering = rare.invalidation.gathering;
+        for (active.sheets.items) |s| if (s.contents.isNewTo(gathering)) try features.addContents(s.contents);
+        for (active.scopes.values()) |*scope| for (scope.sheets.items) |s| if (s.contents.isNewTo(gathering)) try features.addContents(s.contents);
         rare.invalidation.features = features;
         return features;
     }
@@ -1728,6 +1750,25 @@ pub const StyleEngine = struct {
         rare.media_query_lists.remove(link);
     }
 
+    /// A new sheet of `text`, a style element's or what a link fetched, by HTML
+    /// "create a CSS style sheet": a text that another element of the document
+    /// has is read once (text_sheets.zig). The caller holds the one reference
+    /// it returns with.
+    pub fn sheetOfText(self: *StyleEngine, allocator: Allocator, text: []const u8, options: SheetRecord.Options) Error!*SheetRecord {
+        // The first sheet of a document has no other to look for, and most have
+        // no rare state for it.
+        if ((self.rare == null and self.owners.items.len == 0 and !self.lost_owners) or !text_sheets.mayShare(text)) return SheetRecord.create(allocator, text, options);
+        return (try self.ensureRare()).text_sheets.sheet(allocator, text, options);
+    }
+
+    /// DevTools is about to say which sheet a rule is in, and to change one where
+    /// it stands: every sheet of `document`, whose engine this is, has its rules
+    /// and their index for itself from here (text_sheets.zig). One that comes later
+    /// has them when it is looked at.
+    fn sheetsStandAlone(self: *StyleEngine, document: *runtime.Instance) Error!void {
+        for (self.owners.items) |owner| try owner.record.standAlone(document);
+    }
+
     /// `record`, the sheet an element or a processing instruction of
     /// `document` (whose engine this is) was given, is one of the document's.
     /// Idempotent.
@@ -1781,6 +1822,7 @@ pub const StyleEngine = struct {
     /// placed by a walk back from the end.) The root of the tree that it was in.
     fn forgetOwner(self: *StyleEngine, record: *SheetRecord) ?*NodeBase {
         const owner = self.owners.orderedRemove(self.placeOf(record) orelse return null);
+        self.lost_owners = true;
         record.owner_rank = 0;
         record.unref();
         return owner.root;
@@ -2811,26 +2853,30 @@ pub const StyleEngine = struct {
             self.allocator.free(p.layer_nodes);
             try out.ensureUnusedCapacity(self.allocator, 1);
             p.record.ref();
+            const same = if (p.record.same) |shared| shared.hold() else null;
             out.appendAssumeCapacity(.{
                 .record = p.record,
+                .same = same,
                 .contents = p.contents,
                 .contents_version = p.record.contents_version,
                 .order_base = @as(u32, @intCast(index + 1)) << 20,
                 .layer_order = map,
                 .import_layer = if (p.import_layer_node) |n| layers.nodes.items[n].rank else null,
                 .facts = p.contents.facts(),
-                .use = self.countUse(p.record),
+                .use = .uncounted,
             });
+            self.countUse(&out.items[out.items.len - 1]);
         }
         pending.clearRetainingCapacity();
     }
 
-    /// `record` is among one more tree's active sheets (`SheetRecord.active_uses`).
-    fn countUse(self: *StyleEngine, record: *SheetRecord) ActiveSheet.Use {
-        if (record.active_in) |engine| if (engine != @as(*const anyopaque, self)) return .uncounted;
-        record.active_in = self;
-        record.active_uses += 1;
-        return if (record.active_uses == 1) .first else .again;
+    /// `sheet` is among one more tree's active sheets.
+    fn countUse(self: *StyleEngine, sheet: *ActiveSheet) void {
+        const uses = sheet.uses();
+        if (uses.engine) |engine| if (engine != @as(*const anyopaque, self)) return;
+        uses.engine = self;
+        uses.count += 1;
+        sheet.use = if (uses.count == 1) .first else .again;
     }
 
     const Pending = struct {
@@ -3352,6 +3398,8 @@ const Resolution = struct {
     /// A read of one element by itself, of the document at this tree version:
     /// it may have the engine's filter (`StyleEngine.readWalk`).
     alone_at: ?u64 = null,
+    /// The document's tree version, whoever reads.
+    dom_version: u64 = 0,
     /// How many candidates with ancestor hashes such a read matched before it
     /// asked for that filter (`Above.least`).
     unfiltered: u8 = 0,
@@ -4163,6 +4211,37 @@ pub fn provenWalk(root: *runtime.Instance) Error!bool {
     if ((try provenRead(root, true)) == null) return false;
     if (builtin.mode == .debug) hooks.engineOf(instance_bridge.getNodeBase(root).?.documentInstance().?).?.rare.?.unprepared_walks += 1;
     return true;
+}
+
+/// The epoch of the read proof of `element`'s document while that proves the
+/// style of `element` (`provenRead`); null else. Each input of any style of the
+/// document, its tree and its attributes among them, is then where it was when
+/// the epoch began: what somebody worked out from those, reading no volatile
+/// style, stands for as long as this answers the same (dom.svg_geometry keeps
+/// the boxes of a drawing so).
+pub fn provenEpoch(element: *runtime.Instance) Error!?u32 {
+    if ((try provenRead(element, false)) == null) return null;
+    const document = instance_bridge.getNodeBase(element).?.documentInstance().?;
+    return hooks.engineOf(document).?.rare.?.read_proof.?.epoch;
+}
+
+/// The style of the element `node` as a read under the epoch that stands
+/// (`provenEpoch`) left it, HELD; null where that read left none, or a
+/// volatile one, which stands for nothing. Debug builds read in full as well
+/// and fail on another style.
+pub fn standingStyle(node: *const NodeBase) Error!?HeldStyle {
+    const state = element_style.existingOfNode(node) orelse return null;
+    const cached = if (state.cached) |*c| c else return null;
+    if (cached.invalidated or cached.@"volatile") return null;
+    const element = node.registeredInstance() orelse return null;
+    if (builtin.mode == .debug) {
+        // (A check's own look is none of the reader's: `Rare.prepares` counts those.)
+        const rare = hooks.engineOf(node.documentInstance().?).?.rare.?;
+        const looked = rare.prepares;
+        defer rare.prepares = looked;
+        if ((try resolvedStyle(element, null)) != cached.style) invariant.fail(@src(), "a standing style is another than a full read's: the read proof misses an input");
+    }
+    return held_style.hold(element.ctx, cached.style);
 }
 
 /// The styles of a walk `provenWalk` answered for, each read from its
@@ -5197,6 +5276,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
         .registered = prepared.registered,
         .has_cache = if (engine.rare) |rare| rare.has_cache.forRead(prepared.dom_version, prepared.key.generation) else null,
         .alone_at = if (by_itself) prepared.dom_version else null,
+        .dom_version = prepared.dom_version,
         // R3-5: the prepared top-layer state, not a lookup per read.
         .top_layer = prepared.top_layer,
         .top_layer_read = true,
@@ -6436,6 +6516,7 @@ inline fn contextOf(res: *Resolution, providers: *Providers, element: *runtime.I
         .registered = res.registered,
         // CSS Mixins 1 §3: the custom functions, tree-scoped.
         .custom_functions = .{ .context = &providers.functions, .find = FunctionLookup.find },
+        .families_keep_trees = false,
         // HTML 15.5.16: a select and its picker support base appearance.
         .appearance_support = appearanceSupport(element, pseudo),
         // A legend's computed display is blockified (css.cascade adjust).
@@ -6666,6 +6747,7 @@ fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8,
         // Its blocks compared by address: the rules epoch, which every build
         // of the active sheets moves (rulesEpoch), with the read's.
         .generation = res.key.generation +% (res.engine.rulesEpoch() -% res.engine.generation),
+        .version = res.dom_version,
         .matched = res.matched.items,
         .parent = ctx.parent,
         .inputs = .of(ctx),
@@ -7430,6 +7512,7 @@ pub fn queriesContainer(element: *runtime.Instance, container: *runtime.Instance
 /// `CSS.styleSheetAdded`.
 pub fn activeStyleSheets(allocator: Allocator, document: *runtime.Instance) Error![]inspect_mod.ActiveSheetEntry {
     const engine = hooks.engineOf(document) orelse return &.{};
+    try engine.sheetsStandAlone(document);
     engine.enterResolution();
     defer engine.resolving = false;
     const active = try engine.ensureActive(document);
@@ -7468,12 +7551,13 @@ const inspected_pseudos = [_][]const u8{
 /// rules, and `CSS.registerProperty` registrations for `element`.
 /// Used by CDP `CSS.getMatchedStylesForNode` and `CSS.getInlineStylesForNode`.
 pub fn inspectMatchedRules(allocator: Allocator, element: *runtime.Instance) Error!inspect_mod.Inspection {
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return .{};
+    const engine = hooks.engineOf(document) orelse return .{};
+    try engine.sheetsStandAlone(document);
     // Ensure lineage styles are resolved so @container style queries and
     // computed animation-name are current.
     _ = (try resolvedStyle(element, null)) orelse return .{};
     const node = instance_bridge.getNodeBase(element) orelse return .{};
-    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return .{};
-    const engine = hooks.engineOf(document) orelse return .{};
     const state = element_style.of(element) orelse return .{};
     const registry = try engine.propertyRegistry(document);
     engine.enterResolution();
@@ -8954,6 +9038,7 @@ fn scopeSerial(root: *NodeBase) u64 {
 fn otherDocumentSheets(res: *Resolution, other: *runtime.Instance) Error![]const ActiveSheet {
     const engine = hooks.engineOf(other) orelse return &.{};
     if (engine == res.engine) return &.{};
+    if (res.inspect_collector != null) try engine.sheetsStandAlone(other);
     const active = try engine.ensureActive(other);
     // They are filed for that document's media values, and asked here for this one's.
     if (!active.media.eql(res.active.media)) for (active.sheets.items) |*sheet| try sheet.contents.fileAll();
@@ -10173,11 +10258,14 @@ fn collectMarked(allocator: Allocator, from: *NodeBase, inclusive: bool, out: *s
     const general = first.allocator();
     var stack: std.ArrayList(*NodeBase) = .empty;
     defer stack.deinit(general);
-    if (inclusive) try stack.append(general, from) else try pushChildren(general, &stack, from);
+    var walked: usize = 0;
+    defer if (builtin.mode == .debug) countMarksWalked(from, walked);
+    if (!inclusive) {
+        try pushMarked(general, &stack, from);
+    } else if (!isSkippedContent(from)) try stack.append(general, from);
     while (stack.pop()) |node| {
+        if (builtin.mode == .debug) walked += 1;
         if (node.node_type == NodeBase.ELEMENT_NODE) {
-            if (isSkippedContent(node)) continue;
-            const element = instanceOf(node) orelse continue;
             // An element never styled under a marked ancestor - no style
             // state, or one with no style in it (made since for something
             // else: its inline declaration block, element_style.of): inserted
@@ -10186,8 +10274,8 @@ fn collectMarked(allocator: Allocator, from: *NodeBase, inclusive: bool, out: *s
             // invalidation's markInserted, [ruling stylerecalc1-18]). Its
             // whole subtree is resolved, as Blink's recalc resolves a node
             // whose NeedsStyleRecalc the insertion set.
-            const state = element_style.existingOf(element) orelse {
-                try out.append(allocator, node);
+            const state = element_style.existingOfNode(node) orelse {
+                if (instanceOf(node) != null) try out.append(allocator, node);
                 continue;
             };
             if (state.cached == null) {
@@ -10205,15 +10293,29 @@ fn collectMarked(allocator: Allocator, from: *NodeBase, inclusive: bool, out: *s
             }
             if (!walk.descendants or (walk.below_hidden and !state.cached.?.rendered)) continue;
         } else if (node.node_type != NodeBase.DOCUMENT_NODE and !isShadowRoot(node)) continue;
-        try pushChildren(general, &stack, node);
+        try pushMarked(general, &stack, node);
     }
 }
 
-/// `node`'s children onto `stack`, in reverse so it hands them out in tree
-/// order: a host's shadow tree, then its light children.
-fn pushChildren(allocator: Allocator, stack: *std.ArrayList(*NodeBase), node: *NodeBase) Allocator.Error!void {
-    var child = node.lastChild();
-    while (child) |c| : (child = c.previousSibling()) try stack.append(allocator, c);
+/// `node`'s children that the walk goes on with onto `stack`, in reverse so
+/// it hands them out in tree order: a host's shadow tree, then its light
+/// children - the elements that have a mark or no style, which in a list
+/// with one row changed is that row. Of a closed details that is its first
+/// summary alone, all that it shows (dom.details_contents), asked once of
+/// the parent and not of each child.
+fn pushMarked(allocator: Allocator, stack: *std.ArrayList(*NodeBase), node: *NodeBase) Allocator.Error!void {
+    if (details_contents.isDetails(node) and !details_contents.isOpen(node)) {
+        if (details_contents.firstSummary(node)) |summary| try stack.append(allocator, summary);
+    } else {
+        var child = node.lastChild();
+        while (child) |c| : (child = c.previousSibling()) {
+            if (c.node_type != NodeBase.ELEMENT_NODE) continue;
+            if (element_style.existingOfNode(c)) |state| {
+                if (state.cached != null and !state.walk.subtree and !state.walk.descendants and !state.walk.resolved) continue;
+            }
+            try stack.append(allocator, c);
+        }
+    }
     if (node.is_shadow_host) if (@import("../tree_helpers.zig").shadowRootForHost(node)) |shadow| try stack.append(allocator, shadow);
 }
 
@@ -10309,11 +10411,21 @@ fn updateSubtreeWith(allocator: Allocator, root: *NodeBase, filter: *ancestor_fi
 /// counted on the document's engine (Rare.ancestor_filter_pushes) when that
 /// has its Rare state.
 fn countFilterPushes(node: *NodeBase, pushes: usize) void {
-    const instance = node.registeredInstance() orelse return;
-    const document = if (node.node_type == NodeBase.DOCUMENT_NODE) instance else (interfaces.Node.get_ownerDocument(instance) catch null) orelse return;
-    const engine = hooks.engineOf(document) orelse return;
-    const rare = engine.rare orelse return;
+    const rare = rareOfNode(node) orelse return;
     rare.ancestor_filter_pushes += pushes;
+}
+
+/// Debug builds: `walked` nodes that a walk to the marked elements took up, counted in the same way (Rare.marks_walked).
+fn countMarksWalked(node: *NodeBase, walked: usize) void {
+    const rare = rareOfNode(node) orelse return;
+    rare.marks_walked += walked;
+}
+
+fn rareOfNode(node: *NodeBase) ?*StyleEngine.Rare {
+    const instance = node.registeredInstance() orelse return null;
+    const document = if (node.node_type == NodeBase.DOCUMENT_NODE) instance else (interfaces.Node.get_ownerDocument(instance) catch null) orelse return null;
+    const engine = hooks.engineOf(document) orelse return null;
+    return engine.rare;
 }
 
 /// One update's per-element step (updateSubtree, updateInvalidated).

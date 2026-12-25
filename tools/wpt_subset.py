@@ -72,7 +72,7 @@ INCLUDE = [
     # --- HTML DOM and parsing. ---------------------------------------------
     ('html/dom/',             'Document/Element interfaces, attribute reflection'),
     ('html/syntax/',          'HTML parsing'),
-    ('html/the-xhtml-syntax/', 'XHTML parsing and named character references; XML-format sources await runner support'),
+    ('html/the-xhtml-syntax/', 'XHTML parsing and named character references'),
     ('html/interaction/focus/', 'logical focus, autofocus and sequential DOM navigation; geometry exceptions below'),
     ('html/semantics/interactive-elements/', 'dialog, details and summary DOM behavior, excluding geometry'),
 
@@ -101,7 +101,38 @@ INCLUDE = [
     ('html/semantics/popovers/popover-minimum-role.html',
      'a popover\'s minimum role (HTML-AAM): computed role only; the rest of html/semantics/popovers/ stays out'),
     ('mathml/relations/html5-tree/', 'MathML DOM integration, focus, hyperlinks and attributes; no MathML layout'),
-    ('svg/struct/scripted/autofocus-attribute.svg', 'SVG autofocus candidate from row 111; XML-format runner pending row 113'),
+    ('svg/struct/scripted/autofocus-attribute.svg', 'autofocus on an SVG element (row 111)'),
+    # SVG 2 (#1096, #721; [ruling parse2-88]): every file that two of the three browsers pass whole, those that block
+    # among them, each kind with its issue. The files that fewer pass are excluded one by one below, with what each
+    # browser passes. The .tentative. names are SMIL's on `d` and textPath's `path`, which the browsers that pass them
+    # ship; each is here by its path, to waive the tentative rule alone.
+    ('svg/animations/animate-path-animation-Ll-Vv-Hh.tentative.html', 'SVG 2 and SMIL: two browsers pass it whole'),
+    ('svg/animations/animate-path-animation-Mm-Aa-Z.tentative.html', 'SVG 2 and SMIL: two browsers pass it whole'),
+    ('svg/animations/animate-path-animation-Qq-Tt.tentative.html', 'SVG 2 and SMIL: two browsers pass it whole'),
+    ('svg/animations/animate-path-animation-cC-sS-inverse.tentative.html', 'SVG 2 and SMIL: two browsers pass it whole'),
+    ('svg/animations/animate-path-animation-lL-vV-hH-inverse.tentative.html', 'SVG 2 and SMIL: two browsers pass it whole'),
+    ('svg/animations/animate-path-animation-mM-aA-Z-inverse.tentative.html', 'SVG 2 and SMIL: two browsers pass it whole'),
+    ('svg/animations/animate-path-animation-qQ-tT-inverse.tentative.html', 'SVG 2 and SMIL: two browsers pass it whole'),
+    ('svg/animations/animate-path-by-animation-accumulate.tentative.html', 'SVG 2 and SMIL: two browsers pass it whole'),
+    ('svg/animations/animate-path-by-animation-additive.tentative.html', 'SVG 2 and SMIL: two browsers pass it whole'),
+    ('svg/animations/animate-path-by-animation.tentative.html', 'SVG 2 and SMIL: two browsers pass it whole'),
+    ('svg/animations/animate-path-from-by-animation-empty-by.tentative.html', 'SVG 2 and SMIL: two browsers pass it whole'),
+    ('svg/animations/animate-path-from-by-animation-empty-from.tentative.html', 'SVG 2 and SMIL: two browsers pass it whole'),
+    ('svg/animations/animate-path-from-by-animation-mismatch.tentative.html', 'SVG 2 and SMIL: two browsers pass it whole'),
+    ('svg/animations/animate-path-from-to-animation-additive.tentative.html', 'SVG 2 and SMIL: two browsers pass it whole'),
+    ('svg/animations/animate-path-from-to-animation-both-empty.tentative.html', 'SVG 2 and SMIL: two browsers pass it whole'),
+    ('svg/animations/animate-path-from-to-animation-empty-from.tentative.html', 'SVG 2 and SMIL: two browsers pass it whole'),
+    ('svg/animations/animate-path-from-to-animation-empty-to.tentative.html', 'SVG 2 and SMIL: two browsers pass it whole'),
+    ('svg/animations/animate-path-from-to-animation-mismatch-diff-seg-counts.tentative.html', 'SVG 2 and SMIL: two browsers pass it whole'),
+    ('svg/animations/animate-path-from-to-animation-mismatch-same-seg-count.tentative.html', 'SVG 2 and SMIL: two browsers pass it whole'),
+    ('svg/animations/animate-path-to-animation-empty-base.tentative.html', 'SVG 2 and SMIL: two browsers pass it whole'),
+    ('svg/animations/animate-path-to-animation.tentative.html', 'SVG 2 and SMIL: two browsers pass it whole'),
+    ('svg/animations/repeatcount-numeric-limit.tentative.svg', 'SVG 2 and SMIL: two browsers pass it whole'),
+    ('svg/animations/svgpath-animation-1.tentative.html', 'SVG 2 and SMIL: two browsers pass it whole'),
+    ('svg/coordinate-systems/viewBox-invalid-attribute-baseval.tentative.html', 'SVG 2 and SMIL: two browsers pass it whole'),
+    ('svg/path/parsing/path-length-invalid.tentative.svg', 'SVG 2 and SMIL: two browsers pass it whole'),
+    ('svg/text/scripted/textpath-path-attr-smil.tentative.html', 'SVG 2 and SMIL: two browsers pass it whole'),
+    ('svg/', 'SVG 2: elements, attributes, animation, drawings\' matrices, boxes and points, scripts and links; no pixels'),
 
     # --- Style system, not box construction (the user, 2026-10-20). ---------
     ('css/css-syntax/',       'CSS tokenization and declaration/rule parsing'),
@@ -193,6 +224,7 @@ INCLUDE = [
     ('css/css-will-change/parsing/', 'will-change property syntax and computed values'),
     ('css/css-writing-modes/parsing/', 'writing mode property syntax and computed values, not text layout'),
     ('css/cssom-view/parsing/', 'CSSOM View property syntax and computed values, not geometry APIs'),
+    ('css/cssom-view/Element-currentCSSZoom.html', 'the zooms of an element and of those around it, multiplied: no geometry (#223)'),
     ('css/filter-effects/parsing/', 'filter value syntax and computed values, not pixel filters'),
     ('css/motion/parsing/', 'motion path syntax and computed values, not motion geometry'),
     ('css/css-color/computed-color.html', 'computed color serialization'),
@@ -581,8 +613,8 @@ INCLUDE = [
     ('html/webappapis/structured-clone/',         'postMessage payloads'),
     # HTML Infrastructure (surveyed and approved 2026-11-26 4:14 AM ET, lane sab1):
     # 69 testharness files in MANIFEST (1 reftest excluded by testharness-only rule;
-    # 1 .xhtml file excluded by blanket XML-format rule; 5 query-encoding geometry+decoder
-    # files and 3 WebCodecs/MSE transfer files excluded below -> 60 files in 0.1).
+    # 5 query-encoding geometry+decoder files and 3 WebCodecs/MSE transfer files excluded
+    # below; the 1 .xhtml file is in since 2026-12-24).
     ('html/infrastructure/',
      'HTML infrastructure: common DOM collections, structured clone / SharedArrayBuffer, URL resolution and base URLs (geometry/decoder/WebCodecs/MSE exclusions below)'),
     ('html/webappapis/scripting/',                'onX handlers, error reporting'),
@@ -689,6 +721,9 @@ INCLUDE = [
     ('domparsing/',    'DOMParser, XMLSerializer, innerHTML/outerHTML, insertAdjacentHTML'),
     ('selection/',     'Selection API'),
     ('cookies/',       'HTTP cookie semantics through libcurl'),
+    # Clear Site Data (#1169): every file of it but the reload of browsing contexts, which no browser passes (below), and
+    # the two tentative ones about the partitions of a cache.
+    ('clear-site-data/', 'the Clear-Site-Data header: cookies, storages, the HTTP cache'),
     ('wasm/core/',     'WebAssembly core conformance'),
     ('wasm/jsapi/',    'WebAssembly JavaScript API'),
     ('wasm/webapi/',   'WebAssembly Web API integration'),
@@ -731,6 +766,9 @@ INCLUDE = [
     # rejecting). The tentative files - TaskSignal.any() and scheduler/tentative/, yield()'s among them - stay out by the blanket
     # rule.
     ('scheduler/',                 'Prioritized Task Scheduling'),
+    # And the tasks that took too long (Long Tasks; Chrome alone, since 58): a page that yields asks for these to see what it has
+    # to split, and what that did.
+    ('longtask-timing/',           'Long Tasks'),
     # Lane bindfix2 batch 2 ([ruling bindfix2-3], the integrator's approval,
     # 2026-11-29): Event Timing's counts and interactions, which all three
     # ship (wpt.fyi stable 2026-11-28 at WPT 67903cd58b: event-counts-zero,
@@ -997,6 +1035,9 @@ INCLUDE = [
 # Substring or prefix -> why it is out. Only the two tentative rules below
 # allow an exact-path INCLUDE exception; every other exclusion wins.
 EXCLUDE = [
+    # Lane evt657 (GitHub #58; [ruling evt657-67], 2026-12-24): two files of longtask-timing/ that no browser passes at this pin.
+    ('longtask-timing/idlharness.window.js', 'fetches /interfaces/longtasks.idl, which upstream took out of interfaces/ before the pin of 2026-11-14'),
+    ('longtask-timing/longtask-in-childiframe-crossorigin.html', "asks for an empty container of a frame of another origin, where Long Tasks 4.1 step 6.4.6 gives the frame's own (Chrome 159 times out on it)"),
     # DOMRectList.html: getClientRects() of a <div> must answer one DOMRect, a layout box (needs-renderer;
     # the other css/geometry/ files compute on numbers) - lane smalls4, queue 117.
     ('css/geometry/DOMRectList.html', 'asserts getClientRects() answers one laid-out box: geometry, needs a renderer'),
@@ -1301,16 +1342,201 @@ EXCLUDE = [
     ('service-workers/service-worker/update-after-oneday.https.html',
      'needs a Gecko-only test preference'),
 
-    # XML-serialised documents: .xhtml, .svg, .xml.
-    #
-    # The engine has XML parsing, but the frozen 7c9db2e3a6 runner does not
-    # execute XML-format test documents. Row 113 adds that runner path.
-    # These are pending candidates, not measured Crane failures. Re-include
-    # after its runner change is gated and the worklist proposal is approved.
-    ('.xhtml',  'XML-format runner pending row 113'),
-    ('.xht',    'XML-format runner pending row 113'),
-    ('.svg',    'XML-format runner pending row 113'),
-    ('.xml',    'XML-format runner pending row 113'),
+    ('clear-site-data/executionContexts.sub.html',
+     'the reload of an origin\'s browsing contexts: Chrome 0/2, Firefox 0/2, Safari 0/2'),
+    # svg/: a file is in when two of the three browsers pass it whole ([ruling parse2-88]; wpt.fyi's aligned runs at
+    # 378208ebc4: Chrome 159.0.8154.112, Firefox 162.0.1, Safari 27.3). These are the ones that fewer do; the
+    # tentative ones among them are out by the blanket rule above. What each browser passes is beside each.
+    ('svg/animations/animateMotion-calcMode-discrete-path-curves.html',
+     'Chrome alone passes it whole: Chrome 1/1, Firefox 0/1, Safari 0/1'),
+    ('svg/animations/repeatn-remove-add-animation.html',
+     'Chrome alone passes it whole: Chrome 1/1, Firefox 0/1, Safari 0/1'),
+    ('svg/animations/seeking-events-7.html',
+     'Chrome alone passes it whole: Chrome 1/1, Firefox 0/1 and a timeout, Safari 0/1'),
+    ('svg/animations/seeking-events-8.html',
+     'Chrome alone passes it whole: Chrome 1/1, Firefox 0/1 and a timeout, Safari 0/1'),
+    ('svg/animations/svglength-additive-by-7.html',
+     'Chrome alone passes it whole: Chrome 1/1, Firefox 0/1, Safari 0/1'),
+    ('svg/animations/svglength-additive-by-8.html',
+     'Chrome alone passes it whole: Chrome 1/1, Firefox 0/1, Safari 0/1'),
+    ('svg/linking/scripted/a.ping-functionality.html',
+     'Chrome alone passes it whole: Chrome 3/3, Firefox 1/3, Safari 0/3'),
+    ('svg/linking/scripted/a.target-dynamic-update.html',
+     'Chrome alone passes it whole: Chrome 4/4, Firefox 3/4, Safari 1/4'),
+    ('svg/painting/parsing/stroke-dashoffset-valid.svg',
+     'Chrome alone passes it whole: Chrome 9/9, Firefox 4/9, Safari 8/9'),
+    ('svg/painting/parsing/stroke-width-valid.svg',
+     'Chrome alone passes it whole: Chrome 10/10, Firefox 5/10, Safari 9/10'),
+    ('svg/path/property/getComputedStyle.svg',
+     'Chrome alone passes it whole: Chrome 8/8, Firefox 6/8, Safari 0/8'),
+    ('svg/path/property/serialization.svg',
+     'Chrome alone passes it whole: Chrome 16/16, Firefox 8/16, Safari 0/16'),
+    ('svg/shapes/scripted/stroke-dashes-hit-at-high-scale.svg',
+     'Chrome alone passes it whole: Chrome 1/1, Firefox 0/1, Safari 0/1'),
+    ('svg/struct/scripted/svg-checkIntersection-002.svg',
+     'Chrome alone passes it whole: Chrome 1/1, Firefox 0/1, Safari 0/1'),
+    ('svg/struct/scripted/svg-getIntersectionList-005.svg',
+     'Chrome alone passes it whole: Chrome 1/1, Firefox 0/1, Safari 0/1'),
+    ('svg/struct/scripted/svg-getIntersectionList-006.svg',
+     'Chrome alone passes it whole: Chrome 1/1, Firefox 0/1, Safari 0/1'),
+    ('svg/text/scripted/lengthadjust-char-positions.html',
+     'Chrome alone passes it whole: Chrome 7/7, Firefox 6/7, Safari 4/7'),
+    ('svg/types/scripted/SVGAngle-valueAsString.html',
+     'Chrome alone passes it whole: Chrome 4/4, Firefox 1/4, Safari 1/4'),
+    ('svg/animations/animate-css-xml-attributeType.html',
+     'Firefox alone passes it whole: Chrome 0/1, Firefox 1/1, Safari 0/1'),
+    ('svg/animations/animateMotion-base.html',
+     'Firefox alone passes it whole: Chrome 0/1, Firefox 1/1, Safari 0/1'),
+    ('svg/animations/animateMotion-circle.html',
+     'Firefox alone passes it whole: Chrome 0/1, Firefox 1/1, Safari 0/1'),
+    ('svg/animations/animateMotion-ellipse.html',
+     'Firefox alone passes it whole: Chrome 0/1, Firefox 1/1, Safari 0/1'),
+    ('svg/animations/animateMotion-line.html',
+     'Firefox alone passes it whole: Chrome 0/1, Firefox 1/1, Safari 0/1'),
+    ('svg/animations/animateMotion-rect.html',
+     'Firefox alone passes it whole: Chrome 0/1, Firefox 1/1, Safari 0/1'),
+    ('svg/animations/svgangle-animation-unitType.html',
+     'Firefox alone passes it whole: Chrome 0/1, Firefox 1/1, Safari 0/1'),
+    ('svg/animations/svglengthlist-animation-unitType.html',
+     'Firefox alone passes it whole: Chrome 0/1, Firefox 1/1, Safari 0/1'),
+    ('svg/embedded/attr-image-fetchpriority.optional.html',
+     'Firefox alone passes it whole: Chrome 0/2, Firefox 2/2, Safari 0/2'),
+    ('svg/embedded/image-referrerpolicy-reflection.html',
+     'Firefox alone passes it whole: Chrome 0/12, Firefox 12/12, Safari 0/12'),
+    ('svg/historical.html',
+     'Firefox alone passes it whole: Chrome 66/68, Firefox 68/68, Safari 65/68'),
+    ('svg/interact/scripted/defer-01.svg',
+     'Firefox alone passes it whole: Chrome 0/1, Firefox 1/1, Safari 0/1'),
+    ('svg/interact/scripted/module-01.svg',
+     'Firefox alone passes it whole: Chrome 0/1, Firefox 1/1, Safari 0/1'),
+    ('svg/interact/scripted/script-crossorigin-reflection.html',
+     'Firefox alone passes it whole: Chrome 0/8, Firefox 8/8, Safari 0/8'),
+    ('svg/interact/scripted/script-referrerpolicy-idl.html',
+     'Firefox alone passes it whole: Chrome 0/1, Firefox 1/1, Safari 0/1'),
+    ('svg/interact/scripted/script-referrerpolicy.html',
+     'Firefox alone passes it whole: Chrome 1/3, Firefox 3/3, Safari 1/3'),
+    ('svg/linking/scripted/a-hyperlinkutils-getter.html',
+     'Firefox alone passes it whole: Chrome 0/30, Firefox 30/30, Safari 0/30'),
+    ('svg/linking/scripted/a.hyperlink-getter-01.svg',
+     'Firefox alone passes it whole: Chrome 0/3, Firefox 3/3, Safari 0/3'),
+    ('svg/linking/scripted/href-animate-element.html',
+     'Firefox alone passes it whole: Chrome 3/4, Firefox 4/4, Safari 1/4 and a timeout'),
+    ('svg/linking/scripted/href-mpath-element.html',
+     'Firefox alone passes it whole: Chrome 2/3, Firefox 3/3, Safari 1/3 and a timeout'),
+    ('svg/path/interfaces/getPathData-css-d-vs-attribute.html',
+     'Firefox alone passes it whole: Chrome 0/2, Firefox 2/2, Safari 0/2'),
+    ('svg/path/interfaces/getPathData-detached-element.html',
+     'Firefox alone passes it whole: Chrome 0/1, Firefox 1/1, Safari 0/1'),
+    ('svg/path/interfaces/getPathData-during-smil-animation.html',
+     'Firefox alone passes it whole: Chrome 0/1, Firefox 1/1, Safari 0/1'),
+    ('svg/path/interfaces/getPathData-during-web-animation.html',
+     'Firefox alone passes it whole: Chrome 0/1, Firefox 1/1, Safari 0/1'),
+    ('svg/path/interfaces/getPathData-empty-or-missing-d.html',
+     'Firefox alone passes it whole: Chrome 0/2, Firefox 2/2, Safari 0/2'),
+    ('svg/path/interfaces/getPathData-malformed-d.html',
+     'Firefox alone passes it whole: Chrome 0/2, Firefox 2/2, Safari 0/2'),
+    ('svg/path/interfaces/getPathData-normalize.html',
+     'Firefox alone passes it whole: Chrome 0/6, Firefox 6/6, Safari 0/6'),
+    ('svg/path/interfaces/getPathData-segments.html',
+     'Firefox alone passes it whole: Chrome 0/8, Firefox 8/8, Safari 0/8'),
+    ('svg/path/interfaces/getPathSegmentAtLength-boundaries.html',
+     'Firefox alone passes it whole: Chrome 0/3, Firefox 3/3, Safari 0/3'),
+    ('svg/path/interfaces/getPathSegmentAtLength-detached-element.html',
+     'Firefox alone passes it whole: Chrome 0/1, Firefox 1/1, Safari 0/1'),
+    ('svg/path/interfaces/getPathSegmentAtLength-during-animation.html',
+     'Firefox alone passes it whole: Chrome 0/1, Firefox 1/1, Safari 0/1'),
+    ('svg/path/interfaces/getPathSegmentAtLength-invalid.html',
+     'Firefox alone passes it whole: Chrome 3/5, Firefox 5/5, Safari 3/5'),
+    ('svg/path/interfaces/getPathSegmentAtLength-segments.html',
+     'Firefox alone passes it whole: Chrome 0/9, Firefox 9/9, Safari 0/9'),
+    ('svg/path/interfaces/setPathData-during-animation.html',
+     'Firefox alone passes it whole: Chrome 0/1, Firefox 1/1, Safari 0/1'),
+    ('svg/path/interfaces/setPathData-malformed.html',
+     'Firefox alone passes it whole: Chrome 0/93, Firefox 93/93, Safari 0/93'),
+    ('svg/path/interfaces/setPathData-mutation-observer.html',
+     'Firefox alone passes it whole: Chrome 0/5, Firefox 5/5, Safari 0/5'),
+    ('svg/path/interfaces/setPathData-overrides-d.html',
+     'Firefox alone passes it whole: Chrome 0/3, Firefox 3/3, Safari 0/3'),
+    ('svg/path/interfaces/setPathData-plain-object.html',
+     'Firefox alone passes it whole: Chrome 0/5, Firefox 5/5, Safari 0/5'),
+    ('svg/path/interfaces/setPathData-segment-types.html',
+     'Firefox alone passes it whole: Chrome 0/17, Firefox 17/17, Safari 0/17'),
+    ('svg/path/property/d-interpolation-relative-absolute.svg',
+     'Firefox alone passes it whole: Chrome 54/56, Firefox 56/56, Safari 0/56'),
+    ('svg/path/property/d-interpolation-single.svg',
+     'Firefox alone passes it whole: Chrome 106/126, Firefox 126/126, Safari 0/126'),
+    ('svg/struct/scripted/SVGSVGElement-currentTranslate.html',
+     'Firefox alone passes it whole: Chrome 6/7, Firefox 7/7, Safari 6/7'),
+    ('svg/struct/scripted/element-symbol.html',
+     'Firefox alone passes it whole: Chrome 5/6, Firefox 6/6, Safari 5/6'),
+    ('svg/struct/scripted/switch_reentrant_removal.html',
+     'Firefox alone passes it whole: Chrome 0/1, Firefox 1/1, Safari 0/1'),
+    ('svg/types/scripted/SVGAnimatedNumber-invalid-values.html',
+     'Firefox alone passes it whole: Chrome 109/129, Firefox 129/129, Safari 113/129'),
+    ('svg/types/scripted/SVGGeometryElement.getTotalLength-01.svg',
+     'Firefox alone passes it whole: Chrome 4/6, Firefox 6/6, Safari 4/6'),
+    ('svg/types/scripted/SVGGraphicsElement.getBBox-05.html',
+     'Firefox alone passes it whole: Chrome 7/15, Firefox 15/15, Safari 6/15'),
+    ('svg/types/scripted/SVGGraphicsElement.getBBox-09.html',
+     'Firefox alone passes it whole: Chrome 10/24, Firefox 24/24, Safari 19/24'),
+    ('svg/types/scripted/SVGList-identity-across-attribute-change.html',
+     'Firefox alone passes it whole: Chrome 5/17, Firefox 17/17, Safari 8/17'),
+    ('svg/types/scripted/SVGList-reflected-attribute-synchronize.html',
+     'Firefox alone passes it whole: Chrome 31/81, Firefox 81/81, Safari 42/81'),
+    ('svg/animations/animateMotion-rotate-angle.html',
+     'Safari alone passes it whole: Chrome 5/8, Firefox 7/8, Safari 8/8'),
+    ('svg/geometry/parsing/height-attribute-invalid.svg',
+     'Safari alone passes it whole: Chrome 4/7, Firefox 0/7, Safari 7/7'),
+    ('svg/geometry/parsing/width-attribute-invalid.svg',
+     'Safari alone passes it whole: Chrome 4/7, Firefox 0/7, Safari 7/7'),
+    ('svg/types/scripted/SVGAnimatedEnumeration-initial-values.html',
+     'Safari alone passes it whole: Chrome 48/50, Firefox 48/50, Safari 50/50'),
+    ('svg/types/scripted/SVGAnimatedEnumeration-invalid-values.html',
+     'Safari alone passes it whole: Chrome 50/52, Firefox 50/52, Safari 52/52'),
+    ('svg/types/scripted/SVGAnimatedEnumeration-keywords.html',
+     'Safari alone passes it whole: Chrome 30/32, Firefox 30/32, Safari 32/32'),
+    ('svg/types/scripted/SVGGraphicsElement.getBBox-06.html',
+     'Safari alone passes it whole: Chrome 3/5, Firefox 3/5, Safari 5/5'),
+    ('svg/types/scripted/SVGGraphicsElement.getBBox-07.html',
+     'Safari alone passes it whole: Chrome 38/49, Firefox 44/49, Safari 49/49'),
+    ('svg/types/scripted/SVGLength-px.html',
+     'Safari alone passes it whole: Chrome 7/10, Firefox 7/10, Safari 10/10'),
+    ('svg/animations/seek-repeat-event-condition.html',
+     'no browser passes it whole: Chrome 0/1 and a timeout, Firefox 0/1 and a timeout, Safari 0/1 and a timeout'),
+    ('svg/animations/svgpath-animation-invalid-value-2.html',
+     'no browser passes it whole: Chrome 0/1, Firefox 0/1, Safari 0/1'),
+    ('svg/idlharness.window.js',
+     'no browser passes it whole: Chrome 1655/1685, Firefox 1658/1685, Safari 1646/1685'),
+    ('svg/interact/scripted/tabindex-focus-flag.svg',
+     'no browser passes it whole: Chrome 34/39, Firefox 33/39, Safari 38/39'),
+    ('svg/linking/scripted/a-hyperlinkutils-getter-setter.html',
+     'no browser passes it whole: Chrome 2/45, Firefox 31/45, Safari 3/45'),
+    ('svg/painting/parsing/stroke-linejoin-valid.svg',
+     'no browser passes it whole: Chrome 3/5, Firefox 3/5, Safari 3/5'),
+    ('svg/path/interfaces/SVGPathSegment.svg',
+     'no browser passes it whole: Chrome 0/10, Firefox 8/10, Safari 0/10'),
+    ('svg/path/interfaces/getPathSegmentAtLength-clamping.html',
+     'no browser passes it whole: Chrome 0/2, Firefox 1/2, Safari 0/2'),
+    ('svg/styling/css-var-dom-interface.html',
+     'no browser passes it whole: Chrome 7/9, Firefox 2/9, Safari 2/9'),
+    ('svg/styling/presentation-attributes-irrelevant.html',
+     'no browser passes it whole: Chrome 56/58, Firefox 56/58, Safari 58/59'),
+    ('svg/styling/presentation-attributes-relevant.html',
+     'no browser passes it whole: Chrome 67/69, Firefox 67/69, Safari 67/69'),
+    ('svg/styling/presentation-attributes-unknown.html',
+     'no browser passes it whole: Chrome 56/58, Firefox 56/58, Safari 58/59'),
+    ('svg/styling/required-properties.svg',
+     'no browser passes it whole: Chrome 80/82, Firefox 80/82, Safari 81/82'),
+    ('svg/scripted/attr-script-fetchpriority.optional.html',
+     'no browser has a result'),
+    ('svg/text/parsing/shape-inside-invalid.svg',
+     'no browser has a result'),
+    ('svg/text/parsing/shape-inside-valid.svg',
+     'no browser has a result'),
+    ('svg/text/parsing/shape-subtract-invalid.svg',
+     'no browser has a result'),
+    ('svg/text/parsing/shape-subtract-valid.svg',
+     'no browser has a result'),
 
     # Tests no engine can pass as written: they time out in Chrome, Firefox and
     # Safari (wpt.fyi 2026-09-30) because of the test, not a missing feature.
@@ -1874,13 +2100,6 @@ EXCLUDE = [
 ]
 
 
-# XML-format sources the user approved by name ahead of the general
-# XML-format re-inclusion (the user, 2026-10-25: Codex row 122's attr() work).
-XML_FORMAT_EXCEPTIONS = {
-    'css/css-values/attr-null-namespace.xhtml',
-}
-
-
 def walk(node, prefix=()):
     """Yield (path, url_count) for every testharness entry in the manifest."""
     for key, value in node.items():
@@ -1897,6 +2116,9 @@ def walk(node, prefix=()):
 # exclusion it is exempt from (lane a11y1, the integrator 2026-11-24).
 EXCLUSION_EXCEPTIONS = {
     'html/semantics/popovers/popover-minimum-role.html': 'html/semantics/popovers/',
+    # The key formats raw-secret and raw-public for the algorithms of the Web Cryptography specification itself (#728):
+    # Chrome and Firefox pass it whole.
+    'WebCryptoAPI/modern-algos/import_export/raw_format_aliases.https.any.js': 'WebCryptoAPI/modern-algos/',
 }
 
 
@@ -1909,11 +2131,6 @@ def excluded(path):
             # exclusion (geometry, unsupported formats, hardware, etc.).
             if pattern in ('/tentative/', '.tentative.') and any(
                     path == prefix for prefix, _ in INCLUDE):
-                continue
-            # A named XML-format file the user approved bypasses only the
-            # XML-format rules below ('.xht' is a substring of '.xhtml'; row
-            # 113's runner path is on main).
-            if pattern in ('.xhtml', '.xht') and path in XML_FORMAT_EXCEPTIONS:
                 continue
             return True
     return False

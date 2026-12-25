@@ -1717,7 +1717,9 @@ pub fn disconnectRule(rule: *Rule) void {
 /// Font Loading 3 §2.3: removing a sheet from its document disconnects
 /// its existing faces immediately, even if it is re-adopted in this task.
 /// Shadow adoption is separate from the document font source (Q37).
-pub fn adoptedSheetsChanged(owner: *runtime.Instance, previous: []const *@import("sheet.zig").SheetRecord, now: []const *@import("sheet.zig").SheetRecord) void {
+/// `previous`: the sheets of the list that the change was in; `now`: those that it
+/// left there, and those that came.
+pub fn adoptedSheetsChanged(owner: *runtime.Instance, previous: []const *@import("sheet.zig").SheetRecord, now: [2][]const *@import("sheet.zig").SheetRecord) void {
     const node = @import("../instance_bridge.zig").getNodeBase(owner) orelse return;
     if (node.node_type != @import("../node_base.zig").NodeBase.DOCUMENT_NODE) return;
     // The teardown hold the walk needs, taken at the first sheet that left
@@ -1730,7 +1732,7 @@ pub fn adoptedSheetsChanged(owner: *runtime.Instance, previous: []const *@import
         // A sheet with no @font-face keeps that answer (GitHub #678: each rule
         // of each sheet that left was asked, 130 instructions).
         if (rules.items.len == 0 or !sheet.mayLoad()) continue;
-        if (std.mem.indexOfScalar(*@import("sheet.zig").SheetRecord, now, sheet) != null) continue;
+        if (for (now) |some| (if (std.mem.indexOfScalar(*@import("sheet.zig").SheetRecord, some, sheet) != null) break true) else false) continue;
         if (hold == null) hold = engine.holdTeardowns(owner.ctx);
         for (rules.items) |rule| disconnectRule(rule);
     }

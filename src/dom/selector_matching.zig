@@ -1297,8 +1297,13 @@ inline fn hasOperand(table: *attribute_values.Table, id: attribute_values.ValueI
 /// `hasOperand`, where `quirks` for a document in quirks mode, whose class
 /// operands and values are compared in lower case (attribute_values
 /// .Table.hasClass): most values are in lower case, and compared as they are.
+///
+/// The mode is asked first: it is one for a whole walk, whose loop is compiled
+/// once for each of the two then, and what a document in no quirks mode goes
+/// through has nothing of the other in it.
 inline fn hasClassOperand(quirks: bool, table: *attribute_values.Table, id: attribute_values.ValueId, operand: attribute_values.ValueId) error{OutOfMemory}!bool {
-    return hasOperand(table, if (!id.isLowercase() and quirks) try table.foldedOf(id) else id, operand);
+    if (quirks) return hasOperand(table, if (id.isLowercase()) id else try table.foldedOf(id), operand);
+    return hasOperand(table, id, operand);
 }
 
 /// One DOM query call's reads of its scope's document, made once (lane
@@ -3319,7 +3324,8 @@ pub const StyleMatcher = struct {
                 if (!@field(self.asked, name)) {
                     const data = matcher.dataOfIn(node) orelse return false;
                     @field(self.asked, name) = true;
-                    @field(self.in_states, name) = matcher.matchesPseudoClass(node, data, kind);
+                    // In line, where the kind is known: the state's own test, and no second copy of every pseudo-class's.
+                    @field(self.in_states, name) = @call(.always_inline, Matcher.matchesPseudoClass, .{ matcher, node, data, kind });
                 }
                 if (!@field(self.in_states, name)) return false;
             }
@@ -5074,7 +5080,10 @@ const Matcher = struct {
     /// focus/hover/active/target moves (Blink's AffectedBy* flags).
     fn matchesPseudoClassRead(self: *const Matcher, node: *NodeBase, data: ElementData, kind: PseudoClassKind) bool {
         if (self.state_reads) |reads| recordPseudoClassRead(reads, node, kind);
-        return self.matchesPseudoClass(node, data, kind);
+        // In line by its word, as `matchesList`: every element that a query or a
+        // rule asks for a pseudo-class comes by. With one caller more it was a
+        // call, and `li:first-child` a tenth dearer (StyleMatcher.askStates).
+        return @call(.always_inline, matchesPseudoClass, .{ self, node, data, kind });
     }
 
     fn matchesPseudoClass(self: *const Matcher, node: *NodeBase, data: ElementData, kind: PseudoClassKind) bool {
@@ -5102,8 +5111,9 @@ const Matcher = struct {
             .NthOfType => |pattern| matchesNth(self.typeIndex(node, data, false), pattern),
             .NthLastOfType => |pattern| matchesNth(self.typeIndex(node, data, true), pattern),
 
-            .Not => |list| !self.matchesList(.{ .node = node }, list),
-            .Is, .Where => |list| self.matchesList(.{ .node = node }, list),
+            // (In line for the same reason: a call was a twentieth of `:is()`.)
+            .Not => |list| !@call(.always_inline, matchesList, .{ self, Subject{ .node = node }, list }),
+            .Is, .Where => |list| @call(.always_inline, matchesList, .{ self, Subject{ .node = node }, list }),
             // An open HasCache (a style update, a reader scope, a query that
             // keeps :has() results) takes its own path, so that the walk
             // alone costs one test here and is the code it was before #622

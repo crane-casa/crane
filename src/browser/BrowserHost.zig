@@ -76,6 +76,8 @@ pub const BrowserHost = struct {
     /// Set by the stop command, on the Browser's thread: the loop stops
     /// after the turn that ran it.
     stop_requested: bool = false,
+    /// The process ends behind the Browser (`endsWithProcess`).
+    leaves: std.atomic.Value(bool) = .init(false),
     /// The Browser crashed (Browser.crashed; GH #418): its thread told the
     /// listeners and ended it, and every command since is dropped
     /// (error.BrowserGone). Written once on the Browser's thread before its
@@ -1399,8 +1401,16 @@ pub const BrowserHost = struct {
         // The Browser's end answers the evaluations still pending
         // (failPendingEvaluations -> EvaluationWaiter.answered), which take
         // themselves off `evaluations`: the list outlives it.
-        b.deinit();
+        if (self.leaves.load(.acquire)) b.leave() else b.deinit();
         self.evaluations.deinit(self.allocator);
+    }
+
+    /// The process ends right behind this host's: its thread leaves the
+    /// Browser (Browser.leave), and takes nothing apart. Any thread, right
+    /// before `endPages` or `stop`, and not sooner: a Browser that crashed
+    /// ends on its thread too, and the process goes on.
+    pub fn endsWithProcess(self: *BrowserHost) void {
+        self.leaves.store(true, .release);
     }
 
     /// Stop the script tab `tab` is running, if it is running one now -

@@ -7,6 +7,8 @@
 //!
 //! What this file pins:
 //! - it engages: a valid name in lowercase is answered at once, on a page of HTML and in a document of XML, and so is one in a namespace;
+//! - its name is looked for once, however many a page makes of it, and it is never another's; its value is written at once until it is an
+//!   element's;
 //! - it asks the heap for nothing once others have ended, and it ends the plain way, with its name and its value;
 //! - it is what DOM says it is: its name for each kind of name, its errors, its value, its element, before it is an element's, while it is
 //!   and after, whoever writes the value; a copy, an import; an attribute that a page keeps is not another's by then;
@@ -89,6 +91,101 @@ test "node650: an attribute whose name asks for more is the generic callback's" 
         errdefer std.debug.print("{s}: {d} binding entries\n", .{ body, entries });
         if (counts) try testing.expect(entries >= 100);
     }
+}
+
+/// How many names of attributes the page's Browser has looked for by their characters.
+fn namesAsked(fixture: *Fixture) !u64 {
+    const scope = (try fixture.realm()).browserScope() orelse return error.NoBrowserScope;
+    return (dom.attribute_names.tableOf(scope) orelse return error.NoNames).asked;
+}
+
+const again_and_again = [_][]const u8{
+    "document.createAttribute('x').name === 'x'",
+    "document.createAttribute('data-id').name === 'data-id'",
+    "document.createAttribute('a:b').prefix === null",
+    "(i % 2 ? xml : document).createAttribute('aria-its-own').name === 'aria-its-own'",
+    "document.createAttributeNS(null, 'viewBox').name === 'viewBox'",
+    "document.createAttributeNS(" ++ xlink ++ ", 'xlink:href').localName === 'href'",
+    "document.createAttributeNS(" ++ xlink ++ ", 'data:id').prefix === 'data'",
+};
+
+test "node650: the name that a page makes attributes of again and again is looked for once" {
+    if (!counts) return error.SkipZigTest;
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk("globalThis.xml = new DOMParser().parseFromString('<a/>', 'text/xml'); document.createAttribute('data-first'); 'ok'");
+    var wrong: usize = 0;
+    inline for (again_and_again) |body| {
+        const before = try namesAsked(&fixture);
+        try fixture.expectOk(comptime loopOf("if (" ++ body ++ ") k++;"));
+        const asked = try namesAsked(&fixture) - before;
+        if (asked > 100 - nearly_all) {
+            std.debug.print("{s}: {d} of 100 looked for the name\n", .{ body, asked });
+            wrong += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 0), wrong);
+}
+
+test "node650: one text names an attribute of its own in each namespace, and never what another name was" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(
+        \\globalThis.same = (a, b, what) => { if (a !== b) throw new Error(`${what}: ${a} is not ${b}`); };
+        \\globalThis.names = ['data-a', 'data-b', 'data-c', 'data-d', 'data-e', 'data-f', 'data-g', 'data-h', 'data-i', 'data-j', 'data-k', 'x-l'];
+        \\(() => {
+        \\  const X = 'http://www.w3.org/1999/xlink', M = 'http://www.w3.org/1998/Math/MathML';
+        \\  const said = (a) => [a.namespaceURI, a.prefix, a.localName, a.name].join();
+        \\  const refused = (make) => { try { return said(make()); } catch (e) { return e.name; } };
+        \\  for (let round = 0; round < 20; round++) {
+        \\    same(said(document.createAttribute('a:b')), ',,a:b,a:b', 'a colon in a local name');
+        \\    same(refused(() => document.createAttributeNS(null, 'a:b')), 'NamespaceError', 'a prefix in no namespace');
+        \\    same(said(document.createAttributeNS(X, 'a:b')), X + ',a,b,a:b', 'a prefix');
+        \\    same(said(document.createAttributeNS(M, 'a:b')), M + ',a,b,a:b', 'a prefix in another namespace');
+        \\    same(said(document.createAttribute('href')), ',,href,href', 'a known name');
+        \\    same(said(document.createAttributeNS(X, 'href')), X + ',,href,href', 'a known name in a namespace');
+        \\    same(said(document.createAttributeNS(null, 'href')), ',,href,href', 'and in none');
+        \\    same(said(document.createAttributeNS('urn:its-own', 'href')), 'urn:its-own,,href,href', 'and in one of the page\'s own');
+        \\  }
+        \\})(); 'ok'
+    );
+    // Names come and go, more than the Browser keeps of those that nothing names: the number that one had is another's then.
+    for (0..12) |round| {
+        const source = try std.fmt.allocPrint(testing.allocator, "for (let i = 0; i < 60; i++) {{ const name = names[(i * 5 + {d}) % (i % 2 ? 12 : 5)]; same(document.createAttribute(name).name, name, 'a name'); }} 'ok'", .{round});
+        defer testing.allocator.free(source);
+        try fixture.expectOk(source);
+        try fixture.collect();
+        try loop_settle.settle(fixture.browser);
+    }
+}
+
+test "node650: the value of an attribute that is no element's is written at once" {
+    if (!counts) return error.SkipZigTest;
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk("globalThis.own = document.createAttribute('title'); own.value = 'first'; 'ok'");
+    var wrong: usize = 0;
+    inline for (.{ "own.value = 'x'; if (own.value === 'x') k++;", "own.value = ''; if (own.value === '') k++;", "own.value = 'value ' + i; if (own.value === 'value ' + i) k++;", "if (Object.assign(document.createAttribute('lang'), { value: 'en' }).value === 'en') k++;" }) |body| {
+        const entries = try fixture.bindingEntries();
+        try fixture.expectOk(comptime loopOf(body));
+        const entered = try fixture.bindingEntries() - entries;
+        if (entered > 100 - nearly_all) {
+            std.debug.print("{s}: {d} of 100 took the generic way\n", .{ body, entered });
+            wrong += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 0), wrong);
+    // An element's goes to the element, and who asked is told.
+    try fixture.expectOk(
+        \\(() => {
+        \\  const e = document.createElement('p'), told = []; customElements.define('n-told', class extends HTMLElement { static observedAttributes = ['title']; attributeChangedCallback(...all) { told.push(all.slice(0, 3).join()); } });
+        \\  const mine = document.createElement('n-told'), observer = new MutationObserver(() => {}); observer.observe(e, { attributes: true, attributeOldValue: true });
+        \\  own.value = 'before'; e.setAttributeNode(own); own.value = 'its';
+        \\  const theirs = document.createAttribute('title'); theirs.value = 'one'; mine.setAttributeNode(theirs); theirs.value = 'two'; mine.removeAttributeNode(theirs); theirs.value = 'three';
+        \\  const said = [e.title, own.value, observer.takeRecords().map((r) => r.oldValue).join(), told.join(';'), theirs.value, mine.hasAttribute('title')].join('|');
+        \\  return said === 'its|its|,before|title,,one;title,one,two;title,two,|three|false' ? 'ok' : said;
+        \\})()
+    );
 }
 
 fn storageIsUsedAgain() !void {

@@ -64,6 +64,8 @@ pub const Config = struct {
     /// The diagnosis run: no exclusion filter (the list is still checked).
     no_exclusions: bool = false,
     parallel: u32 = 2,
+    /// How many suites run at once, each with cranes and a server of its own.
+    suites_at_once: u32 = 1,
     stop_file: ?[]const u8 = null,
     /// The environment a project's own server starts from (the tool's).
     environ: ?*const std.process.Environ.Map = null,
@@ -105,7 +107,8 @@ const Shared = struct {
     /// started by the page itself.
     per_page: ?PerPage = null,
     journal_file: Io.File,
-    mutex: Io.Mutex = .init,
+    /// Over the journal and the totals, which all suites of a run share.
+    mutex: *Io.Mutex,
     next: std.atomic.Value(usize) = .init(0),
     pages: []const manifest.Page,
     totals: *Totals,
@@ -126,12 +129,43 @@ pub fn run(gpa: Allocator, io: Io, config: Config) !Totals {
     defer journal_file.close(io);
 
     var totals: Totals = .{};
-    for (config.suites) |suite| {
-        if (totals.stopped) break;
-        try runSuite(gpa, io, &config, suite, journal_file, &totals);
-    }
+    var suites: Suites = .{ .gpa = gpa, .io = io, .config = &config, .journal_file = journal_file, .totals = &totals };
+    var threads: [16]std.Thread = undefined;
+    const n = @max(1, @min(config.suites_at_once, config.suites.len, threads.len));
+    for (threads[0..n]) |*t| t.* = try std.Thread.spawn(.{}, Suites.work, .{&suites});
+    for (threads[0..n]) |t| t.join();
+    if (suites.failed) |err| return err;
     return totals;
 }
+
+/// The suites of a run, which its threads take one after the other.
+const Suites = struct {
+    gpa: Allocator,
+    io: Io,
+    config: *const Config,
+    journal_file: Io.File,
+    totals: *Totals,
+    mutex: Io.Mutex = .init,
+    next: std.atomic.Value(usize) = .init(0),
+    failed: ?anyerror = null,
+
+    fn work(self: *Suites) void {
+        while (true) {
+            const i = self.next.fetchAdd(1, .acq_rel);
+            if (i >= self.config.suites.len) return;
+            {
+                self.mutex.lockUncancelable(self.io);
+                defer self.mutex.unlock(self.io);
+                if (self.totals.stopped or self.failed != null) return;
+            }
+            runSuite(self, self.config.suites[i]) catch |err| {
+                self.mutex.lockUncancelable(self.io);
+                defer self.mutex.unlock(self.io);
+                if (self.failed == null) self.failed = err;
+            };
+        }
+    }
+};
 
 fn stopRequested(io: Io, config: *const Config) bool {
     const f = config.stop_file orelse return false;
@@ -139,7 +173,10 @@ fn stopRequested(io: Io, config: *const Config) bool {
     return true;
 }
 
-fn runSuite(gpa: Allocator, io: Io, config: *const Config, suite: manifest.Suite, journal_file: Io.File, totals: *Totals) !void {
+fn runSuite(suites: *Suites, suite: manifest.Suite) !void {
+    const gpa = suites.gpa;
+    const io = suites.io;
+    const config = suites.config;
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -249,9 +286,10 @@ fn runSuite(gpa: Allocator, io: Io, config: *const Config, suite: manifest.Suite
         .port = port,
         .server = server_info,
         .per_page = per_page,
-        .journal_file = journal_file,
+        .journal_file = suites.journal_file,
+        .mutex = &suites.mutex,
         .pages = pages.items,
-        .totals = totals,
+        .totals = suites.totals,
     };
     const n_workers = @max(1, @min(config.parallel, @as(u32, @intCast(pages.items.len))));
     var threads: [16]std.Thread = undefined;

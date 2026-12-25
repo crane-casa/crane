@@ -53,6 +53,7 @@ const html_core = @import("html_core");
 const range_boundaries = @import("dom").range_boundaries;
 const names = @import("dom").names;
 const attr_nodes = @import("dom").attr_nodes;
+const attribute_names = @import("dom").attribute_names;
 const traversal = @import("dom").traversal;
 const live_collections = @import("dom").live_collections;
 const OriginRecord = @import("dom").origin_record.OriginRecord;
@@ -1438,6 +1439,7 @@ pub fn get_cookie(instance: *runtime.Instance) anyerror!runtime.USVString {
         // Lax or Default one). Chrome: net/cookies/cookie_util.cc
         // ComputeSameSiteContextForScriptGet (GH #464).
         .same_site = if (target.same_site) .strict_or_less else .none,
+        .partition_key = target.partition,
         // A Profile's jar: the copies in this Browser's cache of its heap,
         // lock-free here (GH #413).
         .memory = @import("dom").browser_state.profileMemoryOf(instance.ctx),
@@ -1456,6 +1458,10 @@ const CookieTarget = struct {
     url: []const u8,
     parts: @import("cookiestore").RequestUrl,
     same_site: bool,
+    /// Its partition (CHIPS 2.2: "the site (...) of the top-document of the
+    /// document associated with the non-HTTP API"), with `url`'s lifetime:
+    /// the window has the site.
+    partition: ?@import("cookiestore").PartitionKey,
     allocator: std.mem.Allocator,
 
     fn deinit(self: *CookieTarget) void {
@@ -1499,7 +1505,7 @@ fn cookieTarget(document: *runtime.Instance) !?CookieTarget {
         return null;
     };
     const same_site = try siteForCookiesIsSameSite(window);
-    return .{ .jar = jar, .url = url, .parts = parts, .same_site = same_site, .allocator = allocator };
+    return .{ .jar = jar, .url = url, .parts = parts, .same_site = same_site, .partition = try @import("dom").global_settings.cookiePartitionOf(window), .allocator = allocator };
 }
 
 /// RFC 6265bis 5.2.1, as its "non-HTTP" API steps use it (5.7 step 18.1,
@@ -2298,6 +2304,7 @@ pub fn set_cookie(instance: *runtime.Instance, value: runtime.USVString) anyerro
         // ComputeSameSiteContextForScriptSet, with Lax-by-default) - GH #464,
         // [ruling ck464-1].
         .same_site_strict_or_lax_allowed = target.same_site,
+        .partition = target.partition,
         // Its source scheme and port: the document's URL, as a script's
         // cookie records them (cookiestore.CookieSource `script`).
         .source = target.parts.source(.script),
@@ -3633,19 +3640,38 @@ pub fn call_createAttribute(instance: *runtime.Instance, localName: runtime.DOMS
 /// leaves as it is, which is step 2's answer in a document of either kind. Any other is the generic callback's.
 pub fn direct_createAttribute(document: *const NodeBase, localName: *@import("dom").CallText) error{AskGeneric}!*NodeBase {
     if (!localName.isPlainAttributeName()) return error.AskGeneric;
-    return newAttribute(document, null, null, localName.bytes()) catch error.AskGeneric;
+    const scope = runtime.BrowserScope.ofInstance(document.instance());
+    const name = attribute_names.ofCall(scope, localName, .whole) orelse
+        (nameOfCall(document, scope, localName, .whole, null, null, localName.bytes()) catch return error.AskGeneric);
+    return attributeNamed(document, name);
 }
 
 /// `createAttributeNS`, of null or one of the namespaces that a name is written in, and a valid name.
 pub fn direct_createAttributeNS(document: *const NodeBase, namespace: @import("dom").element_name.Namespace, qualifiedName: *@import("dom").CallText) error{AskGeneric}!*NodeBase {
-    const extracted = names.validateAndExtract(namespace.uri(), qualifiedName.bytes(), .attribute) catch return error.AskGeneric;
-    return newAttribute(document, extracted.namespace, extracted.prefix, extracted.local_name) catch error.AskGeneric;
+    const scope = runtime.BrowserScope.ofInstance(document.instance());
+    const name = attribute_names.ofCall(scope, qualifiedName, .in(namespace)) orelse found: {
+        const extracted = names.validateAndExtract(namespace.uri(), qualifiedName.bytes(), .attribute) catch return error.AskGeneric;
+        break :found nameOfCall(document, scope, qualifiedName, .in(namespace), extracted.namespace, extracted.prefix, extracted.local_name) catch return error.AskGeneric;
+    };
+    return attributeNamed(document, name);
+}
+
+/// The name that `text`, of a call on `document`, is, a counted reference: found by its characters, and the next call with it knows.
+noinline fn nameOfCall(document: *const NodeBase, scope: *runtime.BrowserScope, text: *@import("dom").CallText, read_as: attribute_names.ReadAs, namespace: ?[]const u8, prefix: ?[]const u8, local_name: []const u8) !attribute_names.NameId {
+    const id = try attribute_names.intern(scope, namespace, prefix, local_name);
+    attribute_names.keepAtCall(document.instance().ctx, scope, text, read_as, id);
+    return id;
+}
+
+/// DOM: "a new attribute" of this name, whose reference it takes, and whose node document is `document`.
+inline fn attributeNamed(document: *const NodeBase, name: attribute_names.NameId) error{AskGeneric}!*NodeBase {
+    return attr_nodes.make(@constCast(document), document.instance().ctx, name) catch error.AskGeneric;
 }
 
 /// DOM: "a new attribute" with this namespace, this namespace prefix and this local name, whose node document is `document`.
 fn newAttribute(document: *const NodeBase, namespace: ?[]const u8, prefix: ?[]const u8, local_name: []const u8) !*NodeBase {
     const instance = document.instance();
-    const name = try @import("dom").attribute_names.intern(runtime.BrowserScope.ofInstance(instance), namespace, prefix, local_name);
+    const name = try attribute_names.intern(runtime.BrowserScope.ofInstance(instance), namespace, prefix, local_name);
     return attr_nodes.make(@constCast(document), instance.ctx, name);
 }
 
@@ -5013,6 +5039,8 @@ fn fireDOMContentLoaded(document: *runtime.Instance) void {
     // A navigation that replaced the document before its parser stopped
     // leaves nothing to fire.
     if (!isShownByItsWindow(document)) return;
+    // A task of its own in the standard (Long Tasks; so are the two below).
+    @import("dom").long_tasks.another(document);
     engine.runInRealm(document.ctx, domContentLoadedSteps, document) catch |err| {
         log.debug("DOMContentLoaded not fired: {}", .{err});
     };
@@ -6460,6 +6488,7 @@ fn completeLoading(document: *runtime.Instance) void {
         return;
     };
     traceLoadDelay(document, "load (step 9)");
+    @import("dom").long_tasks.another(document);
     // Step 9.1: "Update the current document readiness to "complete"."
     updateReadiness(document, ._complete_);
     // Steps 9.2-9.3: no browsing context, nothing more.
@@ -6517,7 +6546,11 @@ fn completeLoading(document: *runtime.Instance) void {
     const container = @import("dom").navigable_container.of(window);
     const was_showing = internal.page_showing;
     internal.page_showing = true;
-    if (container) |element| runContainerLoadEventSteps(element);
+    if (container) |element| {
+        @import("dom").long_tasks.another(document);
+        runContainerLoadEventSteps(element);
+        @import("dom").long_tasks.another(document);
+    }
     // Step 9.11: pageshow, persisted false - unless the document was showing
     // already, or the container's listeners left it not fully active (they
     // removed the frame: its document is destroyed, and had its pagehide).

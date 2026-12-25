@@ -391,7 +391,7 @@ fn header(session: *PageSession, sheet: *Sheet, document: ?*runtime.Instance) !C
         .disabled = record.disabled,
         .hasSourceURL = if (source_url_comment != null) true else null,
         .isInline = is_inline and !starts_at_zero,
-        .isMutable = record.constructed or sheet.record.contents_version != 1,
+        .isMutable = record.constructed or record.written,
         .isConstructed = record.constructed,
         .startLine = @floatFromInt(start_line),
         .startColumn = @floatFromInt(start_column),

@@ -68,13 +68,13 @@ test "hc1 Browser: Clear-Site-Data cache removes the exact origin's responses, i
     // What HTTP-network fetch calls for a `Clear-Site-Data: "cache"` response
     // of https://a.test (fetch.algorithms.clear_site_data).
     const clearer = network.site_data.?;
-    clearer.clear(clearer.context, "https://a.test", .{ .cache = true });
+    clearer.clear(clearer.context, .{ .origin = "https://a.test", .partition = .initBorrowed("https://a.test") }, .{ .cache = true });
     try testing.expect(cache.lookup("https://top.test", "https://a.test/x", true) == null);
     try testing.expect(cache.lookup("https://other.test", "https://a.test/y", true) == null);
     cache.lookup("https://top.test", "http://a.test/x", true).?.release();
     cache.lookup("https://top.test", "https://a.test:8443/x", true).?.release();
     cache.lookup("https://top.test", "https://sub.a.test/x", true).?.release();
     // Another type leaves the cache alone.
-    clearer.clear(clearer.context, "http://a.test", .{ .storage = true });
+    clearer.clear(clearer.context, .{ .origin = "http://a.test", .partition = .initBorrowed("http://a.test") }, .{ .storage = true });
     cache.lookup("https://top.test", "http://a.test/x", true).?.release();
 }

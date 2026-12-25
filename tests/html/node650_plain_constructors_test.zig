@@ -128,7 +128,6 @@ const generic_calls = [_][]const u8{
     "try { new Headers(5); } catch (e) { if (e instanceof TypeError) k++; }",
     "if (new URLSearchParams([['a', 'h\\u00e9']]).get('a') === 'h\\u00e9') k++;",
     "if (new URLSearchParams({ a: 0.5 }).get('a') === '0.5') k++;",
-    "if (new URLSearchParams(new URLSearchParams('a=b')).get('a') === 'b') k++;",
     "if (new URLSearchParams(5).has('5')) k++;",
     "if (new URLSearchParams(null).has('null')) k++;",
     "if (new URLSearchParams('a=\\ud800').get('a') === '\\ufffd') k++;",

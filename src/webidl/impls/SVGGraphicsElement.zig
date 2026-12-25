@@ -56,8 +56,7 @@ pub fn call_getCTM(instance: *runtime.Instance) anyerror!?*runtime.Instance {
 /// the identity, and a page inverts what it gets with no question asked.
 fn matrixOf(instance: *runtime.Instance, comptime scope: @EnumLiteral()) !?*runtime.Instance {
     var matrix: dom.svg_geometry.Matrix = .identity;
-    if (try html.layout_reads.drawingOf(instance, instance.ctx.allocator)) |inside| {
-        var found = inside;
+    if (try html.layout_reads.drawingOf(instance, instance.ctx.allocator)) |found| {
         defer found.deinit();
         matrix = try found.drawing.matrixOf(found.node, scope);
     }
@@ -79,8 +78,7 @@ pub fn call_getBBox(instance: *runtime.Instance, options: webidl.Opt(dictionarie
         .clipped = given.clipped orelse defaults.clipped,
     };
     var box: dom.svg_geometry.Rect = .{};
-    if (try html.layout_reads.drawingOf(instance, instance.ctx.allocator)) |inside| {
-        var found = inside;
+    if (try html.layout_reads.drawingOf(instance, instance.ctx.allocator)) |found| {
         defer found.deinit();
         box = (try found.drawing.boxOf(found.node, parts)) orelse box;
     }

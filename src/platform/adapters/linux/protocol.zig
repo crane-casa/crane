@@ -258,6 +258,7 @@ pub const protocol = struct {
     pub const initializeBeforeThreadCreation = posix.initializeBeforeThreadCreation;
     pub const initializePlatform = posix.initializePlatform;
     pub const deinitializePlatform = posix.deinitializePlatform;
+    pub const endProcess = posix.endProcess;
     pub const defaultDataDirectory = posix.defaultDataDirectory;
     pub const defaultLogDirectory = posix.defaultLogDirectory;
     pub const defaultConfigDirectory = posix.defaultConfigDirectory;
