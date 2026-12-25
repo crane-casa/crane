@@ -1595,10 +1595,13 @@ fn buildOnMac(m: *MacWork) !usize {
         c.log.line("{s}: FAILED on {s}: {t}", .{ t.name, c.mac_host, err });
         failed += 1;
     };
-    // The macOS host keeps no assets: they live on linux-1 (and GitHub). What
-    // this leaves there, the next run takes away before it begins.
+    if (failed != 0 or !term.success()) return @max(failed, 1);
+    // The macOS host keeps no assets: they live on linux-1 (and GitHub). Of a
+    // part that failed everything stays, for whoever reads why - a smoke's
+    // output, a trace that the log names - and the next run takes it away
+    // before it begins.
     c.exec(null, &.{ "ssh", "-o", "BatchMode=yes", c.mac_host, try remote_shell.bashCommand(a, "rm -f \"$HOME/crane-release-assets/dist/\"crane-* \"$HOME/crane-release-assets/dist/\"libcrane-*") }) catch {};
-    return if (term.success()) failed else @max(failed, 1);
+    return 0;
 }
 
 /// What the macOS host writes: the tool's lines have their time and their
