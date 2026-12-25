@@ -79,7 +79,7 @@ fn waitFor(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Res
 /// One round of the race: whether any frame has an element whose
 /// accessible name is one of `texts` (the ignored ones and text-only roles
 /// aside) or whose text contains one.
-fn textOnPage(ctx: *Context, page: *Page, texts: []const std.json.Value) !bool {
+pub fn textOnPage(ctx: *Context, page: *Page, texts: []const std.json.Value) !bool {
     for (try elements.frames(ctx, page)) |frame| {
         const world = (try utilityWorld(ctx, page, frame.id)) orelse continue;
         for (texts) |text| {
@@ -102,9 +102,12 @@ const Utility = struct {
 fn utilityWorld(ctx: *Context, page: *Page, frame_id: []const u8) !?Utility {
     if (page.contextOf(frame_id, .utility) == null) {
         const params = try std.fmt.allocPrint(ctx.arena, "{{\"frameId\":{f},\"worldName\":\"{s}\",\"grantUniveralAccess\":true}}", .{ std.json.fmt(frame_id, .{}), session_mod.utility_world_name });
-        var r = ctx.session.client.call("Page.createIsolatedWorld", params, page.session_id, session_mod.command_timeout_ms) catch |err| switch (err) {
+        var r = ctx.session.client.call("Page.createIsolatedWorld", params, page.session_id, ctx.look_timeout_ms) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            else => return null,
+            else => {
+                if (err == error.Timeout) ctx.unanswered = true;
+                return null;
+            },
         };
         defer r.deinit();
         const result = r.result() orelse return null;
@@ -137,9 +140,12 @@ fn utilityWorld(ctx: *Context, page: *Page, frame_id: []const u8) !?Utility {
 /// result's remote object id (in `ctx.arena`), or null.
 fn objectIn(ctx: *Context, page: *Page, id: i64, expression: []const u8) !?[]const u8 {
     const params = try std.fmt.allocPrint(ctx.arena, "{{\"expression\":{f},\"contextId\":{d},\"returnByValue\":false,\"awaitPromise\":true}}", .{ std.json.fmt(expression, .{}), id });
-    var r = ctx.session.client.call("Runtime.evaluate", params, page.session_id, session_mod.command_timeout_ms) catch |err| switch (err) {
+    var r = ctx.session.client.call("Runtime.evaluate", params, page.session_id, ctx.look_timeout_ms) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return null,
+        else => {
+            if (err == error.Timeout) ctx.unanswered = true;
+            return null;
+        },
     };
     defer r.deinit();
     const result = r.result() orelse return null;
@@ -149,6 +155,29 @@ fn objectIn(ctx: *Context, page: *Page, id: i64, expression: []const u8) !?[]con
     const object_id = str(remote.object.get("objectId"));
     if (object_id.len == 0) return null;
     return try ctx.arena.dupe(u8, object_id);
+}
+
+/// Whether `selector` matches an element in any of the page's frames. Null: it is no selector.
+pub fn elementOnPage(ctx: *Context, page: *Page, selector: []const u8) !?bool {
+    for (try elements.frames(ctx, page)) |frame| {
+        const world = (try utilityWorld(ctx, page, frame.id)) orelse continue;
+        const params = try std.fmt.allocPrint(ctx.arena, "{{\"functionDeclaration\":\"function (s) {{ return this.querySelector(s) !== null; }}\",\"objectId\":{f},\"arguments\":[{{\"value\":{f}}}],\"returnByValue\":true}}", .{ std.json.fmt(world.document, .{}), std.json.fmt(selector, .{}) });
+        var r = ctx.session.client.call("Runtime.callFunctionOn", params, page.session_id, ctx.look_timeout_ms) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                if (err == error.Timeout) ctx.unanswered = true;
+                continue;
+            },
+        };
+        defer r.deinit();
+        const result = r.result() orelse continue;
+        // The one thing that throws: a SyntaxError.
+        if (result.object.get("exceptionDetails") != null) return null;
+        const remote = result.object.get("result") orelse continue;
+        const value = if (remote == .object) remote.object.get("value") orelse continue else continue;
+        if (value == .bool and value.bool) return true;
+    }
+    return false;
 }
 
 /// The `aria/<text>` locator's query (ARIAQueryHandler.queryOne over
@@ -163,9 +192,12 @@ fn ariaMatch(ctx: *Context, page: *Page, document: []const u8, text: []const u8)
     if (selector.name) |name| try params.writer.print(",\"accessibleName\":{f}", .{std.json.fmt(name, .{})});
     if (selector.role) |role| try params.writer.print(",\"role\":{f}", .{std.json.fmt(role, .{})});
     try params.writer.writeAll("}");
-    var r = ctx.session.client.call("Accessibility.queryAXTree", params.written(), page.session_id, session_mod.command_timeout_ms) catch |err| switch (err) {
+    var r = ctx.session.client.call("Accessibility.queryAXTree", params.written(), page.session_id, ctx.look_timeout_ms) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return false,
+        else => {
+            if (err == error.Timeout) ctx.unanswered = true;
+            return false;
+        },
     };
     defer r.deinit();
     const result = r.result() orelse return false;
@@ -186,9 +218,12 @@ fn ariaMatch(ctx: *Context, page: *Page, document: []const u8, text: []const u8)
 /// from the document, in the utility world.
 fn textMatch(ctx: *Context, page: *Page, util: []const u8, text: []const u8) !bool {
     const params = try std.fmt.allocPrint(ctx.arena, "{{\"functionDeclaration\":{f},\"objectId\":{f},\"arguments\":[{{\"value\":{f}}}],\"returnByValue\":true,\"awaitPromise\":true}}", .{ std.json.fmt(query.text_query_call, .{}), std.json.fmt(util, .{}), std.json.fmt(text, .{}) });
-    var r = ctx.session.client.call("Runtime.callFunctionOn", params, page.session_id, session_mod.command_timeout_ms) catch |err| switch (err) {
+    var r = ctx.session.client.call("Runtime.callFunctionOn", params, page.session_id, ctx.look_timeout_ms) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return false,
+        else => {
+            if (err == error.Timeout) ctx.unanswered = true;
+            return false;
+        },
     };
     defer r.deinit();
     const result = r.result() orelse return false;

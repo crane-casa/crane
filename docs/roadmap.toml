@@ -955,30 +955,32 @@ progress = [
 
 [[infra]]
 id = "mcp-push"
-title = "MCP server-initiated push notifications and event subscriptions (0.2)"
+title = "MCP server-initiated push notifications and event subscriptions (0.2, GH #1494)"
 why = """The user, 2026-11-27 4:07 AM ET ("add this to 0.2"): allow Crane's built-in MCP server to push \
 unsolicited updates (service responses, incoming WebSocket/SSE/fetch events, console/page updates, or \
 periodic updates) to connected clients without waiting for a tool call, plus a blocking wait/watch tool \
 for LLM hosts that do not wake turns on MCP notifications. The transport plumbing already exists in \
 src/devtools/mcp/http.zig (HttpSession.sse_queue + sse_wake on GET /mcp SSE streams) and \
 src/devtools/mcp/server.zig (full-duplex stdio)."""
-done_when = """Crane's MCP server advertises resources (subscribe: true) and logging capabilities, \
-pushes notifications/resources/updated and notifications/message over both stdio and Streamable HTTP \
-GET /mcp SSE streams when subscribed browser events or periodic updates fire, and offers a blocking \
-wait/watch tool for clients whose agent loop does not wake on unsolicited notifications; covered by \
-unit and integration tests over both transports."""
-progress = []
+done_when = """Crane's MCP server advertises resources with subscribe: true, and pushes \
+notifications/resources/updated over both stdio and Streamable HTTP when a page's console, requests or \
+document change, for clients of every version that it speaks; and it offers a blocking wait tool for clients \
+whose agent loop does not wake on unsolicited notifications; covered by tests over both transports."""
+progress = [
+  "wait_for_event (GH #1494): one call waits for the first of several things on a page and tells which; what the page did since the last tool that acted on it counts; other clients, and over stdio the same one, are served meanwhile",
+  "crane://pages and each page's console, requests and document are resources to read and to subscribe to: resources/subscribe up to 2025-11-25, subscriptions/listen of 2026-07-28, at most one word a second for each; docs/mcp.md \"Being told of a change\"",
+]
 
   [[infra.items]]
-  name = "Design: resource URIs, subscription lifecycle, logging notifications, and client-compat wait/watch tool"
-  status = "todo"
+  name = "A tool that waits for the first of several named events"
+  status = "done"
 
   [[infra.items]]
-  name = "Wire resources/subscribe + notifications/resources/updated and notifications/message onto stdio and HttpSession.sse_queue"
-  status = "todo"
+  name = "Resources for the pages, their consoles, requests and documents, with subscriptions over stdio and Streamable HTTP"
+  status = "done"
 
   [[infra.items]]
-  name = "End-to-end tests over both stdio and Streamable HTTP GET /mcp SSE"
+  name = "0.3 (GH #722): the logging capability with notifications/message, progress of a long call, a call that is cancelled"
   status = "todo"
 
 [[infra]]

@@ -1,5 +1,5 @@
 {
-  "_source": "Crane's own MCP tools (GitHub #465): additions to chrome-devtools-mcp's set, which has no tool that returns a page's content as Markdown, lists its links or lists what it downloads. Category 'content', on by default (--no-category-content turns it off). Crane's own text, MIT, as the rest of Crane.",
+  "_source": "Crane's own MCP tools (GitHub #465): additions to chrome-devtools-mcp's set, which has no tool that returns a page's content as Markdown, lists its links, lists what it downloads or waits for the first of several events (GitHub #1494). Categories 'content' and, for the last, 'navigation', on by default (--no-category-content, --no-category-navigation turn them off). Crane's own text, MIT, as the rest of Crane.",
   "tools": [
     {
       "name": "get_page_markdown",
@@ -222,6 +222,146 @@
       },
       "annotations": {
         "category": "content",
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "wait_for_event",
+      "description": "Wait for the first of several things to happen on a page, and tell which: a console message, a request that is done or has failed, a message on a WebSocket or an event stream, a text or an element that appears or goes away, a navigation, a dialog, a finished download, or a page that this one opened. Use it instead of asking the other tools again and again. What the page has done since the last tool that acted on it (a click, a script, a navigation) counts too, so nothing is missed between that and this call; a second call goes on after the event that the first one told. If nothing comes within the timeout, the answer says so and what else there was: call it again to keep waiting.",
+      "inputSchema": {
+        "type": "object",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "pageId": {
+            "type": "number",
+            "description": "Targets a specific page by ID."
+          },
+          "events": {
+            "type": "array",
+            "minItems": 1,
+            "description": "What to wait for, 20 at most. The first one that happens ends the wait.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "console",
+                    "request",
+                    "websocket",
+                    "eventsource",
+                    "text",
+                    "textGone",
+                    "element",
+                    "elementGone",
+                    "navigation",
+                    "dialog",
+                    "download",
+                    "page"
+                  ],
+                  "description": "\"console\": a message or an uncaught error. \"request\": a request that has its whole answer or has failed. \"websocket\", \"eventsource\": a message that came in. \"text\", \"textGone\": a text that the page has, or has no more. \"element\", \"elementGone\": the same for a CSS selector. \"navigation\": the page went to another URL. \"dialog\": alert, confirm, prompt or beforeunload. \"download\": a download that ended. \"page\": a page that this one opened."
+                },
+                "text": {
+                  "type": "string",
+                  "description": "For console, websocket and eventsource: only a message that contains this text. For text and textGone: the text to look for. Case-sensitive."
+                },
+                "url": {
+                  "type": "string",
+                  "description": "For request, websocket, eventsource, navigation, download and page: only where the URL contains this text."
+                },
+                "selector": {
+                  "type": "string",
+                  "description": "For element and elementGone: the CSS selector."
+                },
+                "level": {
+                  "type": "string",
+                  "enum": [
+                    "log",
+                    "debug",
+                    "info",
+                    "error",
+                    "warn",
+                    "verbose",
+                    "assert"
+                  ],
+                  "description": "For console: only messages of this level."
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "timeout": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "Maximum wait time in milliseconds: 30000 when omitted or 0, 300000 at most."
+          }
+        },
+        "required": [
+          "pageId",
+          "events"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "index": {
+                "type": "integer"
+              },
+              "type": {
+                "type": "string"
+              },
+              "msgid": {
+                "type": "integer"
+              },
+              "reqid": {
+                "type": "integer"
+              },
+              "pageId": {
+                "type": "integer"
+              },
+              "url": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "level": {
+                "type": "string"
+              },
+              "method": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "index",
+              "type"
+            ]
+          },
+          "waitedMs": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "event",
+          "waitedMs"
+        ]
+      },
+      "annotations": {
+        "category": "navigation",
         "readOnlyHint": true
       }
     }

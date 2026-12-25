@@ -110,6 +110,58 @@ bearer_token_env_var = "CRANE_MCP_TOKEN"
 - **`get_page_markdown`:** the selected page, or `pageId`'s, as Markdown, read from the live DOM at the moment of the call - the same Markdown `--html-dump=markdown` prints for the page and mode ([the CLI](cli.md#the-markdown)). `mode` is `content` (default: the main content, as `--html-markdown-mode=fit`) or `full` (everything a reader sees, as `raw`); `uid` (from `take_snapshot`) or `selector` scope it to one element; `maxBytes` (default 100000) cuts it with a `[truncated]` line; `includeFrames` adds the page's iframes' documents. Its result carries `structuredContent` with `url`, `title`, `bytes`, `truncated` and `mode`.
 - **`list_page_links`:** every link of the page, navigation and footers included, as the same JSON lines `--html-dump=links` prints, with the page's signals and the links as `structuredContent`; it takes `includeFrames` and `maxBytes` too.
 
+## Waiting for what a page does
+
+**`wait_for_event`**, a Crane addition, waits for the first of several things on a page and tells which. An agent that sends a message in a chat, or starts a job, calls it once and need not ask for the answer again and again:
+
+```json
+{ "pageId": 1, "timeout": 60000, "events": [
+  { "type": "request", "url": "/api/answer" },
+  { "type": "websocket", "text": "\"done\"" },
+  { "type": "console", "level": "error" } ] }
+```
+
+```
+events[0] (request) came after 2140 ms:
+reqid=12 GET https://app.example/api/answer [200]
+```
+
+| `type` | what ends the wait | narrowed by |
+|---|---|---|
+| `console` | a message in the console, or an uncaught error | `text`, `level` |
+| `request` | a request that has its whole answer, or has failed | `url` |
+| `websocket`, `eventsource` | a message that came in | `url`, `text` |
+| `text`, `textGone` | a text that the page has, or has no more | `text` |
+| `element`, `elementGone` | the same for a CSS selector, in the page or in a frame of it | `selector` |
+| `navigation` | the page went to another URL | `url` |
+| `dialog` | an alert, a confirm, a prompt or a beforeunload dialog | |
+| `download` | a download that ended ([below](#what-a-page-downloads)) | `url` |
+| `page` | a page that this one opened | `url` |
+
+- **What has already happened counts**, from the start of the last tool that acted on the page (a click, a script, a navigation): nothing is missed between that and the wait, and the answer then says `had already come`. The next wait goes on after the event that this one told. Of a page that does more than 1,000 things in between, the newest count.
+- **Nothing in time is no error:** the answer says so, and what the page did meanwhile. Call the tool again to keep waiting. `timeout` is 30 seconds when you leave it out, and 5 minutes at most.
+- **Others are served meanwhile**, and so is the same client: over stdio up to eight waits at a time. `notifications/cancelled` ends a wait. Over HTTP a wait answers as an event stream with a word every 15 seconds, so one whose client has gone ends too.
+
+## Being told of a change
+
+What a page has to say is there as resources too, beside the tools, for a client that can subscribe:
+
+| resource | what it has |
+|---|---|
+| `crane://pages` | the open pages |
+| `crane://pages/{pageId}/console` | the console, as `list_console_messages` has it |
+| `crane://pages/{pageId}/network` | the requests, as `list_network_requests` has them |
+| `crane://pages/{pageId}/document` | the content as Markdown, as `get_page_markdown` has it |
+
+`?after=<id>` behind the console's and the requests' leaves out what you have read (`msgid`, `reqid`).
+
+A client that subscribes gets `notifications/resources/updated` when a read would give something else: by `resources/subscribe`, over stdio or on the stream of the session's `GET /mcp`, or in the version 2026-07-28 by `subscriptions/listen`, over either transport. Whether the agent then starts to work is its host's decision; one that does not has [`wait_for_event`](#waiting-for-what-a-page-does).
+
+- **An update comes at most once a second for each resource**, and the last change is always told. The document's comes when its Markdown is another one, and not for each class that a script sets.
+- **Nothing piles up for a client that does not read.** What waits for it is one word for each resource, 100 at most; an HTTP connection on which a write does not go on for 30 seconds is closed.
+- **A page's resources go with the page.** A client that has asked for the list then hears `notifications/resources/list_changed`.
+- A category that is switched off (`--no-category-debugging`, `-network`, `-content`) takes its resource with it, and `--slim` has none.
+
 ## What a page downloads
 
 A page may download at any moment: a click on a link to an archive, a button that makes a report, a script of its own. Crane saves it without asking, and the next tool's answer says so in a line of its own:

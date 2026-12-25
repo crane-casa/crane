@@ -84,6 +84,8 @@ const DevtoolsCallback = @import("../server.zig").Callback;
 const protocol = @import("protocol.zig");
 const server_mod = @import("server.zig");
 const McpServer = server_mod.McpServer;
+const feed_mod = @import("feed.zig");
+const Watcher = @import("watcher.zig").Watcher;
 const TickClock = @import("tick_clock.zig").TickClock;
 
 const log = std.log.scoped(.mcp_http);
@@ -344,6 +346,8 @@ const HttpSession = struct {
     last_used_ms: i64,
     /// Server messages for the GET stream, oldest first.
     sse_queue: std.ArrayList([]u8) = .empty,
+    /// What it has subscribed to: the GET stream tells of it.
+    subscriber: feed_mod.Subscriber,
     /// The next SSE event id ("globally unique across all streams within
     /// that session"; 1 primes the GET stream).
     next_event_id: u64 = 2,
@@ -380,11 +384,15 @@ const HttpSession = struct {
                 .roots = mcp_server.protocol.roots,
             },
             .last_used_ms = now_ms,
+            .subscriber = .{ .allocator = allocator },
         };
+        if (self.proto.handler.resources != null) self.proto.subscriber = &self.subscriber;
         return self;
     }
 
     fn destroy(self: *HttpSession) void {
+        if (self.proto.handler.resources) |its| its.drop(its.context, &self.subscriber);
+        self.subscriber.deinit();
         for (self.sse_queue.items) |msg| self.allocator.free(msg);
         self.sse_queue.deinit(self.allocator);
         if (self.stream_wake) |w| platform.devtoolsWakeClose(w);
@@ -462,6 +470,10 @@ pub const HttpServer = struct {
     stateless_used_ms: ?i64 = null,
     stateless_running: u32 = 0,
     sessions: std.ArrayList(*HttpSession) = .empty,
+    /// The open `subscriptions/listen` streams. Under the state lock.
+    listens: std.ArrayList(*Listen) = .empty,
+    /// The watcher's, which says that there is something to tell.
+    teller: Watcher.Teller = undefined,
     conns: std.ArrayList(*Conn) = .empty,
     /// Listed connections that have not authenticated / have. Under the
     /// state lock.
@@ -565,6 +577,8 @@ pub const HttpServer = struct {
             .wake = wake,
             .mcp_server = mcp_server,
         };
+        self.teller = .{ .context = self, .run = somethingToTell };
+        mcp_server.watcher.teller.store(&self.teller, .release);
 
         self.reaper = try platform.spawnThread(.{ .name = .from("mcp-http-reap") }, reaperMain, self);
         errdefer {
@@ -623,6 +637,13 @@ pub const HttpServer = struct {
     /// `devtools.Server.on_close`).
     pub fn requestStop(self: *HttpServer) void {
         self.stopping.store(true, .release);
+        // The calls that wait for something end now, and the subscriptions say so.
+        self.mcp_server.watcher.hurry();
+        {
+            std.Io.Threaded.mutexLockUncancelable(&self.state_mutex);
+            defer std.Io.Threaded.mutexUnlock(&self.state_mutex);
+            for (self.listens.items) |one| one.ring();
+        }
         platform.devtoolsWake(self.wake);
         self.closed.store(1, .release);
         futexIo().futexWake(u32, &self.closed.raw, std.math.maxInt(u32));
@@ -671,9 +692,16 @@ pub const HttpServer = struct {
         }
 
         // Every holder has released: each listed session holds only the
-        // list's reference.
+        // list's reference. The watcher may still be about to tell of
+        // something, under the lock: it finds nobody.
+        self.mcp_server.watcher.teller.store(null, .release);
+        std.Io.Threaded.mutexLockUncancelable(&self.state_mutex);
         for (self.sessions.items) |s| s.destroy();
         self.sessions.deinit(self.allocator);
+        self.sessions = .empty;
+        self.listens.deinit(self.allocator);
+        self.listens = .empty;
+        std.Io.Threaded.mutexUnlock(&self.state_mutex);
         self.conns.deinit(self.allocator);
         self.mcp_server.destroy();
         if (self.tls_server) |h| platform.devtoolsTlsServerClose(h);
@@ -881,6 +909,12 @@ pub const HttpServer = struct {
             const deadline = conn.deadline_ns.load(.acquire);
             if (deadline != 0 and now_ns >= deadline) shutConn(conn);
         }
+        // "Servers are encouraged to periodically emit an SSE comment line"
+        // on a stream that is open for long (2026-07-28 streamable-http).
+        for (self.listens.items) |one| if (now_ms - one.spoke_ms >= Waiting.between_words_ms) {
+            one.silent = true;
+            one.ring();
+        };
         const idle_ms = self.options.session_idle_timeout_ms;
         if (idle_ms == 0) return;
         var i: usize = self.sessions.items.len;
@@ -1157,6 +1191,170 @@ pub const HttpServer = struct {
         }
     }
 
+    /// One `subscriptions/listen` (2026-07-28): its response is a stream for as long as the client leaves it open. Under the state lock, but for
+    /// the subscriber, which is the feed's and the stream's own.
+    const Listen = struct {
+        subscriber: feed_mod.Subscriber,
+        /// What the stream waits on, as `HttpSession.stream_wake`.
+        wake: ?platform.DevtoolsWake = null,
+        /// When something was written last, on the server's clock.
+        spoke_ms: i64,
+        /// It is time for a word, though there is nothing to tell (`reap`).
+        silent: bool = false,
+
+        fn ring(self: *Listen) void {
+            if (self.wake) |w| platform.devtoolsWake(w);
+        }
+    };
+
+    /// Watcher.Teller: the streams of those that have something to be told.
+    fn somethingToTell(context: *anyopaque) void {
+        const self: *HttpServer = @ptrCast(@alignCast(context));
+        std.Io.Threaded.mutexLockUncancelable(&self.state_mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.state_mutex);
+        for (self.sessions.items) |s| if (s.subscriber.ready.load(.acquire)) s.wakeStream();
+        for (self.listens.items) |one| if (one.subscriber.ready.load(.acquire)) one.ring();
+    }
+
+    /// `subscriptions/listen`: the acknowledgment first, then what it asked for, until the client closes the stream or the server ends.
+    fn handleListen(self: *HttpServer, arena: Allocator, io: *ConnIo, id: json.Value, params: json.ObjectMap, its: protocol.Resources) ConnOutcome {
+        var listen: Listen = .{ .subscriber = undefined, .spoke_ms = self.nowMs() };
+        self.mcp_server.watcher.acquire();
+        const handler = &self.mcp_server.protocol.handler;
+        if (handler.heard) |heard| heard(handler.context);
+        const acknowledged = protocol.listen(self.allocator, arena, id, params, its, &listen.subscriber) catch {
+            self.mcp_server.watcher.release();
+            return .close;
+        };
+        self.mcp_server.watcher.release();
+        defer listen.subscriber.deinit();
+        defer its.drop(its.context, &listen.subscriber);
+        {
+            std.Io.Threaded.mutexLockUncancelable(&self.state_mutex);
+            defer std.Io.Threaded.mutexUnlock(&self.state_mutex);
+            self.listens.append(self.allocator, &listen) catch return .close;
+        }
+        defer {
+            std.Io.Threaded.mutexLockUncancelable(&self.state_mutex);
+            for (self.listens.items, 0..) |one, i| if (one == &listen) {
+                _ = self.listens.swapRemove(i);
+                break;
+            };
+            if (listen.wake) |w| platform.devtoolsWakeClose(w);
+            std.Io.Threaded.mutexUnlock(&self.state_mutex);
+        }
+        writeStreamHead(io, arena, null) catch return .close;
+        io.writeAll(std.fmt.allocPrint(arena, event_frame, .{acknowledged}) catch return .close) catch return .close;
+
+        var scratch: [256]u8 = undefined;
+        while (true) {
+            // What one round makes goes with it: a stream may be open for days.
+            var round: std.heap.ArenaAllocator = .init(self.allocator);
+            defer round.deinit();
+            while (self.mcp_server.watcher.feed.take(round.allocator(), &listen.subscriber, self.nowMs()) catch return .close) |message| {
+                io.writeAll(std.fmt.allocPrint(round.allocator(), event_frame, .{message}) catch return .close) catch return .close;
+            }
+            std.Io.Threaded.mutexLockUncancelable(&self.state_mutex);
+            const stopping = self.stopping.load(.acquire);
+            const silent = listen.silent;
+            listen.silent = false;
+            if (silent) listen.spoke_ms = self.nowMs();
+            // The teller wakes nobody who does not wait yet.
+            const more = stopping or silent or listen.subscriber.ready.load(.acquire);
+            if (!more and listen.wake == null) listen.wake = platform.devtoolsWakeNew() catch null;
+            const wake = listen.wake;
+            std.Io.Threaded.mutexUnlock(&self.state_mutex);
+            if (stopping) {
+                const last = protocol.listenEnded(round.allocator(), &listen.subscriber) catch return .close;
+                io.writeAll(std.fmt.allocPrint(round.allocator(), event_frame, .{last}) catch return .close) catch {};
+                return .close;
+            }
+            if (silent) io.writeAll(":\n\n") catch return .close;
+            if (more) continue;
+            // Null: woken. 0: the client has closed the stream; what else it sends is not for it.
+            if (io.read(&scratch, wake orelse return .close) catch return .close) |n| {
+                if (n == 0) return .close;
+                continue;
+            }
+            std.Io.Threaded.mutexLockUncancelable(&self.state_mutex);
+            if (listen.wake) |fired| platform.devtoolsWakeClose(fired);
+            listen.wake = null;
+            std.Io.Threaded.mutexUnlock(&self.state_mutex);
+        }
+    }
+
+    /// A message on a stream that cannot be taken up again: it has no id.
+    const event_frame = "event: message\ndata: {s}\n\n";
+
+    /// The response to a call that may rest (protocol.Request.Idle). While it rests its response is an event stream, where the client takes
+    /// one, that says a word now and then: nothing else tells that a client has gone, and what is between the two may end a connection on
+    /// which nothing comes. An answer that is there at once is an ordinary one.
+    const Waiting = struct {
+        server: *HttpServer,
+        io: *ConnIo,
+        arena: Allocator,
+        takes_stream: bool,
+        /// The session of a client of the older versions: its events have ids.
+        session: ?*HttpSession = null,
+        streaming: bool = false,
+        /// When something was written last, on the server's clock.
+        spoke_ms: i64 = 0,
+
+        const between_words_ms = 15_000;
+
+        fn idle(self: *Waiting) protocol.Request.Idle {
+            return .{ .context = self, .run = rests };
+        }
+
+        fn rests(context: *anyopaque) error{Gone}!void {
+            const self: *Waiting = @ptrCast(@alignCast(context));
+            if (!self.takes_stream) return;
+            const now = self.server.nowMs();
+            if (self.streaming and now - self.spoke_ms < between_words_ms) return;
+            self.spoke_ms = now;
+            if (!self.streaming) {
+                self.streaming = true;
+                writeStreamHead(self.io, self.arena, self.session) catch return error.Gone;
+            }
+            // "A line beginning with a colon is a comment" (HTML, server-sent events).
+            self.io.writeAll(": waiting\n\n") catch return error.Gone;
+        }
+
+        /// The answer - null: the client took its request back - as the response has begun, or whole.
+        fn finish(self: *Waiting, answer: ?[]const u8, status: u16, close_after: bool) ConnOutcome {
+            if (self.streaming) {
+                // "The final JSON-RPC response SHOULD terminate the stream."
+                // Its slot goes back first, as a final response's does
+                // (`leave`): a client may stop reading at this event.
+                self.server.leave(self.io.conn);
+                const text = answer orelse return .close;
+                if (self.session) |session| {
+                    self.server.writeSseEvent(self.io, self.arena, session, text) catch {};
+                } else {
+                    const frame = std.fmt.allocPrint(self.arena, event_frame, .{text}) catch return .close;
+                    self.io.writeAll(frame) catch {};
+                }
+                return .close;
+            }
+            const session_id: ?[]const u8 = if (self.session) |session| &session.id else null;
+            if (answer) |text| {
+                writeJsonResponse(self.io, self.arena, status, session_id, text, close_after) catch return .close;
+            } else writeEmptyResponse(self.io, self.arena, 202, "Accepted", session_id, close_after) catch return .close;
+            return if (close_after) .close else .keep_alive;
+        }
+    };
+
+    /// The head of a response that is an event stream.
+    fn writeStreamHead(io: *ConnIo, arena: Allocator, session: ?*const HttpSession) !void {
+        const session_line = if (session) |its| try std.fmt.allocPrint(arena, "Mcp-Session-Id: {s}\r\n", .{its.id}) else "";
+        try io.writeAll(try std.fmt.allocPrint(arena, "HTTP/1.1 200 OK\r\n" ++
+            "Content-Type: text/event-stream\r\n" ++
+            "Cache-Control: no-cache\r\n" ++
+            "X-Accel-Buffering: no\r\n" ++
+            "{s}" ++
+            "Connection: close\r\n\r\n", .{session_line}));
+    }
+
     const BodyResult = struct {
         body: []const u8,
         consumed: usize,
@@ -1374,7 +1572,9 @@ pub const HttpServer = struct {
                 writeJsonResponse(io, arena, 400, null, err_body, close_after) catch return .close;
                 return if (close_after) .close else .keep_alive;
             };
-            const body_name: []const u8 = if (params_obj) |p| (if (p.get("name")) |n| (if (n == .string) n.string else "") else "") else "";
+            // `params.name`, or `params.uri` of resources/read.
+            const member = if (method_str != null and std.mem.eql(u8, method_str.?, "resources/read")) "uri" else "name";
+            const body_name: []const u8 = if (params_obj) |p| (if (p.get(member)) |n| (if (n == .string) n.string else "") else "") else "";
             if (!std.mem.eql(u8, decoded, body_name)) {
                 const err_body = protocol.errorMessage(arena, id, .header_mismatch, "Mcp-Name header does not match params.name", null) catch return .close;
                 writeJsonResponse(io, arena, 400, null, err_body, close_after) catch return .close;
@@ -1387,24 +1587,22 @@ pub const HttpServer = struct {
         if (is_modern) {
             self.statelessComes();
             defer self.statelessServed();
+            if (has_id and method_str != null and std.mem.eql(u8, method_str.?, "subscriptions/listen") and acceptsEventStream(req)) {
+                if (self.mcp_server.protocol.handler.resources) |its| return self.handleListen(arena, io, id, params_obj orelse .empty, its);
+            }
             self.mcp_server.watcher.acquire();
             var stateless: protocol.Protocol = .{
                 .handler = self.mcp_server.protocol.handler,
                 .info = self.mcp_server.protocol.info,
                 .roots = self.mcp_server.protocol.roots,
             };
-            const answer = stateless.handle(arena, body) catch {
+            var waiting: Waiting = .{ .server = self, .io = io, .arena = arena, .takes_stream = acceptsEventStream(req) };
+            const answer = stateless.handleWith(arena, body, waiting.idle()) catch {
                 self.mcp_server.watcher.release();
                 return .close;
             };
             self.mcp_server.watcher.release();
-            if (answer == null) {
-                writeEmptyResponse(io, arena, 202, "Accepted", null, close_after) catch return .close;
-                return if (close_after) .close else .keep_alive;
-            }
-            const status = modernHttpStatus(arena, answer.?);
-            writeJsonResponse(io, arena, status, null, answer.?, close_after) catch return .close;
-            return if (close_after) .close else .keep_alive;
+            return waiting.finish(answer, if (answer) |text| modernHttpStatus(arena, text) else 202, close_after);
         }
 
         // Legacy 2025-11-25 era: initialize mints a session; subsequent requests
@@ -1453,8 +1651,9 @@ pub const HttpServer = struct {
             else
                 false;
 
+            var waiting: Waiting = .{ .server = self, .io = io, .arena = arena, .takes_stream = acceptsEventStream(req), .session = session, .streaming = on_stream, .spoke_ms = self.nowMs() };
             self.mcp_server.watcher.acquire();
-            const answer = session.proto.handle(arena, body) catch {
+            const answer = session.proto.handleWith(arena, body, waiting.idle()) catch {
                 self.mcp_server.watcher.release();
                 return .close;
             };
@@ -1477,16 +1676,7 @@ pub const HttpServer = struct {
                 writeEmptyResponse(io, arena, 202, "Accepted", &session.id, close_after) catch return .close;
                 return if (close_after) .close else .keep_alive;
             }
-            if (on_stream) {
-                // "The final JSON-RPC response SHOULD terminate the stream."
-                // Its slot goes back first, as a final response's does
-                // (`leave`): a client may stop reading at this event.
-                self.leave(io.conn);
-                self.writeSseEvent(io, arena, session, answer orelse "{}") catch {};
-                return .close;
-            }
-            writeJsonResponse(io, arena, 200, &session.id, answer orelse "{}", close_after) catch return .close;
-            return if (close_after) .close else .keep_alive;
+            return waiting.finish(answer, 200, close_after);
         }
 
         // Stateless legacy request without Mcp-Session-Id (e.g. server/discover or ping).
@@ -1498,17 +1688,13 @@ pub const HttpServer = struct {
             .info = self.mcp_server.protocol.info,
             .roots = self.mcp_server.protocol.roots,
         };
-        const answer = stateless.handle(arena, body) catch {
+        var waiting: Waiting = .{ .server = self, .io = io, .arena = arena, .takes_stream = acceptsEventStream(req) };
+        const answer = stateless.handleWith(arena, body, waiting.idle()) catch {
             self.mcp_server.watcher.release();
             return .close;
         };
         self.mcp_server.watcher.release();
-        if (answer == null) {
-            writeEmptyResponse(io, arena, 202, "Accepted", null, close_after) catch return .close;
-            return if (close_after) .close else .keep_alive;
-        }
-        writeJsonResponse(io, arena, 200, null, answer.?, close_after) catch return .close;
-        return if (close_after) .close else .keep_alive;
+        return waiting.finish(answer, 200, close_after);
     }
 
     /// McpServer #getContext over HTTP: before a session's tools/call runs,
@@ -1543,13 +1729,7 @@ pub const HttpServer = struct {
         var streaming = false;
         if (request_text) |text| {
             if (on_own_stream) {
-                const head = try std.fmt.allocPrint(arena, "HTTP/1.1 200 OK\r\n" ++
-                    "Content-Type: text/event-stream\r\n" ++
-                    "Cache-Control: no-cache\r\n" ++
-                    "X-Accel-Buffering: no\r\n" ++
-                    "Mcp-Session-Id: {s}\r\n" ++
-                    "Connection: close\r\n\r\n", .{session.id});
-                try io.writeAll(head);
+                try writeStreamHead(io, arena, session);
                 streaming = true;
                 try self.writeSseEvent(io, arena, session, text);
             } else {
@@ -1652,10 +1832,23 @@ pub const HttpServer = struct {
         }
         var scratch: [256]u8 = undefined;
         while (true) {
+            {
+                // What it has subscribed to. What one round makes goes with it: a stream may be open for days.
+                var round: std.heap.ArenaAllocator = .init(self.allocator);
+                defer round.deinit();
+                while (self.mcp_server.watcher.feed.take(round.allocator(), &session.subscriber, self.nowMs()) catch return .close) |message| {
+                    self.writeSseEvent(io, round.allocator(), session, message) catch return .close;
+                }
+            }
             std.Io.Threaded.mutexLockUncancelable(&self.state_mutex);
             if (session.ended or self.stopping.load(.acquire)) {
                 std.Io.Threaded.mutexUnlock(&self.state_mutex);
                 return .close;
+            }
+            // The teller wakes nobody who does not wait yet.
+            if (session.subscriber.ready.load(.acquire)) {
+                std.Io.Threaded.mutexUnlock(&self.state_mutex);
+                continue;
             }
             var first_id: u64 = 0;
             var wake: ?platform.DevtoolsWake = null;

@@ -65,6 +65,9 @@ pub const Tool = struct {
     /// The answer says which downloads began and ended since the last one
     /// (downloads.zig): not where the answer is a document of its own.
     tells_downloads: bool = true,
+    /// It rests until something happens (`Session.rest`): others are served
+    /// meanwhile, so stdio gives it a thread of its own (server.zig).
+    waits: bool = false,
     run: Run,
 };
 
@@ -251,6 +254,14 @@ pub const Context = struct {
     arena: Allocator,
     /// The server's validateUrl options (its flags).
     url_options: url_check.Options = .{},
+    /// The client's request, for a tool that waits.
+    request: *protocol.Request,
+    /// How long a page has to answer when it is asked for a text or an
+    /// element: less for a tool that looks again and again, since others wait
+    /// for the lock meanwhile.
+    look_timeout_ms: u32 = session_mod.command_timeout_ms,
+    /// The page did not answer in that time: what was looked for may be there.
+    unanswered: bool = false,
     /// The message `fail` set.
     failure: ?[]const u8 = null,
     /// The call's last snapshot as structuredContent's `snapshot`
@@ -293,11 +304,12 @@ const webauthn_tools = @import("tools/webauthn.zig");
 const slim_tools = @import("tools/slim.zig");
 const content_tools = @import("tools/content.zig");
 const download_tools = @import("tools/downloads.zig");
+const event_tools = @import("tools/events.zig");
 const logpoints = @import("logpoints.zig");
 
 /// Every tool Crane offers (tools/list orders them as the copied
 /// definitions do).
-pub const all: []const Tool = &(pages.list ++ console_tools.list ++ script.list ++ network_tools.list ++ input_tools.list ++ snapshot_tools.list ++ emulation_tools.list ++ logpoint_tools.list ++ memory_tools.list ++ css_tools.list ++ renderer_tools.list ++ third_party_tools.list ++ webauthn_tools.list ++ slim_tools.list ++ content_tools.list ++ download_tools.list);
+pub const all: []const Tool = &(pages.list ++ console_tools.list ++ script.list ++ network_tools.list ++ input_tools.list ++ snapshot_tools.list ++ emulation_tools.list ++ logpoint_tools.list ++ memory_tools.list ++ css_tools.list ++ renderer_tools.list ++ third_party_tools.list ++ webauthn_tools.list ++ slim_tools.list ++ event_tools.list ++ content_tools.list ++ download_tools.list);
 
 /// The tools/list JSON array for `all` with default flags (memoryDebugging off).
 pub fn listJson(allocator: Allocator) ![]u8 {
@@ -446,6 +458,7 @@ test {
     _ = slim_tools;
     _ = content_tools;
     _ = download_tools;
+    _ = event_tools;
     _ = input_tools;
     _ = @import("heap_snapshot.zig");
     _ = @import("heap_formatter.zig");
@@ -490,6 +503,12 @@ test "disabled: a copied tool off by default, not one offered by default or unkn
     try std.testing.expect(!disabledWith(.{ .category_network_mocks = true }, "mock_network"));
 }
 
+/// Whether `message` may be a call to a tool that waits: its name is in it.
+pub fn mayWait(message: []const u8) bool {
+    for (all) |tool| if (tool.waits and std.mem.indexOf(u8, message, tool.name) != null) return true;
+    return false;
+}
+
 pub fn find(name: []const u8) ?Tool {
     for (all) |tool| if (std.mem.eql(u8, tool.name, name)) return tool;
     return null;
@@ -505,7 +524,7 @@ const page_closed = "The page was closed before the tool was done.";
 const page_crashed = "The page crashed: its script ran out of memory. Reload it with navigate_page (type \"reload\"), or open another page.";
 
 /// protocol.Handler.call.
-pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: std.json.Value) anyerror!?protocol.ToolResult {
+pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: std.json.Value, request: *protocol.Request) anyerror!?protocol.ToolResult {
     const session: *Session = @ptrCast(@alignCast(context));
     const tool = find(name) orelse return null;
     if (!offered(tool, session.listOptions())) return null;
@@ -513,15 +532,20 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
     // Whatever came since the last call is recorded first.
     _ = try session.client.pump(0);
     try session.initPages();
+    // Whether the tool only looks: its definition's readOnlyHint.
+    var looks = false;
     // ToolHandler: the arguments against the tool's schema, strictly.
     if (session.schemas) |parsed| for (parsed.value.array.items) |definition| {
         if (!std.mem.eql(u8, definition.object.get("name").?.string, name)) continue;
+        if (definition.object.get("annotations")) |its| if (its == .object) if (its.object.get("readOnlyHint")) |hint| {
+            looks = hint == .bool and hint.bool;
+        };
         const schema = definition.object.get("inputSchema") orelse break;
         if (schema != .object) break;
         if (try validate.check(arena, name, schema.object, arguments)) |message| return errorResult(arena, message);
         break;
     };
-    var ctx: Context = .{ .session = session, .arena = arena, .url_options = .{
+    var ctx: Context = .{ .session = session, .arena = arena, .request = request, .url_options = .{
         .javascript_evaluation = session.javascript_evaluation,
         .file_navigations = session.file_navigations,
     } };
@@ -533,6 +557,9 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
         return try response.finish(session);
     }
     var page: ?*Page = null;
+    defer if (page) |held| {
+        held.held -= 1;
+    };
     if (tool.page_tool) {
         // routedPageId: an integer pageId names the page; any other number
         // means the selected one.
@@ -546,11 +573,14 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
         };
         // ToolHandler's page resolution is inside its try: a failure is the
         // response's "Error: ..." line.
-        page = if (id) |i| session.pageById(i) else session.selected;
-        const resolved = page orelse {
+        const resolved = (if (id) |i| session.pageById(i) else session.selected) orelse {
             response.error_message = if (id != null) "No page found" else "No page selected";
             return try response.finish(session);
         };
+        resolved.held += 1;
+        page = resolved;
+        // What a wait_for_event after this one counts begins here.
+        if (!looks) resolved.happenings.mark();
         // McpPage.init: focused-page emulation, then the DevTools universe.
         // Not of a crashed page, which answers none of it.
         if (!resolved.crashed) {
@@ -576,6 +606,7 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
             response.error_message = message;
         },
         error.OutOfMemory => return error.OutOfMemory,
+        error.Cancelled => return error.Cancelled,
         else => response.error_message = try std.fmt.allocPrint(arena, "{t}", .{err}),
     };
     // A tool that did what it was asked may have ended by the crash all the same,
