@@ -110,7 +110,12 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 /// 4.12.5.1.9) and its transfer and transfer-receiving steps.
 pub fn installHooks() void {
     dom.image_sources.installOffscreenCanvas(usability);
-    dom.image_bitmaps.installOffscreenCanvas(.{ .state = transferableState, .transfer = transferSteps, .receive = transferReceivingSteps });
+    dom.image_bitmaps.installOffscreenCanvas(.{ .state = transferableState, .transfer = transferSteps, .receive = transferReceivingSteps, .direction = inheritedDirection });
+}
+
+fn inheritedDirection(instance: *runtime.Instance) CanvasHolder.Direction {
+    const internal = getInternal(instance) orelse return .ltr;
+    return internal.direction;
 }
 
 /// HTML "check the usability of the image argument" for an OffscreenCanvas:

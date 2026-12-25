@@ -134,9 +134,16 @@ fn isRightToLeft(context: *Instance, state: *const Context2D) bool {
         ._rtl_ => return true,
         ._inherit_ => {},
     }
-    // "If sourceObject is a canvas element, then let direction be sourceObject's directionality."
-    if (context.stateAs(interfaces.CanvasRenderingContext2D.State) == null) return false;
-    return form_associated.directionality(interfaces.CanvasRenderingContext2D.get_canvas(context) catch return false) == .rtl;
+    const canvas = dom.canvas_2d.elementOf(context) orelse
+        return dom.image_bitmaps.inheritedDirectionOf(interfaces.OffscreenCanvasRenderingContext2D.get_canvas(context) catch return false) == .rtl;
+    // "If sourceObject is a canvas element, then let direction be sourceObject's directionality": what `dir` says. Chrome and Firefox take the computed
+    // `direction`, which that sets and a style sheet may set too, and a text of the page around the canvas goes that way: so it is here, where the canvas has a
+    // style (docs/deviations.md).
+    if (dom.style.engine.computedStyle(canvas, null) catch null) |held| {
+        defer held.release();
+        return held.style.keyword(.direction) == .rtl;
+    }
+    return form_associated.directionality(canvas) == .rtl;
 }
 
 test "a text is copied only where it has white space of another kind, or a null character" {
