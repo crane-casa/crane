@@ -242,3 +242,59 @@ test "a sticky box is where it sticks with nothing laid out for the scroll, what
     try expectPlace(&f, box, 0, -80);
     try expectPlace(&f, fixed, 7, 9);
 }
+
+test "a flex container is scrolled from where its axes begin: to the left, up, or both (CSS Overflow 3 2.3; GitHub #512)" {
+    // What Chrome 160 and Firefox 162 have, for `nowrap`, `wrap` and `wrap-reverse`.
+    const Origin = enum { left_top, right_top, left_bottom, right_bottom };
+    const Axes = struct { direction: LayoutStyle.Direction, along: LayoutStyle.FlexDirection, from: [3]Origin };
+    // One item larger than the container, and two beside or below one another: how far
+    // it can be scrolled across and down.
+    const Contents = struct { sizes: []const [2]f64, margin: bool, row: [2]f64, column: [2]f64, wraps_row: [2]f64, wraps_column: [2]f64 };
+    const contents = [_]Contents{
+        .{ .sizes = &.{.{ 80, 70 }}, .margin = true, .row = .{ 36, 34 }, .column = .{ 36, 34 }, .wraps_row = .{ 36, 34 }, .wraps_column = .{ 36, 34 } },
+        .{ .sizes = &.{ .{ 60, 20 }, .{ 60, 45 } }, .margin = false, .row = .{ 70, 5 }, .column = .{ 10, 25 }, .wraps_row = .{ 10, 25 }, .wraps_column = .{ 70, 5 } },
+    };
+    for ([_]Axes{
+        .{ .direction = .ltr, .along = .row, .from = .{ .left_top, .left_top, .left_bottom } },
+        .{ .direction = .ltr, .along = .row_reverse, .from = .{ .right_top, .right_top, .right_bottom } },
+        .{ .direction = .ltr, .along = .column, .from = .{ .left_top, .left_top, .right_top } },
+        .{ .direction = .ltr, .along = .column_reverse, .from = .{ .left_bottom, .left_bottom, .right_bottom } },
+        .{ .direction = .rtl, .along = .row, .from = .{ .right_top, .right_top, .right_bottom } },
+        .{ .direction = .rtl, .along = .row_reverse, .from = .{ .left_top, .left_top, .left_bottom } },
+        .{ .direction = .rtl, .along = .column, .from = .{ .right_top, .right_top, .left_top } },
+        .{ .direction = .rtl, .along = .column_reverse, .from = .{ .right_bottom, .right_bottom, .left_bottom } },
+    }) |axes| for ([_]LayoutStyle.FlexWrap{ .nowrap, .wrap, .wrap_reverse }, axes.from) |wrap, from| for (contents) |has| {
+        errdefer std.debug.print("{t} {t} {t}, {d} items\n", .{ axes.direction, axes.along, wrap, has.sizes.len });
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var style = scroller(50, 40);
+        style.display.inner = .flex;
+        style.direction = axes.direction;
+        style.flex_direction = axes.along;
+        style.flex_wrap = wrap;
+        for (&style.padding, [_]f64{ 5, 6, 7, 8 }) |*side, px| side.* = LayoutLength.fixed(px);
+        style.border = @splat(1);
+        const box = try f.tree.element(body, "div", style);
+        for (has.sizes) |size| {
+            var item = sized(size[0], size[1]);
+            item.flex_shrink = 0;
+            if (has.margin) for (&item.margin, [_]f64{ 1, 2, 3, 4 }) |*side, px| {
+                side.* = LayoutLength.fixed(px);
+            };
+            _ = try f.tree.element(box, "div", item);
+        }
+        try f.start();
+        const row = axes.along == .row or axes.along == .row_reverse;
+        const across, const down = if (wrap == .nowrap) (if (row) has.row else has.column) else if (row) has.wraps_row else has.wraps_column;
+        const metrics = f.layout.layoutBox(TestTree.document, .{ .id = box }).?;
+        try testing.expectEqual([2]f64{ 64 + across, 52 + down }, [2]f64{ metrics.scroll_width, metrics.scroll_height });
+        const from_right = from == .right_top or from == .right_bottom;
+        const from_bottom = from == .left_bottom or from == .right_bottom;
+        try expectAt(&f, box, 0, 0);
+        scroll(&f, box, -999, -999);
+        try expectAt(&f, box, if (from_right) -across else 0, if (from_bottom) -down else 0);
+        scroll(&f, box, 999, 999);
+        try expectAt(&f, box, if (from_right) 0 else across, if (from_bottom) 0 else down);
+    };
+}

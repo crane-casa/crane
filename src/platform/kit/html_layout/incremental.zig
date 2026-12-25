@@ -37,6 +37,7 @@ const builtin = @import("builtin");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
+const flex = @import("flex.zig");
 const source_mod = @import("source.zig");
 const style_mod = @import("style.zig");
 const root_mod = @import("root.zig");
@@ -106,8 +107,11 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platfo
     reader.boxesMade(document);
     // The fragments of the boxes that went, before the new ones' are added.
     try pass.tree.compactFragments(allocator);
+    var fresh: block.Fresh = try .init(scratch, pass.tree);
+    pass.ctx.fresh = &fresh;
     try pass.layOutRoots();
     try block.layoutPositioned(&pass.ctx);
+    rechecks.placed += pass.ctx.placed;
     try pass.tree.compactFragments(allocator);
     if (pass.paint_order_stale) pass.tree.invalidatePaintOrder(allocator);
 }
@@ -121,8 +125,10 @@ const Pass = struct {
     builder: box_tree.Builder,
     ctx: block.Context,
     document: LayoutNode,
-    /// The boxes to lay out again (each `needs_layout`).
+    /// The boxes to lay out again (each `needs_layout`), each once, and
+    /// which those are (`markLayout`).
     roots: std.ArrayList(Index) = .empty,
+    rooted: std.AutoHashMapUnmanaged(Index, void) = .empty,
     /// The elements and pseudo-element boxes whose style this pass read
     /// again, for a report or for the level they are in: once each.
     checked: std.AutoHashMapUnmanaged(u64, void) = .empty,
@@ -144,9 +150,13 @@ const Pass = struct {
     noted: usize = 0,
     /// The nodes whose box was made again for their attributes.
     attributes_read: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    /// The nodes with no box that this pass asked for their style, and whether
+    /// it was another one than the boxes are made with (`unboxedMoved`).
+    unboxed: std.AutoHashMapUnmanaged(u64, bool) = .empty,
     /// The nodes that have no box, nor has anything in them, as this pass found
-    /// out: what hides something, and what it was told of in there.
-    hidden: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    /// out: what hides something, and what it was told of in there; and by which
+    /// box, 0 where a `display: none` does it (`isHidden`).
+    hidden: std.AutoHashMapUnmanaged(u64, u64) = .empty,
     /// The nodes whose box is another one now and stands in its level until
     /// that is generated again, which takes them out of here.
     remade: Remade = .{},
@@ -224,14 +234,19 @@ const Pass = struct {
         const tree = self.tree;
         const at = if (tree.get(index).isFrame()) index else tree.frameOf(index);
         if (at == none) return error.Whole;
-        const box = tree.get(at);
-        if (box.flags.needs_layout) {
-            // Already marked: a root of this pass, or a child its parent's
-            // root lays out.
-            for (self.roots.items) |r| if (r == at) return;
+        if (builtin.mode == .debug) {
+            self.rechecks.marks += 1;
+            self.rechecks.marked_read += 1;
         }
-        box.flags.needs_layout = true;
-        try self.roots.append(self.scratch, at);
+        // Marked is not enough: `climb` and the layout of a box's parent mark
+        // boxes that are no roots. A set tells which are, beside the list
+        // that is ordered when it is read: Gecko's DepthOrderedFrameList (Add,
+        // BuildSortedList). Blink and WebKit keep no list, but bits on the
+        // object and all its containers (LayoutObject::MarkContainerChainForLayout,
+        // RenderObject::markContainingBlocksForLayout), and lay out from the top.
+        tree.mark(at);
+        const rooted = try self.rooted.getOrPut(self.scratch, at);
+        if (!rooted.found_existing) try self.roots.append(self.scratch, at);
     }
 
     /// The box whose generated level `index` is part of: the one whose
@@ -469,7 +484,7 @@ const Pass = struct {
         for (reports.items, places) |report, place| {
             switch (place) {
                 .depth => |depth| if (depth != least) {
-                    try self.doc.postponed.append(self.allocator, report);
+                    try self.postpone(report);
                     continue;
                 },
                 .nowhere => {},
@@ -491,8 +506,16 @@ const Pass = struct {
             .nowhere => return false,
             .waiting => return true,
         }
-        try self.doc.postponed.append(self.allocator, report);
+        try self.postpone(report);
         return true;
+    }
+
+    /// `report` is read in a later round. A text that says something else is laid out
+    /// as it is now by this one already, if anything lays out the lines that it is on:
+    /// what the items around it answered is not what they would answer.
+    fn postpone(self: *Pass, report: root_mod.Report) Error!void {
+        try self.doc.postponed.append(self.allocator, report);
+        if (report.reason == .text) if (self.tree.of(report.node)) |index| self.tree.outdateAround(index);
     }
 
     /// Make the boxes of what is in the containers of this depth that wait for
@@ -626,10 +649,13 @@ const Pass = struct {
         if (kind == .text) {
             const data = reader.text(child);
             if (data.len == 0) return;
+            // An item of its own, or a part of the one beside it.
+            if (parent_box.isFlexContainer()) return self.regenerateLevel(p, true);
             // White space alone between blocks: no box (CSS 2 9.2.1.1, CSS
             // Text 3 4.1.1; box_tree.wrapInlineRuns drops the run).
             if (level_block and !level_inline and collapsible(parent_box.style, data)) return;
         } else {
+            _ = try self.unboxedMoved(child);
             const style = (try self.builder.styleOf(child)) orelse return;
             // Its box takes it.
             try self.keepFor(child, style);
@@ -639,7 +665,7 @@ const Pass = struct {
                 .contents => return self.regenerateLevel(p, true),
                 else => {},
             }
-            const box_kind, const out_of_flow = box_tree.Builder.kindOf(style, .no, .other);
+            const box_kind, const out_of_flow = box_tree.Builder.kindOf(style, .no, .other, !parent_box.isFlexContainer());
             in_flow = out_of_flow == .no;
             block_level = box_kind == .block;
         }
@@ -649,7 +675,7 @@ const Pass = struct {
             if (block_level) {
                 // Its inline content would be wrapped.
                 if (level_inline) return self.regenerateLevel(p, true);
-            } else if (level_block) {
+            } else if (level_block or parent_box.isFlexContainer()) {
                 // An anonymous block around it, and the white space beside it.
                 return self.regenerateLevel(p, true);
             }
@@ -752,6 +778,8 @@ const Pass = struct {
         if (parent_box.node_kind != .element or parent_box.isChildless() or parent_box.style.base_select or parent_box.style.details)
             return self.regenerateLevel(up, true);
         const box = tree.get(index);
+        // Between two texts of a flex container, which are one item then.
+        if (!box.inFlow() and parent_box.isFlexContainer() and parent_box.flags.level_inline) return self.regenerateLevel(up, true);
         if (box.inFlow() and box.isBlockLevel() and parent_box.kind != .inline_box) {
             // Between anonymous blocks, which merge; or the last block,
             // whose going gives the white space beside it boxes.
@@ -821,7 +849,7 @@ const Pass = struct {
             // No box: a display: contents element's children are its
             // nearest boxed ancestor's level; a display: none one's have no
             // box at all.
-            if (self.hidden.contains(node.id) or !try self.producesBoxes(node)) return;
+            if (self.isHidden(node) or !try self.producesBoxes(node)) return;
             return self.recheckChildren(node);
         };
         if (self.tree.get(index).node_kind != .element) return;
@@ -1140,9 +1168,9 @@ const Pass = struct {
         while (true) {
             const up = self.reader.parent(at);
             if (up.id == 0) return; // out of every flat tree
-            if (self.hidden.contains(up.id)) {
-                try self.hidden.put(self.scratch, at.id, {});
-                return self.hide(chain.items);
+            if (self.isHidden(up)) {
+                try chain.append(self.scratch, at);
+                return self.hide(chain.items, self.hidden.get(up.id).?);
             }
             try chain.append(self.scratch, at);
             if (up.id == self.document.id) {
@@ -1161,9 +1189,7 @@ const Pass = struct {
         // None yet in a container that waits for its size.
         if (boxed.more.waits) return;
         // A replaced element's children, a hidden content's: no box.
-        if (boxed.isChildless() or boxed.node_kind != .element) return self.hide(chain.items);
-        if (boxed.style.content_visibility_hidden and !self.tree.lays_out_skipped) return self.hide(chain.items);
-        if (self.isSkipped(boxed.style, chain.items[chain.items.len - 1])) return self.hide(chain.items);
+        if (self.skipsAll(ancestor) or self.isSkipped(boxed.style, chain.items[chain.items.len - 1])) return self.hide(chain.items, boxed.node.id);
         // From the top: the chain's elements under the boxed ancestor.
         var k = chain.items.len;
         while (k > 0) {
@@ -1178,12 +1204,30 @@ const Pass = struct {
                     return self.regenerateOnce(ancestor);
                 },
                 .element => {
+                    // The node itself, which the level was made with - or as
+                    // none of it: where no value that a layout reads of it is
+                    // another one, no box of the level is, as for a node with
+                    // a box (`check`). A theme gives the slots of every
+                    // component another colour (GitHub #1121). Blink makes
+                    // layout objects again only where
+                    // ComputedStyle::NeedsReattachLayoutTree says so
+                    // (Element::RecalcOwnStyle), WebKit for
+                    // Style::Change::Renderer (RenderTreeUpdater::
+                    // updateElementRenderer) and Gecko for a change hint that
+                    // reconstructs frames; none of them for a colour. What is
+                    // above it was asked first: below display: none nothing
+                    // is read.
+                    const moved = try self.unboxedMoved(link);
+                    if (last and reason == .style and !moved) {
+                        self.rechecks.skipped += 1;
+                        return;
+                    }
                     const style = (try self.builder.styleOf(link)) orelse return;
                     // A box it makes now takes it.
                     try self.keepFor(link, style);
                     switch (style.display.box) {
                         .none => {
-                            try self.hide(chain.items[0 .. k + 1]);
+                            try self.hide(chain.items[0 .. k + 1], 0);
                             // None now, display: contents before: its
                             // children's boxes go. They are in the level it
                             // was generated into, which the entry kept for it
@@ -1204,7 +1248,7 @@ const Pass = struct {
                                 if (reason == .tree) return self.regenerateOnce(ancestor);
                                 return self.regenerateLevel(ancestor, true);
                             }
-                            if (self.isSkipped(style, chain.items[k - 1])) return self.hide(chain.items[0..k]);
+                            if (self.isSkipped(style, chain.items[k - 1])) return self.hide(chain.items[0..k], 0);
                         },
                         // It makes a box now.
                         else => return self.regenerateLevel(ancestor, true),
@@ -1215,9 +1259,26 @@ const Pass = struct {
         }
     }
 
-    /// `nodes` have no box, nor has anything in them (`Pass.hidden`).
-    fn hide(self: *Pass, nodes: []const LayoutNode) Error!void {
-        for (nodes) |node| try self.hidden.put(self.scratch, node.id, {});
+    /// `nodes` have no box, nor has anything in them, for `by` (`Pass.hidden`).
+    fn hide(self: *Pass, nodes: []const LayoutNode, by: u64) Error!void {
+        for (nodes) |node| try self.hidden.put(self.scratch, node.id, by);
+    }
+
+    /// Whether `node` was found to be `hidden`, and is. What the source says of a
+    /// style it says for all of the pass; a box may take another style by a report
+    /// that is read after that, as of a details element that is open now.
+    fn isHidden(self: *const Pass, node: LayoutNode) bool {
+        const by = self.hidden.get(node.id) orelse return false;
+        if (by == 0) return true;
+        const index = self.tree.of(.{ .id = by }) orelse return false;
+        const style = self.tree.get(index).style;
+        return self.skipsAll(index) or (style.details and !style.details_open and !self.tree.lays_out_skipped);
+    }
+
+    /// Whether nothing that is in the node of box `index` has a box.
+    fn skipsAll(self: *const Pass, index: Index) bool {
+        const box = self.tree.get(index);
+        return box.isChildless() or box.node_kind != .element or (box.style.content_visibility_hidden and !self.tree.lays_out_skipped);
     }
 
     /// Whether `node` (with no box) is display: contents with boxes up to
@@ -1244,9 +1305,29 @@ const Pass = struct {
         if (try self.read.waiting.fetchPut(self.scratch, node.id, style)) |was| self.tree.styles.release(self.allocator, was.value);
     }
 
+    /// Whether a value that a layout reads of `node`, which has no box, is
+    /// another one than the boxes around it are made with: asked of the source
+    /// once in a pass, before the pass reads the style for whatever else. That
+    /// read is an answer, with which the source compares from then on
+    /// (LayoutSource.styleChanged), and the node's own report may come after
+    /// it: to its child's, `display: none` says that there is nothing to do;
+    /// to its own, which was `display: contents`, that its children's boxes go.
+    /// (That one may be read in a later round of the pass, which asks again, since
+    /// a container's size may have changed its style: `DocumentLayout.unboxed_moved`.)
+    fn unboxedMoved(self: *Pass, node: LayoutNode) Error!bool {
+        const asked = try self.unboxed.getOrPut(self.scratch, node.id);
+        if (!asked.found_existing) {
+            asked.value_ptr.* = self.reader.styleChanged(node) or self.doc.unboxed_moved.contains(node.id);
+            try self.allKept();
+            if (asked.value_ptr.*) try self.doc.unboxed_moved.put(self.scratch, node.id, {});
+        }
+        return asked.value_ptr.*;
+    }
+
     /// What `node`'s display makes: a box, none, or its children's; null where
     /// it has no style.
     fn displayOf(self: *Pass, node: LayoutNode) Error!?platform.LayoutDisplay.Box {
+        _ = try self.unboxedMoved(node);
         const style = (try self.builder.styleOf(node)) orelse return null;
         defer self.tree.styles.release(self.allocator, style);
         return style.display.box;
@@ -1315,6 +1396,11 @@ const Pass = struct {
             if (lines == none) return error.Whole;
             try self.markLayout(lines);
         }
+        // A flex container reads of its items' styles how they flex, which is first
+        // and where each stands on its line, and of a positioned child's its static
+        // position.
+        const up = tree.get(index).parent;
+        if (up != none and tree.get(up).isFlexContainer()) try self.markLayout(up);
         if (tree.get(index).isFrame()) self.layOutBlocksOf(index);
     }
 
@@ -1325,7 +1411,7 @@ const Pass = struct {
         var it = tree.children(index);
         while (it.next()) |child| {
             const c = tree.get(child);
-            if (c.isFrame()) c.flags.needs_layout = true;
+            if (c.isFrame()) tree.mark(child);
             if (c.kind == .inline_box or c.kind == .anonymous_block) self.layOutBlocksOf(child);
         }
     }
@@ -1347,7 +1433,7 @@ const Pass = struct {
                 const was = tree.get(child).style;
                 tree.get(child).style = anonymous;
                 tree.styles.release(self.allocator, was);
-                tree.get(child).flags.needs_layout = true;
+                tree.mark(child);
                 try self.restyleLevel(child, old, new);
             }
         }
@@ -1602,7 +1688,7 @@ const Pass = struct {
             const linked = tree.get(entry.box);
             const moved = linked.parent != entry.parent or
                 entry.parent != index and !std.meta.eql(entry.around, box_tree.Offered.Around.of(tree.get(linked.parent)));
-            if (moved) linked.flags.needs_layout = true;
+            if (moved) tree.putElsewhere(entry.box);
             if (linked.kind == .inline_box and (moved or entry.parent != index)) self.layOutBlocksOf(entry.box);
         }
         try self.markLayout(index);
@@ -1615,14 +1701,17 @@ const Pass = struct {
     /// Lay the marked boxes out, deepest first, each walking up while its
     /// outcome changed (`climb`). A box whose width comes from its content's
     /// (shrink-to-fit) above a marked one is laid out too: the change may
-    /// change its width with no size below changing.
+    /// change its width with no size below changing. So is a flex item that was
+    /// measured as high as its contents, with something in it that has a percentage
+    /// of the height it got (`flex.isMeasuredOtherwise`).
     fn layOutRoots(self: *Pass) Error!void {
         const tree = self.tree;
+        const has_items = tree.items.items.len != 0;
         var r: usize = 0;
         while (r < self.roots.items.len) : (r += 1) {
             var at = tree.get(self.roots.items[r]).parent;
             while (at != none) : (at = tree.get(at).parent) {
-                if (tree.get(at).flags.shrink) try self.markLayout(at);
+                if (tree.get(at).flags.shrink or (has_items and flex.isMeasuredOtherwise(tree, at))) try self.markLayout(at);
             }
         }
         const Root = struct { depth: u32, box: Index };
@@ -1652,10 +1741,13 @@ const Pass = struct {
         var x = start;
         while (true) {
             const box = tree.get(x);
-            box.flags.needs_layout = true;
-            // Positioned: laid out where it is placed (block.layoutPositioned,
-            // every pass); its size moves nothing in the flow.
-            if (box.out_of_flow.isPositioned()) return;
+            tree.mark(x);
+            // Positioned: laid out where it is placed (block.layoutPositioned);
+            // its size moves nothing in the flow.
+            if (box.out_of_flow.isPositioned()) {
+                self.ctx.fresh.?.news = true;
+                return;
+            }
             if (x == tree.root) {
                 try block.layoutRoot(&self.ctx);
                 return;
@@ -1664,6 +1756,18 @@ const Pass = struct {
             // its parent's layout lays it out.
             if (!box.flags.laid_out) {
                 x = try self.upTo(x, tree.frameOf(x));
+                continue;
+            }
+            // An item: its container is laid out again where it answers one of the
+            // container's questions in another way, and else it is as it was. (Its
+            // container has heard the new answers when it asks.)
+            if (tree.get(box.parent).isFlexContainer()) {
+                const container = box.parent;
+                if (try flex.answersAsBefore(&self.ctx, x)) {
+                    tree.invalidateOverflow(container);
+                    return;
+                }
+                x = container;
                 continue;
             }
             const bfc = block.establishesBfc(tree, box);
@@ -1709,7 +1813,7 @@ const Pass = struct {
         const tree = self.tree;
         var at = from;
         while (at != none) : (at = tree.get(at).parent) {
-            tree.get(at).flags.needs_layout = true;
+            tree.mark(at);
             if (at == to) return to;
         }
         return error.Whole;

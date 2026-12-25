@@ -2898,7 +2898,9 @@ pub const StyleEngine = struct {
         const layer_nodes = try self.allocator.alloc(usize, contents.layers.items.len);
         var layer_nodes_owned = true;
         defer if (layer_nodes_owned) self.allocator.free(layer_nodes);
-        for (contents.layers.items, 0..) |name, i| layer_nodes[i] = try layers.declare(parent_layer, name);
+        layers.sheets += 1;
+        const sheet = layers.sheets;
+        for (contents.layers.items, 0..) |name, i| layer_nodes[i] = try layers.declare(parent_layer, name, sheet);
         for (contents.imports.items) |import_rule| {
             const child = import_rule.child orelse continue;
             if (!import_rule.media.matches(media)) continue;
@@ -2916,11 +2918,15 @@ pub const StyleEngine = struct {
 const LayerTree = struct {
     allocator: Allocator,
     nodes: std.ArrayList(Node) = .empty,
+    /// How many sheets declared theirs, one that the tree has twice twice.
+    sheets: u32 = 0,
 
     const Node = struct {
         /// The full dotted name.
         name: []const u8,
         parent: ?usize,
+        /// Of a layer without a name, which a sheet numbers among its own (sheet.zig `declareLayer`): the sheet; 0 for a name.
+        sheet: u32 = 0,
         children: std.ArrayList(usize) = .empty,
         rank: u16 = 0,
     };
@@ -2938,15 +2944,17 @@ const LayerTree = struct {
     }
 
     /// The node for layer `name` (dotted) under `parent`, declared now if
-    /// new; each dotted prefix is declared too.
-    fn declare(self: *LayerTree, parent: ?usize, name: []const u8) Error!usize {
+    /// new; each dotted prefix is declared too. A segment of a layer without a
+    /// name is unique (Cascade 5 6.4.2.1): `sheet`'s, whatever another has.
+    fn declare(self: *LayerTree, parent: ?usize, name: []const u8, sheet: u32) Error!usize {
         var current = parent;
         var it = std.mem.splitScalar(u8, name, '.');
         while (it.next()) |segment| {
             const prefix = if (current) |c| self.nodes.items[c].name else "";
             const full = if (prefix.len == 0) try self.allocator.dupe(u8, segment) else try std.fmt.allocPrint(self.allocator, "{s}.{s}", .{ prefix, segment });
+            const of: u32 = if (segment.len != 0 and segment[0] == 0) sheet else 0;
             var found: ?usize = null;
-            for (self.nodes.items, 0..) |n, i| if (n.parent == current and std.mem.eql(u8, n.name, full)) {
+            for (self.nodes.items, 0..) |n, i| if (n.parent == current and n.sheet == of and std.mem.eql(u8, n.name, full)) {
                 found = i;
             };
             if (found) |f| {
@@ -2954,7 +2962,7 @@ const LayerTree = struct {
                 current = f;
                 continue;
             }
-            self.nodes.append(self.allocator, .{ .name = full, .parent = current }) catch |err| {
+            self.nodes.append(self.allocator, .{ .name = full, .parent = current, .sheet = of }) catch |err| {
                 self.allocator.free(full);
                 return err;
             };
@@ -3086,14 +3094,18 @@ const FlatParent = union(enum) {
     /// The root element: no parent element.
     root,
     element: *NodeBase,
-    /// Not in the flat tree (a shadow host's unassigned child), or not in
-    /// a document.
+    /// Not in the flat tree (a shadow host's unassigned child, or a slot's own
+    /// while it shows others), or not in a document.
     none,
 };
 
 /// CSS Scoping 2.1 "the flat tree": a slotted element's parent is its
 /// slot, a shadow root's child's is the host, every other element's its
-/// parent element.
+/// parent element - which of its own children a slot shows only while no node
+/// is assigned to it (4.2 "flattening slottables"). Blink's
+/// FlatTreeTraversal::TraverseParent and Gecko's
+/// nsIContent::GetFlattenedTreeParentNodeInternal ask the slot too; WebKit's
+/// Node::parentElementInComposedTree answers with it, whatever it shows.
 fn flatParent(node: *NodeBase, slotted: *bool) FlatParent {
     slotted.* = false;
     const parent = node.parent_node orelse return .none;
@@ -3109,6 +3121,7 @@ fn flatParent(node: *NodeBase, slotted: *bool) FlatParent {
         NodeBase.ELEMENT_NODE => {
             // A host's light child is in the flat tree only through a slot.
             if (parent.is_shadow_host) return .none;
+            if (showsAssignedNodes(parent)) return .none;
             return .{ .element = parent };
         },
         NodeBase.DOCUMENT_FRAGMENT_NODE => {
@@ -3117,6 +3130,26 @@ fn flatParent(node: *NodeBase, slotted: *bool) FlatParent {
             return .{ .element = instance_bridge.getNodeBase(host) orelse return .none };
         },
         else => return .none,
+    }
+}
+
+/// Whether `element` is a slot with a node assigned to it, which it shows in place of its own children.
+inline fn showsAssignedNodes(element: *NodeBase) bool {
+    const instance = instanceOf(element) orelse return false;
+    if (instance.vtable != &interfaces.HTMLSlotElement.vtable) return false;
+    return (slot_helpers.slotState(element) orelse return false).hasAssignedNodes();
+}
+
+/// Whether `node`, an element of a document, is in its flat tree.
+fn isInFlatTree(node: *NodeBase) bool {
+    var current = node;
+    while (true) {
+        var slotted = false;
+        switch (flatParent(current, &slotted)) {
+            .root => return true,
+            .none => return false,
+            .element => |parent| current = parent,
+        }
     }
 }
 
@@ -10506,7 +10539,11 @@ const UpdateWalk = struct {
         defer if (self.reader) |reader| {
             reader.at = null;
         };
-        _ = resolvedStyleWith(element, null, self.filter, self.reader) catch |err| return if (err == error.Unsized) err else .{};
+        const style = resolvedStyleWith(element, null, self.filter, self.reader) catch |err| return if (err == error.Unsized) err else .{};
+        if (style == null) {
+            leaveFlatTree(node);
+            return .{ .below = .hidden };
+        }
         if (self.generated == null) self.generated = generatedPseudoRules(node);
         const state = element_style.existingOf(element) orelse return .{};
         const cached = if (state.cached) |*cached| cached.* else return .{};
@@ -10563,16 +10600,36 @@ const UpdateWalk = struct {
             const state = element_style.existingOfNode(below) orelse continue;
             state.walk = state.walk.updated();
             if (state.animations != null) if (instanceOf(below)) |element| {
-                _ = resolvedStyleWith(element, null, self.filter, self.reader) catch |err| {
+                const style = resolvedStyleWith(element, null, self.filter, self.reader) catch |err| {
                     if (err == error.Unsized) return err;
                     continue;
                 };
+                if (style == null) {
+                    leaveFlatTree(below);
+                    continue;
+                }
                 try self.updatePseudos(below, element, state);
             };
             state.markRemoved();
         }
     }
 };
+
+/// `node`, an element of a document, is in no flat tree, so it has no style, nor has what is below it: the styles that they had go,
+/// and are made anew when they are in one again, and the animations and the transitions that those made end, as for an element that
+/// leaves the document. (Blink's HTMLSlotElement::ApplyRecalcSideEffects calls Node::RemovedFromFlatTree for a slot's fallback, which
+/// detaches it, and Element::DetachLayoutTree cancels them; Gecko's ShadowRoot::InvalidateStyleAndLayoutOnSubtree has the slot restyled
+/// from nothing; WebKit's NamedSlotAssignment::didInsertSlottable takes down the fallback's renderers.)
+fn leaveFlatTree(node: *NodeBase) void {
+    var nodes = @import("../tree_helpers.zig").ShadowIncludingWalk.init(node);
+    while (nodes.next()) |below| {
+        if (below.node_type != NodeBase.ELEMENT_NODE or !below.child_facts.styled) continue;
+        const state = element_style.existingOfNode(below) orelse continue;
+        state.walk = .{};
+        if (instanceOf(below)) |element| animations.css_transitions.styleEnded(element, state);
+        state.dropCache();
+    }
+}
 
 /// Debug builds: one element walked by the step-16 update, counted on its
 /// document's engine (Rare.update_walk_visits) when that has its Rare state.
@@ -10656,7 +10713,8 @@ fn generatedPseudoRules(node: *NodeBase) bool {
 pub fn flushForAnimations(root: *runtime.Instance, subtree: bool) void {
     const node = instance_bridge.getNodeBase(root) orelse return;
     if (node.node_type == NodeBase.ELEMENT_NODE) {
-        _ = resolvedStyle(root, null) catch {};
+        const style = resolvedStyle(root, null) catch null;
+        if (style == null and node.is_connected and !isInFlatTree(node)) leaveFlatTree(node);
         if (element_style.existingOf(root)) |state| {
             // Its cached pseudo-element styles, and ::before, ::after and
             // ::marker, whose animations a browser runs without a read.
@@ -10910,18 +10968,6 @@ pub fn hasComputedStyle(element: *runtime.Instance) Error!bool {
     return true;
 }
 
-/// Resource eligibility also excludes a slot's unused fallback subtree.
-/// Keep the shared flat-parent algorithm unchanged; these resource walks
-/// need the additional CSS Scoping 2.1 flattened-children rule.
-fn resourceFlatParent(node: *NodeBase) FlatParent {
-    var slotted = false;
-    const parent = flatParent(node, &slotted);
-    if (!slotted and parent == .element) {
-        if (slot_helpers.slotState(parent.element)) |slot| if (slot.hasAssignedNodes()) return .none;
-    }
-    return parent;
-}
-
 /// One rendering step's resource selection (resource_loading.renderingSteps,
 /// font_loading.selectUsedFonts): what it asked the style engine, passed to
 /// the eligibility helpers below. GitHub #119: on news pages the selection
@@ -10985,7 +11031,7 @@ pub const ResourceSelection = struct {
 };
 
 /// isCssImageResourceOrigin's lineage walk from `node`, sharing answers: a
-/// node's answer is its own display's and then its resource flat parent's,
+/// node's answer is its own display's and then its flat parent's,
 /// so every node a walk passes gets the answer the walk ends with.
 fn sharedOrigin(selection: *ResourceSelection, node: *NodeBase) Error!bool {
     selection.chain.clearRetainingCapacity();
@@ -10997,7 +11043,8 @@ fn sharedOrigin(selection: *ResourceSelection, node: *NodeBase) Error!bool {
         ResourceSelection.noteRead(selection);
         const style = (try resolvedStyle(instance, null)) orelse break false;
         if (style.display().box == .none) break false;
-        switch (resourceFlatParent(current)) {
+        var slotted = false;
+        switch (flatParent(current, &slotted)) {
             .root => break true,
             .none => break false,
             .element => |parent| current = parent,
@@ -11069,7 +11116,8 @@ pub fn isCssImageResourceOriginIn(selection: ?*ResourceSelection, element: *runt
         ResourceSelection.noteRead(selection);
         const style = (try resolvedStyle(instance, null)) orelse return false;
         if (style.display().box == .none) return false;
-        switch (resourceFlatParent(current)) {
+        var slotted = false;
+        switch (flatParent(current, &slotted)) {
             .root => return true,
             .none => return false,
             .element => |parent| current = parent,
@@ -11095,7 +11143,8 @@ pub fn fontStyleForText(selection: ?*ResourceSelection, node: *NodeBase) Error!?
             if (instance.stateAs(interfaces.HTMLTextAreaElement.State) != null) return null;
         }
     }
-    const parent = switch (resourceFlatParent(node)) {
+    var slotted = false;
+    const parent = switch (flatParent(node, &slotted)) {
         .element => |element| instanceOf(element) orelse return null,
         .root, .none => return null,
     };
@@ -11350,13 +11399,28 @@ pub fn reportMediaQueryChanges(document: *runtime.Instance) void {
 test "layer order: first declaration, nested within the parent, children before the parent's own" {
     var tree = LayerTree.init(std.testing.allocator);
     defer tree.deinit();
-    const type_layer = try tree.declare(null, "reset.type");
-    const reset = try tree.declare(null, "reset");
-    const framework = try tree.declare(null, "framework");
-    const theme = try tree.declare(framework, "theme");
+    const type_layer = try tree.declare(null, "reset.type", 1);
+    const reset = try tree.declare(null, "reset", 1);
+    const framework = try tree.declare(null, "framework", 1);
+    const theme = try tree.declare(framework, "theme", 1);
     try tree.order();
     try std.testing.expectEqual(@as(u16, 0), tree.nodes.items[type_layer].rank);
     try std.testing.expectEqual(@as(u16, 1), tree.nodes.items[reset].rank);
     try std.testing.expectEqual(@as(u16, 2), tree.nodes.items[theme].rank);
     try std.testing.expectEqual(@as(u16, 3), tree.nodes.items[framework].rank);
+}
+
+test "layer order: a name is one layer in every sheet, and a layer without one is its sheet's" {
+    var tree = LayerTree.init(std.testing.allocator);
+    defer tree.deinit();
+    const first = try tree.declare(null, "\x00anonymous1", 1);
+    const inside = try tree.declare(null, "\x00anonymous1.theme", 1);
+    const named = try tree.declare(null, "x", 2);
+    const second = try tree.declare(null, "\x00anonymous1", 3);
+    try std.testing.expectEqual(first, try tree.declare(null, "\x00anonymous1", 1));
+    try std.testing.expectEqual(named, try tree.declare(null, "x", 3));
+    try std.testing.expect(second != first and inside != try tree.declare(null, "\x00anonymous1.theme", 3));
+    try tree.order();
+    const rank = tree.nodes.items;
+    try std.testing.expect(rank[inside].rank < rank[first].rank and rank[first].rank < rank[named].rank and rank[named].rank < rank[second].rank);
 }

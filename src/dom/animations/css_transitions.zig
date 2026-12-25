@@ -1029,9 +1029,15 @@ pub fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
     const parent = old_parent orelse return false;
     if (!parent.is_connected and parent.node_type != NodeBase.DOCUMENT_NODE) return false;
     const element: *runtime.Instance = @ptrCast(@alignCast(instance_bridge.getInstance(node) orelse return false));
-    const state = element_style.existingOf(element) orelse return false;
+    styleEnded(element, element_style.existingOf(element) orelse return false);
+    return true;
+}
+
+/// `element`, whose style state is `state`, has no style from here on: it left the document, or it is in no flat tree
+/// (engine.leaveFlatTree). The marks that `removingSteps` says.
+pub fn styleEnded(element: *runtime.Instance, state: *element_style.ElementStyle) void {
     state.markRemoved();
-    const both = state.animations orelse return true;
+    const both = state.animations orelse return;
     // Its CSS animations are canceled at the same sweep
     // (css_animations.sweep).
     var ask = @import("css_animations.zig").markRemoved(&both.css_animations);
@@ -1041,10 +1047,8 @@ pub fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
         set.removed = true;
         ask = true;
     }
-    if (!ask) return true;
-    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return true;
-    registry_mod.requestFrameFor(document);
-    return true;
+    if (!ask) return;
+    registry_mod.requestFrameFor((interfaces.Node.get_ownerDocument(element) catch null) orelse return);
 }
 
 /// The CSS transitions `document` times whose owning element left the

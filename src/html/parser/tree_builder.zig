@@ -356,7 +356,8 @@ pub const TreeNode = struct {
     prev_sibling: ?*TreeNode,
     /// Next sibling
     next_sibling: ?*TreeNode,
-    /// Temporary ownership of a detached parser subtree (adoption agency).
+    /// The next on the builder's list of detached nodes, where this is on it
+    /// (`TreeBuilder.keepDetached`).
     detached_next: ?*TreeNode = null,
     /// The intended parent at creation, before the node is attached. The DOM
     /// adapter resolves foster locations against the live tree.
@@ -369,6 +370,10 @@ pub const TreeNode = struct {
     dom_node: ?*anyopaque = null,
     dom_generation: u64 = 0,
     dom_revoked: bool = false,
+    /// It is on the builder's list of detached nodes: asked of every node that
+    /// is inserted, most of which never were, instead of the list, on which the
+    /// template of each declarative shadow root stays (GitHub #1230).
+    is_detached: bool = false,
     /// This node is a declarative shadow root's template and owns
     /// `declarative_shadow`. Its host only links to it: a host's teardown
     /// must not read the request, which a template freed first took with it.
@@ -912,6 +917,9 @@ pub const TreeBuilder = struct {
     /// This survives an input suspension, but not an intervening comment/tag.
     skip_next_lf: bool = false,
     detached_nodes: ?*TreeNode = null,
+    /// Debug builds: how many nodes on that list were looked at to find one.
+    /// A test reads it.
+    detached_looks: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
     dom_adapter_on_inserted: ?*const fn (InsertionLocation, *TreeNode, ?*anyopaque) void = null,
     dom_adapter_on_removed: ?*const fn (*TreeNode, ?*anyopaque) void = null,
     dom_adapter_on_children_moved: ?*const fn (*TreeNode, *TreeNode, ?*anyopaque) void = null,
@@ -5376,16 +5384,25 @@ pub const TreeBuilder = struct {
         return .{ .parent = target };
     }
 
+    /// Own `node`, which is in no tree, until it is inserted or the builder
+    /// goes. No change for one that is on the list: an insertion that is
+    /// refused may name it again.
     fn keepDetached(self: *TreeBuilder, node: *TreeNode) void {
-        var current = self.detached_nodes;
-        while (current) |entry| : (current = entry.detached_next) if (entry == node) return;
+        if (node.is_detached) return;
+        node.is_detached = true;
         node.detached_next = self.detached_nodes;
         self.detached_nodes = node;
     }
 
+    /// `node` is in the tree now. One that was on the list is its first, but
+    /// for what was made and kept out of the tree in between: an element is
+    /// kept when it is made, or taken out, and inserted next.
     fn releaseDetached(self: *TreeBuilder, node: *TreeNode) void {
+        if (!node.is_detached) return;
+        node.is_detached = false;
         var slot = &self.detached_nodes;
         while (slot.*) |entry| {
+            if (builtin.mode == .debug) self.detached_looks += 1;
             if (entry == node) {
                 slot.* = entry.detached_next;
                 entry.detached_next = null;

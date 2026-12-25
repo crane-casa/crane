@@ -694,6 +694,12 @@ the adapters; `check-impls-boundary` rejects any other import) implements every 
 built-in platform aliases it (the user, 2026-12-15: on in every build; `-Dplatform-without=layout` compiles
 its consumers out).
 
+**Containers and their items** (CSS Flexbox 1; GitHub #512). What a flex container says of its axes, its gaps and how it
+places what it holds is in its `LayoutStyle`, and has the initial values on any other box. What an item says to its
+container (`align_self`, `flex_grow`, `flex_shrink`, `flex_basis`, `order`) is in every style: an element's style does
+not know what the element is in, and a renderer reads these where it lays the box out as an item. So `min_width` and
+`min_height` may be `auto`: 0, but for an item, which has its automatic minimum (4.5).
+
 **The top layer** (CSS Position 4 3; GitHub #1048). A popover that shows, a modal dialog and a fullscreen element have
 their box where the element is in the tree, with `LayoutStyle.top_layer`, and so does their `::backdrop`, a node of its
 own (`LayoutNodeKind.backdrop`) that `children` lists first. Such a box is in the viewport or the initial containing

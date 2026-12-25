@@ -26,12 +26,12 @@
 //! build every incremental layout is checked against a whole-document one
 //! (verify.zig). A document's state ends with `discardLayout` or the Browser.
 //!
-//! Phase 2: box generation, block and inline layout, T1 text, replaced
-//! elements and form controls, hit testing. Flex, grid, positioning, floats
-//! and tables are approximated (block.zig) until phase 3; the viewport and
-//! the elements that are scroll containers scroll (`scrollPosition`,
-//! `setScrollPosition`; scroll.zig); a transform moves what is read of a box,
-//! and no box (moved.zig).
+//! What there is: box generation, block and inline layout, floats,
+//! positioning, flex layout (flex.zig), T1 text, replaced elements and form
+//! controls, hit testing. Grids and tables are approximated (block.zig;
+//! GitHub #512). The viewport and the elements that are scroll containers
+//! scroll (`scrollPosition`, `setScrollPosition`; scroll.zig); a transform
+//! moves what is read of a box, and no box (moved.zig).
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -39,6 +39,7 @@ const platform = @import("platform");
 
 pub const box_tree = @import("box_tree.zig");
 pub const block = @import("block.zig");
+pub const flex = @import("flex.zig");
 pub const inline_layout = @import("inline.zig");
 pub const text_metrics = @import("text_metrics.zig");
 pub const replaced = @import("replaced.zig");
@@ -80,6 +81,14 @@ pub const Rechecks = struct {
     /// The source answered that no value a box reads changed
     /// (LayoutSource.styleChanged): nothing read.
     skipped: u64 = 0,
+    /// Debug builds: how often a box was marked to be laid out again, and the
+    /// boxes that were looked at to see whether it is among them already
+    /// (incremental.zig `markLayout`; GitHub #1121).
+    marks: u64 = 0,
+    marked_read: u64 = 0,
+    /// The absolutely positioned boxes that the incremental layouts placed
+    /// (block.zig `placePositioned`; GitHub #1227).
+    placed: u64 = 0,
 };
 
 /// One document's layout: its box tree and what it was built from.
@@ -122,6 +131,10 @@ pub const DocumentLayout = struct {
     postponed: std.ArrayList(Report) = .empty,
     /// The reports' `alone` are known, for all the rounds of the pass.
     children_planned: bool = false,
+    /// The nodes with no box whose style a round of the pass found to be another one
+    /// than the boxes around them are made with, for the rounds after it
+    /// (incremental.zig `unboxedMoved`). In `scratch`.
+    unboxed_moved: std.AutoHashMapUnmanaged(u64, void) = .empty,
     /// The pass makes the boxes of what is in a size container, from the source
     /// as it is: what that reports of the styles that it computes for it is known.
     reading_contents: bool = false,
@@ -725,6 +738,7 @@ pub const Layout = struct {
         doc.postponed.clearRetainingCapacity();
         doc.reports_overflowed = false;
         doc.children_planned = false;
+        doc.unboxed_moved = .empty;
     }
 
     /// Whether the pass of `doc` has had more `rounds` than it can need, each
@@ -1301,7 +1315,7 @@ fn clampScroll(doc: *DocumentLayout, point: platform.Point) platform.Point {
     const max_x = @max(0, scroll_width - doc.frame.viewport.width);
     const max_y = @max(0, scroll_height - doc.frame.viewport.height);
     // A right-to-left page's run from 0 to the left (CSSOM View 1).
-    const min_x = if (fragments.scrollsToTheLeft(&doc.tree, doc.tree.root)) 0 - max_x else 0;
+    const min_x = if (fragments.scrollsTo(.left, &doc.tree, doc.tree.root)) 0 - max_x else 0;
     return .{ .x = std.math.clamp(point.x, min_x, min_x + max_x), .y = std.math.clamp(point.y, 0, max_y) };
 }
 
@@ -1445,4 +1459,7 @@ test {
     _ = @import("page_text_test.zig");
     _ = @import("inv1_pass_hooks_test.zig");
     _ = @import("lazy635_oom_pass_test.zig");
+    _ = @import("flex_test.zig");
+    _ = @import("ratio_test.zig");
+    _ = @import("floats_test.zig");
 }

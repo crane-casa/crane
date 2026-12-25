@@ -1764,7 +1764,10 @@ pub const layout_longhands = [_]Longhand{
     .flex_direction,       .flex_wrap,           .column_gap,              .list_style_type,
     .list_style_image,     .counter_reset,       .counter_increment,       .counter_set,
     .quotes,               .line_break,          .hyphens,                 .max_lines,
-    .unicode_bidi,
+    .unicode_bidi,         .row_gap,             .justify_content,         .align_content,
+    .align_items,          .align_self,          .flex_grow,               .flex_shrink,
+    .flex_basis,           .order,               ._webkit_box_orient,      ._webkit_box_align,
+    ._webkit_box_pack,
 };
 
 const Longhand = css.properties.Longhand;
@@ -1901,6 +1904,14 @@ const Read = struct {
     fn textTransform(self: Read) css.style_values.TextTransform {
         comptime checkRead(.text_transform);
         return self.style.textTransform();
+    }
+
+    /// Whether the style has a group of values of its own where `l` is one: none
+    /// has another value than the initial one otherwise. Few elements are flex
+    /// items or containers, and one question answers for eleven properties.
+    fn hasOwn(self: Read, comptime l: Longhand) bool {
+        comptime checkRead(l);
+        return self.style.held.isSet(css.computed_style.groups.location[@backingInt(l)].group);
     }
 
     /// Backgrounds 3 3.3: a none or hidden side has a used width of 0 - its
@@ -2059,17 +2070,8 @@ fn mostLines(max_lines: Value) u32 {
 pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out: *LayoutStyle) std.mem.Allocator.Error!void {
     const computed: Read = .{ .style = style_values };
     out.display = displayOf(computed.display());
-    if (out.display.inner == .flex) {
-        out.flex_direction = switch (computed.keyword(.flex_direction)) {
-            .row_reverse => .row_reverse,
-            .column => .column,
-            .column_reverse => .column_reverse,
-            else => .row,
-        };
-        out.flex_wraps = computed.keyword(.flex_wrap) != .nowrap;
-        const gap = computed.get(.column_gap);
-        if (gap != .keyword) out.column_gap = try calculations.size(gap);
-    }
+    if (out.display.inner == .flex) try flexContainer(computed, calculations, out);
+    try flexItem(computed, calculations, out);
     out.position = switch (computed.keyword(.position)) {
         .relative => .relative,
         .absolute => .absolute,
@@ -2096,10 +2098,6 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     out.min_height = try calculations.size(computed.get(.min_height));
     out.max_width = try calculations.size(computed.get(.max_width));
     out.max_height = try calculations.size(computed.get(.max_height));
-    // `auto` min sizes are 0 for a block (CSS Sizing 3 4.5; a flex or grid
-    // item's automatic minimum is phase 3's).
-    if (out.min_width.kind == .auto) out.min_width = LayoutLength.fixed(0);
-    if (out.min_height.kind == .auto) out.min_height = LayoutLength.fixed(0);
     const sides = [4]struct { Longhand, Longhand, Longhand, Longhand }{
         .{ .margin_top, .padding_top, .top, .border_top_width },
         .{ .margin_right, .padding_right, .right, .border_right_width },
@@ -2262,6 +2260,99 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         out.steps = calculations.steps.items.ptr;
         out.step_count = @intCast(calculations.steps.items.len);
     }
+}
+
+/// A flex container's axes, and how it places its items (CSS Flexbox 1 5, 8).
+fn flexContainer(computed: Read, calculations: Calculations, out: *LayoutStyle) std.mem.Allocator.Error!void {
+    if (computed.display().legacy_webkit_box) return legacyBox(computed, out);
+    out.flex_direction = switch (computed.keyword(.flex_direction)) {
+        .row_reverse => .row_reverse,
+        .column => .column,
+        .column_reverse => .column_reverse,
+        else => .row,
+    };
+    out.flex_wrap = switch (computed.keyword(.flex_wrap)) {
+        .nowrap => .nowrap,
+        .wrap_reverse => .wrap_reverse,
+        else => .wrap,
+    };
+    if (!computed.hasOwn(.justify_content)) return;
+    out.justify_content = alignment(computed.get(.justify_content));
+    out.align_content = alignment(computed.get(.align_content));
+    out.align_items = alignment(computed.get(.align_items));
+    const column_gap = computed.get(.column_gap);
+    if (column_gap != .keyword) out.column_gap = try calculations.size(column_gap);
+    const row_gap = computed.get(.row_gap);
+    if (row_gap != .keyword) out.row_gap = try calculations.size(row_gap);
+}
+
+/// `display: -webkit-box` is a flex container that the older properties speak of
+/// (CSS Flexbox 1, Appendix B): one line, down where `-webkit-box-orient` is
+/// vertical. (What an item says to it, `-webkit-box-flex` and
+/// `-webkit-box-ordinal-group`, is not read.)
+fn legacyBox(computed: Read, out: *LayoutStyle) void {
+    out.flex_direction = switch (computed.keyword(._webkit_box_orient)) {
+        .vertical, .block_axis => .column,
+        else => .row,
+    };
+    out.align_items.position = switch (computed.keyword(._webkit_box_align)) {
+        .start => .flex_start,
+        .end => .flex_end,
+        .center => .center,
+        .baseline => .baseline,
+        else => .stretch,
+    };
+    out.justify_content.position = switch (computed.keyword(._webkit_box_pack)) {
+        .end => .flex_end,
+        .center => .center,
+        .justify => .space_between,
+        else => .flex_start,
+    };
+}
+
+/// What an element says as an item of a flex container, whether it is one or not:
+/// its own style does not know what it is in.
+fn flexItem(computed: Read, calculations: Calculations, out: *LayoutStyle) std.mem.Allocator.Error!void {
+    if (computed.hasOwn(.order)) {
+        const order = computed.get(.order);
+        if (order == .integer) out.order = order.integer;
+    }
+    if (!computed.hasOwn(.flex_grow)) return;
+    out.flex_grow = factor(computed.get(.flex_grow), 0);
+    out.flex_shrink = factor(computed.get(.flex_shrink), 1);
+    const basis = computed.get(.flex_basis);
+    out.flex_basis = if (basis == .keyword and basis.keyword == .content) .{ .kind = .content } else try calculations.size(basis);
+    out.align_self = alignment(computed.get(.align_self));
+}
+
+fn factor(value: Value, initial: f32) f32 {
+    return if (value == .number) @floatCast(bounded(value.number)) else initial;
+}
+
+fn alignment(value: Value) platform.LayoutAlign {
+    if (value != .alignment) return .{};
+    const own = value.alignment;
+    return .{
+        .position = switch (own.position) {
+            .auto => .auto,
+            .stretch => .stretch,
+            .baseline => if (own.modifier == .last) .last_baseline else .baseline,
+            .center, .anchor_center => .center,
+            .start => .start,
+            .end => .end,
+            .self_start => .self_start,
+            .self_end => .self_end,
+            .flex_start, .flow_start => .flex_start,
+            .flex_end, .flow_end => .flex_end,
+            .left => .left,
+            .right => .right,
+            .space_between => .space_between,
+            .space_around => .space_around,
+            .space_evenly => .space_evenly,
+            .normal, .legacy, .first, .last, .safe, .unsafe => .normal,
+        },
+        .safe = own.modifier == .safe,
+    };
 }
 
 fn overflow(keyword: css.style_values.Keyword) LayoutStyle.Overflow {

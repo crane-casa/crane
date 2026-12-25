@@ -264,7 +264,10 @@ pub const Collector = struct {
                 c.padding = pad;
                 const border = c.border();
                 c.margin = .{ 0, margins[right] orelse 0, 0, margins[left] orelse 0 };
-                if (c.style.position == .relative) try tree.setOffset(self.ctx.allocator, child, block.relativeOffset(tree, child, self.container_width, self.available.height));
+                if (c.style.position == .relative) {
+                    if (tree.items.items.len != 0) block.readsHeight(tree, child);
+                    try tree.setOffset(self.ctx.allocator, child, block.relativeOffset(tree, child, self.container_width, self.available.height));
+                }
                 if (!self.turns) self.turns = line_order.turns(c.style);
                 const side = startOf(c.style);
                 try self.emit(.{ .kind = .open, .box = child, .width = c.margin[side] + border[side] + c.padding[side] });
@@ -278,7 +281,7 @@ pub const Collector = struct {
                 self.after_space = true;
             },
             .atomic_inline => {
-                inside.* = .{ .width = self.container_width, .height = self.available.height };
+                inside.* = .{ .width = self.container_width, .height = self.available.height, .quirk_height = self.available.quirk_height };
                 return .atomic_inline;
             },
         }
@@ -820,14 +823,15 @@ fn baselineOn(line: *const Line, alignment: Align) f64 {
 }
 
 /// An atomic inline's baseline from its top margin edge: its own
-/// (`Box.baseline`) where it has one and is no scroll container (CSS 2 10.8.1;
-/// one with `overflow: clip` keeps it, as in Chrome and Firefox, and one whose
-/// `baseline-source` names it), else its bottom margin edge. A form control has
-/// its text's whatever its overflow is, as in the three browsers.
+/// (`Box.baseline`) where it has one and is no block container that scrolls (CSS
+/// 2 10.8.1; one with `overflow: clip` keeps it, as in Chrome and Firefox, and one
+/// whose `baseline-source` names it), else its bottom margin edge. A form control has
+/// its text's whatever its overflow is, as in the three browsers, and so has a flex
+/// container.
 fn atomicBaseline(a: *const Box) f64 {
     const outer = a.height + a.margin[top] + a.margin[bottom];
     const b = a.baselineOrNull() orelse return outer;
-    if (a.replaced == .no and !a.html_role.isButton() and a.style.baseline_source == .auto and style_mod.isScrollContainer(a.style)) return outer;
+    if (a.replaced == .no and !a.html_role.isButton() and !a.isFlexContainer() and a.style.baseline_source == .auto and style_mod.isScrollContainer(a.style)) return outer;
     return a.margin[top] + b;
 }
 
@@ -1461,9 +1465,9 @@ pub fn placePositioned(ctx: *block.Context, index: Index, width: f64, pieces: []
     if (!o.out_of_flow.isPositioned()) return;
     const style = tree.get(index).style;
     const rtl = style.direction == .rtl;
-    if (o.style.display.was_inline) return block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = p.x, .y = line.top, .from_right = rtl });
+    if (o.style.display.was_inline) return block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = p.x, .y = line.top, .x_edge = if (rtl) .last else .first });
     const y = if (shown.before(tree, pieces, at)) line.top + line.height else line.top;
-    try block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = block.startSide(style, width), .y = y, .from_right = rtl });
+    try block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = block.startSide(style, width), .y = y, .x_edge = if (rtl) .last else .first });
 }
 
 /// What an inline box or a text has of a line, from its left to its right.
