@@ -658,6 +658,7 @@ pub fn extent(tree: *Tree, index: Index) Reach {
     // The root's is the initial containing block's.
     const holds_fixed = box.holdsFixed();
     const held: Held = .{ .absolute = holds_fixed or box.style.position != .static or box.parent == box_tree.none, .fixed = holds_fixed, .page = box.parent == box_tree.none };
+    const begins: ?Beginning = .of(tree, index, scrolls);
     var escapes = false;
     const child_x, const child_y = childOrigin(tree, index);
     var child = box.first_child;
@@ -668,7 +669,10 @@ pub fn extent(tree: *Tree, index: Index) Reach {
         const y = child_y + c.y;
         const moved = tree.relativeOffsetOf(child);
         if (!c.out_of_flow.isPositioned() or held.counts(c.out_of_flow)) {
-            const own_right, const own_bottom = if (c.isTransformed()) endOf(seenOn(tree, index, child, null)) else reach(tree, child, contents);
+            var own_right, var own_bottom = if (c.isTransformed()) endOf(seenOn(tree, index, child, null)) else reach(tree, child, contents);
+            if (begins) |*from| if ((scrolls or c.out_of_flow.isPositioned()) and from.isAfter(tree, index, child, x + moved.x, y + moved.y, .{ own_right, own_bottom })) {
+                own_right, own_bottom = nowhere;
+            };
             const flow_right, const flow_bottom = inFlowReach(tree, child, c, contents);
             max_right = @max(max_right, x + @max(moved.x + own_right, flow_right));
             max_bottom = @max(max_bottom, y + @max(moved.y + own_bottom, flow_bottom));
@@ -682,7 +686,7 @@ pub fn extent(tree: *Tree, index: Index) Reach {
         } else if (c.out_of_flow != .fixed) escapes = true;
         if (c.flags.escapes) {
             if (held.absolute) {
-                const escaped_right, const escaped_bottom = escaped(tree, child, held);
+                const escaped_right, const escaped_bottom = escaped(tree, child, held, if (begins) |from| from.within(x + moved.x, y + moved.y) else null);
                 max_right = @max(max_right, x + moved.x + escaped_right);
                 max_bottom = @max(max_bottom, y + moved.y + escaped_bottom);
             }
@@ -715,12 +719,64 @@ pub fn extent(tree: *Tree, index: Index) Reach {
         break :flat flat_right + kept.padding[right] > @max(max_right, kept.width - border[right]) or
             flat_bottom + kept.padding[bottom] > @max(max_bottom, kept.height - border[bottom]);
     };
-    if (tree.keeps_lefts) tree.lefts.items[index] = nearReach(.left, tree, index, scrolls, held);
-    if (tree.keeps_tops) tree.tops.items[index] = nearReach(.up, tree, index, scrolls, held);
+    if (tree.keeps_lefts) tree.lefts.items[index] = nearReach(.left, tree, index, scrolls, held, begins);
+    if (tree.keeps_tops) tree.tops.items[index] = nearReach(.up, tree, index, scrolls, held, begins);
     kept.flags.overflow_valid = true;
     kept.flags.escapes = escapes;
     return .{ max_right, max_bottom };
 }
+
+/// Where a scroll container begins, from some box's origin: what is wholly before that
+/// on one axis is in "the unreachable scrollable overflow region", and counts for
+/// nothing in how far the container scrolls on the other one (CSS Overflow 3 3.3). So
+/// it is in Chrome; Firefox counts it. What the flow put there counts in both, as the
+/// container's content (`flowEnd`).
+const Beginning = struct {
+    x: f64,
+    y: f64,
+    /// It is scrolled to the left from its right edge, or up from its bottom one.
+    from_right: bool = false,
+    from_bottom: bool = false,
+
+    /// Of the box `index`, from its border box's origin: null where it is none.
+    /// `scrolls`: it is a scroll container.
+    fn of(tree: *const Tree, index: Index, scrolls: bool) ?Beginning {
+        if (!scrolls and index != tree.root) return null;
+        const box = tree.get(index);
+        const from_right = scrollsTo(.left, tree, index);
+        // The page begins at the window's corner, for what is positioned there.
+        // APPROXIMATION: a right-to-left one, which begins at the window's right edge,
+        // as if there were nothing beyond that.
+        if (!scrolls) return if (box.holdsPositioned()) null else .{ .x = if (from_right) nothing else -box.x, .y = -box.y };
+        const border = box.border();
+        const from_bottom = scrollsTo(.up, tree, index);
+        return .{
+            .x = if (from_right) box.width - border[right] else border[left],
+            .y = if (from_bottom) box.height - border[bottom] else border[top],
+            .from_right = from_right,
+            .from_bottom = from_bottom,
+        };
+    }
+
+    /// The same from a box's origin that is `x` and `y` from here.
+    fn within(self: Beginning, x: f64, y: f64) Beginning {
+        var out = self;
+        out.x -= x;
+        out.y -= y;
+        return out;
+    }
+
+    /// Whether this is after all of child `child` of `parent`'s box, whose origin is at
+    /// `x` and `y`, and which reaches as far as `ends` from there.
+    fn isAfter(self: *const Beginning, tree: *const Tree, parent: Index, child: Index, x: f64, y: f64, ends: Reach) bool {
+        if (if (self.from_right) x + begins(.left, tree, parent, child) >= self.x else x + ends[0] <= self.x) return true;
+        return if (self.from_bottom) y + begins(.up, tree, parent, child) >= self.y else y + ends[1] <= self.y;
+    }
+
+    fn begins(comptime side: Near, tree: *const Tree, parent: Index, child: Index) f64 {
+        return if (tree.get(child).isTransformed()) side.startOf(seenOn(tree, parent, child, side)) else ownNear(side, tree, child, side.contentsOf(tree, child));
+    }
+};
 
 /// Where nothing reaches: right of everything, and below it.
 const no_near = std.math.inf(f64);
@@ -758,8 +814,8 @@ pub const Near = enum {
 /// in a tree that keeps it (`Tree.lefts`, `tops`). `scrolls`: the box is a scroll
 /// container, and its content ends at this side when it is scrolled to it, its
 /// padding there after it; `held`: the positioned boxes in it that it is the
-/// containing block of. The children's are known.
-noinline fn nearReach(comptime side: Near, tree: *const Tree, index: Index, scrolls: bool, held: Held) f64 {
+/// containing block of; `begins`: as `extent` has it. The children's are known.
+noinline fn nearReach(comptime side: Near, tree: *const Tree, index: Index, scrolls: bool, held: Held, begins: ?Beginning) f64 {
     const box = tree.get(index);
     const ends_there = scrolls and scrollsTo(side, tree, index);
     var nearest = no_near;
@@ -774,16 +830,24 @@ noinline fn nearReach(comptime side: Near, tree: *const Tree, index: Index, scro
         if (held.counts(c.out_of_flow)) {
             const contents = side.contentsOf(tree, child);
             const own = if (c.isTransformed()) side.startOf(seenOn(tree, index, child, side)) else ownNear(side, tree, child, contents);
-            nearest = @min(nearest, moved + own, at + inFlowNear(side, tree, child, c, contents));
+            const counts = if (begins) |*from| !((scrolls or c.out_of_flow.isPositioned()) and
+                from.isAfter(tree, index, child, child_x + c.x + offset.x, child_y + c.y + offset.y, knownReach(tree, index, child))) else true;
+            nearest = @min(nearest, if (counts) moved + own else no_near, at + inFlowNear(side, tree, child, c, contents));
             if (ends_there) end = @min(end, at + flowEndNear(side, tree, box, child));
         }
-        if (held.absolute and c.flags.escapes) nearest = @min(nearest, moved + escapedNear(side, tree, child, held));
+        if (held.absolute and c.flags.escapes) nearest = @min(nearest, moved + escapedNear(side, tree, child, held, if (begins) |from| from.within(child_x + c.x + offset.x, child_y + c.y + offset.y) else null));
     }
     return @min(nearest, end - box.padding[side.edge()]);
 }
 
+/// How far child `child` of `parent`'s box reaches, whose extent is known.
+fn knownReach(tree: *const Tree, parent: Index, child: Index) Reach {
+    const c = tree.get(child);
+    return if (c.isTransformed()) endOf(seenOn(tree, parent, child, null)) else reach(tree, child, .{ c.extent_right, c.extent_bottom });
+}
+
 /// `escaped` to this side.
-fn escapedNear(comptime side: Near, tree: *const Tree, index: Index, up: Held) f64 {
+fn escapedNear(comptime side: Near, tree: *const Tree, index: Index, up: Held, begins: ?Beginning) f64 {
     const held = up.past(tree.get(index));
     var nearest = no_near;
     const child_x, const child_y = childOrigin(tree, index);
@@ -791,10 +855,12 @@ fn escapedNear(comptime side: Near, tree: *const Tree, index: Index, up: Held) f
     while (it.next()) |child| {
         const c = tree.get(child);
         const offset = tree.relativeOffsetOf(child);
-        const at = side.of(child_x + c.x + offset.x, child_y + c.y + offset.y);
-        if (c.out_of_flow.isPositioned() and held.counts(c.out_of_flow))
+        const x = child_x + c.x + offset.x;
+        const y = child_y + c.y + offset.y;
+        const at = side.of(x, y);
+        if (c.out_of_flow.isPositioned() and held.counts(c.out_of_flow) and !(if (begins) |*from| from.isAfter(tree, index, child, x, y, knownReach(tree, index, child)) else false))
             nearest = @min(nearest, at + if (c.isTransformed()) side.startOf(seenOn(tree, index, child, side)) else ownNear(side, tree, child, side.contentsOf(tree, child)));
-        if (c.flags.escapes) nearest = @min(nearest, at + escapedNear(side, tree, child, held));
+        if (c.flags.escapes) nearest = @min(nearest, at + escapedNear(side, tree, child, held, if (begins) |from| from.within(x, y) else null));
     }
     return nearest;
 }
@@ -934,8 +1000,8 @@ noinline fn holdsPage(tree: *const Tree, index: Index) bool {
 /// How far right and down the positioned boxes of `index`'s subtree reach
 /// whose containing block is the box above it that asks (`flags.escapes`;
 /// `up`: those it holds), from `index`'s border box's origin. Once a computed
-/// extent of its own.
-fn escaped(tree: *Tree, index: Index, up: Held) Reach {
+/// extent of its own. `begins`: where that box above begins, from there.
+fn escaped(tree: *Tree, index: Index, up: Held, begins: ?Beginning) Reach {
     const held = up.past(tree.get(index));
     var max_right, var max_bottom = nowhere;
     const child_x, const child_y = childOrigin(tree, index);
@@ -948,11 +1014,13 @@ fn escaped(tree: *Tree, index: Index, up: Held) Reach {
         if (c.out_of_flow.isPositioned() and held.counts(c.out_of_flow)) {
             const contents = extent(tree, child);
             const own_right, const own_bottom = if (c.isTransformed()) endOf(seenOn(tree, index, child, null)) else reach(tree, child, contents);
-            max_right = @max(max_right, x + own_right);
-            max_bottom = @max(max_bottom, y + own_bottom);
+            if (!(if (begins) |*from| from.isAfter(tree, index, child, x, y, .{ own_right, own_bottom }) else false)) {
+                max_right = @max(max_right, x + own_right);
+                max_bottom = @max(max_bottom, y + own_bottom);
+            }
         }
         if (c.flags.escapes) {
-            const escaped_right, const escaped_bottom = escaped(tree, child, held);
+            const escaped_right, const escaped_bottom = escaped(tree, child, held, if (begins) |from| from.within(x, y) else null);
             max_right = @max(max_right, x + escaped_right);
             max_bottom = @max(max_bottom, y + escaped_bottom);
         }
