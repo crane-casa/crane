@@ -50,9 +50,9 @@ pub const Target = struct {
     /// library's, from its start to its end (tools/release/phases.zig): the
     /// most that a process of either held, a tenth more, in whole GB. What
     /// they hold is in the nightly's log ("its largest process held"), which
-    /// warns when it is more than this. Measured on 2026-12-24, in MB:
-    /// linux-x86_64 16,681 and 19,408, linux-arm64 28,716 and 28,260,
-    /// macos-arm64 23,906, macos-x86_64 15,848.
+    /// warns when it is more than this. Measured on 2026-12-24 for the program
+    /// with V8 15.7.112.43-3, in MB: linux-x86_64 20,654, linux-arm64 32,012,
+    /// macos-arm64 23,754, macos-x86_64 16,118.
     build_memory_gb: u64,
     /// Where qemu-user finds the target's C library: the directory holding
     /// `<arch>-linux-gnu/` (the build runner's --libc-runtimes; qemu-aarch64
@@ -77,10 +77,10 @@ pub const Target = struct {
 };
 
 pub const all = [_]Target{
-    .{ .name = "linux-x86_64", .builder = .linux, .zig_target = "x86_64-linux-gnu." ++ glibc_floor, .cpu = "baseline", .run = .native, .build_memory_gb = 21 },
-    .{ .name = "linux-arm64", .builder = .linux, .zig_target = "aarch64-linux-gnu." ++ glibc_floor, .cpu = "baseline", .run = .qemu, .build_memory_gb = 31, .libc_runtimes = "/usr" },
+    .{ .name = "linux-x86_64", .builder = .linux, .zig_target = "x86_64-linux-gnu." ++ glibc_floor, .cpu = "baseline", .run = .native, .build_memory_gb = 23 },
+    .{ .name = "linux-arm64", .builder = .linux, .zig_target = "aarch64-linux-gnu." ++ glibc_floor, .cpu = "baseline", .run = .qemu, .build_memory_gb = 35, .libc_runtimes = "/usr" },
     .{ .name = "macos-arm64", .builder = .macos, .zig_target = "aarch64-macos." ++ macos_floor, .cpu = "apple_m1", .run = .native, .build_memory_gb = 26 },
-    .{ .name = "macos-x86_64", .builder = .macos, .zig_target = "x86_64-macos." ++ macos_floor, .cpu = "baseline", .run = .rosetta, .build_memory_gb = 17 },
+    .{ .name = "macos-x86_64", .builder = .macos, .zig_target = "x86_64-macos." ++ macos_floor, .cpu = "baseline", .run = .rosetta, .build_memory_gb = 18 },
 };
 
 /// The same for the package check: its two consumers' Debug compiles, 7,056
