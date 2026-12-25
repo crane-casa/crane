@@ -18,9 +18,14 @@
 //! AT REST. What a page's last tasks dropped is less than `most_grown`, and when no task comes any more it would stay for as long as the
 //! page is open. Before its young collections came in time every page had full ones, and V8's memory reducer comes behind those for the
 //! rest; nothing of V8's does behind a young one (16.0.141.32 src/heap/memory-reducer.cc, NotifyMarkCompact). So the event loop, which asks
-//! how long it may wait when it has nothing to do, is told to come back when the agent has rested for `rest_ns`, and one runs then for
-//! whatever there is, if that is not too little to look at (`least_at_rest`). A page that had dropped its nodes in tasks of 200,000 held
-//! 20 MB at rest without this, and 15 when every collection was a full one.
+//! how long it may wait when it has nothing to do, is told to come back `rest_ns` later, and when the agent's objects still hold what they
+//! held then, one runs for whatever there is, if that is not too little to look at (`least_at_rest`). A page that had dropped its nodes in
+//! tasks of 200,000 held 20 MB at rest without this, and 15 when every collection was a full one.
+//!
+//! The loop is woken for what there is once, and not again whatever the collection left of it: a page at rest costs no wake-up. What ends
+//! a rest is objects and not time: a page whose timer makes nothing every 50 ms has rested after 100 as any other. One whose timer makes a
+//! little each time does not rest, and has no wake-up for it either, for the timer comes sooner: what it drops waits until it comes to
+//! `most_grown`, and goes between two of its tasks.
 //!
 //! JavaScriptCore has a timer for its young collections, the sooner the more was made (Source/JavaScriptCore/heap/GCActivityCallback.cpp
 //! didAllocate, EdenGCActivityCallback.cpp), and Gecko collects a nursery that a page has not filled for a while (js/src/gc/Nursery.cpp,
@@ -44,9 +49,9 @@ const isolate_templates = @import("isolate_templates.zig");
 /// young generation (counted at 8 and at 32 MB of it; GitHub #1382).
 pub const most_grown = 4 * 1024 * 1024;
 
-/// How long the event loop has had nothing to do when an agent has rested. Longer than a page that draws waits for its next frame, and
-/// shorter than the event loop waits before it gives memory back (src/browser/memory_release.zig, idle_delay_ns), which has what this freed
-/// to give back then.
+/// How long an agent's objects have to hold the same for the agent to have rested, from the first time that the event loop had nothing to
+/// do. Longer than a page that draws waits for its next frame, and shorter than the loop waits before it gives memory back
+/// (src/browser/memory_release.zig, idle_delay_ns), which has what this freed to give back then.
 pub const rest_ns: u64 = 100 * std.time.ns_per_ms;
 
 /// What an agent's objects hold more than after the last collection when it is worth one at rest: two thousand nodes.

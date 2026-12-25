@@ -225,6 +225,22 @@ test "node650: an agent rests from the first time that its loop has nothing to d
     try testing.expectEqual(@as(?u64, null), pace.untilRest(least + 100, now + 9 * rounds.rest_ns));
     try testing.expect(!pace.hasRested(least + 100, now + 9 * rounds.rest_ns));
     try testing.expectEqual(@as(?u64, rounds.rest_ns), pace.untilRest(least + 200, now + 9 * rounds.rest_ns));
+    // A timer that makes nothing ends no rest: every 50 ms the loop works, and has nothing to do again.
+    pace = .{};
+    const tick = rounds.rest_ns / 2;
+    try testing.expectEqual(@as(?u64, rounds.rest_ns), pace.untilRest(least, now));
+    try testing.expect(!pace.hasRested(least, now + tick));
+    try testing.expectEqual(@as(?u64, tick), pace.untilRest(least, now + tick));
+    try testing.expect(pace.hasRested(least, now + 2 * tick));
+    // One that makes a little each time comes before the agent has rested, and nobody else has the loop come back.
+    pace = .{};
+    var grown: usize = least;
+    for (0..64) |i| {
+        const at = now + i * tick;
+        try testing.expect(!pace.hasRested(grown, at));
+        try testing.expect(pace.untilRest(grown, at).? > tick);
+        grown += 100;
+    }
     // Where young collections find little dead, none comes at rest.
     pace.ask(.{ .collection = 1, .nodes = 100, .grown = 80, .others_died = 0 });
     try testing.expect(!pace.mayAsk(1, 100));
