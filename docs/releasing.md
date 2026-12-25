@@ -86,7 +86,7 @@ Host packages the release hosts need (llvm-objcopy 21, qemu-user and Ubuntu's li
 ```bash
 V=X.Y.Z SHA=<sha>
 # 1. The forks: a lightweight tag at the commit each pin names, read from build.zig.zon at <sha>.
-for fork in curl nghttp2; do
+for fork in curl nghttp2 zlib; do
   pin=$(git show $SHA:build.zig.zon | sed -n "s|.*github.com/crane-casa/$fork#\([0-9a-f]\{40\}\).*|\1|p")
   [ ${#pin} = 40 ] || { echo "no $fork pin in build.zig.zon"; break; }
   gh api repos/crane-casa/$fork/git/refs -f ref=refs/tags/crane-$V -f sha=$pin
@@ -136,7 +136,7 @@ git tag -a vX.Y.Z -m "Crane X.Y.Z" $SHA && git push origin vX.Y.Z
 
 ## Building and publishing
 
-The release runs on the Linux release host (linux-1), building the Linux targets there and the macOS targets on **the macOS signing host, macos-2** (its release keychain signs them: [Signing](#signing)). It holds both hosts' window queues as the nightly does, so run it outside the daily Linux round (linux-1, 4:00 to about 7:00 AM) and the 2:30 AM build.
+The release runs on the Linux release host (linux-1), building the Linux targets there and the macOS targets on **the macOS signing host, macos-2** (its release keychain signs them: [Signing](#signing)). It takes about an hour ([What runs at the same time](#what-runs-at-the-same-time)) and holds both hosts' window queues as the nightly does, so run it outside the nightly (from 2:00 AM) and the daily Linux round after it (linux-1, until about 7:00 AM).
 
 ```bash
 # On linux-1. The tool, built from the release commit into its own prefix (never the nightly's):
@@ -210,6 +210,8 @@ docker run --rm -it ubuntu:20.04 bash -c '
 
 (and `--platform linux/arm64` on an arm64 host for linux-arm64). Both also: `sha256sum -c` of a hand download against `SHA256SUMS.txt`, and a C program linked against the library asset as [docs/embedding.md, "Embedding Crane from C"](embedding.md#embedding-crane-from-c) shows, printing `ran 42`.
 
+**From the release before it**, on one of the two: install that one (`--version v<previous>`), have a page keep something in a profile (`--user-data-dir`), then install without `--version`. `crane --version` says the new version, and in the same profile everything is there that the page had kept: localStorage, cookies, IndexedDB, the Cache API. `--rollback` goes back, and the older program still opens that profile. Main of 2026-12-25 opens what 0.1.0 wrote, and 0.1.0 what main wrote after it.
+
 ## README, CHANGELOG and crane-www
 
 - README.md and CHANGELOG.md carry `{{RELEASE_DATE}}`, `{{GEN_*}}`, `{{LP_*}}` and `{{PERF_*}}` placeholders, for the generation (its numbers as `wpt-progress` prints them, which are the results site's), the Lightpanda comparison and the performance round measured at the release commit ([Preconditions](#preconditions)); main fills them in the final docs commit before tagging, and `grep -rn '{{' README.md CHANGELOG.md` prints nothing after.
@@ -217,15 +219,14 @@ docker run --rm -it ubuntu:20.04 bash -c '
 
 ## After the release
 
-- **Main's next version** ([ruling rel01-2] R3): on main, build.zig.zon's `.version = "0.2.0-dev"` (the one edit; `zig build test` runs the lint), merged as any change.
+- **Main's next version** ([ruling rel01-2] R3): on main, build.zig.zon's `.version` is the next minor version's pre-release, `"0.3.0-dev"` after 0.2.0 (the one edit; `zig build test` runs the lint), merged as any change.
 - **GitHub housekeeping**, with `gh` as an owner of crane-casa/crane:
 
 ```bash
 R=repos/crane-casa/crane
-# Close the milestone and open the next patch milestone.
+# Close the milestone. The next minor version's is open already, and there is none for patches (below).
 N=$(gh api "$R/milestones?state=all" -q '.[] | select(.title=="X.Y") | .number')
 gh api -X PATCH "$R/milestones/$N" -f state=closed
-gh api "$R/milestones" -f title=X.Y.1 -f description="Patch releases of X.Y, from the X.Y branch"
 # Protect the release branch: changes only through pull requests, no force-push or deletion.
 gh api -X PUT "$R/branches/X.Y/protection" --input - <<'JSON'
 {"required_status_checks": null, "enforce_admins": true,
@@ -240,7 +241,7 @@ The protection asks for no approving review (`required_approving_review_count: 0
 
 ## Patch releases
 
-**There are no patch releases for now** (the user, 2026-12-16 10:10 AM ET: "until I say differently I don't want us to do patch releases of versions ... we're going to focus on the next version for bug fixes rather than intermediate patch releases"). A bug found in a released version, crashes included, is fixed on main and ships in the next minor version; its issue goes in that version's milestone, never an `X.Y.N` one. The steps below stay for when patch releases resume.
+**There are no patch releases for now** (the user, 2026-12-16 10:10 AM ET: "until I say differently I don't want us to do patch releases of versions ... we're going to focus on the next version for bug fixes rather than intermediate patch releases"). A bug found in a released version, crashes included, is fixed on main and ships in the next minor version; its issue goes in that version's milestone, never an `X.Y.N` one. The steps below stay for when patch releases resume; each release then opens the milestone of its first patch (`gh api "$R/milestones" -f title=X.Y.1 -f description="Patch releases of X.Y, from the X.Y branch"`).
 
 1. Cherry-pick each fix from main onto `X.Y` (`git cherry-pick -x <commit>`), as a pull request into the protected branch; nothing new, nothing that changes a dependency pin unless that is the fix.
 2. In the same branch, bump build.zig.zon to `X.Y.N` - the one edit.
