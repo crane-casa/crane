@@ -14,6 +14,7 @@ const testing = std.testing;
 const Io = std.Io;
 const phases = @import("release_phases");
 const nightly_hold = @import("release_nightly_hold");
+const targets = @import("release_targets");
 const give_up = @import("give_up");
 
 /// One thing that the schedule did, in the order in which it did it.
@@ -370,6 +371,43 @@ test "the order in which a host's builds start: the package check, then those th
     }), mac);
     // No target of the run is built here: the package check alone.
     try testing.expectEqual(@as(usize, 1), (try phases.buildsOf(arena.allocator(), 14_000, &.{})).len);
+}
+
+/// What the nightly makes on the host of `builder`, with the figures of
+/// tools/release/targets.zig.
+fn buildsOn(a: std.mem.Allocator, builder: targets.Builder) ![]const phases.Build {
+    var memory_of: std.ArrayList(phases.TargetMemory) = .empty;
+    for (targets.all) |t| if (t.builder == builder) {
+        try memory_of.append(a, .{ .program_mb = t.program_memory_gb * 1024, .library_mb = t.library_memory_gb * 1024 });
+    };
+    return phases.buildsOf(a, if (builder == .linux) targets.package_check_memory_gb * 1024 else null, memory_of.items);
+}
+
+test "what the four targets really take: the Linux host makes its builds in two rounds beside the lanes', and a Mac two or three at a time" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    // The Linux host had 89 GB free at 2:09 AM ET on 2026-12-24.
+    const here = try buildsOn(arena.allocator(), .linux);
+    var linux_host: Stage = .{ .builds = here, .free_mb = 89 << 10 };
+    defer linux_host.deinit();
+    for ([_]phases.Part{ .package_check, .program, .program, .library, .library }, here) |part, b| try testing.expectEqual(part, b.part);
+    try linux_host.begin();
+    try linux_host.expectUnderWay(&.{ 0, 1, 2 });
+    linux_host.end(0, true);
+    // One program is over, and both libraries have room.
+    linux_host.end(2, true);
+    try linux_host.expectUnderWay(&.{ 1, 3, 4 });
+    try testing.expectEqual(@as(usize, 0), linux_host.finished());
+
+    // A 64 GB Mac, less the 8 GB that the pool keeps free there.
+    const there = try buildsOn(arena.allocator(), .macos);
+    var mac: Stage = .{ .builds = there, .free_mb = (64 - 8) << 10 };
+    defer mac.deinit();
+    try mac.begin();
+    try mac.expectUnderWay(&.{ 0, 1 });
+    mac.end(0, true);
+    try mac.expectUnderWay(&.{ 1, 2, 3 });
+    try testing.expectEqual(@as(usize, 0), mac.finished());
 }
 
 /// The macOS host's part as the Linux host sees it: its queue held, the part
