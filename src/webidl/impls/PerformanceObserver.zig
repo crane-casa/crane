@@ -33,10 +33,12 @@ pub const InternalState = struct {
 
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): the
     /// observer's holder anchor, reached in a collection's atomic pause,
-    /// keeps its callback - a traced hold (refcount step 8). Read-only.
+    /// keeps its callback - a traced hold (refcount step 8) - and the entries
+    /// of its buffer. Read-only.
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         const internal = Own.get(instance) orelse return;
         if (internal.observer.callback) |callback| engine.traceHeld(tracer, callback.hold);
+        internal.observer.buffer.trace(tracer);
     }
 
     /// runtime.VTable.ends_plainly: no timeline ever listed it and it has no buffer, so `deinit` would find the hold of its
@@ -47,7 +49,7 @@ pub const InternalState = struct {
             runtime.endKnowsFields(performance_timeline.Observer, &.{ "allocator", "instance", "callback", "buffer", "observer_type", "requires_dropped_entries", "options", "registered_on", "kept_alive" });
         }
         const observer: *const performance_timeline.Observer = &state._embedded.observer;
-        return !observer.kept_alive and observer.registered_on == null and observer.buffer.capacity == 0 and observer.options.capacity == 0;
+        return !observer.kept_alive and observer.registered_on == null and observer.buffer.kept.capacity == 0 and observer.options.capacity == 0;
     }
 
     pub fn letGo(state: anytype) void {
@@ -183,7 +185,11 @@ pub fn call_disconnect(instance: *runtime.Instance) anyerror!void {
 pub fn call_takeRecords(instance: *runtime.Instance) anyerror!runtime.JSValue {
     const observer = try observerOf(instance);
     const realm = engine.currentRealm() orelse instance.ctx;
-    const records = try engine.createSequenceOfPlatformObjects(realm, observer.buffer.items);
-    observer.emptyBuffer();
+    const allocator = instance.ctx.allocator;
+    const entries = try allocator.alloc(*runtime.Instance, observer.buffer.len());
+    defer allocator.free(entries);
+    for (observer.buffer.kept.items, entries) |kept, *entry| entry.* = kept.entry;
+    const records = try engine.createSequenceOfPlatformObjects(realm, entries);
+    observer.buffer.clear();
     return records.take();
 }

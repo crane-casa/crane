@@ -23,10 +23,10 @@
 //!     measure() steps 4-9; PerformanceMeasure has no constructor).
 //!
 //! Entries are platform objects the collector frees with their wrappers, so
-//! every list here that holds one also keeps it: an edge from the list's
-//! owner (`holdEntry`: the Performance object for its buffers, the observer
-//! for its observer buffer, a PerformanceObserverEntryList for its entry
-//! list), never a root - Blink's Performance traces its buffers and
+//! every list here that holds one also keeps it (`KeptEntries`): the list's
+//! owner names it to the collector (the Performance object for its buffers,
+//! the observer for its observer buffer, a PerformanceObserverEntryList for
+//! its entry list), never a root - Blink's Performance traces its buffers and
 //! PerformanceObserver its performance_entries_. Teardown order is the
 //! collector's: a Performance and the observers it lists may be freed in
 //! either order at the realm's end, so neither's teardown reads the other
@@ -300,29 +300,69 @@ fn nothingTransferable(_: ?*anyopaque, _: *Instance) runtime.TransferableState {
     return .not_transferable;
 }
 
-/// The slot an owner keeps one entry in: one per entry, named by its address
-/// (as Element keeps its Attr nodes).
-fn entrySlot(buffer: []u8, entry: *Instance) engine.TracedSlot {
-    return .{ .name = std.fmt.bufPrint(buffer, "pe:{x}", .{@intFromPtr(entry)}) catch "pe" };
-}
+/// An entry on a list that keeps it alive: the engine holds its wrapper for
+/// the list's owner.
+pub const Kept = struct {
+    entry: *Instance,
+    hold: engine.TracedValueHold = .empty,
+};
 
-/// `owner` keeps `entry` alive, for as long as `owner`'s wrapper lives or
-/// until `releaseEntry`: an edge, never a root. Fails when the edge could
-/// not be drawn (engine.traceChildChecked; lane traceerr1): the caller does
-/// not list the entry - a buffer that named it would read it after a
-/// collection freed it.
-pub fn holdEntry(owner: *Instance, entry: *Instance) engine.Error!void {
-    var buffer: [48]u8 = undefined;
-    try engine.traceChildChecked(owner, entry, entrySlot(&buffer, entry));
-}
+/// A list of entries that keeps each of them alive while it is on it. Its owner
+/// names them to the collector (`trace`, from the `traceHeldNodes` of its
+/// impl), as Blink's Performance and PerformanceObserver trace their lists of
+/// Member<PerformanceEntry> (core/timing/performance.h): nothing is a root, and
+/// an owner that nobody reaches goes with its entries.
+///
+/// Each was a private property of the owner's wrapper, named for the entry's
+/// address. An object gets a new map from V8 with every name, which goes
+/// through all the maps that it made for that object before, and V8 keeps the
+/// name for good (GitHub #1460).
+pub const KeptEntries = struct {
+    kept: std.ArrayListUnmanaged(Kept) = .empty,
 
-/// `owner` no longer keeps `entry`. Not from teardown, where the edge goes
-/// with `owner`'s wrapper - except for an owner freed unwrapped, whose
-/// waiting edges this lets go.
-pub fn releaseEntry(owner: *Instance, entry: *Instance) void {
-    var buffer: [48]u8 = undefined;
-    engine.forgetTracedChild(owner, entrySlot(&buffer, entry));
-}
+    pub const empty: KeptEntries = .{};
+
+    pub fn len(self: *const KeptEntries) usize {
+        return self.kept.items.len;
+    }
+
+    /// `entry` joins the list, which is `owner`'s. Fails when the engine could
+    /// not hold it or there is no room (lane traceerr1): it is not on the list
+    /// then, for that would read it after a collection freed it.
+    pub fn add(self: *KeptEntries, allocator: std.mem.Allocator, owner: *Instance, entry: *Instance) !void {
+        try self.kept.ensureUnusedCapacity(allocator, 1);
+        self.kept.appendAssumeCapacity(.{ .entry = entry, .hold = try engine.keepValueTracedFor(owner, entry.ctx, .{ .instance = entry }) });
+    }
+
+    fn indexOf(self: *const KeptEntries, entry: *const Instance) ?usize {
+        for (self.kept.items, 0..) |kept, index| if (kept.entry == entry) return index;
+        return null;
+    }
+
+    /// `entry` leaves the list, if it is on it.
+    fn remove(self: *KeptEntries, entry: *const Instance) void {
+        const index = self.indexOf(entry) orelse return;
+        self.kept.orderedRemove(index).hold.release();
+    }
+
+    /// Every entry leaves the list.
+    pub fn clear(self: *KeptEntries) void {
+        for (self.kept.items) |kept| kept.hold.release();
+        self.kept.clearRetainingCapacity();
+    }
+
+    pub fn deinit(self: *KeptEntries, allocator: std.mem.Allocator) void {
+        self.clear();
+        self.kept.deinit(allocator);
+        self.* = .empty;
+    }
+
+    /// The owner names its entries to the collector: in a collection's atomic
+    /// pause, read-only.
+    pub fn trace(self: *const KeptEntries, tracer: *engine.Tracer) void {
+        for (self.kept.items) |kept| kept.hold.trace(tracer);
+    }
+};
 
 // ============================================================================
 // Links that survive either side's teardown
@@ -351,7 +391,7 @@ pub const Link = struct {
 /// A performance entry buffer map's value: the buffer, its maxBufferSize,
 /// availableFromTimeline and dropped entries count.
 pub const Buffer = struct {
-    entries: std.ArrayListUnmanaged(*Instance) = .empty,
+    entries: KeptEntries = .empty,
     /// The entries that nobody has asked for yet (`queueRecord`): they count, and have no object.
     unasked: std.ArrayListUnmanaged(Unasked) = .empty,
     /// null: infinite.
@@ -406,7 +446,7 @@ const Unasked = struct {
 };
 
 /// One global's performance timeline. Kept by the global's Performance
-/// object (`owner`), whose wrapper keeps every buffered entry.
+/// object (`owner`), which names every buffered entry to the collector.
 pub const Timeline = struct {
     allocator: std.mem.Allocator,
     /// The Performance object this is the state of.
@@ -436,7 +476,7 @@ pub const Timeline = struct {
     /// document (`createNavigationTimingEntry`).
     load_timing: LoadTimingInfo = .{},
     /// The associated Document's navigation timing entry, while it has one
-    /// (kept by the navigation buffer's edge).
+    /// (kept by the navigation buffer).
     navigation_entry: ?*Instance = null,
     /// The navigation entry's resource timing while its response's body is
     /// still arriving (`NavigationRecord.body_arriving`), for
@@ -468,8 +508,7 @@ pub const Timeline = struct {
     }
 
     /// Free the lists. The entries and observers they name are not read:
-    /// at the realm's end the collector frees them in no order, and their
-    /// edges and registrations go with their wrappers.
+    /// at the realm's end the collector frees them in no order.
     pub fn deinit(self: *Timeline) void {
         // Off its Browser's `.event_timings` list, whatever was pending.
         event_timing.timelineEnded(self);
@@ -497,6 +536,13 @@ pub const Timeline = struct {
         return self.last_entry_id;
     }
 
+    /// The entries of its buffers, for the collector (KeptEntries.trace).
+    pub fn trace(self: *Timeline, tracer: *engine.Tracer) void {
+        var it = self.buffers.iterator();
+        while (it.next()) |kv| kv.value.entries.trace(tracer);
+        self.resource.secondary_buffer.trace(tracer);
+    }
+
     /// Whether a registered observer asks for entries of `entry_type`.
     fn isObserved(self: *const Timeline, entry_type: EntryType) bool {
         for (self.observers.items) |observer| {
@@ -516,7 +562,7 @@ pub const Timeline = struct {
 /// "determine if a performance entry buffer is full" (5.6).
 fn isBufferFull(buffer: *Buffer) bool {
     const max = buffer.max_size orelse return false;
-    if (buffer.entries.items.len + buffer.unasked.items.len < max) return false;
+    if (buffer.entries.len() + buffer.unasked.items.len < max) return false;
     buffer.dropped_entries_count += 1;
     return true;
 }
@@ -524,13 +570,6 @@ fn isBufferFull(buffer: *Buffer) bool {
 /// "queue a PerformanceEntry" (5.1) `entry` on `timeline`, its relevant
 /// global's.
 pub fn queueEntry(timeline: *Timeline, entry: *Instance) !void {
-    _ = try queueEntryBuffered(timeline, entry);
-}
-
-/// `queueEntry`, answering whether the timeline's buffer took the entry
-/// (steps 9-12): kept, then, by the buffer's edge from the Performance
-/// (`holdEntry`), the one edge a Performance draws per entry.
-pub fn queueEntryBuffered(timeline: *Timeline, entry: *Instance) !bool {
     const data = dataOf(entry) orelse return error.InvalidStateError;
     // 1. If newEntry's id is unset, generate one.
     if (data.id == 0) data.id = timeline.generateId();
@@ -545,11 +584,7 @@ pub fn queueEntryBuffered(timeline: *Timeline, entry: *Instance) !bool {
     for (timeline.observers.items) |observer| {
         const options = observer.optionsFor(entry_type) orelse continue;
         if (!shouldAddEntry(entry, entry_type, options)) continue;
-        try holdEntry(observer.instance, entry);
-        observer.buffer.append(observer.allocator, entry) catch |err| {
-            releaseEntry(observer.instance, entry);
-            return err;
-        };
+        try observer.buffer.add(observer.allocator, observer.instance, entry);
     }
     // 9-12. The buffer, unless it is full. A resource entry is added by
     // Resource Timing's own "add a PerformanceResourceTiming entry" (mark
@@ -558,19 +593,12 @@ pub fn queueEntryBuffered(timeline: *Timeline, entry: *Instance) !bool {
     // A navigation entry was added when it was made ("create the navigation
     // timing entry" step 12); queueing it does not add it again.
     const buffer = timeline.buffers.getPtr(entry_type);
-    const already_buffered = entry_type == .navigation and std.mem.indexOfScalar(*Instance, buffer.entries.items, entry) != null;
-    var buffered = false;
+    const already_buffered = entry_type == .navigation and buffer.entries.indexOf(entry) != null;
     if (entry_type != .resource and !already_buffered and !isBufferFull(buffer) and shouldAddEntry(entry, entry_type, null)) {
-        try holdEntry(timeline.owner, entry);
-        buffer.entries.append(timeline.allocator, entry) catch |err| {
-            releaseEntry(timeline.owner, entry);
-            return err;
-        };
-        buffered = true;
+        try buffer.entries.add(timeline.allocator, timeline.owner, entry);
     }
     // 13. Queue the PerformanceObserver task.
     queueObserverTask(timeline);
-    return buffered;
 }
 
 /// "queue a PerformanceEntry" (5.1) that `record` is made into, which this takes: one with an object where an observer asks for its type,
@@ -610,33 +638,32 @@ fn makeObjects(timeline: *Timeline, entry_type: EntryType) void {
         const data = dataOf(entry) orelse continue;
         data.id = unasked.id;
         data.navigation_id = unasked.navigation_id;
-        holdEntry(timeline.owner, entry) catch continue;
-        buffer.entries.append(timeline.allocator, entry) catch releaseEntry(timeline.owner, entry);
+        buffer.entries.add(timeline.allocator, timeline.owner, entry) catch continue;
     }
     // The ids rise in the order in which the entries came.
     const Order = struct {
-        fn before(_: void, a: *Instance, b: *Instance) bool {
-            return (dataOf(a) orelse return false).id < (dataOf(b) orelse return false).id;
+        fn before(_: void, a: Kept, b: Kept) bool {
+            return (dataOf(a.entry) orelse return false).id < (dataOf(b.entry) orelse return false).id;
         }
     };
-    std.sort.insertion(*Instance, buffer.entries.items, {}, Order.before);
+    std.sort.insertion(Kept, buffer.entries.kept.items, {}, Order.before);
 }
 
 /// "filter buffer by name and type" (5.5): the entries of `buffer` whose
 /// entryType is `entry_type` and whose name is `entry_name` (null: any),
 /// appended to `result` in chronological order of startTime. Returns how
 /// many it appended.
-pub fn filterBuffer(allocator: std.mem.Allocator, result: *std.ArrayListUnmanaged(*Instance), buffer: []const *Instance, entry_name: ?[]const u8, entry_type: ?[]const u8) !void {
+pub fn filterBuffer(allocator: std.mem.Allocator, result: *std.ArrayListUnmanaged(*Instance), buffer: []const Kept, entry_name: ?[]const u8, entry_type: ?[]const u8) !void {
     const start = result.items.len;
-    for (buffer) |entry| {
-        const data = dataOf(entry) orelse continue;
+    for (buffer) |kept| {
+        const data = dataOf(kept.entry) orelse continue;
         if (entry_type) |wanted| {
             if (!std.mem.eql(u8, wanted, data.entry_type.name())) continue;
         }
         if (entry_name) |wanted| {
             if (!std.mem.eql(u8, wanted, data.name)) continue;
         }
-        try result.append(allocator, entry);
+        try result.append(allocator, kept.entry);
     }
     sortChronologically(result.items[start..]);
 }
@@ -652,14 +679,14 @@ pub fn filterBufferMap(timeline: *Timeline, allocator: std.mem.Allocator, entry_
         const buffer = timeline.buffers.getPtr(t);
         if (buffer.available_from_timeline) {
             makeObjects(timeline, t);
-            try filterBuffer(allocator, &result, buffer.entries.items, entry_name, entry_type);
+            try filterBuffer(allocator, &result, buffer.entries.kept.items, entry_name, entry_type);
         }
     } else {
         var it = timeline.buffers.iterator();
         while (it.next()) |kv| {
             if (!kv.value.available_from_timeline) continue;
             makeObjects(timeline, kv.key);
-            try filterBuffer(allocator, &result, kv.value.entries.items, entry_name, null);
+            try filterBuffer(allocator, &result, kv.value.entries.kept.items, entry_name, null);
         }
     }
     // 6. Sort the whole result chronologically.
@@ -683,32 +710,32 @@ fn sortChronologically(items: []*Instance) void {
 /// `entry_name` (null: every entry) - clearMarks(), clearMeasures(),
 /// clearResourceTimings(). The timeline stops keeping them.
 pub fn clearEntries(timeline: *Timeline, entry_type: EntryType, entry_name: ?[]const u8) void {
-    const buffer = timeline.buffers.getPtr(entry_type);
-    var kept: usize = 0;
-    for (buffer.entries.items) |entry| {
+    const entries = &timeline.buffers.getPtr(entry_type).entries.kept;
+    var left: usize = 0;
+    for (entries.items) |kept| {
         const matches = if (entry_name) |wanted| blk: {
-            const data = dataOf(entry) orelse break :blk false;
+            const data = dataOf(kept.entry) orelse break :blk false;
             break :blk std.mem.eql(u8, wanted, data.name);
         } else true;
         if (matches) {
-            releaseEntry(timeline.owner, entry);
+            kept.hold.release();
             continue;
         }
-        buffer.entries.items[kept] = entry;
-        kept += 1;
+        entries.items[left] = kept;
+        left += 1;
     }
-    buffer.entries.shrinkRetainingCapacity(kept);
+    entries.shrinkRetainingCapacity(left);
 }
 
 /// The startTime of the most recent entry of `entry_type` named
 /// `entry_name` in `timeline`'s buffer, or null when there is none (User
 /// Timing "convert a mark to a timestamp" step 2 asks it of marks).
 pub fn mostRecentStartTime(timeline: *Timeline, entry_type: EntryType, entry_name: []const u8) ?f64 {
-    const items = timeline.buffers.getPtr(entry_type).entries.items;
+    const items = timeline.buffers.getPtr(entry_type).entries.kept.items;
     var i = items.len;
     while (i > 0) {
         i -= 1;
-        const data = dataOf(items[i]) orelse continue;
+        const data = dataOf(items[i].entry) orelse continue;
         if (std.mem.eql(u8, data.name, entry_name)) return data.start_time;
     }
     return null;
@@ -745,8 +772,8 @@ pub const Observer = struct {
     /// The observer callback, OWNED: released in `deinit`.
     /// A TRACED hold (refcount step 8): the observer's holder anchor keeps it.
     callback: ?engine.TracedCallback = null,
-    /// The observer buffer; each entry kept by an edge from `instance`.
-    buffer: std.ArrayListUnmanaged(*Instance) = .empty,
+    /// The observer buffer, which `instance` names to the collector.
+    buffer: KeptEntries = .empty,
     observer_type: ObserverType = .undefined,
     requires_dropped_entries: bool = false,
     /// The options list of its registered performance observer: empty when
@@ -770,7 +797,6 @@ pub const Observer = struct {
 
     /// The observer's teardown: off the timeline that lists it (if that
     /// timeline is still there), its callback released, its lists freed.
-    /// Its entries' edges go with its wrapper.
     pub fn deinit(self: *Observer) void {
         self.unregister();
         if (self.callback) |callback| callback.release();
@@ -805,19 +831,11 @@ pub const Observer = struct {
         }
     }
 
-    /// Empty the observer buffer, its edges released: takeRecords() (4.3)
-    /// does once the copy it returns holds the entries - an Array of their
-    /// wrappers - and never before, or the collector could take one between.
-    pub fn emptyBuffer(self: *Observer) void {
-        for (self.buffer.items) |entry| releaseEntry(self.instance, entry);
-        self.buffer.clearRetainingCapacity();
-    }
-
     /// disconnect() (4.4): off its global's list, its buffer and options
     /// list emptied; and its wrapper no longer held for the registration.
     pub fn disconnect(self: *Observer) void {
         self.unregister();
-        self.emptyBuffer();
+        self.buffer.clear();
         self.options.clearRetainingCapacity();
         self.releaseKeep();
     }
@@ -887,13 +905,9 @@ pub fn observe(timeline: *Timeline, observer: *Observer, request: ObserveRequest
     if (request.buffered) {
         makeObjects(timeline, t);
         const buffer = timeline.buffers.getPtr(t);
-        for (buffer.entries.items) |entry| {
-            if (!shouldAddEntry(entry, t, &options)) continue;
-            try holdEntry(observer.instance, entry);
-            observer.buffer.append(observer.allocator, entry) catch |err| {
-                releaseEntry(observer.instance, entry);
-                return err;
-            };
+        for (buffer.entries.kept.items) |kept| {
+            if (!shouldAddEntry(kept.entry, t, &options)) continue;
+            try observer.buffer.add(observer.allocator, observer.instance, kept.entry);
         }
         queueObserverTask(timeline);
     }
@@ -1007,16 +1021,12 @@ fn notifyObserver(timeline: *Timeline, realm: runtime.Context, po: *Observer) !v
     // skipped: the spec's "return" would leave every later observer in the
     // list unnotified, which no engine does (Blink's
     // PerformanceObserver::Deliver returns for that observer only).
-    if (po.buffer.items.len == 0) return;
-    const entry_list_items = try timeline.allocator.dupe(*Instance, po.buffer.items);
-    defer timeline.allocator.free(entry_list_items);
-    // 3.3.5. The PerformanceObserverEntryList keeps the entries (before the
-    // observer's edges go, so they are never unkept).
+    if (po.buffer.len() == 0) return;
+    // 3.3.5. The PerformanceObserverEntryList has what was in the buffer.
     const lists = hooks.read().entry_lists orelse return error.NotSupported;
-    const observer_entry_list = try lists.create(realm, entry_list_items);
+    const observer_entry_list = try lists.create(realm, &po.buffer);
     const list_generation = runtime.SlabAllocator.generationOf(observer_entry_list);
     defer observer_entry_list.releaseIfUnwrapped(list_generation);
-    po.emptyBuffer();
     // 3.3.6-3.3.7. The dropped entries count, for an observer that requires
     // it: summed over the entry types of every item in its options list.
     var dropped: ?u64 = null;
@@ -1070,9 +1080,8 @@ pub const ResourceBuffer = struct {
     size_limit: usize = 250,
     current_size: usize = 0,
     full_event_pending: bool = false,
-    /// The resource timing secondary buffer; each entry kept by an edge from
-    /// the timeline's owner while it is here.
-    secondary_buffer: std.ArrayListUnmanaged(*Instance) = .empty,
+    /// The resource timing secondary buffer.
+    secondary_buffer: KeptEntries = .empty,
 };
 
 /// "can add resource timing entry".
@@ -1086,11 +1095,7 @@ pub fn addResourceTimingEntry(timeline: *Timeline, entry: *Instance) !void {
     const state = &timeline.resource;
     // 1. Room, and no buffer full event pending: into the buffer.
     if (canAddResourceTimingEntry(timeline) and !state.full_event_pending) {
-        try holdEntry(timeline.owner, entry);
-        timeline.buffers.getPtr(.resource).entries.append(timeline.allocator, entry) catch |err| {
-            releaseEntry(timeline.owner, entry);
-            return err;
-        };
+        try timeline.buffers.getPtr(.resource).entries.add(timeline.allocator, timeline.owner, entry);
         state.current_size += 1;
         return;
     }
@@ -1104,11 +1109,7 @@ pub fn addResourceTimingEntry(timeline: *Timeline, entry: *Instance) !void {
         queueBufferFullTask(timeline);
     }
     // 3-4. Into the secondary buffer.
-    try holdEntry(timeline.owner, entry);
-    state.secondary_buffer.append(timeline.allocator, entry) catch |err| {
-        releaseEntry(timeline.owner, entry);
-        return err;
-    };
+    try state.secondary_buffer.add(timeline.allocator, timeline.owner, entry);
 }
 
 /// clearResourceTimings(): every PerformanceResourceTiming out of the
@@ -1127,30 +1128,31 @@ pub fn setResourceTimingBufferSize(timeline: *Timeline, max_size: u32) void {
 /// "copy secondary buffer".
 pub fn copySecondaryBuffer(timeline: *Timeline) void {
     const state = &timeline.resource;
-    const buffer = timeline.buffers.getPtr(.resource);
+    const entries = &timeline.buffers.getPtr(.resource).entries.kept;
+    const waiting = &state.secondary_buffer.kept;
     // Resource Timing 3.4, "copy secondary buffer" step 1: move the
-    // oldest entries that fit, keeping their existing edges from the owner.
+    // oldest entries that fit, each with its hold: both lists are the owner's.
     // Reserve the whole prefix and compact the remainder once, rather than
     // shifting it after every entry. No consumed slot survives into script.
-    const count = @min(state.secondary_buffer.items.len, state.size_limit -| state.current_size);
+    const count = @min(waiting.items.len, state.size_limit -| state.current_size);
     if (count == 0) return;
-    buffer.entries.ensureUnusedCapacity(timeline.allocator, count) catch {
+    entries.ensureUnusedCapacity(timeline.allocator, count) catch {
         // Preserve the per-entry allocation-failure behavior: use capacity
         // already available and release each entry that cannot be appended.
-        while (state.secondary_buffer.items.len > 0 and canAddResourceTimingEntry(timeline)) {
-            const entry = state.secondary_buffer.orderedRemove(0);
-            buffer.entries.append(timeline.allocator, entry) catch {
-                releaseEntry(timeline.owner, entry);
+        while (waiting.items.len > 0 and canAddResourceTimingEntry(timeline)) {
+            const kept = waiting.orderedRemove(0);
+            entries.append(timeline.allocator, kept) catch {
+                kept.hold.release();
                 continue;
             };
             state.current_size += 1;
         }
         return;
     };
-    buffer.entries.appendSliceAssumeCapacity(state.secondary_buffer.items[0..count]);
-    const remaining = state.secondary_buffer.items.len - count;
-    std.mem.copyForwards(*Instance, state.secondary_buffer.items[0..remaining], state.secondary_buffer.items[count..]);
-    state.secondary_buffer.items.len = remaining;
+    entries.appendSliceAssumeCapacity(waiting.items[0..count]);
+    const remaining = waiting.items.len - count;
+    std.mem.copyForwards(Kept, waiting.items[0..remaining], waiting.items[count..]);
+    waiting.items.len = remaining;
     state.current_size += count;
 }
 
@@ -1158,21 +1160,20 @@ pub fn copySecondaryBuffer(timeline: *Timeline) void {
 fn fireBufferFullEvent(timeline: *Timeline) void {
     const state = &timeline.resource;
     // 1. While the secondary buffer has entries:
-    while (state.secondary_buffer.items.len > 0) {
+    while (state.secondary_buffer.len() > 0) {
         // 1.1.
-        const before = state.secondary_buffer.items.len;
+        const before = state.secondary_buffer.len();
         // 1.2. No room: resourcetimingbufferfull at the Performance object.
         if (!canAddResourceTimingEntry(timeline)) fireSimpleEvent(timeline.owner, "resourcetimingbufferfull");
         // A listener may have ended the realm.
         if (!timeline.owner.ctx.hasEngine()) return;
         // 1.3-1.4.
         copySecondaryBuffer(timeline);
-        const after = state.secondary_buffer.items.len;
+        const after = state.secondary_buffer.len();
         // 1.5. No room was made: discard the remaining secondary entries.
         // Their primary-buffer overflow was already counted when added.
         if (before <= after) {
-            for (state.secondary_buffer.items) |entry| releaseEntry(timeline.owner, entry);
-            state.secondary_buffer.clearRetainingCapacity();
+            state.secondary_buffer.clear();
             break;
         }
     }
@@ -1833,11 +1834,7 @@ pub fn createNavigationTimingEntry(realm: runtime.Context, record: NavigationRec
     // "loading"; only the current document's entry is in the timeline.
     timeline.load_timing = .{ .dom_loading = markNow(realm) orelse 0 };
     if (timeline.navigation_entry) |previous| {
-        const buffer = timeline.buffers.getPtr(.navigation);
-        if (std.mem.indexOfScalar(*Instance, buffer.entries.items, previous)) |i| {
-            _ = buffer.entries.orderedRemove(i);
-            releaseEntry(timeline.owner, previous);
-        }
+        timeline.buffers.getPtr(.navigation).entries.remove(previous);
         timeline.navigation_entry = null;
     }
     // 5. The previous document unload timing, relative to the new time
@@ -1891,11 +1888,7 @@ pub fn createNavigationTimingEntry(realm: runtime.Context, record: NavigationRec
     const generation = runtime.SlabAllocator.generationOf(entry);
     errdefer entry.releaseIfUnwrapped(generation);
     // 12. Add it to global's performance entry buffer.
-    try holdEntry(timeline.owner, entry);
-    timeline.buffers.getPtr(.navigation).entries.append(timeline.allocator, entry) catch |err| {
-        releaseEntry(timeline.owner, entry);
-        return err;
-    };
+    try timeline.buffers.getPtr(.navigation).entries.add(timeline.allocator, timeline.owner, entry);
     // 9. The document's navigation timing entry.
     timeline.navigation_entry = entry;
     if (timeline.navigation_timing) |*stale| stale.deinit();
@@ -2073,10 +2066,10 @@ pub const Performances = struct {
 
 /// What PerformanceObserverEntryList supplies.
 pub const EntryLists = struct {
-    /// A new PerformanceObserverEntryList in `realm` whose entry list is a
-    /// copy of `list`, keeping its entries. The caller's until the engine
-    /// wraps it (Instance.releaseIfUnwrapped).
-    create: *const fn (realm: runtime.Context, list: []const *Instance) anyerror!*Instance,
+    /// A new PerformanceObserverEntryList in `realm` whose entry list is what
+    /// `buffer` has, an observer's of the same realm, which is empty after it.
+    /// The caller's until the engine wraps it (Instance.releaseIfUnwrapped).
+    create: *const fn (realm: runtime.Context, buffer: *KeptEntries) anyerror!*Instance,
 };
 
 /// What PerformanceMeasure supplies.
@@ -2406,7 +2399,7 @@ test "a buffer is full at its maxBufferSize, and each entry it turns away is cou
     defer buffer.entries.deinit(std.testing.allocator);
     try std.testing.expect(!isBufferFull(&buffer));
     var instance: Instance = undefined;
-    try buffer.entries.append(std.testing.allocator, &instance);
+    try buffer.entries.kept.append(std.testing.allocator, .{ .entry = &instance });
     try std.testing.expect(isBufferFull(&buffer));
     try std.testing.expect(isBufferFull(&buffer));
     try std.testing.expectEqual(@as(u64, 2), buffer.dropped_entries_count);
@@ -2424,7 +2417,8 @@ test "filter buffer by name and type keeps matches in chronological order, ties 
     try initializeEntry(&e[1].instance, 1, .mark, "b", 0);
     try initializeEntry(&e[2].instance, 5, .mark, "a", 0);
     try initializeEntry(&e[3].instance, 3, .measure, "a", 7);
-    const buffer = [_]*Instance{ &e[0].instance, &e[1].instance, &e[2].instance, &e[3].instance };
+    var buffer: [4]Kept = undefined;
+    for (&buffer, &e) |*kept, *one| kept.* = .{ .entry = &one.instance };
 
     var result: std.ArrayListUnmanaged(*Instance) = .empty;
     defer result.deinit(std.testing.allocator);
