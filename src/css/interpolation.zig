@@ -90,6 +90,12 @@ pub const AnimationType = enum {
     /// interpolated as a discrete step where values of p such that 0 < p < 1
     /// map to auto ... This is similar to how visibility animates").
     visibility,
+    /// Discrete, but that what shows an element holds through the whole step:
+    /// display (CSS Display 4 2.9: "similar to interpolation of visibility,
+    /// during interpolation between none and any other display value, p values
+    /// between 0 and 1 map to the non-none value"), and content-visibility
+    /// with its `hidden` (CSS Contain 3 says it in the same words).
+    shown,
 };
 
 /// The longhands whose "Animation type" line says "not animatable": the
@@ -118,6 +124,8 @@ const type_table: [std.meta.fieldNames(Longhand).len]AnimationType = blk: {
     for (not_animatable) |l| table[@backingInt(l)] = .not_animatable;
     table[@backingInt(Longhand.visibility)] = .visibility;
     table[@backingInt(Longhand.overlay)] = .visibility;
+    table[@backingInt(Longhand.display)] = .shown;
+    table[@backingInt(Longhand.content_visibility)] = .shown;
     break :blk table;
 };
 
@@ -158,6 +166,7 @@ pub fn interpolate(allocator: Allocator, l: Longhand, from: Value, to: Value, p:
     switch (animationType(l)) {
         .not_animatable, .discrete => return discrete(from, to, p),
         .visibility => return visibility(steppedKeyword(l), from, to, p),
+        .shown => return shown(from, to, p),
         .by_computed_value => {},
     }
     if (try smooth(allocator, l, from, to, p)) |v| return v;
@@ -200,7 +209,7 @@ fn pathData(v: Value) bool {
 /// (`pendingKinds`) is not transitionable until it interpolates.
 pub fn transitionable(allocator: Allocator, l: Longhand, from: Value, to: Value) Allocator.Error!bool {
     switch (animationType(l)) {
-        .not_animatable, .discrete => return false,
+        .not_animatable, .discrete, .shown => return false,
         // Visibility: discrete unless one of the values is `visible`
         // (overlay: `auto`).
         .visibility => return from.isKeyword(steppedKeyword(l)) or to.isKeyword(steppedKeyword(l)),
@@ -222,6 +231,23 @@ fn visibility(stepped: values.Keyword, from: Value, to: Value, p: f64) Value {
     if (!from.isKeyword(stepped) and !to.isKeyword(stepped)) return discrete(from, to, p);
     if (p > 0 and p < 1) return Value.kw(stepped);
     return if (p <= 0) retained(from) else retained(to);
+}
+
+/// `AnimationType.shown`.
+fn shown(from: Value, to: Value, p: f64) Value {
+    if (hides(from) == hides(to)) return discrete(from, to, p);
+    if (p <= 0) return retained(from);
+    if (p >= 1) return retained(to);
+    return retained(if (hides(from)) to else from);
+}
+
+/// Whether `v`, a value of display or of content-visibility, shows nothing.
+fn hides(v: Value) bool {
+    return switch (v) {
+        .display => |display| display.box == .none,
+        .keyword => |keyword| keyword == .hidden,
+        else => false,
+    };
 }
 
 fn isNone(v: Value) bool {
@@ -1771,6 +1797,25 @@ test "visibility: visible across the open interval" {
     try testing.expectEqual(values.Keyword.hidden, (try interpolate(a, .visibility, Value.kw(.hidden), Value.kw(.visible), 0)).keyword);
     try testing.expectEqual(values.Keyword.hidden, (try interpolate(a, .visibility, Value.kw(.visible), Value.kw(.hidden), 1.5)).keyword);
     try testing.expectEqual(values.Keyword.collapse, (try interpolate(a, .visibility, Value.kw(.hidden), Value.kw(.collapse), 0.6)).keyword);
+}
+
+test "display and content-visibility: what shows the element holds across the open interval" {
+    const a = testing.allocator;
+    const Display = values.Display;
+    const none: Value = .{ .display = .{ .box = .none } };
+    const block: Value = .{ .display = .{ .outer = .block } };
+    const line: Value = .{ .display = Display.inline_flow };
+    for ([_]struct { Value, Value, f64, Value }{
+        .{ block, none, -1, block }, .{ block, none, 0, block },   .{ block, none, 0.1, block }, .{ block, none, 0.9, block }, .{ block, none, 1, none },  .{ block, none, 1.5, none },
+        .{ none, block, -1, none },  .{ none, block, 0, none },    .{ none, block, 0.1, block }, .{ none, block, 0.9, block }, .{ none, block, 1, block }, .{ none, block, 1.5, block },
+        // Neither hides it: at one half.
+        .{ line, block, 0.4, line }, .{ line, block, 0.6, block },
+    }) |row| try testing.expect((try interpolate(a, .display, row[0], row[1], row[2])).eql(row[3]));
+    try testing.expectEqual(values.Keyword.visible, (try interpolate(a, .content_visibility, Value.kw(.visible), Value.kw(.hidden), 0.9)).keyword);
+    try testing.expectEqual(values.Keyword.auto, (try interpolate(a, .content_visibility, Value.kw(.hidden), Value.kw(.auto), 0.1)).keyword);
+    try testing.expectEqual(values.Keyword.hidden, (try interpolate(a, .content_visibility, Value.kw(.visible), Value.kw(.hidden), 1)).keyword);
+    // Without `transition-behavior: allow-discrete` it moves at once.
+    try testing.expect(!try transitionable(a, .display, block, none));
 }
 
 test "legacy colors: premultiplied sRGB" {
