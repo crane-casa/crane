@@ -186,20 +186,20 @@ test "node650: a page's Error.stackTraceLimit is heeded by each exception" {
 test "node650: where a script made an exception goes with the last exception that was made there" {
     var fixture = try Fixture.start();
     defer fixture.stop();
-    try fixture.expectOk("globalThis.kept = null; (() => { for (let i = 0; i < 50; i++) kept = new DOMException('m'); })(); kept = null; 'ok'");
     try fixture.collect();
     const before = try fixture.counter("script_traces_alive");
+    try fixture.expectOk("globalThis.kept = null; (() => { for (let i = 0; i < 50; i++) kept = new DOMException('m'); })(); kept = null; 'ok'");
+    try fixture.collect();
+    try testing.expectEqual(before, try fixture.counter("script_traces_alive"));
     // Three hundred places, each with exceptions that live.
     try fixture.expectOk("globalThis.kept = []; for (let i = 0; i < 300; i++) { const f = new Function('return new DOMException(\"m\")\\n//# sourceURL=https://example.test/' + i + '.js'); for (let j = 0; j < 4; j++) kept.push(f()); } 'ok'");
     try testing.expect(try fixture.counter("script_traces_alive") >= before + 300);
     try fixture.collect();
     try fixture.expectOk("kept.every((e, i) => e.stack.includes('https://example.test/' + (i >> 2) + '.js:')) ? 'ok' : 'another place'");
+    // Nor does the isolate keep one that it has seen again: it names the scripts of a page that may be gone.
     try fixture.expectOk("kept = null; 'ok'");
     try fixture.collect();
-    // (Those that the isolate remembers.)
-    const after = try fixture.counter("script_traces_alive");
-    errdefer std.debug.print("{d} traces live, {d} before\n", .{ after, before });
-    try testing.expect(after <= before + 8);
+    try testing.expectEqual(before, try fixture.counter("script_traces_alive"));
 }
 
 test "node650: an exception of a frame that is gone says where it was made" {
