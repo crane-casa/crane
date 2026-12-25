@@ -269,6 +269,13 @@ fn keepMeasure(tree: *Tree, index: Index, offer: *const block.Available, width: 
     };
 }
 
+/// What a percentage in an item with no height is of in quirks mode: the walk ends at the
+/// container (Quirks Mode 3.5), which is `height` high. In a column it is of what the item
+/// is as high as then, and of nothing while that is measured (Chrome and Firefox).
+fn quirkHeight(across: bool, height: ?f64) ?f64 {
+    return if (across) height else null;
+}
+
 /// Something in item `index` is another one than when its container was laid out:
 /// whether it answers all that it was asked then as it did. It is laid out then as
 /// it was, its container has nothing new to hear, and nothing around that either.
@@ -283,7 +290,7 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     // has a percentage of its height may have been measured in a container that had a
     // height and in one that had none. One may have answered already, to a box around
     // the container that asked for its widths.
-    if (box.replaced != .no or box.style.visibility == .collapse or before.widths_by_height or before.measured_for_widths or before.widths_moved or !std.math.isNan(before.across.height)) return false;
+    if (box.replaced != .no or box.style.visibility == .collapse or before.widths_by_height or before.measured_before or before.widths_moved or !std.math.isNan(before.across.height)) return false;
     if (isMeasuredOtherwise(tree, index)) return false;
     if (!std.math.isNan(before.least)) {
         const known = ctx.known;
@@ -293,11 +300,12 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
         if (tree.itemOf(index).?.widths_by_height or now.min != before.least or now.max != before.most) return false;
     }
     const measured = &before.measured;
+    const across = Axes.of(tree.get(box.parent).style).across;
     var offer: block.Available = .{ .width = box.cache.width, .height = null, .baseline = box.more.asked };
     if (!std.math.isNan(measured.height)) {
         offer.width = measured.available_width;
         offer.height = block.numberOrNull(measured.available_height);
-        offer.quirk_height = offer.height;
+        offer.quirk_height = quirkHeight(across, offer.height);
         tree.itemOf(index).?.offered = .{ .width = measured.given_width, .by_contents = measured.by_contents };
         const measuring = ctx.measuring;
         // (One that its container gives no height is laid out so once.)
@@ -310,7 +318,7 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     }
     offer.width = box.cache.width;
     offer.height = block.numberOrNull(box.cache.height);
-    offer.quirk_height = offer.height;
+    offer.quirk_height = quirkHeight(across, offer.height);
     tree.itemOf(index).?.offered = before.given;
     _ = try block.layoutBlockLevel(ctx, index, offer, .shrink);
     const now = tree.get(index);
@@ -390,7 +398,7 @@ const Widths = struct {
         if (!flex.axes.across) {
             // Each as wide as its contents are at the most.
             item.cross = self.outer.max - item.margin[left] - item.margin[right];
-            flex.ctx.tree.itemOf(item.box).?.measured_for_widths = true;
+            flex.ctx.tree.itemOf(item.box).?.measured_before = true;
         }
         return flex.toSize(item);
     }
@@ -547,9 +555,7 @@ const Flex = struct {
             .line_gap = if (axes.row) row_gap else column_gap,
             .asked = asked,
             .known_before = ctx.known,
-            // (Quirks Mode 3.5: the walk of a percentage in an item with no height
-            // ends at the container.)
-            .offer = .{ .width = width orelse 0, .height = height, .quirk_height = height },
+            .offer = .{ .width = width orelse 0, .height = height, .quirk_height = quirkHeight(axes.across, height) },
         };
         var count: usize = 0;
         var it = tree.children(index);
@@ -705,7 +711,7 @@ const Flex = struct {
             const from = scrollsFrom(tree.get(self.index).style);
             try tree.keepNear(self.ctx.allocator, from.right, from.bottom);
         }
-        self.ctx.known = .{ .box = self.index, .width = self.width, .height = self.height, .quirk_height = self.height };
+        self.ctx.known = .{ .box = self.index, .width = self.width, .height = self.height, .quirk_height = self.offer.quirk_height };
     }
 
     fn describe(self: *const Flex, index: Index) Item {
@@ -909,7 +915,7 @@ const Flex = struct {
                 if (!item.stretches or self.wraps) return null;
                 break :stretched @max(0, (self.height orelse return null) - item.margin[top] - item.margin[bottom] - item.frame_height);
             };
-            return style_mod.clamp(style, own, style.min_height, style.max_height, self.height, item.extra_height);
+            return block.withinHeight(style, own, self.height, item.extra_height, self.ofItself(box, item, null));
         }
         const own = style_mod.contentSize(style, style.width, self.width, item.extra_width) orelse stretched: {
             if (!item.stretches or self.wraps) return null;
@@ -992,7 +998,15 @@ const Flex = struct {
         // 4.5: "clamped, if it has a preferred aspect ratio, by any definite minimum and
         // maximum cross sizes converted through the aspect ratio".
         const basis = if (across) self.height else self.width;
-        for ([_]*f64{ &out.least, &out.most, &out.suggested }) |size| size.* = block.heldByRatio(style, size.*, across, basis, item.extra_width, item.extra_height);
+        for ([_]*f64{ &out.least, &out.most, &out.suggested }) |size| {
+            size.* = block.heldByRatio(style, size.*, across, basis, item.extra_width, item.extra_height);
+            // One that its contents say (`max-width: min-content`) counts too (Chrome and Firefox).
+            const widths = if (across) null else item.widths;
+            if (widths == null) continue;
+            const width = block.ratioWidth(style, size.*, item.extra_width, item.extra_height);
+            const held = block.within(style, width, basis, item.extra_width, widths, width);
+            if (held != width) size.* = block.ratioHeight(style, held, item.extra_width, item.extra_height).?;
+        }
         // 9.2 step 3 B, CSS Sizing 4 4.2: from its other size, but no smaller than its
         // contents need.
         const other = cross orelse if (across) return out else record.measured.width - item.frame_width;
@@ -1022,8 +1036,19 @@ const Flex = struct {
         const box = self.ctx.tree.get(item.box);
         const style = box.style;
         const own = @max(0, room - self.axes.crossOf(&item.margin) - item.crossFrame(self.axes));
-        if (self.axes.across) return item.frame_height + style_mod.clamp(style, own, style.min_height, style.max_height, self.height, item.extra_height);
+        if (self.axes.across) return item.frame_height + block.withinHeight(style, own, self.height, item.extra_height, self.ofItself(box, item, item.main));
         return item.frame_width + block.within(style, own, self.width, item.extra_width, self.widthsOf(box, item, item.main), own);
+    }
+
+    /// How high an item of a row is of itself, `width` wide, where that holds it (block.zig
+    /// `withinHeight`). Null of one that is not held so, or was not measured yet.
+    fn ofItself(self: *const Flex, box: *const Box, item: *const Item, width: ?f64) ?f64 {
+        const style = box.style;
+        if (!block.isHeldHigh(style)) return null;
+        const tree = self.ctx.tree;
+        if (box.replaced != .no) return replaced.mainSizeOfItem(box, tree.naturals.get(item.box), self.width, self.height, item.extra_width, item.extra_height, false, width);
+        const main = width orelse return null;
+        return block.ratioHeight(style, main, item.extra_width, item.extra_height) orelse tree.itemOf(item.box).?.measured.contents;
     }
 
     /// What the contents of an item of a column take across it, where they say how wide it
@@ -1243,9 +1268,11 @@ const Flex = struct {
     }
 
     /// Whether the size of `item` across its line is asked: it makes that of the
-    /// line, or it is aligned by its baseline.
+    /// line, it is aligned by its baseline, or it is stretched in a row no further than its
+    /// contents let it be.
     fn asksCross(self: *const Flex, item: *const Item) bool {
-        return self.line_cross == null or item.place == .first_baseline or item.place == .last_baseline;
+        return self.line_cross == null or item.place == .first_baseline or item.place == .last_baseline or
+            (self.axes.across and item.stretches and block.isHeldHigh(self.ctx.tree.get(item.box).style));
     }
 
     /// Steps 8, 9 and 15, 16: the lines have their cross sizes and their places, and
@@ -1364,6 +1391,7 @@ const Flex = struct {
             } else {
                 self.items[kept] = item.*;
                 self.items[kept].across = .new;
+                self.ctx.tree.itemOf(item.box).?.measured_before = true;
                 kept += 1;
             }
         }

@@ -1688,7 +1688,10 @@ const Pass = struct {
         const has_items = tree.items.items.len != 0;
         var r: usize = 0;
         while (r < self.roots.items.len) : (r += 1) {
-            var at = tree.get(self.roots.items[r]).parent;
+            const root = self.roots.items[r];
+            // (It may have such a percentage since now.)
+            if (has_items and tree.get(root).kind != .text) block.readsHeight(&self.ctx, root);
+            var at = tree.get(root).parent;
             while (at != none) : (at = tree.get(at).parent) {
                 if (tree.get(at).flags.shrink or (has_items and flex.isMeasuredOtherwise(tree, at))) try self.markLayout(at);
             }
@@ -1769,8 +1772,16 @@ const Pass = struct {
                 .floats = if (bfc) null else &floats,
                 .baseline = box.more.asked,
             };
+            const heights_read = tree.heights_read;
             box.flags.needs_layout = true;
             _ = try block.layoutBlockLevel(&self.ctx, x, available, if (box.flags.mode_shrink) .shrink else .normal);
+            // Something in it has a percentage of the height of an item around it, which
+            // nothing had until now: what is in that was laid out when it was measured, with
+            // no height, and is laid out again.
+            if (tree.heights_read != heights_read) if (measuredAround(tree, x)) |item| {
+                x = try self.upTo(x, item);
+                continue;
+            };
             // It placed floats in its context, which had none: the context's
             // root lays them out.
             if (floats.count > 0) {
@@ -1781,6 +1792,18 @@ const Pass = struct {
             if (Outcome.of(tree.get(x)).eql(before)) return;
             x = try self.upTo(x, tree.frameOf(x));
         }
+    }
+
+    /// The outermost flex item around box `index` that is not as high as it was measured
+    /// with something in it that has a percentage of its height (`flex.
+    /// isMeasuredOtherwise`).
+    noinline fn measuredAround(tree: *const Tree, index: Index) ?Index {
+        var found: ?Index = null;
+        var at = tree.get(index).parent;
+        while (at != none) : (at = tree.get(at).parent) if (flex.isMeasuredOtherwise(tree, at)) {
+            found = at;
+        };
+        return found;
     }
 
     /// Walk up from `from` to its ancestor `to`, each box on the way marked

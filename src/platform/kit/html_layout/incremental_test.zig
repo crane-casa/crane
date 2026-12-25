@@ -2664,7 +2664,8 @@ const Fuzz = struct {
     /// told; 21: and a third of the blocks are list items, and a quarter of the
     /// boxes have a least height above most of their contents'; 22: and half of
     /// the boxes that can be one are flex containers, of every kind, whose items
-    /// have factors, bases, orders and alignments).
+    /// have factors, bases, orders and alignments; 23: and the least or the largest
+    /// size of some is what is in them, and the height of some a part of another's).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -2895,7 +2896,18 @@ const Fuzz = struct {
         if (s.size_container) s.aspect_ratio = 0;
         self.asContainer(&s);
         self.asItem(&s);
+        if (self.version < 23) return s;
+        self.asHeld(&s);
         return s;
+    }
+
+    /// Sizes that the contents of a box say, and one that is a part of what the box is in.
+    fn asHeld(self: *Fuzz, s: *LayoutStyle) void {
+        const r = self.rand;
+        for ([_]*LayoutLength{ &s.min_height, &s.max_height, &s.min_width, &s.max_width }, [_]u8{ 5, 6, 12, 12 }) |limit, each| {
+            if (r.uintLessThan(u8, each) == 0) limit.* = .{ .kind = ([_]LayoutLength.Kind{ .min_content, .max_content, .fit_content })[r.uintLessThan(usize, 3)] };
+        }
+        if (r.uintLessThan(u8, 5) == 0) s.height = LayoutLength.percentage(@floatFromInt(r.uintLessThan(u32, 150)));
     }
 
     /// Half of the boxes that can be one are flex containers.
@@ -3962,6 +3974,11 @@ test "fuzz rounds that once differed (version 22): an item measured beside one t
 test "fuzz (version 22): flex containers in one another, rows and columns that wrap or not, whose items grow, shrink, are ordered, aligned and measured: every box is where the whole layout has it (GitHub #512)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x512);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 22, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
+}
+
+test "fuzz (version 23): the same, with sizes that are held by what is in the box, and heights in percent: every box is where the whole layout has it (GitHub #512)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x2512);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 23, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
 test "fuzz (version 22), of few changes: what a container keeps of its items is old once something in one of them is another one (GitHub #512)" {

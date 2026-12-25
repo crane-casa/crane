@@ -225,7 +225,7 @@ test "a least and a largest height that the contents say are what the box would 
         .{
             .what = "a button",
             .page =
-            \\<button t=a style="height:2px;min-height:min-content;font:10px/1 Ahem;padding:0;border:0">AA</button>
+            \\<button t=a style="height:2px;min-height:min-content;font:inherit;padding:0;border:0">AA</button>
             ,
             .browser = "a=0,0,20,10",
         },
