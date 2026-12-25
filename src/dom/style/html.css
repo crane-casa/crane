@@ -157,7 +157,10 @@ small { font-size: smaller; }
 
 sub { vertical-align: sub; }
 sup { vertical-align: super; }
-sub, sup { line-height: normal; font-size: smaller; }
+/* HTML has `line-height: normal` here. Chrome, Firefox and Safari do not: a
+ * superscript has the line height of the text that it is in
+ * (docs/deviations.md; GitHub #1235). */
+sub, sup { font-size: smaller; }
 
 ruby { display: ruby; }
 rt { display: ruby-text; }

@@ -659,6 +659,10 @@ fn metricsOf(style: *const LayoutStyle, font: Font) Metrics {
     return .{ .above = ascent + over, .below = descent + leading - over, .ascent = ascent, .descent = descent };
 }
 
+/// Where vertical-align puts a box on its line: how far its baseline is below
+/// the line's, or below the line's top or bottom edge.
+const Align = struct { from: enum { baseline, top, bottom } = .baseline, shift: f64 = 0 };
+
 /// Where vertical-align puts box `index` (CSS 2 10.8.1), given its extent
 /// above and below its own baseline (an inline box's line-height box, an
 /// atomic inline's margin box): a shift of its baseline below its
@@ -667,24 +671,44 @@ fn metricsOf(style: *const LayoutStyle, font: Font) Metrics {
 /// parent's ascent above its baseline), text-bottom its bottom at the
 /// parent's descent; middle its midpoint half the parent's x-height above
 /// the parent's baseline - or, for top and bottom, against the line box's
-/// edge (the subtree's height carried).
-const Align = union(enum) { shift: f64, top: f64, bottom: f64 };
-
+/// edge.
+///
+/// The parent may be an inline box that is not on the line's baseline itself:
+/// what is in it goes with it, up to one that is at an edge of the line (10.8.1's
+/// "aligned subtree").
+///
+/// How far "the proper position for superscripts of the parent's box" is, the
+/// text leaves open: a third of the parent's font size above its baseline, and
+/// a fifth below it for a subscript, each and 1 px, as in Blink
+/// (InlineLayoutStateStack::ApplyBaselineShift) and WebKit (InlineLevelBox.h).
+/// Gecko asks the font (nsLineLayout.cpp).
 fn alignOf(tree: *const box_tree.Tree, index: Index, above: f64, below: f64) Align {
-    const b = tree.get(index);
-    const style = b.style;
-    const parent_font = if (b.parent != box_tree.none) Font.of(tree.get(b.parent).style) else Font.of(style);
-    return switch (style.vertical_align.kind) {
-        .sub => .{ .shift = style.font_size / 5 },
-        .super => .{ .shift = -style.font_size / 3 },
-        .length => .{ .shift = -style_mod.resolveOr(style, style.vertical_align.length, style_mod.lineHeight(style, Font.of(style)), 0) },
-        .text_top => .{ .shift = above - parent_font.ascent() },
-        .text_bottom => .{ .shift = parent_font.descent() - below },
-        .middle => .{ .shift = (above - below - parent_font.xHeight()) / 2 },
-        .top => .{ .top = above + below },
-        .bottom => .{ .bottom = above + below },
-        .baseline => .{ .shift = 0 },
-    };
+    var out: Align = .{};
+    var at = index;
+    var over = above;
+    var under = below;
+    while (true) {
+        const b = tree.get(at);
+        const style = b.style;
+        const parent = if (b.parent != box_tree.none) tree.get(b.parent) else b;
+        switch (style.vertical_align.kind) {
+            .baseline => {},
+            .sub => out.shift += parent.style.font_size / 5 + 1,
+            .super => out.shift -= parent.style.font_size / 3 + 1,
+            .length => out.shift -= style_mod.resolveOr(style, style.vertical_align.length, style_mod.lineHeight(style, Font.of(style)), 0),
+            .text_top => out.shift += over - Font.of(parent.style).ascent(),
+            .text_bottom => out.shift += Font.of(parent.style).descent() - under,
+            .middle => out.shift += (over - under - Font.of(parent.style).xHeight()) / 2,
+            .top => return .{ .from = .top, .shift = out.shift + over },
+            .bottom => return .{ .from = .bottom, .shift = out.shift - under },
+        }
+        if (parent.kind != .inline_box) return out;
+        at = b.parent;
+        if (parent.style.vertical_align.kind == .baseline) continue;
+        const m = metricsOf(parent.style, Font.of(parent.style));
+        over = m.above;
+        under = m.below;
+    }
 }
 
 /// A line's extent above and below its baseline, and the heights of its
@@ -697,23 +721,25 @@ const Extent = struct {
     tall_bottom: f64 = 0,
 
     fn add(self: *Extent, alignment: Align, above: f64, below: f64) void {
-        switch (alignment) {
-            .shift => |s| {
-                self.above = @max(self.above, above - s);
-                self.below = @max(self.below, below + s);
+        const over = above - alignment.shift;
+        const under = below + alignment.shift;
+        switch (alignment.from) {
+            .baseline => {
+                self.above = @max(self.above, over);
+                self.below = @max(self.below, under);
             },
-            .top => |h| self.tall_top = @max(self.tall_top, h),
-            .bottom => |h| self.tall_bottom = @max(self.tall_bottom, h),
+            .top => self.tall_top = @max(self.tall_top, under),
+            .bottom => self.tall_bottom = @max(self.tall_bottom, over),
         }
     }
 };
 
 /// The baseline of a box aligned by `alignment` on `line`.
-fn baselineOn(line: *const Line, alignment: Align, above: f64, below: f64) f64 {
-    return switch (alignment) {
-        .shift => |s| line.top + line.baseline + s,
-        .top => line.top + above,
-        .bottom => line.top + line.height - below,
+fn baselineOn(line: *const Line, alignment: Align) f64 {
+    return alignment.shift + switch (alignment.from) {
+        .baseline => line.top + line.baseline,
+        .top => line.top,
+        .bottom => line.top + line.height,
     };
 }
 
@@ -1257,7 +1283,7 @@ fn place(ctx: *block.Context, index: Index, width: f64, pieces: []Piece, line: *
                 a.x = p.x + a.margin[left];
                 const base = atomicBaseline(a);
                 const outer_height = a.height + a.margin[top] + a.margin[bottom];
-                a.y = baselineOn(line, alignOf(tree, p.box, base, outer_height - base), base, outer_height - base) - base + a.margin[top];
+                a.y = baselineOn(line, alignOf(tree, p.box, base, outer_height - base)) - base + a.margin[top];
             },
             .out_of_flow => {
                 const o = tree.get(p.box);
@@ -1406,9 +1432,11 @@ fn collectFragments(ctx: *block.Context, scratch: Allocator, index: Index, piece
             const font = Font.of(b.style);
             const ascent = font.ascent();
             const descent = font.descent();
-            const baseline = if (b.kind == .inline_box) inline_baseline: {
-                const m = metricsOf(b.style, font);
-                break :inline_baseline baselineOn(&line, alignOf(tree, box_index, m.above, m.below), m.above, m.below);
+            // A text stands where the inline box around it does.
+            const on = if (b.kind == .inline_box) box_index else b.parent;
+            const baseline = if (on != box_tree.none and tree.get(on).kind == .inline_box) inline_baseline: {
+                const m = metricsOf(tree.get(on).style, Font.of(tree.get(on).style));
+                break :inline_baseline baselineOn(&line, alignOf(tree, on, m.above, m.below));
             } else line.top + line.baseline;
             const x0 = if (std.math.isInf(sp.x0)) 0 else sp.x0;
             const x1 = if (std.math.isInf(sp.x1)) x0 else sp.x1;
