@@ -655,6 +655,7 @@ pub fn installHooks() void {
     });
     dom_module.event_listener_types.install(.{
         .has_listeners_of_type = hasListenersOfType,
+        .has_blocking_listeners = hasBlockingListeners,
         .has_capturing_listeners_of_type = hasCapturingListenersOfType,
         .snapshot_listeners = snapshotListeners,
         .count_listeners = countListeners,
@@ -3230,6 +3231,12 @@ fn hasListenersOfType(instance: *runtime.Instance, event_type: *const EventTypeK
 fn countListeners(instance: *runtime.Instance) usize {
     if (nodeOf(instance) == null and !instance.implements(EventTarget.State)) return 0;
     return (listenersOf(instance) orelse return 0).len();
+}
+
+/// dom.event_listener_types: whether one of them is not passive.
+fn hasBlockingListeners(instance: *runtime.Instance, event_type: *const EventTypeKey) bool {
+    const listeners = listenersOf(instance) orelse return false;
+    return listeners.current().holdsBlocking(event_type.*);
 }
 
 /// dom.event_listener_types: whether one of those captures.

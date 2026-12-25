@@ -1101,6 +1101,12 @@ pub fn legacyEventType(event_type: []const u8) ?[]const u8 {
         .{ "animationiteration", "webkitAnimationIteration" },
         .{ "animationstart", "webkitAnimationStart" },
         .{ "transitionend", "webkitTransitionEnd" },
+        // DEPARTURE: no part of DOM's table. The name that `wheel` had before
+        // it was in a specification, for the pages that know that one alone:
+        // Blink's LegacyType (event_target.cc) and WebKit's legacyType
+        // (EventTarget.cpp) have it, and DOM 2.7 names it among the types whose
+        // listeners are passive by default. docs/deviations.md.
+        .{ "wheel", "mousewheel" },
     };
     for (table) |row| {
         if (std.mem.eql(u8, event_type, row[0])) return row[1];
@@ -1108,11 +1114,12 @@ pub fn legacyEventType(event_type: []const u8) ?[]const u8 {
     return null;
 }
 
-test "invoke step 9.2 maps the four unprefixed types, exactly, and nothing else" {
+test "invoke step 9.2 maps the four unprefixed types and wheel, exactly, and nothing else" {
     try std.testing.expectEqualStrings("webkitAnimationEnd", legacyEventType("animationend").?);
     try std.testing.expectEqualStrings("webkitAnimationIteration", legacyEventType("animationiteration").?);
     try std.testing.expectEqualStrings("webkitAnimationStart", legacyEventType("animationstart").?);
     try std.testing.expectEqualStrings("webkitTransitionEnd", legacyEventType("transitionend").?);
+    try std.testing.expectEqualStrings("mousewheel", legacyEventType("wheel").?);
     try std.testing.expect(legacyEventType("AnimationEnd") == null);
     try std.testing.expect(legacyEventType("webkitAnimationEnd") == null);
     try std.testing.expect(legacyEventType("transitionrun") == null);

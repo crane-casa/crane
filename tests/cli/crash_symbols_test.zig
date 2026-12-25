@@ -177,18 +177,78 @@ test "cut-off debug information is an error, never a read past its end" {
     }
 }
 
+/// Where a program has its symbol table: in itself; in the debug file beside
+/// it, which a stripped program has and std takes no table from; or nowhere.
+const Table = enum { own, beside, none };
+
+/// The symbol table of `Program`: its `caller`, and behind it a function of
+/// the engine's, which no debug information speaks of. That one is as in an
+/// arm64 program: it begins with code, has a table of data in it and goes on
+/// with code, and a symbol without a size marks each.
+const names = "\x00caller\x00$x\x00$d\x00" ++ engine_function ++ "\x00";
+const engine_function = "_ZN2v88internal7Isolate5ThrowENS0_6TaggedINS0_6ObjectEEE";
+const symbols = [_]std.elf.Elf64_Sym{
+    std.mem.zeroes(std.elf.Elf64_Sym),
+    symbol("caller", std.elf.STT_FUNC, 0x1000, 0x100),
+    symbol("$x", std.elf.STT_NOTYPE, 0x1200, 0),
+    symbol("$d", std.elf.STT_NOTYPE, 0x1280, 0),
+    symbol("$x", std.elf.STT_NOTYPE, 0x1290, 0),
+    symbol(engine_function, std.elf.STT_FUNC, 0x1200, 0x100),
+};
+
+fn symbol(comptime name: []const u8, kind: u8, start: u64, size: u64) std.elf.Elf64_Sym {
+    return .{ .st_name = comptime std.mem.indexOf(u8, names, "\x00" ++ name).? + 1, .st_info = kind, .st_other = 0, .st_shndx = 1, .st_value = start, .st_size = size };
+}
+
+/// A debug file as it stands beside a stripped program, as far as its symbol
+/// table goes. Of a page's alignment, as a file is in memory.
+fn debugFile(a: std.mem.Allocator) ![]align(std.heap.page_size_min) const u8 {
+    const elf = std.elf;
+    const table = std.mem.sliceAsBytes(&symbols);
+    const names_at = @sizeOf(elf.Elf64_Ehdr);
+    // One byte off its place, as nothing in the file says that it is not.
+    const table_at = std.mem.alignForward(usize, names_at + names.len, 8) + 1;
+    const headers_at = std.mem.alignForward(usize, table_at + table.len, 8);
+    var headers: [3]elf.Elf64_Shdr = @splat(std.mem.zeroes(elf.Elf64_Shdr));
+    headers[1].sh_type = elf.SHT_SYMTAB;
+    headers[1].sh_offset = table_at;
+    headers[1].sh_size = table.len;
+    headers[1].sh_entsize = @sizeOf(elf.Elf64_Sym);
+    headers[1].sh_link = 2;
+    headers[2].sh_type = elf.SHT_STRTAB;
+    headers[2].sh_offset = names_at;
+    headers[2].sh_size = names.len;
+    var header = std.mem.zeroes(elf.Elf64_Ehdr);
+    header.e_ident[0..elf.MAGIC.len].* = elf.MAGIC.*;
+    header.e_ident[elf.EI.CLASS] = elf.ELFCLASS64;
+    header.e_ident[elf.EI.DATA] = elf.ELFDATA2LSB;
+    header.e_ident[elf.EI.VERSION] = 1;
+    header.e_type = .DYN;
+    header.e_machine = .X86_64;
+    header.e_version = 1;
+    header.e_shoff = headers_at;
+    header.e_ehsize = @sizeOf(elf.Elf64_Ehdr);
+    header.e_shentsize = @sizeOf(elf.Elf64_Shdr);
+    header.e_shnum = headers.len;
+    header.e_shstrndx = 2;
+    const file = try a.alignedAlloc(u8, .fromByteUnits(std.heap.page_size_min), headers_at + @sizeOf(@TypeOf(headers)));
+    @memset(file, 0);
+    @memcpy(file[0..@sizeOf(elf.Elf64_Ehdr)], std.mem.asBytes(&header));
+    @memcpy(file[names_at..][0..names.len], names);
+    @memcpy(file[table_at..][0..table.len], table);
+    @memcpy(file[headers_at..], std.mem.sliceAsBytes(&headers));
+    return file;
+}
+
 /// What a trace says of `address` in `program`, once std has loaded the module
-/// that it is in: with a symbol table, or without one, as a stripped program
-/// whose debug information stands in a file beside it. std takes no symbol
-/// table from that file.
-fn nameInTrace(program: *const Program, address: usize, symbol_table: bool) ![]const u8 {
+/// that it is in.
+fn nameInTrace(program: *const Program, address: usize, table: Table) ![]const u8 {
     // std keeps what it reads of a module until the process ends, so nothing
     // here is freed one by one.
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const nothing: [0]u8 align(std.heap.page_size_min) = .{};
-    const symbols = [_]std.elf.Elf64_Sym{.{ .st_name = 1, .st_info = 0, .st_other = 0, .st_shndx = 1, .st_value = 0x1000, .st_size = 0x100 }};
     var info: crash_handler.SelfInfo = .init;
     try info.std_info.modules.append(a, .{
         .load_offset = 0,
@@ -202,18 +262,23 @@ fn nameInTrace(program: *const Program, address: usize, symbol_table: bool) ![]c
             .dwarf = program.dwarf(),
             .eh_frame = null,
             .debug_frame = null,
-            .strtab = if (symbol_table) "\x00caller\x00" else null,
-            .symtab = if (symbol_table) .{ .entry_size = @sizeOf(std.elf.Elf64_Sym), .bytes = std.mem.sliceAsBytes(&symbols) } else null,
+            .strtab = if (table == .own) names else null,
+            .symtab = if (table == .own) .{ .entry_size = @sizeOf(std.elf.Elf64_Sym), .bytes = std.mem.sliceAsBytes(&symbols) } else null,
             .symbol_search_table = null,
             .mapped_file = &nothing,
-            .mapped_debug_file = null,
+            .mapped_debug_file = if (table == .beside) try debugFile(a) else null,
             .arena = .init,
         }, .dwarf = .not_scanned },
     });
-    try info.std_info.ranges.append(a, .{ .start = 0x1000, .len = 0x100, .module_index = 0 });
+    try info.std_info.ranges.append(a, .{ .start = 0x1000, .len = 0x400, .module_index = 0 });
 
     var found: std.ArrayList(std.debug.Symbol) = .empty;
-    try info.getSymbols(testing.io, a, a, address, false, &found);
+    info.getSymbols(testing.io, a, a, address, false, &found) catch |err| switch (err) {
+        // A trace prints what was found all the same (std's printSourceAtAddress).
+        error.MissingDebugInfo => {},
+        else => |e| return e,
+    };
+    if (found.items.len == 0) return error.NoName;
     try testing.expectEqual(1, found.items.len);
     return testing.allocator.dupe(u8, found.items[0].name orelse return error.NoName);
 }
@@ -223,15 +288,33 @@ test "a trace names a function inlined from another unit, in a program with a sy
     if (builtin.object_format != .elf) return error.SkipZigTest;
     var program: Program = try .build();
     defer program.deinit();
-    for ([_]bool{ true, false }) |symbol_table| {
-        errdefer std.debug.print("with a symbol table: {}\n", .{symbol_table});
-        const inlined = try nameInTrace(&program, 0x1010, symbol_table);
+    for (std.enums.values(Table)) |table| {
+        errdefer std.debug.print("the symbol table: {t}\n", .{table});
+        const inlined = try nameInTrace(&program, 0x1010, table);
         defer testing.allocator.free(inlined);
         try testing.expectEqualStrings("outOfUnit", inlined);
-        const around = try nameInTrace(&program, 0x1020, symbol_table);
+        const around = try nameInTrace(&program, 0x1020, table);
         defer testing.allocator.free(around);
         try testing.expectEqualStrings("caller", around);
     }
+}
+
+test "a trace names a function that only the symbol table knows, the program's own or that of its debug file, whatever marks stand in the function (GitHub #1103)" {
+    if (builtin.object_format != .elf) return error.SkipZigTest;
+    var program: Program = try .build();
+    defer program.deinit();
+    for ([_]Table{ .own, .beside }) |table| {
+        // Its first byte, before the data in it, behind that, its last byte.
+        for ([_]usize{ 0x1200, 0x1210, 0x1288, 0x12ff }) |address| {
+            errdefer std.debug.print("the symbol table: {t}, address 0x{x}\n", .{ table, address });
+            const name = try nameInTrace(&program, address, table);
+            defer testing.allocator.free(name);
+            try testing.expectEqualStrings(engine_function, name);
+        }
+        // Between the two functions, and behind both.
+        for ([_]usize{ 0x1180, 0x1300 }) |address| try testing.expectError(error.NoName, nameInTrace(&program, address, table));
+    }
+    try testing.expectError(error.NoName, nameInTrace(&program, 0x1210, .none));
 }
 
 test "a program without link-time optimization reads the same both ways" {

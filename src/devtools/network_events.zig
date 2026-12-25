@@ -359,19 +359,12 @@ pub fn hostOf(url: []const u8) ?[]const u8 {
     return if (host.len > 0) host else null;
 }
 
-/// The IP address space of the server's address (Private Network Access:
-/// loopback, private ranges, the rest public).
-pub fn addressSpaceOf(ip: ?[]const u8) N.IPAddressSpace {
-    const address = ip orelse return .Unknown;
-    if (std.mem.startsWith(u8, address, "127.") or std.mem.eql(u8, address, "::1")) return .Loopback;
-    if (std.mem.startsWith(u8, address, "10.") or std.mem.startsWith(u8, address, "192.168.") or std.mem.startsWith(u8, address, "169.254.") or
-        std.mem.startsWith(u8, address, "fc") or std.mem.startsWith(u8, address, "fd") or std.mem.startsWith(u8, address, "fe80:"))
-    {
-        return .Local;
-    }
-    if (std.mem.startsWith(u8, address, "172.")) {
-        const second = std.fmt.parseInt(u8, std.mem.sliceTo(address[4..], '.'), 10) catch return .Public;
-        if (second >= 16 and second <= 31) return .Local;
-    }
-    return .Public;
+/// The IP address space of the server that answered (NetworkResponse
+/// .address_space), as the protocol names it: unknown behind a proxy.
+pub fn addressSpaceOf(space: ?fetch.network.address_space.AddressSpace) N.IPAddressSpace {
+    return switch (space orelse return .Unknown) {
+        .loopback => .Loopback,
+        .local => .Local,
+        .public => .Public,
+    };
 }

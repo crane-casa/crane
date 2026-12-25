@@ -207,6 +207,12 @@ pub const Responder = struct {
         // Create Fetch Event and Dispatch step 18: the response's service
         // worker timing info is timingInfo.
         copy.service_worker_timing_info = self.timing;
+        // The document or the worker that this response makes is as local as
+        // its service worker, whatever server the answer once came from, or
+        // none (Chromium's CalculateClientAddressSpace, "inherited from
+        // service worker"): a device's page that its own worker keeps for
+        // the time without a network goes on asking the device.
+        copy.address_space = if (dom.global_settings.liveGlobalOf(realm)) |global| dom.local_network.spaceOf(global) else null;
         // An opaque response's body is its internal response's, which script
         // cannot read (the Response's body is null): it is copied as the
         // associated response is, from Zig.

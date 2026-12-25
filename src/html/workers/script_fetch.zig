@@ -95,6 +95,10 @@ pub const WorkerScriptFetchOptions = struct {
     /// which Fetch "determine the same-site mode" step 4 reads - a worker
     /// made under a cross-site ancestor fetches its script cross-site.
     client_has_cross_site_ancestor: bool = false,
+    /// What the outside settings may reach of the local network, by value
+    /// (dom.local_network): a name that means this machine by the time the
+    /// script is fetched is a way there too (Local Network Access 5.2).
+    client_reach: fetch.network.address_space.Reach = .all,
     /// Credentials mode
     credentials: CredentialsMode = .same_origin,
     /// Whether this is for importScripts (stricter rules apply)
@@ -438,6 +442,7 @@ pub fn workerScriptRequest(
     // with the same-site mode its "has cross-site ancestor" gives.
     internal_request.cookie_jar = options.cookie_jar;
     internal_request.client_has_cross_site_ancestor = options.client_has_cross_site_ancestor;
+    internal_request.client_reach = options.client_reach;
 
     // Set credentials mode
     internal_request.credentials_mode = switch (options.credentials) {
@@ -615,6 +620,7 @@ pub fn scriptFromResponse(
         .coep = coep,
         .coep_report_only = coep_report_only,
         .environment_secure = fetch.mixed_content.isAPrioriAuthenticated(allocator, final_url) catch false,
+        .address_space = response.address_space orelse .public,
     }) catch return WorkerScriptError.OutOfMemory;
     return script;
 }
@@ -850,6 +856,10 @@ pub const ServiceWorkerFetchOptions = struct {
     /// when it is true - a registration a frame under a cross-site ancestor
     /// makes, a partitioned service worker's imports.
     client_has_cross_site_ancestor: bool = false,
+    /// What the client may reach of the local network, by value
+    /// (dom.local_network); everything for a Soft Update's job, which has
+    /// no client and asks only for what its worker had before.
+    client_reach: fetch.network.address_space.Reach = .all,
     /// Fetch "determine the network partition key" for the request: its
     /// service worker's top-level site, serialized (BORROWED; copied into
     /// the request). It selects the HTTP cache partition the script is
@@ -961,6 +971,7 @@ pub fn serviceWorkerScriptRequest(allocator: Allocator, url: []const u8, options
     }
     request.cookie_jar = options.cookie_jar;
     request.client_has_cross_site_ancestor = options.client_has_cross_site_ancestor;
+    request.client_reach = options.client_reach;
     request.network = options.network;
     request.blob_url_store = options.blob_url_store;
     if (options.network_partition_key) |key| request.network_partition_key = try allocator.dupe(u8, key);
@@ -1033,6 +1044,7 @@ pub fn fetchServiceWorkerResource(allocator: Allocator, url: []const u8, options
             .coep = coep,
             .coep_report_only = coep_report_only,
             .environment_secure = fetch.mixed_content.isAPrioriAuthenticated(allocator, final_url) catch false,
+            .address_space = response.address_space orelse .public,
         }) catch return error.OutOfMemory;
     }
     return resource;

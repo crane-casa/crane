@@ -865,16 +865,23 @@ pub const ComputedStyle = struct {
         return out.toOwnedSlice(allocator);
     }
 
-    pub fn get(self: *const ComputedStyle, l: Longhand) Value {
+    /// The value of `l`: one load where the place that asks names it, for nearly
+    /// all do. (As a function it was one until the compiler had too many places
+    /// that ask for a longhand they do not know: from then on each of the others
+    /// called it, and a restyle took 4 % more instructions, GitHub #1086.)
+    pub inline fn get(self: *const ComputedStyle, l: Longhand) Value {
         const loc = groups.location[@backingInt(self.physical(l))];
         return self.slots[loc.group][loc.index];
     }
 
     /// `l`, or for a logical longhand the physical one it maps to for this
     /// element's writing mode and direction (CSS Logical 1 §4).
-    pub fn physical(self: *const ComputedStyle, l: Longhand) Longhand {
-        const lg = l.logical() orelse return l;
-        return properties.physicalOf(lg, self.keyword(.writing_mode), self.keyword(.direction));
+    pub inline fn physical(self: *const ComputedStyle, l: Longhand) Longhand {
+        return self.physicalOf(l.logical() orelse return l);
+    }
+
+    noinline fn physicalOf(self: *const ComputedStyle, logical: properties.Logical) Longhand {
+        return properties.physicalOf(logical, self.keyword(.writing_mode), self.keyword(.direction));
     }
 
     /// Store `v` as the computed value of physical longhand `l`, taking the
@@ -909,7 +916,7 @@ pub const ComputedStyle = struct {
         return fresh.values();
     }
 
-    pub fn keyword(self: *const ComputedStyle, l: Longhand) values.Keyword {
+    pub inline fn keyword(self: *const ComputedStyle, l: Longhand) values.Keyword {
         const v = self.get(l);
         return if (v == .keyword) v.keyword else .none;
     }

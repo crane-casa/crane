@@ -1058,7 +1058,7 @@ pub const Server = struct {
     /// `pending`: made for Target.createTarget before its tab exists
     /// (targets.PendingTab); the tab's own tab_created then finds it and
     /// sends what waited (`tabArrived`). `held`: it waits to be released.
-    pub fn addTab(self: *Server, context: *targets.Context, tab: host_bridge.TabId, opener_tab: ?host_bridge.TabId, opened_by_page: bool, pending: bool, held: bool) void {
+    pub fn addTab(self: *Server, context: *targets.Context, tab: host_bridge.TabId, opened_by: ?host_bridge.OpenedBy, has_opener: bool, pending: bool, held: bool) void {
         if (self.pageTargetOf(context, tab)) |existing| {
             if (existing.pending != null) self.tabArrived(existing);
             return;
@@ -1073,10 +1073,11 @@ pub const Server = struct {
         };
         const window_id = self.next_window_id;
         self.next_window_id += 1;
-        const opener: ?ids.Token = if (opener_tab) |o| ids.frameId(context.side.token, o) else null;
+        const opener: ?ids.Token = if (opened_by) |o| ids.frameId(context.side.token, o.tab) else null;
+        const opener_frame: ?ids.Token = if (opened_by) |o| ids.frameId(context.side.token, o.navigable) else null;
         // Chrome's: a tab that a page opened has no URL before its first page
         // commits (GitHub #1245).
-        const url = if (opened_by_page) "" else "about:blank";
+        const url = if (opened_by != null) "" else "about:blank";
         page.* = .{
             .id = ids.frameId(context.side.token, tab),
             .type = .page,
@@ -1086,7 +1087,8 @@ pub const Server = struct {
             .title = &.{},
             .display_url = self.allocator.dupe(u8, url) catch return,
             .opener = opener,
-            .opened_by_page = opened_by_page,
+            .opener_frame = opener_frame,
+            .has_opener = has_opener,
             .partner = tab_target,
             .window_id = window_id,
             .held = held,
@@ -1104,7 +1106,8 @@ pub const Server = struct {
             .url = self.allocator.alloc(u8, 0) catch return,
             .title = &.{},
             .opener = opener,
-            .opened_by_page = opened_by_page,
+            .opener_frame = opener_frame,
+            .has_opener = has_opener,
             .partner = page,
             .window_id = window_id,
         };
@@ -1298,9 +1301,13 @@ pub const Server = struct {
             break;
         };
         if (target.partner) |p| p.partner = null;
-        for (self.target_list.items) |t| if (t.parent_target == target) {
-            t.parent_target = null;
-        };
+        for (self.target_list.items) |t| {
+            if (t.parent_target == target) t.parent_target = null;
+            // A page that is gone opened nobody any more (Chrome 160).
+            if (t.opener) |*opener| if (opener.eql(target.id.slice())) {
+                t.opener = null;
+            };
+        }
         const context = target.context;
         self.freeTarget(target);
         // Its renderer's last target gone: the renderer ends (GH #196).
@@ -2237,7 +2244,7 @@ pub const Server = struct {
         const context = self.contextOfSide(side) orelse return dropEvent(event);
         if (context.disposed) return dropEvent(event);
         switch (event) {
-            .tab_created => |e| self.addTab(context, e.tab, e.opener, e.opened_by_page, false, e.held),
+            .tab_created => |e| self.addTab(context, e.tab, e.opened_by, e.has_opener, false, e.held),
             .tab_destroyed => |e| if (self.pageTargetOf(context, e.tab)) |t| self.removeTarget(t, true),
             // A commit: the new document's URL, its title not known yet (the
             // URL stands for it, Chrome's fallback); a same-document
@@ -3187,7 +3194,7 @@ const ReleaseTask = struct {
         const side = page.context.side;
         const task = side.allocator.create(ReleaseTask) catch return;
         task.* = .{ .side = side.retain(), .tab = page.tab };
-        _ = if (page.opened_by_page) host_bridge.postSessionMessage(side.host, task, run, drop) else side.host.post(task, run, drop);
+        _ = if (page.opener != null) host_bridge.postSessionMessage(side.host, task, run, drop) else side.host.post(task, run, drop);
     }
 
     fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {

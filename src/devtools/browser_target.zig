@@ -82,6 +82,13 @@ pub const BrowserDomain = struct {
         };
     }
 
+    /// Done, where nothing shows a tile of the browser's: headless on every system, and as
+    /// Chrome 160 answers on Linux (chrome/browser/devtools/protocol/browser_handler.cc
+    /// SetDockTile, whose steps are for a Mac's Dock alone).
+    pub fn setDockTile(_: *Session, _: B.setDockTile.Params) !B.setDockTile.Result {
+        return .{};
+    }
+
     /// Answered, then the embedder ends (browser_handler.cc Close: replies,
     /// then closes every window and exits).
     pub fn close(session: *Session, _: B.close.Params, reply: Reply(B.close)) !void {

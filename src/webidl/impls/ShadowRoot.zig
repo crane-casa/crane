@@ -544,17 +544,20 @@ pub fn call_streamPrependHTMLUnsafe(instance: *runtime.Instance, options: webidl
 
 /// elementFromPoint(x, y) on a ShadowRoot, as Chrome, Firefox and Safari
 /// expose it (specs/supplementary/ShadowRootHitTesting.idl; CSSOM View has it
-/// on Document only): the node document's elementFromPoint(x, y), retargeted
-/// against this shadow root (Blink TreeScope::ElementFromPoint, Gecko
+/// on Document only): the element that the node document has at the point,
+/// retargeted against this shadow root (Blink TreeScope::ElementFromPoint, Gecko
 /// DocumentOrShadowRoot::ElementFromPoint, WebKit TreeScope::elementFromPoint
-/// retarget the hit-tested element). Hit testing is the document's, so the
-/// same no-renderer answer: CSSOM View step 1's negative coordinates are
-/// null, as is every point while no renderer gives a box.
+/// retarget the hit-tested element): one of the root's own tree is itself, and
+/// not its host, which is the document's answer. The hit test is the document's, so
+/// with no renderer every point is null.
 pub fn call_elementFromPoint(instance: *runtime.Instance, x: f64, y: f64) anyerror!?*runtime.Instance {
     _ = getInternal(instance) orelse return error.InvalidStateError;
     const document = (try interfaces.Node.get_ownerDocument(instance)) orelse return null;
-    const hit = try interfaces.Document.call_elementFromPoint(document, x, y);
-    return @import("dom").retarget.retargetAgainst(hit, instance);
+    const allocator = instance.ctx.allocator;
+    const hits = try @import("html").layout_reads.hitTestOf(document, x, y, .pointer, .child_of, allocator);
+    defer allocator.free(hits);
+    if (hits.len == 0) return null;
+    return @import("dom").retarget.retargetAgainst(@import("html").pointer_point.inImageMap(hits[0], .{ .x = x, .y = y }), instance);
 }
 
 /// elementsFromPoint(x, y) on a ShadowRoot (see `call_elementFromPoint`):
@@ -566,7 +569,7 @@ pub fn call_elementsFromPoint(instance: *runtime.Instance, x: f64, y: f64) anyer
     _ = getInternal(instance) orelse return error.InvalidStateError;
     const document = (try interfaces.Node.get_ownerDocument(instance)) orelse return (try engine.createSequenceOfValues(engine.currentRealm() orelse instance.ctx, &.{})).take();
     const allocator = instance.ctx.allocator;
-    const hits = try @import("html").layout_reads.hitTest(document, x, y, allocator);
+    const hits = try @import("html").layout_reads.hitTestOf(document, x, y, .pointer, .child_of, allocator);
     defer allocator.free(hits);
     var count: usize = 0;
     for (hits) |hit| {

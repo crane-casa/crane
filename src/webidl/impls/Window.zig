@@ -268,6 +268,8 @@ pub const InternalState = struct {
     screen_y: i32 = 0,
     scroll_x: f64 = 0.0,
     scroll_y: f64 = 0.0,
+    /// How often a script and the user have moved its viewport (dom.window_globals).
+    scrolls: @import("dom").window_globals.Scrolls = .{},
 
     /// V8 global object that this Window IS bound to (for cross-realm support)
     /// When this is set, `instanceToV8` returns this global directly instead of
@@ -436,6 +438,7 @@ pub fn installHooks() void {
         .location = &locationOf,
         .perform_scroll = &performViewportScroll,
         .scroll_position = &scrollPositionOf,
+        .scrolls = &scrollsOf,
         .local_storage = &localStorageOf,
         .session_storage = &sessionStorageOf,
         .has_internal = &windowHasInternal,
@@ -2452,6 +2455,11 @@ fn scrollPositionOf(window: *runtime.Instance) [2]f64 {
     return viewportScroll(getInternal(window) orelse return .{ 0, 0 });
 }
 
+/// dom.window_globals.scrolls.
+fn scrollsOf(window: *runtime.Instance) @import("dom").window_globals.Scrolls {
+    return (getInternal(window) orelse return .{}).scrolls;
+}
+
 /// Move the viewport's scroll position to (`x`, `y`), both finite: through
 /// the renderer, which clamps it to the scrolling area - x to 0 and less on a
 /// page that overflows to the left (CSSOM View 1 window scroll() steps 7-8;
@@ -3439,9 +3447,7 @@ fn scrollViewportTo(instance: *runtime.Instance, left: ?f64, top: ?f64) !runtime
         const y = if (top) |value| normalizeNonFinite(value) else current[1];
         // Steps 7-12: clamped to the scrolling area, and no scroll when the
         // position stays.
-        if (setViewportScroll(internal, x, y)) {
-            if (internal.document) |doc| @import("dom").scroll_events.queueViewportScroll(doc);
-        }
+        if (setViewportScroll(internal, x, y)) scrolled(internal, .script);
     }
     // CSSOM View 3.1 "perform a scroll" steps 3-7: the promise this call
     // returns, resolved with a non-interrupted ScrollResult in a DOM
@@ -3450,16 +3456,24 @@ fn scrollViewportTo(instance: *runtime.Instance, left: ?f64, top: ?f64) !runtime
     return @import("dom").scroll_promises.settled(instance);
 }
 
+/// The viewport was moved, for `by`: it is counted, and its document hears of it.
+fn scrolled(internal: *InternalState, by: @import("dom").window_globals.Scroller) void {
+    switch (by) {
+        .nobody => {},
+        .script => internal.scrolls.script +%= 1,
+        .user => internal.scrolls.user +%= 1,
+    }
+    if (internal.document) |doc| @import("dom").scroll_events.queueViewportScroll(doc);
+}
+
 /// dom.window_globals.perform_scroll: CSSOM View "perform a scroll" of this
 /// window's viewport to (`x`, `y`) - instant, clamped to the scrolling area
 /// as scroll() clamps it (`setViewportScroll`); a window with no viewport
 /// left (closed) keeps its position.
-fn performViewportScroll(window: *runtime.Instance, x: f64, y: f64) void {
+fn performViewportScroll(window: *runtime.Instance, x: f64, y: f64, by: @import("dom").window_globals.Scroller) void {
     const internal = getInternal(window) orelse return;
     if (internal.closed) return;
-    if (setViewportScroll(internal, normalizeNonFinite(x), normalizeNonFinite(y))) {
-        if (internal.document) |doc| @import("dom").scroll_events.queueViewportScroll(doc);
-    }
+    if (setViewportScroll(internal, normalizeNonFinite(x), normalizeNonFinite(y))) scrolled(internal, by);
 }
 
 /// Operation: resizeTo
@@ -4562,7 +4576,7 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
     const is_popup = window_features.popup and !new_noopener;
     // Its first navigation goes to urlRecord (step 15.3: about:blank when
     // null), which the host hears with the traversable made (GitHub #535).
-    const created = try newTopLevelTraversable(instance, new_target, new_noopener, is_popup, this, url_record orelse "about:blank") orelse return null;
+    const created = try newTopLevelTraversable(instance, new_target, if (new_noopener) .noopener else .opener, is_popup, this, url_record orelse "about:blank") orelse return null;
     const integration = created.integration;
     // Step 15.2: "Set up browsing context features for targetNavigable's
     // active browsing context given tokenizedFeatures" - the window's
@@ -4693,17 +4707,18 @@ fn popupByName(window: *runtime.Instance, name: []const u8) ?NamedPopup {
 
 /// "The rules for choosing a navigable" step 8 for `window`'s navigable (the
 /// currentNavigable): "creating a new top-level traversable" - given
-/// `window`'s browsing context as the opener, or given null with noopener -
+/// `window`'s browsing context as the opener, or given null but for `.opener` -
 /// its target name `target` unless that is "_blank", showing its initial
 /// about:blank document. The popup is its Browser's (dom.auxiliary_navigables
 /// .Popups), never `window`'s: nothing about the opener's lifetime ends it.
 /// The machinery is HTMLIFrameElement's (dom.auxiliary_navigables).
 /// `first_url` is where its first navigation goes, for the navigation
 /// observer (dom.auxiliary_navigables.create). Null when none can be made.
-fn newTopLevelTraversable(window: *runtime.Instance, target: []const u8, noopener: bool, is_popup: bool, current_window: *runtime.Instance, first_url: []const u8) error{OutOfMemory}!?struct { integration: *html_core.IFrameIntegration, window: *runtime.Instance } {
+fn newTopLevelTraversable(window: *runtime.Instance, target: []const u8, opening: @import("dom").auxiliary_navigables.Opening, is_popup: bool, current_window: *runtime.Instance, first_url: []const u8) error{OutOfMemory}!?struct { integration: *html_core.IFrameIntegration, window: *runtime.Instance } {
     const internal = getInternal(window) orelse return null;
     const allocator = internal.allocator;
     const auxiliary_navigables = @import("dom").auxiliary_navigables;
+    const noopener = opening != .opener;
     // Step 3's sandboxingFlagSet: the current navigable's active document's.
     // Step 9: "If sandboxingFlagSet's sandbox propagates to auxiliary
     // browsing contexts flag is set, then all the flags that are set in
@@ -4725,7 +4740,7 @@ fn newTopLevelTraversable(window: *runtime.Instance, target: []const u8, noopene
     // creator (step 8.7: "given null"): a new policy container - but its
     // opener's origin still (HTMLIFrameElement.createAuxiliaryNavigable says
     // why).
-    const created = auxiliary_navigables.create(allocator, @ptrCast(internal.browsing_context), is_popup, popup_flags, noopener, first_url) orelse return null;
+    const created = auxiliary_navigables.create(allocator, @ptrCast(internal.browsing_context), is_popup, popup_flags, opening, first_url) orelse return null;
     const integration: *html_core.IFrameIntegration = @ptrCast(@alignCast(created.integration));
     const scope = window.ctx.browserScope() orelse {
         integration.deinit();
@@ -4852,14 +4867,14 @@ fn chooseTopLevelTraversable(current_window: *runtime.Instance, target: []const 
     // no features; its user gesture is the window's transient activation.
     notifyWindowOpen(current_window, url, if (coop_noopener) "_blank" else target, .{}, false, noopener or coop_noopener, @import("html").user_activation.hasTransientActivation(current_window));
     if (sandboxingFlagsOfWindow(current_window).auxiliary_navigation) return null;
-    const created = (newTopLevelTraversable(current_window, if (coop_noopener) "_blank" else target, noopener or coop_noopener, false, current_window, url) catch null) orelse return null;
+    const created = (newTopLevelTraversable(current_window, if (coop_noopener) "_blank" else target, if (noopener or coop_noopener) .noopener else .opener, false, current_window, url) catch null) orelse return null;
     return .{ .integration = @ptrCast(created.integration), .window = created.window };
 }
 
 /// dom.auxiliary_navigables `openForUser`.
 fn openTabForUser(window: *runtime.Instance, url: []const u8) ?@import("dom").auxiliary_navigables.Chosen {
     if (sandboxingFlagsOfWindow(window).auxiliary_navigation) return null;
-    const created = (newTopLevelTraversable(window, "_blank", true, false, window, url) catch null) orelse return null;
+    const created = (newTopLevelTraversable(window, "_blank", .user, false, window, url) catch null) orelse return null;
     return .{ .integration = @ptrCast(created.integration), .window = created.window };
 }
 

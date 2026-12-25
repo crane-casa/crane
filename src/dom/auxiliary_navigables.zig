@@ -38,9 +38,20 @@ pub const Created = struct {
     window: *runtime.Instance,
 };
 
+/// How a new top-level traversable stands to the page that it is opened from.
+pub const Opening = enum {
+    /// The page opens it, and is its opener.
+    opener,
+    /// The page opens it with noopener.
+    noopener,
+    /// The user opens it, with a hyperlink of the page's (`openForUser`): it
+    /// has no opener either, and names no page as who opened it.
+    user,
+};
+
 /// What HTMLIFrameElement supplies.
 pub const Implementation = struct {
-    create: *const fn (allocator: std.mem.Allocator, opener_browsing_context: *anyopaque, is_popup: bool, popup_sandboxing_flags: SandboxingFlagSet, noopener: bool, first_url: []const u8) ?Created,
+    create: *const fn (allocator: std.mem.Allocator, opener_browsing_context: *anyopaque, is_popup: bool, popup_sandboxing_flags: SandboxingFlagSet, opening: Opening, first_url: []const u8) ?Created,
     /// A navigable that `create` made stays at its initial about:blank (`stay`).
     stay: *const fn (integration: *anyopaque) void,
     /// HTML "definitely close" the top-level traversable whose active window
@@ -138,7 +149,7 @@ pub fn openForUser(window: *runtime.Instance, url: []const u8) ?Chosen {
 /// sandboxing flag set is
 /// `popup_sandboxing_flags` ("the rules for choosing a navigable" step 8.9,
 /// dom.sandboxing.popupSandboxingFlags) - the creation sandboxing flags of
-/// that document and of every navigation in it. With `noopener` ("the rules
+/// that document and of every navigation in it. But for `.opener` ("the rules
 /// for choosing a navigable" step 8.7: a new top-level traversable "given
 /// null" opener) the initial about:blank document has no creator: a new
 /// policy container ("create a new browsing context and document" given a
@@ -147,9 +158,9 @@ pub fn openForUser(window: *runtime.Instance, url: []const u8) ?Chosen {
 /// first navigation goes ("about:blank" when it stays on its initial
 /// document), which the navigation observer hears with the navigable made
 /// (GitHub #535). Null when none can be made.
-pub fn create(allocator: std.mem.Allocator, opener_browsing_context: *anyopaque, is_popup: bool, popup_sandboxing_flags: SandboxingFlagSet, noopener: bool, first_url: []const u8) ?Created {
+pub fn create(allocator: std.mem.Allocator, opener_browsing_context: *anyopaque, is_popup: bool, popup_sandboxing_flags: SandboxingFlagSet, opening: Opening, first_url: []const u8) ?Created {
     const impl = implementation.get() orelse return null;
-    return impl.create(allocator, opener_browsing_context, is_popup, popup_sandboxing_flags, noopener, first_url);
+    return impl.create(allocator, opener_browsing_context, is_popup, popup_sandboxing_flags, opening, first_url);
 }
 
 /// The navigable of `integration` (a `Created.integration`) is given no address
@@ -279,7 +290,7 @@ test "without an installed implementation no navigable is made or closed" {
     try std.testing.expect(!isInstalled());
     // Never dereferenced: with no implementation nothing reads it.
     var opener: u8 = 0;
-    try std.testing.expect(create(std.testing.allocator, &opener, false, .empty, false, "about:blank") == null);
+    try std.testing.expect(create(std.testing.allocator, &opener, false, .empty, .opener, "about:blank") == null);
     // Never dereferenced either.
     var window: runtime.Instance = undefined;
     try std.testing.expectEqual(CloseOutcome.not_top_level, definitelyClose(&window, .prompt));

@@ -545,3 +545,52 @@ CRANE_C_CASE(browser_enable_automation) {
     CHECK_EVAL(b, tab, "navigator.webdriver", "{\"type\":\"boolean\",\"value\":false}");
     return 0;
 }
+
+/* What a page of the embedder's Browser gets of another server of this
+ * machine (Local Network Access, GitHub #1168). */
+static int local_answer(crane_c_test *t, const crane_browser_options_t *options, crane_c_server *page, crane_c_server *data, const char *want) {
+    crane_browser_t *b = NULL;
+    crane_tab_id tab = 0;
+    char url[128], ask[256], json[256];
+    CHECK_OK(crane_c_browser(t, options, &b));
+    CHECK_OK(crane_c_open(b, crane_c_server_url(page, "/a", url, sizeof url), &tab));
+    snprintf(ask, sizeof ask, "fetch('%s', {mode: 'no-cors'}).then(() => 'answered', error => error.name)",
+             crane_c_server_url(data, "/b", url, sizeof url));
+    CHECK_OK(crane_c_eval(b, tab, ask, CRANE_EVAL_AWAIT_PROMISE, json, sizeof json));
+    CHECK_STR(json, want);
+    return 0;
+}
+
+CRANE_C_CASE(browser_local_network) {
+    /* A page whose server the embedder says is public gets nothing of this
+     * machine, which hears nothing; with allow_local_network it does. An
+     * older embedder's struct ends before both fields, and a list that is
+     * none is refused. */
+    static const char *const answered = "{\"type\":\"string\",\"value\":\"answered\"}";
+    crane_c_server *page = crane_c_serve(t), *data = crane_c_serve(t);
+    CHECK(page != NULL && data != NULL);
+    char overrides[64];
+    snprintf(overrides, sizeof overrides, "127.0.0.1:%u=public", (unsigned)crane_c_server_port(page));
+    crane_browser_options_t options = crane_c_options();
+    if (local_answer(t, &options, page, data, answered) != 0) return 1;
+    CHECK_U64(crane_c_server_requests(data), 1);
+
+    options.address_space_overrides = overrides;
+    if (local_answer(t, &options, page, data, "{\"type\":\"string\",\"value\":\"TypeError\"}") != 0) return 1;
+    CHECK_U64(crane_c_server_requests(data), 1);
+
+    options.allow_local_network = true;
+    if (local_answer(t, &options, page, data, answered) != 0) return 1;
+    CHECK_U64(crane_c_server_requests(data), 2);
+
+    options.allow_local_network = false;
+    options.struct_size = (uint32_t)offsetof(crane_browser_options_t, allow_local_network);
+    if (local_answer(t, &options, page, data, answered) != 0) return 1;
+
+    crane_browser_options_t none = crane_c_options();
+    none.address_space_overrides = "127.0.0.1=public";
+    crane_browser_t *b = NULL;
+    CHECK_STATUS(crane_browser_create(&none, &b), CRANE_ERR_INVALID_ARGUMENT);
+    CHECK(b == NULL);
+    return 0;
+}

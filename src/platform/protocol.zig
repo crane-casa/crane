@@ -1411,6 +1411,13 @@ pub const WebSocketNetworkOptions = extern struct {
     /// parsed once for the Browser. BORROWED until releaseWebSocket. Null:
     /// the CA bundle above, or the system's, as curl's CA file.
     trust_store: ?*anyopaque = null,
+    /// Whether the handshake may go out on a connection to `address`, at
+    /// `port`: asked once there is one, before a byte of it (Local Network
+    /// Access 3.3). Not asked of a connection to a proxy, whose address is no
+    /// server's. Null: every one may. The context is BORROWED until
+    /// releaseWebSocket; the answer comes on the caller's thread.
+    may_reach: ?*const fn (context: ?*anyopaque, address: Bytes, port: u16) callconv(.c) bool = null,
+    may_reach_context: ?*anyopaque = null,
     proxy_has_credentials: bool = false,
     has_no_proxy: bool = false,
     has_proxy: bool = false,
@@ -1900,6 +1907,19 @@ pub const TextPlace = extern struct {
     last: usize,
 };
 
+/// How high the letters of a style stand, and how far a text of them goes
+/// (`measureText`; GitHub #1167), in CSS px.
+pub const TextMeasure = extern struct {
+    /// Of the style's font, over and under the alphabetic baseline, whatever letters
+    /// there are.
+    ascent: f64,
+    descent: f64,
+    /// How high its small letters are (CSS Values 4 6.1.1 `ex`).
+    x_height: f64,
+    /// The advances of all the letters.
+    width: f64,
+};
+
 /// A box's CSSOM View metrics (offset*, client*, scroll*).
 pub const BoxMetrics = extern struct {
     offset: Rect,
@@ -2122,6 +2142,11 @@ pub const LayoutStyle = extern struct {
     white_space_collapse: WhiteSpaceCollapse = .collapse,
     text_wrap_mode: TextWrapMode = .wrap,
     word_break: WordBreak = .normal,
+    line_break: LineBreak = .auto,
+    /// The text is in a language that is written in Chinese or Japanese (CSS
+    /// Text 3 Appendix F), in which `line-break: normal` and `loose` allow more:
+    /// said with these two, and with no other.
+    line_break_ideographic: bool = false,
     overflow_wrap: OverflowWrap = .normal,
     direction: Direction = .ltr,
     writing_mode: WritingMode = .horizontal_tb,
@@ -2253,6 +2278,7 @@ pub const LayoutStyle = extern struct {
     pub const WhiteSpaceCollapse = enum(u8) { collapse = 0, preserve = 1, preserve_breaks = 2, preserve_spaces = 3, break_spaces = 4, discard = 5 };
     pub const TextWrapMode = enum(u8) { wrap = 0, nowrap = 1 };
     pub const WordBreak = enum(u8) { normal = 0, break_all = 1, keep_all = 2, break_word = 3 };
+    pub const LineBreak = enum(u8) { auto = 0, loose = 1, normal = 2, strict = 3, anywhere = 4 };
     pub const OverflowWrap = enum(u8) { normal = 0, break_word = 1, anywhere = 2 };
     pub const Direction = enum(u8) { ltr = 0, rtl = 1 };
     pub const WritingMode = enum(u8) { horizontal_tb = 0, vertical_rl = 1, vertical_lr = 2, sideways_rl = 3, sideways_lr = 4 };
@@ -2304,8 +2330,13 @@ pub const LayoutSource = extern struct {
     /// document's children: its root element (and the nodes beside it).
     children: *const fn (context: ?*anyopaque, node: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32,
     kind: *const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) LayoutNodeKind,
-    /// A Text node's data; a ::before or ::after box's generated text
-    /// (`content` strings); a ::marker's text; the label of an HTML <input>
+    /// A Text node's data; a ::before or ::after box's generated text (the
+    /// strings of its `content`, the values of its counters and its quotation
+    /// marks); a ::marker's string or number, and nothing for one that is a
+    /// symbol, whose box has the symbol's room as its margins and padding; the
+    /// texts of counters may change with anything that comes or goes before them,
+    /// and are reported then (`invalidateLayout`, .style, of their element, by
+    /// `beginPass` or `passEnds`: GitHub #1187); the label of an HTML <input>
     /// that is a button (HTML 15.5.12), whose `value` or `type` attribute is
     /// what changes it; the text that a text area or a field of one line shows -
     /// its value, a password's as dots, or a text area's placeholder while it is
@@ -2674,6 +2705,20 @@ pub inline fn textRects(browser: *BrowserPlatform, document: LayoutNode, node: L
     return impl.textRects(browser, document, node, first, last, allocator);
 }
 
+/// The metrics of the font that the renderer measures the text of a family
+/// with: of `family`, a name in any case of its letters, or, where that is
+/// empty, of `generic` (`none`: what it takes where a list has no family that it
+/// knows). Null for a family that it has no font of, and from a renderer that
+/// measures no text. CSS's font-relative units are made of it (CSS Values 4
+/// 6.1.1: ex, cap and ch; GitHub #1207) where a page has not loaded the font
+/// itself: the text and a box as wide as so many of its letters come from one
+/// source, on every system. Asked for a length in one of those units and for
+/// nothing else; it lays nothing out.
+pub inline fn textMetrics(browser: *BrowserPlatform, family: Str, generic: LayoutGenericFamily, request: FontRequest) ?FontMetrics {
+    comptime gate(.layout, "textMetrics");
+    return impl.textMetrics(browser, family, generic, request);
+}
+
 /// The nearest box around `node`'s, in its containing block chain, that does
 /// not show all of what is in it (GitHub #640): what an IntersectionObserver
 /// clips a target to (Intersection Observer 3.2.7 step 3), and the scrolling
@@ -2700,6 +2745,21 @@ pub inline fn textPlace(browser: *BrowserPlatform, document: LayoutNode, node: L
     return impl.textPlace(browser, document, node, at);
 }
 
+/// How far each letter of `text` (UTF-8) goes in `style`, on one line with nothing
+/// beside it (GitHub #1167): what SVG's own layout of a text begins with (SVG 2 11.5: "the
+/// position of the corresponding typographic character as determined by the CSS
+/// renderer"), which no box of a document answers. `advances` is as long as `text` and is
+/// written: at the first byte of a letter - a character with the marks that stand on it -
+/// how far the next one is, `letter-spacing` and `word-spacing` with it, and NaN at every
+/// other byte. Of `style` the font, the two spacings and `text-transform` count; the white
+/// space of `text` is as it is to be shown. Null: the renderer measures no text. Blink's
+/// and Gecko's SVG text has a line of the page's own layout to ask, WebKit's a TextRun of
+/// each letter (SVGTextMetrics).
+pub inline fn measureText(browser: *BrowserPlatform, style: *const LayoutStyle, text: []const u8, advances: []f64) ?TextMeasure {
+    comptime gate(.layout, "measureText");
+    return impl.measureText(browser, style, text, advances);
+}
+
 /// scrollTop/Left; the viewport's when `node` is the document.
 pub inline fn scrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) Point {
     comptime gate(.layout, "scrollPosition");
@@ -2715,6 +2775,10 @@ pub inline fn setScrollPosition(browser: *BrowserPlatform, document: LayoutNode,
 /// (viewport coordinates, CSS px), topmost first in painting order, OWNED; a
 /// hit on a text run or a pseudo-element's box answers its element. Empty
 /// with no layout, and for a point outside the viewport.
+///
+/// The id of a Text node may be among them, before that of the element whose box
+/// the text is in: it may be the child of one that has none (`display: contents`),
+/// which the renderer need not know. Crane finds it from the text.
 ///
 /// An svg element whose box is there is among them whatever its
 /// `pointer-events` and its `visibility` are: what is drawn in it may be seen

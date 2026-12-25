@@ -8,6 +8,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const HttpVersion = @import("../network/backend.zig").HttpVersion;
+const AddressSpace = @import("../network/address_space.zig").AddressSpace;
 const header_list = @import("header_list.zig");
 const HeaderList = header_list.HeaderList;
 const body_mod = @import("body.zig");
@@ -73,6 +74,12 @@ pub const InternalResponse = struct {
     /// The HTTP version the response came over, when it came over HTTP
     /// (DevTools' Network.Response.protocol); null for any other response.
     http_version: ?HttpVersion = null,
+
+    /// Its "IP address" (Local Network Access 3.1.1), as far as it is read:
+    /// the IP address space of the server that it came from, over the
+    /// network now or when it was stored in the HTTP cache. Null for one
+    /// from no server that is known: a proxy's, a service worker's own.
+    address_space: ?AddressSpace = null,
 
     /// Aborted flag
     aborted: bool = false,
@@ -248,6 +255,7 @@ pub const InternalResponse = struct {
         kept.aborted = self.aborted;
         kept.net_error = self.net_error;
         kept.http_version = self.http_version;
+        kept.address_space = self.address_space;
         kept.cache_state = self.cache_state;
         kept.range_requested = self.range_requested;
         kept.request_includes_credentials = self.request_includes_credentials;
@@ -355,6 +363,7 @@ pub const InternalResponse = struct {
             .aborted = self.aborted,
             .net_error = self.net_error,
             .http_version = self.http_version,
+            .address_space = self.address_space,
             .url_list = .empty,
             .status = self.status,
             .status_message = status_message,
@@ -455,6 +464,10 @@ pub const NetError = enum(u8) {
     content_length_mismatch,
     incomplete_chunked_encoding,
     invalid_chunked_encoding,
+    /// The proxy opened no tunnel to the https: site; and it asked for a
+    /// password that nobody gave.
+    tunnel_connection_failed,
+    invalid_auth_credentials,
     /// HTTP fetch step 4.4's opaque-response-safelist check blocked the
     /// response (algorithms/orb.zig; Chromium's ERR_BLOCKED_BY_ORB).
     blocked_by_orb,
@@ -467,6 +480,9 @@ pub const NetError = enum(u8) {
     connection_closed,
     connection_aborted,
     connection_failed,
+    /// The server is in an IP address space that the request may not reach
+    /// (network/address_space.zig `Reach`).
+    blocked_by_local_network_access_checks,
 
     /// The reason of a network failure the backend reports (Chromium's
     /// MapSystemError: ENETUNREACH is ERR_INTERNET_DISCONNECTED, EHOSTUNREACH
@@ -492,6 +508,8 @@ pub const NetError = enum(u8) {
             error.ContentLengthMismatch => .content_length_mismatch,
             error.IncompleteChunkedEncoding => .incomplete_chunked_encoding,
             error.InvalidChunkedEncoding => .invalid_chunked_encoding,
+            error.LocalNetworkAccess => .blocked_by_local_network_access_checks,
+            error.TunnelFailed => .tunnel_connection_failed,
             error.OutOfMemory, error.Unknown => .failed,
         };
     }
@@ -520,6 +538,8 @@ pub const NetError = enum(u8) {
             .content_length_mismatch => "net::ERR_CONTENT_LENGTH_MISMATCH",
             .incomplete_chunked_encoding => "net::ERR_INCOMPLETE_CHUNKED_ENCODING",
             .invalid_chunked_encoding => "net::ERR_INVALID_CHUNKED_ENCODING",
+            .tunnel_connection_failed => "net::ERR_TUNNEL_CONNECTION_FAILED",
+            .invalid_auth_credentials => "net::ERR_INVALID_AUTH_CREDENTIALS",
             .blocked_by_orb => "net::ERR_BLOCKED_BY_ORB",
             .blocked_by_client => "net::ERR_BLOCKED_BY_CLIENT",
             .blocked_by_response => "net::ERR_BLOCKED_BY_RESPONSE",
@@ -527,6 +547,7 @@ pub const NetError = enum(u8) {
             .connection_closed => "net::ERR_CONNECTION_CLOSED",
             .connection_aborted => "net::ERR_CONNECTION_ABORTED",
             .connection_failed => "net::ERR_CONNECTION_FAILED",
+            .blocked_by_local_network_access_checks => "net::ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS",
         };
     }
 };

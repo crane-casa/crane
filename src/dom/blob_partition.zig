@@ -31,10 +31,19 @@ const browser_state = @import("browser_state.zig");
 /// Document's origin, then return true. 5. Return false."). What a frame's
 /// navigation to a blob URL obtains the blob for: Fetch "determining the
 /// environment" is the request's reserved client, whose creation URL is the
-/// blob URL and whose origin is therefore the blob URL's. OWNED (`allocator`).
-pub fn nestedStorageKey(allocator: std.mem.Allocator, container: storage.StorageKey, origin: []const u8) error{OutOfMemory}![]u8 {
-    const has_cross_site_ancestor = try nestedHasCrossSiteAncestor(allocator, container, origin);
-    return storage.StorageKey.initBorrowed(origin, container.top_level_site, has_cross_site_ancestor).serialize(allocator);
+/// blob URL and whose origin is therefore the blob URL's. `origin_nonce` says
+/// which opaque origin `origin` is, where that is known. OWNED (`allocator`).
+pub fn nestedStorageKey(allocator: std.mem.Allocator, container: storage.StorageKey, origin: []const u8, origin_nonce: ?u128) error{OutOfMemory}![]u8 {
+    // An opaque origin is same site with itself alone: a page opened as a
+    // file, whose frame shows a blob of its own (GitHub #1211).
+    const same_opaque = origin_nonce != null and isOpaque(origin) and isOpaque(container.origin) and container.origin_nonce == origin_nonce;
+    const has_cross_site_ancestor = if (same_opaque) container.has_cross_site_ancestor else try nestedHasCrossSiteAncestor(allocator, container, origin);
+    var key: storage.StorageKey = .initBorrowed(origin, container.top_level_site, has_cross_site_ancestor);
+    if (origin_nonce) |nonce| {
+        key.origin_nonce = nonce;
+        key.top_level_nonce = container.top_level_nonce;
+    }
+    return key.serialize(allocator);
 }
 
 /// HTML 8.1.3.2's "has cross-site ancestor" of a window environment of
@@ -108,29 +117,47 @@ test "a nested environment's key: the container's top-level site, and a cross-si
     const allocator = std.testing.allocator;
     const top = storage.StorageKey.initBorrowed("https://web-platform.test", "https://web-platform.test", false);
 
-    const same = try nestedStorageKey(allocator, top, "https://www1.web-platform.test");
+    const same = try nestedStorageKey(allocator, top, "https://www1.web-platform.test", null);
     defer allocator.free(same);
     try std.testing.expectEqualStrings("https://www1.web-platform.test https://web-platform.test 0", same);
 
-    const cross = try nestedStorageKey(allocator, top, "https://not-web-platform.test");
+    const cross = try nestedStorageKey(allocator, top, "https://not-web-platform.test", null);
     defer allocator.free(cross);
     try std.testing.expectEqualStrings("https://not-web-platform.test https://web-platform.test 1", cross);
 
     // A-in-B-in-A: the top-level site is its own, but an ancestor is
     // cross-site.
     const b_in_a = storage.StorageKey.parse(cross).?;
-    const aba = try nestedStorageKey(allocator, b_in_a, "https://web-platform.test");
+    const aba = try nestedStorageKey(allocator, b_in_a, "https://web-platform.test", null);
     defer allocator.free(aba);
     try std.testing.expectEqualStrings("https://web-platform.test https://web-platform.test 1", aba);
 
-    const opaque_child = try nestedStorageKey(allocator, top, "null");
+    const opaque_child = try nestedStorageKey(allocator, top, "null", null);
     defer allocator.free(opaque_child);
-    // Legacy navigation carries no opaque identity, so both nonces are absent.
-    // Streamnav's identity-aware nestedStorageKey (Q18) will change this case.
+    // Nobody knows which opaque origin this is, so both nonces are absent.
     try std.testing.expectEqualStrings("null https://web-platform.test 1 - -", opaque_child);
     const opaque_key = storage.StorageKey.parse(opaque_child).?;
     try std.testing.expectEqual(null, opaque_key.origin_nonce);
     try std.testing.expectEqual(null, opaque_key.top_level_nonce);
+}
+
+test "a nested environment of the container's own opaque origin has no cross-site ancestor for that, and one of another opaque origin has" {
+    const allocator = std.testing.allocator;
+    var file: storage.StorageKey = .initBorrowed("null", "null", false);
+    file.origin_nonce = 7;
+    file.top_level_nonce = 9;
+    const made_here = try file.serialize(allocator);
+    defer allocator.free(made_here);
+
+    const own = try nestedStorageKey(allocator, file, "null", 7);
+    defer allocator.free(own);
+    try std.testing.expectEqualStrings(made_here, own);
+
+    for ([_]?u128{ 8, null }) |nonce| {
+        const other = try nestedStorageKey(allocator, file, "null", nonce);
+        defer allocator.free(other);
+        try std.testing.expect(storage.StorageKey.parse(other).?.has_cross_site_ancestor);
+    }
 }
 
 test "a blob URL's origin is the text between blob: and its last slash" {
