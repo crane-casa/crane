@@ -131,6 +131,27 @@ pub fn metadata(bytes: []const u8, limits: platform.ImageLimits) ImageError!plat
     return decodeDatastream(.header, .failing, bytes, limits);
 }
 
+/// The data of the IDAT chunks, one after the other (10.1): of a single one
+/// where they are, of several in a copy.
+const ImageData = struct {
+    first: []const u8 = &.{},
+    joined: std.ArrayList(u8) = .empty,
+
+    fn add(self: *ImageData, allocator: std.mem.Allocator, data: []const u8) ImageError!void {
+        if (data.len == 0) return;
+        if (self.first.len == 0) {
+            self.first = data;
+            return;
+        }
+        if (self.joined.items.len == 0) self.joined.appendSlice(allocator, self.first) catch return error.OutOfMemory;
+        self.joined.appendSlice(allocator, data) catch return error.OutOfMemory;
+    }
+
+    fn bytes(self: *const ImageData) []const u8 {
+        return if (self.joined.items.len == 0) self.first else self.joined.items;
+    }
+};
+
 /// What a walk of the datastream makes: its pixels, or only its header.
 const Walk = enum { pixels, header };
 
@@ -147,8 +168,8 @@ fn decodeDatastream(comptime walk: Walk, allocator: std.mem.Allocator, bytes: []
     var header: ?Header = null;
     var palette: ?[]const u8 = null;
     var transparency: ?[]const u8 = null;
-    var image_data: std.ArrayList(u8) = .empty;
-    defer image_data.deinit(allocator);
+    var image_data: ImageData = .{};
+    defer image_data.joined.deinit(allocator);
     // IDAT chunks are consecutive (5.6); the run ends at the next chunk.
     var idat_state: enum { before, in_run, after } = .before;
     // How the chunk stream ended once the image data had begun (before
@@ -171,6 +192,15 @@ fn decodeDatastream(comptime walk: Walk, allocator: std.mem.Allocator, bytes: []
             break;
         }
         const is_idat = std.mem.eql(u8, kind, "IDAT");
+        // The image data begins: the dimensions are known. What its CRC says,
+        // or whether all of it is there, comes too late to change them, so
+        // the header walk does not read it (GitHub #1175: the CRC of a
+        // photograph's data was a millisecond of the thread that runs script).
+        if (walk == .header and is_idat) {
+            const h = header orelse return error.Corrupt;
+            if (h.color == .indexed and palette == null) return error.Corrupt;
+            return .{ .width = h.width, .height = h.height };
+        }
         // 5.4: bit 5 of the first byte clear means critical.
         const critical = kind[0] & 0x20 == 0;
         if (bytes.len - pos - 8 < @as(usize, length) + 4) {
@@ -181,9 +211,8 @@ fn decodeDatastream(comptime walk: Walk, allocator: std.mem.Allocator, bytes: []
             if (is_idat and idat_state != .after) {
                 const h = header orelse return error.Corrupt;
                 if (h.color == .indexed and palette == null) return error.Corrupt;
-                if (walk == .header) return .{ .width = h.width, .height = h.height };
                 const available = bytes[pos + 8 ..][0..@min(length, bytes.len - pos - 8)];
-                image_data.appendSlice(allocator, available) catch return error.OutOfMemory;
+                try image_data.add(allocator, available);
                 idat_state = .in_run;
             }
             if (idat_state != .before) ended = .truncated;
@@ -193,10 +222,7 @@ fn decodeDatastream(comptime walk: Walk, allocator: std.mem.Allocator, bytes: []
         const stored_crc = std.mem.readInt(u32, bytes[pos + 8 + length ..][0..4], .big);
         pos += 12 + @as(usize, length);
 
-        var crc: std.hash.Crc32 = .init();
-        crc.update(kind);
-        crc.update(data);
-        if (crc.final() != stored_crc) {
+        if (inflate.crc32(&.{ kind, data }) != stored_crc) {
             // 13.1 item 3: a CRC mismatch is a corrupted datastream - fatal
             // for the chunks the image needs; an ancillary chunk is dropped.
             if (!critical) continue;
@@ -206,8 +232,7 @@ fn decodeDatastream(comptime walk: Walk, allocator: std.mem.Allocator, bytes: []
             if (is_idat and idat_state != .after) {
                 const h = header orelse return error.Corrupt;
                 if (h.color == .indexed and palette == null) return error.Corrupt;
-                if (walk == .header) return .{ .width = h.width, .height = h.height };
-                image_data.appendSlice(allocator, data) catch return error.OutOfMemory;
+                try image_data.add(allocator, data);
                 idat_state = .in_run;
             }
             ended = .corrupt;
@@ -249,12 +274,10 @@ fn decodeDatastream(comptime walk: Walk, allocator: std.mem.Allocator, bytes: []
             }
         } else if (is_idat) {
             if (header.?.color == .indexed and palette == null) return error.Corrupt;
-            // The image data begins: the dimensions are known.
-            if (walk == .header) return .{ .width = header.?.width, .height = header.?.height };
             switch (idat_state) {
                 .before, .in_run => {
                     idat_state = .in_run;
-                    image_data.appendSlice(allocator, data) catch return error.OutOfMemory;
+                    try image_data.add(allocator, data);
                 },
                 // IDAT chunks not consecutive: the image data ended at the
                 // first run; a later IDAT is extra data, ignored.
@@ -304,7 +327,7 @@ fn decodeDatastream(comptime walk: Walk, allocator: std.mem.Allocator, bytes: []
     const datastream: platform.ImageDecodeStatus = ended orelse if (saw_iend) .complete else .truncated;
     return switch (walk) {
         .header => invariant.fail(@src(), "the header walk returned at the first IDAT"),
-        .pixels => decodeImageData(allocator, h, image_data.items, palette, transparency, datastream),
+        .pixels => decodeImageData(allocator, h, image_data.bytes(), palette, transparency, datastream),
     };
 }
 
@@ -354,18 +377,36 @@ fn decodeImageData(
     const pixel_len = @as(u64, header.width) * header.height * 4;
     if (raw_len > std.math.maxInt(usize) or pixel_len > std.math.maxInt(usize)) return error.TooLarge;
 
+    // Memory that nothing is written to before the image is: a photograph's is
+    // a megabyte or more.
+    const uninitialized = struct {
+        fn alloc(from: std.mem.Allocator, len: usize) ImageError![]u8 {
+            if (len == 0) return &.{};
+            return (from.rawAlloc(len, .of(u8), @returnAddress()) orelse return error.OutOfMemory)[0..len];
+        }
+        fn free(from: std.mem.Allocator, memory: []u8) void {
+            if (memory.len > 0) from.rawFree(memory, .of(u8), @returnAddress());
+        }
+    };
+    // 8 bits of each of red, green, blue and alpha, the rows in order: the
+    // scanlines are the pixels, each with its filter byte before it. They are
+    // inflated where the pixels will be, and each row moved down by the filter
+    // bytes before it while its filter is undone.
+    const in_place = header.color == .truecolor_alpha and header.depth == 8 and !header.interlaced;
+
     // zlib (10.1): as many bytes as the scanlines take, as far as the data
     // goes - exactly, so that a truncated image's last rows are the ones its
     // data holds whole.
-    const buffer = allocator.alloc(u8, @intCast(raw_len)) catch return error.OutOfMemory;
-    defer allocator.free(buffer);
+    var buffer = try uninitialized.alloc(allocator, @intCast(raw_len));
+    defer uninitialized.free(allocator, buffer);
     const raw = buffer[0..inflate.zlib(buffer, compressed).len];
 
-    const pixels = allocator.alloc(u8, @intCast(pixel_len)) catch return error.OutOfMemory;
-    errdefer allocator.free(pixels);
-    // What the data does not reach is transparent black.
-    @memset(pixels, 0);
-    var converter: Converter = .{ .header = header, .palette = palette orelse &.{}, .transparency = transparency };
+    var pixels = if (in_place) buffer else try uninitialized.alloc(allocator, @intCast(pixel_len));
+    errdefer if (!in_place) uninitialized.free(allocator, pixels);
+    // What the data does not reach is transparent black: of an interlaced
+    // image, anything; of any other, the rows from the first that is missing.
+    if (header.interlaced) @memset(pixels, 0);
+    var converter: Converter = .init(header, palette orelse &.{}, transparency);
 
     var offset: usize = 0;
     var rows: u64 = 0;
@@ -382,16 +423,29 @@ fn decodeImageData(
             // A scanline the data does not hold whole is not decoded.
             if (raw.len - offset < stride + 1) break :passes;
             const filter = raw[offset];
-            const line = raw[offset + 1 ..][0..stride];
+            const filtered = raw[offset + 1 ..][0..stride];
+            const line = if (in_place) pixels[row * stride ..][0..stride] else filtered;
             offset += stride + 1;
-            unfilter(filter, line, previous, bpp) catch {
+            unfilter(filter, line, filtered, previous, bpp) catch {
                 bad_filter = true;
                 break :passes;
             };
             previous = line;
-            converter.writeRow(pixels, line, pass, @intCast(row), w);
+            if (!in_place) converter.writeRow(pixels, line, pass, @intCast(row), w);
             rows += 1;
         }
+    }
+    if (!header.interlaced) @memset(pixels[@intCast(rows * header.width * 4)..@intCast(pixel_len)], 0);
+    if (in_place) {
+        // Without the room of the filter bytes: in place where the allocator
+        // can, and this buffer's own no more.
+        pixels = allocator.remap(buffer, @intCast(pixel_len)) orelse moved: {
+            const moved = try uninitialized.alloc(allocator, @intCast(pixel_len));
+            @memcpy(moved, buffer[0..moved.len]);
+            uninitialized.free(allocator, buffer);
+            break :moved moved;
+        };
+        buffer = &.{};
     }
     const status: platform.ImageDecodeStatus = if (offset == raw_len and !bad_filter)
         // Every scanline: complete - unless an invalid chunk came after
@@ -410,96 +464,178 @@ fn decodeImageData(
     };
 }
 
-/// Undo filter type `filter` on `line` in place (9.2-9.4); `previous` is the
+/// Undo filter type `filter` (9.2-9.4): `filtered` becomes `line`, which is
+/// where it stands, or before it in the same memory. `previous` is the
 /// unfiltered scanline above in the same pass, null for its first.
-fn unfilter(filter: u8, line: []u8, previous: ?[]const u8, bpp: usize) ImageError!void {
+fn unfilter(filter: u8, line: []u8, filtered: []const u8, previous: ?[]const u8, bpp: usize) ImageError!void {
     switch (filter) {
-        0 => {},
+        0 => if (line.ptr != filtered.ptr) moveDown(line, filtered),
         // Sub: Recon(x) = Filt(x) + Recon(a).
-        1 => for (bpp..line.len) |i| {
-            line[i] +%= line[i - bpp];
+        // Average: Recon(x) = Filt(x) + floor((Recon(a) + Recon(b)) / 2).
+        // Paeth: Recon(x) = Filt(x) + PaethPredictor(Recon(a), Recon(b), Recon(c)).
+        inline 1, 3, 4 => |kind| switch (bpp) {
+            inline 3, 4 => |pixel_bytes| unfilterPixels(pixel_bytes, kind, line, filtered, previous),
+            else => for (line, filtered, 0..) |*x, filt, i| {
+                const a: u8 = if (i >= bpp) line[i - bpp] else 0;
+                const b: u8 = if (previous) |up| up[i] else 0;
+                const c: u8 = if (i >= bpp) (if (previous) |up| up[i - bpp] else 0) else 0;
+                x.* = filt +% switch (kind) {
+                    1 => a,
+                    3 => @as(u8, @intCast((@as(u16, a) + b) / 2)),
+                    else => paeth(a, b, c),
+                };
+            },
         },
         // Up: Recon(x) = Filt(x) + Recon(b).
-        2 => if (previous) |up| for (line, up) |*x, b| {
-            x.* +%= b;
-        },
-        // Average: Recon(x) = Filt(x) + floor((Recon(a) + Recon(b)) / 2).
-        3 => for (line, 0..) |*x, i| {
-            const a: u16 = if (i >= bpp) line[i - bpp] else 0;
-            const b: u16 = if (previous) |up| up[i] else 0;
-            x.* +%= @intCast((a + b) / 2);
-        },
-        // Paeth: Recon(x) = Filt(x) + PaethPredictor(Recon(a), Recon(b), Recon(c)).
-        4 => for (line, 0..) |*x, i| {
-            const a: i16 = if (i >= bpp) line[i - bpp] else 0;
-            const b: i16 = if (previous) |up| up[i] else 0;
-            const c: i16 = if (i >= bpp) (if (previous) |up| up[i - bpp] else 0) else 0;
-            x.* +%= paeth(a, b, c);
-        },
+        2 => if (previous) |up| {
+            const Step = @Vector(16, u8);
+            var i: usize = 0;
+            while (line.len - i >= 16) : (i += 16) line[i..][0..16].* = @as(Step, filtered[i..][0..16].*) +% @as(Step, up[i..][0..16].*);
+            for (line[i..], filtered[i..], up[i..]) |*x, filt, b| x.* = filt +% b;
+        } else if (line.ptr != filtered.ptr) moveDown(line, filtered),
         // 9.2: filter types 0 to 4 only.
         else => return error.Corrupt,
     }
 }
 
+/// Copies `from` to `to`, which begins before it.
+fn moveDown(to: []u8, from: []const u8) void {
+    var i: usize = 0;
+    while (to.len - i >= 16) : (i += 16) to[i..][0..16].* = @as(@Vector(16, u8), from[i..][0..16].*);
+    for (to[i..], from[i..]) |*x, y| x.* = y;
+}
+
+/// `unfilter` for the filters that read the pixel to the left, of an image
+/// whose pixel has `bpp` bytes: a pixel at a time.
+fn unfilterPixels(comptime bpp: usize, comptime filter: u8, line: []u8, filtered: []const u8, previous: ?[]const u8) void {
+    const Pixel = @Vector(bpp, u8);
+    var a: Pixel = @splat(0);
+    var c: Pixel = @splat(0);
+    // One scanline is whole pixels.
+    for (0..line.len / bpp) |i| {
+        const b: Pixel = if (previous) |up| up[i * bpp ..][0..bpp].* else @splat(0);
+        a = @as(Pixel, filtered[i * bpp ..][0..bpp].*) +% switch (filter) {
+            1 => a,
+            // floor((a + b) / 2) without a ninth bit.
+            3 => (a & b) +% ((a ^ b) >> @splat(1)),
+            else => paethPixel(bpp, a, b, c),
+        };
+        c = b;
+        line[i * bpp ..][0..bpp].* = a;
+    }
+}
+
+/// `paeth` of each byte of a pixel.
+fn paethPixel(comptime bpp: usize, a: @Vector(bpp, u8), b: @Vector(bpp, u8), c: @Vector(bpp, u8)) @Vector(bpp, u8) {
+    const Wide = @Vector(bpp, i16);
+    const wide_a: Wide = a;
+    const wide_b: Wide = b;
+    const wide_c: Wide = c;
+    // p - a, p - b and p - c, where p is a + b - c.
+    const from_a = wide_b - wide_c;
+    const from_b = wide_a - wide_c;
+    const from_c = from_a + from_b;
+    const pa = @max(from_a, -from_a);
+    const pb = @max(from_b, -from_b);
+    const pc = @max(from_c, -from_c);
+    // a where its distance is the least, then b, then c.
+    return @select(u8, pa <= @min(pb, pc), a, @select(u8, pb <= pc, b, c));
+}
+
 /// 9.4's PaethPredictor.
-fn paeth(a: i16, b: i16, c: i16) u8 {
-    const p = a + b - c;
+fn paeth(a: u8, b: u8, c: u8) u8 {
+    const p = @as(i16, a) + b - c;
     const pa = @abs(p - a);
     const pb = @abs(p - b);
     const pc = @abs(p - c);
-    const predicted = if (pa <= pb and pa <= pc) a else if (pb <= pc) b else c;
-    return @intCast(predicted);
+    return if (pa <= pb and pa <= pc) a else if (pb <= pc) b else c;
 }
 
 /// Samples to RGBA8.
 const Converter = struct {
     header: Header,
-    palette: []const u8,
     transparency: ?[]const u8,
+    /// Of an image whose pixel is one sample of up to 8 bits, a grey or an
+    /// index: the pixel of each value.
+    pixels_of: [256][4]u8,
+
+    fn init(header: Header, palette: []const u8, transparency: ?[]const u8) Converter {
+        var self: Converter = .{ .header = header, .transparency = transparency, .pixels_of = undefined };
+        if (header.depth <= 8) switch (header.color) {
+            .greyscale => for (self.pixels_of[0 .. @as(usize, 1) << @intCast(header.depth)], 0..) |*pixel, v| {
+                pixel.* = self.greyPixel(@intCast(v));
+            },
+            .indexed => for (&self.pixels_of, 0..) |*pixel, index| {
+                // 13.1: an out-of-range index is opaque black.
+                pixel.* = if (index * 3 + 3 > palette.len) .{ 0, 0, 0, 255 } else .{
+                    palette[index * 3],
+                    palette[index * 3 + 1],
+                    palette[index * 3 + 2],
+                    if (transparency) |t| (if (index < t.len) t[index] else 255) else 255,
+                };
+            },
+            .truecolor, .greyscale_alpha, .truecolor_alpha => {},
+        };
+        return self;
+    }
 
     /// Write pass row `row` (`width` pixels, unfiltered) into `pixels`.
     fn writeRow(self: *const Converter, pixels: []u8, line: []const u8, pass: Pass, row: u32, width: u32) void {
         const y = pass.y0 + row * pass.dy;
-        const channels = self.header.color.channels();
-        for (0..width) |column| {
-            const x = pass.x0 + @as(u32, @intCast(column)) * pass.dx;
-            const out = pixels[(@as(usize, y) * self.header.width + x) * 4 ..][0..4];
-            const first = column * channels;
-            switch (self.header.color) {
-                .greyscale => {
-                    const v = self.sample(line, first);
-                    const grey = self.scale(v);
-                    out.* = .{ grey, grey, grey, if (self.isTransparentGrey(v)) 0 else 255 };
-                },
-                .truecolor => {
-                    const r = self.sample(line, first);
-                    const g = self.sample(line, first + 1);
-                    const b = self.sample(line, first + 2);
-                    out.* = .{ self.scale(r), self.scale(g), self.scale(b), if (self.isTransparentColor(r, g, b)) 0 else 255 };
-                },
-                .indexed => {
-                    const index: usize = self.sample(line, first);
-                    if (index * 3 + 3 > self.palette.len) {
-                        // 13.1: an out-of-range index is opaque black.
-                        out.* = .{ 0, 0, 0, 255 };
-                    } else {
-                        const entry = self.palette[index * 3 ..][0..3];
-                        const alpha: u8 = if (self.transparency) |t| (if (index < t.len) t[index] else 255) else 255;
-                        out.* = .{ entry[0], entry[1], entry[2], alpha };
-                    }
-                },
-                .greyscale_alpha => {
-                    const grey = self.scale(self.sample(line, first));
-                    out.* = .{ grey, grey, grey, self.scale(self.sample(line, first + 1)) };
-                },
-                .truecolor_alpha => out.* = .{
-                    self.scale(self.sample(line, first)),
-                    self.scale(self.sample(line, first + 1)),
-                    self.scale(self.sample(line, first + 2)),
-                    self.scale(self.sample(line, first + 3)),
-                },
-            }
+        const to = pixels[@as(usize, y) * self.header.width * 4 ..][0 .. @as(usize, self.header.width) * 4];
+        if (self.header.depth == 8 and pass.dx == 1) switch (self.header.color) {
+            .truecolor => if (self.transparency == null) return writeOpaque(to, line),
+            .greyscale, .indexed => {
+                for (line, 0..) |v, x| to[x * 4 ..][0..4].* = self.pixels_of[v];
+                return;
+            },
+            .greyscale_alpha, .truecolor_alpha => {},
+        };
+        for (0..width) |column| to[(pass.x0 + column * pass.dx) * 4 ..][0..4].* = self.pixelOf(line, column);
+    }
+
+    /// A row of red, green and blue, 8 bits each: four bytes are read for
+    /// three, and the fourth becomes the alpha.
+    fn writeOpaque(to: []u8, line: []const u8) void {
+        const at_once = 4;
+        var x: usize = 0;
+        while (line.len - x * 3 > at_once * 3) : (x += at_once) {
+            const from = line[x * 3 ..][0 .. at_once * 3 + 1];
+            const four = to[x * 4 ..][0 .. at_once * 4];
+            inline for (0..at_once) |i| std.mem.writeInt(u32, four[i * 4 ..][0..4], std.mem.readInt(u32, from[i * 3 ..][0..4], .little) | 0xff00_0000, .little);
         }
+        while (line.len > x * 3) : (x += 1) to[x * 4 ..][0..4].* = line[x * 3 ..][0..3].* ++ [1]u8{255};
+    }
+
+    fn pixelOf(self: *const Converter, line: []const u8, column: usize) [4]u8 {
+        const first = column * self.header.color.channels();
+        switch (self.header.color) {
+            .greyscale, .indexed => {
+                const v = self.sample(line, first);
+                return if (self.header.depth <= 8) self.pixels_of[v] else self.greyPixel(v);
+            },
+            .truecolor => {
+                const r = self.sample(line, first);
+                const g = self.sample(line, first + 1);
+                const b = self.sample(line, first + 2);
+                return .{ self.scale(r), self.scale(g), self.scale(b), if (self.isTransparentColor(r, g, b)) 0 else 255 };
+            },
+            .greyscale_alpha => {
+                const grey = self.scale(self.sample(line, first));
+                return .{ grey, grey, grey, self.scale(self.sample(line, first + 1)) };
+            },
+            .truecolor_alpha => return .{
+                self.scale(self.sample(line, first)),
+                self.scale(self.sample(line, first + 1)),
+                self.scale(self.sample(line, first + 2)),
+                self.scale(self.sample(line, first + 3)),
+            },
+        }
+    }
+
+    fn greyPixel(self: *const Converter, v: u16) [4]u8 {
+        const grey = self.scale(v);
+        return .{ grey, grey, grey, if (self.isTransparentGrey(v)) 0 else 255 };
     }
 
     /// Sample `index` of the scanline, at the image's bit depth: packed most
