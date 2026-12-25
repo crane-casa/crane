@@ -305,9 +305,10 @@ test "orb1 safelist step 15: what parses as JavaScript and not as JSON is allowe
     // A script served as text/plain or JSON: allowed.
     try expectWhole(200, &.{.{ "Content-Type", "text/plain" }}, "var a = 1; f(a);", true, true, 1);
     try expectWhole(200, &.{.{ "Content-Type", "application/json" }}, "window.x = [1];", true, true, 1);
-    // The empty body parses as a Script and is no JSON text.
-    try expectWhole(200, &.{.{ "Content-Type", "application/json" }}, "", true, true, 1);
-    try expectWhole(200, &.{.{ "Content-Type", "application/json" }}, null, true, true, 1);
+    // The empty body parses as a Script and is no JSON text; with nothing to keep back it is not parsed (GitHub #1386,
+    // sites2_orb_empty_body_test.zig).
+    try expectWhole(200, &.{.{ "Content-Type", "application/json" }}, "", true, true, 0);
+    try expectWhole(200, &.{.{ "Content-Type", "application/json" }}, null, true, true, 0);
 }
 
 test "orb1 safelist step 15 is never reached by images, labeled scripts or CSS - their checks parse nothing" {

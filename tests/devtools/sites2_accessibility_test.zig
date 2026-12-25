@@ -234,3 +234,22 @@ test "what a video, an audio, a progress and a meter have for a browser that doe
         \\
     , read.out.items);
 }
+
+test "an object tells what it shows: its picture and nothing in it, or what is in it" {
+    var h: Harness = undefined;
+    try h.init(testing.allocator);
+    defer h.deinit();
+    const read = try Reader.of(&h, head ++ "<div><object data='data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=='><p>no picture</p></object></div>" ++
+        "<div><object><p>shown <b>here</b></p>text</object></div>");
+    try testing.expectEqualStrings(
+        \\generic ""
+        \\ PluginObject ""
+        \\generic ""
+        \\ PluginObject ""
+        \\  paragraph ""
+        \\   StaticText "shown "
+        \\   StaticText "here"
+        \\  StaticText "text"
+        \\
+    , read.out.items);
+}
