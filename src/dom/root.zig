@@ -53,6 +53,8 @@ pub const tree = @import("tree.zig");
 pub const retarget = @import("retarget.zig");
 pub const html_pseudo_classes = @import("html_pseudo_classes.zig");
 pub const tree_helpers = @import("tree_helpers.zig");
+/// The elements that wait for a definition of their name, for the custom element registry that they would find it in.
+pub const waiting_elements = @import("waiting_elements.zig");
 pub const mutation = @import("mutation.zig");
 /// A node type's DOM steps by kind, and the generic steps (lane ins653).
 pub const node_steps = @import("node_steps.zig");

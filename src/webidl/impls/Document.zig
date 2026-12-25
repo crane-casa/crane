@@ -5425,6 +5425,7 @@ fn queueScriptDeliveryContinuation(document: *runtime.Instance, removed_parser_b
         .removed_parser_blocker = removed_parser_blocker,
     };
     if (!canResumeScriptDelivery(&task)) return;
+    if (continuationQueued(&task)) return;
     // No synchronous fallback: this hook can be running inside queueTask's
     // allocation-failure drop. Losing this task to OOM never retries it from
     // drop, nor turns an asynchronous completion into script on that stack.
@@ -5441,6 +5442,23 @@ fn queueScriptDeliveryContinuation(document: *runtime.Instance, removed_parser_b
         .document_generation = task.generation,
         .source = .internal,
     });
+}
+
+/// Whether a continuation waits for its turn that will do what `task` would: it sees all that has happened when it runs. The load event of each style element
+/// of a page asks for one while its deferred scripts are awaited, and a page of components had some thousand queued at once, each of which counted the others
+/// when it let the document go (GitHub #1321). Blink's CheckLoadEventSoon and WebKit's m_loadEventDelayTimer are started once.
+///
+/// It is among its Browser's pending tasks for exactly as long as it waits: it leaves them when it begins to run, when it is dropped with its document and when
+/// nobody can hear of it (`unlinkLifecycleTask`, `lifecycleDropUnobservedTasks`), and stays there while its document is not active, as it stays in the queue.
+fn continuationQueued(task: *const LifecycleTask) bool {
+    const pending = PendingLifecycleTasks.of(task.target) orelse return false;
+    var at = pending.head;
+    while (at) |link| : (at = link.next) {
+        if (link.document != task.target or link.generation != task.generation) continue;
+        const queued: *const LifecycleTask = @fieldParentPtr("link", link);
+        if (queued.step == .resume_script_delivery and queued.parser_epoch == task.parser_epoch and (queued.removed_parser_blocker or !task.removed_parser_blocker)) return true;
+    }
+    return false;
 }
 
 fn canResumeScriptDelivery(task: *const LifecycleTask) bool {
