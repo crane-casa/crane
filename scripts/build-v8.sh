@@ -185,6 +185,9 @@
 #    by the offsets in it.
 #  - v8_enable_promise_hooks = true: V8's own setting in 16.0, which is to be false from 16.4 on. The adapter has
 #    V8 say which realm a promise's job is of, where two pages with one queue have two time zones.
+#  - v8_use_openssl = false: V8 has a SHA-256 of its own (src/utils/sha-256.cc), and since 16.0 takes BoringSSL's in its
+#    place where a checkout has BoringSSL. It is for the names of cached code, which Crane keeps none of, and no reason
+#    for a second library of cryptography in the program.
 #  - Linux: use_sysroot = true - Chromium's Debian Bullseye sysroot (build/linux/sysroot_scripts,
 #    glibc 2.31), the one Chrome's own Linux builds compile against - for x64 as for the arm64 cross
 #    build (lane rel2, 2026-11-27). Built against the HOST's glibc (use_sysroot = false, as at 13.1),
@@ -379,6 +382,7 @@ cppgc_enable_object_section_gcinfo = false
 icu_use_data_file = false
 v8_embedder_data_array_size = 13
 v8_enable_promise_hooks = true
+v8_use_openssl = false
 ARGS
   if [ "$HOST_OS" = linux ]; then
     cat <<ARGS
@@ -453,6 +457,7 @@ cppgc_enable_object_section_gcinfo = false
 icu_use_data_file = false
 v8_embedder_data_array_size = 13
 v8_enable_promise_hooks = true
+v8_use_openssl = false
 ARGS
   if [ "$HOST_OS" = linux ]; then
     cat <<ARGS
