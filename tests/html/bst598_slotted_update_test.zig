@@ -132,7 +132,7 @@ const random_page =
     \\const roots = [], host = (e, html) => { const r = e.attachShadow({ mode: 'open' }); r.innerHTML = inner + html; roots.push(r); return r; };
     \\const light = '<div><p>x<i>y</i></p><b>z</b></div><b><u>w</u></b><details><summary>s</summary><i>t</i></details>';
     \\document.body.innerHTML = `<section>${light}<article>${light}</article></section><p>q</p><section>${light}</section>`;
-    \\for (const s of document.querySelectorAll('section')) { const r = host(s, '<div><slot></slot></div><nav><slot name=n></slot></nav><em><slot><b>fallback</b></slot></em>'); host(r.querySelector('nav'), '<u><slot></slot></u>'); host(r.querySelector('em'), '<i><slot></slot></i><slot name=n></slot>'); }
+    \\for (const s of document.querySelectorAll('section')) { const r = host(s, '<div><slot></slot></div><nav><slot name=n></slot></nav><aside><slot><b>fallback</b></slot></aside>'); host(r.querySelector('nav'), '<u><slot></slot></u>'); host(r.querySelector('aside'), '<i><slot></slot></i><slot name=n></slot>'); }
     \\host(document.querySelector('article'), '<div><slot name=n></slot><slot></slot></div>');
     \\const all = () => [document.documentElement, document.body, ...document.body.querySelectorAll('*'), ...roots.flatMap((r) => [...r.querySelectorAll('*')])].filter((e) => e.localName !== 'style');
     \\const step = () => { const e = one(all()); switch (next(14)) { case 0: case 1: case 2: case 3: e.className = classes(); break; case 4: e.style.color = one(['', 'red', 'blue', 'green']); break; case 5: e.style.outlineColor = one(['', 'red', 'blue']); break;
