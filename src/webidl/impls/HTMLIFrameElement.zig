@@ -6444,9 +6444,9 @@ fn commitInRealm(integration: *IFrameIntegration, record: *Navigation, response:
     finishParserlessNavigation(integration);
 }
 
-/// HTML 7.4.6.5 "save persisted state", as "activate history entry"
-/// step 1 runs it for the navigable's active session history entry: where the
-/// leaving document is scrolled to, and its form control states (html.forms.form_state - Blink's
+/// HTML 7.4.6.5 "save persisted state" step 2, as "activate history entry"
+/// step 1 runs it for the navigable's active session history entry: the
+/// leaving document's form control states (html.forms.form_state - Blink's
 /// FormController, which HistoryItem::SetDocumentState keeps; WebKit
 /// HistoryController::saveDocumentState) go into the entry it shows - the
 /// one a traversal leaves, the one listed before the unload made way for
@@ -6466,10 +6466,6 @@ fn savePersistedState(integration: *IFrameIntegration, record: *const Navigation
         entry.id
     else
         return;
-    if (interfaces.Document.get_defaultView(document) catch null) |window| {
-        const at = dom_module.window_globals.scrollPosition(window);
-        history.saveScrollPositionOf(entry_id, at[0], at[1]);
-    }
     const bytes = html_module.forms.form_state.save(history.allocator, document) catch return;
     _ = history.setPersistedUserState(entry_id, bytes);
 }
@@ -6953,6 +6949,20 @@ fn unloadDocumentAndDescendantsSwapping(document: *runtime.Instance, integration
     return unloadDocumentTree(document, integration, page_swap, null, .discarded, null);
 }
 
+/// HTML 7.4.6.5 "save persisted state" step 1 for the entry that `document`, of
+/// `navigable`, shows: where it is scrolled to. Before its unload, which ends its
+/// layout and whose listeners may scroll it (Blink's FrameLoader::SaveScrollState,
+/// before the document's unload events). One that the back/forward cache keeps has
+/// its place itself, and is loaded again when the cache lets it go.
+fn saveScrollPosition(document: *runtime.Instance, navigable: ?*html_core.BrowsingContext) void {
+    const bc = navigable orelse return;
+    const history = bc.getTop().joint_history orelse return;
+    if (document_lifecycle.isInitialAboutBlank(document)) return;
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
+    const at = dom_module.window_globals.scrollPosition(window);
+    history.saveScrollPosition(bc.id, at[0], at[1]);
+}
+
 /// The unload of `unloadDocumentAndDescendantsSwapping`, keeping `document`
 /// for the back/forward cache when `kept` is given and it may be kept.
 /// `window_fate` is what becomes of the navigable's own window: kept for the
@@ -7039,6 +7049,7 @@ fn unloadDocumentTree(document: *runtime.Instance, integration: *IFrameIntegrati
         if (i == 0) if (page_swap) |step| {
             if (!firePageSwapAt(entry.document, entry.generation, integration, step)) return false;
         };
+        saveScrollPosition(entry.document, if (i == 0) integration.browsing_context else entry.browsing_context);
         // The intent is given right before the unload that consumes it -
         // after pageswap, whose listeners may end this unload early - for
         // every document of a page that may be kept.

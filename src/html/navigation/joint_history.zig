@@ -1157,21 +1157,14 @@ pub const JointHistory = struct {
     }
 
     /// "Save persisted state" (HTML 7.4.6.5 step 1) to the entry `navigable`
-    /// shows: its scroll position data becomes (`x`, `y`). Run as a
-    /// same-document navigation leaves the entry - the URL and history update
+    /// shows: its scroll position data becomes (`x`, `y`). Run before its
+    /// document is unloaded, and as a same-document navigation leaves the entry - the URL and history update
     /// steps, a fragment navigation - before the new entry is made, as
     /// browsers save it (navigation-api/scroll-behavior/
     /// after-transition-intercept-handler-modifies.html: "state should be
     /// saved before intercept handlers run", Chrome, Firefox and Safari 1/1).
     pub fn saveScrollPosition(self: *JointHistory, navigable: u64, x: f64, y: f64) void {
         const entry = self.displayedEntry(navigable) orelse return;
-        entry.scroll_position = .{ x, y };
-    }
-
-    /// The same of the entry `entry_id`, whose document a navigation leaves
-    /// for another ("activate history entry" step 1).
-    pub fn saveScrollPositionOf(self: *JointHistory, entry_id: u64, x: f64, y: f64) void {
-        const entry = self.entryById(entry_id) orelse return;
         entry.scroll_position = .{ x, y };
     }
 
