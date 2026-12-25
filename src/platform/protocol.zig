@@ -1785,7 +1785,7 @@ pub const UsedBox = extern struct {
 };
 
 /// Which way a rectangle goes between a viewport and a box (`mapRect`).
-pub const BoxWay = enum(u8) { into, out_of };
+pub const BoxWay = enum(u8) { into, out_of, laid_out };
 
 /// What a box shows of the boxes that it is around (`clipAround`; GitHub #640),
 /// in viewport coordinates: its padding box for a scroll container, and what is
@@ -2837,7 +2837,8 @@ pub inline fn clientRects(browser: *BrowserPlatform, document: LayoutNode, node:
 
 /// `rect` of the document's viewport from the corner of the node's border box, where the layout has it (`.into`), or a part of that box in the
 /// viewport (`.out_of`): with the transforms of the box and of those around it undone, or done (GitHub #513) - the smallest rectangle around the
-/// corners, then. One of no size is a point. What a frame is in, and what a pointer is over, is asked so: MouseEvent's offsetX is "relative to the
+/// corners, then. Or a part of the box in the viewport as if nothing were transformed (`.laid_out`), which is what an image's `x` and `y` are of
+/// (CSSOM View 8). One of no size is a point. What a frame is in, and what a pointer is over, is asked so: MouseEvent's offsetX is "relative to the
 /// origin of the padding edge of the target node" however that is turned, and what is at a point in a scaled frame is at another one of the page
 /// in it. An inline box's corner is that of its first line (`clientRects`). Blink's LayoutObject::AbsoluteToLocalPoint and LocalToAbsoluteQuad,
 /// Gecko's nsLayoutUtils::TransformRect, WebKit's RenderObject::absoluteToLocal. Null: no layout box, or none that a point is on (one that is

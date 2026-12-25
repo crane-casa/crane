@@ -131,6 +131,17 @@ globalThis.stickyRows = [
   ['<div id=s style="height: 100px"><table style="border-collapse: separate; border-spacing: 0"><tr><th id=a style="position: sticky; top: 0; height: 20px; padding: 0">x</th></tr><tr><td style="height: 300px"></td></tr></table></div>', [0, 50], 'a 0,0 0; a 0,0 50'],
   ['<div id=s style="height: 100px"><span><i id=a style="position: sticky; top: 10px">x</i></span><div style="height: 300px"></div></div>', [0, 50], 'a 0,10 10; a 0,10 60'],
 ];
+// Where an image says that it is, `x` and `y` "ignoring any transforms that apply to the element and its ancestors" (CSSOM View 8), from the corner of what
+// it is in: it is where it was laid out, moved by what is scrolled alone.
+globalThis.imageRows = [
+  ['<img id=i>', '0 0'],
+  ['<img id=i style="transform: translate(40px, 30px)">', '0 0'],
+  ['<div style="transform: translate(40px, 30px); padding: 5px"><img id=i></div>', '5 5'],
+  ['<div style="transform: rotate(90deg); padding: 5px; width: 100px"><img id=i></div>', '5 5'],
+  ['<div style="transform: scale(2); padding: 3px"><p style="margin: 0; height: 20px; width: 30px; transform: rotate(10deg)"><img id=i></p></div>', '3 3'],
+  ['<div style="position: absolute; left: 5px; top: 6px; width: 50px; height: 50px; transform: translate(10px, 10px)"><img id=i style="position: fixed; left: 3px; top: 4px"></div>', '8 10'],
+  ['<div id=s style="overflow: scroll; width: 100px; height: 50px; scrollbar-width: none; transform: scale(3)"><p style="margin: 0; height: 60px"></p><img id=i><p style="margin: 0; height: 160px"></p></div>', '0 45', (at) => { at.s.scrollTop = 15; }],
+];
 globalThis.moved = {
   to: (n) => Math.round(n * 100) / 100,
   /// The elements of `box` that have an id, by it.
@@ -154,6 +165,12 @@ globalThis.moved = {
       box.insertAdjacentHTML('beforeend', '<style>.p { position: absolute; left: 0; top: 0; width: 100px; height: 100px } .s { width: 100px; height: 100px; transform-style: preserve-3d } .flat { transform-style: flat }</style>');
       if (then) then(at); const o = box.getBoundingClientRect();
       return [points.map(([x, y]) => { const e = document.elementFromPoint(o.left + x, o.top + y); return e === box ? 'box' : e?.id || e?.localName; }).join(' '), expected];
+    });
+  },
+  images() {
+    return this.run(imageRows, 'position: relative; margin: 20px; width: 300px; height: 200px', (box, at, [, expected, then]) => {
+      box.insertAdjacentHTML('beforeend', '<style>img { display: block; width: 20px; height: 10px }</style>'); if (then) then(at);
+      const o = box.getBoundingClientRect(); return [`${at.i.x - o.left} ${at.i.y - o.top}`, expected];
     });
   },
   /// getScreenCTM() goes on through the boxes around the drawing.
