@@ -1597,7 +1597,7 @@ const Builder = struct {
     /// ConvertRegisteredPropertyVariableData; WebKit
     /// computeCustomPropertyValueForSyntax). A failed parse is invalid at
     /// computed-value time: unset. Retained.
-    fn typedCustom(self: *Builder, name: []const u8, reg: *const registered_mod.Snapshot.Entry, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending, unavailable: *bool) Allocator.Error!?*custom_mod.Text {
+    fn typedCustom(self: *Builder, name: []const u8, reg: *const registered_mod.Snapshot.Entry, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending, counts_trees: bool, unavailable: *bool) Allocator.Error!?*custom_mod.Text {
         // §2.5 / unit-cycles.html: font-relative units make font-size (and
         // lh line-height) a dependency. While that property is itself being
         // substituted - its var() reached here - both are in a cycle (Blink
@@ -1618,7 +1618,7 @@ const Builder = struct {
             if (deps.line_height) try self.ensureLineHeight();
         }
         const allocator = self.ctx.allocator;
-        const result = try self.computeTypedResult(allocator, reg, text, taint, pending);
+        const result = try self.computeSyntaxResult(allocator, &reg.syntax, text, taint, pending, .width, counts_trees);
         if (result.unavailable) {
             unavailable.* = true;
             return null;
@@ -1641,21 +1641,18 @@ const Builder = struct {
     /// context, serialized (owned by `allocator`); null when the syntax
     /// does not match.
     fn computeTyped(self: *Builder, allocator: Allocator, reg: *const registered_mod.Snapshot.Entry, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending) Allocator.Error!?[]u8 {
-        return (try self.computeTypedResult(allocator, reg, text, taint, pending)).bytes;
+        return (try self.computeSyntaxResult(allocator, &reg.syntax, text, taint, pending, .width, true)).bytes;
     }
 
     // Q102: a synchronous return value, never a flag in custom storage.
     // Invalid syntax defaults; unavailable input retries the next candidate.
     const TypedResult = struct { bytes: ?[]u8 = null, unavailable: bool = false };
 
-    fn computeTypedResult(self: *Builder, allocator: Allocator, reg: *const registered_mod.Snapshot.Entry, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending) Allocator.Error!TypedResult {
-        return self.computeSyntaxResult(allocator, &reg.syntax, text, taint, pending, .width);
-    }
-
     /// `text` parsed against `definition` and computed in this element's
     /// context - `math_longhand`'s math (.width: the element's own) - its
-    /// computed value serialized in `allocator`.
-    fn computeSyntaxResult(self: *Builder, allocator: Allocator, definition: *const @import("syntax_definitions.zig").Definition, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending, math_longhand: Longhand) Allocator.Error!TypedResult {
+    /// computed value serialized in `allocator`. `counts_trees`: whether
+    /// sibling-index() and sibling-count() in it may count (`computationContext`).
+    fn computeSyntaxResult(self: *Builder, allocator: Allocator, definition: *const @import("syntax_definitions.zig").Definition, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending, math_longhand: Longhand, counts_trees: bool) Allocator.Error!TypedResult {
         // A declaration's own url()s resolve against its base (the
         // pending value keeps them); a query value's are left as written.
         var value = (if (pending) |p|
@@ -1663,8 +1660,10 @@ const Builder = struct {
         else
             try definition.parseValue(.{ .allocator = allocator, .tainted_ranges = taint }, text)) orelse return .{};
         defer value.deinit();
+        var math = self.mathContext(math_longhand);
+        if (counts_trees) math.tree_count_provider = .{ .context = self, .get = pendingTreeCounts } else math.tree_counts = .{ .index = 0, .count = 0 };
         var computed = try value.compute(allocator, .{
-            .math = self.mathContext(math_longhand),
+            .math = math,
             .color = .{ .scheme = self.used_scheme, .forced_colors = self.style.flags.forced_colors_active },
             .writing_mode = self.writing_mode,
             .direction = self.direction,
@@ -1949,7 +1948,7 @@ const Builder = struct {
                 .text => |t| {
                     if (self.typedRegistration(name)) |reg| {
                         var unavailable = false;
-                        const result = try self.typedCustom(name, reg, t.bytes, t.taint, null, &unavailable);
+                        const result = try self.typedCustom(name, reg, t.bytes, t.taint, null, c.source.tree_count_allowed, &unavailable);
                         if (unavailable) continue;
                         return result;
                     }
@@ -1980,7 +1979,7 @@ const Builder = struct {
                             const reg = self.typedRegistration(name) orelse return text;
                             defer text.release();
                             var unavailable = false;
-                            const typed = try self.typedCustom(name, reg, text.bytes, text.taint, pending, &unavailable);
+                            const typed = try self.typedCustom(name, reg, text.bytes, text.taint, pending, c.source.tree_count_allowed, &unavailable);
                             if (unavailable) continue;
                             return typed;
                         },
@@ -2369,7 +2368,7 @@ const Builder = struct {
                 if (deps.line_height) try self.ensureLineHeight();
             }
         }
-        const result = try self.computeSyntaxResult(allocator, definition, text, taint, null, calling orelse .width);
+        const result = try self.computeSyntaxResult(allocator, definition, text, taint, null, calling orelse .width, true);
         if (result.unavailable) return error.Unavailable;
         return result.bytes;
     }
