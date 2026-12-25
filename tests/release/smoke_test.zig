@@ -33,19 +33,20 @@ test "the page ran when its console line is in the output; the banner is the ver
 }
 
 test "a run passes only when the page ran from the built-in snapshot and Ctrl-C ended it with status 0" {
-    try testing.expect((smoke.Result{ .ran = true, .evaluated = true, .exit_status = 0, .snapshot = true, .banner = "" }).passed());
-    try testing.expect(!(smoke.Result{ .ran = true, .evaluated = true, .exit_status = 1, .snapshot = true, .banner = "" }).passed());
-    try testing.expect(!(smoke.Result{ .ran = true, .evaluated = true, .exit_status = null, .snapshot = true, .banner = "" }).passed());
-    try testing.expect(!(smoke.Result{ .ran = false, .evaluated = true, .exit_status = 0, .snapshot = true, .banner = "" }).passed());
+    try testing.expect((smoke.Result{ .ran = true, .evaluated_by_devtools = true, .evaluated_by_mcp = true, .exit_status = 0, .snapshot = true, .banner = "" }).passed());
+    try testing.expect(!(smoke.Result{ .ran = true, .evaluated_by_devtools = true, .evaluated_by_mcp = true, .exit_status = 1, .snapshot = true, .banner = "" }).passed());
+    try testing.expect(!(smoke.Result{ .ran = true, .evaluated_by_devtools = true, .evaluated_by_mcp = true, .exit_status = null, .snapshot = true, .banner = "" }).passed());
+    try testing.expect(!(smoke.Result{ .ran = false, .evaluated_by_devtools = true, .evaluated_by_mcp = true, .exit_status = 0, .snapshot = true, .banner = "" }).passed());
     // GitHub #1394: every page ran, and no client could evaluate anything.
-    try testing.expect(!(smoke.Result{ .ran = true, .evaluated = false, .exit_status = 0, .snapshot = true, .banner = "" }).passed());
+    try testing.expect(!(smoke.Result{ .ran = true, .evaluated_by_devtools = false, .evaluated_by_mcp = true, .exit_status = 0, .snapshot = true, .banner = "" }).passed());
+    try testing.expect(!(smoke.Result{ .ran = true, .evaluated_by_devtools = true, .evaluated_by_mcp = false, .exit_status = 0, .snapshot = true, .banner = "" }).passed());
     // GitHub #211: the program carries its snapshot, so one that started
     // without it is broken even when its page ran.
-    try testing.expect(!(smoke.Result{ .ran = true, .evaluated = true, .exit_status = 0, .snapshot = false, .banner = "" }).passed());
+    try testing.expect(!(smoke.Result{ .ran = true, .evaluated_by_devtools = true, .evaluated_by_mcp = true, .exit_status = 0, .snapshot = false, .banner = "" }).passed());
 }
 
-test "the smoke asks for one evaluation as a client does, a line for each message, and reads the answer to it alone (GitHub #1394)" {
-    for (smoke.evaluation) |line| {
+test "the smoke asks for an evaluation over MCP, a line for each message, and reads the answer to it alone (GitHub #1394)" {
+    for (smoke.mcp_messages) |line| {
         try testing.expectEqual(null, std.mem.indexOfScalar(u8, line, '\n'));
         const message = try std.json.parseFromSlice(std.json.Value, testing.allocator, line, .{});
         defer message.deinit();
@@ -58,12 +59,12 @@ test "the smoke asks for one evaluation as a client does, a line for each messag
         \\{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"## Pages\n1: about:blank\n2: data:text/html,<p>6<p>7 [selected]"}]}}
         \\
     ;
-    try testing.expectEqual(null, smoke.evaluationAnswer(before));
+    try testing.expectEqual(null, smoke.mcpAnswer(before));
     const right = "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Script ran on page and returned:\\n```json\\n42\\n```\"}]}}";
-    try testing.expectEqualStrings(right, smoke.evaluationAnswer(before ++ right ++ "\n").?);
-    try testing.expect(smoke.evaluatedRight(right));
+    try testing.expectEqualStrings(right, smoke.mcpAnswer(before ++ right ++ "\n").?);
+    try testing.expect(smoke.mcpAnsweredRight(right));
     // The nightly for macOS of December 25, 2026.
-    try testing.expect(!smoke.evaluatedRight("{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Error: Protocol error (Runtime.callFunctionOn): Invalid parameters\"}],\"isError\":true}}"));
+    try testing.expect(!smoke.mcpAnsweredRight("{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Error: Protocol error (Runtime.callFunctionOn): Invalid parameters\"}],\"isError\":true}}"));
 }
 
 test "the smoke reads a start without the snapshot from the program's own warning (GitHub #211)" {
@@ -307,4 +308,16 @@ test "the crash smoke starts the program with a home of its own, and reads how i
             .timeout_s = c.timeout_s,
         }));
     }
+}
+
+test "the smoke finds the port of the program's DevTools server in the line that it prints for its clients" {
+    try testing.expectEqual(@as(?u16, 51234), smoke.devtoolsPort("crane 0.2.0 (abc)\nDevTools listening on ws://127.0.0.1:51234/devtools/browser/0f-1\nran 42\n"));
+    try testing.expectEqual(null, smoke.devtoolsPort("crane 0.2.0 (abc)\nDevTools listening on ws://127.0.0.1:"));
+    try testing.expectEqual(null, smoke.devtoolsPort("ran 42\n"));
+}
+
+test "a smoke says in a line what did not pass" {
+    const text = try smoke.words(testing.allocator, .{ .ran = true, .evaluated_by_devtools = false, .evaluated_by_mcp = true, .exit_status = 0, .snapshot = true, .banner = "" });
+    defer testing.allocator.free(text);
+    try testing.expectEqualStrings("ran 42, from its built-in snapshot; an evaluation with arguments over the DevTools port NOT ANSWERED RIGHT, over MCP answered right; exit status after SIGINT: 0", text);
 }

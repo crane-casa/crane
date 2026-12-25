@@ -11,11 +11,13 @@
 //! build put it, beside no snapshot file, and a program that says it started
 //! without one fails, however its page ran.
 //!
-//! Then a client asks something of a page (`evaluates`): an evaluation, as
-//! every `page.evaluate()` of Puppeteer and Playwright sends it.
+//! While it runs, a client of its DevTools port has a function with arguments
+//! run in a page, as every `page.evaluate()` of Puppeteer and Playwright does
+//! (`Client`), and so has an MCP client of a second start (`evaluatesOverMcp`).
 //!
-//! By hand: `zig run -lc tools/release/smoke.zig -- <crane>`, which says what
-//! did not pass and ends with 1.
+//! `zig build crane-smoke` does all of it with the release crane that the build
+//! makes, and says what did not pass. By hand, on any program:
+//! `zig run -lc --dep cdp_ws -Mroot=tools/release/smoke.zig -Mcdp_ws=tools/perf_bench/cdp.zig -- <crane>`.
 //!
 //! `prefix` runs it under an emulator (qemu-aarch64 -L <libc>); an x86_64
 //! macOS binary runs under Rosetta with no prefix (the kernel hands it on).
@@ -23,6 +25,7 @@
 //! for the report.
 
 const std = @import("std");
+const cdp_ws = @import("cdp_ws");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -40,16 +43,76 @@ pub const page = "data:text/html,<body><script>(async()=>{" ++
 pub const ready_timeout_s = 60;
 pub const stop_timeout_s = 20;
 
-/// The program as an MCP server on its own stdin and stdout, its page opened
-/// and one function run in it. The program sends the engine
-/// `Runtime.callFunctionOn` for that, with a list of arguments, which the
-/// engine first turns into its own form (JSON into CBOR). A list and a null go
-/// another way there than the rest: on December 25, 2026 a macOS release wrote
-/// the low byte of an address for each (GitHub #1394). The optimizer had
+/// What a client sends for `page.evaluate((a, b, c) => ..., 6, 7, null)`, where
+/// `{s}` is the id of an object of the page: a list, with a null in it. The
+/// engine first turns a message into its own form (JSON into CBOR), and these
+/// two go another way there than all else. On December 25, 2026 a macOS release
+/// wrote the low byte of an address for each (GitHub #1394): the optimizer had
 /// changed how Crane's copy of a function of the C++ library takes its
 /// argument, and the link gave the engine that copy. Every page ran, and every
 /// evaluation of every client failed.
-pub const evaluation = [_][]const u8{
+const call_params =
+    \\{{"objectId":{f},"functionDeclaration":"(a, b, c) => c === null ? a * b : -1","arguments":[{{"value":6}},{{"value":7}},{{"value":null}}],"returnByValue":true}}
+;
+
+/// The port in the line that a program prints once its DevTools server
+/// listens, as Chrome does: `DevTools listening on ws://127.0.0.1:<port>/...`.
+pub fn devtoolsPort(output: []const u8) ?u16 {
+    const before = "DevTools listening on ws://127.0.0.1:";
+    const at = (std.mem.indexOf(u8, output, before) orelse return null) + before.len;
+    const end = std.mem.indexOfScalarPos(u8, output, at, '/') orelse return null;
+    return std.fmt.parseInt(u16, output[at..end], 10) catch null;
+}
+
+/// A client of the program's DevTools port, on a thread of its own: a program
+/// that never answers is ended by the smoke, and the client with it.
+const Client = struct {
+    gpa: Allocator,
+    io: Io,
+    port: u16,
+    right: bool = false,
+    /// Why it got no answer.
+    failure: ?[]const u8 = null,
+    over: std.atomic.Value(bool) = .init(false),
+
+    fn run(client: *Client) void {
+        client.ask() catch |err| {
+            client.failure = @errorName(err);
+        };
+        client.over.store(true, .release);
+    }
+
+    fn ask(client: *Client) !void {
+        var arena_state: std.heap.ArenaAllocator = .init(client.gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const ws = try arena.create(cdp_ws.WebSocket);
+        try ws.connect(client.io, client.port, try cdp_ws.browserPath(arena, client.io, client.port));
+        defer ws.close();
+        var session: cdp_ws.Session = .{ .ws = ws, .gpa = arena };
+        const target = try cdp_ws.resultString(arena, try session.call("Target.createTarget", "{\"url\":\"about:blank\"}", null), "targetId");
+        const attach = try std.fmt.allocPrint(arena, "{{\"targetId\":{f},\"flatten\":true}}", .{std.json.fmt(target, .{})});
+        const page_session = try cdp_ws.resultString(arena, try session.call("Target.attachToTarget", attach, null), "sessionId");
+        const global = try session.call("Runtime.evaluate", "{\"expression\":\"globalThis\"}", page_session);
+        const object = objectId(try std.json.parseFromSliceLeaky(std.json.Value, arena, global, .{})) orelse return error.NoObject;
+        const answer = try session.call("Runtime.callFunctionOn", try std.fmt.allocPrint(arena, call_params, .{std.json.fmt(object, .{})}), page_session);
+        client.right = std.mem.indexOf(u8, answer, "\"value\":42") != null;
+        if (!client.right) client.failure = "another answer";
+    }
+};
+
+fn objectId(answer: std.json.Value) ?[]const u8 {
+    var at = answer;
+    for ([_][]const u8{ "result", "result", "objectId" }) |name| {
+        if (at != .object) return null;
+        at = at.object.get(name) orelse return null;
+    }
+    return if (at == .string) at.string else null;
+}
+
+/// The program as an MCP server on its own stdin and stdout, its page opened
+/// and one function run in it, with a list of arguments as well.
+pub const mcp_messages = [_][]const u8{
     \\{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}
     ,
     \\{"jsonrpc":"2.0","method":"notifications/initialized"}
@@ -60,8 +123,8 @@ pub const evaluation = [_][]const u8{
     ,
 };
 
-/// The answers of `evaluation`: the last one's, or null while it has not come.
-pub fn evaluationAnswer(output: []const u8) ?[]const u8 {
+/// The answer to the last of them, or null while it has not come.
+pub fn mcpAnswer(output: []const u8) ?[]const u8 {
     var lines = std.mem.splitScalar(u8, output, '\n');
     while (lines.next()) |line| {
         if (std.mem.startsWith(u8, line, "{") and std.mem.indexOf(u8, line, "\"id\":3") != null) return line;
@@ -70,15 +133,17 @@ pub fn evaluationAnswer(output: []const u8) ?[]const u8 {
 }
 
 /// Whether that answer is the product.
-pub fn evaluatedRight(answer: []const u8) bool {
+pub fn mcpAnsweredRight(answer: []const u8) bool {
     return std.mem.indexOf(u8, answer, "```json\\n42\\n```") != null;
 }
 
 pub const Result = struct {
     /// "ran 42" appeared.
     ran: bool,
-    /// What a client asked of a page was answered right (`evaluates`).
-    evaluated: bool,
+    /// An evaluation with arguments was answered right, by the DevTools port
+    /// and by the MCP server (GitHub #1394).
+    evaluated_by_devtools: bool,
+    evaluated_by_mcp: bool,
     /// The exit status after SIGINT; null when it had to be killed.
     exit_status: ?u8,
     /// The program started from its snapshot: its output never said it
@@ -88,7 +153,7 @@ pub const Result = struct {
     banner: []const u8,
 
     pub fn passed(r: Result) bool {
-        return r.ran and r.evaluated and r.snapshot and r.exit_status != null and r.exit_status.? == 0;
+        return r.ran and r.evaluated_by_devtools and r.evaluated_by_mcp and r.snapshot and r.exit_status != null and r.exit_status.? == 0;
     }
 };
 
@@ -260,6 +325,8 @@ pub fn run(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u
     const pid = child.id.?;
 
     var ran = false;
+    var status: ?u8 = null;
+    var port: ?u16 = null;
     var waited_ms: u64 = 0;
     while (waited_ms < ready_timeout_s * 1000) : (waited_ms += 250) {
         try io.sleep(.fromMilliseconds(250), .awake);
@@ -267,41 +334,46 @@ pub fn run(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u
         defer gpa.free(text);
         if (sawRan(text)) {
             ran = true;
+            port = devtoolsPort(text);
             break;
         }
-        if (exitedAlready(pid)) |_| break;
+        status = exitedAlready(pid);
+        if (status != null) break;
     }
-    // Ctrl-C, as a terminal sends it.
-    std.posix.kill(pid, .INT) catch {};
-    var status: ?u8 = null;
+    var client: Client = .{ .gpa = gpa, .io = io, .port = port orelse 0 };
+    const asking: ?std.Thread = if (port != null) try .spawn(.{}, Client.run, .{&client}) else null;
     waited_ms = 0;
-    while (waited_ms < stop_timeout_s * 1000) : (waited_ms += 100) {
-        if (exitedAlready(pid)) |s| {
-            status = s;
-            break;
-        }
-        try io.sleep(.fromMilliseconds(100), .awake);
+    while (asking != null and !client.over.load(.acquire) and waited_ms < ready_timeout_s * 1000) : (waited_ms += 50) try io.sleep(.fromMilliseconds(50), .awake);
+    // Ctrl-C, as a terminal sends it; nothing to a program that has ended.
+    if (status == null) std.posix.kill(pid, .INT) catch {};
+    waited_ms = 0;
+    while (status == null and waited_ms < stop_timeout_s * 1000) : (waited_ms += 100) {
+        status = exitedAlready(pid);
+        if (status == null) try io.sleep(.fromMilliseconds(100), .awake);
     }
     if (status == null) {
         std.posix.kill(pid, .KILL) catch {};
         _ = child.wait(io) catch {};
     } else child.id = null;
+    // The program has ended, and its connection with it.
+    if (asking) |thread| thread.join();
     const text = try readLog(gpa, io, log_path);
     defer gpa.free(text);
-    const evaluation_log = try std.fmt.allocPrint(gpa, "{s}.evaluation", .{log_path});
-    defer gpa.free(evaluation_log);
+    const mcp_log = try std.fmt.allocPrint(gpa, "{s}.mcp", .{log_path});
+    defer gpa.free(mcp_log);
     return .{
         .ran = ran or sawRan(text),
-        .evaluated = try evaluates(gpa, io, prefix, binary, evaluation_log),
+        .evaluated_by_devtools = client.right,
+        .evaluated_by_mcp = try evaluatesOverMcp(gpa, io, prefix, binary, mcp_log),
         .exit_status = status,
         .snapshot = !startedWithoutSnapshot(text),
         .banner = try gpa.dupe(u8, bannerOf(text)),
     };
 }
 
-/// Whether the program answers `evaluation` right, and then ends with its
+/// Whether the program answers `mcp_messages` right, and then ends with its
 /// input. Its answers are left as `log_path`.
-pub fn evaluates(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u8, log_path: []const u8) !bool {
+fn evaluatesOverMcp(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u8, log_path: []const u8) !bool {
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
     try argv.appendSlice(gpa, prefix);
@@ -313,7 +385,7 @@ pub fn evaluates(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []c
     {
         var writer = child.stdin.?.writer(io, &.{});
         // A program that has ended takes nothing more, and its log says why.
-        for (evaluation) |line| {
+        for (mcp_messages) |line| {
             writer.interface.writeAll(line) catch break;
             writer.interface.writeAll("\n") catch break;
         }
@@ -325,8 +397,8 @@ pub fn evaluates(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []c
         try io.sleep(.fromMilliseconds(100), .awake);
         const text = try readLog(gpa, io, log_path);
         defer gpa.free(text);
-        if (evaluationAnswer(text)) |answer| {
-            right = evaluatedRight(answer);
+        if (mcpAnswer(text)) |answer| {
+            right = mcpAnsweredRight(answer);
             break;
         }
         status = exitedAlready(pid);
@@ -346,26 +418,37 @@ pub fn evaluates(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []c
     return right and status != null and status.? == 0;
 }
 
-/// The smoke by hand: `zig run -lc tools/release/smoke.zig -- <crane>`. Its two
-/// logs stay where it says.
+/// What a smoke found, in a line.
+pub fn words(gpa: Allocator, r: Result) ![]u8 {
+    return std.fmt.allocPrint(gpa, "{s}, {s}; an evaluation with arguments over the DevTools port {s}, over MCP {s}; exit status after SIGINT: {?d}", .{
+        if (r.ran) "ran 42" else "NO ran 42",
+        if (r.snapshot) "from its built-in snapshot" else "WITHOUT its snapshot",
+        if (r.evaluated_by_devtools) "answered right" else "NOT ANSWERED RIGHT",
+        if (r.evaluated_by_mcp) "answered right" else "NOT ANSWERED RIGHT",
+        r.exit_status,
+    });
+}
+
+/// `crane_smoke <crane>`: the smoke of one program. It ends with 1, and shows
+/// what the program printed, when anything did not pass.
 pub fn main(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
+    const io = init.io;
     const args = try init.minimal.args.toSlice(arena);
     if (args.len != 2) {
-        std.debug.print("usage: smoke <crane>\n", .{});
+        std.debug.print("usage: crane_smoke <crane>\n", .{});
         return 2;
     }
-    const log_path = try std.fmt.allocPrint(arena, "{s}.smoke", .{std.fs.path.basename(args[1])});
-    const result = try run(arena, init.io, &.{}, args[1], log_path);
-    std.debug.print("{s}: the page {s}; an evaluation with arguments {s}; it started {s} snapshot; its exit status after SIGINT: {?d} (logs: {s}, {s}.evaluation)\n", .{
-        result.banner,
-        if (result.ran) "ran" else "did NOT run",
-        if (result.evaluated) "is answered right" else "is NOT ANSWERED RIGHT",
-        if (result.snapshot) "from its" else "WITHOUT its",
-        result.exit_status,
-        log_path,
-        log_path,
-    });
+    const dir = try std.fmt.allocPrint(arena, "{s}/crane-smoke-{d}", .{ init.environ_map.get("TMPDIR") orelse "/tmp", std.c.getpid() });
+    try Io.Dir.cwd().createDirPath(io, dir);
+    defer Io.Dir.cwd().deleteTree(io, dir) catch {};
+    const log_path = try std.fmt.allocPrint(arena, "{s}/log", .{dir});
+    const result = try run(arena, io, &.{}, args[1], log_path);
+    if (!result.passed()) for ([_][]const u8{ "", ".mcp" }) |which| {
+        const text = try readLog(arena, io, try std.fmt.allocPrint(arena, "{s}{s}", .{ log_path, which }));
+        std.debug.print("{s}\n", .{text[text.len -| 4000..]});
+    };
+    std.debug.print("crane-smoke: {s}: {s}: {s}\n", .{ if (result.passed()) "PASS" else "FAIL", result.banner, try words(arena, result) });
     return if (result.passed()) 0 else 1;
 }
 
