@@ -31,14 +31,6 @@ pub fn installHooks() void {
     dom_module.attribute_change_steps.installForSvgElement("script", InternalState.node_steps.attribute_changed.?);
 }
 
-/// SVGScriptElement's own construction steps: the generated chain runs SVGElement's first.
-pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
-    _ = .{ allocator, StateType, args };
-    // The node's name, which the DOM's insertion and children-changed steps
-    // dispatch on.
-    try dom_module.node_creation.setNodeLocalName(instance, runtime.DOMString.initInterned("script"));
-}
-
 /// SVGScriptElement's own teardown: the generated chain runs SVGElement's after it.
 pub fn deinitOwn(instance: *runtime.Instance) void {
     Scripts.deinitOwn(instance);
