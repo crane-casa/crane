@@ -117,6 +117,35 @@ test "a transaction that waits asks for the others before it that are in its way
     try fixture.agent.expect("");
 }
 
+test "a transaction that is committing in a page that is kept is asked for once a request of it has failed, and not before" {
+    var fixture: Fixture = undefined;
+    try fixture.start();
+    defer fixture.stop();
+    const first = try fixture.begin(2, "s", .readwrite);
+    defer Fixture.release(first);
+    const committing = try fixture.begin(1, "s", .readwrite);
+    defer Fixture.release(committing);
+    const waiting = try fixture.begin(0, "s", .readwrite);
+    defer Fixture.release(waiting);
+    // It waits for the first, and is over soon after that one.
+    committing.state = .committing;
+    committing.pageIsKept();
+    try fixture.agent.expect("c");
+    try testing.expect(!waiting.canStart());
+    try fixture.agent.expect("c");
+    fixture.server.contendWaiting();
+    try fixture.agent.expect("cc");
+    // It may begin, and has not begun to commit: what failed waits for its page's task.
+    try first.abortForError(error.AbortError);
+    committing.pageIsKept();
+    try fixture.agent.expect("b");
+    // One that nobody has committed is asked for from the start.
+    committing.state = .inactive;
+    committing.pageIsKept();
+    fixture.server.contendWaiting();
+    try fixture.agent.expect("b");
+}
+
 test "a request that waits asks for the one at the head of the queue, and one that waits for a close for whoever is closing" {
     var fixture: Fixture = undefined;
     try fixture.start();

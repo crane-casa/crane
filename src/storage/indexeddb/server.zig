@@ -241,6 +241,9 @@ const TransactionRecord = struct {
     /// It was made to wait, and those before it have been told
     /// (`IDBServer.contendLocked`).
     contended: bool = false,
+    /// Its page is kept, and it is over all the same
+    /// (`IDBTransaction.pageIsKept`).
+    ends_by_itself: bool = false,
     client: Client,
 
     fn overlaps(self: *const TransactionRecord, other: *const TransactionRecord) bool {
@@ -258,9 +261,10 @@ const TransactionRecord = struct {
         return self.mode == .versionchange or earlier.mode == .versionchange or self.overlaps(earlier);
     }
 
-    /// Whether what it waits for is another page's or worker's.
+    /// Whether another page's or worker's is in its way, and will not be over
+    /// by itself.
     fn isHeldUpBy(self: *const TransactionRecord, earlier: *const TransactionRecord) bool {
-        return self.connection.endpoint.environment != earlier.connection.endpoint.environment and self.waitsFor(earlier);
+        return !earlier.ends_by_itself and self.connection.endpoint.environment != earlier.connection.endpoint.environment and self.waitsFor(earlier);
     }
 };
 
@@ -1365,6 +1369,19 @@ pub const IDBServer = struct {
         }
         record.started = true;
         return true;
+    }
+
+    /// Whether transaction `id`, whose page is kept, is over all the same.
+    /// Those that waited for it to be ask again should it not be.
+    pub fn setEndsByItself(self: *IDBServer, database: *UniqueIDBDatabase, id: Id, ends: bool) void {
+        {
+            self.lock();
+            defer self.unlock();
+            const record = database.findTransaction(id) orelse return;
+            if (record.ends_by_itself == ends) return;
+            record.ends_by_itself = ends;
+        }
+        if (!ends) self.contendWaiting();
     }
 
     /// With the lock: `record` waits. Those of others before it are asked,

@@ -837,6 +837,17 @@ pub const IDBTransaction = struct {
         self.finishServerRecord(null);
     }
 
+    /// Its page runs no task for now. It is over all the same if it is
+    /// committing and waits for an earlier transaction or for the storage
+    /// sequence; not if one of its requests failed, which the page has to hear
+    /// first. Whoever waits for one that is over by itself does not have the
+    /// page given up.
+    pub fn pageIsKept(self: *Self) void {
+        const id = self.server_id orelse return;
+        const database = self.db.server_database orelse return;
+        database.server.setEndsByItself(database, id, self.state == .committing and (self.commitBegun() or !self.canStart()));
+    }
+
     /// ED 5.2 "close a database connection" step 2, with the forced flag:
     /// abort, and wake the transaction's owner to tell the page. A commit that
     /// was begun has its answer from the store, written before the database

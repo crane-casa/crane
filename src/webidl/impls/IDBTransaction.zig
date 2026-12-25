@@ -593,9 +593,12 @@ const TransactionTask = struct {
         backend.wake_hook = .{ .context = task, .call = wake, .page_ended = pageEnded, .page_kept = pageKept };
         return task;
     }
-    /// The server's wake, on this thread: try to start.
+    /// The server's wake, on this thread: try to start. And the commit's, on
+    /// the storage sequence: it was written.
     fn wake(context: *anyopaque) void {
         const self: *TransactionTask = @ptrCast(@alignCast(context));
+        if (self.cancelled or self.finished) return;
+        if (dom.document_activity.inactiveWindowOf(self.instance) != null) self.endWhileKept();
         self.schedule() catch self.failScheduling();
     }
     fn schedule(self: *TransactionTask) !void {
@@ -754,11 +757,20 @@ const TransactionTask = struct {
     /// is, until it is in somebody's way.
     fn pageKept(context: *anyopaque) void {
         const self: *TransactionTask = @ptrCast(@alignCast(context));
-        self.commitNow();
-        if (!self.backend.commitBegun()) return;
-        self.backend.finishBegunCommit() catch {};
-        // (The storage sequence, waited for, wakes nobody.)
+        self.endWhileKept();
         self.schedule() catch self.failScheduling();
+    }
+
+    /// Go on with what is committing as far as no event of the page is
+    /// needed: to its end, once those before it are over and it is written.
+    /// The window's loop hears of both while the page is kept (`wake`); a
+    /// suspended worker's hears of nothing, so the worker waits for the
+    /// storage sequence here, on its own thread.
+    fn endWhileKept(self: *TransactionTask) void {
+        self.commitNow();
+        self.backend.pageIsKept();
+        if (!self.backend.commitBegun() or self.realm.isWindow() and self.backend.commitWriting()) return;
+        self.backend.finishBegunCommit() catch {};
     }
     fn failScheduling(self: *TransactionTask) void {
         // Q28: queue failure aborts; it must not run the queued steps on the
