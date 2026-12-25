@@ -173,6 +173,9 @@ pub const young_objects = @import("young_objects.zig");
 pub const inspector_json = @import("inspector_json.zig");
 /// V8's page pool, a build option of this adapter (-Dv8-memory-pool-timeout-s).
 pub const memory_pool = @import("memory_pool.zig");
+/// How far a heap may grow until its next full collection, a build option of
+/// this adapter (-Dv8-heap-growth-ceiling).
+pub const heap_growth = @import("heap_growth.zig");
 
 /// Isolate allocator (per-isolate memory management)
 pub const isolate_allocator = @import("isolate_allocator.zig");

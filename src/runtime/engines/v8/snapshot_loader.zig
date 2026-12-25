@@ -53,6 +53,7 @@ const interfaces = @import("interfaces");
 /// The fields an interface's wrappers have for their edges, folded too.
 const lifetime = @import("runtime").lifetime;
 const host = @import("host");
+const heap_growth = @import("heap_growth.zig");
 const memory_pool = @import("memory_pool.zig");
 /// The platform protocol: its preferred languages, for ICU's default locale.
 const platform = @import("platform");
@@ -240,6 +241,7 @@ const snapshot_only_flags = "--hash-seed=0 --predictable";
 pub const RUNTIME_V8_FLAGS = "--harmony-shadow-realm" ++
     (if (compilation_cache_measurement) "" else " --no-compilation-cache") ++
     " --no-handle-weak-ref-weakly-in-minor-gc" ++
+    heap_growth.flag ++ // -Dv8-heap-growth-ceiling (heap_growth.zig), before a flag whose effect a test sees
     " --max-valid-polymorphic-map-count=10" ++
     " --no-parallel-reclaim-unmodified-wrappers" ++
     " --no-maglev-build-code-on-background --no-maglev-deopt-data-on-background --no-concurrent-sparkplug" ++
