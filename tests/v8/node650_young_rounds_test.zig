@@ -335,7 +335,8 @@ test "node650: an agent whose young collections have dropped much has a full one
     while (fullCollections(&page) == before) {
         while (engine.runEngineTasks(page.agent)) {}
         if (fullCollections(&page) != before) break;
-        if (engine.nextEngineTaskDelay(page.agent) == null) return error.TheLoopSleepsForGood;
+        // (While V8 marks on other threads it has nothing for this one, which it wakes when it is done.)
+        if (engine.nextEngineTaskDelay(page.agent) == null and !ffi.v8_test_Isolate_CppHeapIsMarking(isolateOf(&page))) return error.TheLoopSleepsForGood;
         if (!waiting.on("the full collection of an agent that rests")) return error.NoFullCollection;
     }
     // It is not asked for again: from here they count anew. (V8's own memory reducer may come for more, some seconds later.)
