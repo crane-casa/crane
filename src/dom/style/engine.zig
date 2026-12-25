@@ -9956,6 +9956,36 @@ pub fn cachedStyleSerialForTest(element: *runtime.Instance) ?u32 {
     return cached.serial;
 }
 
+/// Tests only: how many of `document`'s elements that are displayed have no style, or one that is not of now. Right after an update there is none: what one leaves
+/// behind nobody comes to until a script reads it, so no transition of it runs and nothing that it uses is asked for.
+pub fn leftBehindForTest(document: *runtime.Instance) Error!usize {
+    if (!builtin.is_test) @compileError("leftBehindForTest is for tests");
+    if (builtin.mode != .debug) return 0;
+    const engine = hooks.engineOf(document) orelse return 0;
+    var room: ?Prepared = null;
+    const prepared = try prepare(engine, document, &room);
+    var count: usize = 0;
+    var nodes = @import("../tree_helpers.zig").ShadowIncludingWalk.init(instance_bridge.getNodeBase(document) orelse return 0);
+    while (nodes.next()) |node| {
+        if (node.node_type != NodeBase.ELEMENT_NODE) continue;
+        var slotted = false;
+        const shown = !isSkippedContent(node) and switch (flatParent(node, &slotted)) {
+            .none => false,
+            .root => true,
+            .element => |parent| if (element_style.existingOfNode(parent)) |state| if (state.cached) |cached| cached.rendered else true else true,
+        };
+        if (!shown) {
+            nodes.passOver(node);
+            continue;
+        }
+        const check = explainInvalid(prepared, instanceOf(node) orelse continue, node) orelse continue;
+        if (check == .cache_volatile or check == .parent_volatile) continue;
+        if (count < 8) std.debug.print("left behind by the update: a {s}{s}, by its {t}\n", .{ if (element_data.ofNode(node)) |data| data.localName() else "?", if (slotted) " in a slot" else "", check });
+        count += 1;
+    }
+    return count;
+}
+
 /// Notify the style engine that `element`'s dynamic pseudo-class state
 /// changed without a DOM tree mutation (see StyleEngine.notifyDynamicStateChanged).
 pub fn dynamicStateChanged(element: *runtime.Instance) void {

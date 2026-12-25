@@ -180,6 +180,7 @@ const cases =
     \\  'a text comes while no face is left, and then its face': async (say) => { document.body.innerHTML = '<p style="font-family: F">x</p>'; sheet(face('F', good(34))); await say(); document.body.insertAdjacentHTML('beforeend', '<p style="font-family: G">y</p>'); await say(); document.fonts.add(new FontFace('G', good(35))); await say(); },
     \\  'a text comes while there is no face at all': async (say) => { const f = new FontFace('F', good(36)); document.fonts.add(f); document.body.innerHTML = '<p>x</p>'; await say(); document.fonts.delete(f); document.body.insertAdjacentHTML('beforeend', '<p style="font-family: G">y</p>'); await say(); document.fonts.add(new FontFace('G', good(37))); await say(); },
     \\  'a script writes to the family of a face': async (say) => { document.body.innerHTML = '<p style="font-family: G">x</p>'; const f = new FontFace('F', good(38)); document.fonts.add(f); await say(); f.family = 'G'; await say(); },
+    \\  'a slot hands the family down, and something beside the text is hidden': async (say) => { document.body.innerHTML = '<section><div><p>text</p><input class=d></div></section>'; const r = document.body.firstChild.attachShadow({ mode: 'open' }); r.innerHTML = '<slot></slot>'; sheet(face('F', good(39))); await say(); r.firstChild.style.fontFamily = 'F'; sheet('.d { display: none }'); await say(); },
     \\  'media that comes to match': async (say) => { document.body.innerHTML = '<p style="font-family: F">x</p>'; const s = sheet(face('F', good(22))); s.media = 'print'; await say(); s.media = 'all'; await say(); },
     \\};
 ;
@@ -207,6 +208,7 @@ const answers =
     \\a text comes while no face is left, and then its face: F loaded | F loaded | F loaded, G loaded
     \\a text comes while there is no face at all: F unloaded | none | G loaded
     \\a script writes to the family of a face: F unloaded | G loaded
+    \\a slot hands the family down, and something beside the text is hidden: F unloaded | F loaded
     \\media that comes to match: none | F loaded
 ;
 
@@ -249,25 +251,35 @@ const random_page =
     \\  case 8: e.append(one(['more', 'MORE', '\u0411'])); break; case 9: e.style.fontFamily = one(['', one(families)]); break; case 10: if (sheets.length) one(sheets).disabled = !next(2); break; default: { const b = document.body.lastElementChild; document.body.prepend(b); } } }; }
 ;
 
+fn onPageOf(seed: u32) !void {
+    errdefer std.debug.print("a random page of seed {d}\n", .{seed});
+    const page = try helpers.Page.open();
+    defer page.close();
+    var number: [16]u8 = undefined;
+    const script = try std.mem.replaceOwned(u8, a, random_page, "@SEED@", try std.fmt.bufPrint(&number, "{d}", .{seed}));
+    defer a.free(script);
+    try page.run(script);
+    for (0..30) |round| {
+        errdefer std.debug.print("round {d}\n", .{round});
+        try page.run("for (let i = 0; i < 2; i++) step();");
+        try page.settle();
+    }
+}
+
 fn onRandomPages() !void {
     var prng = std.Random.DefaultPrng.init(std.testing.random_seed ^ 0x1332);
-    for (0..6) |_| {
-        const seed = prng.random().int(u31) | 1;
-        errdefer std.debug.print("a random page of seed {d}\n", .{seed});
-        const page = try helpers.Page.open();
-        defer page.close();
-        var number: [16]u8 = undefined;
-        const script = try std.mem.replaceOwned(u8, a, random_page, "@SEED@", try std.fmt.bufPrint(&number, "{d}", .{seed}));
-        defer a.free(script);
-        try page.run(script);
-        for (0..30) |round| {
-            errdefer std.debug.print("round {d}\n", .{round});
-            try page.run("for (let i = 0; i < 2; i++) step();");
-            try page.settle();
-        }
-    }
+    for (0..6) |_| try onPageOf(prng.random().int(u31) | 1);
 }
 
 test "on random pages nothing that a style uses is left out" {
     try helpers.onFreshThread(onRandomPages);
+}
+
+/// GitHub #1454: a slot handed another family down in the frame in which something beside the text was hidden.
+fn onTheSlottedOne() !void {
+    try onPageOf(45016431);
+}
+
+test "nor on the random page whose slotted text no update came to" {
+    try helpers.onFreshThread(onTheSlottedOne);
 }
