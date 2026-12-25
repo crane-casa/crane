@@ -2333,6 +2333,12 @@ pub const LayoutStyle = extern struct {
     /// (CSS Overflow 4 5.2, 5.3.1): what comes after them is cut off. `maxInt` for
     /// one that names no number, 0 for a box that is none.
     line_clamp: u32 = 0,
+    /// A grid container's tracks, their lines and its areas (CSS Grid 2 7): null for
+    /// one that says nothing of them, and for any other box.
+    grid: ?*const LayoutGrid = null,
+    /// Where the box is to be in a grid (8.3), whatever it is in: null for one that says
+    /// nothing. This and `grid` are the source's, as `steps` are.
+    placement: ?*const LayoutPlacement = null,
     /// The steps of its lengths that are calculations (`LayoutLength`), the
     /// source's, until it is asked for the next style: a layout that keeps the
     /// style copies them.
@@ -2402,6 +2408,121 @@ pub const LayoutStyle = extern struct {
     pub fn family(self: *const LayoutStyle) []const u8 {
         return self.font_family[0..self.font_family_len];
     }
+};
+
+/// What a grid container says of its tracks (CSS Grid 2 7).
+///
+/// A name of a line, or of an area, is a number here, which two that are the same have:
+/// a hash of it. 0 is no name.
+pub const LayoutGrid = extern struct {
+    columns: LayoutTracks = .{},
+    rows: LayoutTracks = .{},
+    /// `grid-template-areas`: how many columns and rows it has, and the named areas in
+    /// it.
+    area_columns: u32 = 0,
+    area_rows: u32 = 0,
+    area_count: u32 = 0,
+    /// `grid-auto-flow`: `column`, and `dense`.
+    by_columns: bool = false,
+    dense: bool = false,
+    areas: ?[*]const Area = null,
+
+    pub const Area = extern struct {
+        /// The names that its edges have (7.3.2): `<name>-start` and `<name>-end`.
+        start_name: u64,
+        end_name: u64,
+        /// The lines that it goes from and to, the first one 0.
+        first_column: u32,
+        last_column: u32,
+        first_row: u32,
+        last_row: u32,
+    };
+
+    pub fn areasOf(self: *const LayoutGrid) []const Area {
+        return if (self.areas) |areas| areas[0..self.area_count] else &.{};
+    }
+};
+
+/// `grid-template-columns` and `grid-auto-columns`, or the same of the rows.
+pub const LayoutTracks = extern struct {
+    /// The tracks of the explicit grid, in order: a `repeat()` with a number is written
+    /// out, and one that fills is in it once.
+    tracks: ?[*]const LayoutTrack = null,
+    names: ?[*]const LayoutLineName = null,
+    /// The implicit ones after them, the last one first before them; none is one that is
+    /// `auto`.
+    automatic: ?[*]const LayoutTrack = null,
+    track_count: u32 = 0,
+    name_count: u32 = 0,
+    automatic_count: u32 = 0,
+    /// Those of `tracks` that `repeat(auto-fill)` or `repeat(auto-fit)` has: none where
+    /// there is no such thing.
+    repeat_first: u32 = 0,
+    repeat_count: u32 = 0,
+    /// `auto-fit`: a repeated track with nothing in it collapses.
+    fits: bool = false,
+    /// `subgrid`: the tracks are those of the grid around (9). It has names, and no
+    /// tracks.
+    subgrid: bool = false,
+
+    pub fn explicit(self: *const LayoutTracks) []const LayoutTrack {
+        return if (self.tracks) |tracks| tracks[0..self.track_count] else &.{};
+    }
+
+    pub fn implicit(self: *const LayoutTracks) []const LayoutTrack {
+        return if (self.automatic) |tracks| tracks[0..self.automatic_count] else &.{};
+    }
+
+    pub fn lineNames(self: *const LayoutTracks) []const LayoutLineName {
+        return if (self.names) |names| names[0..self.name_count] else &.{};
+    }
+};
+
+/// The two sizing functions of a track (CSS Grid 2 7.2.1, 12.2).
+pub const LayoutTrack = extern struct {
+    /// `.auto`, `.min_content`, `.max_content` or a length.
+    min: LayoutLength = .{},
+    /// The same; the argument of `fit-content()`, which is one of those with a limit; or
+    /// `.none` for a flexible one.
+    max: LayoutLength = .{},
+    /// How many `fr` a flexible one has.
+    flex: f64 = 0,
+    kind: Kind = .plain,
+
+    pub const Kind = enum(u8) { plain = 0, fit_content = 1, flexible = 2 };
+};
+
+/// A name of a line of a grid.
+pub const LayoutLineName = extern struct {
+    name: u64,
+    /// The line before the track of `LayoutTracks.tracks` that has this index, or after
+    /// the last.
+    line: u32,
+    /// It is in the `repeat()` that fills, and every repetition has it there. (The line
+    /// before that has the names that are before it, and the one after it those after
+    /// it.)
+    repeated: bool = false,
+};
+
+/// `grid-row-start` and the other three (CSS Grid 2 8.3).
+pub const LayoutPlacement = extern struct {
+    row_start: Line = .{},
+    row_end: Line = .{},
+    column_start: Line = .{},
+    column_end: Line = .{},
+
+    pub const Line = extern struct {
+        kind: Kind = .automatic,
+        /// Which line, counted from the last one where it is negative, or how many of them
+        /// a span goes over; 0 where no number is said.
+        count: i32 = 0,
+        /// The name that it is to have; 0 for none.
+        name: u64 = 0,
+        /// `<name>-start` for the first two lines of a box, `<name>-end` for the others.
+        edge: u64 = 0,
+    };
+
+    pub const Kind = enum(u8) { automatic = 0, line = 1, span = 2 };
 };
 
 /// A replaced element's natural dimensions (CSS Images 3 5.1): a decoded

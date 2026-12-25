@@ -9,6 +9,9 @@ const text_metrics = @import("text_metrics.zig");
 
 const LayoutLength = platform.LayoutLength;
 const LayoutStyle = platform.LayoutStyle;
+const LayoutGrid = platform.LayoutGrid;
+const LayoutTracks = platform.LayoutTracks;
+const LayoutPlacement = platform.LayoutPlacement;
 
 pub const top = 0;
 pub const right = 1;
@@ -137,7 +140,8 @@ pub fn holdsHeight(style: *const LayoutStyle) bool {
 /// their fields (a float's bits: 0 and -0 differ, as do two NaNs, which only
 /// keeps two equal styles apart). An extern struct's padding is undefined,
 /// so it is never read: the byte ranges that hold fields come from the type.
-/// Nor is where the steps of its calculations are, but the steps.
+/// Nor is where the steps of its calculations are, but the steps; so it is with its grid,
+/// and its place in one.
 /// box_tree shares one LayoutStyle between the elements whose computed
 /// values are equal ([ruling geo2-21]).
 pub fn sameStyle(a: *const LayoutStyle, b: *const LayoutStyle) bool {
@@ -146,9 +150,74 @@ pub fn sameStyle(a: *const LayoutStyle, b: *const LayoutStyle) bool {
     inline for (value_ranges) |r| {
         if (!std.mem.eql(u8, x[r.start..r.end], y[r.start..r.end])) return false;
     }
+    if (a.grid != b.grid or a.placement != b.placement) {
+        if (!sameGrid(a.grid, b.grid) or !samePlacement(a.placement, b.placement)) return false;
+    }
     if (a.step_count == 0) return true;
     for (stepsOf(a), stepsOf(b)) |*step, *other| if (!sameStep(step, other)) return false;
     return true;
+}
+
+fn sameGrid(one: ?*const LayoutGrid, other: ?*const LayoutGrid) bool {
+    const a = one orelse return other == null;
+    const b = other orelse return false;
+    if (a.area_columns != b.area_columns or a.area_rows != b.area_rows or a.area_count != b.area_count or a.by_columns != b.by_columns or a.dense != b.dense) return false;
+    for ([_]*const LayoutTracks{ &a.columns, &a.rows }, [_]*const LayoutTracks{ &b.columns, &b.rows }) |x, y| {
+        if (x.repeat_first != y.repeat_first or x.repeat_count != y.repeat_count or x.fits != y.fits or x.subgrid != y.subgrid) return false;
+        if (!sameItems(x.explicit(), y.explicit()) or !sameItems(x.implicit(), y.implicit()) or !sameItems(x.lineNames(), y.lineNames())) return false;
+    }
+    return sameItems(a.areasOf(), b.areasOf());
+}
+
+fn samePlacement(one: ?*const LayoutPlacement, other: ?*const LayoutPlacement) bool {
+    const a = one orelse return other == null;
+    return std.meta.eql(a.*, (other orelse return false).*);
+}
+
+fn sameItems(a: anytype, b: @TypeOf(a)) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |*x, *y| if (!std.meta.eql(x.*, y.*)) return false;
+    return true;
+}
+
+/// A copy of `grid`, all of it, for who keeps the style: `freeGrid` lets it go.
+pub fn copyGrid(allocator: std.mem.Allocator, grid: *const LayoutGrid) std.mem.Allocator.Error!*const LayoutGrid {
+    const copy = try allocator.create(LayoutGrid);
+    copy.* = .{ .area_columns = grid.area_columns, .area_rows = grid.area_rows, .by_columns = grid.by_columns, .dense = grid.dense };
+    errdefer freeGrid(allocator, copy);
+    for ([_]*LayoutTracks{ &copy.columns, &copy.rows }, [_]*const LayoutTracks{ &grid.columns, &grid.rows }) |to, from| {
+        to.repeat_first = from.repeat_first;
+        to.repeat_count = from.repeat_count;
+        to.fits = from.fits;
+        to.subgrid = from.subgrid;
+        if (from.track_count != 0) {
+            to.tracks = (try allocator.dupe(platform.LayoutTrack, from.explicit())).ptr;
+            to.track_count = from.track_count;
+        }
+        if (from.automatic_count != 0) {
+            to.automatic = (try allocator.dupe(platform.LayoutTrack, from.implicit())).ptr;
+            to.automatic_count = from.automatic_count;
+        }
+        if (from.name_count != 0) {
+            to.names = (try allocator.dupe(platform.LayoutLineName, from.lineNames())).ptr;
+            to.name_count = from.name_count;
+        }
+    }
+    if (grid.area_count != 0) {
+        copy.areas = (try allocator.dupe(LayoutGrid.Area, grid.areasOf())).ptr;
+        copy.area_count = grid.area_count;
+    }
+    return copy;
+}
+
+pub fn freeGrid(allocator: std.mem.Allocator, grid: *const LayoutGrid) void {
+    for ([_]*const LayoutTracks{ &grid.columns, &grid.rows }) |tracks| {
+        if (tracks.track_count != 0) allocator.free(tracks.explicit());
+        if (tracks.automatic_count != 0) allocator.free(tracks.implicit());
+        if (tracks.name_count != 0) allocator.free(tracks.lineNames());
+    }
+    if (grid.area_count != 0) allocator.free(grid.areasOf());
+    allocator.destroy(grid);
 }
 
 /// Whether a line of text is as wide in the two: their font and what is added to
@@ -191,9 +260,24 @@ pub fn hashStyle(style: *const LayoutStyle) u64 {
         values[at..][0..size].* = bytes[r.start..][0..size].*;
         at += size;
     }
-    if (style.step_count == 0) return std.hash.Wyhash.hash(0, &values);
+    if (style.step_count == 0 and style.grid == null and style.placement == null) return std.hash.Wyhash.hash(0, &values);
     var hasher = std.hash.Wyhash.init(0);
     hasher.update(&values);
+    if (style.grid) |grid| {
+        std.hash.autoHash(&hasher, .{ grid.area_columns, grid.area_rows, grid.by_columns, grid.dense });
+        for ([_]*const LayoutTracks{ &grid.columns, &grid.rows }) |tracks| {
+            std.hash.autoHash(&hasher, .{ tracks.repeat_first, tracks.repeat_count, tracks.fits, tracks.subgrid, tracks.track_count, tracks.automatic_count });
+            for ([_][]const platform.LayoutTrack{ tracks.explicit(), tracks.implicit() }) |list| for (list) |*track| {
+                std.hash.autoHash(&hasher, .{ track.kind, @as(u64, @bitCast(track.flex)) });
+                for ([_]*const LayoutLength{ &track.min, &track.max }) |length| std.hash.autoHash(&hasher, .{ length.kind, length.first_step, length.step_count, @as(u64, @bitCast(length.px)), @as(u64, @bitCast(length.percent)) });
+            };
+            for (tracks.lineNames()) |name| std.hash.autoHash(&hasher, .{ name.name, name.line, name.repeated });
+        }
+        for (grid.areasOf()) |area| std.hash.autoHash(&hasher, .{ area.start_name, area.first_column, area.last_column, area.first_row, area.last_row });
+    }
+    if (style.placement) |placement| for ([_]*const LayoutPlacement.Line{ &placement.row_start, &placement.row_end, &placement.column_start, &placement.column_end }) |line| {
+        std.hash.autoHash(&hasher, .{ line.kind, line.count, line.name });
+    };
     for (stepsOf(style)) |*step| {
         std.hash.autoHash(&hasher, .{ step.kind, step.function, step.options.rounding, step.options.degrees, step.options.no_clamp, step.count });
         hasher.update(std.mem.asBytes(&step.px));
@@ -205,7 +289,8 @@ pub fn hashStyle(style: *const LayoutStyle) u64 {
 const ByteRange = struct { start: usize, end: usize };
 
 /// LayoutStyle's bytes that hold fields, in order, the touching ones
-/// merged: everything but its padding, and `steps`, a place and no value.
+/// merged: everything but its padding, and `steps`, `grid` and `placement`, each a
+/// place and no value.
 const value_ranges = ranges: {
     @setEvalBranchQuota(100_000);
     var found: [512]ByteRange = undefined;
@@ -236,7 +321,7 @@ fn addRanges(comptime T: type, comptime base: usize, comptime found: *[512]ByteR
     switch (@typeInfo(T)) {
         .@"struct" => |info| {
             inline for (info.field_names) |name| {
-                if (T == LayoutStyle and std.mem.eql(u8, name, "steps")) continue;
+                if (T == LayoutStyle and (std.mem.eql(u8, name, "steps") or std.mem.eql(u8, name, "grid") or std.mem.eql(u8, name, "placement"))) continue;
                 addRanges(@FieldType(T, name), base + @offsetOf(T, name), found, count);
             }
         },

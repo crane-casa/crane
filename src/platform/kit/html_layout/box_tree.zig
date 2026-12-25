@@ -1553,6 +1553,8 @@ pub const StyleStore = struct {
 
     fn destroy(allocator: Allocator, shared: *Shared) void {
         if (shared.style.step_count != 0) allocator.free(style_mod.stepsOf(&shared.style));
+        if (shared.style.grid) |grid| style_mod.freeGrid(allocator, grid);
+        if (shared.style.placement) |placement| allocator.destroy(placement);
         allocator.destroy(shared);
     }
 
@@ -1565,10 +1567,22 @@ pub const StyleStore = struct {
         }
         errdefer self.set.swapRemoveAt(entry.index);
         const shared = try allocator.create(Shared);
-        errdefer allocator.destroy(shared);
         shared.* = .{ .style = value.*, .refs = 1 };
-        // Its own: the source's are the next style's (LayoutStyle.steps).
-        if (value.step_count != 0) shared.style.steps = (try allocator.dupe(platform.LayoutStep, style_mod.stepsOf(value))).ptr;
+        // Its own: the source's are the next style's (LayoutStyle.steps, `grid`).
+        shared.style.step_count = 0;
+        shared.style.grid = null;
+        shared.style.placement = null;
+        errdefer destroy(allocator, shared);
+        if (value.step_count != 0) {
+            shared.style.steps = (try allocator.dupe(platform.LayoutStep, style_mod.stepsOf(value))).ptr;
+            shared.style.step_count = value.step_count;
+        }
+        if (value.grid) |grid| shared.style.grid = try style_mod.copyGrid(allocator, grid);
+        if (value.placement) |placement| {
+            const copy = try allocator.create(platform.LayoutPlacement);
+            copy.* = placement.*;
+            shared.style.placement = copy;
+        }
         entry.key_ptr.* = shared;
         return &shared.style;
     }

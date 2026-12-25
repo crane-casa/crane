@@ -203,6 +203,60 @@ test "a flex container says how it places its items, an item what it takes of th
     try testing.expectEqual(platform.LayoutAlign{ .position = .flex_end }, legacy.align_items);
 }
 
+test "a grid container says its tracks, their lines and its areas, an item where it is to be, and any other element neither (CSS Grid 2 7, 8; GitHub #512)" {
+    const page = try Page.open("<!DOCTYPE html><div id=c style=\"display:grid; grid-template-columns:[a b] 10px repeat(2, [c] 1fr minmax(20%, max-content)) [d]; grid-template-rows:5px repeat(auto-fit, [r] 30px 40px [s]) fit-content(calc(10px + 5%)); grid-template-areas:'h h' 'n .'; grid-auto-rows:auto 7px; grid-auto-flow:column dense; justify-items:end; gap:1px 2px\"><p id=i style=\"grid-area:h; justify-self:start\">x</p><p id=j style=\"grid-row:span 2 / -1; grid-column:c 2 / span d\">y</p><p id=k>z</p></div><div id=b style=\"grid-template-columns:1fr\">z</div><div id=g style=\"display:grid\">w</div>");
+    defer page.close();
+    const container = try page.style(try page.id("c"));
+    const Length = platform.LayoutLength;
+    const Track = platform.LayoutTrack;
+    const grid = container.grid.?;
+    const flexible: Track = .{ .max = .{ .kind = .none }, .flex = 1, .kind = .flexible };
+    const between: Track = .{ .min = Length.percentage(20), .max = .{ .kind = .max_content } };
+    try testing.expectEqualDeep(@as([]const Track, &.{ .{ .min = Length.fixed(10), .max = Length.fixed(10) }, flexible, between, flexible, between }), grid.columns.explicit());
+    try testing.expectEqual(@as(u32, 0), grid.columns.repeat_count);
+    // (a, b, c, c, d.)
+    const names = grid.columns.lineNames();
+    try testing.expectEqual(@as(usize, 5), names.len);
+    for (names, [_]u32{ 0, 0, 1, 3, 5 }) |*one, line| try testing.expectEqual(line, one.line);
+    try testing.expectEqual(names[2].name, names[3].name);
+    try testing.expect(names[0].name != names[1].name);
+    try testing.expectEqual(@as(u32, 4), grid.rows.track_count);
+    try testing.expectEqual(@as(u32, 1), grid.rows.repeat_first);
+    try testing.expectEqual(@as(u32, 2), grid.rows.repeat_count);
+    try testing.expect(grid.rows.fits);
+    for (grid.rows.lineNames(), [_]u32{ 1, 3 }) |*one, line| {
+        try testing.expect(one.repeated);
+        try testing.expectEqual(line, one.line);
+    }
+    try testing.expectEqual(Track{ .max = .{ .kind = .length, .has_percent = true, .px = 10, .percent = 5 }, .kind = .fit_content }, grid.rows.explicit()[3]);
+    try testing.expectEqualDeep(@as([]const Track, &.{ .{}, .{ .min = Length.fixed(7), .max = Length.fixed(7) } }), grid.rows.implicit());
+    try testing.expectEqual([2]u32{ 2, 2 }, [2]u32{ grid.area_columns, grid.area_rows });
+    try testing.expectEqual(@as(usize, 2), grid.areasOf().len);
+    const header = grid.areasOf()[0];
+    try testing.expectEqual([4]u32{ 0, 2, 0, 1 }, [4]u32{ header.first_column, header.last_column, header.first_row, header.last_row });
+    try testing.expect(grid.by_columns and grid.dense);
+    try testing.expectEqual(platform.LayoutAlign{ .position = .end }, container.justify_items);
+    try testing.expectEqual(Length.fixed(1), container.row_gap);
+    // (Its names are those of the last style that was answered: kept here.)
+    const start = header.start_name;
+    const end = header.end_name;
+    const c, const d = .{ names[2].name, names[4].name };
+    const in_area = (try page.style(try page.id("i"))).placement.?.*;
+    try testing.expectEqual(platform.LayoutPlacement.Kind.line, in_area.row_start.kind);
+    try testing.expectEqual([2]u64{ start, end }, [2]u64{ in_area.row_start.edge, in_area.column_end.edge });
+    try testing.expectEqual(@as(i32, 0), in_area.row_start.count);
+    try testing.expectEqual(platform.LayoutAlign{ .position = .start }, (try page.style(try page.id("i"))).justify_self);
+    const lines = (try page.style(try page.id("j"))).placement.?.*;
+    try testing.expectEqual(platform.LayoutPlacement.Line{ .kind = .span, .count = 2 }, lines.row_start);
+    try testing.expectEqual(platform.LayoutPlacement.Line{ .kind = .line, .count = -1 }, lines.row_end);
+    try testing.expectEqual([2]u64{ c, d }, [2]u64{ lines.column_start.name, lines.column_end.name });
+    try testing.expectEqual(@as(i32, 2), lines.column_start.count);
+    for ([_][]const u8{ "k", "b", "g" }) |other| {
+        const style = try page.style(try page.id(other));
+        try testing.expect(style.grid == null and style.placement == null);
+    }
+}
+
 test "the revision's tree part moves with a mutation, its document part with a style sheet that reaches all of it, neither with a read" {
     const page = try Page.open("<!doctype html><body><div id=t>x</div></body>");
     defer page.close();

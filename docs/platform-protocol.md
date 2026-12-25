@@ -704,6 +704,15 @@ container (`align_self`, `flex_grow`, `flex_shrink`, `flex_basis`, `order`) is i
 not know what the element is in, and a renderer reads these where it lays the box out as an item. So `min_width` and
 `min_height` may be `auto`: 0, but for an item, which has its automatic minimum (4.5).
 
+**Grids** (CSS Grid 2; GitHub #512). What a grid container says of its tracks, the names of their lines, its areas and the
+way that its items go is in `LayoutStyle.grid`, null for one that says nothing and for any other box; where a box is to
+be in a grid is in `LayoutStyle.placement`, null for one that says nothing, and in the style of any box, as what an item
+says to a flex container is. Both are the source's until it is asked for the next style, as the steps of its
+calculations are: a renderer that keeps the style copies them. A name of a line is a number there, a hash that two equal
+names have; `[<name>-start]` and `[<name>-end]`, which a placement asks for first (8.3), are said beside it. A
+`repeat()` with a number is written out, and `repeat(auto-fill)` is in the list once, with its place: how often it
+repeats is for who knows how large the box is. `subgrid` is said, and its line names; no renderer here follows it yet.
+
 **The top layer** (CSS Position 4 3; GitHub #1048). A popover that shows, a modal dialog and a fullscreen element have
 their box where the element is in the tree, with `LayoutStyle.top_layer`, and so does their `::backdrop`, a node of its
 own (`LayoutNodeKind.backdrop`) that `children` lists first. Such a box is in the viewport or the initial containing
