@@ -2334,14 +2334,15 @@ pub extern fn v8_Isolate_SetPlatformWrapperHooks(
     /// The finalizer of a record whose wrapper died, called with the record.
     finalize: WeakCallbackFn,
     /// It for the first of `n` waiting records whose objects have nothing to
-    /// end: how many of `words`, from the first on, it ended. A word is a
+    /// end: how many of `words`, from the first on, it ended, once it has put
+    /// them into the order it likes. A word is a
     /// record's address, or - its low bit set - what is no record of a
     /// cache's. It runs no script, no collection and no other finalizer. All
     /// were queued by `collection` (its serial), and `waiting` that it queued
     /// are left, these with them. `innermost` is not 0 inside a callback: when
     /// the innermost one began, on the agent's callback clock, and an object
     /// that was made before that is not ended.
-    end_plainly: *const fn (?*anyopaque, words: [*]const usize, n: usize, collection: u32, waiting: usize, innermost: u32) callconv(.c) usize,
+    end_plainly: *const fn (?*anyopaque, words: [*]usize, n: usize, collection: u32, waiting: usize, innermost: u32) callconv(.c) usize,
     /// A run of the queued finalizers is over, outside any collection: how
     /// many objects ended plainly in it (`plain_object_ends`).
     drained: *const fn (?*anyopaque) callconv(.c) u64,
