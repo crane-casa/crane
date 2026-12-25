@@ -23,8 +23,9 @@ globalThis.mediaMathSays = async () => {
     sheet.textContent = `div { width: 10px } @media ${query} { div { width: 20px } }`; whole.media = query;
     const style = getComputedStyle(box); say('@media', style.width === '20px'); say('<style media>', style.height === '30px');
     const picture = document.createElement('picture'); picture.innerHTML = `<source media="${query}" srcset="${yes}"><img src="${no}">`; document.body.append(picture);
-    const sized = new Image(); sized.sizes = `${query} 10px, 1000px`; sized.srcset = `${yes} 10w, ${no} 1000w`;
-    await new Promise((then) => setTimeout(then));
+    const sized = new Image(), there = (image) => new Promise((then) => { image.onload = image.onerror = then; }), both = [there(picture.lastChild), there(sized)];
+    sized.sizes = `${query} 10px, 1000px`; sized.srcset = `${yes} 10w, ${no} 1000w`;
+    await Promise.all(both);
     say('<source media>', picture.lastChild.currentSrc === yes); say('sizes', sized.currentSrc === yes); picture.remove();
   }
   for (const e of [box, sheet, whole]) e.remove();
