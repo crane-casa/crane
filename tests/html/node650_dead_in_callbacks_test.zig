@@ -19,8 +19,9 @@ const Browser = h.browser_mod.Browser;
 /// What the Browser's books say where the page's script says `console.log(...)`: inside its callback.
 const Reader = struct {
     browser: *Browser,
+    /// How often the page said something, and what the books said the last times.
     said: usize = 0,
-    last: Books = .{},
+    then: [4]Books = @splat(.{}),
     probes: Probes = .{},
 
     const Books = struct {
@@ -47,19 +48,21 @@ const Reader = struct {
 
     fn report(context: *anyopaque, _: *const Browser.developer_console.Message) void {
         const self: *Reader = @ptrCast(@alignCast(context));
-        self.last = books(self.browser);
+        self.then[self.said % self.then.len] = books(self.browser);
         self.said += 1;
     }
 
-    /// The event loop turns until the page said something once more.
-    fn wait(self: *Reader) !Books {
+    /// The event loop turns until the page said something `count` times more: what the books said each time.
+    fn wait(self: *Reader, comptime count: usize) ![count]Books {
         const before = self.said;
         const deadline = give_up.Deadline.default();
-        while (self.said == before) {
+        while (self.said < before + count) {
             _ = try self.browser.runEventLoopBlocking(20);
             if (deadline.expired()) return error.TestConditionNeverCame;
         }
-        return self.last;
+        var all: [count]Books = undefined;
+        for (&all, before..) |*one, at| one.* = self.then[at % self.then.len];
+        return all;
     }
 };
 
@@ -86,7 +89,7 @@ fn writtenWhereTheLastWere() !void {
         var before: usize = 0;
         for (0..8) |round| {
             try page.run(task);
-            const asked = (try reader.wait()).asked;
+            const asked = (try reader.wait(1))[0].asked;
             errdefer std.debug.print("{s} round {d}: {d} of 8000 were asked of the heap\n", .{ task, round, asked - before });
             // The first rounds make what the storage and the dead that wait are, once each.
             if (round >= 4) try testing.expect(asked - before <= 800);
@@ -112,23 +115,24 @@ fn toldOfNoneThatIsDead() !void {
     // A look at a few says what lone nodes hold; of trees that several wrappers hold the end of a full collection's marking says it, and
     // a look that knows less takes nothing back.
     const kinds = [_][2][]const u8{
-        .{ "setTimeout(() => { make(20000); console.log('made'); }, 0);", "setTimeout(() => { young(); console.log('found'); }, 0);" },
-        .{ "setTimeout(() => { makeTrees(10000); console.log('made'); }, 0);", "setTimeout(() => { TestUtils.gc(); returns(); console.log('found'); }, 0);" },
+        .{ "setTimeout(() => { make(20000); console.log('made'); }, 0);", "setTimeout(() => { young(); console.log('found'); make(8000); young(); console.log('again'); make(8000); young(); console.log('again'); }, 0);" },
+        .{ "setTimeout(() => { makeTrees(10000); console.log('made'); }, 0);", "setTimeout(() => { TestUtils.gc(); returns(); console.log('found'); makeTrees(4000); TestUtils.gc(); returns(); console.log('again'); make(8000); young(); console.log('again'); }, 0);" },
     };
     for (0..6) |round| {
-        // A task that drops many and ends, and one whose collection finds them: they wait for its end.
+        // A task that drops many and ends, and one whose collections find them, and what it dropped itself: the others wait for its end.
         try page.run(kinds[round % 2][0]);
-        const made = try reader.wait();
-        try page.run(kinds[round % 2][1]);
-        const found = try reader.wait();
-        errdefer std.debug.print("round {d}: told {d} at the start, {d} with them made, {d} with them found; held {d}, {d}, {d}; {d} predicted\n", .{ round, start.told, made.told, found.told, start.held, made.held, found.held, found.predicted });
+        const made = (try reader.wait(1))[0];
         const theirs = made.held - start.held;
         try testing.expect(theirs >= 20_000 * 100);
-        // They are there still, but for those that a collection found sooner, and known to be dead: about what they hold.
-        const wait = found.held - start.held;
-        try testing.expect(wait > theirs / 2);
-        try testing.expect(found.predicted >= wait / 10 * 9 and found.predicted <= wait / 10 * 11);
-        try testing.expect(found.told <= start.told + theirs / 10);
+        try page.run(kinds[round % 2][1]);
+        for (try reader.wait(3), 0..) |found, collection| {
+            errdefer std.debug.print("round {d}, collection {d}: told {d} at the start, {d} with them made, {d} with them found; held {d}, {d}, {d}; {d} predicted\n", .{ round, collection, start.told, made.told, found.told, start.held, made.held, found.held, found.predicted });
+            // They are there still, but for those that a collection found sooner, and known to be dead: about what they hold.
+            const wait = found.held - start.held;
+            try testing.expect(wait > theirs / 2);
+            try testing.expect(found.predicted >= wait / 10 * 9 and found.predicted <= wait / 10 * 11);
+            try testing.expect(found.told <= start.told + theirs / 10);
+        }
         // When the task is over they go, and every book is as it was.
         try page.run("TestUtils.gc();");
         const deadline = give_up.Deadline.default();
