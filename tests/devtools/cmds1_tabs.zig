@@ -131,6 +131,15 @@ pub const Tab = struct {
         _ = try self.fx.rec.awaitEvent("Page.loadEventFired", self.session, from, &.{});
     }
 
+    /// The page takes all the memory that it may (page_events.zig `memory_limit`), and
+    /// its renderer is gone.
+    pub fn crash(self: Tab) !void {
+        const from = self.fx.rec.log.items.len;
+        _ = try self.ok("Inspector.enable", .{});
+        _ = try self.fx.rec.send("Runtime.evaluate", "{\"expression\":\"const keep = []; for (;;) keep.push(new Array(8192).fill(0));\"}", self.session);
+        _ = try self.fx.rec.awaitEvent("Inspector.targetCrashed", self.session, from, &.{});
+    }
+
     /// What `expression` comes to in the page, as a string, a promise awaited. The
     /// client has pressed: a page may open a window.
     pub fn says(self: Tab, expression: []const u8) ![]const u8 {
