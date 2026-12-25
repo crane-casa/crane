@@ -9,7 +9,7 @@ Targets: macOS (arm64, x86_64) and Linux (x86_64, arm64).
 
 | Requirement | |
 | :--- | :--- |
-| **Zig `0.17.1-dev+77c319a0f0`** | The 0.17.x branch at `77c319a0f00a`; `build.zig` refuses any other Zig by name ([`tools/zig_toolchain.zig`](../tools/zig_toolchain.zig)), 0.17.0 included (ziglang/zig#37061, #37142). Builds for all four targets are on the [`toolchain-zig-0.17.1-dev.77c319a0f0`](https://github.com/crane-casa/crane/releases/tag/toolchain-zig-0.17.1-dev.77c319a0f0) pre-release. |
+| **Zig `0.17.1`** | From [ziglang.org](https://ziglang.org/download/) or a package manager that has this version; `build.zig` refuses an older one by name ([`tools/zig_toolchain.zig`](../tools/zig_toolchain.zig)), 0.17.0 included (ziglang/zig#37061, #37142). |
 | **V8 15.7.112.43 with ICU** | Built against Chromium's hardened `libc++`; a system or Homebrew V8 will not link. See [Getting V8](#getting-v8). |
 | **Python 3** | For the WPT server and for building V8 from source. |
 
@@ -33,11 +33,11 @@ Set up a local build of Crane (https://github.com/crane-casa/crane) on this mach
    git clone https://github.com/crane-casa/crane.git && cd crane
    Do not fetch the tests/wpt submodule; the build does not need it.
 
-4. Install the pinned Zig, 0.17.1-dev+77c319a0f0. No other Zig works: build.zig refuses it by name.
-   - From the GitHub release `toolchain-zig-0.17.1-dev.77c319a0f0` of crane-casa/crane, download `zig-$ZIG_TARGET-0.17.1-dev.77c319a0f0.tar.xz` and `SHA256SUMS`.
-   - Verify the checksum (`shasum -a 256 -c --ignore-missing SHA256SUMS` on macOS, `sha256sum -c --ignore-missing SHA256SUMS` on Linux).
-   - Unpack it under ~/.local/share/crane/toolchains/. Call the binary by its absolute path, `<that dir>/zig-$ZIG_TARGET-0.17.1-dev.77c319a0f0/bin/zig`, for every command below; it is ZIG from here on.
-   - Check that `$ZIG version` prints exactly `0.17.1-dev+77c319a0f0`.
+4. Install Zig 0.17.1. An older Zig does not work: build.zig refuses it by name.
+   - If `zig version` prints `0.17.1` already, use that Zig: it is ZIG from here on.
+   - Else download https://ziglang.org/download/0.17.1/zig-$ZIG_TARGET-0.17.1.tar.xz, and compare its SHA-256 (`shasum -a 256` on macOS, `sha256sum` on Linux) with the `shasum` that https://ziglang.org/download/index.json has under "0.17.1" and the platform's name.
+   - Unpack it under ~/.local/share/crane/toolchains/. Call the binary by its absolute path, `<that dir>/zig-$ZIG_TARGET-0.17.1/zig`, for every command below; it is ZIG from here on.
+   - Check that `$ZIG version` prints exactly `0.17.1`.
 
 5. Install V8 15.7.112.43, prebuilt. A system or Homebrew V8 will not link.
    - From the GitHub release `v8-prebuilt-15.7.112.43-3`, download `v8-15.7.112.43-3-$V8_TARGET-static.tar.gz` and `SHA256SUMS`, and verify the checksum as in step 4.
