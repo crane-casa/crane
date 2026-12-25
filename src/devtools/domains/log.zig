@@ -149,11 +149,11 @@ pub fn listener(side: *BrowserSide) dom.console_messages.Listener {
 
 fn hears(context: *anyopaque, window: *runtime.Instance, message: *const dom.console_messages.Message) void {
     const side: *BrowserSide = @ptrCast(@alignCast(context));
-    const navigable = dom.browser_state.browsingContextOf(window) orelse return;
+    const tab = (dom.browser_state.browsingContextOf(window) orelse return).getTop().id;
     var arena_state: std.heap.ArenaAllocator = .init(side.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    emitToTab(side, navigable.getTop().id, .{
+    emitToTab(side, tab, .{
         .source = switch (message.source) {
             .security => .security,
             .other => .other,
@@ -168,7 +168,11 @@ fn hears(context: *anyopaque, window: *runtime.Instance, message: *const dom.con
         // read these two.
         .url = if (message.url.len > 0) printable(arena, message.url) else null,
         .lineNumber = if (message.line > 0) message.line - 1 else null,
-        .stackTrace = runningStack(side, arena),
+        // All of it while somebody hears it; an entry that is kept for who
+        // comes later has the place alone (V8InspectorImpl::captureStackTrace).
+        .stackTrace = runningStack(side, arena, for (side.sessions.items) |s| {
+            if (s.tab == tab and s.states.Log.enabled) break 200;
+        } else 1),
     });
 }
 
@@ -179,11 +183,12 @@ fn printable(arena: Allocator, text: []const u8) []const u8 {
     return std.fmt.allocPrint(arena, "{f}", .{std.unicode.fmtUtf8(text)}) catch "";
 }
 
-/// The stack of the script that runs, in `arena`; null when none does.
-fn runningStack(side: *BrowserSide, arena: Allocator) ?protocol.Runtime.StackTrace {
+/// The stack of the script that runs, at most `max` calls of it, in `arena`;
+/// null when none does.
+fn runningStack(side: *BrowserSide, arena: Allocator, max: u32) ?protocol.Runtime.StackTrace {
     if (comptime !contexts.have_inspector) return null;
     const browser = side.browser orelse return null;
-    const json = (engine.inspectorStackTrace(browser.agent orelse return null, 200, arena) catch return null) orelse return null;
+    const json = (engine.inspectorStackTrace(browser.agent orelse return null, max, arena) catch return null) orelse return null;
     const stack = std.json.parseFromSliceLeaky(protocol.Runtime.StackTrace, arena, json, .{ .ignore_unknown_fields = true }) catch return null;
     return if (stack.callFrames.len > 0) stack else null;
 }
