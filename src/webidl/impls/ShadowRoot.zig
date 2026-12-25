@@ -562,7 +562,7 @@ pub fn call_elementFromPoint(instance: *runtime.Instance, x: f64, y: f64) anyerr
 
 /// elementsFromPoint(x, y) on a ShadowRoot (see `call_elementFromPoint`):
 /// the hit-tested elements of the node document, each retargeted against
-/// this shadow root and kept once (Blink TreeScope::ElementsFromPoint) -
+/// this shadow root, as Document's (Blink TreeScope::ElementsFromPoint) -
 /// none while no renderer gives a box (CSSOM View: an empty sequence for a
 /// point no box covers).
 pub fn call_elementsFromPoint(instance: *runtime.Instance, x: f64, y: f64) anyerror!runtime.JSValue {
@@ -574,7 +574,7 @@ pub fn call_elementsFromPoint(instance: *runtime.Instance, x: f64, y: f64) anyer
     var count: usize = 0;
     for (hits) |hit| {
         const element = @import("dom").retarget.retargetAgainst(hit, instance) orelse continue;
-        if (std.mem.indexOfScalar(*runtime.Instance, hits[0..count], element) != null) continue;
+        if (count != 0 and hits[count - 1] == element) continue;
         hits[count] = element;
         count += 1;
     }

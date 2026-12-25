@@ -2939,7 +2939,8 @@ pub inline fn setScrollPosition(browser: *BrowserPlatform, document: LayoutNode,
 
 /// elementsFromPoint (CSSOM View 5): the elements whose boxes are at `point`
 /// (viewport coordinates, CSS px), topmost first in painting order, OWNED; a
-/// hit on a text run or a pseudo-element's box answers its element. Empty
+/// hit on a text run or a pseudo-element's box answers its element, which is
+/// there again where the box of another is between two of its own. Empty
 /// with no layout, and for a point outside the viewport.
 ///
 /// The id of a Text node may be among them, before that of the element whose box

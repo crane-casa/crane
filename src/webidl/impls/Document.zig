@@ -3742,7 +3742,8 @@ pub fn call_getElementsByTagNameNS(instance: *runtime.Instance, namespace: ?runt
 /// and the last item in sequence is not the root element, append the root
 /// element to sequence. 5. Return sequence." Steps 2-4 are the renderer's
 /// (html.layout_reads.hitTestOf), each element retargeted against this
-/// document and kept once. Empty with no renderer.
+/// document, and said once for boxes that nothing is between (Chrome, Firefox).
+/// Empty with no renderer.
 /// Spec: https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint
 pub fn call_elementsFromPoint(instance: *runtime.Instance, x: f64, y: f64) anyerror!runtime.JSValue {
     const allocator = instance.ctx.allocator;
@@ -3751,7 +3752,7 @@ pub fn call_elementsFromPoint(instance: *runtime.Instance, x: f64, y: f64) anyer
     var count: usize = 0;
     for (hits) |hit| {
         const element = @import("dom").retarget.retargetAgainst(hit, instance) orelse continue;
-        if (std.mem.indexOfScalar(*runtime.Instance, hits[0..count], element) != null) continue;
+        if (count != 0 and hits[count - 1] == element) continue;
         hits[count] = element;
         count += 1;
     }

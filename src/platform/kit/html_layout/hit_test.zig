@@ -217,7 +217,8 @@ fn isItem(tree: *const Tree, box: *const Box) bool {
 }
 
 /// The boxes in `container` in "order-modified document order" (CSS Display 4 4.1), in
-/// which they are painted, the absolutely positioned ones too.
+/// which they are painted. The absolutely positioned ones are "treated as having order:
+/// 0 for the purpose of determining their painting order" (CSS Flexbox 1 5.4).
 fn inOrder(tree: *const Tree, arena: Allocator, container: Index) Allocator.Error![]const Index {
     const Item = struct {
         order: i32,
@@ -229,7 +230,10 @@ fn inOrder(tree: *const Tree, arena: Allocator, container: Index) Allocator.Erro
     };
     var items: std.ArrayList(Item) = .empty;
     var it = tree.children(container);
-    while (it.next()) |child| try items.append(arena, .{ .order = tree.get(child).style.order, .box = child });
+    while (it.next()) |child| {
+        const box = tree.get(child);
+        try items.append(arena, .{ .order = if (box.out_of_flow == .no) box.style.order else 0, .box = child });
+    }
     sorting.stable(Item, items.items, {}, Item.lessThan);
     const out = try arena.alloc(Index, items.items.len);
     for (out, items.items) |*box, item| box.* = item.box;
@@ -376,8 +380,9 @@ const Points = struct {
 };
 
 /// The elements at `point` (in the initial containing block's coordinates),
-/// topmost first, each once: those of `targets`. A text comes before its box's
-/// element where that is not the one around it, which has no box then.
+/// topmost first: those of `targets`. One comes again where another is between two of
+/// its boxes, its pseudo-elements' among them (Chrome, Firefox). A text comes before
+/// its box's element where that is not the one around it, which has no box then.
 pub fn hit(tree: *const Tree, reader: Reader, order: []const Index, point: platform.Point, targets: platform.HitTargets, frame: fragments.Frame, allocator: Allocator, out: *std.ArrayList(platform.LayoutNode)) Allocator.Error!void {
     const at_origins = try origins(tree, allocator);
     defer allocator.free(at_origins);
@@ -411,17 +416,17 @@ pub fn hit(tree: *const Tree, reader: Reader, order: []const Index, point: platf
         const element = tree.elementOf(order[i]);
         if (element.id == 0) continue;
         const names_itself = box.node_kind == .text and box.node.id != 0 and tree.contents.count() != 0 and reader.parent(box.node).id != element.id;
-        // (Of an element that is there nothing more is to be said.)
-        const is_there = has(out.items, element);
-        if (is_there and !names_itself) continue;
+        // (Of the element whose box is right above nothing more is to be said.)
+        if (by_box == null and !names_itself and isAt(out.items, out.items.len, element)) continue;
         if (isCutOff(tree, &corners, order[i], at_origins[order[i]], seen)) continue;
         if (clipped(tree, &corners, at_origins, moved, order[i], points)) continue;
         if (isClippedOut(tree, &paths, at_origins, moved, order[i], points, frame.scroll)) continue;
         // In one space the nearest is the topmost.
         var at = out.items.len;
         if (by_box) |all| while (at > 0 and all[order[i]].isAbove(&places.items[at - 1])) : (at -= 1) {};
-        for ([_]?platform.LayoutNode{ if (names_itself) box.node else null, if (is_there) null else element }) |named| {
+        for ([_]?platform.LayoutNode{ if (names_itself) box.node else null, element }) |named| {
             const node = named orelse continue;
+            if (isAt(out.items, at, node) or isAt(out.items, at + 1, node)) continue;
             if (by_box) |all| try places.insert(allocator, at, all[order[i]]);
             try out.insert(allocator, at, node);
             at += 1;
@@ -429,11 +434,11 @@ pub fn hit(tree: *const Tree, reader: Reader, order: []const Index, point: platf
     }
     if (tree.root != box_tree.none) {
         const root = tree.elementOf(tree.root);
-        if (!has(out.items, root)) try out.append(allocator, root);
+        if (!isAt(out.items, out.items.len, root)) try out.append(allocator, root);
     }
 }
 
-fn has(list: []const platform.LayoutNode, node: platform.LayoutNode) bool {
-    for (list) |n| if (n.id == node.id) return true;
-    return false;
+/// Whether `node` is the last one of the first `count` in `list`.
+fn isAt(list: []const platform.LayoutNode, count: usize, node: platform.LayoutNode) bool {
+    return count != 0 and count <= list.len and list[count - 1].id == node.id;
 }

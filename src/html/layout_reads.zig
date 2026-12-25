@@ -770,7 +770,7 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
             const found = dom.layout_source.nodeOf(document, id) orelse continue;
             const is_text = if (dom.instance_bridge.getNodeBase(found)) |base| base.node_type == dom.NodeBase.TEXT_NODE else false;
             const node = if (is_text) text_target.of(found) orelse continue else found;
-            if (std.mem.indexOfScalar(*runtime.Instance, out.items, node) != null) continue;
+            if (out.items.len != 0 and out.items[out.items.len - 1] == node) continue;
             if (isDrawn(node)) continue;
             if (targets == .pointer and count != nodes.len and inert.isInert(node)) continue;
             const is_hit = try drawnAt(node, x, y, targets, allocator, &out);
