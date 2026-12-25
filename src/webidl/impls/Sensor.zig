@@ -1,12 +1,12 @@
 //! Implementation for Sensor interface
+//!
+//! https://w3c.github.io/sensors/#the-sensor-interface
 
 const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
-const enums = @import("enums");
-const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
+const sensors = @import("html").sensors;
 const Sensor = interfaces.Sensor;
 
 pub const State = Sensor.State;
@@ -15,46 +15,40 @@ pub const ImplError = error{
     NotImplemented,
 };
 
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
+pub const InternalState = sensors.Slots;
 
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
+pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime Made: type, _: anytype) !void {
+    sensors.Own.createFor(Made, instance).* = .{};
 }
 
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
+pub fn deinitOwn(instance: *runtime.Instance) void {
+    sensors.Own.remove(instance);
 }
 
-/// Getter for activated
+/// spec: 7.1.4: "If this.[[state]] is "activated", return true. Otherwise, return false", and no sensor is one that is connected (html.sensors).
 pub fn get_activated(instance: *runtime.Instance) anyerror!bool {
     _ = instance;
-    return error.NotImplemented;
+    return false;
 }
 
-/// Getter for hasReading
+/// spec: 7.1.5 and 8.13: a sensor that is not activated has no reading.
 pub fn get_hasReading(instance: *runtime.Instance) anyerror!bool {
     _ = instance;
-    return error.NotImplemented;
+    return false;
 }
 
-/// Getter for timestamp
+/// spec: 7.1.6: "If unsafeTimestamp is null, return null", as it is of a sensor that is not activated (8.13).
 pub fn get_timestamp(instance: *runtime.Instance) anyerror!?typedefs.DOMHighResTimeStamp {
     _ = instance;
     return null;
+}
+
+pub fn call_start(instance: *runtime.Instance) anyerror!void {
+    return sensors.start(instance);
+}
+
+pub fn call_stop(instance: *runtime.Instance) anyerror!void {
+    return sensors.stop(instance);
 }
 
 /// Getter for onreading
@@ -93,17 +87,5 @@ pub fn set_onactivate(instance: *runtime.Instance, value: typedefs.EventHandler)
 pub fn set_onerror(instance: *runtime.Instance, value: typedefs.EventHandler) anyerror!void {
     _ = instance;
     _ = value;
-    return error.NotImplemented;
-}
-
-/// Operation: stop
-pub fn call_stop(instance: *runtime.Instance) anyerror!void {
-    _ = instance;
-    return error.NotImplemented;
-}
-
-/// Operation: start
-pub fn call_start(instance: *runtime.Instance) anyerror!void {
-    _ = instance;
     return error.NotImplemented;
 }

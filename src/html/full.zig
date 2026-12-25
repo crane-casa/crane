@@ -294,7 +294,10 @@ pub const worklet_host = @import("worklet_host.zig");
 /// The Web Locks API's lock managers (a BrowserScope supplement) and the hook
 /// LockManager makes Lock objects through.
 pub const web_locks = @import("web_locks/root.zig");
+/// Web NFC's messages and records.
 pub const web_nfc = @import("web_nfc.zig");
+/// The Generic Sensor API's sensors, on a platform that has none.
+pub const sensors = @import("sensors.zig");
 
 /// HTML 6.4 user activation.
 pub const user_activation = @import("user_activation.zig");
