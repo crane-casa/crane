@@ -1,11 +1,10 @@
 //! Hit testing (CSSOM View 5 "elements from point"): the boxes at a point,
 //! topmost first - reverse painting order (CSS 2 Appendix E, CSS Position 3
 //! 2.2): each stacking context paints its own box, then its negative z-index
-//! layers, then its flow (`Flow`), then its positioned
-//! descendants with z-index auto or 0 in tree order, then its positive
-//! layers; a positioned box paints its whole subtree at its layer. A box
-//! with visibility other than visible or pointer-events: none is not hit
-//! (its descendants still may be), but for an svg element; a point outside an ancestor scroll
+//! layers, then its flow (`Flow`), then its positioned descendants with z-index
+//! auto or 0 in tree order, then its positive layers. A box with visibility
+//! other than visible or pointer-events: none is not hit (its descendants still
+//! may be), but for an svg element; a point outside an ancestor scroll
 //! container's padding box does not hit what that container clips. A hit
 //! on text or a pseudo-element's box answers its element; the root element
 //! answers any point in the viewport no box covers (Blink's hit test ends
@@ -80,15 +79,41 @@ fn findTops(tree: *const Tree, index: Index, top_layer: []const platform.LayoutN
     while (it.next()) |child| try findTops(tree, child, top_layer, arena, tops);
 }
 
-const Layer = struct { z: i32, order: usize, box: Index };
+const Layer = struct {
+    z: i32,
+    order: usize,
+    box: Index,
+    /// Of a box that is positioned and is no stacking context (`isContext`): what is
+    /// in it, itself first, but for its own layers, which are the context's around
+    /// it.
+    own: ?[]const Index = null,
+
+    fn appendTo(self: *const Layer, tree: *const Tree, arena: Allocator, out: *std.ArrayList(Index)) Allocator.Error!void {
+        if (self.own) |own| return out.appendSlice(arena, own);
+        return stackingContext(tree, arena, self.box, out);
+    }
+};
+
+/// Whether `box`, which has a layer, has those of what is in it too: with a
+/// `z-index`, or fixed, or sticky, or holding what is in it (CSS 2 9.9.1, CSS
+/// Position 3 2.2, CSS Contain 2 3.3). For one that is positioned and no more "any
+/// positioned descendants and descendants which actually create a new stacking
+/// context should be considered part of the parent stacking context" (Appendix E.2,
+/// step 8): a menu is above what comes after the box that it hangs in.
+fn isContext(box: *const Box) bool {
+    return switch (box.style.position) {
+        .static, .fixed, .sticky => true,
+        .relative, .absolute => !box.style.z_index_auto or box.holdsFixed(),
+    };
+}
 
 /// What is in the flow of a stacking context, in the order that it is painted in
 /// (CSS 2 Appendix E.2): the boxes of the blocks (step 4), the floats (5) and what
 /// stands on the lines (7). So a float is above the block whose lines it is beside,
 /// and a text above the box of the block after it. A float and an atomic inline are
 /// painted "as if it created a new stacking context", all that is in one at its
-/// place, but for the positioned boxes, which are among those of the context
-/// around it.
+/// place (`inOnePlace`), but for the positioned boxes, which are among those of the
+/// context around it.
 const Flow = struct {
     blocks: std.ArrayList(Index) = .empty,
     floats: std.ArrayList(Index) = .empty,
@@ -110,9 +135,20 @@ fn stackingContext(tree: *const Tree, arena: Allocator, root: Index, out: *std.A
         }
     }.lessThan);
     try out.append(arena, root);
-    for (layers.items) |layer| if (layer.z < 0) try stackingContext(tree, arena, layer.box, out);
+    for (layers.items) |*layer| if (layer.z < 0) try layer.appendTo(tree, arena, out);
     try flow.appendTo(arena, out);
-    for (layers.items) |layer| if (layer.z >= 0) try stackingContext(tree, arena, layer.box, out);
+    for (layers.items) |*layer| if (layer.z >= 0) try layer.appendTo(tree, arena, out);
+}
+
+/// The boxes of box `index`'s flow as if it were a stacking context, itself
+/// first; those in it that have a layer go to `layers`.
+fn inOnePlace(tree: *const Tree, arena: Allocator, index: Index, layers: *std.ArrayList(Layer)) Allocator.Error![]const Index {
+    var own: Flow = .{};
+    try own.blocks.append(arena, index);
+    try collectIn(tree, arena, index, &own, layers);
+    var out: std.ArrayList(Index) = .empty;
+    try own.appendTo(arena, &out);
+    return out.items;
 }
 
 fn collect(tree: *const Tree, arena: Allocator, index: Index, flow: *Flow, layers: *std.ArrayList(Layer)) Allocator.Error!void {
@@ -125,16 +161,15 @@ fn collect(tree: *const Tree, arena: Allocator, index: Index, flow: *Flow, layer
     // (CSS Contain 2 3.3, 3.4).
     if (box.holdsPositioned()) {
         const at_0 = box.style.z_index_auto or box.style.position == .static;
-        try layers.append(arena, .{ .z = if (at_0) 0 else box.style.z_index, .order = layers.items.len, .box = index });
+        const place = layers.items.len;
+        try layers.append(arena, .{ .z = if (at_0) 0 else box.style.z_index, .order = place, .box = index });
+        if (isContext(box)) return;
+        const own = try inOnePlace(tree, arena, index, layers);
+        layers.items[place].own = own;
         return;
     }
     const floats = box.out_of_flow == .float_left or box.out_of_flow == .float_right;
-    if (floats or box.kind == .atomic_inline) {
-        var own: Flow = .{};
-        try own.blocks.append(arena, index);
-        try collectIn(tree, arena, index, &own, layers);
-        return own.appendTo(arena, if (floats) &flow.floats else &flow.lines);
-    }
+    if (floats or box.kind == .atomic_inline) return (if (floats) &flow.floats else &flow.lines).appendSlice(arena, try inOnePlace(tree, arena, index, layers));
     // An inline box is around the blocks in it too, and under them.
     const on_lines = box.isInlineLevel() and !box.flags.block_line;
     try (if (on_lines) &flow.lines else &flow.blocks).append(arena, index);

@@ -198,7 +198,20 @@ test "a point hits what is painted last: the boxes of the blocks, the floats ove
     under.z_index_auto = false;
     under.z_index = -1;
     const negative = try f.tree.element(layer, "b", under);
+    // One that is positioned and no more is no context: what has a `z-index` in it is above the positioned box after it.
+    var hangs = sized(test_tree.block(), 100, 10);
+    hangs.position = .relative;
+    const around = try f.tree.element(body, "div", hangs);
+    var hanging = sized(test_tree.block(), 50, 40);
+    hanging.position = .absolute;
+    hanging.z_index_auto = false;
+    hanging.z_index = 1;
+    const hung = try f.tree.element(around, "ul", hanging);
+    hangs.height = LayoutLength.fixed(60);
+    const after = try f.tree.element(body, "div", hangs);
     f.start();
+    try testing.expectEqual(@as(?u64, hung), try f.hit(5, 95));
+    try testing.expectEqual(@as(?u64, after), try f.hit(75, 95));
     try testing.expectEqual(@as(?u64, in_float), try f.hit(75, 5));
     try testing.expectEqual(@as(?u64, on_line), try f.hit(60, 5));
     try testing.expectEqual(@as(?u64, beside), try f.hit(150, 5));
