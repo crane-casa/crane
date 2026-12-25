@@ -7,6 +7,7 @@
 //!   answers are those of Chrome 160 and Firefox 162.
 const std = @import("std");
 const helpers = @import("edges_node_holders_helpers.zig");
+const give_up = @import("give_up");
 
 const a = std.testing.allocator;
 
@@ -41,7 +42,8 @@ fn everyWay(comptime kind: []const u8, comptime shadow: bool) !void {
     defer page.close();
     try page.run("{ " ++ setup ++ " }");
     try page.run("globalThis.out = null; wrong('" ++ kind ++ "', " ++ (if (shadow) "true" else "false") ++ ").then((w) => { globalThis.out = w; }, (e) => { globalThis.out = 'threw ' + e; });");
-    for (0..2000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the last of the ways for a rule to go")) {
         const done = try page.evaluate("String(out !== null)");
         defer a.free(done);
         if (std.mem.eql(u8, done, "true")) break;
