@@ -1204,6 +1204,10 @@ pub const Tree = struct {
     /// - other content: the pseudo-element ignored (uninteresting), a nodeless
     ///   StaticText for its text and one for each counter (LayoutCounter), a
     ///   quote wrapped in an ignored anonymous object (LayoutQuote);
+    /// - nothing but white space in a box of its own, which is how sheets clear
+    ///   floats, has no text: no line has it (CSS Text 3, 4.1.2; GitHub #1520).
+    ///   On a line it is what parts two words. (Chrome 160 tells two spaces for
+    ///   one in an inline-block, and in a block in an inline box);
     /// - a list item's ::marker is a ListMarker named by its text, the text
     ///   itself ignored (presentational); a summary's, or one of a list item
     ///   whose list has another role (ShouldIgnoreListItem), is ignored
@@ -1243,6 +1247,11 @@ pub const Tree = struct {
             .ignored = true,
             .reasons = try self.arena.dupe(IgnoredReason, &.{.{ .reason = .uninteresting }}),
         });
+        const display = computed.display();
+        const on_a_line = display.box == .contents or display.box == .normal and display.outer == .inline_ and display.inner == .flow;
+        if (!on_a_line) for (content.items) |item| {
+            if (item.kind != .text or std.mem.trim(u8, item.text, spaces).len != 0) break;
+        } else return;
         var ordinal: u32 = 0;
         var text: std.ArrayListUnmanaged(u8) = .empty;
         const texts = if (generated_text.isCounted(value)) try self.names.countedTexts(element) else null;
@@ -3149,7 +3158,11 @@ fn previousInFlow(tree: *Tree, n: *Instance) ?*Instance {
 fn outOfFlow(element: *Instance) bool {
     const computed_hold = (style.computedStyle(element, null) catch return false) orelse return false;
     defer computed_hold.release();
-    const computed = computed_hold.style;
+    return isOutOfFlow(computed_hold.style);
+}
+
+/// It floats, or is placed by its containing block.
+fn isOutOfFlow(computed: *const css.computed_style.ComputedStyle) bool {
     const position = computed.keyword(.position);
     if (position == .absolute or position == .fixed) return true;
     return computed.keyword(.float) != .none;
@@ -3271,6 +3284,14 @@ fn hiddenInCanvas(element: *Instance) !bool {
     return !try rendered(element);
 }
 
+/// Whether a child with the computed style `computed` leaves a block the lines that
+/// it has: it is on one of them, or it floats or is placed beside them. A block among
+/// its children puts the others into boxes of their own.
+fn leavesLines(computed: *const css.computed_style.ComputedStyle) bool {
+    const display = computed.display();
+    return display.box == .contents or display.box == .normal and display.outer == .inline_ or isOutOfFlow(computed);
+}
+
 /// A block flow whose children are inline-level (LayoutBlockFlow
 /// ChildrenInline() with a first child). What it skips has no box.
 fn parentsInlineChildren(element: *Instance) !bool {
@@ -3295,7 +3316,9 @@ fn parentsInlineChildren(element: *Instance) !bool {
         const n = a11y.instance(current) orelse continue;
         if (current.node_type == NodeBase.ELEMENT_NODE) {
             if (!(hasBox(n) catch false) and !isDisplayContentsElement(n)) continue;
-            if (!isInlineLevel(n)) return false;
+            const child_hold = (try style.computedStyle(n, null)) orelse return false;
+            defer child_hold.release();
+            if (!leavesLines(child_hold.style)) return false;
             any = true;
         } else if (current.node_type == NodeBase.TEXT_NODE) {
             var value = interfaces.CharacterData.get_data(n) catch continue;
@@ -3303,9 +3326,14 @@ fn parentsInlineChildren(element: *Instance) !bool {
             if (std.mem.trim(u8, value.asSlice(), spaces).len > 0) any = true;
         }
     }
-    // Generated ::before/::after content is an inline child too.
+    // A ::before and an ::after are children too, and what clears floats is a block among them (GitHub #1520).
     const pseudos = style.generatedPseudos(element);
-    if (pseudos.before or pseudos.after) any = true;
+    inline for (.{ "before", "after" }) |name| if (@field(pseudos, name)) {
+        const pseudo_hold = (try style.computedStyle(element, name)) orelse return false;
+        defer pseudo_hold.release();
+        if (!leavesLines(pseudo_hold.style)) return false;
+        any = true;
+    };
     return any;
 }
 
