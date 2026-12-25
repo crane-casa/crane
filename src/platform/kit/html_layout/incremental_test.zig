@@ -9,6 +9,7 @@ const std = @import("std");
 const platform = @import("platform");
 const root = @import("root.zig");
 const test_tree = @import("test_tree.zig");
+const test_grid = @import("test_grid.zig");
 const verify = @import("verify.zig");
 
 const testing = std.testing;
@@ -2833,6 +2834,8 @@ const Fuzz = struct {
     pseudos: std.ArrayList(u64) = .empty,
     /// Version 20: what was taken out, to be put back.
     out: std.ArrayList(u64) = .empty,
+    /// Version 29: the grids that the styles have.
+    grids: std.heap.ArenaAllocator = .init(testing.allocator),
     body: u64,
     /// The generator's version: a seed that once differed replays under the
     /// version it was found with (1: no pseudo-elements, no quirks, the
@@ -2877,7 +2880,8 @@ const Fuzz = struct {
     /// whose items have factors, bases, orders and alignments; 27: and the least or
     /// the largest size of some is what is in them, and the height of some a part of
     /// another's; 28: and positioned boxes are aligned in their containing blocks, in
-    /// grids too).
+    /// grids too; 29: and half of those that were flex containers are grids, which say
+    /// something of their tracks, and some of the boxes say where they are to be in one).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -2905,6 +2909,7 @@ const Fuzz = struct {
         self.texts.deinit(testing.allocator);
         self.pseudos.deinit(testing.allocator);
         self.out.deinit(testing.allocator);
+        self.grids.deinit();
     }
 
     /// Whether the version has details elements and contents that are skipped.
@@ -3142,9 +3147,12 @@ const Fuzz = struct {
             s.display.list_item = false;
             if (r.boolean()) s.align_items = self.alignment();
         }
-        if (s.position != .absolute and s.position != .fixed) return s;
-        if (r.uintLessThan(u8, 4) != 0) s.justify_self = self.alignment();
-        if (r.uintLessThan(u8, 4) != 0) s.align_self = self.alignment();
+        if (s.position == .absolute or s.position == .fixed) {
+            if (r.uintLessThan(u8, 4) != 0) s.justify_self = self.alignment();
+            if (r.uintLessThan(u8, 4) != 0) s.align_self = self.alignment();
+        }
+        if (self.version < 29) return s;
+        self.asGrid(&s) catch @panic("a grid of the fuzz is none");
         return s;
     }
 
@@ -3159,6 +3167,31 @@ const Fuzz = struct {
         for (out.own[12..15]) |*step| step.* = @floatFromInt(@as(i32, @intCast(r.uintLessThan(u32, 90))) - 30);
         if (r.uintLessThan(u8, 5) == 0) out.contents[2 * 4 + 3] = -1.0 / 200.0;
         return out;
+    }
+
+    /// Half of the flex containers are grids, and a third of all boxes have a place in one.
+    fn asGrid(self: *Fuzz, s: *LayoutStyle) !void {
+        const r = self.rand;
+        const allocator = self.grids.allocator();
+        const tracks = [_][]const u8{
+            "20px 1fr",             "auto auto",   "min-content max-content auto", "repeat(auto-fill, minmax(30px, 1fr))", "fit-content(40px) 2fr minmax(10px, auto)",
+            "[a] 30% [b] auto [c]", "1fr 1fr 1fr", "repeat(auto-fit, 50px)",       "50px",                                 "minmax(0px, 1fr) minmax(auto, 60px)",
+        };
+        const implicit = [_][]const u8{ "auto", "20px", "1fr", "min-content 30px", "minmax(20px, auto)", "10%" };
+        const lines = [_][]const u8{ "1", "2", "3 / 5", "span 2", "-1", "span 3 / 2", "a", "b / c", "auto / span 2", "2 / span a" };
+        if (s.display.inner == .flex and s.display.box == .normal and r.boolean()) {
+            s.display.inner = .grid;
+            if (r.uintLessThan(u8, 5) != 0) _ = try test_grid.declare(allocator, s, "grid-template-columns", tracks[r.uintLessThan(usize, tracks.len)]);
+            if (r.boolean()) _ = try test_grid.declare(allocator, s, "grid-template-rows", tracks[r.uintLessThan(usize, tracks.len)]);
+            if (r.uintLessThan(u8, 3) == 0) _ = try test_grid.declare(allocator, s, "grid-auto-rows", implicit[r.uintLessThan(usize, implicit.len)]);
+            if (r.uintLessThan(u8, 3) == 0) _ = try test_grid.declare(allocator, s, "grid-auto-columns", implicit[r.uintLessThan(usize, implicit.len)]);
+            if (r.uintLessThan(u8, 4) == 0) _ = try test_grid.declare(allocator, s, "grid-auto-flow", if (r.boolean()) "column" else "dense");
+            if (r.uintLessThan(u8, 6) == 0) _ = try test_grid.declare(allocator, s, "grid-template-areas", "'a a b' 'c . b'");
+            if (r.uintLessThan(u8, 3) == 0) s.justify_items = self.alignment();
+        }
+        if (r.uintLessThan(u8, 4) == 0) s.justify_self = self.alignment();
+        if (r.uintLessThan(u8, 3) == 0) _ = try test_grid.declare(allocator, s, "grid-column", lines[r.uintLessThan(usize, lines.len)]);
+        if (r.uintLessThan(u8, 3) == 0) _ = try test_grid.declare(allocator, s, "grid-row", lines[r.uintLessThan(usize, lines.len)]);
     }
 
     /// Sizes that the contents of a box say, and one that is a part of what the box is in.
@@ -4370,6 +4403,11 @@ test "fuzz (version 27): the same, with sizes that are held by what is in the bo
 test "fuzz (version 28): positioned boxes that are aligned between their insets or where they were met, in blocks, on lines, in flex and in grid containers: every one is where the whole layout has it (GitHub #1325)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1325);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 28, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
+}
+
+test "fuzz (version 29): grids among them, their tracks of every kind, their items placed by lines, names, spans or not at all: every box is where the whole layout has it (GitHub #512)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x3512);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 29, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
 test "fuzz (version 26), of few changes: what a container keeps of its items is old once something in one of them is another one (GitHub #512)" {
