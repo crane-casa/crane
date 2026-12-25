@@ -983,7 +983,7 @@ fn insideAt(element: *Instance, x: f64, y: f64) ?*Instance {
     if (form_associated.isSelect(element)) return null;
     const document = nodeDocument(element) orelse return null;
     const centre = pointer_point.centreOf(element) orelse return null;
-    const at = centre.plus(.{ .x = x, .y = y }).minus(pointer_point.viewportOrigin(document));
+    const at = pointer_point.fromPage(document, centre.plus(.{ .x = x, .y = y }));
     const hit = pointer_point.elementAt(document, at) orelse return null;
     var above: ?*Instance = hit;
     while (above) |one| {

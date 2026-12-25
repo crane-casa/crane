@@ -700,7 +700,7 @@ fn turnWheel(ctx: DispatchContext, action: *const Action) ?Failure {
     if (target.at.point()) |on_page| {
         const document = (interfaces.Node.get_ownerDocument(hit) catch null) orelse return noSuchWindow();
         const window = (interfaces.Document.get_defaultView(document) catch null) orelse return noSuchWindow();
-        const point = on_page.minus(html.pointer_point.viewportOrigin(document));
+        const point = html.pointer_point.fromPage(document, on_page);
         // Steps 5 and 6.
         const width: f64 = @floatFromInt(interfaces.Window.get_innerWidth(window) catch 0);
         const height: f64 = @floatFromInt(interfaces.Window.get_innerHeight(window) catch 0);
