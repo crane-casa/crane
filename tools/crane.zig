@@ -794,7 +794,7 @@ noinline fn smokeMergedChecks(values: [4]u8) u8 {
 /// function of its own: the frames of an interpreted call inside another have
 /// one return address, and a trace with several of them would look like one
 /// that stands still.
-const smoke_crash_page = "data:text/html,<script>console.log('the panic is in what hears this')</script>";
+pub const smoke_crash_page = "data:text/html,<script>console.log('the panic is in what hears this')</script>";
 
 /// `--smoke-crash=script` (GitHub #1102): a panic below a page's script. The
 /// script calls the console, and what hears the console panics, so the trace
