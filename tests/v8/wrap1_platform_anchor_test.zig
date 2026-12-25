@@ -142,9 +142,9 @@ const Page = struct {
         protocol.requestGarbageCollection(self.agent);
     }
 
-    /// V8's used heap bytes after full collections.
+    /// V8's used heap bytes once all that nobody holds is gone.
     fn heapUsed(self: Page) usize {
-        self.fullGC();
+        self.collectAll();
         const entered = self.enter();
         defer self.leave(entered);
         var used: usize = 0;
@@ -152,10 +152,10 @@ const Page = struct {
         return used;
     }
 
-    /// The bytes of the objects on the agent's C++ heap after full collections (exact there: lesson
+    /// The bytes of the objects on the agent's C++ heap once all that nobody holds is gone (exact there: lesson
     /// testing-cppgc-used-bytes-cannot-show-an-explicit-free-between-collections.md).
     fn cppHeapUsed(self: Page) usize {
-        self.fullGC();
+        self.collectAll();
         const entered = self.enter();
         defer self.leave(entered);
         return ffi.v8_Isolate_CppHeapUsedBytes(self.isolate());
