@@ -137,8 +137,15 @@ pub const Ahead = struct {
         return self.taker == null and self.document == document and self.document_generation == runtime.SlabAllocator.generationOf(document);
     }
 
+    /// Whether what is parsed is `response`, decoded with `encoding`: a script is never made from the parse of another one's text.
+    pub fn isOf(self: *const Ahead, response: []const u8, encoding: Encoding) bool {
+        const kept = self.entry.response orelse return false;
+        const body = kept.body orelse return false;
+        return self.encoding == encoding and std.mem.eql(u8, body.getBytes(), response);
+    }
+
     /// The fetch of a script element of `document` has begun: `taker` has the parse of the response that it took from the document's preloaded resources, if there
-    /// is one, whether it has ended or not.
+    /// is one, whether it has ended or not. (It asks `isOf` when it has its response.)
     pub fn giveTo(document: *runtime.Instance, taker: Taker) void {
         for (in(document.ctx)) |self| if (self.isFree(document) and !isPreloaded(document, self.entry)) {
             // Its text is with the fetch in a moment.

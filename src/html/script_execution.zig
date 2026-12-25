@@ -3666,7 +3666,7 @@ fn fetchDone(context: *anyopaque, outcome: fetch.algorithms.FetchError!fetch.alg
             if (responseEncoding(self.allocator, &response.header_list, self.encoding)) |encoding| {
                 self.body = script_encodings.decode(self.allocator, bytes, encoding) catch null;
                 // It was parsed by the attributes that the speculative parser read.
-                if (self.ahead) |ahead| if (ahead.encoding != encoding) ahead.drop();
+                if (self.ahead) |ahead| if (!ahead.isOf(bytes, encoding)) ahead.drop();
             } else |_| {}
             // Step 5.5: muted errors for a CORS-cross-origin response.
             self.muted = response.response_type == .@"opaque" or response.response_type == .opaqueredirect;
