@@ -423,6 +423,25 @@ test "of an ELF program what was private and comes out for the whole link has no
     try testing.expectError(error.NotAnObject, taken.add(arena, cut[0 .. cut.len - 1]));
 }
 
+test "of an ELF program what its source hides and a library calls by its name is the library's to call" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    // A kernel of the JPEG decoder's (kit/image_codecs/jpeg_kernels.zig), which the program has and C code of a library names.
+    var taken: Taken = .{};
+    try taken.add(arena, try archiveOf(arena, &.{
+        try elfWith(arena, &.{ .{ .name = "crane_jpeg_colors", .section = elf.SHN_UNDEF }, .{ .name = "jpeg_colors", .section = elf.SHN_UNDEF } }, false),
+        try elfWith(arena, &.{.{ .name = "jpeg_colors" }}, false),
+    }));
+    const seen = try taken.exposedBy(arena, try elfWith(arena, &.{
+        .{ .name = "crane_jpeg_colors", .visibility = .HIDDEN },
+        // The library has this one itself: the program's is not for it.
+        .{ .name = "jpeg_colors", .visibility = .HIDDEN },
+    }, false));
+    try testing.expectEqual(1, seen.len);
+    try testing.expectEqualStrings("jpeg_colors", seen[0]);
+}
+
 test "what is no library, or one cut short, is refused" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
