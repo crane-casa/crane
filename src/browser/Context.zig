@@ -2643,7 +2643,8 @@ test "a browser started without a snapshot builds its realm afresh and runs a pa
         \\  }, 0);
         \\</script>
     , .{ .base_url = "https://example.test/page.html" });
-    try browser.runEventLoop(500);
+    // Until the loop has nothing left to do; the limit only gives up.
+    _ = try browser.runEventLoopUntilIdle(60_000);
     // The parser, a timer and an animation frame ran in the page's realm.
     const result = try ctx.evaluateScriptToString("globalThis.result", allocator);
     defer allocator.free(result);
