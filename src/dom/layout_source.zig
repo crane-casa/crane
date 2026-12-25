@@ -2332,6 +2332,10 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         .match_parent => .match_parent,
         else => .start,
     };
+    out.aligns_blocks = switch (computed.keyword(.text_align)) {
+        ._webkit_left, ._webkit_right, ._webkit_center => true,
+        else => false,
+    };
     out.white_space_collapse = switch (computed.keyword(.white_space_collapse)) {
         .preserve => .preserve,
         .preserve_breaks => .preserve_breaks,

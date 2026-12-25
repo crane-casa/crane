@@ -3403,6 +3403,10 @@ const Fuzz = struct {
             if (r.uintLessThan(u8, each) == 0) size.* = .{ .kind = .stretch };
         }
         if (r.uintLessThan(u8, 3) == 0) s.align_content = self.alignment();
+        // (A table's rounds are drawn after these.)
+        if (self.version != 30 or r.uintLessThan(u8, 5) != 0) return;
+        s.aligns_blocks = true;
+        s.text_align = ([_]LayoutStyle.TextAlign{ .left, .right, .center })[r.uintLessThan(usize, 3)];
     }
 
     /// Some transform, of a box and of what is in it.
@@ -4772,7 +4776,7 @@ test "fuzz (version 26), of few changes: what a container keeps of its items is 
     for (0..60) |_| try fuzzRoundWith(prng.random().int(u64), 26, .{ .changes = 1 });
 }
 
-test "fuzz (version 30): boxes that fill what they are in, and blocks whose contents stand in their middle or at their end: every one is where the whole layout has it (GitHub #1395, #1390)" {
+test "fuzz (version 30): boxes that fill what they are in, blocks whose contents stand in their middle or at their end, and boxes that align the blocks in them: every one is where the whole layout has it (GitHub #1395, #1390, #1489)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1395);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 30, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
 }

@@ -2184,6 +2184,9 @@ pub const LayoutStyle = extern struct {
     word_spacing: f64 = 0,
     text_indent: LayoutLength = LayoutLength.fixed(0),
     text_align: TextAlign = .start,
+    /// `text_align`, which is left, center or right then, is of the blocks in the box too (HTML 15.2 "align descendants": `<center>`, and `align` on
+    /// a `<div>`, a row or a cell; the browsers' `-webkit-center` and its like): one in the flow with no automatic margin stands so in the room beside it.
+    aligns_blocks: bool = false,
     text_transform: TextTransform = .none,
     white_space_collapse: WhiteSpaceCollapse = .collapse,
     text_wrap_mode: TextWrapMode = .wrap,

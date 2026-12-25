@@ -577,6 +577,19 @@ pub const FloatContext = struct {
 
 const counts_floats = builtin.mode == .debug;
 
+/// How much of `free`, the room beside `box` that neither of its margins takes, is to its left, where the box that it is in aligns it (LayoutStyle.aligns_blocks; HTML
+/// 15.2 "align descendants": "those ... that are over-constrained and that have one of those two margins with a used value forced to a greater value").
+fn alignedBeside(tree: *const Tree, box: *const Box, free: f64) ?f64 {
+    if (free <= 0 or box.parent == box_tree.none) return null;
+    const around = tree.get(box.parent).style;
+    if (!around.aligns_blocks) return null;
+    return switch (around.text_align) {
+        .center => free / 2,
+        .right => free,
+        else => 0,
+    };
+}
+
 /// The direction of `box`'s containing block (its parent box's, past the inline
 /// boxes it is in; the root's is ltr).
 fn containerDirection(tree: *const Tree, box: *const Box) LayoutStyle.Direction {
@@ -1105,6 +1118,9 @@ pub const Midway = struct {
             } else if (margins[left] == null) {
                 box.margin[left] = rest - box.margin[right];
             } else if (margins[right] == null) {
+                box.margin[right] = rest - box.margin[left];
+            } else if (alignedBeside(tree, box, rest - box.margin[left] - box.margin[right])) |before| {
+                box.margin[left] += before;
                 box.margin[right] = rest - box.margin[left];
             } else if (containerDirection(tree, box) == .rtl) {
                 // Over-constrained: the containing block's direction says which
