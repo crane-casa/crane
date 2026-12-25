@@ -8,6 +8,8 @@ const testing = std.testing;
 const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
 const Tab = @import("cmds1_tabs.zig").Tab;
+const held_requests = @import("cmds1_held.zig");
+const Header = held_requests.Header;
 const eql = std.ascii.eqlIgnoreCase;
 
 const cors = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: *\r\n";
@@ -20,75 +22,8 @@ const pages = [_]events.Page{
 /// The client hints, which every request of a page has.
 const agent = "sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform";
 
-const Header = struct { name: []const u8, value: []const u8 };
-
-/// A tab at `/p` over the site, whose client holds what goes to `/echo` and `/moved`.
-const Client = struct {
-    fx: events.Fixture = .{},
-    tab: Tab = undefined,
-    /// The other origin of the site.
-    other: []const u8 = "",
-    /// The log's length as the last request began.
-    from: usize = 0,
-
-    fn start(self: *Client) !void {
-        try self.fx.start(.{}, &pages);
-        errdefer self.fx.stop();
-        self.tab = .first(&self.fx);
-        self.other = try self.tab.format("http://localhost:{d}", .{self.fx.site.listener.port()});
-        _ = try self.tab.ok("Network.enable", .{});
-        try self.tab.go("/p");
-        try self.hold();
-    }
-
-    fn hold(self: *Client) !void {
-        _ = try self.tab.ok("Fetch.enable", .{ .patterns = @as([]const struct { urlPattern: []const u8 }, &.{ .{ .urlPattern = "*/echo" }, .{ .urlPattern = "*/moved" } }) });
-    }
-
-    fn stop(self: *Client) void {
-        self.fx.stop();
-    }
-
-    /// The next request that is held.
-    fn held(self: *Client) !Held {
-        const at = try self.fx.rec.awaitEvent("Fetch.requestPaused", self.tab.session, self.from, &.{});
-        self.from = at + 1;
-        const paused = cdp.at(self.fx.rec.at(at), "params").?;
-        return .{ .tab = self.tab, .id = cdp.stringAt(paused, "requestId").?, .headers = cdp.at(paused, "request.headers").? };
-    }
-
-    /// What `expression`, a request's answer, comes to when nobody holds the request.
-    fn plain(self: *Client, expression: []const u8) ![]const u8 {
-        _ = try self.tab.ok("Fetch.disable", .{});
-        const head = try self.tab.says(expression);
-        try self.hold();
-        return head;
-    }
-};
-
-/// A request that waits for its client.
-const Held = struct {
-    tab: Tab,
-    id: []const u8,
-    headers: std.json.Value,
-
-    /// The headers that the client was told, but `without`, and then `more`.
-    fn told(self: Held, without: []const []const u8, more: []const Header) ![]const Header {
-        const arena = self.tab.fx.arena_state.allocator();
-        var list: std.ArrayList(Header) = .empty;
-        var it = self.headers.object.iterator();
-        next: while (it.next()) |header| {
-            for (without) |name| if (eql(name, header.key_ptr.*)) continue :next;
-            try list.append(arena, .{ .name = header.key_ptr.*, .value = header.value_ptr.string });
-        }
-        try list.appendSlice(arena, more);
-        return list.items;
-    }
-
-    fn letGo(self: Held, headers: ?[]const Header) !void {
-        _ = try self.tab.ok("Fetch.continueRequest", .{ .requestId = self.id, .headers = headers });
-    }
-};
+/// A tab over the site, whose client holds what goes to `/echo` and `/moved`.
+const client: held_requests.Client = .{ .pages = &pages, .holds = &.{ .{ .urlPattern = "*/echo" }, .{ .urlPattern = "*/moved" } } };
 
 /// The names of a told list, in small letters, one after the other.
 fn names(arena: std.mem.Allocator, headers: std.json.Value) ![]const u8 {
@@ -127,10 +62,10 @@ fn fetchOf(tab: Tab, url: []const u8, options: []const u8) ![]const u8 {
 }
 
 test "a client is told a request's user agent and referrer, and of one that it holds the cookies and the origin too" {
-    var c: Client = .{};
+    var c = client;
     try c.start();
     defer c.stop();
-    const arena = c.fx.arena_state.allocator();
+    const arena = c.arena();
     const form = "document.body.innerHTML = '<form method=post action=/echo><input name=q value=1></form>'; document.forms[0].submit()";
     const cases = [_]struct { []const u8, []const u8, []const u8, []const u8 }{
         // Its script, whether it goes to the other origin; what the client is told as it begins, and as it is held.
@@ -176,10 +111,10 @@ fn joinedNames(arena: std.mem.Allocator, text: []const u8) ![]const u8 {
 }
 
 test "a request that its client lets go with the headers it was told and one more has the network's too" {
-    var c: Client = .{};
+    var c = client;
     try c.start();
     defer c.stop();
-    const arena = c.fx.arena_state.allocator();
+    const arena = c.arena();
     const more = [_]Header{.{ .name = "x-mine", .value = "1" }};
     const cases = [_][]const u8{
         try fetchOf(c.tab, "/echo", ""),
@@ -193,8 +128,7 @@ test "a request that its client lets go with the headers it was told and one mor
     for (cases) |expression| {
         errdefer std.debug.print("{s}\n", .{expression});
         const plain = try c.plain(expression);
-        c.from = c.fx.rec.log.items.len;
-        const asked = try c.tab.begin(expression);
+        const asked = try c.begin(expression);
         const held = try c.held();
         try held.letGo(try held.told(&.{}, &more));
         try testing.expectEqualStrings(try lines(arena, plain, "", &.{"x-mine: 1"}), try lines(arena, try c.tab.end(asked), "", &.{}));
@@ -214,18 +148,17 @@ test "a request that its client lets go with the headers it was told and one mor
 }
 
 test "a header that the client was told and leaves out is not sent; one that the network adds is" {
-    var c: Client = .{};
+    var c = client;
     try c.start();
     defer c.stop();
-    const arena = c.fx.arena_state.allocator();
+    const arena = c.arena();
     // Those of the page's own request; its cookies, its referrer and its user agent are the network's to add.
     const theirs = "accept content-type origin " ++ agent;
     for ([_][]const u8{ "/echo", try c.tab.format("{s}/echo", .{c.other}) }) |url| {
         const expression = try fetchOf(c.tab, url, "method: 'POST', body: 'x'");
         const plain = try c.plain(expression);
         for ([_][]const Header{ &.{}, &.{.{ .name = "x-mine", .value = "1" }} }) |headers| {
-            c.from = c.fx.rec.log.items.len;
-            const asked = try c.tab.begin(expression);
+            const asked = try c.begin(expression);
             try (try c.held()).letGo(headers);
             const more: []const []const u8 = if (headers.len > 0) &.{"x-mine: 1"} else &.{};
             try testing.expectEqualStrings(try lines(arena, plain, theirs, more), try lines(arena, try c.tab.end(asked), "", &.{}));
@@ -234,10 +167,10 @@ test "a header that the client was told and leaves out is not sent; one that the
 }
 
 test "a header that the client gives is sent in place of the network's own" {
-    var c: Client = .{};
+    var c = client;
     try c.start();
     defer c.stop();
-    const arena = c.fx.arena_state.allocator();
+    const arena = c.arena();
     const expression = try fetchOf(c.tab, "/echo", "method: 'POST', body: 'x'");
     const cases = [_]struct { Header, []const u8 }{
         .{ .{ .name = "Cookie", .value = "mine=1" }, "mine=1" },
@@ -254,8 +187,7 @@ test "a header that the client gives is sent in place of the network's own" {
     };
     for (cases) |case| {
         errdefer std.debug.print("{s}\n", .{case[0].name});
-        c.from = c.fx.rec.log.items.len;
-        const asked = try c.tab.begin(expression);
+        const asked = try c.begin(expression);
         const held = try c.held();
         try held.letGo(try held.told(&.{case[0].name}, &.{case[0]}));
         const head = try c.tab.end(asked);
@@ -266,10 +198,10 @@ test "a header that the client gives is sent in place of the network's own" {
 }
 
 test "a client may not say how the message is sent" {
-    var c: Client = .{};
+    var c = client;
     try c.start();
     defer c.stop();
-    const asked = try c.tab.begin(try fetchOf(c.tab, "/echo", "method: 'POST', body: 'x'"));
+    const asked = try c.begin(try fetchOf(c.tab, "/echo", "method: 'POST', body: 'x'"));
     const held = try c.held();
     for ([_][]const u8{ "Host", "Content-Length", "Connection", "transfer-encoding", "TE", "Upgrade", "Keep-Alive", "Trailer", "Proxy-Mine", "Set-Cookie" }) |name| {
         errdefer std.debug.print("{s}\n", .{name});
@@ -282,22 +214,20 @@ test "a client may not say how the message is sent" {
 }
 
 test "the cookies of a held request are those that the browser has as it goes on, and its headers are no redirect's" {
-    var c: Client = .{};
+    var c = client;
     try c.start();
     defer c.stop();
     const Cookie = struct { name: []const u8, value: []const u8, url: []const u8 };
     const expression = try fetchOf(c.tab, "/echo", "");
     for ([_][]const u8{ "told", "changed" }, 0..) |value, i| {
-        c.from = c.fx.rec.log.items.len;
-        const asked = try c.tab.begin(expression);
+        const asked = try c.begin(expression);
         const held = try c.held();
         _ = try Tab.browser(&c.fx).ok("Storage.setCookies", .{ .cookies = @as([]const Cookie, &.{.{ .name = "a", .value = value, .url = c.fx.origin }}) });
         // Playwright leaves the cookies that it was told out of its list; a client without headers says nothing of them.
         try held.letGo(if (i == 0) try held.told(&.{"Cookie"}, &.{}) else null);
         try testing.expectEqualStrings(try c.tab.format("a={s}", .{value}), events.header(try c.tab.end(asked), "cookie") orelse return error.NoCookie);
     }
-    c.from = c.fx.rec.log.items.len;
-    const asked = try c.tab.begin(try fetchOf(c.tab, "/moved", ""));
+    const asked = try c.begin(try fetchOf(c.tab, "/moved", ""));
     const first = try c.held();
     try first.letGo(try first.told(&.{"Cookie"}, &.{ .{ .name = "Cookie", .value = "mine=1" }, .{ .name = "x-mine", .value = "1" } }));
     try (try c.held()).letGo(null);

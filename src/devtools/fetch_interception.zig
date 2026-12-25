@@ -48,6 +48,7 @@ const dispatch = @import("dispatch.zig");
 const host_bridge = @import("host_bridge.zig");
 const browser_side = @import("browser_side.zig");
 const fetch_observer = @import("fetch_observer.zig");
+const events = @import("network_events.zig");
 const PageSession = @import("page_session.zig").PageSession;
 const fetch_domain = @import("domains/fetch.zig");
 const worker_relay = @import("worker_relay.zig");
@@ -1276,16 +1277,9 @@ pub const PausedNames = struct {
 /// Fetch.requestPaused's params (request stage: `answer` null; response
 /// stage: its status, text and headers, or its error), in `arena`.
 pub fn pausedParams(arena: Allocator, request: *const InternalRequest, network_request: *const fetch.network.NetworkRequest, answer: ?observer.NetworkAnswer, names: PausedNames) Allocator.Error!F.requestPaused.Params {
-    var n_request = try fetch_observer.requestOf(arena, request, 0);
-    // What a holder before this one changed (chained sessions) is the
-    // request this one sees.
-    const sent_url = network_request.url;
-    const hash = std.mem.indexOfScalar(u8, sent_url, '#');
-    n_request.url = if (hash) |at| sent_url[0..at] else sent_url;
-    n_request.method = network_request.method;
     var params: F.requestPaused.Params = .{
         .requestId = names.request_id,
-        .request = n_request,
+        .request = try events.heldRequestOf(arena, request, network_request),
         .frameId = names.frame_id,
         .resourceType = names.resource_type,
         .networkId = names.network_id,

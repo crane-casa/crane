@@ -253,13 +253,35 @@ pub fn postBytesOf(request: *const InternalRequest) ?[]const u8 {
     };
 }
 
-/// The Network.Request of `request`, its strings in `arena`. Its post data
-/// as Blink's BuildObjectForResourceRequest gives it: hasPostData for any
-/// body, postData (UTF-8, Latin-1 fallback) and postDataEntries for a body
-/// of bytes no longer than `max_post_data` (0: any).
+/// The Network.Request of `request` as its fetch begins, its strings in
+/// `arena`: its headers are those that it has by then
+/// (fetch/algorithms/told_headers.zig `asItBegins`).
 pub fn requestOf(arena: Allocator, request: *const InternalRequest, max_post_data: u64) !N.Request {
     var headers: std.json.ObjectMap = .empty;
-    for (request.header_list.entries.items) |h| try putHeader(arena, &headers, h.name, h.value);
+    for (try fetch.algorithms.told_headers.asItBegins(arena, request)) |h| try putHeader(arena, &headers, h.name, h.value);
+    return describedWith(arena, request, headers, max_post_data);
+}
+
+/// The Network.Request of `request` while a client holds it, before
+/// `waiting` goes to the network, and what a holder before this one changed
+/// (chained sessions) is of the request that this one sees: its headers are
+/// those that the client may change (told_headers.zig `isTold`), by name.
+pub fn heldRequestOf(arena: Allocator, request: *const InternalRequest, waiting: *const fetch.network.NetworkRequest) !N.Request {
+    var headers: std.json.ObjectMap = .empty;
+    for (waiting.headers) |h| if (fetch.algorithms.told_headers.isTold(request, h.name)) try putHeader(arena, &headers, h.name, h.value);
+    sortHeaders(&headers);
+    var result = try describedWith(arena, request, headers, 0);
+    const hash = std.mem.indexOfScalar(u8, waiting.url, '#');
+    result.url = if (hash) |at| waiting.url[0..at] else waiting.url;
+    result.method = waiting.method;
+    return result;
+}
+
+/// The Network.Request of `request`, told with `headers`. Its post data as
+/// Blink's BuildObjectForResourceRequest gives it: hasPostData for any body,
+/// postData (UTF-8, Latin-1 fallback) and postDataEntries for a body of bytes
+/// no longer than `max_post_data` (0: any).
+fn describedWith(arena: Allocator, request: *const InternalRequest, headers: std.json.ObjectMap, max_post_data: u64) !N.Request {
     const url = request.currentUrl();
     const hash = std.mem.indexOfScalar(u8, url, '#');
     var result: N.Request = .{

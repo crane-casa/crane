@@ -175,7 +175,8 @@ pub const Decision = union(enum) {
 pub const Overrides = struct {
     url: ?[]const u8 = null,
     method: ?[]const u8 = null,
-    /// Replaces the request's headers whole.
+    /// In place of the headers that the holder was told; what the network adds
+    /// to every request comes after them (algorithms/told_headers.zig).
     headers: ?[]const NetworkRequest.Header = null,
     body: ?[]const u8 = null,
 };

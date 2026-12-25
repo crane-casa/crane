@@ -37,6 +37,8 @@ const BodyPipe = @import("../internal/body_pipe.zig").BodyPipe;
 const Body = @import("../internal/body.zig").Body;
 const main_fetch = @import("main_fetch.zig");
 const http_fetch = @import("http_fetch.zig");
+const told_headers = @import("told_headers.zig");
+const cookies = @import("cookies.zig");
 const orb = @import("orb.zig");
 const scheme_fetch = @import("scheme_fetch.zig");
 const service_worker_fetch = @import("../internal/service_worker_fetch.zig");
@@ -645,87 +647,85 @@ pub const FetchJob = struct {
         return if (self.network_request) |*r| r else null;
     }
 
-    /// Change the waiting network request as its observer asked
+    /// The waiting network request goes on as its observer asked
     /// (Fetch.continueRequest's url, method, headers, postData): what the
-    /// network is sent, not what the page sees. The new strings are the
-    /// request's own (`owned_values`, freed with it).
+    /// network is sent, not what the page sees. Its headers are the client's
+    /// and the network's (told_headers.zig `continued`), its cookies those that
+    /// the jar has now - a held request may have waited for long - unless a
+    /// client gave some. The new strings are the request's own
+    /// (`owned_values`, freed with it). Out of memory, it is as it was.
     pub fn overrideNetworkRequest(self: *FetchJob, overrides: network.observer.Overrides) Allocator.Error!void {
         const request = &(self.network_request orelse return);
         const allocator = self.allocator;
         var owned: std.ArrayList([]const u8) = .empty;
         defer owned.deinit(allocator);
         errdefer for (owned.items) |v| allocator.free(v);
-        if (overrides.url) |url| {
-            const copy = try allocator.dupe(u8, url);
-            try owned.append(allocator, copy);
-            request.url = copy;
-        }
-        if (overrides.method) |method| {
-            const copy = try allocator.dupe(u8, method);
-            try owned.append(allocator, copy);
-            request.method = copy;
-        }
-        if (overrides.body) |body| {
-            const copy = try allocator.dupe(u8, body);
-            try owned.append(allocator, copy);
-            request.body = copy;
-        }
-        var new_headers: ?[]NetworkRequest.Header = null;
-        if (overrides.headers) |headers| {
-            const list = try allocator.alloc(NetworkRequest.Header, headers.len);
-            errdefer allocator.free(list);
-            for (headers, 0..) |h, i| {
-                const name = try allocator.dupe(u8, h.name);
-                try owned.append(allocator, name);
-                const value = try allocator.dupe(u8, h.value);
-                try owned.append(allocator, value);
-                list[i] = .{ .name = name, .value = value };
+        const url = if (overrides.url) |given| try ownedCopy(allocator, &owned, given) else request.url;
+        const method = if (overrides.method) |given| try ownedCopy(allocator, &owned, given) else request.method;
+        const body = if (overrides.body) |given| try ownedCopy(allocator, &owned, given) else request.body;
+
+        var headers: std.ArrayList(NetworkRequest.Header) = .empty;
+        defer headers.deinit(allocator);
+        var cookie_given = request.cookie_given;
+        if (overrides.headers) |given| {
+            const copies = try allocator.alloc(NetworkRequest.Header, given.len);
+            defer allocator.free(copies);
+            cookie_given = false;
+            for (given, copies) |header, *copy| {
+                copy.* = .{ .name = try ownedCopy(allocator, &owned, header.name), .value = try ownedCopy(allocator, &owned, header.value) };
+                if (std.ascii.eqlIgnoreCase(header.name, "Cookie")) cookie_given = true;
             }
-            new_headers = list;
+            headers = try told_headers.continued(allocator, self.request, request.headers, copies);
+        } else try headers.appendSlice(allocator, request.headers);
+        if (!cookie_given and !self.network_request_is_preflight) {
+            const cookies_now = if (http_fetch.httpNetworkFetchUsesCookies(self.request)) cookies.requestCookieHeaderTo(allocator, self.request, url) catch return error.OutOfMemory else null;
+            if (cookies_now) |value| {
+                try takeOwned(allocator, &owned, value);
+                try told_headers.set(allocator, &headers, .{ .name = "Cookie", .value = value });
+            } else told_headers.remove(&headers, "Cookie");
         }
-        errdefer if (new_headers) |list| allocator.free(list);
-        // A new body, or a new header list: Content-Length is measured again
-        // from the body that is sent - HTTP-network-or-cache fetch steps
-        // 8.5-8.9 on the request as the network gets it. Chrome computes it
-        // where it sends the request (net/http/http_network_transaction.cc
-        // BuildRequestHeaders: the upload data stream's size), after DevTools
-        // changed the request: a fetch POST of 'abc' continued with postData
-        // "hello world" reached the server with `Content-Length: 11`, and
-        // requestWillBeSentExtraInfo said 11 (lane netnav2 probe,
-        // 2026-11-28, Chrome 157.0.8103.51). A request with no body keeps
-        // what step 8.7 gave it.
-        if (request.body) |sent| if (overrides.body != null or overrides.headers != null) {
-            const base = new_headers orelse request.headers;
-            var kept: usize = 0;
-            for (base) |h| {
-                if (!std.ascii.eqlIgnoreCase(h.name, "Content-Length")) kept += 1;
-            }
-            const list = try allocator.alloc(NetworkRequest.Header, kept + 1);
-            errdefer allocator.free(list);
-            const value = try std.fmt.allocPrint(allocator, "{d}", .{sent.len});
-            errdefer allocator.free(value);
-            try owned.append(allocator, value);
-            var i: usize = 0;
-            for (base) |h| {
-                if (std.ascii.eqlIgnoreCase(h.name, "Content-Length")) continue;
-                list[i] = h;
-                i += 1;
-            }
-            list[i] = .{ .name = "Content-Length", .value = value };
-            if (new_headers) |old| allocator.free(old);
-            new_headers = list;
-        };
+        // Another body: Content-Length is measured again from the one that is
+        // sent - HTTP-network-or-cache fetch steps 8.5-8.9 on the request as
+        // the network gets it. Chrome computes it where it sends the request
+        // (net/http/http_network_transaction.cc BuildRequestHeaders: the upload
+        // data stream's size), after DevTools changed the request: a fetch
+        // POST of 'abc' continued with postData "hello world" reached the
+        // server with `Content-Length: 11`, and requestWillBeSentExtraInfo
+        // said 11 (lane netnav2 probe, 2026-11-28, Chrome 157.0.8103.51).
+        if (overrides.body) |sent| {
+            const length = try std.fmt.allocPrint(allocator, "{d}", .{sent.len});
+            try takeOwned(allocator, &owned, length);
+            try told_headers.set(allocator, &headers, .{ .name = "Content-Length", .value = length });
+        }
+
         // Every new string joins the request's owned values.
         const values = try allocator.alloc([]const u8, request.owned_values.len + owned.items.len);
+        errdefer allocator.free(values);
         @memcpy(values[0..request.owned_values.len], request.owned_values);
         @memcpy(values[request.owned_values.len..], owned.items);
-        allocator.free(request.owned_values);
-        request.owned_values = values;
+        const list = try headers.toOwnedSlice(allocator);
         owned.clearRetainingCapacity();
-        if (new_headers) |list| {
-            allocator.free(request.headers);
-            request.headers = list;
-        }
+        allocator.free(request.owned_values);
+        allocator.free(request.headers);
+        request.owned_values = values;
+        request.headers = list;
+        request.url = url;
+        request.method = method;
+        request.body = body;
+        request.cookie_given = cookie_given;
+    }
+
+    /// A copy of `text` that `owned` holds.
+    fn ownedCopy(allocator: Allocator, owned: *std.ArrayList([]const u8), text: []const u8) Allocator.Error![]const u8 {
+        const copy = try allocator.dupe(u8, text);
+        try takeOwned(allocator, owned, copy);
+        return copy;
+    }
+
+    /// `owned` holds `text` from now on; out of memory, `text` is freed.
+    fn takeOwned(allocator: Allocator, owned: *std.ArrayList([]const u8), text: []const u8) Allocator.Error!void {
+        errdefer allocator.free(text);
+        try owned.append(allocator, text);
     }
 
     /// The fetch's observer, if any: its agent's own (a worker's DevTools
