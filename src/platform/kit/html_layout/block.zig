@@ -2352,7 +2352,11 @@ noinline fn heightOf(ctx: *const Context, index: Index, passes: bool) ?f64 {
             const above, const below = marginsDown(tree, inside[count], margins);
             break :fill @max(0, room - above - below - frame.height);
         } else null;
-        var own = style_mod.contentSize(style, style.height, height, frame.extra) orelse fill orelse return null;
+        var own = style_mod.contentSize(style, style.height, height, frame.extra) orelse fill orelse {
+            // Nobody knows how high it is. What is in it may have a height of its own all the same.
+            height = null;
+            continue;
+        };
         if (style.max_height.kind == .stretch) own = @min(own, fill orelse own);
         if (style.min_height.kind == .stretch) own = @max(own, fill orelse 0);
         height = style_mod.clamp(style, own, style.min_height, style.max_height, height, frame.extra);
