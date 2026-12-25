@@ -483,6 +483,88 @@ pub const Storage = struct {
         }
     }
 
+    /// Clear Site Data 4.2.5 step 6 for `storage_key`, serialized: each of its
+    /// caches is deleted, as delete() deletes one - the Cache objects of a
+    /// page that has it open go on with what they had. On the Browser's
+    /// storage sequence where it has one, ahead of whatever a page asks for
+    /// next; else here. Any thread.
+    pub fn clear(self: *Storage, browser: *platform.BrowserPlatform, storage_key: []const u8) void {
+        const sequence = self.sequence orelse return self.clearNow(browser, storage_key);
+        const allocator = self.allocator;
+        const job = allocator.create(ClearJob) catch return self.clearNow(browser, storage_key);
+        const key = allocator.dupe(u8, storage_key) catch {
+            allocator.destroy(job);
+            return self.clearNow(browser, storage_key);
+        };
+        job.* = .{ .storage = self, .browser = browser, .storage_key = key };
+        sequence.post(&job.job);
+    }
+
+    /// `clear`, on the storage sequence.
+    const ClearJob = struct {
+        job: storage_mod.sequence.Job = .{ .run = run, .drop = drop },
+        storage: *Storage,
+        browser: *platform.BrowserPlatform,
+        /// OWNED.
+        storage_key: []u8,
+
+        fn run(job: *storage_mod.sequence.Job) void {
+            const self: *ClearJob = @fieldParentPtr("job", job);
+            self.storage.clearNow(self.browser, self.storage_key);
+            drop(job);
+        }
+
+        fn drop(job: *storage_mod.sequence.Job) void {
+            const self: *ClearJob = @fieldParentPtr("job", job);
+            const allocator = self.storage.allocator;
+            allocator.free(self.storage_key);
+            allocator.destroy(self);
+        }
+    };
+
+    fn clearNow(self: *Storage, browser: *platform.BrowserPlatform, storage_key: []const u8) void {
+        self.deleteCaches(browser, storage_key) catch |err| {
+            std.log.scoped(.service_worker).err("a storage key's caches could not be cleared ({s})", .{@errorName(err)});
+        };
+    }
+
+    fn deleteCaches(self: *Storage, browser: *platform.BrowserPlatform, storage_key: []const u8) Error!void {
+        self.lock();
+        defer self.unlock();
+        // Nothing was ever kept: no store is made for that.
+        const existing = platform.openStore(browser, platform.Str.from(store_name), .{ .create = false }) catch |err| switch (err) {
+            error.NotFound => return,
+            else => return storeError(err),
+        };
+        platform.closeStore(existing);
+        var txn = try Txn.begin(browser, .write, self.allocator);
+        errdefer txn.abort();
+        const prefix = try namePrefix(self.allocator, storage_key);
+        defer self.allocator.free(prefix);
+        var found: std.ArrayListUnmanaged(FoundName) = .empty;
+        defer {
+            for (found.items) |name| self.allocator.free(name.key);
+            found.deinit(self.allocator);
+        }
+        {
+            var cursor = try txn.prefixCursor(prefix);
+            defer cursor.close();
+            while (try cursor.next(self.allocator)) |kv| {
+                defer self.allocator.free(kv.value_owned);
+                errdefer self.allocator.free(kv.key_owned);
+                if (kv.value.len < 8) return error.StoreFailed;
+                try found.append(self.allocator, .{ .key = kv.key_owned, .cache = std.mem.readInt(u64, kv.value[0..8], .big) });
+            }
+        }
+        try self.doomed.ensureUnusedCapacity(self.allocator, found.items.len);
+        for (found.items) |name| {
+            try txn.delete(name.key);
+            if (self.isHeld(name.cache)) try txn.put(&doomedKey(name.cache), "") else try deleteEntries(&txn, name.cache);
+        }
+        try txn.commit();
+        for (found.items) |name| if (self.isHeld(name.cache)) self.doomed.appendAssumeCapacity(name.cache);
+    }
+
     /// The Browser has a profile directory: its Cache Storage operations run
     /// on `sequence` from now on, and the first of them purges what earlier
     /// Browsers on the profile left (`purgeEarlierBrowsers`). The Browser's

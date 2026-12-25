@@ -1438,6 +1438,7 @@ pub fn get_cookie(instance: *runtime.Instance) anyerror!runtime.USVString {
         // Lax or Default one). Chrome: net/cookies/cookie_util.cc
         // ComputeSameSiteContextForScriptGet (GH #464).
         .same_site = if (target.same_site) .strict_or_less else .none,
+        .partition_key = target.partition,
         // A Profile's jar: the copies in this Browser's cache of its heap,
         // lock-free here (GH #413).
         .memory = @import("dom").browser_state.profileMemoryOf(instance.ctx),
@@ -1456,6 +1457,10 @@ const CookieTarget = struct {
     url: []const u8,
     parts: @import("cookiestore").RequestUrl,
     same_site: bool,
+    /// Its partition (CHIPS 2.2: "the site (...) of the top-document of the
+    /// document associated with the non-HTTP API"), with `url`'s lifetime:
+    /// the window has the site.
+    partition: ?@import("cookiestore").PartitionKey,
     allocator: std.mem.Allocator,
 
     fn deinit(self: *CookieTarget) void {
@@ -1499,7 +1504,7 @@ fn cookieTarget(document: *runtime.Instance) !?CookieTarget {
         return null;
     };
     const same_site = try siteForCookiesIsSameSite(window);
-    return .{ .jar = jar, .url = url, .parts = parts, .same_site = same_site, .allocator = allocator };
+    return .{ .jar = jar, .url = url, .parts = parts, .same_site = same_site, .partition = try @import("dom").global_settings.cookiePartitionOf(window), .allocator = allocator };
 }
 
 /// RFC 6265bis 5.2.1, as its "non-HTTP" API steps use it (5.7 step 18.1,
@@ -2298,6 +2303,7 @@ pub fn set_cookie(instance: *runtime.Instance, value: runtime.USVString) anyerro
         // ComputeSameSiteContextForScriptSet, with Lax-by-default) - GH #464,
         // [ruling ck464-1].
         .same_site_strict_or_lax_allowed = target.same_site,
+        .partition = target.partition,
         // Its source scheme and port: the document's URL, as a script's
         // cookie records them (cookiestore.CookieSource `script`).
         .source = target.parts.source(.script),
@@ -4328,12 +4334,27 @@ pub fn call_queryCommandValue(instance: *runtime.Instance, commandId: runtime.DO
 /// Returns the caret position at the specified coordinates, or null.
 /// Without a layout engine, this always returns null.
 pub fn call_caretPositionFromPoint(instance: *runtime.Instance, x: f64, y: f64, options: webidl.Opt(dictionaries.CaretPositionFromPointOptions)) anyerror!?*runtime.Instance {
-    _ = instance;
-    _ = x;
-    _ = y;
-    _ = options;
-    // Without a layout engine, we cannot determine caret positions
-    return null;
+    const page_text = @import("html").page_text;
+    // Steps 1 to 4, and 5.1 and 5.2.
+    const found = page_text.caretAt(instance, x, y) orelse return null;
+    // Step 5.3: "While startNode is a node, startNode's root is a shadow root, and startNode's root is not a
+    // shadow-including inclusive ancestor of any of options["shadowRoots"]", the place is that of its host.
+    const known = if (options.was_passed) options.value.shadowRoots orelse &.{} else &.{};
+    const seen = page_text.seenFrom(found, known);
+    // Step 5.4.
+    return try interfaces.CaretPosition.initWith(instance.ctx.allocator, instance.ctx, .{ .caret_node = seen.node, .caret_offset = seen.offset });
+}
+
+/// Operation: caretRangeFromPoint (specs/supplementary/caret-range-from-point.idl): a collapsed Range where
+/// caretPositionFromPoint() finds the caret, and in a text entry widget before its first child.
+pub fn call_caretRangeFromPoint(instance: *runtime.Instance, x: webidl.Opt(i32), y: webidl.Opt(i32)) anyerror!?*runtime.Instance {
+    const page_text = @import("html").page_text;
+    const found = page_text.caretAt(instance, @floatFromInt(if (x.was_passed) x.value else 0), @floatFromInt(if (y.was_passed) y.value else 0)) orelse return null;
+    const seen = page_text.seenFrom(found, &.{});
+    const range = try call_createRange(instance);
+    const offset = if (@import("html").user_input.isTextControl(seen.node)) 0 else seen.offset;
+    try interfaces.Range.call_setStart(range, seen.node, offset);
+    return range;
 }
 
 /// CSS View Transitions 1 §6.1.1 (Level 2's argument:

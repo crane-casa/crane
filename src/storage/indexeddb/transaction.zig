@@ -302,6 +302,7 @@ pub const IDBTransaction = struct {
         if (self.backing_txn) |txn| return txn;
         const store = try self.db.backingStore();
         const txn = store.begin() catch |err| return backing_store.idbError(err);
+        if (self.db.backing) |durable| txn.revoked = &durable.revoked;
         self.backing_txn = txn;
         return txn;
     }
@@ -676,7 +677,7 @@ pub const IDBTransaction = struct {
             break :blk null;
         };
         if (written) |err| {
-            try self.abortForError(err);
+            try self.abortForError(self.writeError(err));
             return .done;
         }
         self.completeCommit();
@@ -697,8 +698,15 @@ pub const IDBTransaction = struct {
         const job = self.pending_commit.?;
         self.pending_commit = null;
         job.wait();
-        job.take() catch |err| return self.abortForError(backing_store.idbError(err));
+        job.take() catch |err| return self.abortForError(self.writeError(backing_store.idbError(err)));
         self.completeCommit();
+    }
+
+    /// Why the changes were not written: the store's `err`, or that the
+    /// database was cleared (`IDBDatabase.revoked`), which closes its
+    /// connections by force and so aborts what they run (ED 5.2 step 2).
+    fn writeError(self: *const Self, err: IDBError) IDBError {
+        return if (self.db.isRevoked()) IDBError.AbortError else err;
     }
 
     /// IDB 5.4 steps 4-5, the changes written: the transaction is finished,
@@ -707,7 +715,8 @@ pub const IDBTransaction = struct {
         self.dropBacking();
         if (self.mode == .versionchange) if (self.db.server_database) |database| {
             database.server.lock();
-            database.persisted = true;
+            // (A database that was cleared since is not that one any more.)
+            if (!self.db.isRevoked()) database.persisted = true;
             database.server.unlock();
         };
 
@@ -784,6 +793,16 @@ pub const IDBTransaction = struct {
         }
         // Rolled back: only now may another agent see the database.
         self.finishServerRecord(null);
+    }
+
+    /// ED 5.2 "close a database connection" step 2, with the forced flag:
+    /// abort, and wake the transaction's owner to tell the page. A commit that
+    /// is being written on the storage sequence has its answer from there,
+    /// written before the database went or refused after it.
+    pub fn abortByForce(self: *Self) void {
+        if (self.state == .finished or self.pending_commit != null) return;
+        self.abortForError(IDBError.AbortError) catch {};
+        if (self.wake_hook) |hook| hook.call(hook.context);
     }
 
     fn restoreSnapshot(self: *Self, snapshot: IDBDatabase.Schema) void {
@@ -937,7 +956,7 @@ const TestSink = struct {
         return .{ .thread = std.Thread.getCurrentId(), .sink = self, .ops = &ops };
     }
 
-    const ops: server_mod.SinkOps = .{ .post = post, .release = release };
+    const ops: server_mod.SinkOps = .{ .post = post, .retain = release, .release = release };
 
     fn post(sink: *anyopaque, task: server_mod.Task) bool {
         const self: *TestSink = @ptrCast(@alignCast(sink));

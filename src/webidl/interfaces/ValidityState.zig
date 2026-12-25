@@ -183,75 +183,78 @@ pub const ValidityState = struct {
     }
 
     pub fn get_valueMissing(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_valueMissing) @compileError("ValidityStateImpl declares no get_valueMissing: ValidityState.valueMissing is not implemented");
-        return try ValidityStateImpl.get_valueMissing(instance);
+        return if (comptime @hasDecl(ValidityStateImpl, "get_valueMissing")) try ValidityStateImpl.get_valueMissing(instance) else try @import("dom").direct_getter.value(bool, instance, direct_valueMissing);
     }
 
     pub fn get_typeMismatch(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_typeMismatch) @compileError("ValidityStateImpl declares no get_typeMismatch: ValidityState.typeMismatch is not implemented");
-        return try ValidityStateImpl.get_typeMismatch(instance);
+        return if (comptime @hasDecl(ValidityStateImpl, "get_typeMismatch")) try ValidityStateImpl.get_typeMismatch(instance) else try @import("dom").direct_getter.value(bool, instance, direct_typeMismatch);
     }
 
     pub fn get_patternMismatch(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_patternMismatch) @compileError("ValidityStateImpl declares no get_patternMismatch: ValidityState.patternMismatch is not implemented");
-        return try ValidityStateImpl.get_patternMismatch(instance);
+        return if (comptime @hasDecl(ValidityStateImpl, "get_patternMismatch")) try ValidityStateImpl.get_patternMismatch(instance) else try @import("dom").direct_getter.value(bool, instance, direct_patternMismatch);
     }
 
     pub fn get_tooLong(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_tooLong) @compileError("ValidityStateImpl declares no get_tooLong: ValidityState.tooLong is not implemented");
-        return try ValidityStateImpl.get_tooLong(instance);
+        return if (comptime @hasDecl(ValidityStateImpl, "get_tooLong")) try ValidityStateImpl.get_tooLong(instance) else try @import("dom").direct_getter.value(bool, instance, direct_tooLong);
     }
 
     pub fn get_tooShort(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_tooShort) @compileError("ValidityStateImpl declares no get_tooShort: ValidityState.tooShort is not implemented");
-        return try ValidityStateImpl.get_tooShort(instance);
+        return if (comptime @hasDecl(ValidityStateImpl, "get_tooShort")) try ValidityStateImpl.get_tooShort(instance) else try @import("dom").direct_getter.value(bool, instance, direct_tooShort);
     }
 
     pub fn get_rangeUnderflow(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_rangeUnderflow) @compileError("ValidityStateImpl declares no get_rangeUnderflow: ValidityState.rangeUnderflow is not implemented");
-        return try ValidityStateImpl.get_rangeUnderflow(instance);
+        return if (comptime @hasDecl(ValidityStateImpl, "get_rangeUnderflow")) try ValidityStateImpl.get_rangeUnderflow(instance) else try @import("dom").direct_getter.value(bool, instance, direct_rangeUnderflow);
     }
 
     pub fn get_rangeOverflow(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_rangeOverflow) @compileError("ValidityStateImpl declares no get_rangeOverflow: ValidityState.rangeOverflow is not implemented");
-        return try ValidityStateImpl.get_rangeOverflow(instance);
+        return if (comptime @hasDecl(ValidityStateImpl, "get_rangeOverflow")) try ValidityStateImpl.get_rangeOverflow(instance) else try @import("dom").direct_getter.value(bool, instance, direct_rangeOverflow);
     }
 
     pub fn get_stepMismatch(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_stepMismatch) @compileError("ValidityStateImpl declares no get_stepMismatch: ValidityState.stepMismatch is not implemented");
-        return try ValidityStateImpl.get_stepMismatch(instance);
+        return if (comptime @hasDecl(ValidityStateImpl, "get_stepMismatch")) try ValidityStateImpl.get_stepMismatch(instance) else try @import("dom").direct_getter.value(bool, instance, direct_stepMismatch);
     }
 
     pub fn get_badInput(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_badInput) @compileError("ValidityStateImpl declares no get_badInput: ValidityState.badInput is not implemented");
-        return try ValidityStateImpl.get_badInput(instance);
+        return if (comptime @hasDecl(ValidityStateImpl, "get_badInput")) try ValidityStateImpl.get_badInput(instance) else try @import("dom").direct_getter.value(bool, instance, direct_badInput);
     }
 
     pub fn get_customError(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_customError) @compileError("ValidityStateImpl declares no get_customError: ValidityState.customError is not implemented");
-        return try ValidityStateImpl.get_customError(instance);
+        return if (comptime @hasDecl(ValidityStateImpl, "get_customError")) try ValidityStateImpl.get_customError(instance) else try @import("dom").direct_getter.value(bool, instance, direct_customError);
     }
 
     pub fn get_valid(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_valid) @compileError("ValidityStateImpl declares no get_valid: ValidityState.valid is not implemented");
-        return try ValidityStateImpl.get_valid(instance);
+        return if (comptime @hasDecl(ValidityStateImpl, "get_valid")) try ValidityStateImpl.get_valid(instance) else try @import("dom").direct_getter.value(bool, instance, direct_valid);
     }
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_valueMissing = ValidityStateImpl.direct_valueMissing;
+    pub const direct_typeMismatch = ValidityStateImpl.direct_typeMismatch;
+    pub const direct_patternMismatch = ValidityStateImpl.direct_patternMismatch;
+    pub const direct_tooLong = ValidityStateImpl.direct_tooLong;
+    pub const direct_tooShort = ValidityStateImpl.direct_tooShort;
+    pub const direct_rangeUnderflow = ValidityStateImpl.direct_rangeUnderflow;
+    pub const direct_rangeOverflow = ValidityStateImpl.direct_rangeOverflow;
+    pub const direct_stepMismatch = ValidityStateImpl.direct_stepMismatch;
+    pub const direct_badInput = ValidityStateImpl.direct_badInput;
+    pub const direct_customError = ValidityStateImpl.direct_customError;
+    pub const direct_valid = ValidityStateImpl.direct_valid;
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_valueMissing = @hasDecl(ValidityStateImpl, "get_valueMissing"),
-        .get_typeMismatch = @hasDecl(ValidityStateImpl, "get_typeMismatch"),
-        .get_patternMismatch = @hasDecl(ValidityStateImpl, "get_patternMismatch"),
-        .get_tooLong = @hasDecl(ValidityStateImpl, "get_tooLong"),
-        .get_tooShort = @hasDecl(ValidityStateImpl, "get_tooShort"),
-        .get_rangeUnderflow = @hasDecl(ValidityStateImpl, "get_rangeUnderflow"),
-        .get_rangeOverflow = @hasDecl(ValidityStateImpl, "get_rangeOverflow"),
-        .get_stepMismatch = @hasDecl(ValidityStateImpl, "get_stepMismatch"),
-        .get_badInput = @hasDecl(ValidityStateImpl, "get_badInput"),
-        .get_customError = @hasDecl(ValidityStateImpl, "get_customError"),
-        .get_valid = @hasDecl(ValidityStateImpl, "get_valid"),
+        .get_valueMissing = true,
+        .get_typeMismatch = true,
+        .get_patternMismatch = true,
+        .get_tooLong = true,
+        .get_tooShort = true,
+        .get_rangeUnderflow = true,
+        .get_rangeOverflow = true,
+        .get_stepMismatch = true,
+        .get_badInput = true,
+        .get_customError = true,
+        .get_valid = true,
     };
 };

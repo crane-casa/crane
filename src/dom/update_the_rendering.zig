@@ -271,7 +271,8 @@ pub fn requestEventTimingDispatch(document: *runtime.Instance) void {
 // - 16.2.1, the style update, in a document that declares transitions or
 //   animations: a style that changed may start one.
 // - 16.2.5 and 19: Resize Observer gathers and Intersection Observer computes;
-//   19 also the lazy load observer: a box that moved, came or went.
+//   19 also the lazy load observer: a box that moved, came or went. The page
+//   under a mouse that stands still waits for the same (html/still_pointer.zig).
 // - 17, the focus fixup, which designates the viewport when the focused area
 //   "is no longer a focusable area": a `:focus { display: none }` rule,
 //   `disabled`, `hidden`, `inert`.
@@ -348,8 +349,8 @@ fn observed(document: *runtime.Instance) bool {
 
 /// Whether somebody hears of a change of `document`'s boxes at a rendering
 /// opportunity and nowhere else.
-fn boxesAreWaitedFor(document: *runtime.Instance) bool {
-    return frameViewportsHeard(document) or @import("lazy_load_observer.zig").hasTargets(document) or observed(document);
+pub fn boxesAreWaitedFor(document: *runtime.Instance) bool {
+    return frameViewportsHeard(document) or @import("lazy_load_observer.zig").hasTargets(document) or observed(document) or @import("html").still_pointer.isOver(document);
 }
 
 /// Whether something in a frame of `document`, or in a frame of one, hears of
@@ -531,6 +532,8 @@ pub fn styleAndLayout(document: *runtime.Instance, frame: Frame) void {
     @import("style/resource_loading.zig").updateRendering(document);
     // 3.
     animations.commitPendingAnimations(document);
+    // What was found of a drawing before the change that this frame is for (Crane's own: the browsers' layout keeps it and is told).
+    @import("svg_geometry.zig").Kept.sweep(document);
     // 4.
     @import("resize_observations.zig").run(document);
 }

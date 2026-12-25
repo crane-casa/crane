@@ -4,9 +4,10 @@
 //! request includes credentials (3.2 Fetch Integration; http_fetch.zig,
 //! after step 16's `Set-Cookie`).
 //!
-//! Fetch knows no storage. What is cleared is the request's Browser's: the
-//! request carries its Browser's network context (`InternalRequest.network`,
-//! as it carries the cookie jar), and the Browser gave its context a
+//! Fetch knows no storage but the cookie jar that the request carries, whose
+//! cookies of the site it takes out itself. The rest is the request's
+//! Browser's: the request carries its Browser's network context
+//! (`InternalRequest.network`), and the Browser gave its context a
 //! `Clearer` before any realm existed (src/browser/clear_site_data.zig) -
 //! Chromium's shape, where the network service hands the header to its
 //! NetworkContextClient (OnClearSiteData) and the browser's
@@ -23,7 +24,10 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const cookiestore = @import("cookiestore");
+const cookies = @import("cookies.zig");
 const HeaderList = @import("../internal/header_list.zig").HeaderList;
+const InternalRequest = @import("../internal/request.zig").InternalRequest;
 const mixed_content = @import("../mixed_content.zig");
 const origins = @import("../internal/origins.zig");
 
@@ -44,14 +48,26 @@ pub const Types = packed struct {
     }
 };
 
-/// What a Browser clears for an origin: 4.2 steps 4-6 for `origin` (a
-/// serialized tuple origin, BORROWED for the call) and `types` (never
-/// empty). Runs on the fetching thread, whichever of the Browser's threads
+/// Whose data a response clears: its origin's, as far as that was kept where the response was fetched. BORROWED for a call.
+pub const Site = struct {
+    /// The response URL's origin, serialized: a tuple origin.
+    origin: []const u8,
+    /// The partition of it: the site at the top of the page that fetched, and whether a frame of another site is around, or the origin is of
+    /// another itself. The browsers clear no other: a site cannot reach, from a frame in somebody's page, what its own pages keep, and so
+    /// leaves no mark that a third could read (Chromium ClearSiteDataHandler's storage_key_ and cookie_partition_key_; Gecko ClearSiteData::
+    /// ClearDataFromPrincipal, whose principal has the partition; WebKit processClearSiteDataHeader's ClientOrigin). Null below no site, an
+    /// opaque origin: nothing is kept there.
+    partition: ?cookiestore.PartitionKey,
+};
+
+/// What a Browser clears for a site: 4.2 steps 4-6 but the cookies, which the
+/// request's own jar has, for `types` (never empty). Runs on
+/// the fetching thread, whichever of the Browser's threads
 /// that is; it may only change shared state under that state's own lock and
 /// queue what a realm must see as a task of that realm.
 pub const Clearer = struct {
     context: *anyopaque,
-    clear: *const fn (context: *anyopaque, origin: []const u8, types: Types) void,
+    clear: *const fn (context: *anyopaque, site: Site, types: Types) void,
 };
 
 /// 4.1 "parse response's Clear-Site-Data header", over a response's header
@@ -102,10 +118,11 @@ pub fn parseHeader(headers: *const HeaderList) Types {
     return types;
 }
 
-/// 4.2 "clear site data for response", for a response whose URL is
-/// `response_url` and whose header list is `headers`: `clearer` (the
-/// request's Browser's) clears steps 4-6 for the response URL's origin.
-pub fn clearSiteDataForResponse(allocator: Allocator, clearer: Clearer, response_url: []const u8, headers: *const HeaderList) Allocator.Error!void {
+/// 4.2 "clear site data for response", for the response to `request` whose
+/// header list is `headers`: the request's jar and its Browser's `Clearer`
+/// clear steps 4-6 for the response URL's origin.
+pub fn clearSiteDataForResponse(allocator: Allocator, request: *const InternalRequest, headers: *const HeaderList) Allocator.Error!void {
+    const response_url = request.currentUrl();
     // 1. If response's url is not an a priori authenticated URL, then
     // break. (Chrome checks network::IsUrlPotentiallyTrustworthy, WebKit
     // shouldTreatAsPotentiallyTrustworthy: the same answer for every URL
@@ -121,6 +138,15 @@ pub fn clearSiteDataForResponse(allocator: Allocator, clearer: Clearer, response
     const origin = try origins.serializedOriginOf(allocator, response_url);
     defer allocator.free(origin);
     if (std.mem.eql(u8, origin, "null")) return;
-    // 4-6. Prepare, clear each type, reload: the Browser's.
-    clearer.clear(clearer.context, origin, types);
+    var partition = cookies.partitionOf(allocator, request) catch return error.OutOfMemory;
+    defer if (partition) |*own| own.deinit();
+    // A request that nobody's page made, a Browser's own, has no site above it but its origin's.
+    if (partition == null and request.network_partition_key == null)
+        partition = .{ .top_level_site = (cookiestore.siteOf(allocator, response_url) catch return error.OutOfMemory) orelse return, .allocator = allocator };
+    // 4-6. Prepare, clear each type, reload: the cookies and the passwords here, the rest the Browser's.
+    if (types.cookies) cookies.clearResponseCookies(allocator, request, partition) catch return error.OutOfMemory;
+    const network = request.network orelse return;
+    if (types.cookies) if (partition) |own| try network.auth_entries.removeSite(own.top_level_site, response_url);
+    const clearer = network.site_data orelse return;
+    clearer.clear(clearer.context, .{ .origin = origin, .partition = partition }, types);
 }

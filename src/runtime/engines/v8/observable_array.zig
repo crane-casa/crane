@@ -7,8 +7,8 @@
 //! with its steps numbered below. It is engine machinery, so it lives in the
 //! adapter; host code reaches it through the engine protocol's
 //! `createObservableArray`. The backing list is the handler's, as WebIDL's
-//! [[BackingList]] is: a V8 Array in a field of the handler, so the collector
-//! traces the values from the Proxy and none is a root
+//! [[BackingList]] is: its values are in fields of the handler, or in a V8 Array
+//! in one, so the collector traces them from the Proxy and none is a root
 //! (`ObservableArrayState`). The handler has its Proxy in a field too, so that
 //! one weak handle serves an array: V8 makes room for its handles in blocks
 //! and gives none back before the isolate ends (GitHub #1138).
@@ -49,20 +49,22 @@ const ConvertedValue = union(enum) {
     instance: *runtime.Instance,
 };
 
-/// The state of an ObservableArray exotic object, which its handler names in a
-/// field and its agent's registry keeps.
+/// The state of an ObservableArray exotic object, whose number its handler has in a
+/// field and which its agent's registry keeps under that (`Registry`).
 ///
 /// WebIDL's [[BackingList]] is a slot of the Proxy's handler (WebIDL 3.10
 /// "create an observable array exotic object", step 2): its values live
 /// exactly as long as the array. Two halves keep it here, and every change
 /// writes both, in the same step:
 ///
-/// - the handler's list: the values as JavaScript values, in a V8 Array in a
-///   field of the handler (v8_wrapper.cpp ObservableArrayField) - Proxy ->
-///   handler -> Array -> each value, edges the collector traces, never a root.
-///   For an ObservableArray<any> this IS the backing list; for an
-///   ObservableArray<I> it is what keeps each platform object's wrapper (and
-///   so the platform object) alive for as long as the array.
+/// - the handler's list: the values as JavaScript values, in fields of the
+///   handler while there is room for all of them (`inFields`) and in a V8 Array
+///   in one of its fields when there is not (v8_wrapper.cpp
+///   ObservableArrayField) - Proxy -> handler -> each value, edges the
+///   collector traces, never a root. For an ObservableArray<any> this IS the
+///   backing list; for an ObservableArray<I> it is what keeps each platform
+///   object's wrapper (and so the platform object) alive for as long as the
+///   array.
 /// - `instances`: for an ObservableArray<I>, the backing list's IDL values -
 ///   for an interface type the IDL value is the platform object - in order:
 ///   what the owner's hooks and the host read, with no engine call. Links,
@@ -101,9 +103,10 @@ pub const ObservableArrayState = struct {
     /// For an ObservableArray<any>: how many values the handler's list has.
     values: u32 = 0,
 
-    /// The agent's registry this state is in (null for an isolate
-    /// createAgent did not make, whose states only the collector frees).
-    registry: ?*Registry = null,
+    /// The agent's registry this state is in, until the array is collected, and
+    /// its number there.
+    registry: ?*Registry,
+    number: u32,
 
     /// The array's T, and its owner's algorithms (engine.createObservableArray).
     element: engine.ObservableArrayElement = .any,
@@ -117,7 +120,6 @@ pub const ObservableArrayState = struct {
     /// values are the list's, in the engine's heap. V8 API calls: never from a
     /// first-pass weak callback.
     fn destroyWithHandle(self: *ObservableArrayState) void {
-        v8.v8_ObservableArray_Forget(self.handler);
         v8.v8_Value_Dispose(@ptrCast(self.handler));
         self.instances.deinit(self.allocator);
         self.allocator.destroy(self);
@@ -152,7 +154,7 @@ pub const ObservableArrayState = struct {
         switch (self.element) {
             .platform_object => return self.instances.items[index],
             .any => {
-                const value = v8.v8_ObservableArray_Item(self.handler, index) orelse return null;
+                const value = v8.v8_ObservableArray_Item(self.handler, index, self.values) orelse return null;
                 defer v8.v8_Value_Dispose(value);
                 // It outlives the handle: the list keeps its wrapper.
                 return conversions.platformObjectOf(value);
@@ -165,11 +167,24 @@ pub const ObservableArrayState = struct {
     /// then the list shortened once.
     fn removeFrom(self: *ObservableArrayState, new_length: u32) void {
         self.deleteFrom(new_length);
-        v8.v8_ObservableArray_Shorten(self.handler, new_length);
+        v8.v8_ObservableArray_Shorten(self.handler, self.length(), new_length);
+        self.setCount(new_length);
+    }
+
+    /// The list has `count` values, whose platform objects `instances` has.
+    fn setCount(self: *ObservableArrayState, count: u32) void {
         switch (self.element) {
-            .platform_object => self.instances.shrinkRetainingCapacity(new_length),
-            .any => self.values = new_length,
+            // The length alone: what goes is not written over, as ReleaseSafe
+            // writes over what a list lets go.
+            .platform_object => self.instances.items.len = count,
+            .any => self.values = count,
         }
+    }
+
+    /// Whether a list of `count` values is in fields of its own handler
+    /// (v8_wrapper.cpp kObservableArrayRoom).
+    inline fn inFields(count: u32) bool {
+        return count <= layout.observable_array_fields.room;
     }
 
     /// WebIDL "set the indexed value" step 1 for `value`: converted to T -
@@ -179,7 +194,9 @@ pub const ObservableArrayState = struct {
         switch (self.element) {
             .any => return .any,
             .platform_object => |brand| {
-                if (conversions.platformObjectOf(value)) |instance| if (brand(instance)) return .{ .instance = instance };
+                // Its own wrapper is read where it is; any other value is asked for one.
+                const wrapped = conversions.wrappedInstance(layout.wrappedValue(isolate, layout.objectOfHandle(value))) orelse conversions.platformObjectOf(value);
+                if (wrapped) |instance| if (brand(instance)) return .{ .instance = instance };
                 conversions.throwTypeError(isolate, "The value is not of the observable array's type");
                 return null;
             },
@@ -202,7 +219,7 @@ pub const ObservableArrayState = struct {
             throwSetStepsError(isolate, err);
             return false;
         };
-        if (!v8.v8_ObservableArray_KeepItem(self.handler, index, value)) return false;
+        if (!v8.v8_ObservableArray_KeepItem(self.handler, len, index, value)) return false;
         switch (converted) {
             .any => self.values = @max(self.values, index + 1),
             .instance => |instance| if (index < len) {
@@ -230,7 +247,7 @@ pub const ObservableArrayState = struct {
         //    Array.prototype.push and pop set after their own set or delete.
         if (uint32_len < old_len) {
             self.removeFrom(uint32_len);
-            self.notifyChanged();
+            self.notifyChanged(uint32_len);
         }
         // 8. Return true.
         return true;
@@ -259,7 +276,7 @@ pub const ObservableArrayState = struct {
         // engine could not store the value, and the trap's undefined answer
         // is a false.)
         if (!self.storeIndexedValue(isolate, index, converted, value)) return null;
-        self.notifyChanged();
+        self.notifyChanged(index);
         // 9. Return true.
         return true;
     }
@@ -285,10 +302,9 @@ pub const ObservableArrayState = struct {
 
     /// The platform objects in `value`, V of the attribute's setter for a T
     /// that is an interface, when converting it to sequence<T> is reading them:
-    /// `value` is an Array that iterates by default - the question
-    /// protocol_conversions.createSequence asks (ffi.v8_Sequence_IteratesByDefault)
-    /// - and just like the handler's list, an Array of its realm whose items
-    /// are all its own and there (v8_layout_reads.zig packedItems), and each
+    /// `value` is an Array of the current realm that iterates by default, whose
+    /// items are all its own and there - its map says all of it
+    /// (ffi.v8_Isolate_PlainArrayMap, v8_layout_reads.zig packedItems) - and each
     /// item is a T. No step of the text's (WebIDL 3.2.21) runs a page's code
     /// then: not the iterator, which nobody replaced; nor a getter; nor an
     /// item's conversion, which looks at an object and asks it nothing. So
@@ -306,10 +322,10 @@ pub const ObservableArrayState = struct {
             .any => return null,
             .platform_object => |brand| brand,
         };
+        const map = v8.v8_Isolate_PlainArrayMap(isolate);
         const array = layout.objectOfHandle(value);
-        const list = layout.objectField(layout.objectOfHandle(self.handler), layout.observable_array_list_field);
-        const items = layout.packedItems(isolate, array, list) orelse return null;
-        if (!v8.v8_Sequence_IteratesByDefault(value)) return null;
+        const items = layout.packedItems(isolate, array, map) orelse return null;
+        if (comptime layout.compared) invariant.assert(v8.v8_Sequence_IteratesByDefault(value), @src());
         const instances = if (items.len <= few) room[0..items.len] else made: {
             try many.resize(self.allocator, items.len);
             break :made many.items;
@@ -341,6 +357,7 @@ pub const ObservableArrayState = struct {
     fn assign(self: *ObservableArrayState, isolate: *v8.Isolate, new: NewValues) engine.Error!void {
         // Room first, so that the two halves never disagree.
         try self.instances.ensureTotalCapacity(self.allocator, new.instances.len);
+        const had = self.length();
         // 2. Let oa be idlObject's attribute's backing observable array exotic
         //    object: this one.
         // 3. Set the length of oa.[[ProxyHandler]] to 0: each value's delete
@@ -365,18 +382,13 @@ pub const ObservableArrayState = struct {
                 break;
             };
         }
-        switch (self.element) {
-            .platform_object => {
-                self.instances.clearRetainingCapacity();
-                self.instances.appendSliceAssumeCapacity(new.instances[0..kept]);
-            },
-            .any => self.values = kept,
-        }
+        self.setCount(kept);
+        if (self.element == .platform_object) @memcpy(self.instances.items, new.instances[0..kept]);
         switch (new.kept) {
-            .items_of => |array| v8.v8_ObservableArray_KeepCopy(self.handler, array, kept),
-            .values => |values| v8.v8_ObservableArray_KeepValues(self.handler, values.ptr, kept),
+            .items_of => |array| v8.v8_ObservableArray_KeepItems(self.handler, had, array, kept),
+            .values => |values| v8.v8_ObservableArray_KeepValues(self.handler, had, values.ptr, kept),
         }
-        self.notifyChanged();
+        self.notifyChanged(0);
         if (set_error) |err| {
             throwSetStepsError(isolate, err);
             return error.ExceptionPending;
@@ -384,18 +396,20 @@ pub const ObservableArrayState = struct {
         // 6. Return undefined.
     }
 
-    /// The owner's `changed` hook, with the list's values now.
-    fn notifyChanged(self: *ObservableArrayState) void {
+    /// The owner's `changed` hook, with the list's values now, of which those
+    /// before `first` are the ones it had there.
+    fn notifyChanged(self: *ObservableArrayState, first: u32) void {
         const hooks = self.hooks orelse return;
         const changed = hooks.changed orelse return;
         const owner = self.liveOwner() orelse return;
         switch (self.element) {
-            .platform_object => changed(owner, self.instances.items),
+            .platform_object => changed(owner, self.instances.items, first),
             .any => {
                 var values: std.ArrayList(*runtime.Instance) = .empty;
                 defer values.deinit(self.allocator);
                 for (0..self.values) |index| if (self.instanceAt(@intCast(index))) |instance| values.append(self.allocator, instance) catch return;
-                changed(owner, values.items);
+                // (Of these, the ones that are platform objects.)
+                changed(owner, values.items, 0);
             },
         }
     }
@@ -459,36 +473,85 @@ const ConvertedItems = struct {
 /// isolate's last collections. Read and written on the agent's own thread
 /// only, where V8 also runs the arrays' weak callbacks: no lock.
 ///
-/// It was one map for the process, under a mutex every thread took - and
-/// every collected array's weak callback scanned the whole map, every
-/// agent's entries, to find its own; only a thread's host agent's end freed
-/// what was left (context_manager.deinit), so a worker agent's arrays waited
-/// for the collector.
+/// Each has a number, a place in one list, which its handler has in a field
+/// (ffi.v8_ObservableArray_New): so a trap finds the state of its this value with
+/// a few loads (`stateOfTrap`). The handler had the state's address, and V8 keeps
+/// an address in a table of its own and gives it back in ninety instructions. A
+/// number may be another array's by now, or be a page's own in an object that is
+/// no handler: it leads to this array if the state's handler is that object.
 pub const Registry = struct {
     allocator: std.mem.Allocator,
-    states: std.AutoHashMapUnmanaged(*ObservableArrayState, void) = .empty,
+    places: std.ArrayList(Place) = .empty,
+    /// The first place that no array has, each of which names the next.
+    free: ?u32 = null,
+    live: usize = 0,
+    /// Where the engine has the property name "length" (ffi.v8_Isolate_LengthKey).
+    length_key: u32,
+
+    const Place = union(enum) { state: *ObservableArrayState, free: ?u32 };
 
     pub fn create(allocator: std.mem.Allocator) !*Registry {
+        const isolate = v8.v8_Isolate_GetCurrent() orelse return error.NoIsolate;
         const self = try allocator.create(Registry);
-        self.* = .{ .allocator = allocator };
+        self.* = .{ .allocator = allocator, .length_key = v8.v8_Isolate_LengthKey(isolate) };
         return self;
     }
 
-    /// The agent's end: every state still alive is freed, its proxy's weak
+    /// The agent's end: every state still alive is freed, its handler's weak
     /// handle disarmed first so that no collection reaches a freed state.
     /// The agent's isolate is entered.
     pub fn destroy(self: *Registry) void {
         // Disposing each handler's Global ends its arm (no finalizer runs for
         // it later).
-        var states = self.states.keyIterator();
-        while (states.next()) |state| state.*.destroyWithHandle();
-        self.states.deinit(self.allocator);
+        for (self.places.items) |place| switch (place) {
+            .state => |state| state.destroyWithHandle(),
+            .free => {},
+        };
+        self.places.deinit(self.allocator);
         self.allocator.destroy(self);
     }
 
     /// How many of the agent's arrays are alive.
     pub fn count(self: *const Registry) usize {
-        return self.states.count();
+        return self.live;
+    }
+
+    /// A number for `state`, which is there under it from here on.
+    fn add(self: *Registry, state: *ObservableArrayState) error{OutOfMemory}!u32 {
+        const number = self.free orelse {
+            try self.places.append(self.allocator, .{ .state = state });
+            self.live += 1;
+            return @intCast(self.places.items.len - 1);
+        };
+        self.free = self.places.items[number].free;
+        self.places.items[number] = .{ .state = state };
+        self.live += 1;
+        return number;
+    }
+
+    /// The array of `number` is gone. Asks for no memory: V8 is collecting.
+    fn remove(self: *Registry, number: u32) void {
+        self.places.items[number] = .{ .free = self.free };
+        self.free = number;
+        self.live -= 1;
+    }
+
+    /// The state of the array whose handler is the object `handler`, which has
+    /// `number` where a handler has its number; null for any other object.
+    inline fn stateAt(self: *const Registry, number: i32, handler: layout.Tagged) ?*ObservableArrayState {
+        if (number < 0 or @as(usize, @intCast(number)) >= self.places.items.len) return null;
+        const state = switch (self.places.items[@intCast(number)]) {
+            .state => |state| state,
+            .free => return null,
+        };
+        return if (layout.objectOfHandle(state.handler) == handler) state else null;
+    }
+
+    /// Whether `state` is one of these: a Debug build's question, of a name whose
+    /// state may be gone.
+    fn has(self: *const Registry, state: *const ObservableArrayState) bool {
+        for (self.places.items) |place| if (place == .state and place.state == state) return true;
+        return false;
     }
 };
 
@@ -504,7 +567,7 @@ pub fn liveCount(isolate: *v8.Isolate) usize {
 /// the agent's end cannot reach the state as well, and the owner is told.
 fn unlinkCollected(data: ?*anyopaque, _: usize) callconv(.c) void {
     const state: *ObservableArrayState = @ptrCast(@alignCast(data orelse return));
-    if (state.registry) |registry| _ = registry.states.remove(state);
+    if (state.registry) |registry| registry.remove(state.number);
     state.registry = null;
     state.tellCollected();
 }
@@ -529,22 +592,19 @@ pub fn create(ctx: Context, options: engine.ObservableArrayOptions) !*engine.Obs
     const v8_ctx: *v8.Context = ctx.getEngineContextAs(v8.Context) orelse return error.NoContext;
     const isolate = v8.v8_Isolate_GetCurrent() orelse return error.NoIsolate;
 
+    // The agent's: its end frees what the collector has not.
+    const registry = protocol_agents.observableArraysOf(isolate) orelse return error.NoAgent;
     const state = try allocator.create(ObservableArrayState);
     errdefer allocator.destroy(state);
+    const number = try registry.add(state);
+    errdefer registry.remove(number);
     var made_traps = false;
-    const handler = v8.v8_ObservableArray_New(v8_ctx, state, &trap_table, &made_traps) orelse return error.OutOfMemory;
+    const handler = v8.v8_ObservableArray_New(v8_ctx, @intCast(number), &trap_table, &made_traps) orelse return error.OutOfMemory;
     if (made_traps) protocol_agents.countReadPath(isolate, "observable_array_trap_sets");
-    errdefer v8.v8_Object_Dispose(handler);
-    state.* = .{ .allocator = allocator, .handler = handler, .element = options.element, .hooks = options.hooks };
+    state.* = .{ .allocator = allocator, .handler = handler, .registry = registry, .number = number, .element = options.element, .hooks = options.hooks };
     if (options.owner) |owner| {
         state.owner = owner;
         state.owner_generation = runtime.SlabAllocator.generationOf(owner);
-    }
-
-    // The agent's: its end frees what the collector has not.
-    if (protocol_agents.observableArraysOf(isolate)) |registry| {
-        try registry.states.put(registry.allocator, state, {});
-        state.registry = registry;
     }
 
     // Its collection frees the state (unlinkCollected, then finalizeCollected
@@ -612,8 +672,8 @@ pub const descriptor_from: DescriptorFrom = .own_fields;
 // ============================================================================
 //
 // Each trap is a native function V8 calls with (target, P, ...) and the
-// handler as its this value; its data is this array's state (step 1 of each:
-// "Let handler be the this value" - the handler's slots are the state).
+// handler as its this value, whose slots are this array's state (step 1 of each:
+// "Let handler be the this value"; `stateOfTrap`).
 // Every argument is read in place (v8_ObservableArray_Key, the Target*
 // helpers): a trap makes no handle for its target, key or data. A value a
 // trap stores is read with info.get - an owned Global, released - and a
@@ -638,18 +698,27 @@ const Key = union(enum) {
     index: u32,
     length,
 
-    fn of(info: *const v8.FunctionCallbackInfo) Key {
-        const text = layout.oneByteArgument(info, 1) orelse return ofAny(info);
-        const key = ofText(text);
+    inline fn of(state: *const ObservableArrayState, info: *const v8.FunctionCallbackInfo) Key {
+        if (layout.argumentCount(info) < 2) return .other;
+        // V8's own "length", which every property of that name has.
+        const key: Key = if (state.registry) |registry| if (layout.argumentAddress(info, 1) == registry.length_key) .length else named(info) else named(info);
         if (comptime layout.compared) invariant.assert(std.meta.eql(key, ofAny(info)), @src());
         return key;
     }
 
+    noinline fn named(info: *const v8.FunctionCallbackInfo) Key {
+        return ofText(layout.oneByteArgument(info, 1) orelse return ofAny(info));
+    }
+
     /// The key of the String `text`: "is an array index" (WebIDL 3.9.7) by its
     /// characters, as v8_wrapper.cpp ObservableArrayKeyOf says why.
-    fn ofText(text: []const u8) Key {
+    inline fn ofText(text: []const u8) Key {
+        if (text.len == 1) {
+            const digit = text[0] -% '0';
+            return if (digit <= 9) .{ .index = digit } else .other;
+        }
         if (std.mem.eql(u8, text, "length")) return .length;
-        if (text.len == 0 or text.len > 10 or (text.len > 1 and text[0] == '0')) return .other;
+        if (text.len == 0 or text.len > 10 or text[0] == '0') return .other;
         var index: u64 = 0;
         for (text) |c| {
             if (c < '0' or c > '9') return .other;
@@ -670,10 +739,22 @@ const Key = union(enum) {
     }
 };
 
-/// The array's state, from the trap's this value (no handle).
-fn stateOfTrap(info: *const v8.FunctionCallbackInfo) ?*ObservableArrayState {
-    const state = v8.v8_ObservableArray_State(info) orelse return null;
-    return @ptrCast(@alignCast(state));
+/// The state of the array whose handler the trap's this value is (no handle). Null
+/// once the agent has let its arrays go, when a trap answers undefined; and for
+/// any other this value, with the TypeError pending that a method throws of an
+/// object which is none of its interface's.
+inline fn stateOfTrap(info: *const v8.FunctionCallbackInfo) ?*ObservableArrayState {
+    const isolate = layout.isolateOf(info);
+    const registry = protocol_agents.observableArraysInCall(isolate) orelse return null;
+    if (layout.receiverNumber(info, layout.observable_array_fields.number, layout.observable_array_fields.count)) |number| {
+        if (registry.stateAt(number, layout.receiverObject(info))) |state| return state;
+    }
+    refuse(isolate);
+    return null;
+}
+
+noinline fn refuse(isolate: *v8.Isolate) void {
+    conversions.throwTypeError(isolate, "Illegal invocation");
 }
 
 fn returnUndefined(info: *const v8.FunctionCallbackInfo) void {
@@ -687,8 +768,8 @@ fn returnBoolean(info: *const v8.FunctionCallbackInfo, value: bool) void {
 /// WebIDL 3.10.1 defineProperty, given O, P and descriptorObj.
 fn definePropertyTrap(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
     // 1. Let handler be the this value.
-    const state = stateOfTrap(info) orelse return returnBoolean(info, false);
-    const key = Key.of(info);
+    const state = stateOfTrap(info) orelse return;
+    const key = Key.of(state, info);
     // 2. Let descriptor be ! ToPropertyDescriptor(descriptorObj) - and, for
     //    a P that is neither "length" nor an array index, step 5 (5. Return
     //    ? O.[[DefineOwnProperty]](P, descriptor)), both in
@@ -760,8 +841,8 @@ fn definePropertyTrap(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
 /// WebIDL 3.10.2 deleteProperty, given O and P.
 fn deletePropertyTrap(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
     // 1. Let handler be the this value.
-    const state = stateOfTrap(info) orelse return returnBoolean(info, false);
-    switch (Key.of(info)) {
+    const state = stateOfTrap(info) orelse return;
+    switch (Key.of(state, info)) {
         // 2. If P is "length", then return false.
         .length => return returnBoolean(info, false),
         // 3. If P is an array index, then:
@@ -775,7 +856,7 @@ fn deletePropertyTrap(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
             //    given handler.[[BackingList]][index] and index.
             // 5. Remove the last item from handler.[[BackingList]].
             state.removeFrom(index);
-            state.notifyChanged();
+            state.notifyChanged(index);
             // 6. Return true.
             return returnBoolean(info, true);
         },
@@ -787,10 +868,10 @@ fn deletePropertyTrap(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
 /// WebIDL 3.10.3 get, given O, P, and Receiver.
 fn getTrap(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
     // 1. Let handler be the this value.
-    const state = stateOfTrap(info) orelse return returnUndefined(info);
+    const state = stateOfTrap(info) orelse return;
     // 2. Let length be handler.[[BackingList]]'s size.
     const length = state.length();
-    switch (Key.of(info)) {
+    switch (Key.of(state, info)) {
         // 3. If P is "length", then return length.
         .length => layout.returnInteger(info, length),
         // 4. If P is an array index, then:
@@ -803,8 +884,10 @@ fn getTrap(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
             // 4. Assert: the above step never throws an exception.
             // 5. Return jsValue.
             // Straight from the list into the return slot: no handle made.
-            if (state.element == .platform_object and layout.returnPackedItem(layout.isolateOf(info), info, layout.observable_array_list_field, index)) return;
-            v8.v8_ObservableArray_ReturnItem(info, index);
+            const fields = layout.observable_array_fields;
+            if (ObservableArrayState.inFields(length)) return layout.returnReceiverItem(info, fields.first_item, fields.room, index);
+            if (state.element == .platform_object and layout.returnPackedItem(layout.isolateOf(info), info, fields.list, index)) return;
+            v8.v8_ObservableArray_ReturnItem(info, index, length);
         },
         // 5. Return ? O.[[Get]](P, Receiver).
         .other => v8.v8_ObservableArray_TargetGet(info, forward_receiver),
@@ -814,10 +897,10 @@ fn getTrap(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
 /// WebIDL 3.10.4 getOwnPropertyDescriptor, given O and P.
 fn getOwnPropertyDescriptorTrap(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
     // 1. Let handler be the this value.
-    const state = stateOfTrap(info) orelse return returnUndefined(info);
+    const state = stateOfTrap(info) orelse return;
     // 2. Let length be handler.[[BackingList]]'s size.
     const length = state.length();
-    switch (Key.of(info)) {
+    switch (Key.of(state, info)) {
         // 3. If P is "length", then return ! FromPropertyDescriptor(
         //    PropertyDescriptor{[[Configurable]]: false, [[Enumerable]]:
         //    false, [[Writable]]: true, [[Value]]: length }).
@@ -833,7 +916,7 @@ fn getOwnPropertyDescriptorTrap(info: *const v8.FunctionCallbackInfo) callconv(.
             // 5. Return FromPropertyDescriptor(PropertyDescriptor{
             //    [[Configurable]]: true, [[Enumerable]]: true, [[Writable]]:
             //    true, [[Value]]: jsValue }).
-            v8.v8_ObservableArray_ReturnElementDescriptor(info, index);
+            v8.v8_ObservableArray_ReturnElementDescriptor(info, index, length);
         },
         // 5. Return FromPropertyDescriptor(? O.[[GetOwnProperty]](P)).
         .other => v8.v8_ObservableArray_TargetGetOwnPropertyDescriptor(info),
@@ -843,8 +926,8 @@ fn getOwnPropertyDescriptorTrap(info: *const v8.FunctionCallbackInfo) callconv(.
 /// WebIDL 3.10.5 has, given O and P.
 fn hasTrap(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
     // 1. Let handler be the this value.
-    const state = stateOfTrap(info) orelse return returnBoolean(info, false);
-    switch (Key.of(info)) {
+    const state = stateOfTrap(info) orelse return;
+    switch (Key.of(state, info)) {
         // 2. If P is "length", then return true.
         .length => returnBoolean(info, true),
         // 3. If P is an array index, then:
@@ -871,17 +954,21 @@ fn ownKeysTrap(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
 /// extensible, so its indices can always be reported (Chrome and Firefox
 /// agree; Safari's JSObservableArray lets Object.preventExtensions succeed).
 fn preventExtensionsTrap(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+    _ = stateOfTrap(info) orelse return;
     returnBoolean(info, false);
 }
 
 /// WebIDL 3.10.8 set, given O, P, V, and Receiver.
 fn setTrap(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
     // 1. Let handler be the this value.
-    const state = stateOfTrap(info) orelse return returnBoolean(info, false);
-    switch (Key.of(info)) {
+    const state = stateOfTrap(info) orelse return;
+    switch (Key.of(state, info)) {
         // 2. If P is "length", then return the result of setting the length
         //    given handler and V.
         .length => {
+            // A small integer from 0 up is what both conversions make of it.
+            const small = layout.smiArgument(info, 2) orelse -1;
+            if (small >= 0) return returnBoolean(info, state.setTheLength(@intCast(small)));
             var new_len: u32 = 0;
             if (!v8.v8_ObservableArray_ToLength(info, 2, null, &new_len)) return;
             returnBoolean(info, state.setTheLength(new_len));
@@ -908,7 +995,7 @@ fn setTrap(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
 fn stateOf(array: *engine.ObservableArray) ?*ObservableArrayState {
     const state: *ObservableArrayState = @ptrCast(@alignCast(array));
     if (builtin.mode == .debug) if (v8.v8_Isolate_GetCurrent()) |isolate| if (protocol_agents.observableArraysOf(isolate)) |registry| {
-        if (!registry.states.contains(state)) return null;
+        if (!registry.has(state)) return null;
     };
     return if (state.collected) null else state;
 }
@@ -922,7 +1009,7 @@ pub fn observableArrayValue(array: *engine.ObservableArray) engine.Error!engine.
 /// The Proxy of `array` as the call's return value, with no handle made. False,
 /// and nothing set, for one that is gone.
 pub inline fn returnTo(info: *const v8.FunctionCallbackInfo, array: *engine.ObservableArray) bool {
-    return layout.returnField(info, (stateOf(array) orelse return false).handler, layout.observable_array_proxy_field);
+    return layout.returnField(info, (stateOf(array) orelse return false).handler, layout.observable_array_fields.proxy);
 }
 
 /// engine.observableArrayItems: the backing list's platform objects.
@@ -944,13 +1031,14 @@ pub fn assignObservableArray(array: *engine.ObservableArray, value: JSValue) eng
     //    sequence<T>: all of it, before the backing list changes.
     //    1. If V is not an Object, throw a TypeError.
     const given = protocol_support.handleOf(value) orelse return error.TypeError;
-    if (!v8.v8_Value_IsObject(given)) return error.TypeError;
     var room: [ObservableArrayState.few]*runtime.Instance = undefined;
     var many: std.ArrayList(*runtime.Instance) = .empty;
     defer many.deinit(state.allocator);
+    // (An Array is an Object.)
     if (try state.plainItems(isolate, given, &room, &many)) |instances| {
         return state.assign(isolate, .{ .count = @intCast(instances.len), .instances = instances, .kept = .{ .items_of = given } });
     }
+    if (!v8.v8_Value_IsObject(given)) return error.TypeError;
     var converted: ConvertedItems = .{ .state = state, .isolate = isolate };
     defer converted.release();
     {

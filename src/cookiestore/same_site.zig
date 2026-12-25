@@ -4,6 +4,7 @@ const std = @import("std");
 const public_suffix = @import("public_suffix");
 const RequestUrl = @import("http_integration.zig").RequestUrl;
 const domain_matching = @import("domain_matching.zig");
+const PartitionKey = @import("cookie.zig").PartitionKey;
 
 /// One request's site comparisons. URL/host slices are borrowed for this
 /// call; registrable domains are owned until deinit. Repeated redirect
@@ -49,6 +50,15 @@ const SiteUrl = struct {
         const url = RequestUrl.of(serialized) orelse return null;
         return .{ .scheme = serialized[0..std.mem.indexOfScalar(u8, serialized, ':').?], .host = url.host };
     }
+
+    /// `of` a request's URL: a WebSocket's is an http one there (WebSockets
+    /// 2.2 step 1).
+    fn ofRequest(serialized: []const u8) ?SiteUrl {
+        var url = of(serialized) orelse return null;
+        if (std.ascii.eqlIgnoreCase(url.scheme, "ws")) url.scheme = "http";
+        if (std.ascii.eqlIgnoreCase(url.scheme, "wss")) url.scheme = "https";
+        return url;
+    }
 };
 
 /// HTML "obtain a site" / "same site", before obtaining registrable domains.
@@ -81,14 +91,25 @@ pub fn siteOf(allocator: std.mem.Allocator, serialized: []const u8) !?[]u8 {
     return try std.fmt.allocPrint(allocator, "{s}://{s}", .{ site.scheme, domain orelse site.host });
 }
 
+/// The partition of the cookies of a request for `url` (CHIPS 2.2: "the site of the top-document when the user agent made the request"), whose
+/// client is below `top_level_site`, "scheme://registrable domain", and has frames of another site around it or not. A site's cookies below
+/// itself are not those that it has in a frame of somebody else's page, nor those of its frame in a frame of another site: `url` counts as such
+/// a frame does (Chromium's CookiePartitionKey::FromNetworkIsolationKey). Null below no site, an opaque origin: nobody else would be there.
+/// BORROWS the site.
+pub fn partitionOf(allocator: std.mem.Allocator, top_level_site: ?[]const u8, url: []const u8, has_cross_site_ancestor: bool) !?PartitionKey {
+    const site = top_level_site orelse return null;
+    const top = SiteUrl.of(site) orelse return null;
+    var partition: PartitionKey = .initBorrowed(site);
+    partition.has_cross_site_ancestor = has_cross_site_ancestor or !try sameSiteParsed(allocator, top, SiteUrl.ofRequest(url) orelse return null);
+    return partition;
+}
+
 /// WebSockets 2.2 step 1 changes ws/wss to http/https before Fetch handles
 /// cookies. Both request retrieval and response storage use that same site.
 /// A native request without a client starts at its own site, as in Fetch;
 /// an explicitly opaque client ("null") is still cross-site.
 pub fn websocketSameSite(allocator: std.mem.Allocator, origin: ?[]const u8, target: []const u8) !bool {
-    var b = SiteUrl.of(target) orelse return false;
-    if (std.ascii.eqlIgnoreCase(b.scheme, "ws")) b.scheme = "http";
-    if (std.ascii.eqlIgnoreCase(b.scheme, "wss")) b.scheme = "https";
+    const b = SiteUrl.ofRequest(target) orelse return false;
     const a = SiteUrl.of(origin orelse return true) orelse return false;
     return sameSiteParsed(allocator, a, b);
 }

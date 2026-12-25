@@ -21,6 +21,7 @@ pub const okp = @import("okp.zig");
 pub const asymmetric_keys = @import("asymmetric_keys.zig");
 pub const rsa = @import("rsa.zig");
 pub const key_formats = @import("key_formats.zig");
+pub const support = @import("support.zig");
 
 test {
     _ = random;

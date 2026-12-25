@@ -331,7 +331,7 @@ fn enqueueConnection(factory: *runtime.Instance, storage_key: StorageKey, name: 
     errdefer server.release(database);
     const task = try internal.allocator.create(ConnectionTask);
     errdefer internal.allocator.destroy(task);
-    task.* = .{ .allocator = internal.allocator, .factory = factory, .realm = factory.ctx, .request = request, .factory_root = factory_root, .request_root = request_root, .server = server, .database = database, .version = version, .deletion = deletion };
+    task.* = .{ .allocator = internal.allocator, .factory = factory, .realm = factory.ctx, .request = request, .factory_root = factory_root, .request_root = request_root, .server = server, .database = database, .requested = version, .deletion = deletion };
     try internal.pending.ensureUnusedCapacity(internal.allocator, 1);
     const queued = try server.enqueue(database, dom.indexeddb.endpointOf(factory.ctx), .{ .context = task, .call = ConnectionTask.serverNote });
     task.entry = queued.id;
@@ -372,7 +372,10 @@ const ConnectionTask = struct {
     database: *server_mod.UniqueIDBDatabase,
     /// The request's queue entry; 0 once it left the queue.
     entry: server_mod.Id = 0,
-    version: ?u64,
+    /// The version that open() was called with, and what it came to (5.1
+    /// step 6), once the request is at the head of the queue.
+    requested: ?u64,
+    version: ?u64 = null,
     deletion: bool,
     old_version: u64 = 0,
     /// The version rises (or this is a deletion): connections are told and
@@ -485,7 +488,7 @@ const ConnectionTask = struct {
                 // Opening steps 5-10.2 / deletion steps 3-5, at the head of
                 // the queue: the version decision, and versionchange posted
                 // to every other thread's open connection.
-                const started = try self.server.start(self.database, self.entry, self.version, self.deletion, self.allocator);
+                const started = try self.server.start(self.database, self.entry, self.requested, self.deletion, self.allocator);
                 const proceed = switch (started) {
                     .version_error => return error.VersionError,
                     .proceed => |proceed| proceed,
@@ -493,7 +496,9 @@ const ConnectionTask = struct {
                 self.old_version = proceed.old_version;
                 self.version = proceed.new_version;
                 self.change = proceed.change;
+                self.allocator.free(self.local_notifications);
                 self.local_notifications = proceed.local;
+                self.next_notification = 0;
                 self.phase = if (self.change) .notify else .wait;
             },
             .notify => {
@@ -562,7 +567,14 @@ const ConnectionTask = struct {
                 }
                 // 5.1 steps 4 and 11: the connection, in this agent; its
                 // record in the server names this thread and its sink.
-                const opened = self.server.openConnection(self.database, self.version.?, true, self.allocator, dom.indexeddb.endpointOf(self.realm)) catch |err| return self.fail(err);
+                const opened = self.server.openConnection(self.database, self.version.?, true, self.allocator, dom.indexeddb.endpointOf(self.realm)) catch |err| switch (err) {
+                    // Cleared since step 5 above read its version: anew.
+                    error.AbortError => {
+                        self.phase = .start;
+                        return;
+                    },
+                    else => return self.fail(err),
+                };
                 const database = interfaces.IDBDatabase.init(self.internal().allocator, self.realm) catch |err| {
                     opened.connection.releaseHeapOwnership();
                     return err;
@@ -593,7 +605,12 @@ const ConnectionTask = struct {
             },
             .upgrade => {
                 // 5.7: expose the upgrade transaction and done result before dispatch.
-                const transaction = try dom.indexeddb.beginUpgrade(self.database_instance.?);
+                const transaction = dom.indexeddb.beginUpgrade(self.database_instance.?) catch |err| switch (err) {
+                    // The connection was closed by force before it had a
+                    // transaction to abort (5.1 step 11.4's error).
+                    error.InvalidStateError => return self.fail(error.AbortError),
+                    else => return err,
+                };
                 errdefer {
                     interfaces.IDBTransaction.call_abort(transaction) catch {};
                     interfaces.IDBDatabase.call_close(self.database_instance.?) catch {};
@@ -641,7 +658,9 @@ const ConnectionTask = struct {
                     self.phase = .error_event;
                 } else try self.succeed();
             },
-            .success => try self.succeed(),
+            // (An upgrade's way is step 11.4; a connection that was closed by
+            // force since it was made is of no use to the page either.)
+            .success => if (dom.indexeddb.connectionIsClosing(self.database_instance.?)) try self.fail(error.AbortError) else try self.succeed(),
             .finished => {},
         }
     }

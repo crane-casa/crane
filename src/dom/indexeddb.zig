@@ -43,11 +43,16 @@ pub fn environmentEnded(environment: runtime.Context) void {
     server.closeEnvironment(environment);
 }
 
-const sink_ops: storage.indexeddb.server.SinkOps = .{ .post = postToSink, .release = releaseSink };
+const sink_ops: storage.indexeddb.server.SinkOps = .{ .post = postToSink, .retain = retainSink, .release = releaseSink };
 
 fn postToSink(sink: *anyopaque, task: storage.indexeddb.server.Task) bool {
     const target: *runtime.TaskSink = @ptrCast(@alignCast(sink));
     return target.post(.{ .run = task.run, .drop = task.drop, .data = task.data, .source = .database_access });
+}
+
+fn retainSink(sink: *anyopaque) void {
+    const target: *runtime.TaskSink = @ptrCast(@alignCast(sink));
+    _ = target.retain();
 }
 
 fn releaseSink(sink: *anyopaque) void {
