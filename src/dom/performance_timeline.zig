@@ -2396,7 +2396,7 @@ test "entry type identifiers are exact, and the supported ones are listed alphab
 
 test "a buffer is full at its maxBufferSize, and each entry it turns away is counted" {
     var buffer: Buffer = .{ .max_size = 1, .available_from_timeline = true };
-    defer buffer.entries.deinit(std.testing.allocator);
+    defer buffer.entries.kept.deinit(std.testing.allocator);
     try std.testing.expect(!isBufferFull(&buffer));
     var instance: Instance = undefined;
     try buffer.entries.kept.append(std.testing.allocator, .{ .entry = &instance });
