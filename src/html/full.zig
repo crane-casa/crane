@@ -300,6 +300,8 @@ pub const web_locks = @import("web_locks/root.zig");
 pub const web_nfc = @import("web_nfc.zig");
 /// The Generic Sensor API's sensors, on a platform that has none.
 pub const sensors = @import("sensors.zig");
+/// What a canvas says of the size of a text (GitHub #1442).
+pub const canvas_text = @import("canvas_text.zig");
 
 /// HTML 6.4 user activation.
 pub const user_activation = @import("user_activation.zig");

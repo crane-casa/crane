@@ -32,6 +32,7 @@
 const std = @import("std");
 const platform = @import("platform");
 const font_advances = @import("font_advances.zig");
+const font_ink = @import("font_ink.zig");
 const font_kerning = @import("font_kerning.zig");
 const line_breaks = @import("line_breaks.zig");
 
@@ -59,6 +60,8 @@ pub const Face = struct {
     instead: *const font_advances.Advances = &.{},
     /// What stands between two letters beside their advances.
     kerning: *const font_kerning.Kerning = &.{},
+    /// What each letter covers.
+    ink: ?*const font_ink.Ink = null,
     /// Every glyph is 1 em wide (Ahem).
     square: bool = false,
     /// The advances of the letters and the digits of ASCII, by their bytes, and 0 for any other byte (`Reading.addWord`).
@@ -98,6 +101,15 @@ pub const Font = struct {
 
     pub fn descent(self: Font) f64 {
         return @round(@as(f64, @floatFromInt(self.face.descent)) * self.size / units_per_em);
+    }
+
+    /// How much of the em is over the baseline (CSS Inline 3 A.1): "the ascent and descent are both proportionally augmented or reduced to add up to
+    /// exactly 1em". Of the face's own, before they are rounded for a line.
+    pub fn emAscent(self: Font) f64 {
+        // (Ahem's em is 1,000 units of its own.)
+        if (self.face.square) return 0.8 * self.size;
+        const over: f64 = @floatFromInt(self.face.ascent);
+        return self.size * over / (over + @as(f64, @floatFromInt(self.face.descent)));
     }
 
     /// The x-height (CSS Values 4's ex).
@@ -342,6 +354,28 @@ fn isZeroWidth(cp: u21) bool {
     };
 }
 
+/// What the letter `cp` covers, from its origin on the baseline to the right and up, in 1/2048 em: its left, its lowest, its right and its highest edge
+/// (font_ink.zig). Null for a space. A character past the tables is as wide as its advance and as high as a capital, and an ideograph, a kana or a syllable of
+/// Korean fills nine tenths of its em, as most do (APPROXIMATION).
+pub fn coveredBy(face: *const Face, cp: u21) ?[4]f64 {
+    switch (cp) {
+        ' ', 0xA0, 0x1680, 0x2000...0x200A, 0x202F, 0x205F, 0x3000 => return null,
+        else => {},
+    }
+    if (face.square) return switch (cp) {
+        // Two of Ahem's letters are a part of the square.
+        'p' => .{ 0, -0.2 * units_per_em, units_per_em, 0 },
+        0xC9 => .{ 0, 0, units_per_em, 0.8 * units_per_em },
+        else => .{ 0, -0.2 * units_per_em, units_per_em, 0.8 * units_per_em },
+    };
+    if (face.ink) |known| if (known.of(cp)) |box| {
+        if (box[0] == box[2]) return null;
+        return .{ @floatFromInt(box[0]), @floatFromInt(box[1]), @floatFromInt(box[2]), @floatFromInt(box[3]) };
+    };
+    const own: f64 = @floatFromInt(unitsOf(face, cp));
+    return if (isWide(cp)) .{ 0.05 * own, -0.08 * own, 0.95 * own, 0.84 * own } else .{ 0, 0, own, face.cap_height };
+}
+
 /// CJK and full-width forms (East Asian Wide/Fullwidth's main blocks): 1 em.
 fn isWide(cp: u21) bool {
     return (cp >= 0x1100 and cp <= 0x115F) or (cp >= 0x2E80 and cp <= 0xA4CF) or (cp >= 0xAC00 and cp <= 0xD7A3) or
@@ -426,6 +460,7 @@ pub const ahem: Face = .of(.{
 });
 
 pub const liberation_serif: Face = .of(.{
+    .ink = &font_ink.liberation_serif,
     .ascent = 1825,
     .descent = 443,
     .line_gap = 87,
@@ -455,6 +490,7 @@ pub const liberation_serif: Face = .of(.{
 });
 
 pub const liberation_serif_bold: Face = .of(.{
+    .ink = &font_ink.liberation_serif_bold,
     .ascent = 1825,
     .descent = 443,
     .line_gap = 87,
@@ -484,6 +520,7 @@ pub const liberation_serif_bold: Face = .of(.{
 });
 
 pub const liberation_sans: Face = .of(.{
+    .ink = &font_ink.liberation_sans,
     .ascent = 1854,
     .descent = 434,
     .line_gap = 67,
@@ -513,6 +550,7 @@ pub const liberation_sans: Face = .of(.{
 });
 
 pub const liberation_sans_bold: Face = .of(.{
+    .ink = &font_ink.liberation_sans_bold,
     .ascent = 1854,
     .descent = 434,
     .line_gap = 67,
@@ -542,6 +580,7 @@ pub const liberation_sans_bold: Face = .of(.{
 });
 
 pub const liberation_mono: Face = .of(.{
+    .ink = &font_ink.liberation_mono,
     .ascent = 1705,
     .descent = 615,
     .line_gap = 0,
@@ -570,6 +609,7 @@ pub const liberation_mono: Face = .of(.{
 });
 
 pub const dejavu_serif: Face = .of(.{
+    .ink = &font_ink.dejavu_serif,
     .ascent = 1901,
     .descent = 483,
     .line_gap = 0,
@@ -599,6 +639,7 @@ pub const dejavu_serif: Face = .of(.{
 });
 
 pub const dejavu_serif_bold: Face = .of(.{
+    .ink = &font_ink.dejavu_serif_bold,
     .ascent = 1923,
     .descent = 483,
     .line_gap = 0,
@@ -628,6 +669,7 @@ pub const dejavu_serif_bold: Face = .of(.{
 });
 
 pub const dejavu_sans: Face = .of(.{
+    .ink = &font_ink.dejavu_sans,
     .ascent = 1901,
     .descent = 483,
     .line_gap = 0,
@@ -657,6 +699,7 @@ pub const dejavu_sans: Face = .of(.{
 });
 
 pub const dejavu_sans_bold: Face = .of(.{
+    .ink = &font_ink.dejavu_sans_bold,
     .ascent = 1901,
     .descent = 483,
     .line_gap = 0,
@@ -686,6 +729,7 @@ pub const dejavu_sans_bold: Face = .of(.{
 });
 
 pub const dejavu_sans_mono: Face = .of(.{
+    .ink = &font_ink.dejavu_sans_mono,
     .ascent = 1901,
     .descent = 483,
     .line_gap = 0,

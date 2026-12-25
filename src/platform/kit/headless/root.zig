@@ -168,6 +168,11 @@ pub fn measureText(browser: *BrowserPlatform, style: *const platform.LayoutStyle
     return null;
 }
 
+pub fn textInk(browser: *BrowserPlatform, style: *const platform.LayoutStyle, text: []const u8) ?platform.TextInk {
+    _ = .{ browser, style, text };
+    return null;
+}
+
 pub fn scrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) platform.Point {
     _ = .{ browser, document, node };
     return .{};

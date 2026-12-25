@@ -1235,6 +1235,12 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
             return letters.measure(text_style, text, advances);
         }
 
+        /// Of no document either, and of no layout's state: a worker asks it too.
+        pub fn textInk(browser: *BrowserPlatform, text_style: *const platform.LayoutStyle, text: []const u8) ?platform.TextInk {
+            _ = browser;
+            return letters.ink(text_style, text);
+        }
+
         pub fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: platform.Point, targets: platform.HitTargets, allocator: Allocator) platform.Error![]LayoutNode {
             return layoutOf(browser).hitTest(document, point, targets, allocator);
         }

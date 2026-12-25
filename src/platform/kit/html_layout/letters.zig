@@ -112,6 +112,59 @@ pub fn measure(style: *const LayoutStyle, text: []const u8, advances: []f64) pla
     return .{ .ascent = letters.font.ascent(), .descent = letters.font.descent(), .x_height = letters.font.xHeight(), .width = width };
 }
 
+/// Protocol 6.9 textInk. (The width is `Font.width`'s, to the last digit: that of a box around the same text.)
+pub fn ink(style: *const LayoutStyle, text: []const u8) platform.TextInk {
+    const font: text_metrics.Font = .of(style);
+    const scale = font.size / text_metrics.units_per_em;
+    var read: text_metrics.Reading = .{};
+    var left = std.math.inf(f64);
+    var right = -std.math.inf(f64);
+    var highest = -std.math.inf(f64);
+    var lowest = std.math.inf(f64);
+    var at: usize = 0;
+    while (at < text.len) {
+        const letter = text_metrics.decoded(text, &at);
+        const before = read;
+        read.add(font.face, letter);
+        // (A mark on the letter before it is as good as within that.)
+        if (read.letters == before.letters) continue;
+        const covered = text_metrics.coveredBy(font.face, letter) orelse continue;
+        const x = before.width(font) + font.between(before.before, letter);
+        left = @min(left, x + covered[0] * scale);
+        lowest = @min(lowest, covered[1] * scale);
+        right = @max(right, x + covered[2] * scale);
+        highest = @max(highest, covered[3] * scale);
+    }
+    return .{
+        .width = read.width(font),
+        .ascent = font.ascent(),
+        .descent = font.descent(),
+        .em_ascent = font.emAscent(),
+        .ink = if (right < left) .{} else .{ .x = left, .y = -highest, .width = right - left, .height = highest - lowest },
+    };
+}
+
+test "a text covers what its letters do, wherever the spaces and the pairs in it move them" {
+    var style: LayoutStyle = .{ .font_size = 2048, .font_generic = .sans_serif };
+    const Rect = platform.Rect;
+    // Liberation Sans: an X is 46 to 1323 wide and 1409 high, and 1366 from the next letter; a space is 569.
+    const one = ink(&style, "X");
+    try std.testing.expectEqual(Rect{ .x = 46, .y = -1409, .width = 1277, .height = 1409 }, one.ink);
+    try std.testing.expectEqual([4]f64{ 1366, 1854, 434, 2048.0 * 1854.0 / 2288.0 }, [4]f64{ one.width, one.ascent, one.descent, one.em_ascent });
+    try std.testing.expectEqual(Rect{ .x = 569 + 46, .y = -1409, .width = 1277, .height = 1409 }, ink(&style, " X ").ink);
+    // An A begins its pair with a V 152 nearer to it than their advances say. A "g" goes under the baseline.
+    try std.testing.expectEqual(1366 + 1366 - 152, ink(&style, "AV").width);
+    try std.testing.expectEqual(425, ink(&style, "g").ink.y + ink(&style, "g").ink.height);
+    // Of no size: nothing, a space of any kind, and a mark that nothing stands under.
+    for ([_][]const u8{ "", " ", "\u{a0}", "\u{3000}", "\u{301}" }) |blank| try std.testing.expectEqual(Rect{}, ink(&style, blank).ink);
+    // Both spacings, behind the letter that they are behind.
+    style.letter_spacing = 100;
+    style.word_spacing = 1000;
+    const spaced = ink(&style, "X X");
+    try std.testing.expectEqual(1366 + 100 + 569 + 1100 + 1366 + 100, spaced.width);
+    try std.testing.expectEqual(1366 + 100 + 569 + 1100 + 1323, spaced.ink.x + spaced.ink.width);
+}
+
 pub fn isSpace(byte: u8) bool {
     return switch (byte) {
         ' ', '\t', '\n', '\r', 0x0c => true,

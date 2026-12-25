@@ -7473,6 +7473,19 @@ pub fn build(b: *std.Build) void {
     b.step("line-break-tables", "Regenerate the pinned Unicode line breaking classes from local inputs").dependOn(&line_break_tables_run.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = line_break_tables_module }), "tools-line_break_tables", null).step);
 
+    // What the glyphs of the kit's faces cover: the same way, from font files.
+    const font_ink_module = b.createModule(.{
+        .root_source_file = b.path("tools/fonts/generate_font_ink.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const font_ink_run = b.addRunArtifact(b.addExecutable(.{ .name = "font_ink", .root_module = font_ink_module }));
+    font_ink_run.setCwd(b.path("."));
+    font_ink_run.has_side_effects = true;
+    font_ink_run.addPassthruArgs();
+    b.step("font-ink", "Regenerate what the glyphs of the layout's faces cover from local font files").dependOn(&font_ink_run.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = font_ink_module }), "tools-font_ink", null).step);
+
     const unicode_identifier_module = b.createModule(.{
         .root_source_file = b.path("tools/unicode/generate_identifier_tables.zig"),
         .target = b.graph.host,
