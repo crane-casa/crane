@@ -6,7 +6,9 @@
 //!
 //! - Counted: the instructions of the page's thread alone for a page with such a script, against the same page with a comment of the same length in its place.
 //!   And what the Browser holds of the texts of scripts that have run: nothing.
-//! - Said: which scripts are handed over. One that a parser waits for is not: it is compiled at once, in as many turns of the loop as a small one.
+//! - Said: which scripts are handed over. One that a parser waits for is not: it is compiled at once, in as many turns of the loop as a small one. But one that
+//!   the speculative parser has fetched is parsed while the parser waits for a script before it, once, and the element that it is for takes that; and what is
+//!   parsed for an element that never comes, or that comes with another encoding, integrity or type, is let go of.
 //! - Guarded: what a script does and says is the same whether another thread parsed it or not - its place among the page's other scripts, its errors with
 //!   their places, what `import()` in it resolves against - and a page or a Browser that goes while a parse runs leaves nothing behind.
 const std = @import("std");
@@ -248,6 +250,8 @@ test "import() in a large script resolves against the script" {
 }
 
 extern fn crane_test_hold_script_streams(agent: *anyopaque, hold: ?*const runtime.task_sink.Hold) void;
+/// How many parses the agent keeps: those that run, and those that somebody has still to take or to let go.
+extern fn crane_test_live_script_streams(agent: *anyopaque) usize;
 
 /// Keeps the parses of a Browser's agent back, each on its own thread, until the test lets them go or the page's loop goes to sleep.
 const Gate = struct {
@@ -296,7 +300,7 @@ test "a script that a parser waits for is compiled at once, and any other large 
     const Case = struct { what: []const u8, page: []const u8, handed_over: u32 };
     const cases = [_]Case{
         .{ .what = "the parser waits for it", .page = "<script src='/large.js'></script>", .handed_over = 0 },
-        .{ .what = "and for a second one", .page = "<script src='/large.js'></script><script src='/large.js?2'></script>", .handed_over = 0 },
+        .{ .what = "and for a second one", .page = "<script src='/large.js'></script><script src='/large2.js'></script>", .handed_over = 0 },
         .{ .what = "the end of the parse waits for it", .page = "<script src='/large.js' defer></script>", .handed_over = 0 },
         .{ .what = "nobody waits for it", .page = "<script src='/large.js' async></script>", .handed_over = 1 },
         .{ .what = "it waits for its turn at the end of the parse", .page = "<script src='/held.js' defer></script><script src='/large.js' defer></script>", .handed_over = 1 },
@@ -309,6 +313,7 @@ test "a script that a parser waits for is compiled at once, and any other large 
         defer testing.allocator.free(inner);
         const routes = [_]http.Route{
             .{ .path = "/large.js", .body = script },
+            .{ .path = "/large2.js", .body = script },
             .{ .path = "/small.js", .body = "ran('small');" },
             .{ .path = "/held.js", .body = "ran('held');", .held = true },
             .{ .path = "/frame.html", .body = inner, .content_type = "text/html" },
@@ -330,8 +335,147 @@ test "a script that a parser waits for is compiled at once, and any other large 
         try testing.expectEqual(case.handed_over, gate.reached.load(.acquire));
         const said = try page.browser.current_context.?.evaluateScriptToString("frames[0].seen.join()", testing.allocator);
         defer testing.allocator.free(said);
-        try testing.expectEqualStrings(if (std.mem.indexOf(u8, case.page, "?2") != null) "large,large" else if (std.mem.indexOf(u8, case.page, "held") != null) "held,large" else if (std.mem.indexOf(u8, case.page, "small") != null) "small" else "large", said);
+        try testing.expectEqualStrings(if (std.mem.indexOf(u8, case.page, "large2") != null) "large,large" else if (std.mem.indexOf(u8, case.page, "held") != null) "held,large" else if (std.mem.indexOf(u8, case.page, "small") != null) "small" else "large", said);
     }
+}
+
+/// A frame's page whose parser waits for a script that the server holds back, while the speculative parser goes on.
+const Waiting = struct {
+    page: Page,
+    gate: *Gate,
+
+    fn agent(self: Waiting) *anyopaque {
+        return self.page.browser.getAgent().?;
+    }
+
+    /// Turns the loop until the server has answered for `path` and the page has what it answered.
+    fn turnUntilHandedOver(self: Waiting, count: u32) !void {
+        try self.gate.turnUntilReached(self.page.browser, count);
+    }
+
+    /// Turns the loop until the parses that the agent keeps have ended.
+    fn turnUntilEnded(self: Waiting) !void {
+        self.gate.open();
+        const waiting: give_up.Deadline = .default();
+        const loop = self.page.browser.event_loop.?;
+        while (loop.sink.sourceCount() != 0) {
+            if (!waiting.on("the end of a parse")) return error.TestUnexpectedResult;
+            _ = try self.page.browser.runEventLoopBlocking(5);
+        }
+    }
+
+    fn goOn(self: Waiting) !void {
+        self.page.server.release("/first.js");
+        try loop_settle.settle(self.page.browser);
+    }
+
+    fn said(self: Waiting, expression: []const u8) ![]u8 {
+        return self.page.browser.current_context.?.evaluateScriptToString(expression, testing.allocator);
+    }
+};
+
+test "a script that the speculative parser fetched is parsed before the parser comes to it, once" {
+    const script = try libraryThen(60_000, "ran('large');");
+    defer testing.allocator.free(script);
+    const Case = struct { what: []const u8, behind: []const u8, held: bool = false, begun: u32 = 1, says: []const u8 = "first,large,after" };
+    const cases = [_]Case{
+        .{ .what = "the parser waits for it when it comes", .behind = "<script src='/large.js'></script>" },
+        // Needed at once: the parse that has not ended is let go of, and the script is compiled where it runs.
+        .{ .what = "and its parse has not ended", .behind = "<script src='/large.js'></script>", .held = true },
+        .{ .what = "nobody waits for it", .behind = "<script src='/large.js' async></script>", .says = "first,after,large" },
+        .{ .what = "nor has its parse ended", .behind = "<script src='/large.js' async></script>", .held = true, .says = "first,after,large" },
+        .{ .what = "two of them", .behind = "<script src='/large.js'></script><script src='/large2.js'></script>", .begun = 2, .says = "first,large,large,after" },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}\n", .{case.what});
+        const inner = try std.fmt.allocPrint(testing.allocator, "<!doctype html><body><script>globalThis.seen = []; globalThis.ran = (what) => seen.push(what);</script><script src='/first.js'></script>{s}<script>seen.push('after');</script>", .{case.behind});
+        defer testing.allocator.free(inner);
+        const routes = [_]http.Route{
+            .{ .path = "/first.js", .body = "ran('first');", .held = true },
+            .{ .path = "/large.js", .body = script },
+            .{ .path = "/large2.js", .body = script },
+            .{ .path = "/frame.html", .body = inner, .content_type = "text/html" },
+        };
+        const page = try Page.open(testing.allocator, &routes, listening);
+        defer page.close();
+        try loop_settle.settle(page.browser);
+        var gate: Gate = .{};
+        gate.close(page.browser);
+        defer crane_test_hold_script_streams(page.browser.getAgent().?, null);
+        defer gate.open();
+        const waiting: Waiting = .{ .page = page, .gate = &gate };
+        try page.browser.current_context.?.runScript("const f = document.createElement('iframe'); f.src = '/frame.html'; document.body.append(f);");
+        try waiting.turnUntilHandedOver(case.begun);
+        if (!case.held) try waiting.turnUntilEnded();
+        if (case.held and std.mem.indexOf(u8, case.behind, "async") != null) {
+            page.server.release("/first.js");
+            // The element has come, and waits for the parse.
+            const turning: give_up.Deadline = .default();
+            while (true) {
+                const come = try waiting.said("frames[0].seen.join()");
+                defer testing.allocator.free(come);
+                if (std.mem.eql(u8, come, "first,after")) break;
+                if (!turning.on("the parser to go on")) return error.TestUnexpectedResult;
+                _ = try page.browser.runEventLoopBlocking(5);
+            }
+            gate.open();
+        }
+        try waiting.goOn();
+        const said = try waiting.said("frames[0].seen.join()");
+        defer testing.allocator.free(said);
+        try testing.expectEqualStrings(case.says, said);
+        gate.open();
+        try loop_settle.settle(page.browser);
+        // No second parse, and none that is kept.
+        try testing.expectEqual(case.begun, gate.reached.load(.acquire));
+        try testing.expectEqual(@as(usize, 0), crane_test_live_script_streams(waiting.agent()));
+    }
+}
+
+test "what was parsed for a script that never comes, or that comes otherwise, is let go of" {
+    const script = try libraryThen(60_000, "ran('large \u{e9}');");
+    defer testing.allocator.free(script);
+    const add = "const s = document.createElement('script'); s.src = '/large.js'; ";
+    const Case = struct { what: []const u8, first: []const u8, says: []const u8, begun: u32 };
+    const cases = [_]Case{
+        .{ .what = "it never comes", .first = "document.write('<plaintext>');", .says = "", .begun = 1 },
+        .{ .what = "it comes in another encoding", .first = "document.write('<plaintext>'); " ++ add ++ "s.charset = 'windows-1252'; document.head.append(s);", .says = "large \u{c3}\u{a9}", .begun = 2 },
+        .{ .what = "with an integrity that it has not", .first = "document.write('<plaintext>'); " ++ add ++ "s.integrity = 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='; document.head.append(s);", .says = "", .begun = 1 },
+        .{ .what = "as a module", .first = "document.write('<plaintext>'); " ++ add ++ "s.type = 'module'; document.head.append(s);", .says = "large \u{e9}", .begun = 1 },
+        .{ .what = "the frame goes", .first = "frameElement.remove();", .says = "gone", .begun = 1 },
+        .{ .what = "the document is opened again", .first = "setTimeout(() => { const s = seen, r = ran; document.open(); document.write('<p>x'); document.close(); globalThis.seen = s; globalThis.ran = r; });", .says = "large \u{e9}", .begun = 1 },
+    };
+    for (cases) |case| for ([_]bool{ false, true }) |held| {
+        errdefer std.debug.print("{s}, {s}\n", .{ case.what, if (held) "while it is being parsed" else "once it has been" });
+        const routes = [_]http.Route{
+            .{ .path = "/first.js", .body = case.first, .held = true },
+            .{ .path = "/large.js", .body = script, .content_type = "text/javascript" },
+            .{ .path = "/frame.html", .body = "<!doctype html><meta charset=utf-8><body><script>globalThis.seen = []; globalThis.ran = (what) => seen.push(what);</script><script src='/first.js'></script><script src='/large.js'></script>", .content_type = "text/html" },
+        };
+        const page = try Page.open(testing.allocator, &routes, listening);
+        defer page.close();
+        try loop_settle.settle(page.browser);
+        var gate: Gate = .{};
+        gate.close(page.browser);
+        defer crane_test_hold_script_streams(page.browser.getAgent().?, null);
+        defer gate.open();
+        const waiting: Waiting = .{ .page = page, .gate = &gate };
+        try page.browser.current_context.?.runScript("const f = document.createElement('iframe'); f.src = '/frame.html'; document.body.append(f);");
+        try waiting.turnUntilHandedOver(1);
+        if (!held) try waiting.turnUntilEnded();
+        page.server.release("/first.js");
+        if (held) {
+            // As far as the page goes while the parse is held.
+            for (0..40) |_| _ = try page.browser.runEventLoopBlocking(5);
+            gate.open();
+        }
+        try loop_settle.settle(page.browser);
+        const said = try waiting.said("frames.length ? frames[0].seen.join() : 'gone'");
+        defer testing.allocator.free(said);
+        try testing.expectEqualStrings(case.says, said);
+        try testing.expectEqual(case.begun, gate.reached.load(.acquire));
+        try testing.expectEqual(@as(usize, 0), crane_test_live_script_streams(waiting.agent()));
+    };
 }
 
 test "a parse that ends while the page's loop sleeps has its script run" {
