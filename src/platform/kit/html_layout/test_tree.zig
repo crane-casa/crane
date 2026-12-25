@@ -51,6 +51,12 @@ pub const Node = struct {
     corners: ?platform.BoxCorners = null,
     /// What its clip path leaves (LayoutSource.clipPathAt), of a style that has one, from the corner of its border box.
     clip: platform.Rect = .{},
+    /// It is a foreignObject where it is in a drawing (`TestTree.isForeign`), and nothing out of one. Null: a `g` there.
+    foreign: ?struct { width: f64, height: f64, in_percent: bool = false, matrix: @FieldType(platform.ForeignBox, "matrix") } = null,
+
+    fn isSvg(self: *const Node) bool {
+        return self.namespace == .svg and std.mem.eql(u8, self.name, "svg");
+    }
 };
 
 /// Node 1 is the document; ids are indexes + 1.
@@ -118,6 +124,9 @@ pub const TestTree = struct {
     /// last time.
     clips_asked: u64 = 0,
     clip_boxes: platform.ClipBoxes = undefined,
+    /// Whether the source says what is in the foreignObjects of a drawing
+    /// (LayoutSource.foreignObjects): set before the layout is given it.
+    draws: bool = false,
 
     pub const document: LayoutNode = .{ .id = 1 };
 
@@ -253,6 +262,7 @@ pub const TestTree = struct {
             .transform = transformOf,
             .corners = cornersOf,
             .clipPathAt = clipPathAt,
+            .foreignObjects = if (self.draws) foreignObjects else null,
             .containerSized = containerSizedOf,
             .passEnds = passEndsOf,
         };
@@ -353,6 +363,22 @@ pub const TestTree = struct {
 
     /// The style of `n` as it is now.
     fn valueOf(self: *TestTree, n: *const Node) LayoutStyle {
+        var out = self.ownValueOf(n);
+        // As Crane's source has the box of a foreignObject.
+        if (!self.isForeign(n)) return out;
+        if (out.display.box != .none) out.display = .{ .outer = .block };
+        out.position = .static;
+        out.float = .none;
+        out.holds = .any;
+        out.stacks = true;
+        out.transformed = true;
+        out.preserves_3d = false;
+        out.hides_back = false;
+        out.clip_path = false;
+        return out;
+    }
+
+    fn ownValueOf(self: *TestTree, n: *const Node) LayoutStyle {
         var out = n.style;
         const percent = n.of_container orelse return out;
         const size = self.told.get(self.containerOf(n) orelse return out) orelse return out;
@@ -386,6 +412,47 @@ pub const TestTree = struct {
         self.clip_boxes = boxes.*;
         const left = (self.nodeOf(node) orelse return .shown).clip;
         return if (x >= left.x and x < left.x + left.width and y >= left.y and y < left.y + left.height) .shown else .cut_off;
+    }
+
+    fn foreignObjects(context: ?*anyopaque, svg: LayoutNode, size: platform.Size, out: [*]platform.ForeignBox, capacity: u32) callconv(.c) u32 {
+        const self = of(context);
+        const n = self.nodeOf(svg) orelse return 0;
+        if (n.kind == .document) return 1;
+        var count: u32 = 0;
+        self.foreignIn(n, size, out[0..capacity], &count);
+        return count;
+    }
+
+    fn foreignIn(self: *TestTree, n: *const Node, size: platform.Size, out: []platform.ForeignBox, count: *u32) void {
+        for (n.children.items) |id| {
+            const child = self.nodeOf(.{ .id = id }) orelse continue;
+            if (child.kind != .element) continue;
+            // The layout hears of what it was told of.
+            if (!self.keeps_marks) child.styled = true;
+            if (child.style.display.box == .none) continue;
+            const its = child.foreign orelse {
+                self.foreignIn(child, size, out, count);
+                continue;
+            };
+            if (child.style.display.box == .contents) continue;
+            const scale: [2]f64 = if (its.in_percent) .{ size.width / 100, size.height / 100 } else .{ 1, 1 };
+            if (count.* < out.len) out[count.*] = .{ .node = .{ .id = id }, .width = its.width * scale[0], .height = its.height * scale[1], .matrix = its.matrix };
+            count.* += 1;
+        }
+    }
+
+    /// Whether `n` is a foreignObject of a drawing: nothing but such as are none is
+    /// between it and the svg element.
+    fn isForeign(self: *TestTree, n: *const Node) bool {
+        if (!self.draws or n.foreign == null) return false;
+        var up = n.parent;
+        while (up != 0) {
+            const around = self.at(up);
+            if (around.isSvg()) return true;
+            if (around.foreign != null) return false;
+            up = around.parent;
+        }
+        return false;
     }
 
     fn scrolledOf(context: ?*anyopaque, _: LayoutNode, _: LayoutNode) callconv(.c) void {
