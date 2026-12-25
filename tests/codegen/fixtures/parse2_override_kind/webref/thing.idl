@@ -1,0 +1,6 @@
+[Exposed=Window]
+interface Thing {
+  readonly attribute long first;
+  readonly attribute Thing? holder;
+  readonly attribute long last;
+};
