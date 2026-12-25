@@ -1306,13 +1306,13 @@ fn foreignIn(allocator: std.mem.Allocator, svg: *NodeBase, size: platform.Size, 
 
 const HeardOf = struct {
     /// The layout has the boxes that are made from the child list of `container`: it hears of the next change there (`tell`).
-    fn children(container: *NodeBase) void {
+    pub fn children(container: *NodeBase) void {
         readNow(container);
     }
 
     /// It hears from here on of the style and the attributes of `foreign_object` and of each element that this is in, up to `svg`: they say whether it is
     /// shown, how large it is and where.
-    fn foreign(svg: *NodeBase, foreign_object: *NodeBase) void {
+    pub fn foreign(svg: *NodeBase, foreign_object: *NodeBase) void {
         const counts = refcount.countsOfDocumentNode(foreign_object.documentBase() orelse return) orelse return;
         var at = foreign_object;
         while (true) {
