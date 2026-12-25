@@ -700,6 +700,16 @@ pub fn observableArraysOf(isolate: *ffi.Isolate) ?*observable_array.Registry {
     return record.observable_arrays;
 }
 
+/// `observableArraysOf` for a call that `isolate`'s own script made, which has it
+/// entered: what `fastRecordOf` reads, and none is made. BORROWED, for the call: the
+/// registry is its agent record's, which frees it at the agent's end; null once that
+/// has begun.
+pub inline fn observableArraysInCall(isolate: *ffi.Isolate) ?*observable_array.Registry {
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
+    const record: *AgentRecord = @ptrCast(@alignCast(storage.agent_record orelse return null));
+    return record.observable_arrays;
+}
+
 // process-wide: the lock over `agents`, the process's one index of live agents, which every Browser's and worker's thread reaches
 var agents_lock: std.Io.Mutex = .init;
 /// Tests only (tests/v8/cb8_stack_roots_test.zig): hold the agents' lock
