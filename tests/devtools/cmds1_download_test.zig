@@ -35,6 +35,7 @@ const pages = [_]events.Page{
     .{ "/path", "path", zip ++ "Content-Disposition: attachment; filename=\"../../up/x.zip\"\r\n" },
     .{ "/data", "{\"a\":1}", "Content-Type: application/json\r\n" },
     .{ "/nothing", "", zip },
+    .{ "/strict", "<!doctype html><title>strict</title><body>", "Content-Security-Policy: default-src 'none'\r\n" },
 };
 
 /// A folder for a test's downloads, absolute as a client gives it.
@@ -208,11 +209,15 @@ test "a file has the name of its response, of its hyperlink or of its address, a
         try testing.expectEqualStrings(try page.format("{s}/{s}", .{ folder.path, case[1] }), path);
         try testing.expectEqualStrings(case[2], try folder.read(case[1]));
     }
-    // What a page made, which it lets go of as it has clicked.
-    try page.run("(() => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['blob'], { type: 'text/plain' })); a.download = 'blob.txt'; a.click(); URL.revokeObjectURL(a.href) })()");
-    const made = try heard.begins();
-    try testing.expectEqualStrings("blob.txt", made.name);
-    _ = try made.completes(4);
+    // What a page made, which it lets go of as it has clicked; and its policy is for what the
+    // page loads (docs/deviations.md).
+    for ([_][]const u8{ "/strict", "/page" }) |where| {
+        try page.go(where);
+        try page.run("(() => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['blob'], { type: 'text/plain' })); a.download = 'blob.txt'; a.click(); URL.revokeObjectURL(a.href) })()");
+        const made = try heard.begins();
+        try testing.expectEqualStrings("blob.txt", made.name);
+        _ = try made.completes(4);
+    }
     // The attribute is for what is of the page's origin (docs/deviations.md): another's link
     // is followed, and what its server calls an attachment has the server's name.
     try click(page, try page.format("{{ href: '{s}/report', download: 'mine.txt' }}", .{elsewhere}));
