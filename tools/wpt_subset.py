@@ -1804,6 +1804,226 @@ EXCLUDE = [
 ]
 
 
+# Every other top folder of the web tests: left out whole, each with why. Together with INCLUDE and crane/ it names them all, so that a folder
+# which an update of the web tests brings is looked at once: main() ends for one that is named nowhere, and so does a test of
+# tests/wpt_runner/config.zig for a checked-out tree. import-maps/ was in no list and in no figure until somebody met it by chance (GitHub #1517).
+OUT_FOLDERS = {
+    # In a standard, passed by at least one browser, and nothing is missing but the work: they come in with 0.3.
+    'acid': "Acid3's numbered tests of DOM, HTML and CSS",
+    'apng': 'PNG 3: whether a <source> of type image/apng is taken',
+    'audio-session': 'navigator.audioSession; Safari alone',
+    'autoplay-policy-detection': 'navigator.getAutoplayPolicy(); Firefox alone',
+    'badging': 'navigator.setAppBadge()',
+    'close-watcher': 'HTML: close requests and CloseWatcher',
+    'compat': 'the Compatibility standard: -webkit- names, window.event, the root scroller',
+    'contenteditable': 'HTML: contenteditable="plaintext-only", designMode',
+    'cssom': 'CSSOM: two crashtests, no others',
+    'density-size-correction': "HTML: a picture's size by its EXIF resolution",
+    'device-bound-session-credentials': 'a session bound to a key of the device; Chrome alone',
+    'encoding-detection': 'HTML: the encoding of a page that says none; 70 of the 75 files are tentative',
+    'fedcm': 'Federated Credential Management; Chrome alone',
+    'focus': 'HTML: the focus across frames',
+    'fs': "the File System standard: the origin's own file system",
+    'gpc': 'navigator.globalPrivacyControl and Sec-GPC',
+    'imagebitmap-renderingcontext': "HTML: a canvas's bitmaprenderer context",
+    'inert': 'HTML: the attribute inert',
+    'input-events': 'beforeinput and input as a page is edited',
+    'js': 'ECMAScript as a page has it',
+    'largest-contentful-paint': 'Largest Contentful Paint',
+    'loading': 'HTML: loading="lazy" of pictures and frames',
+    'media-capabilities': 'navigator.mediaCapabilities',
+    'mediasession': 'navigator.mediaSession',
+    'network-error-logging': 'Network Error Logging; Chrome alone',
+    'notifications': 'the Notifications standard',
+    'old-tests': 'HTML, DOM and the selection: older tests that all three pass',
+    'paint-timing': 'Paint Timing',
+    'permissions-policy': 'Permissions Policy; Chrome has most of it',
+    'png': "PNG 3: a picture's chunks",
+    'pointerevents': 'Pointer Events',
+    'preload': 'HTML and Fetch: preload, modulepreload, Early Hints',
+    'print': 'HTML: a page that is printed; one crashtest',
+    'push-api': 'the Push API, which needs a push service for most',
+    'reporting': 'the Reporting API',
+    'requestidlecallback': 'requestIdleCallback(); Chrome and Firefox',
+    'screen-wake-lock': 'the Screen Wake Lock API',
+    'scroll-animations': 'animations that the scrolling drives',
+    'secure-contexts': 'Secure Contexts',
+    'server-timing': 'Server Timing',
+    'speculation-rules': 'HTML: speculation rules; Chrome, and Safari in part',
+    'storage': 'the Storage standard; 14 of the 27 files are tentative',
+    'timing-entrytypes-registry': 'PerformanceObserver.supportedEntryTypes',
+    'touch-events': 'Touch Events, on a computer without the four handlers (#145)',
+    'uievents': 'UI Events',
+    'visual-viewport': 'CSSOM View: window.visualViewport',
+    'webdriver': 'navigator.webdriver; one file',
+    'xml': 'XML and XSLT in a page; 11 crashtests',
+    # The same, and the work of a later version.
+    'speech-api': '0.5: the Web Speech API',
+    'webaudio': '0.5: Web Audio (#41)',
+    'webgl': '0.5: WebGL',
+    'webmcp': '0.5: WebMCP (#55)',
+    'webrtc': '0.5: WebRTC',
+    'webrtc-encoded-transform': '0.5: WebRTC',
+    'webrtc-extensions': '0.5: WebRTC',
+    'webrtc-ice': '0.5: WebRTC',
+    'webrtc-identity': '0.5: WebRTC',
+    'webrtc-priority': '0.5: WebRTC',
+    'webrtc-stats': '0.5: WebRTC',
+    'webrtc-svc': '0.5: WebRTC',
+    'webtransport': '0.5: WebTransport',
+    'worklets': "0.5: the worklets come with Web Audio; the paint and the layout worklet are nobody's",
+    # All three browsers have them, and no working group has published the standard yet: the user's word.
+    'entries-api': 'webkitGetAsEntry(), webkitdirectory',
+    'media-playback-quality': 'getVideoPlaybackQuality(); one file',
+    'scroll-to-text-fragment': 'text fragments: #:~:text=',
+    'storage-access-api': 'document.requestStorageAccess()',
+    'video-rvfc': 'requestVideoFrameCallback(), of a playing video',
+    # Need a decoder, an encoder or a playing video.
+    'encrypted-media': 'a content decryption module',
+    'jpegxl': 'a decoder of JPEG XL',
+    'media-source': 'Media Source Extensions: decoders',
+    'mediacapture-fromelement': 'the pictures and the sound of a playing element',
+    'mediacapture-record': 'encoders',
+    'picture-in-picture': 'the frames of a playing video',
+    'webcodecs': 'encoders and decoders',
+    # Need a device, or an app of the system that shows itself.
+    'accelerometer': 'a motion sensor',
+    'ambient-light': 'a light sensor',
+    'audio-output': 'loudspeakers, and a prompt that chooses one',
+    'battery-status': 'a battery; Chrome alone',
+    'bluetooth': 'Bluetooth',
+    'compute-pressure': "the processor's load; Chrome alone",
+    'contacts': "a phone's contacts",
+    'device-posture': 'a folding screen; Chrome alone',
+    'digital-credentials': 'a wallet of the system',
+    'gamepad': 'a gamepad',
+    'generic-sensor': 'sensors',
+    'gyroscope': 'a gyroscope',
+    'html-media-capture': "a phone's camera: the attribute capture",
+    'magnetometer': 'a magnetometer',
+    'mediacapture-extensions': 'a camera and a microphone',
+    'mediacapture-handle': 'a captured tab',
+    'mediacapture-image': 'a camera',
+    'mediacapture-insertable-streams': 'a camera',
+    'mediacapture-region': 'a captured tab',
+    'mediacapture-streams': 'a camera and a microphone',
+    'mst-content-hint': 'the tracks of a camera',
+    'orientation-event': 'a motion sensor',
+    'orientation-sensor': 'a motion sensor',
+    'payment-method-id': 'an app that pays',
+    'payment-method-manifest': 'an app that pays',
+    'payment-request': 'an app that pays',
+    'presentation-api': 'a second screen; Chrome alone',
+    'proximity': 'a proximity sensor',
+    'remote-playback': 'a television',
+    'screen-capture': 'a screen to capture',
+    'secure-payment-confirmation': 'an app that pays; Chrome alone',
+    'serial': 'a serial port',
+    'vibration': "a phone's vibration",
+    'viewport': 'a folding screen',
+    'viewport-segments': 'a folding screen',
+    'virtual-keyboard': "a phone's keyboard",
+    'web-based-payment-handler': 'an app that pays',
+    'web-nfc': "a phone's NFC",
+    'web-otp': "a phone's text messages",
+    'web-share': "the system's share sheet",
+    'webhid': 'devices of the system',
+    'webmidi': 'an instrument',
+    'webnn': "a neural network's processor; Chrome alone",
+    'webusb': 'devices of the system',
+    'webxr': 'a headset',
+    # In a community group's draft, or in one that was never published.
+    'ai': 'a language model of the browser (Prompt, Summarizer, Translator)',
+    'background-fetch': 'Background Fetch; Chrome alone',
+    'background-sync': 'Background Sync; Chrome alone',
+    'captured-mouse-events': 'the mouse of a captured screen',
+    'client-hints': 'which client hints a request has; Chrome alone',
+    'content-index': 'Content Index',
+    'cpu-performance': 'navigator.cpuPerformance; Chrome alone',
+    'delegated-ink': 'the Ink API; Chrome alone',
+    'deprecation-reporting': 'reports of deprecated features',
+    'device-memory': 'navigator.deviceMemory; Chrome alone',
+    'direct-sockets': 'sockets of an isolated app',
+    'document-picture-in-picture': 'Document Picture-in-Picture; Chrome and Firefox',
+    'document-policy': 'Document Policy',
+    'element-timing': 'Element Timing; Chrome alone',
+    'eyedropper': 'EyeDropper; Chrome alone',
+    'fenced-frame': 'fenced frames, which Chrome has given up',
+    'file-system-access': 'showOpenFilePicker() and its kin; Chrome alone',
+    'font-access': 'queryLocalFonts(); Chrome alone',
+    'idle-detection': 'IdleDetector; Chrome alone',
+    'input-device-capabilities': 'InputDeviceCapabilities; Chrome alone',
+    'installedapp': 'getInstalledRelatedApps(); Chrome alone',
+    'intervention-reporting': "reports of the browser's interventions",
+    'is-input-pending': 'scheduling.isInputPending(); Chrome alone',
+    'js-self-profiling': 'Profiler; Chrome alone',
+    'keyboard-lock': 'keyboard.lock(); Chrome alone',
+    'keyboard-map': 'keyboard.getLayoutMap(); Chrome alone',
+    'layout-instability': 'Layout Instability; Chrome alone',
+    'managed': "navigator.managed; a company's policy",
+    'measure-memory': 'performance.measureUserAgentSpecificMemory(); Chrome alone',
+    'nav-tracking-mitigations': 'bounce tracking; Chrome alone',
+    'netinfo': 'navigator.connection; Chrome alone',
+    'page-lifecycle': 'freeze and resume; Chrome alone',
+    'periodic-background-sync': 'Periodic Background Sync; Chrome alone',
+    'private-click-measurement': 'Private Click Measurement; Safari alone',
+    'savedata': 'navigator.connection.saveData; Chrome alone',
+    'ua-client-hints': 'navigator.userAgentData; Chrome alone',
+    'web-extensions': 'extensions of the browser',
+    # Every file is tentative, so the exclusions above have them already.
+    'connection-allowlist': 'Connection Allowlists',
+    'container-timing': 'Container Timing',
+    'hsts': 'HSTS in the frames of another site',
+    'https-upgrades': 'HTTPS upgrades',
+    'scroll-performance-timing': 'Scroll Performance Timing',
+    'signed-exchange': 'signed exchanges',
+    'soft-navigation-heuristics': 'soft navigations',
+    'subapps': 'apps of an app',
+    'trust-tokens': 'Private State Tokens',
+    'web-bundle': 'web bundles',
+    'web-install': 'the <install> element',
+    'web-monetization': 'Web Monetization',
+    'window-management': 'a second screen',
+    # No browser has them.
+    'animation-worklet': 'CSS Animation Worklet',
+    'permissions-request': 'permissions.request()',
+    'permissions-revoke': 'permissions.revoke()',
+    'shape-detection': 'Shape Detection',
+    # Withdrawn, or renamed.
+    'content-dpr': 'the Content-DPR header; Chrome alone',
+    'geolocation-sensor': 'GeolocationSensor',
+    'merchant-validation': 'MerchantValidationEvent',
+    'payment-method-basic-card': 'the payment method basic-card',
+    'screen-details': 'the former name of window-management/',
+    # The web tests' own harness.
+    'infrastructure': "the web tests' own harness",
+    # No test of a kind that the runner runs.
+    'annotation-model': 'manual tests alone',
+    'annotation-protocol': 'manual tests alone',
+    'annotation-vocab': 'manual tests alone',
+    'appmanifest': 'manual tests alone',
+    'aria': "tests of the accessibility tree's API, another kind",
+    'avif': 'reftests of the decoder alone',
+    'common': 'what other tests load',
+    'conformance-checkers': 'pages for validators',
+    'docs': 'the documentation',
+    'dpub-aria': 'manual tests alone',
+    'fonts': 'fonts that other tests load',
+    'gif': 'a reftest of the decoder alone',
+    'graphics-aam': 'manual tests alone',
+    'html-longdesc': 'manual tests alone',
+    'html-ruby-extensions': 'reftests alone',
+    'images': 'pictures that other tests load',
+    'interfaces': 'the IDL that idlharness reads',
+    'mathml-aam': "tests of the accessibility tree's API, another kind",
+    'media': 'media that other tests load',
+    'resources': 'the harness',
+    'third_party': 'test262 and libraries',
+    'tools': 'the server and the tools',
+    'webgpu': 'its tests are a suite of their own, which is built (0.5)',
+}
+
+
 def walk(node, prefix=()):
     """Yield (path, url_count) for every testharness entry in the manifest."""
     for key, value in node.items():
@@ -1960,6 +2180,20 @@ def choose(manifest_items, kind):
     return chosen, sources, urls, len(items)
 
 
+def check_folders(manifest_items):
+    """End the script unless each top folder with a test that the runner runs is in INCLUDE or in OUT_FOLDERS, and none in both."""
+    folders = {path.split('/')[0] for kind in ('testharness', 'crashtest')
+               for path, _ in walk(manifest_items.get(kind, {})) if '/' in path}
+    included = {prefix.split('/')[0] for prefix, _ in INCLUDE + CRASHTEST_INCLUDE_EXTRA} | {CRANE_DIR.rstrip('/')}
+    there = {path.split('/')[0] for kind in manifest_items for path in manifest_items[kind]}
+    for folders_of, what in (
+            (folders - included - set(OUT_FOLDERS), 'named nowhere: give each a row of INCLUDE or of OUT_FOLDERS, with the reason'),
+            (included & set(OUT_FOLDERS), 'in INCLUDE and in OUT_FOLDERS'),
+            (set(OUT_FOLDERS) - there, 'in OUT_FOLDERS and no longer in the web tests')):
+        if folders_of:
+            sys.exit(f"{len(folders_of)} folders of the web tests are {what}: {', '.join(sorted(folders_of))}")
+
+
 def main():
     # Both default to this checkout. --manifest lets the worklist be generated
     # against a WPT tree that is not tests/wpt yet (a rebuilt snapshot before
@@ -1993,6 +2227,7 @@ def main():
                  "The tests/wpt submodule may not be checked out.")
 
     manifest_items = json.load(open(manifest))['items']
+    check_folders(manifest_items)
     harness, h_sources, h_urls, h_corpus = choose(manifest_items, 'testharness')
     crash, c_sources, c_urls, c_corpus = choose(manifest_items, 'crashtest')
     # Crane's own tests: from the committed tree, never from the manifest's copy of crane/.
