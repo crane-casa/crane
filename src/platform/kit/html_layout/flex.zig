@@ -144,6 +144,8 @@ const Item = struct {
     safe: bool,
     /// Its cross size is automatic, and is its line's.
     stretches: bool,
+    /// Those of its contents, where the width of its line is held by them.
+    widths: ?block.Intrinsic = null,
     /// Its flex basis is what its contents take.
     by_contents: bool = false,
     /// Its automatic least size, or a size that is called after its contents, asks
@@ -235,12 +237,24 @@ pub fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!block.Intrin
         } else if (highest != null) {
             // Each as wide as its contents are at the most.
             item.cross = outer.max - item.margin[left] - item.margin[right];
+            ctx.tree.itemOf(item.box).?.measured_for_widths = true;
             try flex.sizeItem(item);
         }
         widths.add(flex, item, outer);
     }
-    if (highest) |most| try widths.ofColumns(flex, most);
+    if (highest) |most| {
+        try widths.ofColumns(flex, most);
+        layOutAfter(ctx, index);
+    }
     return .{ .min = @max(0, widths.least), .max = @max(0, widths.least, widths.most) };
+}
+
+/// The items of `index` are as they were measured for the widths of its contents:
+/// it is laid out again when the box is that asks for those, and what is between
+/// them too, whatever they answered before.
+fn layOutAfter(ctx: *block.Context, index: Index) void {
+    var at = index;
+    while (at != box_tree.none and at != ctx.known.box) : (at = ctx.tree.get(at).parent) ctx.tree.get(at).flags.needs_layout = true;
 }
 
 /// Item `index`, just laid out in `offer` with no height given, is so high.
@@ -266,8 +280,9 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     const before = (tree.itemOf(index) orelse return false).*;
     const box = tree.get(index).*;
     // One with a size of its own is asked for that each time (`Flex.contentsOf`),
-    // and one whose widths are of its height for each that it might have.
-    if (box.replaced != .no or before.widths_by_height) return false;
+    // one whose widths are of its height for each that it might have, and one that
+    // was measured for the widths of its container at another width too.
+    if (box.replaced != .no or before.widths_by_height or before.measured_for_widths) return false;
     if (!std.math.isNan(before.least)) {
         const known = ctx.known;
         ctx.known = .{ .box = index };
@@ -299,6 +314,14 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     // The automatic ones are the container's to say.
     now.margin = box.margin;
     return true;
+}
+
+/// Whether `index` is an item whose measure may be another one where nothing in it
+/// has another size: what has a percentage of the item's height has that when it is
+/// laid out, and its contents' height when it is measured.
+pub fn isMeasuredOtherwise(tree: *const Tree, index: Index) bool {
+    const item = tree.itemOf(index) orelse return false;
+    return item.reads_height and !std.math.isNan(item.measured.height);
 }
 
 /// Whether `index` is an item that is as high as the only line of a row, which has
@@ -529,12 +552,19 @@ const Flex = struct {
     /// sizes on the main axis then. (On the stack while what is in the item is laid
     /// out.)
     fn sizeItem(self: *Flex, item: *Item) Allocator.Error!void {
+        if (self.isHeldAcross(item)) item.widths = try block.intrinsicContent(self.ctx, item.box);
         switch (self.whatToAsk(item)) {
             .nothing => {},
             .widths => _ = try block.intrinsicContent(self.ctx, item.box),
             .height => try self.measure(item, self.widthToMeasure(item)),
         }
         try self.sized(item);
+    }
+
+    /// Whether `item` is as wide as its column but for what its contents say
+    /// (`max-width: min-content`).
+    noinline fn isHeldAcross(self: *const Flex, item: *const Item) bool {
+        return !self.axes.across and item.stretches and block.isHeldByContents(self.ctx.tree.get(item.box).style);
     }
 
     /// Whether what `item` adds to the width of what is around the container is its
@@ -729,9 +759,7 @@ const Flex = struct {
         const style = box.style;
         const own = @max(0, room - self.axes.crossOf(&item.margin) - item.crossFrame(self.axes));
         if (self.axes.across) return item.frame_height + style_mod.clamp(style, own, style.min_height, style.max_height, self.height, item.extra_height);
-        if (block.isHeldByContents(style)) if (self.ctx.tree.itemOf(item.box)) |record| if (!std.math.isNan(record.least))
-            return item.frame_width + block.within(style, own, self.width, item.extra_width, .{ .min = record.least, .max = record.most }, own);
-        return item.frame_width + style_mod.clamp(style, own, style.min_width, style.max_width, self.width, item.extra_width);
+        return item.frame_width + block.within(style, own, self.width, item.extra_width, item.widths, own);
     }
 
     /// Asks how high `item` is, `width` wide (NaN: as it is itself), if it was not
@@ -932,6 +960,8 @@ const Flex = struct {
         level.content_height = height;
         if (ctx.measuring and self.items.len != 0) {
             ctx.unfinished += 1;
+            // It has one, wherever that is (block.Midway.finish asks for a list item).
+            level.flow.baseline = 0;
             return true;
         }
         self.alignLines(style, sum);

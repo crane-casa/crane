@@ -62,6 +62,7 @@ pub const Fixture = struct {
         } else if (n.has_style) {
             std.debug.print(" {s}/{s}/{s} pos={s} float={s} w={s}:{d} h={s}:{d} ws={s} fs={d}{s}", .{ @tagName(st.display.box), @tagName(st.display.outer), @tagName(st.display.inner), @tagName(st.position), @tagName(st.float), @tagName(st.width.kind), st.width.px, @tagName(st.height.kind), st.height.px, @tagName(st.white_space_collapse), st.font_size, if (st.size_container) " (a size container)" else "" });
             if (n.of_container) |percent| std.debug.print(" ({d}% of its container)", .{percent});
+            dumpRest(&st);
             std.debug.print("\n", .{});
         } else std.debug.print("\n", .{});
         for (n.children.items) |child| self.dump(child, depth + 1);
@@ -290,6 +291,19 @@ fn dumpContentEnds(tree: *root.box_tree.Tree) void {
     for (tree.content_ends.keys(), tree.content_ends.values()) |index, end| {
         const box = tree.get(index);
         std.debug.print("  box {d}, node {d}, {s}{s}, {d}x{d}, laid out {}: its content ends at {d}, its lines at {d}\n", .{ index, box.node.id, @tagName(box.kind), if (box.flags.free) " (free)" else "", box.width, box.height, box.flags.laid_out, end.all, end.lines });
+    }
+}
+
+/// What else `style` says, but for initial values.
+fn dumpRest(style: *const LayoutStyle) void {
+    const initial: LayoutStyle = .{};
+    inline for (.{ "direction", "writing_mode", "box_sizing", "overflow_x", "overflow_y", "aspect_ratio", "min_width", "max_width", "min_height", "max_height", "flex_direction", "flex_wrap", "justify_content", "align_items", "align_content", "row_gap", "column_gap", "align_self", "flex_basis", "flex_grow", "flex_shrink", "order" }) |name| {
+        const value = @field(style, name);
+        if (!std.meta.eql(value, @field(initial, name))) switch (@TypeOf(value)) {
+            LayoutLength => std.debug.print(" {s}={t}:{d}+{d}%", .{ name, value.kind, value.px, value.percent }),
+            platform.LayoutAlign => std.debug.print(" {s}={t}{s}", .{ name, value.position, if (value.safe) " safe" else "" }),
+            else => |T| std.debug.print(if (@typeInfo(T) == .@"enum") " {s}={t}" else " {s}={any}", .{ name, value }),
+        };
     }
 }
 
@@ -3532,9 +3546,4 @@ test "fuzz (version 22): flex containers in one another, rows and columns that w
 test "fuzz (version 22), of few changes: what a container keeps of its items is old once something in one of them is another one (GitHub #512)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1512);
     for (0..60) |_| try fuzzRoundWith(prng.random().int(u64), 22, .{ .changes = 1 });
-}
-
-test "zz replay" {
-    try fuzzRoundWith(0x6e32c4e03ff16622, 16, .{});
-    try fuzzRoundWith(0x867f6e6bd84ad08a, 22, .{ .marks = true, .changes = 40 });
 }

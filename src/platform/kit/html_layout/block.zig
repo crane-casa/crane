@@ -770,6 +770,8 @@ noinline fn takesHeight(ctx: *Context, index: Index, available: *const Available
     const item = tree.itemOf(index) orelse return false;
     const box = tree.get(index);
     if (item.reads_height or box.replaced != .no or box.html_role.isButton() or ctx.quirks == .quirks) return false;
+    // (Its width may be of its height.)
+    if (box.style.aspect_ratio > 0) return false;
     if (box.style.display.inner != .flow and box.style.display.inner != .flow_root) return false;
     var as_before = available.*;
     as_before.given.height = item.given.height;
@@ -790,7 +792,7 @@ noinline fn takesHeight(ctx: *Context, index: Index, available: *const Available
 
 /// An item of whose height box `index` has a percentage, or is moved by one, is
 /// told so (`takesHeight`).
-fn readsHeight(tree: *const Tree, index: Index) void {
+pub fn readsHeight(tree: *const Tree, index: Index) void {
     const style = tree.get(index).style;
     if (!style.height.has_percent and !style.min_height.has_percent and !style.max_height.has_percent and
         (style.position != .relative or (!style.inset[top].has_percent and !style.inset[bottom].has_percent))) return;
@@ -1124,9 +1126,12 @@ pub const Midway = struct {
             // (Its container asked for its widths: a change in it may change them.)
             if (!std.math.isNan(item.least)) box.flags.shrink = true;
         }
-        // It has a container in it that has placed nothing yet, or is one: it is
-        // laid out again when it is no measure that is asked for.
-        if (ctx.unfinished != level.unfinished) box.cache.width = std.math.nan(f64);
+        // Measured, it has a container in it that has placed nothing yet, or is one:
+        // it is laid out again when it is no measure that is asked for. (Once it is,
+        // everything in it is.)
+        if (ctx.unfinished != level.unfinished) {
+            if (ctx.measuring) box.cache.width = std.math.nan(f64) else ctx.unfinished = level.unfinished;
+        }
         ctx.measuring = level.measuring;
         if (box.isSizeContainer()) tree.noteSized(index);
         if (ctx.fresh) |fresh| fresh.note(index);

@@ -86,6 +86,9 @@ const Check = struct {
         // What a box's layout gave its parent - kept for the next layout of
         // the parent (box_tree.Cache): stale, it moves the parent later.
         if (a.flags.laid_out and b.flags.laid_out) {
+            // Measured, and not laid out after that (block.Midway.finish).
+            if (std.math.isNan(a.cache.width) or std.math.isNan(b.cache.width))
+                return self.say("node {d} ({s}): not finished ({}), the whole layout ({})", .{ node, @tagName(a.kind), std.math.isNan(a.cache.width), std.math.isNan(b.cache.width) });
             const ra = a.result();
             const rb = b.result();
             if (!near(ra.top.positive, rb.top.positive) or !near(ra.top.negative, rb.top.negative) or !near(ra.bottom.positive, rb.bottom.positive) or !near(ra.bottom.negative, rb.bottom.negative) or ra.collapses_through != rb.collapses_through)

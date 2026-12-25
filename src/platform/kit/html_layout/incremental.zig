@@ -1649,14 +1649,17 @@ const Pass = struct {
     /// Lay the marked boxes out, deepest first, each walking up while its
     /// outcome changed (`climb`). A box whose width comes from its content's
     /// (shrink-to-fit) above a marked one is laid out too: the change may
-    /// change its width with no size below changing.
+    /// change its width with no size below changing. So is a flex item that was
+    /// measured as high as its contents, with something in it that has a percentage
+    /// of the height it got (`flex.isMeasuredOtherwise`).
     fn layOutRoots(self: *Pass) Error!void {
         const tree = self.tree;
+        const has_items = tree.items.items.len != 0;
         var r: usize = 0;
         while (r < self.roots.items.len) : (r += 1) {
             var at = tree.get(self.roots.items[r]).parent;
             while (at != none) : (at = tree.get(at).parent) {
-                if (tree.get(at).flags.shrink) try self.markLayout(at);
+                if (tree.get(at).flags.shrink or (has_items and flex.isMeasuredOtherwise(tree, at))) try self.markLayout(at);
             }
         }
         const Root = struct { depth: u32, box: Index };

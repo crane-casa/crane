@@ -198,7 +198,10 @@ const Collector = struct {
                 c.padding = pad;
                 const border = c.border();
                 c.margin = .{ 0, margins[right] orelse 0, 0, margins[left] orelse 0 };
-                if (c.style.position == .relative) try tree.setOffset(self.ctx.allocator, child, block.relativeOffset(tree, child, self.container_width, self.available.height));
+                if (c.style.position == .relative) {
+                    if (tree.items.items.len != 0) block.readsHeight(tree, child);
+                    try tree.setOffset(self.ctx.allocator, child, block.relativeOffset(tree, child, self.container_width, self.available.height));
+                }
                 try self.emit(.{ .kind = .open, .box = child, .width = c.margin[left] + border[left] + c.padding[left] });
                 return .inline_box;
             },

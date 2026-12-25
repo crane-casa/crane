@@ -479,6 +479,8 @@ pub const Item = struct {
     /// Its last measure: in what and at which width it was made, and what it came
     /// to.
     measured: Measure = .{},
+    /// Its container measured it when it was asked how wide it is itself.
+    measured_for_widths: bool = false,
     /// What its last layout was given, and how high its contents were.
     given: Given = .{},
     contents: Contained = .{},
