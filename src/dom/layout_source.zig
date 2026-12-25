@@ -2159,10 +2159,12 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     out.display = displayOf(computed.display());
     if (out.display.inner == .flex) try flexContainer(computed, calculations, out);
     try flexItem(computed, calculations, out);
-    // What a positioned child without insets is aligned by, one of any container by the first and of a grid by both.
+    // What a positioned child without insets is aligned by, one of any container by the first and of a grid by both. What is in a block is
+    // moved down as one by its `align-content` (CSS Align 3 5.1.1; a flex container has read its own).
     if (computed.hasOwn(.justify_items)) {
         out.justify_items = alignment(computed.get(.justify_items));
         if (out.display.inner == .grid) out.align_items = alignment(computed.get(.align_items));
+        if (out.display.inner != .flex) out.align_content = alignment(computed.get(.align_content));
     }
     out.position = switch (computed.keyword(.position)) {
         .relative => .relative,

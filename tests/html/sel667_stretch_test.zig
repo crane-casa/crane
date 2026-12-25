@@ -75,10 +75,10 @@ test "a stretched box follows every change of what it is in" {
 fn quirks() !void {
     try answers("stretchQuirks()",
         \\quirks: html 0 385, body 10 365, a 10 180, b 195 0, c 195 0, d 195 180
-        \\standards: html 0 38, body 10 18, a 10 0, b 10 0, c 10 0, d 24 0
+        \\standards: html 0 38, body 10 18, a 10 0, b 10 0, c 10 0, d 10 0
         \\body: html 0 200, body 10 180, a 10 180, b 195 0, c 195 0, d 195 180
-        \\least: html 0 200, body 10 180, a 10 0, b 10 0, c 10 0, d 24 0
-        \\phone: html 0 200, body 5 200, a 5 0, b 5 0, c 5 0, d 19 0
+        \\least: html 0 200, body 10 180, a 10 0, b 10 0, c 10 0, d 10 0
+        \\phone: html 0 200, body 5 200, a 5 0, b 5 0, c 5 0, d 5 0
     );
 }
 

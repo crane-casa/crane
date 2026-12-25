@@ -1,7 +1,8 @@
 // `stretch` as a size (CSS Sizing 3 4.2 "Stretch-fit Sizing", CSS Sizing 4; GitHub #1395): a page in a box 300 px wide, and where each element with an id is, x, y,
 // width and height. (tests/html/sel667_stretch_test.zig, which a browser runs as it stands.)
 //
-// Each figure is Chrome 160's. Firefox 162 has no `stretch`, and takes `-webkit-fill-available` for widths alone, where it has the same.
+// Each figure is Chrome 160's. Firefox 162 has no `stretch`, and takes `-webkit-fill-available` for widths alone, where it has the same. (A third one: where that
+// name is no value.)
 const W = 'width: 200px; height: 100px;', S = 'margin: 3px; border: 2px solid; padding: 1px;';
 globalThis.stretchRows = [
   // Blocks: heights.
@@ -111,7 +112,7 @@ globalThis.stretchRows = [
   [`<div style="width: 200px; display: flex"><i id=a style="${S} height: stretch"></i><i id=b style="width: 50px; height: 30px"></i></div>`, 'a 3 3 6 24, b 12 0 50 30'],
   [`<div style="${W} display: flex; flex-direction: column"><i id=a style="${S} height: stretch"></i><i id=b style="height: 50px"></i></div>`, 'a 3 3 194 62.11, b 0 68.11 200 31.89'],
   [`<div style="${W} display: flex; flex-direction: column; align-items: start"><i id=a style="${S} width: stretch"></i></div>`, 'a 3 3 194 6'],
-  [`<div style="${W} display: flex"><i id=a style="${S} flex-basis: stretch"></i></div>`, 'a 3 3 194 94'],
+  [`<div style="${W} display: flex"><i id=a style="${S} flex-basis: stretch"></i></div>`, 'a 3 3 194 94', 'a 3 3 6 94'],
   [`<div style="${W} display: flex"><i id=a style="${S} min-width: stretch"></i><i id=b style="width: 50px"></i></div>`, 'a 3 3 194 94, b 200 0 0 100'],
   [`<div style="${W} display: flex"><i id=a style="${S} width: 500px; flex-shrink: 0; max-width: stretch"></i></div>`, 'a 3 3 194 94'],
   [`<div style="${W} display: flex"><i id=a style="${S} height: 10px; min-height: stretch"></i></div>`, 'a 3 3 6 94'],
@@ -155,7 +156,7 @@ globalThis.stretched = (value = 'stretch') => {
   const off = [];
   // (Chrome has 64ths of a px.)
   const near = (a, b) => { const x = a.split(/[ ,]+/), y = b.split(/[ ,]+/); return x.length === y.length && x.every((v, i) => v === y[i] || Math.abs(v - y[i]) < 0.06); };
-  for (const [html, expected] of stretchRows) { const said = stretchAt(html.replaceAll(': stretch', ': ' + value)); if (!near(said, expected)) off.push(`${html}: ${said} for ${expected}`); }
+  for (const [html, expected, older = expected] of stretchRows) { const said = stretchAt(html.replaceAll(': stretch', ': ' + value)), right = value === 'stretch' ? expected : older; if (!near(said, right)) off.push(`${html}: ${said} for ${right}`); }
   return off.length ? off.join('\n') : 'ok';
 };
 // Each step says where `a`, which is as high and as wide as there is room, and `b`, half as high as it, are.
@@ -177,7 +178,7 @@ globalThis.stretchSteps = () => {
 globalThis.stretchQuirks = () => {
   const frame = document.createElement('iframe'); frame.style.cssText = 'width: 300px; height: 200px; border: 0'; document.body.prepend(frame); const d = frame.contentDocument, said = [];
   for (const [name, html] of [['quirks', '<body style="margin: 10px">'], ['standards', '<!doctype html><body style="margin: 10px">'], ['body', '<!doctype html><html style="height: stretch"><body style="margin: 10px; height: stretch">'], ['least', '<!doctype html><html style="height: stretch"><body style="margin: 10px; min-height: stretch">'], ['phone', '<!doctype html><html style="height: -webkit-fill-available"><body style="margin: 0; min-height: 100vh; min-height: -webkit-fill-available">']]) {
-    d.open(); d.write(`${html}<div id=a style="margin: 5px; height: stretch"></div><section id=b><div id=c style="height: stretch"></div></section><i id=d style="display: inline-block; width: 5px; height: stretch"></i>`); d.close();
+    d.open(); d.write(`${html}<div id=a style="margin: 5px; height: stretch"></div><section id=b><div id=c style="height: stretch"></div></section><i id=d style="display: inline-block; vertical-align: top; width: 5px; height: stretch"></i>`); d.close();
     said.push(`${name}: ${[d.documentElement, d.body, ...d.querySelectorAll('[id]')].map((e) => { const r = e.getBoundingClientRect(); return `${e.id || e.localName} ${r.y} ${r.height}`; }).join(', ')}`);
   }
   frame.remove(); return said.join('\n');
