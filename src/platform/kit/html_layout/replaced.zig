@@ -25,8 +25,11 @@ const Box = box_tree.Box;
 /// The used content size of replaced `box`, given its containing block and
 /// its own natural size (Tree.naturals; null: none). `cb_width`: null where no
 /// percentage of it counts, in the size that its contents take. `border_extra_h`/
-/// `_v`: what box-sizing: border-box takes off a size.
-pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, cb_height: ?f64, extra_h: f64, extra_v: f64, block_level: bool) struct { f64, f64 } {
+/// `_v`: what box-sizing: border-box takes off a size. `room`: how wide its
+/// content box is where it fills its place, which one that has a ratio and no
+/// size does, in a line as well as in a block; null where the place is as wide as
+/// what is in it.
+pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, cb_height: ?f64, extra_h: f64, extra_v: f64, room: ?f64) struct { f64, f64 } {
     const style = box.style;
     const natural = naturalOf(box, own);
     var ratio: ?f64 = if (natural.ratio > 0) natural.ratio else if (keepsRatio(box.replaced) and natural.has_width and natural.has_height and natural.width > 0 and natural.height > 0) natural.width / natural.height else null;
@@ -38,7 +41,7 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, 
         style_mod.clamp(style, platform.max_layout_length, .{}, style.max_height, cb_height, extra_v),
     };
     for ([_]platform.LayoutLength{ style.min_width, style.min_height, style.max_width, style.max_height }, [_]*f64{ &least[0], &least[1], &most[0], &most[1] }, 0..) |limit, held, i| {
-        if (block.isNamed(limit)) held.* = ofItself(box, own, cb_width, cb_height, extra_h, extra_v, block_level, i % 2);
+        if (block.isNamed(limit)) held.* = ofItself(box, own, cb_width, cb_height, extra_h, extra_v, room, i % 2);
     }
     for (&most, least) |*held, low| held.* = @max(held.*, low);
     const held = struct {
@@ -63,8 +66,11 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, 
         held(if (natural.has_height) natural.height else 150, least[1], most[1]),
     };
     const w: f64, const h: f64 = if (natural.has_width) .{ natural.width, natural.width / r } else if (natural.has_height) .{ natural.height * r, natural.height } else around: {
-        // CSS 2 10.3.2's suggestion: the containing block's width.
-        const all = if (block_level and cb_width != null) @max(0, cb_width.? - extra_h) else 300;
+        // CSS 2 10.3.2's suggestion: as wide as a block that is not replaced, if
+        // that does not depend on it. Where it does it asks for nothing, but a
+        // percentage of it for the default width (Chrome 160 and Firefox 162:
+        // GitHub #1277).
+        const all: f64 = room orelse if (style.width.has_percent) 300 else 0;
         break :around .{ all, all / r };
     };
     return withinLimits(style_mod.bounded(w), style_mod.bounded(h), least, most);
@@ -75,7 +81,7 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, 
 /// nothing said of that, by its other one and the limits of that (CSS Sizing 3 5.1: "its
 /// natural size"; Chrome. Firefox takes no limit of the other one into account, and lets a
 /// height have none of these: WPT css-sizing/replaced-max-height-min-content.html).
-noinline fn ofItself(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, cb_height: ?f64, extra_h: f64, extra_v: f64, block_level: bool, axis: usize) f64 {
+noinline fn ofItself(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, cb_height: ?f64, extra_h: f64, extra_v: f64, room: ?f64, axis: usize) f64 {
     var style = box.style.*;
     if (axis == 0) {
         style.width = .{};
@@ -89,15 +95,15 @@ noinline fn ofItself(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64
     var other = box.*;
     other.style = &style;
     // (Once more at the most: that has one of the two axes left to ask for.)
-    const size = contentSize(&other, own, cb_width, cb_height, extra_h, extra_v, block_level);
+    const size = contentSize(&other, own, cb_width, cb_height, extra_h, extra_v, room);
     return if (axis == 0) size[0] else size[1];
 }
 
 /// `contentSize` of an item whose container has made its width, its height, or
 /// both (`width` and `height`, of its content box): the other one is its own, or
 /// follows by its ratio.
-pub noinline fn sizeOfItem(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, cb_height: ?f64, extra_h: f64, extra_v: f64, width: ?f64, height: ?f64) struct { f64, f64 } {
-    if (width == null and height == null) return contentSize(box, own, cb_width, cb_height, extra_h, extra_v, false);
+pub noinline fn sizeOfItem(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, cb_height: ?f64, extra_h: f64, extra_v: f64, width: ?f64, height: ?f64, room: ?f64) struct { f64, f64 } {
+    if (width == null and height == null) return contentSize(box, own, cb_width, cb_height, extra_h, extra_v, room);
     var style = box.style.*;
     if (width) |w| {
         style.width = platform.LayoutLength.fixed(w + extra_h);
@@ -111,7 +117,7 @@ pub noinline fn sizeOfItem(box: *const Box, own: ?platform.NaturalSize, cb_width
     }
     var given = box.*;
     given.style = &style;
-    const size = contentSize(&given, own, cb_width, cb_height, extra_h, extra_v, false);
+    const size = contentSize(&given, own, cb_width, cb_height, extra_h, extra_v, room);
     return .{ size[0], size[1] };
 }
 
@@ -119,7 +125,7 @@ pub noinline fn sizeOfItem(box: *const Box, own: ?platform.NaturalSize, cb_width
 /// size, whatever its own properties say of this one (CSS Flexbox 1 9.2 step 3):
 /// what its contents take in the main axis. `cross`: the other size where its
 /// container makes it.
-pub noinline fn mainSizeOfItem(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, cb_height: ?f64, extra_h: f64, extra_v: f64, across: bool, cross: ?f64) f64 {
+pub noinline fn mainSizeOfItem(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, cb_height: ?f64, extra_h: f64, extra_v: f64, across: bool, cross: ?f64, room: ?f64) f64 {
     var style = box.style.*;
     if (across) {
         style.width = .{};
@@ -142,7 +148,7 @@ pub noinline fn mainSizeOfItem(box: *const Box, own: ?platform.NaturalSize, cb_w
     }
     var given = box.*;
     given.style = &style;
-    const size = contentSize(&given, own, cb_width, cb_height, extra_h, extra_v, false);
+    const size = contentSize(&given, own, cb_width, cb_height, extra_h, extra_v, room);
     return if (across) size[0] else size[1];
 }
 
@@ -270,7 +276,8 @@ pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSi
         .no => .{},
         .image, .image_input => if (natural.has_width or natural.has_height or natural.ratio > 0) natural else .{ .has_width = true, .has_height = true },
         .svg => if (natural.has_width or natural.has_height or natural.ratio > 0) natural else .{},
-        .video => if (natural.has_width and natural.has_height) natural else sized(300, 150),
+        // With nothing to show it has no natural size, and the default one has no ratio (csswg-drafts#12053; Chrome 160, but not Firefox 162).
+        .video => if (natural.has_width and natural.has_height) natural else .{},
         .canvas => natural,
         .iframe, .embed, .object => sized(300, 150),
         // Its set says how large it is (frames.zig).
@@ -381,16 +388,16 @@ test "an image with only a natural size is that size; with a width, the ratio se
     var style: platform.LayoutStyle = .{};
     const natural: platform.NaturalSize = .{ .has_width = true, .has_height = true, .width = 200, .height = 100 };
     var box: Box = .{ .node = .none, .node_kind = .element, .kind = .atomic_inline, .style = &style, .replaced = .image };
-    try testing.expectEqual(@as(f64, 200), contentSize(&box, natural, 800, null, 0, 0, false)[0]);
-    try testing.expectEqual(@as(f64, 100), contentSize(&box, natural, 800, null, 0, 0, false)[1]);
+    try testing.expectEqual(@as(f64, 200), contentSize(&box, natural, 800, null, 0, 0, null)[0]);
+    try testing.expectEqual(@as(f64, 100), contentSize(&box, natural, 800, null, 0, 0, null)[1]);
     style.width = platform.LayoutLength.fixed(50);
-    try testing.expectEqual(@as(f64, 25), contentSize(&box, natural, 800, null, 0, 0, false)[1]);
+    try testing.expectEqual(@as(f64, 25), contentSize(&box, natural, 800, null, 0, 0, null)[1]);
     style.width = platform.LayoutLength.percentage(50);
-    try testing.expectEqual(@as(f64, 400), contentSize(&box, natural, 800, null, 0, 0, false)[0]);
+    try testing.expectEqual(@as(f64, 400), contentSize(&box, natural, 800, null, 0, 0, null)[0]);
     box.replaced = .iframe;
     style.width = .{};
-    try testing.expectEqual(@as(f64, 300), contentSize(&box, natural, 800, null, 0, 0, false)[0]);
-    try testing.expectEqual(@as(f64, 150), contentSize(&box, natural, 800, null, 0, 0, false)[1]);
+    try testing.expectEqual(@as(f64, 300), contentSize(&box, natural, 800, null, 0, 0, null)[0]);
+    try testing.expectEqual(@as(f64, 150), contentSize(&box, natural, 800, null, 0, 0, null)[1]);
 }
 
 test "each row of the table of CSS 2 10.4 for a picture of 300 by 150; a frame has no ratio to keep" {
@@ -419,7 +426,7 @@ test "each row of the table of CSS 2 10.4 for a picture of 300 by 150; a frame h
         if (row.least_h) |v| style.min_height = fixed(v);
         if (row.most_h) |v| style.max_height = fixed(v);
         const box: Box = .{ .node = .none, .node_kind = .element, .kind = .atomic_inline, .style = &style, .replaced = kind };
-        const got = contentSize(&box, natural, 800, null, 0, 0, false);
+        const got = contentSize(&box, natural, 800, null, 0, 0, null);
         try testing.expectEqual(expected, [2]f64{ got[0], got[1] });
     };
 }
@@ -431,5 +438,5 @@ test "a text field of size 20 at 13.33px is Chrome's 177px of content" {
     style.font_size = 13.333333;
     const natural: platform.NaturalSize = .{ .width = 20 };
     const box: Box = .{ .node = .none, .node_kind = .element, .kind = .atomic_inline, .style = &style, .replaced = .text_input };
-    try testing.expectEqual(@as(f64, 177), contentSize(&box, natural, 800, null, 0, 0, false)[0]);
+    try testing.expectEqual(@as(f64, 177), contentSize(&box, natural, 800, null, 0, 0, null)[0]);
 }

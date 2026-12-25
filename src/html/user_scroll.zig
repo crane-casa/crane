@@ -83,6 +83,22 @@ pub fn byKey(document: *Instance, from: ?*Instance, key: []const u8, ctrl: bool,
     _ = scrollFrom(document, from, way, .move);
 }
 
+/// Whether the user can scroll `element`: a scroll container, but one that only script scrolls (`overflow: hidden`), with more in it than
+/// it shows. Its page's viewport is nobody's. No without a renderer. Only what its style makes a scroll container has its document laid
+/// out: who asks of every element of a page (its accessibility tree) asks for no layout where nothing scrolls.
+pub fn scrolls(element: *Instance) bool {
+    if (@import("platform").capabilities.layout == .unsupported) return false;
+    const held = (dom.style.computedStyle(element, null) catch return false) orelse return false;
+    defer held.release();
+    const across = held.style.keyword(.overflow_x);
+    const down = held.style.keyword(.overflow_y);
+    if ((across == .visible or across == .clip) and (down == .visible or down == .clip)) return false;
+    const box = layout_reads.layoutBox(element) orelse return false;
+    if (!box.flags.scroll_container) return false;
+    const lets: Lets = .of(held.style, across, down);
+    return (lets.x and box.scroll_left_max != 0) or (lets.y and box.scroll_top_max != 0);
+}
+
 /// How much of a scrolling box `size` pixels long one page of it goes on by:
 /// what was at its end is at its start then (Blink's ScrollableArea: seven
 /// eighths, or all but 40 pixels where that is more, in whole pixels).

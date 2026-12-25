@@ -99,6 +99,30 @@ pub const Mouse = struct {
     }
 };
 
+/// A press of a mouse or a pen: of which source it was, with which button, where, when, and how many at that place it made.
+const Press = struct {
+    source: u64,
+    button: u3,
+    /// Null with no renderer, where an element is nowhere.
+    at: ?html.pointer_point.Point,
+    ns: i64,
+    count: u32 = 1,
+
+    const most_ns = 500 * std.time.ns_per_ms;
+    const furthest = 2;
+
+    fn sourceOf(id: []const u8) u64 {
+        return std.hash.Wyhash.hash(0, id);
+    }
+
+    fn isFollowedBy(self: *const Press, next: Press) bool {
+        if (next.source != self.source or next.button != self.button or next.ns - self.ns > most_ns) return false;
+        const from = self.at orelse return next.at == null;
+        const to = next.at orelse return false;
+        return @abs(to.x - from.x) <= furthest and @abs(to.y - from.y) <= furthest;
+    }
+};
+
 /// An input state (15.3) of one top-level browsing context.
 pub const InputState = struct {
     allocator: std.mem.Allocator,
@@ -115,6 +139,8 @@ pub const InputState = struct {
     pointer_sources: std.ArrayListUnmanaged(*PointerSource) = .empty,
     keyboard: user_input.Keyboard = .{},
     key_sources: std.ArrayListUnmanaged(KeySource) = .empty,
+    /// The last press of a mouse or a pen, which the next one may follow.
+    last_press: ?Press = null,
     /// The input cancel list: an undo action for each keyDown and
     /// pointerDown dispatched (15.6 "dispatch tick actions" steps 9-10),
     /// which Release Actions dispatches in reverse order.
@@ -182,9 +208,28 @@ pub const InputState = struct {
         return &self.key_sources.items[self.key_sources.items.len - 1];
     }
 
+    /// How many presses there have been at that place, with this one: UI Events' `detail` and Pointer Events' "number of consecutive clicks of
+    /// a pointing device button within a specific time", which is the device's to count - and WebDriver, which leaves the press itself to the
+    /// implementation, is the device. The rule is chromedriver's (chrome/test/chromedriver/window_commands.cc GetMouseClickCount): the same
+    /// button, 2 pixels away at most, 500 ms after the last press at most. Gecko's (remote/shared/webdriver/Actions.sys.mjs ClickTracker) begins
+    /// anew with each move and each command, which a client that sends its actions one by one does not expect, and WebKit's
+    /// (WebAutomationSession::updateClickCount) knows the left button alone.
+    fn countPress(self: *InputState, press: Press) u32 {
+        var counted = press;
+        if (self.last_press) |last| {
+            if (last.isFollowedBy(press)) counted.count = last.count +| 1;
+        }
+        self.last_press = counted;
+        return counted.count;
+    }
+
     /// "Remove an input source": a command's own source (Element Send
     /// Keys'), with the undo actions it left.
     pub fn removeSource(self: *InputState, id: []const u8) void {
+        // A click of Element Click is one, however soon the next one comes.
+        if (self.last_press) |last| {
+            if (last.source == Press.sourceOf(id)) self.last_press = null;
+        }
         var i: usize = 0;
         while (i < self.cancel_list.items.len) {
             if (std.mem.eql(u8, self.cancel_list.items[i].source_id, id)) {
@@ -552,6 +597,8 @@ pub const DispatchContext = struct {
     /// failure (no such element, stale element reference).
     resolver: *const fn (context: *anyopaque, reference: []const u8) Resolved,
     resolver_context: *anyopaque,
+    /// The Browser's clock, for presses that follow each other.
+    now_ns: i64,
     /// Whether the dispatched keyDowns and pointerDowns join the input
     /// cancel list (Release Actions' own undo actions do not).
     record_undo: bool = true,
@@ -666,6 +713,8 @@ fn dispatchAction(ctx: DispatchContext, action: *Action) ?Failure {
             // it for one with no button).
             if (unplaced) if (placeAtViewportOrigin(ctx, pointer, .found)) |failure| return failure;
             if (action.pointer_type != .mouse) applyProperties(pointer, action.properties);
+            // A button that is down already is not pressed again (step 5).
+            if (pointer.buttons & user_input.buttonBit(action.button) == 0) pointer.click_count = state.countPress(.{ .source = Press.sourceOf(action.source_id), .button = action.button, .at = pointer.device_point, .ns = ctx.now_ns });
             user_input.pointerDown(pointer, action.button, state.globalModifiers());
             return null;
         },
