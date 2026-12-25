@@ -1239,7 +1239,29 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     if (out.content_visibility_hidden and resolved.pseudo == .none and !content_visibility.applies(resolved.node, held.style.display())) skipsNothing(out);
     if (resolved.pseudo == .none and isForeignObject(resolved.node)) asForeign(out);
     if (resolved.pseudo == .none and showsItsText(resolved.node)) asItsText(resolved.node, out);
+    if (resolved.pseudo == .none and out.size_containment == .none and isOnALine(out)) containAtomic(held.style, resolved.node, out);
     return true;
+}
+
+/// Whether its box is an inline box, or that of a replaced element on a line.
+fn isOnALine(out: *const LayoutStyle) bool {
+    return out.display.box == .normal and out.display.outer == .inline_ and out.display.inner == .flow;
+}
+
+/// The containments of a replaced element on a line, whose box is an atomic one: CSS Contain 2 2 has them do nothing to "non-atomic inline-level boxes" alone.
+fn containAtomic(values: *const ComputedStyle, element: *Instance, out: *LayoutStyle) void {
+    var display = out.display;
+    display.inner = .flow_root;
+    const containment: Containment = .of(.{ .style = values }, display);
+    if (!containment.any or showsItsText(element)) return;
+    if (!content_visibility.isReplaced(element)) {
+        const data = element_data.of(element) orelse return;
+        if (!data.name.is(.html, "object") or embedded_rendering.representsNestedContent(element)) return;
+    }
+    out.contained = true;
+    out.size_containment = containment.size;
+    out.paint_containment = containment.paint;
+    out.layout_containment = containment.layout;
 }
 
 fn isDocumentElement(element: *Instance) bool {

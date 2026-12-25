@@ -32,7 +32,9 @@ const Box = box_tree.Box;
 pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, cb_height: ?f64, extra_h: f64, extra_v: f64, room: ?f64) struct { f64, f64 } {
     const style = box.style;
     const natural = naturalOf(box, own);
-    var ratio: ?f64 = if (natural.ratio > 0) natural.ratio else if (keepsRatio(box.replaced) and natural.has_width and natural.has_height and natural.width > 0 and natural.height > 0) natural.width / natural.height else null;
+    // (One with size containment has none of its own: `containedSize`.)
+    const has_ratio = keepsRatio(box.replaced) and style.size_containment == .none;
+    var ratio: ?f64 = if (natural.ratio > 0) natural.ratio else if (has_ratio and natural.has_width and natural.has_height and natural.width > 0 and natural.height > 0) natural.width / natural.height else null;
     if (style.aspect_ratio > 0 and !(style.aspect_ratio_auto and ratio != null and !natural.stands_in)) ratio = style.aspect_ratio;
     // What the ratio relates is the box that box-sizing names where the style says a
     // ratio alone, and else the content box "always" (CSS Sizing 4 4).
@@ -274,8 +276,30 @@ fn dropDownHeight(style: *const platform.LayoutStyle, font: text_metrics.Font) f
 
 /// The natural size a replaced element is sized from: its own (an image's
 /// decoded size, a canvas's bitmap) or HTML's and Chrome's defaults for the
-/// kind.
+/// kind, and what size containment leaves of it.
 pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize {
+    const natural = uncontained(box, own);
+    return if (box.style.size_containment == .none) natural else containedSize(box, natural);
+}
+
+/// CSS Contain 2 3.1 and 3.2: a replaced element with size containment has a natural
+/// width (and with `contain: size` a height) of 0 and no natural ratio, or what
+/// `contain-intrinsic-size` says (CSS Sizing 4 5.1). A control of a form and the
+/// controls of a sound keep the size that they are drawn in: the browsers differ for
+/// each kind of those (Chrome 160 and Firefox 162).
+noinline fn containedSize(box: *const Box, natural: platform.NaturalSize) platform.NaturalSize {
+    if (isControl(box.replaced) or box.replaced == .audio) return natural;
+    const style = box.style;
+    const both = style.size_containment == .size;
+    return .{
+        .has_width = true,
+        .width = @max(0, style.contain_intrinsic_width),
+        .has_height = both or natural.has_height,
+        .height = if (both) @max(0, style.contain_intrinsic_height) else natural.height,
+    };
+}
+
+fn uncontained(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize {
     const font = text_metrics.Font.of(box.style);
     const line = style_mod.lineHeight(box.style, font);
     const field_line = fieldLine(box.style, font);
