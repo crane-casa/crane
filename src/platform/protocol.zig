@@ -2142,6 +2142,11 @@ pub const LayoutStyle = extern struct {
     white_space_collapse: WhiteSpaceCollapse = .collapse,
     text_wrap_mode: TextWrapMode = .wrap,
     word_break: WordBreak = .normal,
+    line_break: LineBreak = .auto,
+    /// The text is in a language that is written in Chinese or Japanese (CSS
+    /// Text 3 Appendix F), in which `line-break: normal` and `loose` allow more:
+    /// said with these two, and with no other.
+    line_break_ideographic: bool = false,
     overflow_wrap: OverflowWrap = .normal,
     direction: Direction = .ltr,
     writing_mode: WritingMode = .horizontal_tb,
@@ -2273,6 +2278,7 @@ pub const LayoutStyle = extern struct {
     pub const WhiteSpaceCollapse = enum(u8) { collapse = 0, preserve = 1, preserve_breaks = 2, preserve_spaces = 3, break_spaces = 4, discard = 5 };
     pub const TextWrapMode = enum(u8) { wrap = 0, nowrap = 1 };
     pub const WordBreak = enum(u8) { normal = 0, break_all = 1, keep_all = 2, break_word = 3 };
+    pub const LineBreak = enum(u8) { auto = 0, loose = 1, normal = 2, strict = 3, anywhere = 4 };
     pub const OverflowWrap = enum(u8) { normal = 0, break_word = 1, anywhere = 2 };
     pub const Direction = enum(u8) { ltr = 0, rtl = 1 };
     pub const WritingMode = enum(u8) { horizontal_tb = 0, vertical_rl = 1, vertical_lr = 2, sideways_rl = 3, sideways_lr = 4 };
@@ -2324,8 +2330,13 @@ pub const LayoutSource = extern struct {
     /// document's children: its root element (and the nodes beside it).
     children: *const fn (context: ?*anyopaque, node: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32,
     kind: *const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) LayoutNodeKind,
-    /// A Text node's data; a ::before or ::after box's generated text
-    /// (`content` strings); a ::marker's text; the label of an HTML <input>
+    /// A Text node's data; a ::before or ::after box's generated text (the
+    /// strings of its `content`, the values of its counters and its quotation
+    /// marks); a ::marker's string or number, and nothing for one that is a
+    /// symbol, whose box has the symbol's room as its margins and padding; the
+    /// texts of counters may change with anything that comes or goes before them,
+    /// and are reported then (`invalidateLayout`, .style, of their element, by
+    /// `beginPass` or `passEnds`: GitHub #1187); the label of an HTML <input>
     /// that is a button (HTML 15.5.12), whose `value` or `type` attribute is
     /// what changes it; the text that a text area or a field of one line shows -
     /// its value, a password's as dots, or a text area's placeholder while it is
@@ -2692,6 +2703,20 @@ pub inline fn clientRects(browser: *BrowserPlatform, document: LayoutNode, node:
 pub inline fn textRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, first: usize, last: usize, allocator: std.mem.Allocator) Error![]Rect {
     comptime gate(.layout, "textRects");
     return impl.textRects(browser, document, node, first, last, allocator);
+}
+
+/// The metrics of the font that the renderer measures the text of a family
+/// with: of `family`, a name in any case of its letters, or, where that is
+/// empty, of `generic` (`none`: what it takes where a list has no family that it
+/// knows). Null for a family that it has no font of, and from a renderer that
+/// measures no text. CSS's font-relative units are made of it (CSS Values 4
+/// 6.1.1: ex, cap and ch; GitHub #1207) where a page has not loaded the font
+/// itself: the text and a box as wide as so many of its letters come from one
+/// source, on every system. Asked for a length in one of those units and for
+/// nothing else; it lays nothing out.
+pub inline fn textMetrics(browser: *BrowserPlatform, family: Str, generic: LayoutGenericFamily, request: FontRequest) ?FontMetrics {
+    comptime gate(.layout, "textMetrics");
+    return impl.textMetrics(browser, family, generic, request);
 }
 
 /// The nearest box around `node`'s, in its containing block chain, that does

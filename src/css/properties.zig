@@ -607,17 +607,18 @@ pub const Longhand = enum(u16) {
         };
     }
 
-    pub fn info(self: Longhand) *const Info {
+    /// Inline, as the two below it, for the places that name a longhand: what is asked of one is known when they are compiled.
+    pub inline fn info(self: Longhand) *const Info {
         return &infos[@backingInt(self)];
     }
 
-    pub fn inherited(self: Longhand) bool {
+    pub inline fn inherited(self: Longhand) bool {
         return self.info().inherited;
     }
 
     /// The physical group and side a logical longhand maps onto (CSS
     /// Logical 1), or null for a physical one.
-    pub fn logical(self: Longhand) ?Logical {
+    pub inline fn logical(self: Longhand) ?Logical {
         return self.info().logical;
     }
 };

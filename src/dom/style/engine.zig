@@ -97,6 +97,9 @@ const environment_variables = @import("environment_variables.zig");
 pub const resource_loading = @import("resource_loading.zig");
 const font_hints = @import("font_hints.zig");
 const dimension_hints = @import("dimension_hints.zig");
+const list_hints = @import("list_hints.zig");
+const generated_text = @import("generated_text.zig");
+const font_figures = @import("font_figures.zig");
 const svg_hints = @import("svg_hints.zig");
 const smil_animations = @import("../smil/document_animations.zig");
 pub const available_images = @import("available_images.zig");
@@ -868,6 +871,15 @@ pub const StyleEngine = struct {
         /// How large the document's size containers are, from the first style on
         /// that asked. Owned.
         containers: ?*container_sizes.Containers = null,
+        /// The texts of counters, quotation marks and list items' numbers, from the
+        /// first that a layout of the document asked for on (generated_text.zig).
+        generated_text: ?*generated_text.GeneratedText = null,
+        /// A layout asked for the language of a text, whose `line-break` goes by it
+        /// (layout_source.zig `elementState`).
+        language_laid_out: bool = false,
+        /// The figures of the fonts that lengths in ex, cap and ch were made of,
+        /// from the first such length on (font_figures.zig).
+        font_figures: ?font_figures.Known = null,
         /// Debug builds: the resolutions that took them - void in every other
         /// build. A test reads it (tests/html/bst598_kept_match_test.zig).
         kept_matches: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
@@ -1010,6 +1022,8 @@ pub const StyleEngine = struct {
                 allocator.destroy(kept);
             }
             if (self.containers) |containers| containers.destroy(allocator);
+            if (self.generated_text) |texts| texts.destroy();
+            if (self.font_figures) |*known| known.deinit(allocator);
             if (self.mentions) |*mentions| mentions.deinit();
             self.paths.deinit(allocator);
             self.invalidation.dropFeatures(allocator);
@@ -1258,7 +1272,7 @@ pub const StyleEngine = struct {
         // The user agent's sheets. The dynamic view transition sheet styles
         // the document element's ::view-transition-* pseudo-elements by
         // view-transition-name and view-transition-class, no attribute.
-        if (ua_sheet.get()) |ua| for ([_]*Contents{ ua.rules, ua.hints, ua.quirks, ua.fullscreen }) |contents| {
+        if (ua_sheet.get()) |ua| for (ua.all()) |contents| {
             try features.addContents(contents);
         };
         // (A component's sheet is in the tree of each, and many sheets may have one index: text_sheets.zig.)
@@ -1328,7 +1342,7 @@ pub const StyleEngine = struct {
     /// freed (Rare.blocks_epoch). Both only grow, so the sum moves whenever
     /// either does, and a rule block freed with its sheet is never compared with
     /// a block that took its address.
-    fn rulesEpoch(self: *const StyleEngine) u64 {
+    pub fn rulesEpoch(self: *const StyleEngine) u64 {
         const epoch: u64 = if (self.rare) |rare| rare.blocks_epoch else 0;
         return self.generation +% epoch;
     }
@@ -1338,7 +1352,20 @@ pub const StyleEngine = struct {
         return self.rulesEpoch() +% if (self.rare) |rare| rare.own_epoch else 0;
     }
 
-    fn ensureRare(self: *StyleEngine) Error!*Rare {
+    /// Where the figures of fonts are kept, from now on; null without memory.
+    pub fn fontFigures(self: *StyleEngine) ?*font_figures.Known {
+        const rare = self.ensureRare() catch return null;
+        if (rare.font_figures == null) rare.font_figures = .{ .reaches = font_figures.reach };
+        return &rare.font_figures.?;
+    }
+
+    /// The same, where a length asked for one before.
+    pub fn fontFiguresKept(self: *StyleEngine) ?*font_figures.Known {
+        const rare = self.rare orelse return null;
+        return if (rare.font_figures) |*known| known else null;
+    }
+
+    pub fn ensureRare(self: *StyleEngine) Error!*Rare {
         if (self.rare) |rare| return rare;
         const rare = try self.allocator.create(Rare);
         // Nobody wrote down until now what changed.
@@ -1949,6 +1976,7 @@ pub const StyleEngine = struct {
     pub fn defaultLanguageChanged(self: *StyleEngine, document: *runtime.Instance) void {
         if (self.active == null) return;
         self.moveGeneration(.language);
+        if (self.rare) |rare| if (rare.language_laid_out) if (instance_bridge.getNodeBase(document)) |base| @import("../layout_source.zig").languageMoved(base, base);
         self.askForUpdate(document);
     }
 
@@ -3506,6 +3534,8 @@ const Resolution = struct {
     /// one it asked for is not known yet.
     sized: bool = false,
     unsized: bool = false,
+    /// It asked for the figures of a font (`fontFigure`).
+    measured: bool = false,
     /// It is read for a layout, which says how large the containers are as it
     /// comes to them.
     in_layout: bool = false,
@@ -4567,6 +4597,13 @@ pub const TreeStyleReader = struct {
         return style;
     }
 
+    /// The style of the pseudo-element `name` of `element`, whose own the reader was asked for last: `walkPseudo`'s, or else read. BORROWED as
+    /// theirs. Null for one that has none, or none yet (`readUnsized`).
+    pub fn pseudoStyle(self: *TreeStyleReader, element: *runtime.Instance, name: []const u8) Error!?*const ComputedStyle {
+        if (try self.walkPseudo(element, name)) |there| return there;
+        return sizedStyle(element, name, &self.filter, self, resolvedStyleWith(element, name, &self.filter, self));
+    }
+
     /// GitHub #669: `walkStyle` of `element` - its node `node` - for a walk
     /// that knows its flat-tree parent: `parent`, the element it read last
     /// before descending, at lineage entry `k` (`lastEntry` after that
@@ -5515,6 +5552,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             const alone = told_alone and laid_out and (was_shown or resolved.rendered and !(state.cached == null and cameAbove(reader.?)));
             came = told_alone and !was_shown and resolved.rendered;
             const layout_was = state.layout;
+            if (laid_out and !layout_same) noteCounted(engine, entry.node, if (state.cached) |*old| old.style else null, resolved.style, if (state.cached) |*old| old.rendered != resolved.rendered or old.generated != res.generated else false);
             // The images and fonts that it uses are looked for at the next
             // rendering turn, unless it is the style that it was, to itself and
             // to what inherits from it. Contents that it skipped and shows now
@@ -5530,6 +5568,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
                 .any_active = reads.any_active,
                 .any_target = reads.any_target,
                 .container_size = res.sized,
+                .font_figures = res.measured,
             };
             state.setCached(.{
                 .style = resolved.style,
@@ -5745,7 +5784,7 @@ const ElementSheets = struct {
     fn next(self: *ElementSheets) ?*Contents {
         defer self.next_index += 1;
         const agent: usize = if (ua_sheet.get()) |ua| own: {
-            const lists = [_]*Contents{ ua.rules, ua.hints, ua.quirks, ua.fullscreen };
+            const lists = ua.all();
             if (self.next_index < lists.len) return lists[self.next_index];
             break :own lists.len;
         } else 0;
@@ -6192,6 +6231,7 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
         .any_active = reads.any_active,
         .any_target = reads.any_target,
         .container_size = res.sized,
+        .font_figures = res.measured,
     };
     // GitHub #637: as an element's resolution (resolvedStyleWith), whether a
     // value the layout reads of the pseudo-element's box moved.
@@ -6201,6 +6241,7 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
     else
         false;
     const layout_was = state.layout;
+    if (laid_out and !layout_same) noteCounted(res.engine, node, if (had) |prev| prev.style else null, resolved.style, false);
     try state.setPseudoCached(p, .{
         .style = resolved.style,
         .base = resolved.base,
@@ -6217,6 +6258,15 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
     if (layout_same) state.layout.restorePseudo(p, layout_was) else if (laid_out and !res.in_layout) @import("../layout_source.zig").changed(element, .style);
     if (res.engine.resourceState()) |resources| if (resources.interested()) resources.touch(element, false);
     return &state.pseudoCached(p).?.cached;
+}
+
+/// The style of the element `node`, or of a pseudo-element of it, was made again, `new`, whose document is laid out, and its box is another
+/// one: what the texts of the document are counted from may be something else (generated_text.zig). `old`: null for the first one. `boxes`: the
+/// element is shown now and was not, or the other way round, or has another pseudo-element.
+inline fn noteCounted(engine: *StyleEngine, node: *NodeBase, old: ?*const ComputedStyle, new: *const ComputedStyle, boxes: bool) void {
+    const rare = engine.rare orelse return;
+    const texts = rare.generated_text orelse return;
+    if (boxes or if (old) |was| generated_text.readsDiffer(was, new) else generated_text.takesPart(new)) texts.unsettle(node);
 }
 
 /// Whether the author origin - the document's and its shadow trees' style
@@ -6439,6 +6489,33 @@ const Providers = struct {
     }
 };
 
+/// CSS Values 4 6.1.1: the figure `metric`, in ems, of the first available font of `font`, for a length that is made of it (font_figures.zig).
+fn fontFigure(raw: ?*anyopaque, font: css.font_request.View, metric: css.font_size_adjust.Metric) ?f64 {
+    const res: *Resolution = @ptrCast(@alignCast(raw.?));
+    res.measured = true;
+    return font_figures.of(res.engine, res.document, font, metric);
+}
+
+/// The same of the root element's font, whose style is there: it was resolved before any below it.
+fn rootFontFigure(raw: ?*anyopaque, metric: css.font_size_adjust.Metric) ?f64 {
+    const res: *Resolution = @ptrCast(@alignCast(raw.?));
+    res.measured = true;
+    const root = (interfaces.Document.get_documentElement(res.document) catch null) orelse return null;
+    const cached = (element_style.existingOf(root) orelse return null).cached orelse return null;
+    return fontFigure(raw, css.font_request.fromComputed(cached.style) orelse return null, metric);
+}
+
+/// The figure `metric`, in ems, of the first available font of `element`, or with `of_root` of its document's root element; null for one without a
+/// style.
+pub fn fontFigureOf(element: *runtime.Instance, of_root: bool, metric: css.font_size_adjust.Metric) ?f64 {
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return null;
+    const whose = if (of_root) (interfaces.Document.get_documentElement(document) catch null) orelse return null else element;
+    const engine = hooks.engineOf(document) orelse return null;
+    const held = (computedStyle(whose, null) catch return null) orelse return null;
+    defer held.release();
+    return font_figures.of(engine, document, css.font_request.fromComputed(held.style) orelse return null, metric);
+}
+
 /// The context of the cascade of `element`, or of a pseudo-element of it, below `parent`.
 inline fn contextOf(res: *Resolution, providers: *Providers, element: *runtime.Instance, pseudo: ?[]const u8, parent: ?*const ComputedStyle, is_root: bool) css.cascade.Context {
     return .{
@@ -6449,6 +6526,8 @@ inline fn contextOf(res: *Resolution, providers: *Providers, element: *runtime.I
         .tree_counts = .{ .context = providers.container.node, .get = treeCounts },
         .random_base = .{ .context = &providers.random, .get = randomBase },
         .container = .{ .context = &providers.container, .get = containerEligibility, .note = &providers.note },
+        .font_metric_ratios = .{ .context = res, .resolve = fontFigure },
+        .root_font_metric = rootFontFigure,
         .pseudo = pseudo,
         .root_font_size = if (is_root) 16 else res.root_font_size,
         .root_line_height = if (is_root) 19.2 else res.root_line_height,
@@ -6496,6 +6575,7 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
     res.own_blocks = false;
     res.parent_non_inherited = false;
     res.sized = false;
+    res.measured = false;
     // Debug builds count the easy loop's chains for a test ([ruling
     // sel667-9] R3-4; tests/html/sel667_easy_match_test.zig).
     const easy_before = reads.easy_chains;
@@ -6649,7 +6729,7 @@ fn startingStyleRules(active: *Active) bool {
 fn styleAttributeNamed(active: *Active) bool {
     if (active.style_attribute_named.answer()) |known| return known;
     const found = named: {
-        if (ua_sheet.get()) |ua| for ([_]*const Contents{ ua.rules, ua.hints, ua.quirks, ua.fullscreen }) |contents| {
+        if (ua_sheet.get()) |ua| for (ua.all()) |contents| {
             if (contents.names_style) break :named true;
         };
         for (active.sheets.items) |*s| if (s.contents.names_style) break :named true;
@@ -6907,6 +6987,48 @@ fn keyframesIn(res: *Resolution, sheets: []const ActiveSheet, name: []const u8) 
         }
     };
     return best;
+}
+
+/// The @counter-style rule that `name`, declared in the tree whose scope serial is `scope`, refers to in the document of `context`, its style
+/// engine: of that tree, or of the nearest one around it (CSS Scoping's tree-scoped references, as `findKeyframes` has them); null for none
+/// (css.counter_representation.Styles).
+pub fn counterStyleOf(context: *anyopaque, name: []const u8, scope: u64) ?*const css.counter_style_descriptors.Data {
+    const engine: *StyleEngine = @ptrCast(@alignCast(context));
+    const active = if (engine.active) |*active| active else return null;
+    var tree: ?*NodeBase = null;
+    if (scope != 0) for (active.scopes.keys()) |root| if (scopeSerial(root) == scope) {
+        tree = root;
+        break;
+    };
+    while (tree) |root| {
+        if (active.scopeOf(root)) |sheets| if (counterStyleIn(active, sheets.sheets.items, name)) |found| return found;
+        const host = interfaces.ShadowRoot.get_host(instanceOf(root) orelse break) catch break;
+        const outer = treeRoot(instance_bridge.getNodeBase(host) orelse break);
+        tree = if (isShadowRoot(outer)) outer else null;
+    }
+    return counterStyleIn(active, active.sheets.items, name);
+}
+
+/// The rule for `name` among one tree's active `sheets`: the last one (CSS Counter Styles 3 2), of the strongest cascade layer.
+fn counterStyleIn(active: *const Active, sheets: []const ActiveSheet, name: []const u8) ?*const css.counter_style_descriptors.Data {
+    var best: ?*const css.counter_style_descriptors.Data = null;
+    var best_layer: u16 = 0;
+    for (sheets) |*s| for (s.contents.counter_style_rules.items) |entry| {
+        const data = entry.rule.data.counter_style;
+        if (!std.mem.eql(u8, data.name, name) or !data.definesStyle() or !s.contents.conditionHolds(entry.condition, &active.media)) continue;
+        const layer: u16 = if (entry.layer) |l| s.layer_order[l] else s.import_layer orelse css.cascade.unlayered;
+        if (best == null or layer >= best_layer) {
+            best = data;
+            best_layer = layer;
+        }
+    };
+    return best;
+}
+
+/// The serial of the tree that `element` is in: 0 in its document's own.
+pub fn treeScopeOf(element: *runtime.Instance) u64 {
+    const root = treeRoot(instance_bridge.getNodeBase(element) orelse return 0);
+    return if (isShadowRoot(root)) scopeSerial(root) else 0;
 }
 
 /// The custom function lookup a resolution gives the cascade
@@ -7720,7 +7842,7 @@ fn generatedPseudosOf(element: *runtime.Instance, style: *const ComputedStyle, o
     // user agent's list-style makes it.
     if (cached.generated.before) out.before = pseudoGenerates(element, "before", true, reader, failed);
     if (cached.generated.after) out.after = pseudoGenerates(element, "after", true, reader, failed);
-    if (display.list_item and (outside_markers or style.keyword(.list_style_position) == .inside)) out.marker = pseudoGenerates(element, "marker", false, reader, failed);
+    if (display.list_item and (outside_markers or generated_text.isInside(style))) out.marker = pseudoGenerates(element, "marker", false, reader, failed);
     if (inTopLayerOf(element) and style.keyword(.overlay) == .auto) out.backdrop = pseudoGenerates(element, "backdrop", false, reader, failed);
     return out;
 }
@@ -7739,7 +7861,9 @@ fn pseudoGenerates(element: *runtime.Instance, comptime name: []const u8, compti
     const content = style.get(.content);
     if (content == .content) return true;
     if (needs_list) return false;
-    return !(content == .keyword and content.keyword == .none);
+    if (content == .keyword and content.keyword == .none) return false;
+    // CSS Lists 3 3.2: a marker with nothing in it has no box.
+    return !(comptime std.mem.eql(u8, name, "marker")) or generated_text.Marker.of(style) != .nothing;
 }
 
 fn inTopLayerOf(element: *runtime.Instance) bool {
@@ -8039,7 +8163,14 @@ const ContainerEvaluation = struct {
             .viewport_vertical = mode != .horizontal_tb,
             .viewport_width = self.res.active.media.width,
             .viewport_height = self.res.active.media.height,
+            .font = .{ .context = self, .get = figureOfContainer },
         };
+    }
+
+    fn figureOfContainer(raw: *const anyopaque, whose: css.math_values.FontInput.Whose, metric: css.math_values.FontInput.Metric) ?f64 {
+        const self: *const ContainerEvaluation = @ptrCast(@alignCast(raw));
+        if (whose == .root) return rootFontFigure(self.res, metric);
+        return fontFigure(self.res, css.font_request.fromComputed(self.container.style) orelse return null, metric);
     }
 };
 
@@ -8184,6 +8315,7 @@ const KeptMatch = struct {
     reads: selector_matching.StateReads = .{},
     /// One of its rules' conditions asked how large a container is.
     sized: bool = false,
+    measured: bool = false,
 };
 
 /// Whether the match of `node` is the one that is kept, under the rules of
@@ -8210,6 +8342,7 @@ noinline fn takeKept(kept: *KeptMatch, res: *Resolution, element: *runtime.Insta
     }
     res.generated = kept.generated;
     res.sized = kept.sized;
+    res.measured = kept.measured;
     reads.* = kept.reads;
     if (builtin.mode == .debug) {
         res.engine.rare.?.kept_matches += 1;
@@ -8241,6 +8374,7 @@ noinline fn keepMatch(res: *Resolution, node: *const NodeBase, reads: *const sel
     kept.own = own.source;
     kept.generated = res.generated;
     kept.sized = res.sized;
+    kept.measured = res.measured;
     kept.reads = reads.*;
     // What a test counts of a match is counted where it is made.
     if (builtin.mode == .debug) {
@@ -8579,6 +8713,10 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
         if (res.engine.rare) |rare| if (rare.fullscreen_rules) {
             try matchContents(recording, res, &matcher, element, node, &keys, ua.fullscreen, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 19, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
         };
+        // The rule for a ::marker, among no other's candidates (marker.css).
+        if (pseudo) |p| if (std.mem.eql(u8, p, "marker")) {
+            try matchContents(recording, res, &matcher, element, node, &keys, ua.marker, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 18, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
+        };
         // View Transitions 1 §7.1.1: the dynamic view transition style sheet,
         // "in the user-agent origin, ordered after the global view
         // transition user agent style sheet" (html.css): its rules style the
@@ -8730,7 +8868,8 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
 /// element may have, by its name: HTML's background attribute, the font
 /// element's color, face and size (15.3.4), the attributes of HTML 15 that map
 /// to a dimension, a pixel length or an aspect ratio (dimension_hints.zig;
-/// GitHub #522), and an SVG element's presentation attributes (SVG 2 6.6).
+/// GitHub #522), those of a list and its items that number them (15.3.7;
+/// list_hints.zig), and an SVG element's presentation attributes (SVG 2 6.6).
 fn hintKindsOf(data: element_data.View) match_sharing.HintKinds {
     if (data.name.namespace == .svg) return .{ .svg = true };
     if (!data.name.isHtml()) return .{};
@@ -8739,6 +8878,7 @@ fn hintKindsOf(data: element_data.View) match_sharing.HintKinds {
         .background = resource_loading.hasBackgroundHint(local),
         .font = std.mem.eql(u8, local, "font"),
         .dimension = dimension_hints.eligible(local),
+        .list = std.mem.eql(u8, local, "li") or std.mem.eql(u8, local, "ol"),
     };
 }
 
@@ -8748,6 +8888,7 @@ const HintAttributes = struct {
     background: ?[]const u8 = null,
     font: font_hints.Attributes = .{},
     dimension: dimension_hints.Attributes = .{},
+    list: list_hints.Attributes = .{},
 
     fn of(data: element_data.View, kinds: match_sharing.HintKinds) HintAttributes {
         var self: HintAttributes = .{};
@@ -8764,6 +8905,7 @@ const HintAttributes = struct {
         const value = it.value();
         if (kinds.font) self.font.take(entry.local_name, value);
         if (kinds.dimension) self.dimension.take(entry.local_name, value);
+        if (kinds.list) self.list.take(entry.local_name, value);
         if (kinds.background and std.mem.eql(u8, entry.local_name, "background")) self.background = value;
     }
 };
@@ -8783,6 +8925,8 @@ noinline fn appendHints(res: *Resolution, element: *runtime.Instance, node: *Nod
         if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) attributes.set(.table_cellpadding, tableCellpadding(node));
         try appendHint(res, try dimension_hints.dimensionHint(state, local, attributes), .{ .serial = own_scope });
     }
+    // (Few items of a list have any, and few had.)
+    if (kinds.list and (given.list.any() or state.hint != null)) try appendHint(res, try list_hints.listHint(state, local, given.list), .{ .serial = own_scope });
     if (kinds.svg) try appendHint(res, try svg_hints.svgHint(element, state, data, local, res.engine.svgHintCache(), res.document), .{ .serial = own_scope });
 }
 
@@ -10168,14 +10312,14 @@ fn collectMarked(allocator: Allocator, from: *NodeBase, inclusive: bool, out: *s
                 continue;
             };
             if (state.cached == null) {
-                state.walk = .{};
+                state.walk = state.walk.updated();
                 try out.append(allocator, node);
                 continue;
             }
             const walk = state.walk;
             // `resolved` and `below_hidden` stay for updateInvalidated, whose
             // walk.update reads and clears them.
-            state.walk = .{ .resolved = walk.subtree and walk.resolved, .below_hidden = walk.below_hidden };
+            state.walk = .{ .resolved = walk.subtree and walk.resolved, .below_hidden = walk.below_hidden, .uncounted = walk.uncounted };
             if (walk.subtree) {
                 try out.append(allocator, node);
                 continue;
@@ -10384,7 +10528,7 @@ const UpdateWalk = struct {
         var noted = false;
         if (element_style.existingOf(element)) |state| {
             noted = state.walk.below_hidden and if (state.cached) |*cached| !cached.rendered else false;
-            state.walk = .{};
+            state.walk = state.walk.updated();
         }
         if (self.reader) |reader| reader.at = node;
         defer if (self.reader) |reader| {
@@ -10449,7 +10593,7 @@ const UpdateWalk = struct {
         while (nodes.next()) |below| {
             if (below.node_type != NodeBase.ELEMENT_NODE or !below.child_facts.styled) continue;
             const state = element_style.existingOfNode(below) orelse continue;
-            state.walk = .{};
+            state.walk = state.walk.updated();
             if (state.animations != null) if (instanceOf(below)) |element| {
                 const style = resolvedStyleWith(element, null, self.filter, self.reader) catch |err| {
                     if (err == error.Unsized) return err;
@@ -10700,6 +10844,17 @@ pub fn displayNoneInFlatTree(element: *runtime.Instance) Error!?bool {
 /// whose style cannot be resolved has none.
 pub fn generatesPrincipalBox(element: *runtime.Instance) bool {
     return renderedInFlatTree(null, element, false, false) catch false;
+}
+
+/// What `node` is in: its assigned slot, its parent, or the host of the shadow
+/// root that it is.
+pub fn whatItIsIn(node: *NodeBase) ?*NodeBase {
+    const parent = node.parent_node orelse {
+        if (!isShadowRoot(node)) return null;
+        return instance_bridge.getNodeBase(interfaces.ShadowRoot.get_host(instanceOf(node) orelse return null) catch return null);
+    };
+    if (parent.is_shadow_host) if (slot_helpers.slottable(node)) |s| if (s.state.assignedSlot()) |slot| return slot;
+    return parent;
 }
 
 /// `element`'s parent in the flat tree, when it is an element: its assigned

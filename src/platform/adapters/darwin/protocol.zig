@@ -383,6 +383,7 @@ pub const protocol = struct {
     pub const clipAround = layout_ops.clipAround;
     pub const textPlace = layout_ops.textPlace;
     pub const textRects = layout_ops.textRects;
+    pub const textMetrics = layout_ops.textMetrics;
     pub const measureText = layout_ops.measureText;
     pub const clientRects = layout_ops.clientRects;
     pub const scrollPosition = layout_ops.scrollPosition;
