@@ -34,6 +34,11 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, 
     const natural = naturalOf(box, own);
     var ratio: ?f64 = if (natural.ratio > 0) natural.ratio else if (keepsRatio(box.replaced) and natural.has_width and natural.has_height and natural.width > 0 and natural.height > 0) natural.width / natural.height else null;
     if (style.aspect_ratio > 0 and !(style.aspect_ratio_auto and ratio != null)) ratio = style.aspect_ratio;
+    // What the ratio relates is the box that box-sizing names where the style says a
+    // ratio alone, and else the content box "always" (CSS Sizing 4 4).
+    const alone = style.aspect_ratio > 0 and !style.aspect_ratio_auto;
+    const edge_h = if (alone) extra_h else 0;
+    const edge_v = if (alone) extra_v else 0;
     // CSS 2 10.4 and 10.7: the least and the largest of each, the least winning.
     var least: [2]f64 = .{ style_mod.clamp(style, 0, style.min_width, .{ .kind = .none }, cb_width, extra_h), style_mod.clamp(style, 0, style.min_height, .{ .kind = .none }, cb_height, extra_v) };
     var most: [2]f64 = .{
@@ -53,27 +58,28 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: ?f64, 
     const specified_h = style_mod.contentSize(style, style.height, cb_height, extra_v);
     if (specified_w) |sw| {
         const w = held(sw, least[0], most[0]);
-        const h = specified_h orelse if (ratio) |r| w / r else if (natural.has_height) natural.height else 150;
+        const h = specified_h orelse if (ratio) |r| (w + edge_h) / r - edge_v else if (natural.has_height) natural.height else 150;
         return .{ w, held(h, least[1], most[1]) };
     }
     if (specified_h) |sh| {
         const h = held(sh, least[1], most[1]);
-        const w = if (ratio) |r| h * r else if (natural.has_width) natural.width else 300;
+        const w = if (ratio) |r| (h + edge_v) * r - edge_h else if (natural.has_width) natural.width else 300;
         return .{ held(w, least[0], most[0]), h };
     }
     const r = ratio orelse return .{
         held(if (natural.has_width) natural.width else 300, least[0], most[0]),
         held(if (natural.has_height) natural.height else 150, least[1], most[1]),
     };
-    const w: f64, const h: f64 = if (natural.has_width) .{ natural.width, natural.width / r } else if (natural.has_height) .{ natural.height * r, natural.height } else around: {
+    const w: f64, const h: f64 = if (natural.has_width) .{ natural.width + edge_h, (natural.width + edge_h) / r } else if (natural.has_height) .{ (natural.height + edge_v) * r, natural.height + edge_v } else around: {
         // CSS 2 10.3.2's suggestion: as wide as a block that is not replaced, if
         // that does not depend on it. Where it does it asks for nothing, but a
         // percentage of it for the default width (Chrome 160 and Firefox 162:
         // GitHub #1277).
         const all: f64 = room orelse if (style.width.has_percent) 300 else 0;
-        break :around .{ all, all / r };
+        break :around .{ all + edge_h, (all + edge_h) / r };
     };
-    return withinLimits(style_mod.bounded(w), style_mod.bounded(h), r, least, most);
+    const size = withinLimits(style_mod.bounded(w), style_mod.bounded(h), r, .{ least[0] + edge_h, least[1] + edge_v }, .{ most[0] + edge_h, most[1] + edge_v });
+    return .{ @max(0, size[0] - edge_h), @max(0, size[1] - edge_v) };
 }
 
 /// What `min-content`, `max-content` and `fit-content` say of the least or the largest
