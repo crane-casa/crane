@@ -13,6 +13,9 @@
 //! - in an agent that was restored from the snapshot, and in one that was made without it;
 //! - before a collection, after a young one and after full ones.
 //!
+//! And an object of numbers that native code makes, `getBoundingClientRect()`, is a copy of the realm's first of its interface: it has all
+//! that the interface's prototype object has, also where no script of that realm has ever named the interface.
+//!
 //! A member that the binding begins to answer from a field fails the build of this file until a row here reads it (`answered`). Members
 //! that are answered by way of the object's record are read beside them: they go wrong in the same places.
 
@@ -81,6 +84,15 @@ const numbers = [_]Numbers{
     .{ .interface = "DOMRect", .make = "(() => { const r = new DOMRect(); r.x = 1; r.y = 2.5; r.width = -3; r.height = 4; return r; })()", .are = rects },
     .{ .interface = "DOMMatrix", .make = "new DOMMatrix([1, 2, 3.5, 4, 5, -6])", .are = matrices },
     .{ .interface = "DOMMatrixReadOnly", .make = "new DOMMatrixReadOnly([1, 2, 3.5, 4, 5, -6])", .are = matrices },
+};
+
+/// The objects of numbers that a member makes, and what interface each is of: a script of the realm may never have named that.
+const made_unnamed = [_]struct { interface: []const u8, make: []const u8 }{
+    .{ .interface = "DOMRect", .make = "document.documentElement.getBoundingClientRect()" },
+    .{ .interface = "DOMRect", .make = "new DOMQuad().getBounds()" },
+    .{ .interface = "DOMPoint", .make = "new DOMPointReadOnly(1, 2).matrixTransform()" },
+    .{ .interface = "DOMMatrix", .make = "new DOMMatrixReadOnly().translate(1, 2)" },
+    .{ .interface = "DOMMatrix", .make = "new DOMMatrixReadOnly([1, 2, 3, 4, 5, 6]).inverse()" },
 };
 
 /// What fields answer that native code has no other name for: `adoptedStyleSheets` is a Proxy, and so many sheets are in its fields.
@@ -343,4 +355,47 @@ test "node650: what a page reads from the field of a wrapper is what the object 
 
 test "node650: the numbers and the sheets that a page reads from fields are its own in an agent restored from the snapshot" {
     try fromTheSnapshot(eachNumber);
+}
+
+/// Each of `made_unnamed` in a realm of its own, in which it is the first of its interface: the page's, or one made later. It is asked what
+/// it is before anybody names its interface, and what it has is that one's.
+fn eachUnnamed(from_snapshot: bool) !void {
+    inline for (made_unnamed) |row| for ([_]bool{ false, true }) |later| for ([_]bool{ false, true }) |in_a_world| {
+        errdefer std.debug.print("{s} made by {s}; in a realm made later: {}; with a world: {}\n", .{ row.interface, row.make, later, in_a_world });
+        var page = try Page.makeWith(.{ .from_snapshot = from_snapshot });
+        defer page.end();
+        // (The page's realm has made one before.)
+        if (later) try ok(page.realm, row.make ++ "; " ++ row.make ++ "; 'ok'");
+        var place: Place = .{ .realm = if (later) try page.frameWithDocument() else page.realm };
+        if (in_a_world) try place.makeWorld();
+        try ok(place.realm, "if (!document.documentElement) document.appendChild(document.createElement('html')); globalThis.made = []; for (let i = 0; i < 3; i++) made.push(" ++ row.make ++ "); 'ok'");
+        try ok(place.realm, "(() => { const name = '" ++ row.interface ++ "';" ++
+            \\  for (const [i, o] of made.entries()) {
+            \\    const say = (what) => `the one made ${i} ${what}`;
+            \\    if (Object.prototype.toString.call(o) !== `[object ${name}]`) return say('is ' + Object.prototype.toString.call(o));
+            \\    if (typeof o.toJSON !== 'function' || !Object.keys(o.toJSON()).length) return say('has no toJSON()');
+            \\    const proto = Object.getPrototypeOf(o);
+            \\    if (proto === Object.prototype || proto !== Object.getPrototypeOf(made[0]) || proto.constructor?.name !== name) return say('has another prototype');
+            \\  }
+            \\  // Named from here on: it is the interface that they were of.
+            \\  const Interface = globalThis[name];
+            \\  for (const [i, o] of made.entries()) if (Object.getPrototypeOf(o) !== Interface.prototype || !(o instanceof Interface) || o.constructor !== Interface) return `the one made ${i} is of no interface that has a name`;
+            \\  return 'ok';
+            \\})()
+        );
+        const world = place.world orelse continue;
+        // The world's own wrapper of it, of an interface that its script has not named either.
+        try ok(place.realm, "globalThis.one = made[1]; 'ok'");
+        try Place.give(world, "given", .{ .instance = try page_mod.platformObject(place.realm, "one") });
+        try page_mod.expect(world, "Object.prototype.toString.call(given)", "[object " ++ row.interface ++ "]");
+        try ok(world, "delete globalThis.given; 'ok'");
+    };
+}
+
+test "node650: an object of numbers that native code makes is of its interface, though no script of the realm has named that" {
+    try eachUnnamed(false);
+}
+
+test "node650: so is one that is made in an agent restored from the snapshot" {
+    try fromTheSnapshot(eachUnnamed);
 }
