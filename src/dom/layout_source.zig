@@ -1229,8 +1229,9 @@ fn elementState(source: *Source, element: *runtime.Instance, computed: *const Co
 /// child of a Document in design mode; otherwise it is editable only through
 /// its parent element (HTML 6.8.1: the attribute missing is the inherit
 /// state), so the two :read-write answers are one and it is no root. A child of
-/// a text control (input and textarea have a :read-write rule of their own),
-/// and one of a Document or a shadow root, takes the full test.
+/// a shadow root has none: it is editable by its own attribute alone
+/// (`editingRoot`). A child of a text control (input and textarea have a
+/// :read-write rule of their own), and one of a Document, takes the full test.
 /// Debug builds take it anyway where the shortcut answered, and panic if the
 /// two differ. Every element whose style a layout reads is asked, so the
 /// shortcut reads its node and its parent's, no hook and no string but the two
@@ -1250,8 +1251,9 @@ fn lineIfEmpty(source: *Source, element: *runtime.Instance, node: *NodeBase, dat
 fn cannotBeEditingRoot(node: *const NodeBase, data: element_data.View) bool {
     if (element_data.mayHaveNamed(node, &editable_attribute)) return false;
     if (isTextControl(data)) return false;
+    const above = node.parent_node orelse return false;
     // Null for a parent that is no element.
-    const parent = element_data.ofNode(node.parent_node orelse return false) orelse return false;
+    const parent = element_data.ofNode(above) orelse return retarget.isShadowRoot(above);
     return !isTextControl(parent);
 }
 
