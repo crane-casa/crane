@@ -223,10 +223,14 @@ const Pass = struct {
         const at = if (tree.get(index).isFrame()) index else tree.frameOf(index);
         if (at == none) return error.Whole;
         const box = tree.get(at);
+        if (builtin.mode == .debug) self.rechecks.marks += 1;
         if (box.flags.needs_layout) {
             // Already marked: a root of this pass, or a child its parent's
             // root lays out.
-            for (self.roots.items) |r| if (r == at) return;
+            for (self.roots.items) |r| {
+                if (builtin.mode == .debug) self.rechecks.marked_read += 1;
+                if (r == at) return;
+            }
         }
         box.flags.needs_layout = true;
         try self.roots.append(self.scratch, at);
