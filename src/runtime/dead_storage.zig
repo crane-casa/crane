@@ -44,7 +44,10 @@
 //! bit for each (Chromium's partition_page.cc, SlotSpanMetadata::SortFreelist).
 //!
 //! WHEN IT GOES. What the maker did not take by its next such safe point goes back to the heap there (`open`), and all of
-//! it when the maker lets go (`letGo`), after which only what it makes from there leaves any. A safe point that frees what
+//! it when the maker lets go (`letGo`), after which only what it makes from there leaves any. But when the maker took nearly
+//! all that could be issued it wants as many again, and those that were too young are older than any that die now: they are the
+//! first of the next period, not the heap's (`tookNearlyAll`). So a page that goes on asks the heap for next to none, and what
+//! waits is never more than what it made in a period and one least age beside. A safe point that frees what
 //! one collection found dead in slices, with script between them, is one: each slice's join the first's (`openMore`). What the
 //! slices had no time for ends right before the first of the next collection's dead, at one safe point: it came just now, nobody
 //! had a chance to take it, and it stays (`openWithRest`; GitHub #947). So does what the dead of an older collection left at the very
@@ -55,10 +58,7 @@
 //! the page makes the next of what it dropped, or right after the one that found them all: those few join the others, and what
 //! waits stays. It goes at the first safe point that frees more than an eighth as many, at the first idle turn, with a
 //! release of memory, or when several collections came one after another and nobody took any or left any between them
-//! (`Busy.collectionOver`): the page does something else now. And when the page took nearly all that could be issued it wants as many again, and those that were too
-//! young are older than any that die now: they are the first of the next period, not the heap's. So a page that draws its rows
-//! again and again asks the heap for next to none, and what waits is never more than what it made in a period and one least age
-//! beside.
+//! (`Busy.collectionOver`): the page does something else now.
 //!
 //! OBJECTS THAT ARE NO NODES leave theirs so too (`DeadObjectStorage`; dead_objects.zig): an Instance slot and a block of the
 //! engine's word and the State (SlabAllocator), kept side by side here, and each in the order of its own addresses when they
@@ -369,13 +369,14 @@ fn StorageOf(comptime Kind: type) type {
             }
 
             /// `giveBack` for one that opens each of them when the first of its dead comes, which it may not: what came at the
-            /// safe point under way waits for that (`restCame`), once. One that this safe point opened has what it left alone.
+            /// safe point under way waits for that (`restCame`), and what the next period begins with (`tookNearlyAll`), once. One
+            /// that this safe point opened has what it left alone.
             pub fn giveBackOld(self: *Busy) void {
                 var at = self.first;
                 while (at) |one| {
                     at = one.next_busy;
                     if (one.opened and one.made == 0) continue;
-                    if (!one.spared and one.restCame()) {
+                    if (!one.spared and (one.restCame() or one.tookNearlyAll())) {
                         one.spared = true;
                         continue;
                     }
@@ -518,19 +519,33 @@ fn StorageOf(comptime Kind: type) type {
             if (self.opened and self.made == 0) return self.openAgain(count);
             self.opened = true;
             if (self.openWithRest(count)) return;
-            self.giveBack();
+            const made = self.made;
+            const carried = self.carryOrGiveBack();
             self.since_ordered +|= 1;
             self.may_order = self.since_ordered >= order_every;
-            const made = self.made;
             const room: u32 = @intCast(@min(made, count));
             self.begin();
             self.owed = made;
             // All of so few would be too young to issue before the next time.
-            if (room <= self.leastAge()) return;
+            if (room + carried <= self.leastAge()) return self.giveBack();
             // Nobody would find again what it kept.
             if (@import("builtin").mode == .debug) invariant.assert(self.is_busy or self.busy == null, @src());
-            self.dead.ensureTotalCapacity(self.allocator, room) catch return;
+            // Without memory for more, those carried wait on.
+            self.dead.ensureTotalCapacity(self.allocator, room + carried) catch return;
             self.giveRoom(room);
+        }
+
+        /// Whether the maker took nearly all that could be issued, and so wants as many again: those that it could not take yet are
+        /// the oldest of the period that begins.
+        fn tookNearlyAll(self: *const Self) bool {
+            return self.made > self.leastAge() and self.issuable() * few <= self.made;
+        }
+
+        /// A period is over: how many of those that wait stay, the oldest of the next one, or 0, and all go back to the heap.
+        fn carryOrGiveBack(self: *Self) u32 {
+            const carried = if (self.tookNearlyAll()) self.carryNewest() else 0;
+            if (carried == 0) self.giveBack();
+            return carried;
         }
 
         /// `open` for the dead of a younger collection, at the safe point that has just freed an older one's: the maker made nothing
@@ -623,8 +638,7 @@ fn StorageOf(comptime Kind: type) type {
             if (dead *| few < self.waiting()) return self.openMore();
             if (self.openWithRest(most)) return;
             const made = self.made;
-            const carried = if (made > self.leastAge() and self.issuable() * few <= made) self.carryNewest() else 0;
-            if (carried == 0) self.giveBack();
+            const carried = self.carryOrGiveBack();
             self.since_ordered +|= 1;
             self.may_order = self.since_ordered >= order_every;
             const room: u32 = @intCast(@min(made, most));
