@@ -13,9 +13,10 @@ const Browser = @import("browser").Browser;
 const head = "<!doctype html><link rel=icon href=data:,><style>body { margin: 0 }</style>";
 const routes = [_]http.Route{
     .{ .path = "/long.html", .content_type = "text/html", .body = head ++ "<title>long</title><div style='height:1000px'></div><p id=t style=margin:0>x</p><div style='height:3000px'></div>" },
-    // Long only when its parser is done, and one that goes somewhere itself.
+    // Long only when its parser is done, and two that go somewhere themselves.
     .{ .path = "/late.html", .content_type = "text/html", .body = head ++ "<title>late</title><script>addEventListener('DOMContentLoaded', () => { document.body.style.height = '3000px' })</script>" },
     .{ .path = "/goes.html", .content_type = "text/html", .body = head ++ "<title>goes</title><div style='height:3000px'></div><script>addEventListener('DOMContentLoaded', () => scrollTo(0, 50))</script>" },
+    .{ .path = "/both.html", .content_type = "text/html", .body = head ++ "<title>both</title><script>addEventListener('DOMContentLoaded', () => { document.body.style.height = '3000px'; scrollTo(0, 60) })</script>" },
     .{ .path = "/other.html", .content_type = "text/html", .body = head ++ "<title>other</title>" },
 };
 
@@ -117,10 +118,12 @@ fn whileItLoads() !void {
     try site.go("scrollTo(0, 800); location.href = '/other.html'", "other");
     try site.go("history.back()", "late");
     try site.expect("800,,back_forward");
-    try site.go("location.href = '/goes.html'", "goes");
-    try site.go("scrollTo(0, 800); location.href = '/other.html'", "other");
-    try site.go("history.back()", "goes");
-    try site.expect("50,,back_forward");
+    for ([_][3][]const u8{ .{ "location.href = '/goes.html'", "goes", "50,,back_forward" }, .{ "location.href = '/both.html'", "both", "60,,back_forward" } }) |page| {
+        try site.go(page[0], page[1]);
+        try site.go("scrollTo(0, 800); location.href = '/other.html'", "other");
+        try site.go("history.back()", page[1]);
+        try site.expect(page[2]);
+    }
 }
 
 test "a page is where it was as soon as it is long enough, unless it goes somewhere itself" {

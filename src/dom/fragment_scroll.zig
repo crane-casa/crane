@@ -12,6 +12,7 @@ const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const target_element = @import("target_element.zig");
 const same_object = @import("same_object.zig");
+const window_globals = @import("window_globals.zig");
 
 /// "The indicated part of the document": an element, the top of the
 /// document, or null.
@@ -80,20 +81,21 @@ pub fn begin(document: *runtime.Instance) void {
 pub fn beginAt(document: *runtime.Instance, beginning: Beginning) void {
     const loading = runtime.BrowserScope.ofInstance(document).of(Loading) catch return;
     _ = loading.take(document);
-    loading.pages.append(loading.allocator, .{ .document = .to(document), .aim = .{ .beginning = beginning }, .x = 0, .y = 0 }) catch {};
+    const window = interfaces.Document.get_defaultView(document) catch null;
+    const scrolls: window_globals.Scrolls = if (window) |its| window_globals.scrolls(its) else .{};
+    loading.pages.append(loading.allocator, .{ .document = .to(document), .aim = .{ .beginning = .{ .at = beginning, .scrolls = scrolls } } }) catch {};
 }
 
 pub const Beginning = @import("html_core").navigation.joint_history.JointHistory.Beginning;
 
-/// "Restore scroll position data" for `page`, where nobody has scrolled it since
-/// it was made or was put at (`page.x`, `page.y`): "the user agent may continue to
-/// attempt to do so periodically" - `again`, when it has loaded.
+/// "Restore scroll position data" for `page`, unless its user or a script of it
+/// has scrolled it since it was made (docs/deviations.md): "the user agent may
+/// continue to attempt to do so periodically" - `again`, when it has loaded.
 fn goBack(document: *runtime.Instance, page: Loading.Page, then: enum { again, no_more }) void {
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
-    const window_globals = @import("window_globals.zig");
-    const now = window_globals.scrollPosition(window);
-    if (now[0] != page.x or now[1] != page.y) return;
-    const position = switch (page.aim.beginning) {
+    const beginning = page.aim.beginning;
+    if (!std.meta.eql(window_globals.scrolls(window), beginning.scrolls)) return;
+    const position = switch (beginning.at) {
         .position => |position| position,
         .of_its_own => return,
     };
@@ -101,7 +103,7 @@ fn goBack(document: *runtime.Instance, page: Loading.Page, then: enum { again, n
     const there = window_globals.scrollPosition(window);
     if (then == .no_more or (there[0] == position[0] and there[1] == position[1])) return;
     const loading = runtime.BrowserScope.ofInstance(document).of(Loading) catch return;
-    loading.pages.append(loading.allocator, .{ .document = .to(document), .aim = page.aim, .x = there[0], .y = there[1] }) catch {};
+    loading.pages.append(loading.allocator, page) catch {};
 }
 
 /// The pages that a fragment scrolled while they still load, one Browser's: a
@@ -118,10 +120,12 @@ const Loading = struct {
 
     const Page = struct {
         document: same_object.Link,
-        aim: union(enum) { target: same_object.Link, beginning: Beginning },
-        /// Where it was scrolled to so far.
-        x: f64,
-        y: f64,
+        aim: union(enum) {
+            /// Its fragment's element, and where the page was scrolled to for it.
+            target: struct { element: same_object.Link, x: f64, y: f64 },
+            /// And how often the page had been scrolled when it was made.
+            beginning: struct { at: Beginning, scrolls: window_globals.Scrolls },
+        },
     };
 
     pub fn init(allocator: std.mem.Allocator) Loading {
@@ -152,7 +156,7 @@ fn keepInView(document: *runtime.Instance, target: same_object.Link) void {
     const at = @import("html").layout_reads.viewportScrollPosition(document) orelse return;
     const loading = runtime.BrowserScope.ofInstance(document).of(Loading) catch return;
     _ = loading.take(document);
-    loading.pages.append(loading.allocator, .{ .document = .to(document), .aim = .{ .target = target }, .x = at.x, .y = at.y }) catch {};
+    loading.pages.append(loading.allocator, .{ .document = .to(document), .aim = .{ .target = .{ .element = target, .x = at.x, .y = at.y } } }) catch {};
 }
 
 /// `document` has loaded: its fragment's target is scrolled into view again, or it
@@ -166,8 +170,8 @@ pub fn loaded(document: *runtime.Instance) void {
     };
     const html = @import("html");
     const now = html.layout_reads.viewportScrollPosition(document) orelse return;
-    if (!target.isLive() or now.x != page.x or now.y != page.y) return;
-    html.scrolling.intoView(target.instance, .start, .nearest, false, .nobody);
+    if (!target.element.isLive() or now.x != target.x or now.y != target.y) return;
+    html.scrolling.intoView(target.element.instance, .start, .nearest, false, .nobody);
 }
 
 /// CSSOM View "scroll to the beginning of the document" for `document`:
@@ -179,7 +183,7 @@ pub fn loaded(document: *runtime.Instance) void {
 /// browsing context (no Window) has no viewport.
 pub fn scrollToTheBeginningOfTheDocument(document: *runtime.Instance) void {
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
-    @import("window_globals.zig").performScroll(window, 0, 0, .nobody);
+    window_globals.performScroll(window, 0, 0, .nobody);
 }
 
 /// "For an HTML document document, its indicated part is the result of
