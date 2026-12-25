@@ -7768,9 +7768,10 @@ fn evaluateJavascriptUrl(integration: *IFrameIntegration, url: []const u8) ?[]u8
     // "create a classic script" step 2, "if scripting is disabled for
     // settings, then set source to the empty string" - a script whose
     // completion is undefined, never a String. So for a document sandboxed
-    // without allow-scripts nothing runs and no document is made.
+    // without allow-scripts, or in a tab whose scripts a client has switched
+    // off, nothing runs and no document is made.
     if (activeDocumentOf(integration)) |active| {
-        if (dom_module.document_scripts.scriptsSandboxed(active)) return null;
+        if (dom_module.document_scripts.scriptsSandboxed(active) or runtime.TabScope.scriptingDisabled(active.ctx)) return null;
     }
     // Steps 1-3: strip the scheme, percent-decode.
     const encoded = url["javascript:".len..];

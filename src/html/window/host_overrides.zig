@@ -245,6 +245,12 @@ pub const HostOverrides = struct {
         self.extra_headers_owner = 0;
     }
 
+    /// What a media feature reads elsewhere in the tab has moved (its `scripting`:
+    /// html.emulated_scripting).
+    pub fn mediaInputMoved(self: *HostOverrides) void {
+        self.layoutInputMoved();
+    }
+
     /// A write of what media queries read here (`layout_revision`).
     fn layoutInputMoved(self: *HostOverrides) void {
         self.layout_revision +%= 1;
