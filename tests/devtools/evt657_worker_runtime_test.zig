@@ -82,7 +82,7 @@ test "each kind of worker tells its session of its one context and runs what the
             const event = try fx.awaitEvent("Target.attachedToTarget", fx.page_session, kind.type);
             defer event.deinit();
             var of_page: [64]u8 = undefined;
-            try fx.ok("Runtime.runIfWaitingForDebugger", "{}", try fixture.sessionOf(event.value, &of_page));
+            try fx.ok("Runtime.runIfWaitingForDebugger", "{}", fixture.sessionOf(event.value, &of_page));
         }
         const ran = try fx.awaitEvent("Inspector.workerScriptLoaded", session, null);
         ran.deinit();
