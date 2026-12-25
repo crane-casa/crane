@@ -1920,6 +1920,19 @@ pub const TextMeasure = extern struct {
     width: f64,
 };
 
+/// What a text on one line comes to (`textInk`; GitHub #1442), in CSS px.
+pub const TextInk = extern struct {
+    /// The advances of all the letters.
+    width: f64,
+    /// Of the style's font, over and under the alphabetic baseline, whatever letters there are: as high as a line of them.
+    ascent: f64,
+    descent: f64,
+    /// How much of the font size is over the baseline, with the font's ascent and descent made to be the font size together (CSS Inline 3 A.1, "em-over").
+    em_ascent: f64,
+    /// The rectangle around the letters themselves, from where the text begins on the baseline to the right and down. Of no size where nobody sees any.
+    ink: Rect = .{},
+};
+
 /// A box's CSSOM View metrics (offset*, client*, scroll*).
 pub const BoxMetrics = extern struct {
     offset: Rect,
@@ -2760,6 +2773,16 @@ pub inline fn textPlace(browser: *BrowserPlatform, document: LayoutNode, node: L
 pub inline fn measureText(browser: *BrowserPlatform, style: *const LayoutStyle, text: []const u8, advances: []f64) ?TextMeasure {
     comptime gate(.layout, "measureText");
     return impl.measureText(browser, style, text, advances);
+}
+
+/// How far `text` (UTF-8) goes in `style`, on one line with nothing beside it, how high the font of it is, and what its letters cover: what a canvas's
+/// measureText() answers (HTML 4.12.5.1.12; GitHub #1442). Of `style` the font and the two spacings count, and the text is as it is to be shown, its white
+/// space too: it is as wide as in a box of that style. Of no document, and from the thread of any agent, a worker's as well. Null: the renderer measures no
+/// text. Blink's and WebKit's TextMetrics and Gecko's CanvasRenderingContext2D ask their font code for the same (Font::Width and the glyphs' bounds,
+/// gfxTextRun::MeasureText).
+pub inline fn textInk(browser: *BrowserPlatform, style: *const LayoutStyle, text: []const u8) ?TextInk {
+    comptime gate(.layout, "textInk");
+    return impl.textInk(browser, style, text);
 }
 
 /// scrollTop/Left; the viewport's when `node` is the document.
