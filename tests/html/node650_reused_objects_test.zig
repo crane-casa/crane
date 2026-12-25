@@ -67,21 +67,37 @@ fn neverIssued(objects: *const runtime.DeadObjects.Agent) usize {
     return most;
 }
 
+/// Whether the last safe point put what waits for a realm's next objects of some interface into the order of its addresses, which one in
+/// eight does where most of them lie apart (dead_storage.zig, "SIDE BY SIDE").
+fn putInOrder(objects: *const runtime.DeadObjects.Agent) bool {
+    var at = objects.first;
+    while (at) |one| : (at = one.next) {
+        for (one.kinds) |made| if (made) |kind| if (kind.storage.since_ordered == 0) return true;
+    }
+    return false;
+}
+
 fn engagesFor(comptime made: []const u8) !void {
     const page = try h.Page.open();
     defer page.close();
     const scope = try scopeOf(page);
     try testing.expect(try askedOf(scope, page, round(made)) >= round_size);
     try twice(page, made);
-    const newest = neverIssued(try objectsOf(page));
+    const objects = try objectsOf(page);
+    const newest = neverIssued(objects);
     try testing.expect(newest >= 512);
-    for (0..3) |turn| {
+    var ordered = [_]bool{ false, putInOrder(objects) };
+    for (0..12) |turn| {
         const asked = try askedOf(scope, page, round(made));
-        errdefer std.debug.print("{s}, round {d}: {d} asked of the heap, the newest {d} may not be issued\n", .{ made, turn, asked, newest });
         // All but the newest were written into dead ones: a run of them at a time, and a few of the last round's live. From the next
-        // round on those are the first to be old enough, and the heap is asked for none.
-        try testing.expect(if (turn == 0) asked >= newest and asked <= newest + 100 else asked <= 100);
+        // round on those are the first to be old enough, and the heap is asked for none. But the newest that waited beside others which
+        // were put in order go back to the heap at the next safe point, and the round after that asks for as many again.
+        const of_the_heap = turn == 0 or ordered[0];
+        errdefer std.debug.print("{s}, round {d}: {d} asked of the heap, the newest {d} may not be issued; put in order at the last safe points: {any}\n", .{ made, turn, asked, newest, ordered });
+        // (They go in runs of 16, and what filled none waited with the newest.)
+        try testing.expect(if (of_the_heap) asked + 100 >= newest and asked <= newest + 100 else asked <= 100);
         try page.run("TestUtils.gc();");
+        ordered = .{ ordered[1], putInOrder(objects) };
     }
 }
 
