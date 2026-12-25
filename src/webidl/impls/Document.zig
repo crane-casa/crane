@@ -2885,7 +2885,8 @@ pub fn call_elementFromPoint(instance: *runtime.Instance, x: f64, y: f64) anyerr
     const hits = try @import("html").layout_reads.hitTestOf(instance, x, y, .pointer, .child_of, allocator);
     defer allocator.free(hits);
     if (hits.len == 0) return null;
-    return @import("dom").retarget.retargetAgainst(hits[0], instance);
+    // An image with an image map answers the area there, as in every browser.
+    return @import("dom").retarget.retargetAgainst(@import("html").pointer_point.inImageMap(hits[0], .{ .x = x, .y = y }), instance);
 }
 
 /// `document.createElement(name)`, answered from the call's own words (engines/v8 direct_members.zig): another element of

@@ -525,16 +525,20 @@ pub const LibcurlBackend = struct {
         // add a field of its own among them (an `Accept: */*` for a list
         // without Accept, a form Content-Type, `Expect`), the order would
         // break: tests/fetch/net2_header_order_test.zig reads the field names
-        // a server receives, Host's place included.
+        // a server receives, Host's place included. Every request has an
+        // Accept but one whose client held it and left that out (CDP's
+        // Fetch.continueRequest).
         //
         // Proxy-Authorization (step 8.22) of a request that goes through a
         // tunnel is the proxy's to read, in the CONNECT, and never the site's
         // (RFC 9110 11.7.2): `proxy_header_list`. For an http: URL the proxy
         // reads the request itself.
+        var has_accept = false;
         const by_tunnel = std.ascii.startsWithIgnoreCase(request.url, "https:");
         var has_content_type = false;
         var has_content_length = false;
         for (request.headers) |header| {
+            if (std.ascii.eqlIgnoreCase(header.name, "accept")) has_accept = true;
             if (by_tunnel and std.ascii.eqlIgnoreCase(header.name, "proxy-authorization")) {
                 const line = try std.fmt.allocPrintSentinel(ctx.allocator, "{s}: {s}", .{ header.name, header.value }, 0);
                 defer ctx.allocator.free(line);
@@ -550,6 +554,7 @@ pub const LibcurlBackend = struct {
             defer ctx.allocator.free(header_z);
             ctx.header_list = curl.slist_append(ctx.header_list, header_z.ptr);
         }
+        if (!has_accept) ctx.header_list = curl.slist_append(ctx.header_list, "Accept:");
         if (request.body != null) {
             if (!has_content_type) ctx.header_list = curl.slist_append(ctx.header_list, "Content-Type:");
             ctx.header_list = curl.slist_append(ctx.header_list, "Expect:");
