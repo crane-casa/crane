@@ -89,12 +89,16 @@ pub fn of(face: *const Advances, other: *const Advances, cp: u21) ?u16 {
 }
 
 /// `letters`, and the characters of `runs`: the first and the last of characters that are next to one another, and their advance.
+///
+/// (A run at once: with a store for each letter of it the compiler ends with "OutOfMemory" on a Mac.)
 fn with(letters: Advances, runs: []const [3]u16) Advances {
     @setEvalBranchQuota(20_000);
     var advances = letters;
-    for (runs) |run| for (run[0]..run[1] + 1) |cp| {
-        Advances.at(&advances, @intCast(cp)).?.* = run[2];
-    };
+    for (runs) |run| {
+        // Both are in one block.
+        const first: [*]u16 = @ptrCast(Advances.at(&advances, run[0]).?);
+        @memset(first[0 .. run[1] - run[0] + 1], run[2]);
+    }
     return advances;
 }
 
