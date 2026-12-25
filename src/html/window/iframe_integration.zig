@@ -1320,8 +1320,18 @@ pub const IFrameIntegration = struct {
     /// Whether committing `response` makes a document: a network error does
     /// (its error document), a 204 or 205 does not (HTML §7.4.5 "populate a
     /// history entry" step 12), and neither does a download.
+    ///
+    /// Nor does a fetch that was called off: a client that holds the request
+    /// and fails it as `Aborted` says that the page is not to go there (GitHub
+    /// #1385). "The process has several failure modes, which can either result
+    /// in doing nothing (leaving the navigable on its currently-active
+    /// Document)" or in an error document; which is which for this one, no
+    /// specification says, and Chrome does nothing (content's
+    /// NavigationRequest::MaybeCancelFailedNavigation: "If the request was
+    /// canceled by the user, do not show an error page").
     pub fn responseMakesDocument(self: *IFrameIntegration, response: *const navigation_fetch.NavigationFetchResult) bool {
-        return response.is_network_error or self.outcomeOf(response) == .document;
+        if (response.is_network_error) return response.net_error != .aborted;
+        return self.outcomeOf(response) == .document;
     }
 
     /// Whether `response` makes no document because it is a download: an

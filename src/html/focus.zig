@@ -185,6 +185,9 @@ fn isFocusableByDefault(element: *Instance) bool {
     // WebKit HTMLDialogElement::supportsFocus returns true:
     // https://github.com/WebKit/WebKit/blob/main/Source/WebCore/html/HTMLDialogElement.cpp
     if (named(element, "dialog")) return true;
+    // Not in the text either: a video or an audio that shows its controls (Blink's HTMLMediaElement::SupportsFocus; Firefox 162 too),
+    // which the keyboard could not come to otherwise.
+    if (named(element, "video") or named(element, "audio")) return form_associated.hasAttribute(element, "controls");
     return isSummaryForParentDetails(element) or isNavigableContainer(element) or isEditingHost(element);
 }
 

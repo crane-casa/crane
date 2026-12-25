@@ -902,6 +902,7 @@ pub fn differenceBetween(allocator: Allocator, style: *const ComputedStyle, fres
     // what the fetch layer requests (lane style1 b4).
     if (try style.firstObservableDifference(fresh, allocator)) |l| return .{ .longhand = l };
     if (style.flags.used_color_scheme != fresh.flags.used_color_scheme or style.flags.box_context != fresh.flags.box_context or
+        style.flags.holds_items != fresh.flags.holds_items or style.flags.is_item != fresh.flags.is_item or
         style.flags.subgrid_ineligible != fresh.flags.subgrid_ineligible or style.flags.in_base_appearance != fresh.flags.in_base_appearance or
         style.flags.forced_colors_active != fresh.flags.forced_colors_active or style.flags.in_forced_colors_mode != fresh.flags.in_forced_colors_mode or
         style.flags.forced_color != fresh.flags.forced_color or
