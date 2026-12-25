@@ -810,6 +810,8 @@ pub fn resultFromResponse(
         // (dom.document_rare_data.robots_tag; GitHub #465's page record,
         // [ruling md1-9] G2).
         "x-robots-tag",
+        // HTML 3.2.6.2: the document's language, where nothing in it says one.
+        "content-language",
     };
     for (security_headers) |header_name| {
         // Each header's values combined (Fetch "get" a header list value), as

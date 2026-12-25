@@ -576,6 +576,11 @@ pub const IFrameIntegration = struct {
     /// as `next_refresh`. Owned.
     next_robots_tag: ?[]u8 = null,
 
+    /// The `Content-Language` header of that response, isomorphic decoded: the
+    /// document's language where nothing in it says one (HTML 3.2.6.2). Set
+    /// just before the commit and cleared after, as `next_refresh`. Owned.
+    next_content_language: ?[]u8 = null,
+
     /// HTML lastModified: the source timestamp passed to the next document
     /// as a construction fact. A value, cleared after the commit.
     next_last_modified: ?@import("platform").WallTime = null,
@@ -797,6 +802,14 @@ pub const IFrameIntegration = struct {
         const copy: ?[]u8 = if (header_value) |v| infra.bytes.isomorphicDecodeToUtf8(self.allocator, v) catch null else null;
         if (self.next_robots_tag) |old| self.allocator.free(old);
         self.next_robots_tag = copy;
+    }
+
+    /// The isomorphic decoding of the next document's response's
+    /// `Content-Language` header value (a copy made here), or null for none.
+    pub fn setNextContentLanguage(self: *IFrameIntegration, header_value: ?[]const u8) void {
+        const copy: ?[]u8 = if (header_value) |v| infra.bytes.isomorphicDecodeToUtf8(self.allocator, v) catch null else null;
+        if (self.next_content_language) |old| self.allocator.free(old);
+        self.next_content_language = copy;
     }
 
     /// The policy container for the next document this navigable makes,

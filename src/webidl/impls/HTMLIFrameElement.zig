@@ -702,6 +702,7 @@ fn createNavigationDocument(
     // header's URL is parsed against, is the navigation's from then on.
     giveRefresh(document_instance, browsing_ctx_ptr);
     giveRobotsTag(document_instance, browsing_ctx_ptr);
+    giveLanguage(document_instance, browsing_ctx_ptr);
     // The navigable already owns this document.
     wrapInOwnRealm(document_instance);
     return document_instance;
@@ -5008,6 +5009,8 @@ fn commitAfterFinalize(integration: *IFrameIntegration, record: *Navigation, wai
     // And its X-Robots-Tag, a crawl signal the document keeps (#465).
     integration.setNextRobotsTag(if (response.headers) |h| h.get("x-robots-tag") else null);
     defer integration.setNextRobotsTag(null);
+    integration.setNextContentLanguage(if (response.headers) |h| h.get("content-language") else null);
+    defer integration.setNextContentLanguage(null);
     integration.next_last_modified = response.last_modified;
     defer integration.next_last_modified = null;
     commitNavigation(integration, record, response);
@@ -6113,6 +6116,25 @@ fn giveRobotsTag(document: *runtime.Instance, browsing_context: *html_core.Brows
     const integration = integrationOfBrowsingContext(browsing_context) orelse return;
     const value = integration.next_robots_tag orelse return;
     dom_module.document_rare_data.setRobotsTag(document, value) catch {};
+}
+
+/// The language that the response's `Content-Language` says, which is the
+/// document's where no `lang` attribute and no pragma says another (HTML
+/// 3.2.6.2): "if there is no pragma-set default language set, then language
+/// information from a higher-level protocol (such as HTTP), if any, must be
+/// used as the final fallback language instead". It stands where the pragma's
+/// does, and the pragma, which comes later, replaces it.
+///
+/// Of several languages the first: "in cases where the higher-level protocol
+/// reports multiple languages, the language of the node is unknown", says the
+/// text, and all three browsers take the first one, as WPT has it
+/// (the-lang-attribute-011.html; Blink's DocumentLoader, whose
+/// "Content-Language" ends at the first comma). docs/deviations.md.
+fn giveLanguage(document: *runtime.Instance, browsing_context: *html_core.BrowsingContext) void {
+    const integration = integrationOfBrowsingContext(browsing_context) orelse return;
+    const value = integration.next_content_language orelse return;
+    const language = std.mem.trim(u8, value[0 .. std.mem.indexOfScalar(u8, value, ',') orelse value.len], " \t");
+    if (language.len != 0) dom_module.document_language.set(document, language) catch {};
 }
 
 /// `document`'s document base URL, serialized, owned by `allocator`; null
