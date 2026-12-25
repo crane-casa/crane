@@ -657,6 +657,9 @@ pub fn establishesBfc(tree: *const Tree, box: *const Box) bool {
     // formatting context that also becomes a line-clamp container" (CSS Overflow 4
     // 5.3).
     if (style.line_clamp != 0) return true;
+    // "All values other than normal force the block container to establish an independent
+    // formatting context" (CSS Align 3 5.1.1).
+    if (style.align_content.position != .normal) return true;
     // A flex or grid item.
     const parent = tree.get(box.parent);
     if (parent.style.display.inner == .flex or parent.style.display.inner == .grid) return true;
@@ -1296,11 +1299,14 @@ pub const Midway = struct {
             const places_them = box.html_role == .button and (style.display.inner == .flex or style.display.inner == .grid);
             if (!places_them) shift = @max(0, (content_height - contents_height) / 2);
             box.baseline = if (std.math.isNan(box.baseline)) border[top] + box.padding[top] + content_height else box.baseline + shift;
+        } else if (level.contents == .blocks or level.contents == .inline_level) {
+            shift = belowTop(style, content_height - contents_height);
+            box.baseline += shift;
         }
         try tree.setContentShift(ctx.allocator, index, shift);
         if (no_baseline) box.baseline = std.math.nan(f64);
-        const ends: box_tree.ContentEnd = .{ .all = content_end, .lines = level.lines_end orelse content_end, .cut = style.line_clamp != 0 and level.cutOff(index) != null };
-        try tree.setContentEnd(ctx.allocator, index, if (box.replaced == .no and content_end > content_height) ends else null);
+        const ends: box_tree.ContentEnd = .{ .all = content_end + shift, .lines = (level.lines_end orelse content_end) + shift, .cut = style.line_clamp != 0 and level.cutOff(index) != null };
+        try tree.setContentEnd(ctx.allocator, index, if (box.replaced == .no and ends.all > content_height) ends else null);
         box.height = content_height + frame_v;
         if (style_mod.isScrollContainer(style) and box.replaced == .no and !std.math.isNan(box.baseline)) box.baseline = onItself(box, box.baseline);
         if (box.height > 0 or frame_v > 0) result.collapses_through = false;
@@ -1366,6 +1372,32 @@ pub const Midway = struct {
         return if (style_mod.holdsHeight(box.style) and box.replaced == .no) @max(0, box.style.contain_intrinsic_height) else contents;
     }
 };
+
+/// How far below the top of a block container's content box its contents begin, "the entire
+/// contents of the block, as a unit", which that is `free` higher than (CSS Align 3 5.1.1).
+/// What is shared out between items elsewhere is as its "fallback alignment": there is one.
+///
+/// Where there is no room for them they begin at the top, but with `unsafe`: "If no
+/// <overflow-position> is specified, and the block container is not a block-axis scroll
+/// container, then alignment is safe". In Chrome, Firefox and Safari it is safe in a scroll
+/// container too, whose first lines nobody could scroll to otherwise.
+fn belowTop(style: *const LayoutStyle, free: f64) f64 {
+    const is_cell = style.display.box == .internal and style.display.internal == .table_cell;
+    if (!is_cell and (style.display.box != .normal or (style.display.inner != .flow and style.display.inner != .flow_root))) return 0;
+    if (free < 0 and !style.align_content.unsafe) return 0;
+    return switch (style.align_content.position) {
+        .center, .space_around, .space_evenly => free / 2,
+        .end, .flex_end, .last_baseline => free,
+        // A table's cell: as `vertical-align` says. (APPROXIMATION: one on the baseline of its
+        // row stands at the top.)
+        .normal => if (is_cell) switch (style.vertical_align.kind) {
+            .middle => free / 2,
+            .bottom => free,
+            else => 0,
+        } else 0,
+        else => 0,
+    };
+}
 
 /// The style of box `index`, some of whose sizes are `stretch`, with lengths for them (CSS
 /// Sizing 3 4.2 "Stretch-fit Sizing"): `width` for one across, and for one down what makes
