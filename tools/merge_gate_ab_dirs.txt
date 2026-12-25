@@ -148,9 +148,11 @@ src/webidl/*/Trusted*.zig	trusted-types,content-security-policy	trusted types
 src/webidl/*/Sanitizer*.zig	sanitizer-api	sanitizer
 src/webidl/*/Lock*.zig	web-locks	locks
 src/webidl/*/NavigatorLocks.zig	web-locks	locks
+src/webidl/*/PerformanceLongTaskTiming.zig	longtask-timing,long-animation-frame	timing
 src/webidl/*/Performance*.zig	performance-timeline,user-timing,resource-timing,navigation-timing,event-timing,long-animation-frame,hr-time	timing
 src/webidl/*/EventCounts.zig	event-timing	timing
-src/webidl/*/TaskAttributionTiming.zig	long-animation-frame	timing
+src/webidl/*/TaskAttributionTiming.zig	longtask-timing,long-animation-frame	timing
+src/dom/long_tasks.zig	longtask-timing,long-animation-frame	timing
 src/webidl/*/Scheduler*.zig	scheduler	the page's own scheduler
 src/webidl/*/TaskController*.zig	scheduler	the page's own scheduler
 src/webidl/*/TaskSignal*.zig	scheduler,dom/abort	the page's own scheduler

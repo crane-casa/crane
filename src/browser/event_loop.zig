@@ -2105,7 +2105,12 @@ pub const EventLoop = struct {
         // reads (GH #573); the throttling below keeps real time.
         const document = if (!self.documents_are_real) null else if (task.document) |named| dom.frame_timing.documentOfTask(named, task.document_generation) else null;
         const document_generation = if (document) |d| runtime.SlabAllocator.generationOf(d) else 0;
-        if (document) |d| dom.frame_timing.recordTaskStartTime(d, self.nowNs());
+        var timed: ?*dom.long_tasks.Current = null;
+        if (document) |d| {
+            const start_ns = self.nowNs();
+            dom.frame_timing.recordTaskStartTime(d, start_ns);
+            timed = dom.long_tasks.taskBegins(d, start_ns);
+        }
         defer if (document) |d| {
             // Steps 3 and 4.4: taskEndTime, after the task's microtask
             // checkpoint, and "record task end time" - which ends the frame
@@ -2113,6 +2118,7 @@ pub const EventLoop = struct {
             // for a document the task destroyed.
             if (runtime.SlabAllocator.generationOf(d) == document_generation)
                 dom.frame_timing.recordTaskEndTime(d, self.nowNs(), rendering.renderingExpectedOf(d));
+            dom.long_tasks.over(timed);
         };
         // The task and its checkpoint are a native frame of the agent's: what
         // they hand to script - an event to its listeners, from the first to
