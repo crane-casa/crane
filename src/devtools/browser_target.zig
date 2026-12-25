@@ -40,6 +40,9 @@ pub const Handlers = struct {
     /// Storage's cookie commands, on the browser session and - routed here
     /// by server.zig - a page's (domains/storage.zig; GH #229).
     pub const Storage = @import("domains/storage.zig");
+    /// A page's streams, which its Browser's thread makes and this one reads
+    /// (domains/io.zig).
+    pub const IO = @import("domains/io.zig");
 };
 
 fn serverOf(session: *Session) *Server {

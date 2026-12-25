@@ -18,6 +18,7 @@ const network_resources = @import("../network_resources.zig");
 const fetch_observer = @import("../fetch_observer.zig");
 const frames = @import("../frames.zig");
 const rules_mod = @import("network_rules.zig");
+const network_resource = @import("network_resource.zig");
 
 const N = protocol.Network;
 const NetworkResources = network_resources.NetworkResources;
@@ -57,6 +58,9 @@ pub const State = struct {
     /// ([ruling mcp4-F1b]), tmp/probes/mcp4-workers/result-3.txt. Only the
     /// record's network rules are used; OWNED (session.allocator).
     rules: host_overrides.HostOverrides = .{},
+    /// What the client loads through a frame (network_resource.zig), each OWNED, and the
+    /// list (session.allocator). They end with the session, not with the domain.
+    loads: std.ArrayListUnmanaged(*network_resource.Load) = .empty,
 };
 
 fn clear(session: *PageSession) void {
@@ -67,7 +71,7 @@ fn clear(session: *PageSession) void {
     freeHeaders(session);
     state.rules.freeNetworkConditions(session.allocator);
     state.blocked.deinit(session.allocator);
-    state.* = .{ .bypass_service_worker = state.bypass_service_worker };
+    state.* = .{ .bypass_service_worker = state.bypass_service_worker, .loads = state.loads };
 }
 
 /// Clear this session's network emulation overrides on its tab, firing a
@@ -147,6 +151,7 @@ pub fn disable(session: *PageSession, _: N.disable.Params) !N.disable.Result {
 
 pub fn sessionEnded(session: *PageSession) void {
     clear(session);
+    network_resource.endAll(session);
 }
 
 pub fn setCacheDisabled(session: *PageSession, params: N.setCacheDisabled.Params) !N.setCacheDisabled.Result {
@@ -167,6 +172,8 @@ pub fn setBypassServiceWorker(session: *PageSession, params: N.setBypassServiceW
     session.states.Network.bypass_service_worker = params.bypass;
     return .{};
 }
+
+pub const loadNetworkResource = network_resource.loadNetworkResource;
 
 /// Blink's InspectorNetworkAgent::setBlockedURLs (network_rules.zig
 /// BlockedUrls): the session's list replaced - emptied when neither is given

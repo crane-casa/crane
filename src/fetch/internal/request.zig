@@ -767,6 +767,12 @@ pub const InternalRequest = struct {
     /// 157 does (Blink `RequestContextType::FAVICON` / `InspectorPageAgent`).
     is_favicon: bool = false,
 
+    /// CDP Network.loadNetworkResource: a client's own load, which has a frame's origin,
+    /// cookies and policies and is no request of the page's: no observer hears of it
+    /// (FetchJob.observer), and no opaque response check keeps its bytes back
+    /// (http_fetch.safelistCheckMayApply).
+    is_devtools_load: bool = false,
+
     /// Fetch "fetch" step 12 appended this request's `Accept` (its value is
     /// the user agent's default for the destination), and step 13 its
     /// `Accept-Language`. Chrome sends a default it adds in another place
@@ -1317,6 +1323,7 @@ pub const InternalRequest = struct {
             .document_resources = self.document_resources,
             .link_preload = self.link_preload,
             .is_favicon = self.is_favicon,
+            .is_devtools_load = self.is_devtools_load,
             .speculative_preload = self.speculative_preload,
             .integrity_violation_reporter = self.integrity_violation_reporter,
             .coep_violation_reporter = self.coep_violation_reporter,

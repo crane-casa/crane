@@ -733,6 +733,7 @@ pub const FetchJob = struct {
     /// (network/observer.zig, on the Browser's thread only). Asked again at
     /// every hook call; never kept.
     pub fn observer(self: *const FetchJob) ?*const network.observer.Observer {
+        if (self.request.is_devtools_load) return null;
         if (self.agent_observer) |slot| if (slot.*) |*o| return o;
         return network.observer.of(self.request);
     }

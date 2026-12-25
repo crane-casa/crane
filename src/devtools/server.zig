@@ -2049,7 +2049,7 @@ pub const Server = struct {
         // default browser context (domains/storage.zig).
         const devtools_side = std.mem.eql(u8, domain, "Target") or std.mem.eql(u8, domain, "Browser") or
             session.kind == .browser or session.kind == .tab or
-            (session.kind == .page and (memory_domain.answeredOnDevtoolsThread(command.method) or storage_domain.answeredOnDevtoolsThread(command.method)));
+            (session.kind == .page and (std.mem.eql(u8, domain, "IO") or memory_domain.answeredOnDevtoolsThread(command.method) or storage_domain.answeredOnDevtoolsThread(command.method)));
         if (devtools_side) {
             // A command may end its own session (`running`).
             self.running = session;
