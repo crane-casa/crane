@@ -61,7 +61,7 @@ test "a click with the command key or Shift, and one of the middle button, open 
     const tab: Tab = .first(&fx);
     _ = try Tab.browser(&fx).ok("Target.setDiscoverTargets", .{ .discover = true });
     const key, const other_key = command();
-    for ([_][]const u8{ "/link", "/named", "/svg" }) |path| for ([_]struct { []const u8, u8 }{ .{ "left", key }, .{ "left", shift }, .{ "left", key | shift }, .{ "left", alt | shift }, .{ "middle", 0 }, .{ "middle", shift } }) |click| {
+    for ([_][]const u8{ "/link", "/named", "/svg", "/area" }) |path| for ([_]struct { []const u8, u8 }{ .{ "left", key }, .{ "left", shift }, .{ "left", key | shift }, .{ "left", alt | shift }, .{ "middle", 0 }, .{ "middle", shift } }) |click| {
         errdefer std.debug.print("{s}, {s} button, modifiers {d}\n", .{ path, click[0], click[1] });
         // One is enough of the others.
         if (!std.mem.eql(u8, path, "/link") and click[1] & shift != 0) continue;
