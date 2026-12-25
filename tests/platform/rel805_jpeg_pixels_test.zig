@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const platform = @import("platform");
+const Used = @import("rel805_used_memory.zig").Used;
 
 const testing = std.testing;
 const limits: platform.ImageLimits = .{ .max_dimension = 1 << 15, .max_pixels = 1 << 24 };
@@ -273,6 +274,9 @@ test "a picture of every sampling and any size has the pixels that its numbers s
     if (platform.capabilities.image_decoding == .unsupported) return;
     var prng: std.Random.DefaultPrng = .init(testing.random_seed);
     const random = prng.random();
+    // A page never reads what was in the memory of its pixels before.
+    var used: Used = .{ .child = testing.allocator };
+    const memory = used.allocator();
     for (0..120) |turn| {
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();
@@ -281,8 +285,8 @@ test "a picture of every sampling and any size has the pixels that its numbers s
         var picture: Picture = try .make(arena.allocator(), random, kinds[turn % kinds.len], random.uintLessThan(usize, longest) + 1, random.uintLessThan(usize, longest / 2) + 1);
         defer picture.file.deinit(testing.allocator);
         errdefer std.debug.print("{d} x {d}, {any}\n", .{ picture.width, picture.height, picture.kind });
-        const image = try platform.decodeImage(testing.allocator, .from("image/jpeg"), .from(picture.file.items), limits);
-        defer testing.allocator.free(image.pixels.slice());
+        const image = try platform.decodeImage(memory, .from("image/jpeg"), .from(picture.file.items), limits);
+        defer memory.free(image.pixels.slice());
         try testing.expectEqual(picture.width, image.width);
         try testing.expectEqual(picture.height, image.height);
         try testing.expectEqual(platform.ImageDecodeStatus.complete, image.status);
@@ -292,12 +296,12 @@ test "a picture of every sampling and any size has the pixels that its numbers s
         };
         // Of a file whose end is missing, the rows that came, and nothing below.
         const cut = picture.file.items.len - 2 - random.uintLessThan(usize, 200);
-        const partial = platform.decodeImage(testing.allocator, .from("image/jpeg"), .from(picture.file.items[0..cut]), limits) catch |err| {
+        const partial = platform.decodeImage(memory, .from("image/jpeg"), .from(picture.file.items[0..cut]), limits) catch |err| {
             // The cut is in what stands before the picture's size.
             try testing.expectEqual(error.Corrupt, err);
             continue;
         };
-        defer testing.allocator.free(partial.pixels.slice());
+        defer memory.free(partial.pixels.slice());
         const got = partial.pixels.slice();
         const stride = picture.width * 4;
         var rows: usize = 0;
