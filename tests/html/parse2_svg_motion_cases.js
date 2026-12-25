@@ -6,7 +6,8 @@
 // - Chrome's, for an unknown calcMode (the default), an `mpath` of nothing, and `keyPoints`, which are what `keyTimes` are for in the calcMode
 //   that a motion has by itself too (WPT animateMotion-keyPoints-001.html);
 // - neither's, for a `moveto` within a path, which is no point, the keyPoints of `values`, a turn around the origin of the coordinates and not
-//   around the transform-origin, and a to-animation above another motion, which begins where that one has the element.
+//   around the transform-origin, a to-animation above another motion, which begins where that one has the element, and the places on an arc and
+//   on a curve, which are exact here and some hundredths beside that in both browsers.
 //
 // A case: its name, the places, the attributes of the `animateMotion` (4 seconds and frozen, where nothing else is written), what is in it, what
 // the moved element has, and what stands beside the `animateMotion`.
@@ -39,8 +40,8 @@ const cases = [
   ['path, a move within, linear', '0,0 | 50,0 | 100,0 | 250,0 | 300,0 | 300,0', 'calcMode="linear" path="M0,0 H100 M200,0 H300"'],
   ['path, a move within, discrete', '0,0 | 0,0 | 100,0 | 300,0 | 300,0 | 300,0', 'calcMode="discrete" path="M0,0 H100 M200,0 H300"'],
   ['path, closed', '0,0 | 100,0@90 | 100,100@180 | 0,100@-90 | 0,0@-90 | 0,0@-90', 'path="M0,0 H100 V100 H0 Z" rotate="auto"'],
-  ['path, an arc', '100,0@90 | 92.4,38.24@112.48 | 70.71,70.71@135 | 38.24,92.4@157.52 | 0,100@180 | 0,100@180', 'path="M100,0 A100,100 0 0 1 0,100" rotate="auto"'],
-  ['path, a curve', '0,0 | 31.32,17.66@52.22 | 50,50@63.43 | 68.68,82.34@52.22 | 100,100 | 100,100', 'path="M0,0 C50,0 50,100 100,100" rotate="auto"'],
+  ['path, an arc', '100,0@90 | 92.39,38.27@112.5 | 70.71,70.71@135 | 38.27,92.39@157.5 | 0,100@180 | 0,100@180', 'path="M100,0 A100,100 0 0 1 0,100" rotate="auto"'],
+  ['path, a curve', '0,0 | 31.34,17.68@52.23 | 50,50@63.43 | 68.66,82.32@52.23 | 100,100 | 100,100', 'path="M0,0 C50,0 50,100 100,100" rotate="auto"'],
   ['path, broken', '0,0 | 25,0 | 50,0 | 75,0 | 100,0 | 100,0', 'path="M0,0 H100 L 5"'],
   ['path, empty', '0,0 | 0,0 | 0,0 | 0,0 | 0,0 | 0,0', 'path=""'],
   ['path, nonsense', '0,0 | 0,0 | 0,0 | 0,0 | 0,0 | 0,0', 'path="x"'],

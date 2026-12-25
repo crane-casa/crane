@@ -46,8 +46,9 @@ fn readers() !void {
         \\m.setAttribute('path', 'M0,0 H20'), m.removeAttribute('rotate'), tell('another path');
         \\m.setAttribute('keyPoints', '1;0'), m.setAttribute('keyTimes', '0;1'), m.setAttribute('path', 'M0,0 H100'), s.setCurrentTime(1), tell('backwards');
         \\way.setAttribute('d', 'M0,0 H40'), tell('the path that an mpath names');
-        \\p.remove(), tell('no mpath');
-        \\n.append(p), tell('it is back');
+        \\const named = p;
+        \\named.remove(), tell('no mpath');
+        \\n.append(named), tell('it is back');
         \\m.remove(), tell('no motion');
     );
     const said = try page.evaluate("said.join('\\n')");
