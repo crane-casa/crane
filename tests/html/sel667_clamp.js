@@ -45,6 +45,8 @@ globalThis.clampRows = [
   ['', '<b id=b>AAAA BBBB CCCC</b>', HOLDS + 'overflow: hidden', '20 of 30; b 0+30; b b after - -'],
   // The margins that end what is left of it are in it, as those of its last box.
   ['C', '<p id=b style="margin: 5px 0">AAAA</p><p id=c style="margin: 7px 0">BBBB CCCC</p><p id=d style="margin: 11px 0">DDDD</p>', HOLDS, '39 of 64; b 5+10 c 22+10 d 43+10; b box c box after'],
+  ['C', '<p id=b style="margin: 5px 0">AAAA</p><p id=c style="margin: 7px 0">BBBB CCCC</p>', HOLDS, '39 of 42; b 5+10 c 22+10; b box c box after'],
+  ['C', '<p id=b style="margin: 5px 0">AAAA</p><p id=c style="margin: 7px 0 13px; padding-bottom: 3px">BBBB CCCC</p>', HOLDS + 'padding-bottom: 2px', '50 of 50; b 5+10 c 22+13; b box c box box'],
   ['CF', '<div id=b><p id=c style="margin: 5px 0 9px">AAAA BBBB</p><p id=d>CCCC</p></div><p id=e>DDDD</p>', HOLDS, '34 of 44; b 5+20 c 5+20 d 34+10 e 34+10; c c box after -'],
   ['C', '<p id=b style="margin-bottom: -5px">AAAA BBBB</p><p id=c>CCCC</p>', HOLDS, '15 of 25; b 0+20 c 15+10; b after - - -'],
   ['C', '<p id=b>AAAA BBBB</p><p id=c style="margin-top: -5px">CCCC</p>', HOLDS, '20 of 25; b 0+20 c 15+10; b b after - -'],
@@ -79,7 +81,7 @@ globalThis.clampRows = [
 // `line-clamp` without the prefix, which neither of the two has yet: it is there for every block container, and with `-webkit-legacy` as above.
 globalThis.lineClampRows = [
   ['', 'AAAA BBBB CCCC DDDD', 'line-clamp: 2', '20 of 40; ; box box after - -'],
-  ['', '<p id=b style="margin: 5px 0">AAAA</p><p id=c style="margin: 7px 0">BBBB CCCC</p>', 'line-clamp: 2', '39 of 49; b 5+10 c 22+10; b box c box after'],
+  ['', '<p id=b style="margin: 5px 0">AAAA</p><p id=c style="margin: 7px 0">BBBB CCCC</p>', 'line-clamp: 2', '39 of 42; b 5+10 c 22+10; b box c box after'],
   ['', '<i id=b style="float: left; width: 10px; height: 60px"></i>AAA', 'line-clamp: 2; overflow: hidden', '10 of 60; b 0+60; b after - - -'],
   ['', 'AAAA BBBB CCCC DDDD', 'max-lines: 3; continue: collapse', '30 of 40; ; box box box after -'],
   ['', 'AAAA BBBB CCCC DDDD', 'line-clamp: 2 -webkit-legacy', '40 of 40; ; box box box box after'],
