@@ -63,21 +63,24 @@ test "every script is one that bash reads, with nothing left to fill in" {
     try testing.expectEqual(checks.linuxAnswers(version).len, checks.linuxAnswers(first).len + 3);
 }
 
-/// podman of a host that has the image as long as $HOME/image is there. It runs
-/// a container's command on the host.
+/// podman of a host that has the image as long as $HOME/image is there, and
+/// knows it by its name once a container was made of it by that name. It runs a
+/// container's command on the host.
 const fake_podman =
     \\#!/bin/bash
     \\echo "$*" >> "$HOME/podman.log"
     \\case "$1 $2" in
-    \\  "image inspect") [ -f "$HOME/image" ] ;;
-    \\  "run --rm") touch "$HOME/image"; shift 3; exec "$@" ;;
-    \\  "rmi "*) rm "$HOME/image" ;;
+    \\  "images -a") [ ! -f "$HOME/image" ] || echo sha256:0123 ;;
+    \\  "image inspect") [ -f "$HOME/name" ] && echo 0123 ;;
+    \\  "run --rm") touch "$HOME/image" "$HOME/name"; shift 3; exec "$@" ;;
+    \\  "rmi 0123") rm "$HOME/image" ;;
     \\  *) exit 2 ;;
     \\esac
     \\
 ;
 
 test "a container's image goes again after the check, unless it was there before" {
+    // One that was there may have lost its name, so its name tells nothing.
     for ([_]bool{ false, true }) |there| {
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();

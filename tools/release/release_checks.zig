@@ -107,11 +107,20 @@ pub fn linuxScript(a: Allocator, where: Linux, v: Version) ![]const u8 {
     };
 }
 
-pub const image = "";
+/// The empty container's: Ubuntu 20.04 for x86-64 and arm64, which has the
+/// oldest glibc that a release runs with (targets.glibc_floor).
+pub const image = "docker.io/library/ubuntu@sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214";
 
+/// Runs `script`, one word of the shell already, in a container of `image`. An
+/// image that this host did not have goes again.
 pub fn inContainer(a: Allocator, script: []const u8) ![]const u8 {
-    _ = .{ a, script };
-    return "";
+    return std.fmt.allocPrint(a,
+        \\run=$(command -v podman || command -v docker) || exit 1
+        \\before=$("$run" images -a -q --no-trunc); i={s}
+        \\"$run" run --rm "$i" bash -c {s}
+        \\id=$("$run" image inspect --format '{{{{.Id}}}}' "$i"); case "$before" in *"$id"*) ;; *) "$run" rmi "$id" > /dev/null 2>&1;; esac
+        \\
+    , .{ image, script });
 }
 
 /// On a Mac that did not build it, in a home directory of its own.

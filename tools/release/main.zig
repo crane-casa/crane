@@ -1641,6 +1641,9 @@ fn buildOnMac(m: *MacWork) !usize {
     const a = c.arena;
     var names: std.ArrayList(u8) = .empty;
     for (m.targets, 0..) |t, i| try names.print(a, "{s}{s}", .{ if (i == 0) "" else ",", t.name });
+    // A release signs there, two programs at the same time: the keychain is
+    // locked again when both are done.
+    const at_end = if (targets.channelOf(m.tag) == .release) "; " ++ signing.lock_command else "";
     const script = try std.fmt.allocPrint(a,
         \\set -e
         \\export CRANE_RELEASE_ROOT={s}
@@ -1654,7 +1657,7 @@ fn buildOnMac(m: *MacWork) !usize {
         \\cd "$R"
         \\T="$HOME/crane-release-assets/tool/bin/crane_release"
         \\S="$HOME/crane-release-assets/crane_release-slot"
-        \\trap 'rm -f "$S"' EXIT
+        \\trap 'rm -f "$S"{s}' EXIT
         \\C="$HOME/crane-release-assets/caches/release-tool"; P="$HOME/crane-release-assets/tool"
         \\if [ -x "$T" ]; then cp "$T" "$S"; "$S" slot-exec --name=release-tool -- {s} build release-tool -j2 --cache-dir "$C" --prefix "$P"
         \\else {s} build release-tool -j2 --cache-dir "$C" --prefix "$P"; fi
@@ -1662,7 +1665,7 @@ fn buildOnMac(m: *MacWork) !usize {
         \\git -C "$R" reset --hard FETCH_HEAD
         \\test "$(git -C "$R" rev-parse HEAD)" = {s}
         \\CRANE_RELEASE_ZIG={s} "$T" build-target {s} --tag={s} --sha={s} --out="$HOME/crane-release-assets/dist" --hold{s}
-    , .{ c.paths.root_dir, repo_url, m.tool_sha, mac_zig, mac_zig, m.full_sha, m.full_sha, mac_zig, names.items, m.tag, m.short_sha, if (c.dry_run) " --dry-run" else "" });
+    , .{ c.paths.root_dir, repo_url, m.tool_sha, at_end, mac_zig, mac_zig, m.full_sha, m.full_sha, mac_zig, names.items, m.tag, m.short_sha, if (c.dry_run) " --dry-run" else "" });
     c.log.line("{s} at {s}, by the tool of {s}", .{ names.items, m.full_sha, m.tool_sha });
     // Under bash, whatever the macOS host's login shell is: zsh's NOMATCH
     // stopped this script on an empty dist (tools/release/remote.zig). What
@@ -2843,8 +2846,7 @@ const StepsWorld = struct {
         const listed = try c.capture(null, &.{ "git", "ls-remote", "--tags", repo_url });
         const previous = changes.previousRelease(try targets.tagNames(a, listed), w.tag);
         const version: release_checks.Version = .{ .version = w.release.version, .short = w.commit[0..9], .previous = if (previous) |p| p[1..] else null };
-        // The oldest glibc that a release runs with (targets.glibc_floor).
-        const container = try std.fmt.allocPrint(a, "run=$(command -v podman || command -v docker) && \"$run\" run --rm docker.io/library/ubuntu:20.04 bash -c {s}", .{try remote_shell.shellQuote(a, try release_checks.linuxScript(a, .container, version))});
+        const container = try release_checks.inContainer(a, try remote_shell.shellQuote(a, try release_checks.linuxScript(a, .container, version)));
         const Place = struct { name: []const u8, host: ?[]const u8, script: []const u8, wanted: []const []const u8 };
         var places: std.ArrayList(Place) = .empty;
         try places.append(a, .{ .name = "linux-x86_64", .host = null, .script = container, .wanted = release_checks.linuxAnswers(version) });
