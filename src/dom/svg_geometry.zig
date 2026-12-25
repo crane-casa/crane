@@ -2420,7 +2420,9 @@ const TextCollector = struct {
             defer room.deinit(self.drawing.allocator);
             const commands = (try self.drawing.outlineFor(target, &room)) orelse return .{ .path = null };
             try path.appendTransformed(arena, commands, try self.drawing.own(target, self.drawing.kindOf(target)));
-            if (svg_reflection.text(target.instance(), "pathLength", .animated)) |given| by_author = svg_values.parseNumber(given);
+            if (svg_reflection.text(target.instance(), "pathLength", .animated)) |said| if (svg_values.parseNumber(said)) |given| {
+                by_author = given;
+            };
         }
         const way = try arena.create(Way);
         way.* = .{

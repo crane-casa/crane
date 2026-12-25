@@ -49,8 +49,9 @@ pub const Letters = struct {
             if (self.collapses and self.after_space) return 0;
             return if (letter[0] == '\t' and !self.collapses) 8 * self.font.width(" ") else self.font.width(" ");
         }
+        // (Marks on it take no room.)
         var changed: [1]u8 = undefined;
-        if (len == 1 and self.transform != .none) {
+        if (std.ascii.isAscii(letter[0]) and self.transform != .none) {
             changed[0] = switch (self.transform) {
                 .uppercase => std.ascii.toUpper(letter[0]),
                 .lowercase => std.ascii.toLower(letter[0]),
