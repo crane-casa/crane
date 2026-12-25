@@ -146,3 +146,18 @@ test "what a page sends as it goes is redirected to no address that the page was
     _ = try asked.missing(&.{});
     try asked.expectNoneThrough();
 }
+
+test "a page that is told to be offline takes no other page with it" {
+    var fx: events.Fixture = .{};
+    try fx.start(.{}, &kinds.pages);
+    defer fx.stop();
+    const first: Tab = .first(&fx);
+    try first.go("/start");
+    const other = try first.beside("/start");
+    _ = try first.ok("Network.enable", .{});
+    // Of the page's connection (Puppeteer's `page.setOfflineMode(true)`), and no rule about an address.
+    _ = try first.ok("Network.emulateNetworkConditions", .{ .offline = true, .latency = 0, .downloadThroughput = -1, .uploadThroughput = -1 });
+    try first.expect("offline", "fetch('/allowed').then(() => 'online', () => 'offline')");
+    // The script of a service worker is asked for by nobody's page.
+    try other.expect("registered", "navigator.serviceWorker.register('/service.js?fetch=/allowed', { scope: '/other' }).then(() => 'registered', String)");
+}

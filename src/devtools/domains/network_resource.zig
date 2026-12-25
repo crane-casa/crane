@@ -79,7 +79,7 @@ fn requestOf(global: *@import("runtime").Instance, location: []const u8, options
     // not the frame's to end. Without them a response that varies with one is not the one
     // of the cache.
     const said = fetch.algorithms.http_fetch.userAgentOverrideOf(request);
-    try request.setOverrideSnapshot(said.user_agent, said.accept_language, said.extra_headers);
+    try request.setOverrideSnapshotWithNetwork(said.user_agent, said.accept_language, said.extra_headers, said.network_rules);
     try request.setOverrideSnapshotUserAgentMetadata(said.user_agent_metadata);
     request.traversable_for_user_prompts = .no_traversable;
     request.prohibits_mixed_security_contexts = false;

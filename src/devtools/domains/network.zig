@@ -59,6 +59,10 @@ pub const State = struct {
     /// ([ruling mcp4-F1b]), tmp/probes/mcp4-workers/result-3.txt. Only the
     /// record's network rules are used; OWNED (session.allocator).
     rules: host_overrides.HostOverrides = .{},
+    /// Whether they came by rule, and so keep the browser away from an address
+    /// (`holdTheRestTo`). emulateNetworkConditions is about its page's
+    /// connection alone.
+    are_by_rule: bool = false,
     /// What the client loads through a frame (network_resource.zig), each OWNED, and the
     /// list (session.allocator). They end with the session, not with the domain.
     loads: std.ArrayListUnmanaged(*network_resource.Load) = .empty,
@@ -78,6 +82,7 @@ fn clear(session: *PageSession) void {
 /// Clear this session's network emulation overrides on its tab, firing a
 /// trusted `online` event if navigator.onLine transitioned back to online.
 fn dropNetworkEmulation(session: *PageSession) void {
+    holdTheRestTo(session, &.{}) catch {};
     const bc = frames.navigable(session, session.tab) orelse return;
     const owner: host_overrides.Owner = @intFromPtr(session);
     if (bc.host_overrides.network_conditions_owner == owner) {
@@ -105,7 +110,18 @@ fn applyHeaders(session: *PageSession) !void {
 /// rules off it), while Network is enabled.
 fn applyRules(session: *PageSession) !void {
     const bc = frames.navigable(session, session.tab) orelse return;
-    try bc.host_overrides.setNetworkConditions(bc.allocator, @intFromPtr(session), session.states.Network.rules.network_rules);
+    const state = &session.states.Network;
+    try bc.host_overrides.setNetworkConditions(bc.allocator, @intFromPtr(session), state.rules.network_rules);
+    try holdTheRestTo(session, if (state.are_by_rule) state.rules.network_rules else &.{});
+}
+
+/// The rules that keep its page away from an address onto the requests of its
+/// browser context that are no page's (rules_in_force.zig). With none it
+/// cannot fail.
+fn holdTheRestTo(session: *PageSession, rules: []const host_overrides.NetworkRule) !void {
+    const browser = session.browser orelse return;
+    const network = try browser.scope.of(fetch.network.NetworkContext);
+    try network.rules_in_force.set(network.allocator, @intFromPtr(session), rules);
 }
 
 /// The tab's extra headers, when they are this session's, off it.
@@ -300,6 +316,7 @@ pub fn emulateNetworkConditionsByRule(session: *PageSession, params: N.emulateNe
     // Kept on the session; on the tab only while Network is enabled.
     const state = &session.states.Network;
     try state.rules.setNetworkConditions(session.allocator, @intFromPtr(session), rules);
+    state.are_by_rule = true;
     if (state.enabled) try applyRules(session);
     return .{ .ruleIds = try rules_mod.ruleIds(arena, params.matchedNetworkConditions.len) };
 }
@@ -324,6 +341,7 @@ pub fn emulateNetworkConditions(session: *PageSession, params: N.emulateNetworkC
         const one = [_]host_overrides.NetworkRule{.{ .url_pattern = "", .conditions = cond }};
         try state.rules.setNetworkConditions(session.allocator, owner, &one);
     }
+    state.are_by_rule = false;
     if (state.enabled) try applyRules(session);
     if (changed) fireOnlineOfflineEvent(session, bc, if (params.offline) "offline" else "online");
     return .{};
