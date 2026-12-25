@@ -1,8 +1,8 @@
 //! What a client reads in the accessibility tree of the pages of real sites, where it was told something else than the page has
 //! (GitHub #1387): a picture's text run together with the word before it, an icon's link without the name that its title gives,
 //! the text of a section's header given twice, the bullets and the generated text of what is hidden, a canvas that is not there though
-//! its contents are, the words that a video, an audio, a progress or a meter has for a browser that does not know it, and the text that a
-//! closed details keeps from view (GitHub #1462).
+//! its contents are, the words that a video, an audio, a progress or a meter has for a browser that does not know it, the text that a
+//! closed details keeps from view (GitHub #1462), and the white space that a sheet clears floats with (GitHub #1520).
 //!
 //! The trees are Chrome 160's. The names are what Chrome 160 and Firefox 162 have, but where it is said.
 const std = @import("std");
@@ -328,6 +328,93 @@ test "the text that a closed details or a hidden box keeps from view is not told
         \\  StaticText "s6"
         \\
     , read.out.items);
+}
+
+/// White space alone in a box of its own, or nothing at all: what clears floats, and what draws a shape.
+const blank_boxes = "<style>.t::before,.t::after{content:' ';display:table}.e::after{content:'';display:block;clear:both}.b::before{content:' ';display:block}" ++
+    ".a::before{content:' ';position:absolute;width:9px;height:9px}.l::before{content:' ';float:left}.p::before{content:' ';display:block;white-space:pre}" ++
+    ".n::before{content:'%5Ca0';display:block}.f{display:flex}.f::before,.i::before{content:' '}</style>";
+
+test "the white space that a sheet puts into a box of its own is not told, and what clears floats makes no box around the text beside it" {
+    var h: Harness = undefined;
+    try h.init(testing.allocator);
+    defer h.deinit();
+    const reader: Reader = try .of(&h, head ++ blank_boxes ++ "<div class=t>table</div><hr><div class=t></div><hr><p class=t>paragraph</p><div class=e>empty</div><div class=b>block</div>" ++
+        "<div class=a>absolute</div><div class=l>float</div><div class=p>pre</div><div class=n>no-break</div><div class=f>flex</div>" ++
+        "<p>one<span class=i>two</span></p><button class=t>button</button><a class=t href=%23x>link</a>");
+    // (Chrome 160 has a box around the no-break space, two spaces for the one between "one" and "two", and two before and after the texts of the
+    // button and of the link, where nothing is shown.)
+    try testing.expectEqualStrings(
+        \\StaticText "table"
+        \\separator ""
+        \\separator ""
+        \\StaticText "paragraph"
+        \\StaticText "empty"
+        \\StaticText "block"
+        \\generic ""
+        \\ StaticText "absolute"
+        \\generic ""
+        \\ StaticText "float"
+        \\StaticText "pre"
+        \\
+    ++ "StaticText \"\u{a0}\"\n" ++
+        \\StaticText "no-break"
+        \\StaticText "flex"
+        \\paragraph ""
+        \\ StaticText "one"
+        \\ StaticText " "
+        \\ StaticText "two"
+        \\button "button"
+        \\ StaticText "button"
+        \\link "link"
+        \\ StaticText "link"
+        \\
+    , reader.out.items);
+}
+
+test "a paragraph is told with a picture or a letter that floats in it, and a block with what is placed in it" {
+    var h: Harness = undefined;
+    try h.init(testing.allocator);
+    defer h.deinit();
+    const reader: Reader = try .of(&h, head ++ "<p>beside<b style='float:left'>floated</b></p><hr><div>under<i style='position:absolute'>placed</i></div><hr><div><i style='float:left'>alone</i></div><hr>" ++
+        "<p>before<b style='display:block'>block</b></p><hr><p>text<img alt=picture style='float:left' src='data:,'></p>");
+    try testing.expectEqualStrings(
+        \\paragraph ""
+        \\ StaticText "beside"
+        \\ generic ""
+        \\  StaticText "floated"
+        \\separator ""
+        \\generic ""
+        \\ StaticText "under"
+        \\ generic ""
+        \\  StaticText "placed"
+        \\separator ""
+        \\generic ""
+        \\ generic ""
+        \\  StaticText "alone"
+        \\separator ""
+        \\StaticText "before"
+        \\generic ""
+        \\ StaticText "block"
+        \\separator ""
+        \\paragraph ""
+        \\ StaticText "text"
+        \\ image "picture"
+        \\
+    , reader.out.items);
+}
+
+test "an agent's snapshot of a page has no line for what clears floats" {
+    var h: @import("mcp1_harness.zig").Harness = .{};
+    try h.start();
+    defer h.stop();
+    const page = "data:text/html,<title>T</title><style>.t::before,.t::after{content:' ';display:table}</style><div class=t>one</div><div class=t></div><div class=t>two</div>";
+    try testing.expect(!(try h.tool("navigate_page", "{\"pageId\":1,\"url\":\"" ++ page ++ "\"}")).is_error);
+    const snapshot = try h.tool("take_snapshot", "{\"pageId\":1}");
+    try testing.expect(!snapshot.is_error);
+    // Below the title and the page itself.
+    const at = std.mem.indexOf(u8, snapshot.text, "\n  ") orelse return error.NothingInThePage;
+    try testing.expectEqualStrings("  uid=1_1 \"one\"\n  uid=1_2 \"two\"\n", snapshot.text[at + 1 ..]);
 }
 
 test "the generated text of a component's host, of what is in its slot and of its parts comes and goes with the width of the window" {
