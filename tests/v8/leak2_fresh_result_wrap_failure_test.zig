@@ -274,6 +274,62 @@ fn keptChildShape(left: usize) []const u8 {
     return if (left == 1) "the child outlives its owner" else "the whole tree stays";
 }
 
+/// The platform objects of `scope`, `page`'s, that live, but for the ones that
+/// the realm's cache keeps until its end, each of which stands for all of the
+/// realm's objects of an interface with no state (`standing`): it is made when
+/// a member is first called on such an object, now while the sweep warms up
+/// and now while it measures.
+fn live(page: Page, scope: *runtime.BrowserScope) usize {
+    return scope.slab.stats().currently_allocated - standing(page);
+}
+
+/// The instances that stand for the realm's objects with no state, made so far
+/// (engines/v8 stateless_objects.zig).
+fn standing(page: Page) usize {
+    var made: usize = 0;
+    for (page.cache().stateless.made) |instance| made += @intFromBool(instance != null);
+    return made;
+}
+
+/// How many platform objects a fixture of its own leaves behind, that `make`
+/// makes, `read` reads a member of with its wraps failing, and script then
+/// drops: what its owner keeps goes with it, what nobody owns stays. Once to
+/// warm up, then measured from before it was made.
+fn leftBehind(page: Page, scope: *runtime.BrowserScope, make: []const u8, read: []const u8) !usize {
+    var before: usize = 0;
+    for (0..2) |pass| {
+        if (pass == 1) before = live(page, scope);
+        try page.expect(make, "made");
+        const got = try page.underFailure(read);
+        testing.allocator.free(got);
+        try page.expect("globalThis.fx = null; 'dropped'", "dropped");
+        try page.collect();
+    }
+    return live(page, scope) -| before;
+}
+
+test "the sweep: the object that stands for all of a realm's objects of an interface with no state is the realm's, whichever pass makes it" {
+    const page = try Page.open();
+    defer page.close();
+    const make = "globalThis.fx = new TextEncoder(); 'made'";
+    // The realm's first: the binding knows the constructor from here, and the
+    // next are JavaScript objects with no instance (engines/v8
+    // stateless_objects.zig).
+    try page.expect(make, "made");
+    // Until the place where it is known goes to another's: which places two
+    // constructors ask for is a matter of where V8 has put their maps
+    // (plain_object_wrap.zig `Constructors`).
+    const storage = v8.getTemplateStorage(@ptrCast(@alignCast(page.agent))) orelse return error.NoStorage;
+    storage.constructors.forget(page.cache(), null);
+    // So the warm-up's has an instance of its own, and the read of the
+    // measured one makes the instance that stands for it and for all that
+    // come: the realm's cache has it until its end.
+    const scope = runtime.BrowserScope.standalone() orelse return error.NoScope;
+    try testing.expectEqual(0, standing(page));
+    try testing.expectEqual(0, try leftBehind(page, scope, make, "(() => { try { void fx.encoding; } catch (e) {} return 'read'; })()"));
+    try testing.expectEqual(1, standing(page));
+}
+
 test "the sweep: every accessor of a constructible object, read with its wraps failing, leaves nothing owned by nobody" {
     // A leak the sweep finds leaves objects behind: in a scope of the
     // test's own, which takes their heap blocks' count at its end instead of
@@ -290,11 +346,6 @@ test "the sweep: every accessor of a constructible object, read with its wraps f
     }
     const page = try Page.openIn(scope);
     defer page.close();
-    const live = struct {
-        fn slots(of: *runtime.BrowserScope) usize {
-            return of.slab.stats().currently_allocated;
-        }
-    }.slots;
     // "<fixture>:<its constructor>.<name>" for every accessor on each
     // fixture's prototype chain.
     // A document's own sheet over `text`: its rules, a style rule's style
@@ -319,6 +370,10 @@ test "the sweep: every accessor of a constructible object, read with its wraps f
     );
     defer testing.allocator.free(list);
     var leaking: usize = 0;
+    // Who left something: said last, which is what a report shows of a long
+    // output.
+    var said: std.ArrayListUnmanaged(u8) = .empty;
+    defer said.deinit(testing.allocator);
     var members: usize = 0;
     var lines = std.mem.tokenizeScalar(u8, list, '\n');
     while (lines.next()) |entry| {
@@ -326,29 +381,17 @@ test "the sweep: every accessor of a constructible object, read with its wraps f
         const key = entry[colon + 1 ..];
         const dot = std.mem.lastIndexOfScalar(u8, key, '.') orelse continue;
         members += 1;
-        // A fixture of its own, made, read with its wraps failing, dropped
-        // and collected: what its owner keeps goes with it, what nobody owns
-        // stays. Once to warm up, then measured from before it was made.
         const make = try std.fmt.allocPrint(testing.allocator, "globalThis.fx = fixtures[{s}](); 'made'", .{entry[0..colon]});
         defer testing.allocator.free(make);
         const read = try std.fmt.allocPrint(testing.allocator, "(() => {{ try {{ void fx['{s}']; }} catch (e) {{}} return 'read'; }})()", .{key[dot + 1 ..]});
         defer testing.allocator.free(read);
-        var before: usize = 0;
-        for (0..2) |pass| {
-            if (pass == 1) before = live(scope);
-            try page.expect(make, "made");
-            const got = try page.underFailure(read);
-            testing.allocator.free(got);
-            try page.expect("globalThis.fx = null; 'dropped'", "dropped");
-            try page.collect();
-        }
-        const after = live(scope);
-        if (after <= before) continue;
-        const left = after - before;
+        const left = try leftBehind(page, scope, make, read);
+        if (left == 0) continue;
         leaking += 1;
         std.debug.print("sweep: {s} left {d} platform object(s) owned by nothing ({s})\n", .{ key, left, keptChildShape(left) });
+        try said.print(testing.allocator, " {s} left {d};", .{ key, left });
     }
-    std.debug.print("sweep: {d} accessors read with their wraps failing; {d} left objects owned by nothing\n", .{ members, leaking });
+    std.debug.print("sweep: {d} accessors read with their wraps failing; {d} left objects owned by nothing{s}{s}\n", .{ members, leaking, if (leaking == 0) "" else ":", said.items });
     try testing.expect(members > 1000);
     try testing.expectEqual(@as(usize, 0), leaking);
 }

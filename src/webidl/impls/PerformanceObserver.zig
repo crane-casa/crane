@@ -137,8 +137,14 @@ pub fn call_observe(instance: *runtime.Instance, options: webidl.Opt(dictionarie
     // 1. relevantGlobal: this's relevant global object.
     // 2. Neither entryTypes nor type: TypeError.
     if (init_options.entryTypes == null and init_options.type == null) return error.TypeError;
-    // 3. entryTypes with any other member: TypeError.
-    if (init_options.entryTypes != null and (init_options.type != null or init_options.buffered != null or init_options.durationThreshold != null)) return error.TypeError;
+    // 3. "If options's entryTypes is present and any other member is also present, then throw a TypeError."
+    //
+    // STATED DEVIATION ([ruling evt657-67], GitHub #1185): for `type` alone. The others say nothing beside `entryTypes`, and are not
+    // read there. Every browser takes such a call: Blink warns of it in the console (core/timing/performance_observer.cc
+    // PerformanceObserver::observe), Gecko names the standard's issue (dom/performance/PerformanceObserver.cpp
+    // PerformanceObserver::Observe; w3c/performance-timeline#215), WebKit does not look (page/PerformanceObserver.cpp
+    // PerformanceObserver::observe). Pages write it, and a TypeError is the end of their script.
+    if (init_options.entryTypes != null and init_options.type != null) return error.TypeError;
     // 4. Update or check the observer type.
     if (observer.observer_type == .undefined) {
         if (init_options.entryTypes != null) observer.observer_type = .multiple;
@@ -161,8 +167,8 @@ pub fn call_observe(instance: *runtime.Instance, options: webidl.Opt(dictionarie
     try performance_timeline.observe(timeline, observer, .{
         .entry_types = entry_types,
         .single_type = if (init_options.type) |t| t.asSlice() else null,
-        .buffered = init_options.buffered orelse false,
-        .duration_threshold = init_options.durationThreshold,
+        .buffered = entry_types == null and (init_options.buffered orelse false),
+        .duration_threshold = if (entry_types == null) init_options.durationThreshold else null,
     });
 }
 

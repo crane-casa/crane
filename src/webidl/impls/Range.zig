@@ -1748,12 +1748,19 @@ pub fn call_intersectsNode(instance: *runtime.Instance, node: *runtime.Instance)
 pub fn call_getClientRects(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     updateStyleForRead(internal);
-    // Every rect the list could hold is a renderer's read, and with no
-    // renderer there is none (`clientRectsOf`): the list is the empty one.
-    // A renderer's rects need DOMRect entries DOMRectList does not hold yet
-    // (GH #309), which `clientRectsOf` refuses to compile without.
-    if (clientRectsOf(internal).len != 0) invariant.fail(@src(), "a Range has client rects only with a renderer");
-    return interfaces.DOMRectList.init(runtime.allocatorOf(instance), instance.ctx) catch return error.OutOfMemory;
+    // Most ranges that are asked have a line or two.
+    var room: [4]dom.client_rects.Rect = undefined;
+    var few: std.heap.BufferFirstAllocator = .init(std.mem.asBytes(&room), instance.ctx.allocator);
+    const rects = try clientRectsOf(internal, few.allocator());
+    defer few.allocator().free(rects);
+    const list = interfaces.DOMRectList.init(runtime.allocatorOf(instance), instance.ctx) catch return error.OutOfMemory;
+    if (rects.len == 0) return list;
+    errdefer runtime.gc.releaseOwned(list);
+    dom.rect_lists.fill(list, rects) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.InvalidStateError,
+    };
+    return list;
 }
 
 /// CSSOM View 9 - getBoundingClientRect(), "the result of the following
@@ -1765,7 +1772,8 @@ pub fn call_getBoundingClientRect(instance: *runtime.Instance) anyerror!*runtime
     // Step 1: "Let list be the result of invoking getClientRects() on the
     // same range this method was invoked on." Its rects: the DOMRectList
     // object itself is never seen here.
-    const list = clientRectsOf(internal);
+    const list = try clientRectsOf(internal, instance.ctx.allocator);
+    defer instance.ctx.allocator.free(list);
     // Steps 2-4: the empty list's zero rect, the first rect when every rect
     // has a zero width or height, else the union of the others.
     const rect = dom.client_rects.boundingRect(list);
@@ -1790,33 +1798,15 @@ fn updateStyleForRead(internal: *InternalState) void {
 }
 
 /// The rects of CSSOM View 9's getClientRects() list for the range whose
-/// state is `internal`, in content order.
-fn clientRectsOf(internal: *const InternalState) []const dom.client_rects.Rect {
-    // "must return an empty DOMRectList object if the range is not in the
-    // document": its boundary points are in a tree whose root is no
-    // document (a detached subtree), so nothing in it is rendered.
+/// state is `internal`, in content order, owned by the caller
+/// (html.range_rects). "must return an empty DOMRectList object if the range is
+/// not in the document": nothing in a tree whose root is no document is
+/// rendered. With no renderer nothing has a rect.
+fn clientRectsOf(internal: *InternalState, allocator: std.mem.Allocator) ![]const dom.client_rects.Rect {
     const start = internal.startNode() orelse return &.{};
+    const end = internal.endNode() orelse return &.{};
     if (!(interfaces.Node.get_isConnected(start) catch false)) return &.{};
-    // "otherwise a DOMRectList object containing a list of DOMRect objects
-    // in content order that matches the following constraints:
-    // - For each element selected by the range, whose parent is not selected
-    //   by the range, include the border areas returned by invoking
-    //   getClientRects() on the element.
-    // - For each Text node selected or partially selected by the range
-    //   (including when the boundary-points are identical), include scaled
-    //   DOMRect object (for the part that is selected, not the whole line
-    //   box)."
-    // Each of those rects is a READ on the rendering engine the compiled-in
-    // platform plugs in (docs/platform-protocol.md 6.9): Crane never
-    // computes a box itself. With no `layout` capability - every platform
-    // Crane builds - no element and no Text node has a box, so the list is
-    // empty, the answer Element.getClientRects gives for every element.
-    // With the HTML headless renderer's layout (GitHub #511) the list stays
-    // empty too: 6.9 has no read for a Text node's rects between two
-    // offsets (Blink's Range::GetBorderAndTextQuads asks
-    // LayoutText::AbsoluteQuadsForRange) until approximate geometry's
-    // phase 5 adds rangeRects (tmp/plans/geo-design.md 2.5).
-    return &.{};
+    return @import("html").range_rects.of(start, internal.start_offset, end, internal.end_offset, allocator);
 }
 
 /// HTML 8.5.7 - Range.createContextualFragment(string): `string` parsed as a

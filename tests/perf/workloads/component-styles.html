@@ -1,0 +1,57 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Style: components that have a style element each</title>
+<script src="../harness.js"></script>
+<body>
+<script>
+// A page of web components, each with a style element in its shadow tree: the text is a button's of a public component library, thirty rules in 2.6 KB,
+// and it is the same in every component, or has one rule more that is the component's own (GitHub #1129). An operation is a component that comes into
+// the page; the style of the last one's label is read when all of a sample are there, and then they go together.
+const rules = [
+  ":host { display: inline-block; position: relative; width: auto; cursor: pointer }",
+  ".button { display: inline-flex; align-items: stretch; justify-content: center; width: 100%; border-style: solid; border-width: 1px; text-decoration: none; white-space: nowrap; vertical-align: middle; padding: 0; cursor: inherit }",
+  ".button:focus { outline: none }",
+  ".button:focus-visible { outline: solid 3px blue; outline-offset: 1px }",
+  ".button.disabled { opacity: 0.5; cursor: not-allowed }",
+  ".button.disabled * { pointer-events: none }",
+  ".prefix, .suffix { flex: 0 0 auto; display: flex; align-items: center; pointer-events: none }",
+  ".label { display: inline-block; padding: 0 12px }",
+  ".label::slotted(b) { vertical-align: -2px }",
+  ".button.standard.neutral { background-color: rgb(82, 82, 91); border-color: rgb(82, 82, 91); color: white }",
+  ".button.standard.neutral:hover:not(.disabled) { background-color: rgb(63, 63, 70); border-color: rgb(63, 63, 70) }",
+  ".button.standard.neutral:active:not(.disabled) { background-color: rgb(39, 39, 42); border-color: rgb(39, 39, 42) }",
+  ".button.standard.success { background-color: rgb(22, 163, 74); border-color: rgb(22, 163, 74); color: white }",
+  ".button.standard.success:hover:not(.disabled) { background-color: rgb(21, 128, 61); border-color: rgb(21, 128, 61) }",
+  ".button.standard.danger { background-color: rgb(220, 38, 38); border-color: rgb(220, 38, 38); color: white }",
+  ".button.standard.danger:hover:not(.disabled) { background-color: rgb(185, 28, 28); border-color: rgb(185, 28, 28) }",
+  ".button.outline { background: none; border: solid 1px }",
+  ".button.text { background-color: transparent; border-color: transparent; color: rgb(2, 132, 199) }",
+  ".button.text:hover:not(.disabled) { background-color: transparent; border-color: transparent; color: rgb(14, 165, 233) }",
+  ".button.small { height: 30px; min-height: 30px; font-size: 12px; line-height: 28px; border-radius: 4px }",
+  ".button.medium { height: 40px; min-height: 40px; font-size: 14px; line-height: 38px; border-radius: 4px }",
+  ".button.large { height: 50px; min-height: 50px; font-size: 16px; line-height: 48px; border-radius: 4px }",
+  ".button.pill.small { border-radius: 30px }",
+  ".button.pill.medium { border-radius: 40px }",
+  ".button.circle { padding-left: 0; padding-right: 0; border-radius: 50% }",
+  ".button.circle .prefix, .button.circle .suffix { display: none }",
+  ".button.caret .suffix { display: none }",
+  ".button.loading { position: relative; cursor: wait }",
+  ".button.loading .prefix, .button.loading .label { visibility: hidden }",
+  ".button slot[name=prefix]::slotted(i), .button > b:first-child { position: absolute; font-size: 1em; height: 1em; width: 1em; top: 5px; left: 5px }"
+];
+const text = rules.join(' ');
+function components(count, textOf) {
+  const box = document.body.appendChild(document.createElement('div'));
+  for (let i = 0; i < count; i++) {
+    const host = document.createElement('div');
+    host.attachShadow({ mode: 'open' }).innerHTML = '<style>' + textOf(i) + '</style><b class="label">x</b>';
+    box.append(host);
+  }
+  const width = getComputedStyle(box.lastChild.shadowRoot.lastChild).paddingLeft;
+  box.remove();
+  return width.length;
+}
+perf.add('style.component-styles', { ops: 200, run(n) { this.sink = components(n, () => text); } });
+let own = 0;
+perf.add('style.component-styles-own', { ops: 200, run(n) { this.sink = components(n, () => '.own-' + own++ + ' { top: 0 } ' + text); } });
+</script>

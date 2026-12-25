@@ -122,6 +122,70 @@ test "a String passed twice is not read a third time, and a text answered twice 
     try expectHits(&page, 0, 0, "for (let i = 0; i < 50; i++) { el.className = 'only-once-' + i; el.className; } 'ok'");
 }
 
+/// Strings that the heap has put where they have one slot of the table (string_caches.zig `Arguments.slotOf`), of names that V8 keeps: they stay where
+/// they are.
+const sharing =
+    \\globalThis.slotOf = (s) => { const a = addressOf(s); return ((a >>> 2) ^ (a >>> 10)) & 255; };
+    \\// `many` of `make`'s with one slot, or with one pair of slots where `shift` is 1.
+    \\globalThis.sharing = (make, many, shift = 0) => {
+    \\  const all = {}, by = new Map(); for (let i = 0; i < 6000; i++) all[make(i)] = i;
+    \\  for (const s of Object.keys(all)) { const slot = slotOf(s) >> shift; if (!by.has(slot)) by.set(slot, []); if (by.get(slot).push(s) === many) return by.get(slot); }
+    \\  throw new Error('no ' + many + ' share a slot');
+    \\};
+    \\'ok'
+;
+
+test "two Strings that share a slot are read no oftener than two that do not" {
+    if (!counts) return error.SkipZigTest;
+    var page = try open();
+    defer page.end();
+    try page_mod.ok(page.realm, sharing);
+    // (An element with no attribute is asked for none by its name.)
+    try page_mod.ok(page.realm, "el.setAttribute('data-other', ''); 'ok'");
+    // Passed in turn, a hundred times each: read twice, as any (the test above), and found every other time.
+    try page_mod.ok(page.realm, "globalThis.two = sharing((i) => 'data-name-' + i, 2); slotOf(two[0]) === slotOf(two[1]) && two[0] !== two[1] ? 'ok' : 'no two'");
+    try expectHits(&page, 196, 0, "for (let i = 0; i < 100; i++) { el.hasAttribute(two[0]); el.hasAttribute(two[1]); } 'ok'");
+    // Selectors, longer than the table's own places have room for: read once.
+    try page_mod.ok(page.realm, "globalThis.two = sharing((i) => '.item-of-a-list > .label-' + i + ':not(.done)', 2); two[0].length > 32 ? 'ok' : 'short'");
+    try expectHits(&page, 198, 0, "for (let i = 0; i < 100; i++) { el.matches(two[0]); el.matches(two[1]); } 'ok'");
+    // A generic callback's.
+    try page_mod.ok(page.realm, "globalThis.two = sharing((i) => 'nonce-' + i, 2); 'ok'");
+    try expectHits(&page, 198, 0, "for (let i = 0; i < 100; i++) { el.nonce = two[0]; el.nonce = two[1]; } 'ok'");
+    // Names that a named interceptor is asked for, which V8 keeps.
+    try page_mod.ok(page.realm, "globalThis.two = sharing((i) => 'key' + i, 2); globalThis.data = el.dataset; for (const name of two) data[name] = 'of ' + name; 'ok'");
+    const read = try counter(&page, "property_name_reads");
+    try page_mod.ok(page.realm, "for (let i = 0; i < 100; i++) if (data[two[0]] !== 'of ' + two[0] || data[two[1]] !== 'of ' + two[1]) throw new Error('the value of another'); 'ok'");
+    try testing.expect(try counter(&page, "property_name_reads") - read <= 4);
+    // One made for each call takes neither's place, whichever slots it has: two of 600 fall into the two's own pair, or more.
+    try page_mod.ok(page.realm, "globalThis.two = sharing((i) => 'data-kept-' + i, 2); 'ok'");
+    const hits = try counter(&page, "argument_string_hits");
+    try page_mod.ok(page.realm, "for (let i = 0; i < 600; i++) { el.hasAttribute(two[0]); el.hasAttribute(two[1]); el.hasAttribute('data-made-' + i); } 'ok'");
+    const found = try counter(&page, "argument_string_hits") - hits;
+    errdefer std.debug.print("{d} of 1200 found\n", .{found});
+    try testing.expect(found >= 1150);
+}
+
+test "whichever Strings share two slots, each is read as itself" {
+    var page = try open();
+    defer page.end();
+    try page_mod.ok(page.realm, sharing);
+    try page_mod.ok(page.realm,
+        \\const names = sharing((i) => 'data-n' + i, 5, 1), selectors = sharing((i) => '.of-many-in-one-place-of-the-table.c' + i, 4, 1), bad = [];
+        \\for (const name of names) el.setAttribute(name, 'v' + name);
+        \\const some = selectors.filter((s, i) => i % 2 === 0); el.className = 'of-many-in-one-place-of-the-table ' + some.map((s) => s.slice(s.lastIndexOf('.') + 1)).join(' ');
+        \\let seed = 7; const next = (n) => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % n; };
+        \\for (let i = 0; i < 3000 && bad.length < 4; i++) {
+        \\  const name = names[next(names.length)], selector = selectors[next(selectors.length)];
+        \\  if (el.getAttribute(name) !== 'v' + name) bad.push(name + ' is ' + el.getAttribute(name));
+        \\  if (el.matches(selector) !== some.includes(selector)) bad.push(selector + ' has the answer of another');
+        \\  if (next(5) === 0 && el.hasAttribute('data-made-' + i)) bad.push('one that is not there');
+        \\  if (next(200) === 0) collectYoung();
+        \\  if (next(900) === 0) collectAll();
+        \\}
+        \\bad.length === 0 ? 'ok' : bad.join('; ')
+    );
+}
+
 test "what any member keeps is at most 32 bytes of UTF-8, and every text is itself, kept or not" {
     var page = try open();
     defer page.end();

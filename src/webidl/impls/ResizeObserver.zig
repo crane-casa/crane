@@ -551,11 +551,12 @@ fn broadcast(document: *runtime.Instance, allocator: std.mem.Allocator) usize {
         var entries: std.ArrayListUnmanaged(*runtime.Instance) = .empty;
         defer entries.deinit(allocator);
         // 3. For each observation in [[activeTargets]]:
+        var zooms: dom.zoom.Reader = .{};
         for (internal.active.items) |link| {
             if (!link.isLive()) continue;
             const observation = findObservation(internal, link.instance) orelse continue;
             // 1-2. Create and populate an entry, add it.
-            const made = createEntry(observer.ctx, link.instance) orelse continue;
+            const made = createEntry(observer.ctx, link.instance, &zooms) orelse continue;
             entries.append(allocator, made.entry) catch {
                 runtime.Instance.deinit(made.entry);
                 continue;
@@ -596,12 +597,13 @@ const MadeEntry = struct {
 
 /// 3.4.4 Create and populate a ResizeObserverEntry for `target`, in the
 /// observer's realm. Null when it cannot be made.
-fn createEntry(realm: runtime.Context, target: *runtime.Instance) ?MadeEntry {
+fn createEntry(realm: runtime.Context, target: *runtime.Instance, zooms: *dom.zoom.Reader) ?MadeEntry {
     // 3-5. The three sizes.
     const box = boxOf(target);
-    const border_box = sizeOf(box, target, ._border_box_);
-    const content_box = sizeOf(box, target, ._content_box_);
-    const device_pixel_content_box = sizeOf(box, target, ._device_pixel_content_box_);
+    const vertical = box != null and isVertical(target);
+    const border_box = sizeOf(box, vertical, ._border_box_, 1);
+    const content_box = sizeOf(box, vertical, ._content_box_, 1);
+    const device_pixel_content_box = sizeOf(box, vertical, ._device_pixel_content_box_, if (box != null) devicePixels(target, zooms) else 1);
     // 6-8. contentRect: the content box at (padding left, padding top) -
     // all zero for a target with no layout box (Blink's ResizeObserverEntry
     // for an element with no LayoutObject) and for an inline one.
@@ -746,11 +748,14 @@ fn isVertical(target: *runtime.Instance) bool {
 /// 3.4.8 Calculate box size, given target and observed box. A target with
 /// no layout box - every target, without a platform that lays out - is 0x0.
 fn calculateBoxSize(target: *runtime.Instance, observed_box: Box) Size {
-    return sizeOf(boxOf(target), target, observed_box);
+    const box = boxOf(target) orelse return .{};
+    var zooms: dom.zoom.Reader = .{};
+    return sizeOf(box, isVertical(target), observed_box, if (observed_box == ._device_pixel_content_box_) devicePixels(target, &zooms) else 1);
 }
 
-/// `calculateBoxSize` of `target`, whose box is `found`.
-fn sizeOf(found: ?platform.ContentBox, target: *runtime.Instance, observed_box: Box) Size {
+/// `calculateBoxSize` of a target whose box is `found`; `pixels` of the
+/// device are in one of its CSS pixels.
+fn sizeOf(found: ?platform.ContentBox, vertical: bool, observed_box: Box, pixels: f64) Size {
     const box = found orelse return .{};
     // A non-replaced inline element's sizes are empty (section 3.1; Blink's
     // ComputeZoomAdjustedBox measures only a LayoutBox, not a LayoutInline).
@@ -770,15 +775,19 @@ fn sizeOf(found: ?platform.ContentBox, target: *runtime.Instance, observed_box: 
         ._content_box_ => .{ .width = box.content.width, .height = box.content.height },
         // 3. device-pixel-content-box: the content area's in integral device
         //    pixels.
-        ._device_pixel_content_box_ => pixels: {
-            const ratio = devicePixelRatioOf(target);
-            break :pixels .{ .width = @round(box.content.width * ratio), .height = @round(box.content.height * ratio) };
-        },
+        ._device_pixel_content_box_ => .{ .width = @round(box.content.width * pixels), .height = @round(box.content.height * pixels) },
     };
     // inlineSize is the length in the inline axis, blockSize in the block
     // axis: a vertical writing mode swaps them.
-    if (isVertical(target)) return .{ .inline_size = size.height, .block_size = size.width };
+    if (vertical) return .{ .inline_size = size.height, .block_size = size.width };
     return .{ .inline_size = size.width, .block_size = size.height };
+}
+
+/// How many pixels of the device one CSS pixel of `target` is: its zoom
+/// counts, which its other sizes leave out (CSS Viewport 1 4; WPT
+/// resize-observer/zoom.html).
+fn devicePixels(target: *runtime.Instance, zooms: *dom.zoom.Reader) f64 {
+    return devicePixelRatioOf(target) * (zooms.of(target) catch 1);
 }
 
 fn devicePixelRatioOf(target: *runtime.Instance) f64 {

@@ -156,6 +156,25 @@ pub const PlatformEvents = struct {
         if (sink) |held| held.release();
     }
 
+    /// `task` becomes one of the window's event loop, behind what was posted
+    /// to it before; dropped where the loop has ended. Any thread.
+    pub fn postToWindow(self: *PlatformEvents, task: runtime.CrossThreadTask) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        const sink = if (self.sink) |held| held.retain() else null;
+        std.Io.Threaded.mutexUnlock(&self.mutex);
+        const held = sink orelse return task.drop(task.data);
+        defer held.release();
+        _ = held.post(task);
+    }
+
+    /// Whether this is the Browser's window thread, while its loop lives. Any
+    /// thread.
+    pub fn onWindowThread(self: *PlatformEvents) bool {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        return if (self.loop) |loop| loop.owner_thread == std.Thread.getCurrentId() else false;
+    }
+
     /// EventSink.post: any thread; the event is borrowed for the call.
     fn post(context: ?*anyopaque, event: *const platform.PlatformEvent) callconv(.c) void {
         const self: *PlatformEvents = @ptrCast(@alignCast(context orelse return));

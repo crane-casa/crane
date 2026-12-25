@@ -1219,8 +1219,7 @@ pub const HTMLInputElement = struct {
     }
 
     pub fn get_willValidate(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_willValidate) @compileError("HTMLInputElementImpl declares no get_willValidate: HTMLInputElement.willValidate is not implemented");
-        return try HTMLInputElementImpl.get_willValidate(instance);
+        return if (comptime @hasDecl(HTMLInputElementImpl, "get_willValidate")) try HTMLInputElementImpl.get_willValidate(instance) else try @import("dom").direct_getter.value(bool, instance, direct_willValidate);
     }
 
     pub fn get_validity(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -1229,8 +1228,7 @@ pub const HTMLInputElement = struct {
     }
 
     pub fn get_validationMessage(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_validationMessage) @compileError("HTMLInputElementImpl declares no get_validationMessage: HTMLInputElement.validationMessage is not implemented");
-        return try HTMLInputElementImpl.get_validationMessage(instance);
+        return if (comptime @hasDecl(HTMLInputElementImpl, "get_validationMessage")) try HTMLInputElementImpl.get_validationMessage(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_validationMessage);
     }
 
     pub const kept_labels = HTMLInputElementImpl.kept_labels;
@@ -1459,8 +1457,11 @@ pub const HTMLInputElement = struct {
     pub const direct_type = HTMLInputElementImpl.direct_type;
     pub const direct_set_type = HTMLInputElementImpl.direct_set_type;
     pub const direct_value = HTMLInputElementImpl.direct_value;
+    pub const direct_willValidate = HTMLInputElementImpl.direct_willValidate;
+    pub const direct_validationMessage = HTMLInputElementImpl.direct_validationMessage;
     pub const direct_selectionStart = HTMLInputElementImpl.direct_selectionStart;
     pub const direct_selectionEnd = HTMLInputElementImpl.direct_selectionEnd;
+    pub const direct_checkValidity = HTMLInputElementImpl.direct_checkValidity;
 
     /// The reflecting setters as direct members (codegen writer.zig
     /// writeReflectingSetters).
@@ -1634,9 +1635,9 @@ pub const HTMLInputElement = struct {
         .set_valueAsNumber = @hasDecl(HTMLInputElementImpl, "set_valueAsNumber"),
         .get_width = @hasDecl(HTMLInputElementImpl, "get_width"),
         .set_width = true,
-        .get_willValidate = @hasDecl(HTMLInputElementImpl, "get_willValidate"),
+        .get_willValidate = true,
         .get_validity = @hasDecl(HTMLInputElementImpl, "get_validity"),
-        .get_validationMessage = @hasDecl(HTMLInputElementImpl, "get_validationMessage"),
+        .get_validationMessage = true,
         .get_labels = @hasDecl(HTMLInputElementImpl, "get_labels"),
         .get_selectionStart = true,
         .set_selectionStart = @hasDecl(HTMLInputElementImpl, "set_selectionStart"),

@@ -105,6 +105,13 @@ per file, ordered by the journal file's mtime, and accumulates them in
 scratchpad, `tmp/sweepNN/`, `wpt-results/<label>/<area>/` - never reaches the
 page, and nothing says so: the headline simply does not move.
 
+**The total is what the runs reported** (GitHub #499). A generation's subtests are given as passing of reported: what the
+latest run of each worklist file reported as passed, failed, timed out and not run, WPT's files alone. `wpt-progress`, the
+results site, README, CHANGELOG and every release page give this one total. wpt.fyi counts the same way, and anybody can add
+it up from the rows of the site. The report's page also says how many subtests are known to exist, where a file that
+crashed has what it once reported and a file that reported none has a guess from its source. That says how much the runs
+cover, and is never quoted as the total: it stood 21 above the site's in the release notes of 0.1.0.
+
 After every feature commit:
 
 1. **Put main's WPT runs where the report reads them - and only main's.** A run

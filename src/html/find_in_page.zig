@@ -171,7 +171,7 @@ fn search(collector: *const Collector, pattern: []const u21, options: Options, r
 
 /// DOM's boundary point position over NodeBase links (both points are in
 /// the document's tree).
-fn position(node_a: *NodeBase, offset_a: u32, node_b: *NodeBase, offset_b: u32) dom.boundary_points.Position {
+pub fn position(node_a: *NodeBase, offset_a: u32, node_b: *NodeBase, offset_b: u32) dom.boundary_points.Position {
     return dom.boundary_points.position(BoundaryTree, node_a, offset_a, node_b, offset_b);
 }
 
@@ -182,6 +182,72 @@ const BoundaryTree = struct {
     }
     pub fn index(node: Node) u32 {
         return @intCast(node.index());
+    }
+};
+
+/// The text that a block of the page shows, for whoever asks what a word and what a paragraph
+/// of it is (page_press.zig).
+pub const Shown = struct {
+    chars: []const u21,
+    pos: []const Pos,
+
+    /// Of the block that `node` is in, or is. Null: it shows none.
+    pub fn around(arena: std.mem.Allocator, node: *Instance) !?Shown {
+        var root = dom.instance_bridge.getNodeBase(node) orelse return null;
+        while (true) {
+            if (root.node_type == NodeBase.ELEMENT_NODE) {
+                const hold = (try dom.style.computedStyle(instanceOf(root) orelse return null, null)) orelse return null;
+                defer hold.release();
+                if (startsBlock(hold.style.display())) break;
+            }
+            // (The top of a shadow tree without a block holds its text itself.)
+            root = root.parent_node orelse break;
+        }
+        var collector: Collector = .{ .allocator = arena, .case_sensitive = true };
+        if (root.node_type == NodeBase.ELEMENT_NODE) {
+            try collector.walk(root, root);
+            try collector.boundary();
+        } else try collector.collect(root);
+        return .{ .chars = collector.chars.items, .pos = collector.pos.items };
+    }
+
+    /// Where a place is in `chars`, and the characters of its paragraph: up to the next end of a
+    /// block or forced line break on either side.
+    pub const Paragraph = struct { at: usize, span: [2]usize };
+
+    /// Null: nothing is in it.
+    pub fn paragraphAt(self: *const Shown, instance: *Instance, offset: u32) ?Paragraph {
+        const node = dom.instance_bridge.getNodeBase(instance) orelse return null;
+        // How many characters there are up to the last one before the place, and the first one that
+        // is not. Between the two are ends of blocks and images.
+        var before: usize = 0;
+        var behind: usize = self.pos.len;
+        var last_node: ?*NodeBase = null;
+        for (self.pos, 0..) |pos, i| {
+            const own = pos.node orelse continue;
+            const is_before = if (own == node) pos.start < offset else own == last_node or position(own, pos.start, node, offset) == .before;
+            if (!is_before) {
+                behind = i;
+                break;
+            }
+            if (own != node) last_node = own;
+            before = i + 1;
+        }
+        const at = if (before < behind and behind < self.pos.len and self.pos[behind].node == node and offset == 0) behind else before;
+        var span: [2]usize = .{ at, at };
+        while (span[0] > 0 and !endsParagraph(self.chars[span[0] - 1])) span[0] -= 1;
+        while (span[1] < self.chars.len and !endsParagraph(self.chars[span[1]])) span[1] += 1;
+        return if (span[0] == span[1]) null else .{ .at = at, .span = span };
+    }
+
+    fn endsParagraph(char: u21) bool {
+        return char == block_boundary or char == '\n';
+    }
+
+    /// Which code units of which Text node the character at `index` is.
+    pub fn source(self: *const Shown, index: usize) ?struct { node: *Instance, start: u32, end: u32 } {
+        const pos = self.pos[index];
+        return .{ .node = instanceOf(pos.node orelse return null) orelse return null, .start = pos.start, .end = pos.end };
     }
 };
 
@@ -233,7 +299,13 @@ const Collector = struct {
     frames: std.ArrayListUnmanaged(Frame) = .empty,
 
     fn collect(self: *Collector, document: *NodeBase) !void {
-        var current: ?*NodeBase = document.firstChild();
+        try self.walk(document.firstChild() orelse return self.boundary(), document);
+        try self.boundary();
+    }
+
+    /// What `root` holds from `first` on, its first child; or `root` itself.
+    fn walk(self: *Collector, first: *NodeBase, root: *NodeBase) !void {
+        var current: ?*NodeBase = first;
         while (current) |node| {
             const entered = try self.visit(node);
             if (entered) {
@@ -248,18 +320,17 @@ const Collector = struct {
             // entered: only an entered element's children are walked).
             var at = node;
             current = null;
-            while (true) {
+            while (at != root) {
                 if (at.next_sibling) |sibling| {
                     current = sibling;
                     break;
                 }
                 const parent = at.parent_node orelse break;
-                if (parent == document) break;
+                if (parent == root and first != root) break;
                 try self.leave();
                 at = parent;
             }
         }
-        try self.boundary();
     }
 
     /// Visit `node`; true when it is an element whose children are walked

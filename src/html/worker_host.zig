@@ -3151,6 +3151,7 @@ fn startSharedWorker(
     // `owner_realm` stays null: no realm's end terminates it - its owner
     // set's emptying does (`sharedWorkerOwnerGone`).
     defer link.release();
+    giveTab(link, start.owner_realm);
     if (registry) |r| try r.register(link);
     errdefer if (registry) |r| r.unregister(link);
 
@@ -3540,6 +3541,19 @@ fn ownerDevtools(realm: runtime.Context) OwnerDevtools {
     const window: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return .{}));
     const bc = @import("dom").browser_state.browsingContextOf(window) orelse return .{};
     return .{ .tab = bc.getTop().id, .frame = bc.id };
+}
+
+/// `link` is of the tab of `realm`, a Window's that starts the worker, with the time
+/// zone that a client gave the tab (html.emulated_time_zone). A worker that starts
+/// another gives it its own as the registry takes it (WorkerRegistry.register).
+fn giveTab(link: *WorkerLink, realm: runtime.Context) void {
+    if (!realm.isWindow()) return;
+    const record = realm.getRealm() orelse return;
+    const window: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return));
+    const bc = @import("dom").browser_state.browsingContextOf(window) orelse return;
+    const top = bc.getTop();
+    link.tab = top.id;
+    link.time_zone = top.host_overrides.time_zone;
 }
 
 /// The user agent override of a worker global scope's realm `ctx` - a
@@ -4521,6 +4535,7 @@ pub fn startDedicatedWorker(allocator: Allocator, start: *WorkerStart) !*WorkerL
     const link = try WorkerLink.create(allocator, owner_sink);
     errdefer link.release();
     link.owner_realm = start.owner_realm;
+    giveTab(link, start.owner_realm);
     if (registry) |r| try r.register(link);
     errdefer if (registry) |r| r.unregister(link);
 
@@ -4955,8 +4970,11 @@ const ThreadHost = struct {
         // until it lets the worker go - its owner's messages, a shared
         // worker's first connect wait for the script (Blink's
         // WorkerInspectorController::WaitForDebuggerIfNeeded). Terminated
-        // meanwhile: it runs nothing.
+        // meanwhile: it runs nothing. The time zone of its tab is its own from
+        // its first line, and from what a session evaluates before that.
+        thread.link.takeTimeZone();
         if (!worker_host.waitForDebuggerIfHeld(thread)) return false;
+        thread.link.takeTimeZone();
 
         // onComplete 10: run the script.
         switch (self.start.worker_type) {

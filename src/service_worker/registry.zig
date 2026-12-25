@@ -320,7 +320,7 @@ pub const Job = struct {
     /// Run Job has run it (it is its queue's first item, and its algorithm
     /// has begun).
     started: bool = false,
-    /// Clear-Site-Data aborted it (`clearOrigin`): its promise is rejected
+    /// Clear-Site-Data aborted it (`clearStorageKey`): its promise is rejected
     /// with an AbortError, and it does nothing more - it finishes when Run
     /// Job reaches it, or where its algorithm next resumes.
     aborted: bool = false,
@@ -1215,7 +1215,7 @@ pub const Registry = struct {
         if (queue.items.len == 0) return null;
         // 2.1. Let job be the first item in jobQueue.
         const job = queue.items[0];
-        // Aborted before it ran (`clearOrigin`): it only finishes.
+        // Aborted before it ran (`clearStorageKey`): it only finishes.
         if (job.aborted) {
             self.finishJob(job);
             return null;
@@ -1545,7 +1545,7 @@ pub const Registry = struct {
     pub fn updateFetched(self: *Registry, job_id: u64, outcome: *FetchOutcome) Allocator.Error!void {
         defer self.freeOutcome(outcome);
         const job = self.runningJob(job_id) orelse return;
-        // Aborted while it fetched (`clearOrigin`): it only finishes.
+        // Aborted while it fetched (`clearStorageKey`): it only finishes.
         if (job.aborted) return self.finishJob(job);
         const registration = self.getRegistration(job.storage_key, job.scope_url) orelse {
             self.rejectJob(job, .type_error, "No registration for this scope");
@@ -1826,7 +1826,7 @@ pub const Registry = struct {
     /// Update steps 16-17.
     fn updateRan(self: *Registry, job: *Job, worker: *Worker, ok: bool) Allocator.Error!void {
         const registration = worker.registration;
-        // Aborted while its worker started (`clearOrigin`, which terminated
+        // Aborted while its worker started (`clearStorageKey`, which terminated
         // it): an evaluation that ended first installs nothing - the worker
         // is redundant and goes, and the job finishes.
         if (job.aborted) {
@@ -2216,10 +2216,11 @@ pub const Registry = struct {
     }
 
     /// Clear Site Data 4.2.5 "clear DOM-accessible storage for origin" step
-    /// 4, for the serialized origin `origin` (the "storage" type of a
-    /// `Clear-Site-Data` header): every registration of that storage key -
-    /// in the registration map, or unregistered and still waiting for its
-    /// clients - is unregistered and cleared at once.
+    /// 4, for `storage_key` (the "storage" type of a `Clear-Site-Data`
+    /// header; the response's origin below the site that it was fetched
+    /// under, src/browser/clear_site_data.zig): every registration of that
+    /// storage key - in the registration map, or unregistered and still
+    /// waiting for its clients - is unregistered and cleared at once.
     ///
     /// The spec says "execute unregister()", which leaves a registration
     /// whose clients still use it in place until they unload. Chrome and
@@ -2244,19 +2245,7 @@ pub const Registry = struct {
     /// not yet begun is rejected and removed; the running one is rejected
     /// now and finishes through its own steps (`Job.aborted`), so no job is
     /// freed while a worker's start or an install waits on it.
-    ///
-    /// Every partition of the origin is cleared - each registration whose
-    /// storage key's origin is `origin`, whatever its top-level site: the
-    /// handler (src/browser/clear_site_data.zig) hands over an origin only.
-    /// Stated deviation, a follow-up for that handler: Chrome and Firefox
-    /// clear the response's own partition only - Chromium's
-    /// ClearSiteDataHandler passes the request's storage key, which
-    /// clear_site_data_utils.cc's filter builder applies to "storage"
-    /// (origin_filter_builder->SetStorageKey(storage_key_)); Gecko's
-    /// ClearSiteData::ClearStorage calls DeleteDataFromPrincipal with the
-    /// channel's storage principal (its OriginAttributes, partitionKey
-    /// included).
-    pub fn clearOrigin(self: *Registry, origin: []const u8) Allocator.Error!void {
+    pub fn clearStorageKey(self: *Registry, storage_key: []const u8) Allocator.Error!void {
         // The registrations, held while they are cleared (clearing one may
         // release its last other reference).
         var matched: std.ArrayListUnmanaged(*Registration) = .empty;
@@ -2267,7 +2256,7 @@ pub const Registry = struct {
         try matched.ensureTotalCapacity(self.allocator, self.registrations.items.len + self.detached.items.len);
         for ([_][]const *Registration{ self.registrations.items, self.detached.items }) |list| {
             for (list) |registration| {
-                if (!std.mem.eql(u8, storageKeyOrigin(registration.storage_key), origin)) continue;
+                if (!std.mem.eql(u8, registration.storage_key, storage_key)) continue;
                 registration.refs += 1;
                 matched.appendAssumeCapacity(registration);
             }
@@ -2306,7 +2295,7 @@ pub const Registry = struct {
     }
 
     /// Abort the jobs of the job queue for `scope_url` whose storage key is
-    /// `storage_key` (`clearOrigin`): each one's promise is rejected with an
+    /// `storage_key` (`clearStorageKey`): each one's promise is rejected with an
     /// AbortError; those not yet begun leave the queue - the first one only
     /// when Run Job reaches it, as its Run Job task is already queued.
     fn abortJobs(self: *Registry, storage_key: []const u8, scope_url: []const u8) Allocator.Error!void {

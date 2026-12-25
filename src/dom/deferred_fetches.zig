@@ -384,6 +384,20 @@ pub fn terminate(environment: runtime.Context) void {
     processAll(environment);
 }
 
+/// The process of `scope`'s Browser ends behind it (Browser.leave): the
+/// records of every page of it are sent now, as each page's end would.
+/// Chrome's service starts them as the browser shuts down too
+/// (KeepAliveURLLoaderFactoriesBase::Shutdown, content/browser/loader/
+/// keep_alive_url_loader_service.cc).
+pub fn terminateAll(scope: *runtime.BrowserScope) void {
+    const navigables = browser_state.existingNavigablesIn(scope) orelse return;
+    for (navigables.contexts()) |bc| {
+        if (bc.is_closed) continue;
+        const window: *runtime.Instance = @ptrCast(@alignCast(bc.getActiveWindow() orelse continue));
+        terminate(window.ctx);
+    }
+}
+
 /// A page the back/forward cache stores: its pending records are sent now
 /// (Blink's ContextEnteredBackForwardCache with Background Sync not
 /// granted - Crane has none). A dom.bfcache store step (the Window

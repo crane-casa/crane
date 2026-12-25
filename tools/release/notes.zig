@@ -102,8 +102,9 @@ pub const repo_slug = "crane-casa/crane";
 const release_url = "https://github.com/" ++ repo_slug ++ "/releases/tag/";
 
 /// The one-line installer pinned to the release being described (a format
-/// string: `{[tag]s}`), from the repository the release publishes to.
-const installer_line = "curl -fsSL https://raw.githubusercontent.com/" ++ repo_slug ++ "/main/install | bash -s -- --version {[tag]s}";
+/// string: `{[tag]s}`), from the website, which runs `install` as main has it
+/// (docs/releasing.md "The installer's addresses", GitHub #579).
+const installer_line = "curl -fsSL https://crane.casa/install | bash -s -- --version {[tag]s}";
 
 /// Whether `tag` is a release's (`v<version>`, its library's
 /// `libcrane-v<version>`) rather than a nightly's: the notes are the same
@@ -134,7 +135,7 @@ pub fn releaseNotes(a: Allocator, tag: []const u8, short_sha: []const u8, full_s
 
 /// How to install this release (README.md, "Install a release", says the
 /// same): as `crane`, the one-line installer's default channel; signed and
-/// notarized on macOS ([ruling rel01-3]); nightlies by `--channel nightly`.
+/// notarized on macOS ([ruling rel01-3]); nightlies by the line of their own.
 const release_install_text =
     \\
     \\## Install
@@ -147,7 +148,7 @@ const release_install_text =
     \\
     \\```
     \\
-    \\Without `--version` the installer takes the newest release; nightlies install beside it as `crane-nightly` with `--channel nightly`.
+    \\Without `--version` the installer takes the newest release; nightlies install beside it as `crane-nightly` with `curl -fsSL https://crane.casa/install-nightly | bash`.
     \\
     \\Or by hand, with `<target>` one of `linux-x86_64`, `linux-arm64`, `macos-arm64`, `macos-x86_64`:
     \\

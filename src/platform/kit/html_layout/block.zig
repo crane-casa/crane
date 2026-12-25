@@ -71,6 +71,8 @@ pub const Context = struct {
     /// The absolutely positioned box that is laid out now, by `placePositioned`
     /// alone: what its insets make of its automatic sizes.
     placing: Placing = .{},
+    /// Set for the text of a control alone (control_text.zig).
+    lines_of_text: ?inline_layout.LinesOfText = null,
 };
 
 /// What an absolutely positioned box's insets say of its size (CSS 2 10.3.7,
