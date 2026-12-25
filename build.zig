@@ -4363,37 +4363,9 @@ pub fn build(b: *std.Build) void {
     // Host/Origin checks, Input/Network/Fetch). Engine-linked: the page
     // sessions run in Browsers. With -Dcdp=false the directory is recorded
     // and nothing of it compiles: there is no remote end to test.
-    // `check-devtools` compiles the unit tests without running them.
     if (enable_cdp) {
-        const devtools_tests = addModuleTestWithEngine(b, testing_graph.devtools, target, tests_engine_link);
-        const check_devtools = b.step("check-devtools", "Compile src/devtools, its unit tests and tests/devtools (nothing runs)");
-        check_devtools.dependOn(&devtools_tests.step);
-        // tests/devtools in one compile (tests/devtools/compile_check.zig):
-        // the client tests compile without the suite running.
-        const devtools_client_check = b.addTest(.{ .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/devtools/compile_check.zig"),
-            .target = target,
-            .imports = &.{
-                .{ .name = "devtools", .module = testing_graph.devtools },
-                .{ .name = "browser", .module = testing_graph.browser },
-                .{ .name = "engine", .module = testing_graph.engine },
-                .{ .name = "platform", .module = testing_graph.platform },
-            },
-        }) });
-        // tests/support's loopback_listener, as addTestRootWith gives every
-        // test root (the replay tests' loopback site).
-        devtools_client_check.root_module.addImport("loopback_listener", b.createModule(.{
-            .root_source_file = b.path("tests/support/loopback_listener.zig"),
-            .target = target,
-        }));
-        tests_engine_link.into(b, devtools_client_check.root_module);
-        // The Crane test runner, as the suite's own executable has: the
-        // tests' allocators are its `poisoning.DebugAllocator`
-        // (@import("root").poisoning; tests/AGENTS.md), which std's default
-        // runner does not declare. Compiled only - never run here.
-        _ = useCraneTestRunner(b, devtools_client_check, launch.engine, "devtools_compile_check", .fail, .per_test, &.{}, false, launch.log_level);
-        check_devtools.dependOn(&devtools_client_check.step);
         if (spec_filter == null or std.mem.eql(u8, spec_filter.?, "all") or std.mem.eql(u8, spec_filter.?, "devtools")) {
+            const devtools_tests = addModuleTestWithEngine(b, testing_graph.devtools, target, tests_engine_link);
             test_step.dependOn(&addSuiteRun(b, launch, devtools_tests, "src-devtools", null).step);
             const devtools_imports = [_]std.Build.Module.Import{
                 .{ .name = "devtools", .module = testing_graph.devtools },
@@ -10763,6 +10735,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         devtools_mod.addImport("url", url_mod); // the MCP server's validateUrl (lane mcp1)
         devtools_mod.addImport("cookiestore", cookiestore_mod); // the CDP cookie commands (lane cookie1, GH #229)
         devtools_mod.addImport("credentials", credentials_mod); // the WebAuthn domain (lane webauthn1)
+        devtools_mod.addImport("permissions", permissions_mod); // Browser.grantPermissions and its kin (GitHub #1001)
         // The page-side domains read documents and nodes through their
         // generated interfaces (DOM.describeNode, Page.getFrameTree), as the
         // console does - never an impl.

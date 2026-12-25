@@ -1360,7 +1360,7 @@ test "a fetch for an activating worker waits until it is activated; one whose wo
 
 // ----------------------------------------------------------------------
 // Clear-Site-Data: "storage" unregisters an origin's registrations at once
-// (Registry.clearOrigin; Chrome DeleteForStorageKey and WebKit
+// (Registry.clearStorageKey; Chrome DeleteForStorageKey and WebKit
 // SWServer::clearInternal - see the registry for the evidence).
 // ----------------------------------------------------------------------
 
@@ -1428,7 +1428,7 @@ test "Clear-Site-Data: an activated registration with an update waiting and a co
     try testing.expectEqual(second, registration.waiting.?.id);
     dropLog(&recorder);
 
-    try registry.clearOrigin("https://example.com");
+    try registry.clearStorageKey("https://example.com");
 
     // Gone from the map, both workers terminated and redundant, the slots
     // empty, and the page lost its controller (controllerchange to none).
@@ -1475,7 +1475,7 @@ test "Clear-Site-Data: an unregistered registration waiting for its controlled c
     try testing.expect(!terminatedAll(&recorder, &.{worker}));
     dropLog(&recorder);
 
-    try registry.clearOrigin("https://example.com");
+    try registry.clearStorageKey("https://example.com");
     try testing.expect(terminatedAll(&recorder, &.{worker}));
     try testing.expect(try logHas(&recorder, "{d}: worker {d} redundant", .{ page.id, worker }));
     try testing.expect(try logHas(&recorder, "{d}: controllerchange 0 none", .{page.id}));
@@ -1497,7 +1497,7 @@ test "Clear-Site-Data: a register job waiting for its fetch is rejected with Abo
     try registerJob(&registry, page, "https://example.com/other.js", "https://example.com/s/", 2);
     dropLog(&recorder);
 
-    try registry.clearOrigin("https://example.com");
+    try registry.clearStorageKey("https://example.com");
     try recorder.expectLog(&.{ "1: reject abort_error", "1: reject abort_error" });
     try expectNoRegistrations(&registry, "https://example.com");
 
@@ -1524,7 +1524,7 @@ test "Clear-Site-Data: a register job whose worker is still being parsed is abor
     const worker = recorder.started.items[0];
     dropLog(&recorder);
 
-    try registry.clearOrigin("https://example.com");
+    try registry.clearStorageKey("https://example.com");
     try recorder.expectLog(&.{"1: reject abort_error"});
     try testing.expect(terminatedAll(&recorder, &.{worker}));
     try expectNoRegistrations(&registry, "https://example.com");
@@ -1546,7 +1546,7 @@ test "Clear-Site-Data: a worker that finishes evaluating after the clear is not 
     var plan = (try recorder.runQueuedJobs(&registry)).?;
     try answerFetch(&registry, &plan, "x", true);
     const worker = recorder.started.items[0];
-    try registry.clearOrigin("https://example.com");
+    try registry.clearStorageKey("https://example.com");
     dropLog(&recorder);
 
     // The evaluation's report was already on its way.
@@ -1573,7 +1573,7 @@ test "Clear-Site-Data: an installing worker whose install event never settles is
     try testing.expectEqual(@as(usize, 1), recorder.lifecycle.items.len);
     dropLog(&recorder);
 
-    try registry.clearOrigin("https://example.com");
+    try registry.clearStorageKey("https://example.com");
     // The job promise was resolved at Install step 7: nothing to reject.
     try testing.expect(!try logHas(&recorder, "1: reject abort_error", .{}));
     try testing.expect(try logHas(&recorder, "1: installing = 0", .{}));
@@ -1605,7 +1605,7 @@ test "Clear-Site-Data: an activating worker whose activate event never settles i
     try testing.expectEqual(reg.WorkerState.activating, registry.findWorker(worker).?.state);
     dropLog(&recorder);
 
-    try registry.clearOrigin("https://example.com");
+    try registry.clearStorageKey("https://example.com");
     try testing.expect(try logHas(&recorder, "1: worker {d} redundant", .{worker}));
     try testing.expect(try logHas(&recorder, "1: active = 0", .{}));
     try testing.expect(terminatedAll(&recorder, &.{worker}));
@@ -1635,7 +1635,7 @@ test "Clear-Site-Data: a queued update job that has not started is rejected and 
     try testing.expectEqual(@as(usize, 1), recorder.run_jobs.items.len);
     dropLog(&recorder);
 
-    try registry.clearOrigin("https://example.com");
+    try registry.clearStorageKey("https://example.com");
     try testing.expect(try logHas(&recorder, "1: reject abort_error", .{}));
     // Its task runs: the job finishes without fetching.
     try testing.expect((try recorder.runQueuedJobs(&registry)) == null);

@@ -153,7 +153,7 @@ T="$HOME/crane-release-assets/tool-release/bin/crane_release"
 "$T" release vX.Y.Z --commit=$SHA
 ```
 
-What it does (the nightly's run, `publishRun` in main.zig): it refuses a tag whose version is not build.zig.zon's at `<sha>`, or that origin's tag does not name `<sha>`; before anything builds it asks the signing host (`CRANE_MAC_HOST`, one ssh call: `checkSigningHost`, GitHub #494) for what a macOS release host needs ([Release host prerequisites](#release-host-prerequisites), Rosetta 2 among it) and what signing needs - the release keychain and its password file, one valid Developer ID Application identity in it (or the one `~/.crane-release/identity` names), the notarytool profile answering `notarytool history` - and refuses, naming each thing missing, as it does when a nightly or dry run holds that host (the two would share its release root's checkout); builds the four targets as `crane` (`-Dchannel=release -Dcrane-version=X.Y.Z -Dcrane-git-sha=<sha>`), each checked for its linkage and floors, smoke-run, and on macOS signed, notarized and smoke-run again; packages and scans each asset; runs the package check (crane-lib fetched by URL and hash, its Zig and C consumers print `ran 42`); uploads the debug files to Sentry and archives them (a release's are never pruned); then publishes:
+What it does (the nightly's run, `publishRun` in main.zig): it refuses a tag whose version is not build.zig.zon's at `<sha>`, or that origin's tag does not name `<sha>`; before anything builds it asks the signing host (`CRANE_MAC_HOST`, one ssh call: `checkSigningHost`, GitHub #494) for what a macOS release host needs ([Release host prerequisites](#release-host-prerequisites), Rosetta 2 among it) and what signing needs - the release keychain and its password file, one valid Developer ID Application identity in it (or the one `~/.crane-release/identity` names), the notarytool profile answering `notarytool history` - and refuses, naming each thing missing, as it does when a nightly or dry run holds that host (the two would share its release root's checkout); builds the four targets as `crane` (`-Dchannel=release -Dcrane-version=X.Y.Z -Dcrane-git-sha=<sha>`), each checked for its linkage and floors, smoke-run, crashed below a page's script to read its trace (`crane --smoke-crash=script`; a trace that says one frame over and over, or that does not come through the engine down to `main`, ends the build: `traceProblem` in [`tools/release/smoke.zig`](../tools/release/smoke.zig), GitHub #1102), and on macOS signed, notarized and both again; packages and scans each asset; runs the package check (crane-lib fetched by URL and hash, its Zig and C consumers print `ran 42`); uploads the debug files to Sentry and archives them (a release's are never pruned); then publishes:
 
 - **`vX.Y.Z`, "Crane X.Y.Z"**, the latest release (never a pre-release): `crane-vX.Y.Z-<target>.tar.gz`, `crane-vX.Y.Z-<target>-symbols.tar.gz` for each of linux-x86_64, linux-arm64, macos-arm64 and macos-x86_64, `crane-vX.Y.Z-macos-<arch>.notary.json` (Apple's notarization logs), `SHA256SUMS.txt` (the tarballs), and its notes: the assets with how each was checked, the install line pinned to the tag, and "Changes since" the previous release (`changes.previousRelease`) - for the first release, a pointer to its CHANGELOG.md section instead.
 - **`libcrane-vX.Y.Z`, "libcrane X.Y.Z"**: `libcrane-vX.Y.Z-<target>.tar.gz` and its `SHA256SUMS.txt`, never marked latest.
@@ -186,7 +186,7 @@ From the published assets, on machines with nothing of Crane on them: no toolcha
 **macOS** (a new user account on a Mac that did not build it - System Settings, Users & Groups - Apple silicon, and an Intel Mac or Rosetta for macos-x86_64):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/crane-casa/crane/main/install | bash -s -- --components=cli,lib,symbols --crash-reports=off
+curl -fsSL https://crane.casa/install | bash -s -- --components=cli,lib,symbols --crash-reports=off
 ~/.local/bin/crane --version                                    # crane X.Y.Z (<sha9>)
 ~/.local/bin/crane 'data:text/html,<script>console.log("ran", 6*7)</script>' --remote-debugging-port=0 --mcp-port=0
                                                                 # prints [console.log] ran 42; Ctrl-C stops it
@@ -202,7 +202,7 @@ spctl -a -vv -t open --context context:primary-signature ~/.crane/release/curren
 ```bash
 docker run --rm -it ubuntu:20.04 bash -c '
   apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null &&
-  curl -fsSL https://raw.githubusercontent.com/crane-casa/crane/main/install | bash -s -- --components=cli,lib,symbols --crash-reports=off &&
+  curl -fsSL https://crane.casa/install | bash -s -- --components=cli,lib,symbols --crash-reports=off &&
   ~/.local/bin/crane --version &&
   timeout -s INT 20 ~/.local/bin/crane "data:text/html,<script>console.log(\"ran\", 6*7)</script>" --remote-debugging-port=0 --mcp-port=0 | grep "ran 42"'
 ```
@@ -211,7 +211,7 @@ docker run --rm -it ubuntu:20.04 bash -c '
 
 ## README, CHANGELOG and crane-www
 
-- README.md and CHANGELOG.md carry `{{RELEASE_DATE}}`, `{{GEN_*}}`, `{{LP_*}}` and `{{PERF_*}}` placeholders, for the generation, the Lightpanda comparison and the performance round measured at the release commit ([Preconditions](#preconditions)); main fills them in the final docs commit before tagging, and `grep -rn '{{' README.md CHANGELOG.md` prints nothing after.
+- README.md and CHANGELOG.md carry `{{RELEASE_DATE}}`, `{{GEN_*}}`, `{{LP_*}}` and `{{PERF_*}}` placeholders, for the generation (its numbers as `wpt-progress` prints them, which are the results site's), the Lightpanda comparison and the performance round measured at the release commit ([Preconditions](#preconditions)); main fills them in the final docs commit before tagging, and `grep -rn '{{' README.md CHANGELOG.md` prints nothing after.
 - crane-www (`~/projects/crane-www`, its own repository; its README and DESIGN.md say how): the release is drafted on its `release-X.Y` branch with the same placeholders; main fills them, checks `grep -rn '{{' index.html get-started releases sitemap.xml` prints nothing, merges it and publishes the site after the GitHub release exists (its links name the tags), then tags it `vX.Y.Z`.
 
 ## After the release
@@ -267,6 +267,8 @@ A build is for one channel, `-Dchannel=release|nightly` (default `release`; [`to
 | default profile directory name (macOS / XDG) | `Crane` / `crane` | `Crane Nightly` / `crane-nightly` |
 
 The channel is fixed when the binary is built, never read from the name it was started by. The engine's startup snapshot is built into the binary and into `libcrane.a` (GitHub #211): the V8 adapter embeds the blob its generator wrote for the build's target - natively, or under Rosetta 2 or qemu-user for another architecture of the build machine's OS - and `browser` process.zig starts from it (`own_snapshot`). So a copied, moved or linked binary starts with it, and no asset ships a snapshot file; a target whose generator the build machine cannot run (another OS) carries none, and says why when it starts. The release smoke fails a program whose output says "starting without a snapshot" (`tools/release/smoke.zig`). The `snapshot` build step still writes the file, `zig-out/bin/crane_snapshot.bin`, for a host that passes one explicitly (`snapshot_path`, an override). The CLI keeps no profile on disk unless `--user-data-dir` names one; the default directory names are what a host gets from `platform.defaultDataDirectory`.
+
+**The installer's addresses** are <https://crane.casa/install> and <https://crane.casa/install-nightly>, which adds `--channel nightly` (GitHub #579): the installer's help, the release notes and the documents print them. The website (crane-casa/crane-www) keeps no copy of the installer. Each address is a few lines of shell that download `https://raw.githubusercontent.com/crane-casa/crane/main/install` and run it with the options given, so [`install`](../install) stays at the repository's root, and a change of it reaches users minutes after its push to main. The raw address goes on working: the notes of older releases print it.
 
 The one-line installer at the repository's root ([`install`](../install)) installs the newest release, or with `--channel nightly` the newest nightly, each channel in its own `~/.crane/<channel>/<tag>/`; `tests/release/install_test.zig` runs it against fixture releases, its menu on a pseudo-terminal (`script(1)`), and `tests/release/install_logo_test.zig` holds its mark to crane-www's (GitHub #215). It reads the three assets above as the release tool publishes them and puts them in one directory per nightly, `~/.crane/nightly/<tag>/`, so `current`, `previous`, `--rollback` and `--uninstall` cover every part:
 

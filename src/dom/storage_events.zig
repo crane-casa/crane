@@ -88,6 +88,44 @@ pub fn installFire(steps: Fire) void {
     fire_steps.install(steps);
 }
 
+/// The Storage implementation's other step, for a storage that a response
+/// cleared (Clear Site Data 4.2.5): clear() on the session storage area of
+/// `storage_key` in every tab of `scope`'s Browser, with the event at the
+/// Windows of each that had something. On that Browser's window thread; the
+/// key BORROWED.
+pub const ClearSessions = *const fn (scope: *runtime.BrowserScope, storage_key: storage.StorageKey) void;
+
+var clear_steps: Hook(?ClearSessions) = .init(null);
+
+/// The Storage implementation's `installHooks`, at process start.
+pub fn installClearSessions(steps: ClearSessions) void {
+    clear_steps.install(steps);
+}
+
+/// Clear Site Data 4.2.5 step 2, "execute clear()" on each session storage
+/// area of `storage_key` that `scope`'s Browser has. Its window thread.
+pub fn clearSessions(scope: *runtime.BrowserScope, storage_key: storage.StorageKey) void {
+    if (clear_steps.get()) |steps| steps(scope, storage_key);
+}
+
+/// Clear Site Data 4.2.5 step 1, "execute clear()" on the local storage area
+/// of `storage_key` in `user_agent_storage`, and the storage event at every
+/// Window of the key: `here` is the Browser whose window thread this is, whose
+/// Windows and whose copy of the area know of it before this returns; the
+/// others of its Profile by a task each (`Relay`). A Browser with a storage of
+/// its own calls this on its window thread, a Profile's storage is cleared on
+/// any (`here` null: on none of theirs).
+pub fn clearLocal(user_agent_storage: *UserAgentStorage, storage_key: storage.StorageKey, here: ?*runtime.BrowserScope) void {
+    const own = if (here) |scope| if (scope.existing(Relay)) |relay| &relay.hearer else null else null;
+    const cleared = user_agent_storage.clearLocalArea(storage_key, own) catch |err| {
+        std.log.scoped(.storage).err("a local storage area could not be cleared ({s})", .{@errorName(err)});
+        return;
+    };
+    if (!cleared) return;
+    const change: Change = .{ .allocator = user_agent_storage.allocator, .storage_key = storage_key };
+    if (here) |scope| if (fire_steps.get()) |steps| steps(scope, &change);
+}
+
 /// One Browser's hearer of its Profile's shared local storage: a supplement
 /// of the Browser's scope (renderer-owned), hearing from `hearIn` until its
 /// Browser's end.

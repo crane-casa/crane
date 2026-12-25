@@ -3,13 +3,25 @@
 const std = @import("std");
 const Hash = @import("hash.zig").Hash;
 
+/// §33.4.1 step 1 and RFC 5869's bound on the output: how many bits are derived.
+pub fn hkdfLength(hash: Hash, length: ?u32) error{OperationError}!u32 {
+    const bits = length orelse return error.OperationError;
+    if (bits % 8 != 0 or bits / 8 > 255 * hash.digestLength()) return error.OperationError;
+    return bits;
+}
+
+/// §34.4.1 steps 1-2: how many bits are derived.
+pub fn pbkdf2Length(iterations: u32, length: ?u32) error{OperationError}!u32 {
+    const bits = length orelse return error.OperationError;
+    if (bits % 8 != 0 or iterations == 0) return error.OperationError;
+    return bits;
+}
+
 /// Derive `length` bits, rejecting absent/non-byte lengths per WebCrypto.
 pub fn hkdf(allocator: std.mem.Allocator, hash: Hash, key: []const u8, salt: []const u8, info: []const u8, length: ?u32) ![]u8 {
     // §33.4.1 step 1: only a present, byte-aligned length is accepted.
-    const bits = length orelse return error.OperationError;
-    if (bits % 8 != 0) return error.OperationError;
-    // Steps 2-6: RFC 5869's output bound, key material, extract, and expand.
-    if (bits / 8 > 255 * hash.digestLength()) return error.OperationError;
+    const bits = try hkdfLength(hash, length);
+    // Steps 2-6: key material, extract, and expand.
     const result = try allocator.alloc(u8, bits / 8);
     switch (hash) {
         inline else => |value| {
@@ -26,8 +38,7 @@ pub fn hkdf(allocator: std.mem.Allocator, hash: Hash, key: []const u8, salt: []c
 /// Derive `length` bits with the exact requested positive iteration count.
 pub fn pbkdf2(allocator: std.mem.Allocator, hash: Hash, password: []const u8, salt: []const u8, iterations: u32, length: ?u32) ![]u8 {
     // §34.4.1 steps 1-3: validate length and iterations before the empty result.
-    const bits = length orelse return error.OperationError;
-    if (bits % 8 != 0 or iterations == 0) return error.OperationError;
+    const bits = try pbkdf2Length(iterations, length);
     const result = try allocator.alloc(u8, bits / 8);
     errdefer {
         std.crypto.secureZero(u8, result);

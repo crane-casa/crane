@@ -417,3 +417,20 @@ fn generatedAndMarks() !void {
 test "a shared match leaves the generated pseudo-elements and the marks a full one leaves" {
     try helpers.onFreshThread(generatedAndMarks);
 }
+
+fn generatedOfTwoSheets() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    // The first item has all three from the first sheet, its ::after because it is the first. The others have theirs from the second.
+    try page.run(
+        \\document.head.innerHTML = '<style>li::before { content: "a" } li:first-child::after { content: "b" } li::marker { color: red }</style><style>li::after { content: "c"; display: block; height: 10px }</style>';
+        \\document.body.innerHTML = '<b></b>'.repeat(80) + '<ul>' + '<li></li>'.repeat(60) + '</ul>';
+        \\document.body.innerText;
+        \\const heights = [...document.querySelectorAll('li')].map((e) => e.offsetHeight);
+        \\if (heights[0] < 10 || heights.some((height) => height !== heights[0])) throw new Error(heights.join());
+    );
+}
+
+test "a pseudo-element that a later sheet makes a box is there for each element of the path" {
+    try helpers.onFreshThread(generatedOfTwoSheets);
+}

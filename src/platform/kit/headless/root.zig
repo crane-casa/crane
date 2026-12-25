@@ -143,8 +143,18 @@ pub fn clientRects(browser: *BrowserPlatform, document: LayoutNode, node: Layout
     return allocator.alloc(platform.Rect, 0);
 }
 
+pub fn textRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, first: usize, last: usize, allocator: std.mem.Allocator) Error![]platform.Rect {
+    _ = .{ browser, document, node, first, last };
+    return allocator.alloc(platform.Rect, 0);
+}
+
 pub fn clipAround(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, within: LayoutNode) ?platform.Clip {
     _ = .{ browser, document, node, within };
+    return null;
+}
+
+pub fn textPlace(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, at: platform.TextAt) ?platform.TextPlace {
+    _ = .{ browser, document, node, at };
     return null;
 }
 

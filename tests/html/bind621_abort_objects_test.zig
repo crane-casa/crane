@@ -40,11 +40,11 @@ test "the signals and the Headers objects that a page dropped end together, but 
     const rows = comptime [_]Row{
         .{ .made = drop("new AbortController().signal"), .interface = "AbortSignal", .ends = 2 },
         .{ .made = drop("const c = new AbortController(); if (c.signal.aborted) throw 0; c.abort({ i })"), .interface = "AbortSignal", .ends = 2 },
-        // A signal that another follows names it in its place, and so does the one that follows; the second it follows takes a block, and it
-        // goes by its steps, as one that was given to a listener does. One that somebody listens to, or listened to, lets go of that as it
-        // ends (evt657_r48_heard_targets_test.zig).
+        // A signal that another follows names it in its place, and so does the one that follows; one that has more of them than have a place
+        // there gives the block back as it ends (evt657_r54_any_of_two_test.zig). One that was given to a listener goes by its steps; one
+        // that somebody listens to, or listened to, lets go of that as it ends (evt657_r48_heard_targets_test.zig).
         .{ .made = drop("AbortSignal.any([new AbortController().signal])"), .interface = "AbortSignal", .ends = 3 },
-        .{ .made = drop("AbortSignal.any([new AbortController().signal, new AbortController().signal])"), .interface = "AbortSignal", .ends = 4 },
+        .{ .made = drop("AbortSignal.any([new AbortController().signal, new AbortController().signal])"), .interface = "AbortSignal", .ends = 5 },
         .{ .made = drop("new AbortController().signal.onabort = () => {}"), .interface = "AbortSignal", .ends = 2 },
         .{ .made = drop("const s = new AbortController().signal, f = () => {}; s.addEventListener('abort', f); s.removeEventListener('abort', f)"), .interface = "AbortSignal", .ends = 2 },
         .{ .made = drop("const s = new AbortController().signal, f = () => {}; document.body.addEventListener('x', f, { signal: s }); document.body.removeEventListener('x', f)"), .interface = "AbortSignal", .ends = 1 },

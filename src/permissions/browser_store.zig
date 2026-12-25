@@ -177,7 +177,8 @@ pub const BrowserStore = struct {
         return false;
     }
 
-    /// Permissions B "set a permission", steps 4-7. Every matching status
+    /// Permissions B "set a permission", steps 4-7, for the permission key `key`, or for
+    /// every one (OverrideStore.everywhere). Every matching status
     /// receives its update on its own thread. The caller owns the returned
     /// batch share, and waits for isDone before completing its command.
     pub fn set(self: *BrowserStore, key: []const u8, descriptor: types.PermissionDescriptor, state: types.PermissionState) std.mem.Allocator.Error!*ChangeBatch {
@@ -189,18 +190,43 @@ pub const BrowserStore = struct {
             std.Io.Threaded.mutexLockUncancelable(&self.mutex);
             defer std.Io.Threaded.mutexUnlock(&self.mutex);
             _ = try self.overrides.set(key, descriptor, state);
-            for (self.entries.items) |*entry| {
-                if (entry.descriptor.name != descriptor.name or !std.mem.eql(u8, entry.key, key)) continue;
-                const overridden = self.overrides.get(key, entry.descriptor) orelse continue;
-                const next = query.resultState(entry.descriptor.name, overridden);
-                // A queued update can be skipped by an inactive document.
-                // Only the target knows its actual state; it compares that
-                // state when this task runs, including repeated overrides.
-                self.post(entry.*, next, batch, &local);
-            }
+            self.tell(.{ .origin = key, .sites = key }, descriptor.name, batch, &local);
         }
         for (local.items) |delivery| Delivery.run(delivery);
         return batch;
+    }
+
+    /// `granted` are granted for `keys` and every other permission denied (CDP
+    /// Browser.grantPermissions). The caller owns the returned batch share, as `set`'s.
+    pub fn grantAlone(self: *BrowserStore, keys: OverrideStore.Keys, granted: []const types.PermissionDescriptor) std.mem.Allocator.Error!*ChangeBatch {
+        const batch = try ChangeBatch.create(self.allocator);
+        errdefer batch.release();
+        var local: std.ArrayListUnmanaged(*Delivery) = .empty;
+        defer local.deinit(self.allocator);
+        {
+            std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+            defer std.Io.Threaded.mutexUnlock(&self.mutex);
+            try self.overrides.grantAlone(keys, granted);
+            self.tell(keys, null, batch, &local);
+        }
+        for (local.items) |delivery| Delivery.run(delivery);
+        return batch;
+    }
+
+    /// The listeners of `keys` - of every key, for OverrideStore.everywhere - hear the
+    /// state that the overrides give `name` (null: each permission) now. Under the lock.
+    fn tell(self: *BrowserStore, keys: OverrideStore.Keys, name: ?types.PermissionName, batch: *ChangeBatch, local: *std.ArrayListUnmanaged(*Delivery)) void {
+        for (self.entries.items) |*entry| {
+            if (name) |one| if (entry.descriptor.name != one) continue;
+            const key = keys.of(entry.descriptor.name);
+            if (key.len != 0 and !std.mem.eql(u8, entry.key, key)) continue;
+            const overridden = self.overrides.get(entry.key, entry.descriptor) orelse continue;
+            const next = query.resultState(entry.descriptor.name, overridden);
+            // A queued update can be skipped by an inactive document.
+            // Only the target knows its actual state; it compares that
+            // state when this task runs, including repeated overrides.
+            self.post(entry.*, next, batch, local);
+        }
     }
 
     /// Drop every automation override, and tell each listener whose state

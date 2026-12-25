@@ -81,8 +81,21 @@ pub const WorkerRegistry = struct {
         try self.links.ensureUnusedCapacity(self.allocator, 1);
         if (self.ownerLinkLocked(link)) |owner| {
             if (owner.isSuspended()) _ = link.suspendExecution();
+            // It is of its owner's tab, whose time zone may change as it starts.
+            link.tab = owner.tab;
+            link.time_zone = owner.timeZone();
         }
         self.links.appendAssumeCapacity(link.retain());
+    }
+
+    /// The time zone of the tab `tab` is `zone` from here (null: the machine's):
+    /// each worker of it, nested ones too, takes it between two of its tasks, as
+    /// Blink's do (TimeZoneController::SetIcuTimeZoneAndNotifyV8 posts to every
+    /// worker thread). Any thread.
+    pub fn setTimeZoneOfTab(self: *WorkerRegistry, tab: u64, zone: ?@import("html_core").window.host_overrides.TimeZoneName) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        for (self.links.items) |link| if (link.tab == tab) link.setTimeZone(zone);
     }
 
     /// The registered link of the worker that owns `link` - the one whose

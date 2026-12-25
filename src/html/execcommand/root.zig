@@ -583,7 +583,7 @@ pub fn deleteByKey(target: *Instance, command: Command) void {
         log.debug("{s} by key: {}", .{ @tagName(command), err });
         return;
     };
-    if (result and edit.modified and isConnected(affected)) _ = fireInputEvent(affected, "input", command.inputType(), null);
+    edited(&edit, result, affected, command.inputType(), null, null);
 }
 
 /// Backspace with the caret at the only place a caret can be in its root
@@ -657,7 +657,7 @@ pub fn deleteWordByKey(target: *Instance, forward: bool) void {
         log.debug("{s} by key: {}", .{ input_type, err });
         return;
     };
-    if (result and edit.modified and isConnected(affected)) _ = fireInputEvent(affected, "input", input_type, null);
+    edited(&edit, result, affected, input_type, null, null);
 }
 
 /// The user types `text` with the focus in an editing host (Editing spec,
@@ -825,7 +825,7 @@ pub fn insertFromPaste(document: *Instance, markup: ?[]const u8, text: ?[]const 
         log.debug("paste: {}", .{err});
         return true;
     };
-    if (result and edit.modified and isConnected(affected)) _ = fireInputEventWith(affected, "input", "insertFromPaste", null, data_transfer, null);
+    edited(&edit, result, affected, "insertFromPaste", null, data_transfer);
     return true;
 }
 
@@ -859,7 +859,7 @@ pub fn insertFromDrop(document: *Instance, text: []const u8, data_transfer: ?*In
         log.debug("drop: {}", .{err});
         return true;
     };
-    if (result and edit.modified and isConnected(affected)) _ = fireInputEventWith(affected, "input", "insertFromDrop", null, data_transfer, null);
+    edited(&edit, result, affected, "insertFromDrop", null, data_transfer);
     return true;
 }
 
@@ -888,7 +888,7 @@ pub fn deleteByCut(document: *Instance) void {
         log.debug("cut: {}", .{err});
         return;
     };
-    if (result and edit.modified and isConnected(affected)) _ = fireInputEvent(affected, "input", "deleteByCut", null);
+    edited(&edit, result, affected, "deleteByCut", null, null);
 }
 
 /// A command the user asked for with a key: beforeinput, re-check, the
@@ -908,7 +908,15 @@ fn commandByKey(target: *Instance, command: Command, value: []const u8) void {
         log.debug("{s} by key: {}", .{ @tagName(command), err });
         return;
     };
-    if (result and edit.modified and isConnected(affected)) _ = fireInputEvent(affected, "input", command.inputType(), command.inputData(value));
+    edited(&edit, result, affected, command.inputType(), command.inputData(value), null);
+}
+
+/// The user's step in the editing host `affected` is done: its `input` event is fired, and the line of the caret is in view from
+/// then on (html/caret_view.zig), as in Blink (Editor::InsertTextWithoutSendingTextEvent).
+fn edited(edit: *const Edit, done: bool, affected: *Instance, input_type: []const u8, data: ?[]const u8, data_transfer: ?*Instance) void {
+    if (!done or !edit.modified) return;
+    if (isConnected(affected)) _ = fireInputEventWith(affected, "input", input_type, data, data_transfer, null);
+    @import("../caret_view.zig").moved(edit.document);
 }
 
 fn nodeDocument(node: *Instance) ?*Instance {

@@ -8,6 +8,7 @@ const testing = std.testing;
 const fetch = @import("fetch");
 const csd = fetch.algorithms.clear_site_data;
 const HeaderList = fetch.HeaderList;
+const CookieJar = fetch.internal.CookieJar;
 const Types = csd.Types;
 
 fn parse(values: []const []const u8) !Types {
@@ -52,18 +53,27 @@ const Recording = struct {
     calls: u32 = 0,
     origin: [64]u8 = undefined,
     origin_len: usize = 0,
+    /// The partition: its site, and a frame of another site around or not.
+    below: [64]u8 = undefined,
+    below_len: usize = 0,
     types: Types = .{},
 
     fn clearer(self: *Recording) csd.Clearer {
         return .{ .context = self, .clear = clear };
     }
 
-    fn clear(context: *anyopaque, origin: []const u8, types: Types) void {
+    fn clear(context: *anyopaque, site: csd.Site, types: Types) void {
         const self: *Recording = @ptrCast(@alignCast(context));
         self.calls += 1;
-        @memcpy(self.origin[0..origin.len], origin);
-        self.origin_len = origin.len;
+        @memcpy(self.origin[0..site.origin.len], site.origin);
+        self.origin_len = site.origin.len;
+        const text = if (site.partition) |partition| std.fmt.bufPrint(&self.below, "{s} {s}", .{ partition.top_level_site, if (partition.has_cross_site_ancestor) "across" else "own" }) else std.fmt.bufPrint(&self.below, "none", .{});
+        self.below_len = (text catch unreachable).len;
         self.types = types;
+    }
+
+    fn belowSeen(self: *const Recording) []const u8 {
+        return self.below[0..self.below_len];
     }
 
     fn originSeen(self: *const Recording) []const u8 {
@@ -72,10 +82,24 @@ const Recording = struct {
 };
 
 fn clearFor(recording: *Recording, url: []const u8, value: []const u8) !void {
+    var network = fetch.network.NetworkContext.init(testing.allocator);
+    defer network.deinit();
+    return clearBelow(&network, recording, url, value, null, false, null);
+}
+
+/// A response to a request of a page below `site`, with a frame of another site around it or not.
+fn clearBelow(network: *fetch.network.NetworkContext, recording: *Recording, url: []const u8, value: []const u8, site: ?[]const u8, across: bool, jar: ?*CookieJar) !void {
     var headers = HeaderList.init(testing.allocator);
     defer headers.deinit();
     try headers.append("Clear-Site-Data", value);
-    try csd.clearSiteDataForResponse(testing.allocator, recording.clearer(), url, &headers);
+    network.site_data = recording.clearer();
+    const request = try fetch.internal.InternalRequest.init(testing.allocator, url);
+    defer request.deinit();
+    request.network = network;
+    request.cookie_jar = jar;
+    request.client_has_cross_site_ancestor = across;
+    if (site) |top| request.network_partition_key = try testing.allocator.dupe(u8, top);
+    try csd.clearSiteDataForResponse(testing.allocator, request, &headers);
 }
 
 test "4.2: the response URL's origin and the parsed types reach the Browser" {
@@ -99,6 +123,72 @@ test "4.2 step 1: only an a priori authenticated URL clears; no recognized type 
     // specified").
     try clearFor(&recording, "https://example.com/", "\"unknown\"");
     try testing.expectEqual(@as(u32, 1), recording.calls);
+}
+
+test "4.2: what a response clears is its origin's below the site that fetched it (GitHub #1169)" {
+    var network = fetch.network.NetworkContext.init(testing.allocator);
+    defer network.deinit();
+    var recording: Recording = .{};
+    // A request that nobody's page made, a frame of the page's own site, one of another, and one below a frame of another.
+    for ([_]struct { ?[]const u8, bool, []const u8 }{
+        .{ null, false, "https://shop.test own" },
+        .{ "https://shop.test", false, "https://shop.test own" },
+        .{ "https://bank.test", false, "https://bank.test across" },
+        .{ "https://shop.test", true, "https://shop.test across" },
+        // Below an opaque origin nothing is kept.
+        .{ "null", true, "none" },
+    }) |row| {
+        try clearBelow(&network, &recording, "https://www.shop.test/bye", "\"storage\"", row[0], row[1], null);
+        try testing.expectEqualStrings("https://www.shop.test", recording.originSeen());
+        try testing.expectEqualStrings(row[2], recording.belowSeen());
+    }
+}
+
+test "4.2.4: the cookies of the registered domain go, and the passwords that were given there (GitHub #1169)" {
+    const a = testing.allocator;
+    var network = fetch.network.NetworkContext.init(a);
+    defer network.deinit();
+    var jar: CookieJar = .init(a);
+    defer jar.deinit();
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "https://www.shop.test/", "session=1; Secure; HttpOnly" },
+        .{ "https://www.shop.test/", "wide=1; Domain=shop.test; Path=/deep" },
+        .{ "https://pay.shop.test/", "other=1" },
+        .{ "https://myshop.test/", "stays=1" },
+        .{ "https://bank.test/", "stays=1" },
+    }) |row| {
+        const request = try fetch.internal.InternalRequest.init(a, row[0]);
+        defer request.deinit();
+        request.cookie_jar = &jar;
+        var headers = HeaderList.init(a);
+        defer headers.deinit();
+        try headers.append("Set-Cookie", row[1]);
+        try fetch.algorithms.cookies.storeResponseCookies(a, request, &headers);
+    }
+    const passwords = &network.auth_entries;
+    const sites = [_][]const u8{ "https://www.shop.test", "https://pay.shop.test", "https://bank.test", "https://myshop.test" };
+    for (sites) |origin| for ([_][]const u8{ "https://shop.test", "https://bank.test" }) |top| {
+        try passwords.put(top, origin, "one", "/", "user", "pass");
+        try passwords.put(top, origin, "two", "/two/", "user", "pass");
+    };
+    var recording: Recording = .{};
+    // "storage" takes none of them.
+    try clearBelow(&network, &recording, "https://www.shop.test/bye", "\"storage\"", "https://shop.test", false, &jar);
+    try testing.expectEqual(5, jar.count());
+    try testing.expectEqual(16, passwords.entry_count.load(.monotonic));
+    try clearBelow(&network, &recording, "https://www.shop.test/bye", "\"cookies\"", "https://shop.test", false, &jar);
+    try testing.expectEqual(2, jar.count());
+    for (jar.cookies.items) |cookie| try testing.expectEqualStrings("stays", cookie.name);
+    // Those below the page's own site: the site has given others below somebody else's.
+    try testing.expectEqual(12, passwords.entry_count.load(.monotonic));
+    for (sites, [_]bool{ false, false, true, true }) |origin, stays| {
+        var own = try passwords.lookup(a, "https://shop.test", origin, "/two/");
+        defer if (own) |*found| found.deinit(a);
+        try testing.expectEqual(stays, own != null);
+        var elsewhere = try passwords.lookup(a, "https://bank.test", origin, "/two/");
+        defer if (elsewhere) |*found| found.deinit(a);
+        try testing.expect(elsewhere != null);
+    }
 }
 
 fn networkAnswer(headers: []fetch.NetworkResponse.Header) fetch.NetworkResponse {

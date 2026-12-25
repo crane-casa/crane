@@ -968,10 +968,11 @@ fn cancelTimeoutSteps(key: usize) bool {
 /// native timer fired - so its completion steps run in "a global task on the
 /// timer task source given global": the task's document is the Window, kept
 /// in place while its document is inactive and dropped once it is gone (HTML
-/// 8.1.7.1), as a window timer's (`queueTimerTask`).
+/// 8.1.7.1), as a window timer's (`queueTimerTask`). Steps that queue a task
+/// of their own run here (`TimeoutSteps.queues_its_own`).
 fn stepTimerFired(context: ?*anyopaque) void {
     const record: *StepTimer = @ptrCast(@alignCast(context orelse return));
-    if (record.ended) return record.destroy();
+    if (record.ended or record.steps.queues_its_own) return runStepTimer(record);
     record.state = .queued;
     record.native = 0;
     const window = realmWindow(record.realm);
@@ -1003,7 +1004,8 @@ fn stepTimerDropped(context: ?*anyopaque) void {
     record.destroy();
 }
 
-/// The completion task: off the map, then the steps.
+/// The completion task, or the end of the wait itself: off the map, then the
+/// steps.
 fn runStepTimer(context: ?*anyopaque) void {
     const record: *StepTimer = @ptrCast(@alignCast(context orelse return));
     defer record.destroy();
