@@ -40,7 +40,7 @@ fn collect(browser: *browser_mod.Browser) !void {
     };
     for (0..3) |_| {
         try engine.runInRealm(browser.getRealm().?, Collect.steps, browser.getAgent().?);
-        _ = try browser.runEventLoopBlocking(5);
+        try loop_settle.settle(browser);
     }
 }
 
@@ -64,7 +64,7 @@ fn moduleFrameCycle(browser: *browser_mod.Browser, keep: []const u8) !void {
     const source = try std.mem.concat(std.testing.allocator, u8, &.{ keep, "; pendingFrame.remove(); pendingFrame = null; 0" });
     defer std.testing.allocator.free(source);
     try run(browser, source);
-    _ = try browser.runEventLoopBlocking(20);
+    try loop_settle.settle(browser);
     try collect(browser);
 }
 
