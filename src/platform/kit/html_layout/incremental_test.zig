@@ -4435,6 +4435,31 @@ test "what a line-clamp container cut off is there again in a flex container tha
     try testing.expect(!f.doc().tree.isSuppressed(f.doc().tree.of(.{ .id = last }).?));
 }
 
+test "what a line-clamp container cut off is there again when the container has no clamp any more, though it changed itself and is laid out before its container is (GitHub #1326)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var clamps = test_tree.block();
+    clamps.width = LayoutLength.fixed(50);
+    clamps.line_clamp = 1;
+    const around = try f.tree.element(body, "div", clamps);
+    _ = try f.tree.text(try f.tree.element(around, "p", test_tree.block()), "aaaaa bbbbb");
+    const last = try f.tree.element(around, "p", test_tree.block());
+    const text = try f.tree.text(last, "aaa");
+    try f.start();
+    try f.expectWhole();
+    try testing.expect(f.doc().tree.isSuppressed(f.doc().tree.of(.{ .id = last }).?));
+    // As high as it was: its container is laid out for its own change, and has nothing to
+    // ask of it but its place.
+    f.tree.at(text).text = "bbb";
+    f.mutated(text, .text);
+    f.tree.at(around).style.line_clamp = 0;
+    f.restyled(around);
+    try f.expectWhole();
+    try testing.expect(!f.doc().tree.isSuppressed(f.doc().tree.of(.{ .id = last }).?));
+    try testing.expectEqual(@as(f64, 30), (try f.rect(around)).height);
+}
+
 test "fuzz (version 26): flex containers in one another, rows and columns that wrap or not, whose items grow, shrink, are ordered, aligned and measured: every box is where the whole layout has it (GitHub #512)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x512);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 26, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
