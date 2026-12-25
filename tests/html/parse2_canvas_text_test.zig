@@ -103,12 +103,59 @@ const rows = [_][2][]const u8{
     .{ "(() => { const box = document.body.appendChild(document.createElement('span')); box.style.cssText = 'font: 100px Arial; white-space: pre; position: absolute'; const seen = ['X', 'Hello  World', 'Wo, AV'].map((text) => { box.textContent = text; return box.getBoundingClientRect().width === (context.font = '100px Arial', context.measureText(text).width); }); box.remove(); return seen.join(); })()", "true,true,true" },
 };
 
+/// What a context takes from its canvas: the font that a relative size and weight are of, and the direction. (Chrome 160 and Firefox 162 say the same but
+/// where a row says so; they write a weight of 700 as `bold`.)
+const inherited = [_][2][]const u8{
+    .{ "fontOf('2em Arial')", "80px Arial" },
+    .{ "fontOf('50% serif')", "20px serif" },
+    .{ "fontOf('larger serif')", "48px serif" },
+    .{ "fontOf('calc(1em + 1px) Arial')", "41px Arial" },
+    .{ "fontOf('lighter 20px Arial')", "700 20px Arial" },
+    .{ "fontOf('bolder 1em Arial')", "900 40px Arial" },
+    .{ "fontOf('20px Arial') + ' ' + fontOf('x-large Arial') + ' ' + fontOf('1rem Arial')", "20px Arial 24px Arial 16px Arial" },
+    // It is asked once: a style that changes later leaves the font as it is.
+    .{ "(() => { const font = fontOf('2em Arial'); canvas.style.fontSize = '10px'; const after = context.font; canvas.style.fontSize = ''; return font + ' ' + after; })()", "80px Arial 80px Arial" },
+    // A canvas that shows nothing has a style, and one that is in no document has none (Firefox has its last one).
+    .{ "(() => { canvas.style.display = 'none'; const hidden = fontOf('2em Arial'); canvas.style.display = ''; canvas.remove(); const away = fontOf('2em Arial'); document.body.append(canvas); return hidden + ' ' + away; })()", "80px Arial 20px Arial" },
+    .{ "(() => { const other = new OffscreenCanvas(9, 9).getContext('2d'); other.font = '2em Arial'; return other.font; })()", "20px Arial" },
+    // The side that a text of no direction of its own begins at.
+    .{ "side(canvas)", "ltr" },
+    .{ "(() => { canvas.dir = 'rtl'; const seen = [side(canvas), side(canvas, 'ltr')]; canvas.dir = ''; canvas.style.direction = 'rtl'; seen.push(side(canvas)); canvas.style.direction = ''; return seen.join(); })()", "rtl,ltr,rtl" },
+    // In no document it is of the tree around it (Firefox: ltr).
+    .{ "(() => { const box = document.createElement('div'); box.dir = 'rtl'; const away = box.appendChild(document.createElement('canvas')); return side(away); })()", "rtl" },
+    // That of an OffscreenCanvas is of the page that it was made in, as that was (Firefox: ltr).
+    .{ "(() => { const root = document.documentElement, before = new OffscreenCanvas(9, 9); root.dir = 'rtl'; const within = new OffscreenCanvas(9, 9); root.dir = ''; return [before, within, new OffscreenCanvas(9, 9)].map((c) => side(c)).join() + ' ' + side(new OffscreenCanvas(9, 9), 'rtl'); })()", "ltr,rtl,ltr rtl" },
+};
+
+fn asked() !void {
+    try expectRows(
+        \\globalThis.canvas = document.body.appendChild(document.createElement('canvas'));
+        \\canvas.outerHTML = '<style>canvas { font: 900 40px Arial }</style><canvas></canvas>', canvas = document.querySelector('canvas');
+        \\globalThis.context = canvas.getContext('2d');
+        \\globalThis.fontOf = (font) => { context.font = '1px none'; context.font = font; return context.font; };
+        \\globalThis.side = (canvas, direction = 'inherit') => {
+        \\  const c = canvas.getContext('2d');
+        \\  c.font = '20px Arial', c.direction = direction;
+        \\  const m = c.measureText('Xx');
+        \\  return m.actualBoundingBoxLeft > m.actualBoundingBoxRight ? 'rtl' : 'ltr';
+        \\};
+    , &inherited);
+}
+
+test "parse2_canvas_text: a canvas's text is in the font and the direction of its canvas (GitHub #1442)" {
+    try helpers.onFreshThread(asked);
+}
+
 fn measured() !void {
+    try expectRows(script, &rows);
+}
+
+fn expectRows(setup: []const u8, expected: []const [2][]const u8) !void {
     const page = try helpers.Page.open();
     defer page.close();
-    try page.run(script);
+    try page.run(setup);
     var wrong: usize = 0;
-    for (rows) |row| {
+    for (expected) |row| {
         const said = try page.evaluate(row[0]);
         defer testing.allocator.free(said);
         if (std.mem.eql(u8, row[1], said)) continue;
