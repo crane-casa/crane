@@ -14,7 +14,7 @@ fn inside() !void {
     defer page.close();
     try page.run(
         \\document.head.innerHTML = '<style>body { margin: 0 } div, button, svg { display: block; width: 200px; height: 100px; box-sizing: border-box }</style>';
-        \\document.body.innerHTML = `<div id=row><button id=b>x</button></div><div id=drawing><svg id=d viewBox="0 0 200 100"><rect id=r width="100" height="100" /></svg></div><div id=host></div><div id=corners><b id=corner style="display: block; width: 20px; height: 20px"></b></div><div id=covered><button id=under>x</button></div><div id=over style="margin-top: -100px; position: relative"></div>`;
+        \\document.body.innerHTML = `<div id=row><button id=b>x</button></div><div id=drawing><svg id=d viewBox="0 0 200 100"><rect id=r width="100" height="100" /></svg></div><div id=host></div><div id=corners><b id=corner style="display: block; width: 20px; height: 20px"></b></div><div id=covered><button id=under>x</button></div><div id=over style="margin-top: -100px; position: relative"></div><select id=picks style="appearance: base-select; display: block"><span>one</span><button id=more>more</button><option id=o>o</option></select>`;
         \\document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<p id=s style="margin: 0; height: 100px">x</p>';
     );
     const document = (page.browser.current_context orelse return error.NoPage).document_instance orelse return error.NoDocument;
@@ -22,6 +22,8 @@ fn inside() !void {
     defer said.deinit(testing.allocator);
     for ([_]struct { []const u8, f64, f64 }{
         .{ "row", 0, 0 },   .{ "drawing", -10, 0 }, .{ "drawing", 10, 0 }, .{ "host", 0, 0 }, .{ "corners", 0, 0 }, .{ "corners", -95, -45 }, .{ "covered", 0, 0 },
+        // What a select has in it is its picker's, or its own inert button.
+        .{ "picks", 0, 0 },
         // Out of it.
         .{ "row", 0, 100 },
     }) |put| {
@@ -29,7 +31,7 @@ fn inside() !void {
         try said.appendSlice(testing.allocator, (try interfaces.Element.get_id(user_input.hitTest(element, put[1], put[2]))).asSlice());
         try said.append(testing.allocator, ' ');
     }
-    try testing.expectEqualStrings("b r d s corners corner covered row ", said.items);
+    try testing.expectEqualStrings("b r d s corners corner covered picks row ", said.items);
 }
 
 test "a pointer on an element is over what the element has at that point" {
