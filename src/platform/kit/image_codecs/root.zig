@@ -1,7 +1,7 @@
-//! Vendored JPEG, WebP and SVG decoders for kit/image_decoding, which every
-//! built-in platform runs (D1, the user 2026-11-09), and the vector code of the
-//! first (jpeg_kernels.zig). The returned pixels use the caller's allocator;
-//! native codec contexts are scoped to one call.
+//! Vendored JPEG, WebP, AVIF and SVG decoders for kit/image_decoding, which
+//! every built-in platform runs (D1, the user 2026-11-09), and the vector code
+//! of the first (jpeg_kernels.zig). The returned pixels use the caller's
+//! allocator; native codec contexts are scoped to one call.
 const std = @import("std");
 const platform = @import("platform");
 // image_codecs.h, translated by build.zig (addCImport).
@@ -139,9 +139,13 @@ pub fn svg(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.Ima
     return .{ .width = width, .height = height, .pixels = .from(output), .status = if (result == c.CRANE_COMPLETE) .complete else .corrupt, .empty = result != c.CRANE_COMPLETE };
 }
 
-/// WebP, through libwebp (GitHub #171).
+/// WebP, through libwebp, and AVIF, whose AV1 is dav1d's (GitHub #171).
 pub const webp = @import("webp.zig");
+pub const avif = @import("avif.zig");
 
 test {
     _ = @import("codec_memory.zig");
+    _ = avif;
+    _ = @import("avif_file.zig");
+    _ = @import("avif_colors.zig");
 }

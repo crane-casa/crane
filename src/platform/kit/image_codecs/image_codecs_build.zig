@@ -1,12 +1,14 @@
 //! The build side of kit/image_codecs (src/platform/kit/kit_build.zig): the
-//! testing image codecs - libjpeg-turbo, libwebp, Expat and NanoSVG under the
-//! kit's own jpeg.c, webp.c and svg.c - built from their pinned sources. Moved whole from
-//! the root build.zig (build migration batch P2).
+//! testing image codecs - libjpeg-turbo, libwebp, dav1d (av1_build.zig), Expat
+//! and NanoSVG under the kit's own jpeg.c, webp.c, av1.c and svg.c - built from
+//! their pinned sources. Moved whole from the root build.zig (build migration
+//! batch P2).
 const std = @import("std");
 const kit_build = @import("../kit_build.zig");
+const av1_build = @import("av1_build.zig");
 
 /// The words that name this part's libraries (kit_build.lint_words).
-pub const words = [_][]const u8{ "jpeg", "webp", "expat", "nanosvg" };
+pub const words = [_][]const u8{ "jpeg", "webp", "dav1d", "nasm", "expat", "nanosvg" };
 
 /// The testing image decoders. Unmodified pinned sources; no tools, test
 /// corpus, system JPEG/XML dependency, or build-time interpreter. JPEG has no
@@ -18,6 +20,7 @@ pub fn buildImageCodecs(b: *std.Build, target: std.Build.ResolvedTarget, optimiz
     const nanosvg = b.lazyDependency("nanosvg", .{}) orelse return null;
     const expat = b.lazyDependency("expat", .{}) orelse return null;
     const webp = buildWebp(b, target, optimize, sanitize_c, prepare) orelse return null;
+    const av1 = av1_build.build(b, target, optimize, sanitize_c, prepare) orelse return null;
     const headers = b.addWriteFiles();
     _ = headers.add("jconfig.h",
         \\#define JPEG_LIB_VERSION 62
@@ -93,7 +96,7 @@ pub fn buildImageCodecs(b: *std.Build, target: std.Build.ResolvedTarget, optimiz
     lib.root_module.addIncludePath(expat.path("expat/lib"));
     lib.root_module.addIncludePath(nanosvg.path("src"));
     lib.root_module.addCMacro("XML_STATIC", "1");
-    lib.root_module.addCSourceFiles(.{ .root = b.path("src/platform/kit/image_codecs"), .files = &.{ "jpeg.c", "jpeg_vectors.c", "svg.c", "webp.c" }, .flags = &.{"-std=c11"} });
+    lib.root_module.addCSourceFiles(.{ .root = b.path("src/platform/kit/image_codecs"), .files = &.{ "jpeg.c", "jpeg_vectors.c", "svg.c", "webp.c", "av1.c" }, .flags = &.{"-std=c11"} });
     // The JPEG's vector code once more for the processors that have more of it
     // (jpeg_kernels_avx2.zig): compiled as Crane's own is, with every check. As
     // an object of its own it has to say two things that a program under the
@@ -114,6 +117,7 @@ pub fn buildImageCodecs(b: *std.Build, target: std.Build.ResolvedTarget, optimiz
         }) }));
     }
     lib.root_module.linkLibrary(webp);
+    lib.root_module.linkLibrary(av1);
     lib.root_module.linkLibrary(jpeg_lib);
     lib.root_module.linkLibrary(xml_lib);
     if (target.result.os.tag == .linux) lib.root_module.linkSystemLibrary("m", .{});
