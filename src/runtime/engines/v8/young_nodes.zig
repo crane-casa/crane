@@ -375,6 +375,12 @@ pub const Young = struct {
         const all = self.list();
         if (all.len != 0) ffi.v8_NodeWrappers_Settle(registry.isolate, all.ptr, all.len);
         self.close();
+        // The list's block with them: a page that has made what it keeps makes no more, and the next that makes many has one as soon.
+        if (self.room != 0) node_wrappers.freeRaw(*Anchor, registry.allocator, self.first[0..self.room]);
+        self.first = nowhere;
+        self.next = nowhere;
+        self.end = nowhere;
+        self.room = 0;
     }
 
     /// Every wrapper of the agent has ended.

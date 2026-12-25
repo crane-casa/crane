@@ -1147,10 +1147,15 @@ one, and only a full one can say that they hold the tree for each other alone.
 When the event loop has nothing to do and the agent's objects hold the same 100 ms
 later, one runs for as little as 256 KB (`rest_ns`, `least_at_rest`): what a page's
 last tasks dropped would stay for as long as the page is open, for V8's memory
-reducer comes behind a full collection alone. The engine says so when the loop asks
-how long it may wait (`nextEngineTaskDelay`), and once for what there is: a page at
-rest is not woken again. A page whose timer makes a little every 50 ms does not rest,
-and has its collection when that comes to 4 MB, between two of its tasks.
+reducer comes behind a full collection alone. After a second (`long_rest_ns`) an agent
+whose young collections have dropped 131,072 objects since the last full one
+(`much_dropped`) has V8 mark for a full one beside the page, as for a moderate memory
+pressure: a node that script had in hand when a collection came in the middle of a task
+is found dead by no other, and keeps the storage around it. The engine says when to come
+back as the loop asks how long it may wait (`nextEngineTaskDelay`), and once for what
+there is: a page at rest is not woken again. A page whose timer makes a little every
+50 ms does not rest, and has its collection when that comes to 4 MB, between two of its
+tasks.
 
 How it is applied: the adapter sets the isolate's ResourceConstraints
 (`set_max_young_generation_size_in_bytes`, include/v8-isolate.h) on its

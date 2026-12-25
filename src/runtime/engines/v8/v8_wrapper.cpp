@@ -6493,6 +6493,8 @@ struct IsolateData {
     /// (NodeWrapperRootsHandler::ResetRoot), cumulative: diagnostics and
     /// tests/v8 (v8_test_NodeWrappers_Dropped).
     uint64_t node_wrappers_dropped = 0;
+    /// How many of them before the last full collection.
+    uint64_t dropped_before_full = 0;
     /// Those wrappers' anchors, and the non-node platform objects' ones V8
     /// dropped the same way, until the next wraps take them (SpareAnchors).
     SpareAnchors spare_anchors;
@@ -7241,6 +7243,7 @@ static void noteCollectionBegins(Isolate* isolate, bool full) {
     record->last_arrays = {};
     if (full) {
         record->last_full_epoch = record->collection_serial;
+        record->dropped_before_full = record->node_wrappers_dropped;
         forgetStacks(record);
     }
     noteNodeWrappersCollected(record);
@@ -12004,6 +12007,13 @@ bool v8_Isolate_RunYoungCollection(Isolate* isolate, size_t grown, size_t most, 
 extern "C" size_t v8_Isolate_YoungInstanceBytes(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     return record ? record->instance_bytes_young : 0;
+}
+
+/// How many wrappers of the agent's objects, nodes and others, its young collections have
+/// dropped since the last full one began.
+extern "C" uint64_t v8_Isolate_DroppedSinceFull(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->node_wrappers_dropped - record->dropped_before_full : 0;
 }
 
 /// Whether V8's task of a young collection waits for the agent (tests).
