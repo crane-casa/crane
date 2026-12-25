@@ -9,6 +9,6 @@
 
 **Later that day** (GitHub #1102): the release tool was to ask every program for a crash inside a page's script. A program with the withdrawn archive passed. Its table had the same fault, but the walk asks the table only until it comes to a function without an entry, and follows the frame pointers from there to the end. V8's compiled code has none, and it was compiled code that called `console.log`: V8's C++ came after it, and its entries were never read. With `JSON.stringify({toJSON: console.log})` V8's C++ makes the call, and the same program says one frame a thousand times.
 
-**Fix**: V8 is compiled with `-funwind-tables` there (scripts/build-v8-15.7.sh, "UNWIND TABLES"), and the build's `verify` step counts the entries against the functions. `tests/v8/stack_trace_through_engine_test.zig` walks through V8 on every target. The crash handler takes its frames once, writes a repeated one once with a count, and stops after 1,024.
+**Fix**: V8 is compiled with `-funwind-tables` there (scripts/build-v8.sh, "UNWIND TABLES"), and the build's `verify` step counts the entries against the functions. `tests/v8/stack_trace_through_engine_test.zig` walks through V8 on every target. The crash handler takes its frames once, writes a repeated one once with a count, and stops after 1,024.
 
 **Takeaway**: **After any change in how a library is compiled or linked, crash the shipped program directly above that library's own functions, on each target, and read the trace down to `main`. Run such a check on the fault that it is for before you count on it.**

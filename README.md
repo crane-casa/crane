@@ -18,7 +18,7 @@
   <a href="#report-a-bug-or-request-a-feature">Report a bug</a>
 </p>
 
-Crane implements the web platform in Zig - DOM, the HTML parser, the CSS cascade and computed style, Fetch with HTTP/1.1 and HTTP/2, WebSockets, Service Workers, IndexedDB, Web Storage, WebCrypto, Streams, the accessibility tree and HTML's event loop - on V8 15.7 (Chrome 157's, with ICU and Temporal), with the Chrome DevTools Protocol (CDP) and a built-in Model Context Protocol (MCP) server.
+Crane implements the web platform in Zig - DOM, the HTML parser, the CSS cascade and computed style, Fetch with HTTP/1.1 and HTTP/2, WebSockets, Service Workers, IndexedDB, Web Storage, WebCrypto, Streams, the accessibility tree and HTML's event loop - on V8 16.0 (Chrome 160's, with ICU and Temporal), with the Chrome DevTools Protocol (CDP) and a built-in Model Context Protocol (MCP) server.
 
 > **Found a bug, or want a feature? Start in [Discussions](https://github.com/crane-casa/crane/discussions), not Issues.**
 > 1. **Search** the [discussions](https://github.com/crane-casa/crane/discussions) and the [issues](https://github.com/crane-casa/crane/issues?q=is%3Aissue), open and closed. If it is already there, add what you know to that discussion.
@@ -120,7 +120,7 @@ zig build crane-release -j2          # the release CLI (zig-out/bin/crane)
 > [!WARNING]
 > **Never run a bare `zig build`.** Name a step and pass `-j2`: a bare build compiles about nineteen artifacts at once, each at ~6 GB of memory.
 
-- **Needs:** Zig `0.17.1-dev+77c319a0f0` exactly (`build.zig` refuses any other), V8 15.7.112.43 with ICU (prebuilt archives on the [`v8-prebuilt-15.7.112.43-3`](https://github.com/crane-casa/crane/releases/tag/v8-prebuilt-15.7.112.43-3) release; a system V8 will not link) and Python 3.
+- **Needs:** Zig `0.17.1-dev+77c319a0f0` exactly (`build.zig` refuses any other), V8 16.0.141.32 with ICU (prebuilt archives on the [`v8-prebuilt-16.0.141.32-1`](https://github.com/crane-casa/crane/releases/tag/v8-prebuilt-16.0.141.32-1) release; a system V8 will not link) and Python 3.
 - **Easiest:** paste the setup prompt in [`docs/building.md`](docs/building.md) into a coding agent; it installs both and builds Crane.
 - **Everything else** - building V8 statically or dynamically, every build step, running the Web Platform Tests: [`docs/building.md`](docs/building.md), [`docs/building-v8.md`](docs/building-v8.md), [`docs/wpt.md`](docs/wpt.md).
 

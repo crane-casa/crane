@@ -318,7 +318,7 @@ pub fn check(gpa: Allocator, zon: []const u8, notices: []const u8, out: *std.Io.
 // ---- V8's license manifest (GitHub #493) ----
 //
 // What V8's static archives bundle was listed here by hand. The V8 build
-// script's `licenses` step (scripts/build-v8-15.7.sh, its "LICENSES" header)
+// script's `licenses` step (scripts/build-v8.sh, its "LICENSES" header)
 // now writes it - each component, its version, its license and the full text
 // of its license files - and Crane commits it as tools/release/engine_licenses.txt.
 // `checkV8` holds THIRD_PARTY_NOTICES.md to it: every component is claimed by
@@ -459,7 +459,7 @@ pub fn checkV8With(gpa: Allocator, notices: []const u8, manifest: []const u8, de
     const m = parseV8Manifest(arena.allocator(), manifest) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.V8Manifest => {
-            try out.print("tools/release/engine_licenses.txt: not a V8 license manifest (scripts/build-v8-15.7.sh licenses writes one)\n", .{});
+            try out.print("tools/release/engine_licenses.txt: not a V8 license manifest (scripts/build-v8.sh licenses writes one)\n", .{});
             return 1;
         },
     };

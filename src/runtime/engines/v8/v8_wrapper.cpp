@@ -30,7 +30,7 @@
 #include <v8-fast-api-calls.h>  // fastCallOf (lane bind621)
 #include <v8-external-memory-accounter.h>  // external_memory.zig: one accounter per agent
 // ICU's C API, for its default locale at V8's start (setIcuDefaultLocale), and its time zones
-// (SystemTimeZone). ICU is in V8's archive - code and data (scripts/build-v8-15.7.sh, "ICU") - and
+// (SystemTimeZone). ICU is in V8's archive - code and data (scripts/build-v8.sh, "ICU") - and
 // its headers and consumer defines beside it (icu/include, icu/flags.txt: engine_build.zig
 // wrapperFlags).
 #include <unicode/timezone.h>
@@ -32384,7 +32384,7 @@ bool CrossOriginAccessCheck(Local<Context> accessing_context, Local<Object> acce
 /// crane/bf1-cross-origin-internal-methods.html and
 /// crane/og3-cross-origin-internal-{methods,isolated}.html pin the spec's
 /// answers and stay failing until V8 offers a way; V8's sources are never
-/// patched (scripts/build-v8-15.7.sh).
+/// patched (scripts/build-v8.sh).
 void CrossOriginFailedAccessCheck(Local<Object> target, AccessType type, Local<Value> data) {
     (void)type;
     (void)data;

@@ -1,6 +1,6 @@
 # Building V8 for Crane
 
-Crane 0.1 links **V8 `15.7.112.43`** (commit `307108153d1e35e6e74528ee55f97b0cd59bf182`, the V8 shipped in Chrome 157) built with **ICU 78** (`v8_enable_i18n_support = true`), **Temporal** (`v8_enable_temporal_support = true`), and **Chromium's hardened `libc++`** (`use_custom_libcxx = true`).
+Crane links **V8 `16.0.141.32`** (commit `01ea1430edb06e8a75d8993ff23c27b7c857453d`, the V8 shipped in Chrome 160) built with **ICU 78** (`v8_enable_i18n_support = true`), **Temporal** (`v8_enable_temporal_support = true`), and **Chromium's hardened `libc++`** (`use_custom_libcxx = true`).
 
 System or Homebrew V8 packages cannot be linked: V8's public C++ headers inline pointer-compression, sandbox, and `cppgc` ABI details and pass `std::unique_ptr` / `std::shared_ptr` across the boundary, so Crane's C++ adapter (`src/runtime/engines/v8/v8_wrapper.cpp`) must compile against the exact `v8-gn.h`, Chromium `libc++` headers, and ICU defines produced by the V8 build it links.
 
@@ -25,46 +25,46 @@ Three paths are supported:
 
 ## Option A — Prebuilt V8 Tarballs (Fastest)
 
-Download the tarball matching your target (`macos-arm64`, `macos-x86_64`, `linux-x86_64`, or `linux-arm64`) and link mode (`static` or `dynamic`) from the [`v8-prebuilt-15.7.112.43-3`](https://github.com/crane-casa/crane/releases/tag/v8-prebuilt-15.7.112.43-3) GitHub pre-release, unpack it, verify its checksums, and pass `-Dv8-dir` when building Crane:
+Download the tarball matching your target (`macos-arm64`, `macos-x86_64`, `linux-x86_64`, or `linux-arm64`) and link mode (`static` or `dynamic`) from the [`v8-prebuilt-16.0.141.32-1`](https://github.com/crane-casa/crane/releases/tag/v8-prebuilt-16.0.141.32-1) GitHub pre-release, unpack it, verify its checksums, and pass `-Dv8-dir` when building Crane:
 
 ```bash
-# Static example (unpack anywhere or into jsengines/v8/15.7.112.43-3)
-tar -xzf v8-15.7.112.43-3-<target>-static.tar.gz -C /path/to/
+# Static example (unpack anywhere or into jsengines/v8/16.0.141.32-1)
+tar -xzf v8-16.0.141.32-1-<target>-static.tar.gz -C /path/to/
 
 # Verify archive integrity
 # Linux:
-(cd /path/to/v8-15.7.112.43-3-<target>-static && sha256sum -c SHA256SUMS)
+(cd /path/to/v8-16.0.141.32-1-<target>-static && sha256sum -c SHA256SUMS)
 # macOS:
-(cd /path/to/v8-15.7.112.43-3-<target>-static && shasum -a 256 -c SHA256SUMS)
+(cd /path/to/v8-16.0.141.32-1-<target>-static && shasum -a 256 -c SHA256SUMS)
 
-# Build Crane (omit -Dv8-dir if installed at jsengines/v8/15.7.112.43-3)
-zig build crane-release -j2 -Dv8-dir=/path/to/v8-15.7.112.43-3-<target>-static
+# Build Crane (omit -Dv8-dir if installed at jsengines/v8/16.0.141.32-1)
+zig build crane-release -j2 -Dv8-dir=/path/to/v8-16.0.141.32-1-<target>-static
 ```
 
-For prebuilt dynamic tarballs (`v8-15.7.112.43-3-<target>-dynamic.tar.gz`), verify `out/dynamic/SHA256SUMS` and pass `-Dv8-link=dynamic -Dv8-dir=/path/to/v8-15.7.112.43-3-<target>-dynamic`.
+For prebuilt dynamic tarballs (`v8-16.0.141.32-1-<target>-dynamic.tar.gz`), verify `out/dynamic/SHA256SUMS` and pass `-Dv8-link=dynamic -Dv8-dir=/path/to/v8-16.0.141.32-1-<target>-dynamic`.
 
 ---
 
 ## Option B — Statically Compiling V8 from Source (Default)
 
-[`scripts/build-v8-15.7.sh`](../scripts/build-v8-15.7.sh) checks out V8 `15.7.112.43` cleanly (no source patches, `--nohooks`, telemetry disabled), compiles the static monolith with V8's own pinned clang and Rust toolchains, extracts Temporal's Rust objects and system library flags from `d8`'s link recipe, smoke-tests linking with Zig's own linker, and installs atomically with `SHA256SUMS`.
+[`scripts/build-v8.sh`](../scripts/build-v8.sh) checks out V8 `16.0.141.32` cleanly (no source patches, `--nohooks`, telemetry disabled), compiles the static monolith with V8's own pinned clang and Rust toolchains, extracts Temporal's Rust objects and system library flags from `d8`'s link recipe, smoke-tests linking with Zig's own linker, and installs atomically with `SHA256SUMS`.
 
 ### Running the Build Script
 
 ```bash
 # Run every step in order: deps -> checkout -> profile -> build -> rust -> verify -> smoke -> licenses -> install
-scripts/build-v8-15.7.sh all
+scripts/build-v8.sh all
 
 # Optional: remove Ninja build intermediates (~10 GB) after install succeeds
-scripts/build-v8-15.7.sh clean
+scripts/build-v8.sh clean
 ```
 
 Steps can also be run individually (`deps`, `checkout`, `profile`, `build`, `rust`, `verify`, `smoke`, `install`, `clean`). Useful environment overrides:
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
-| `V8_ROOT` | `~/v8-15.7.112.43` | gclient checkout and build root |
-| `CRANE_V8` | `~/projects/crane/jsengines/v8` | Install parent directory (installs into `$CRANE_V8/15.7.112.43-3/`) |
+| `V8_ROOT` | `~/v8-16.0.141.32` | gclient checkout and build root |
+| `CRANE_V8` | `~/projects/crane/jsengines/v8` | Install parent directory (installs into `$CRANE_V8/16.0.141.32-1/`) |
 | `ZIG` | `~/crane-toolchains/zig-0.17.1-dev+77c319a0f0/bin/zig` | Pinned Zig used for the `smoke` step |
 | `JOBS` | host CPU count | Parallelism passed to `ninja -j` and to the ThinLTO link |
 | `DEVELOPER_DIR` | `/Applications/Xcode.app/Contents/Developer` | macOS Xcode developer directory |
@@ -95,7 +95,7 @@ On x86-64 Linux what ships stands at 0.976 and 0.959, no row of 240 above 1.003.
 ### Building Crane Against Static V8
 
 ```bash
-zig build crane-release -j2 -Dv8-link=static -Dv8-dir=jsengines/v8/15.7.112.43-3
+zig build crane-release -j2 -Dv8-link=static -Dv8-dir=jsengines/v8/16.0.141.32-1
 ```
 
 ### Static GN Arguments
@@ -123,7 +123,8 @@ use_custom_libcxx = true
 use_siso = false
 v8_enable_partition_alloc = false
 v8_enable_temporal_support = true
-v8_generate_external_defines_header = true
+v8_enable_promise_hooks = true
+v8_use_openssl = false
 cppgc_enable_object_names = false
 cppgc_enable_object_section_gcinfo = false
 target_cpu = "arm64"   # macOS Apple Silicon; "x64" on Linux x86_64
@@ -157,7 +158,7 @@ Component builds link V8 as shared libraries instead of a monolithic static arch
 ### Running the Build Script
 
 ```bash
-scripts/build-v8-15.7.sh --dynamic all
+scripts/build-v8.sh --dynamic all
 ```
 
 ### Dynamic GN Arguments
@@ -169,25 +170,25 @@ is_component_build = true
 v8_monolithic = false
 ```
 
-All ABI-critical flags (`use_custom_libcxx = true`, `v8_enable_sandbox = true`, `v8_enable_pointer_compression = true`, `v8_enable_i18n_support = true`, `icu_use_data_file = false`, `v8_enable_temporal_support = true`, `v8_generate_external_defines_header = true`) stay the same.
+All ABI-critical flags (`use_custom_libcxx = true`, `v8_enable_sandbox = true`, `v8_enable_pointer_compression = true`, `v8_enable_i18n_support = true`, `icu_use_data_file = false`, `v8_enable_temporal_support = true`) stay the same.
 
 ### Building and Running Crane Against Dynamic V8
 
-`scripts/build-v8-15.7.sh --dynamic` installs into `jsengines/v8/15.7.112.43-3/out/dynamic/` without touching `out/static/`:
+`scripts/build-v8.sh --dynamic` installs into `jsengines/v8/16.0.141.32-1/out/dynamic/` without touching `out/static/`:
 
 ```bash
-zig build crane -j2 -Dv8-link=dynamic -Dv8-dir=jsengines/v8/15.7.112.43-3
+zig build crane -j2 -Dv8-link=dynamic -Dv8-dir=jsengines/v8/16.0.141.32-1
 ```
 
 Because V8's shared libraries are loaded at runtime:
 
 - **macOS:** Set `DYLD_LIBRARY_PATH` to the installed dynamic output directory (or embed an rpath):
   ```bash
-  DYLD_LIBRARY_PATH=jsengines/v8/15.7.112.43-3/out/dynamic ./zig-out/bin/crane
+  DYLD_LIBRARY_PATH=jsengines/v8/16.0.141.32-1/out/dynamic ./zig-out/bin/crane
   ```
 - **Linux:** Set `LD_LIBRARY_PATH` to the installed dynamic output directory (or embed an rpath):
   ```bash
-  LD_LIBRARY_PATH=jsengines/v8/15.7.112.43-3/out/dynamic ./zig-out/bin/crane
+  LD_LIBRARY_PATH=jsengines/v8/16.0.141.32-1/out/dynamic ./zig-out/bin/crane
   ```
 
 ---
@@ -196,9 +197,11 @@ Because V8's shared libraries are loaded at runtime:
 
 ### 1. Chromium's Hardened `libc++` (`use_custom_libcxx = true`)
 
-V8 15.7's sandbox requires `libc++` hardening (`BUILD.gn`: `assert(!v8_enable_sandbox || use_safe_libcxx)`), and Chromium's `use_safe_libcxx` requires `use_custom_libcxx = true`. That compiles V8 against Chromium's `third_party/libc++` (inline namespace `std::__Cr`, ABI v2).
+V8's sandbox requires `libc++` hardening (`BUILD.gn`: `assert(!v8_enable_sandbox || use_safe_libcxx)`), and Chromium's `use_safe_libcxx` requires `use_custom_libcxx = true`. That compiles V8 against Chromium's `third_party/libc++` (inline namespace `std::__Cr`, ABI v2).
 
 Because `v8_wrapper.cpp` passes `std::unique_ptr` and `std::shared_ptr` across V8's C++ API, Crane compiles `v8_wrapper.cpp` with `-nostdinc++` against the installed `libcxx/` headers and consumer flags (`libcxx/flags.txt`, extracted directly from Ninja's compile commands) and links `libc++_chromium.a` instead of Zig's `libc++`. The `verify` step fails if any `std::__1`, `std::__cxx11`, or `__gnu_cxx` symbol appears in any archive.
+
+Below it Linux has Chromium's own `libc++abi`, in the same archive. A Mac has the system's `libc++abi.dylib`, as Chromium's own builds do since V8 16.0, so that types, casts and exceptions are one with the system's frameworks. `system-libs.txt` names it `-lc++.1`, the system's `libc++`, which gives on every name of `libc++abi`'s: Zig takes `-lc++abi` for a library that it compiles itself.
 
 ### 2. Linked-in ICU (`v8_enable_i18n_support = true`, `icu_use_data_file = false`)
 
@@ -206,15 +209,15 @@ V8's `Intl`, Unicode property escapes (`\p{...}`), `String.prototype.normalize`,
 
 ### 3. Temporal's Rust Objects (`v8_enable_temporal_support = true`)
 
-V8 15.7 implements Temporal via Rust (`temporal_capi`, `temporal_rs`, and ICU4X crates), compiled with V8's own `third_party/rust-toolchain` (no Rust toolchain is required to build Crane itself). GN's `v8_monolith` does not bundle `.rlib` objects, so `step_rust` links `d8` with `-d keeprsp`, reads Chromium's exact link recipe, repacks all Rust `.rlib` and shim objects into `librust_v8.a`, and records the required system libraries and frameworks in `system-libs.txt`.
+V8 implements Temporal via Rust (`temporal_capi`, `temporal_rs`, and ICU4X crates), compiled with V8's own `third_party/rust-toolchain` (no Rust toolchain is required to build Crane itself). GN's `v8_monolith` does not bundle `.rlib` objects, so `step_rust` links `d8` with `-d keeprsp`, reads Chromium's exact link recipe, repacks all Rust `.rlib` and shim objects into `librust_v8.a`, and records the required system libraries and frameworks in `system-libs.txt`.
 
-### 4. External ABI Defines (`v8_generate_external_defines_header = true`)
+### 4. External ABI Defines (`v8-gn.h`)
 
-Generates `gen/include/v8-gn.h`, installed into `include/v8-gn.h`. Crane compiles `v8_wrapper.cpp` with `-DV8_GN_HEADER` so V8 and `cppgc` public headers always agree with the linked build's ABI instead of duplicating fragile `#define` flags by hand.
+The script asks GN which of the defines that V8's public headers depend on hold in this build, and V8's own `tools/gen-v8-gn.py` writes them into `include/v8-gn.h`. (V8's build would do both with `v8_generate_external_defines_header = true`, but GN refuses that target since 16.0.) Crane compiles `v8_wrapper.cpp` with `-DV8_GN_HEADER` so V8 and `cppgc` public headers always agree with the linked build's ABI instead of duplicating fragile `#define` flags by hand.
 
 ### 5. Linux ELF `SHT_CREL` Relocation Stripping
 
-On Linux, Chromium's compiler config adds `-Wa,--crel,--allow-experimental-crel` when targeting `lld`. Zig 0.17's self-hosted ELF linker (used for Debug `x86_64` executables such as the snapshot generator and test binaries) does not apply `SHT_CREL` relocations. On Linux, `scripts/build-v8-15.7.sh` sets:
+On Linux, Chromium's compiler config adds `-Wa,--crel,--allow-experimental-crel` when targeting `lld`. Zig 0.17's self-hosted ELF linker (used for Debug `x86_64` executables such as the snapshot generator and test binaries) does not apply `SHT_CREL` relocations. On Linux, `scripts/build-v8.sh` sets:
 
 ```bash
 export CCC_OVERRIDE_OPTIONS='#x-Wa,--crel,--allow-experimental-crel'
@@ -236,6 +239,10 @@ GN creates thin archives for `libv8_libplatform.a` and `libv8_libbase.a` whose m
 
 **Cycles of single rows move with any link.** 170 rows ran the same instructions with the old archives and with the new ones; their cycles stood apart by a standard deviation of 3.8 %, up to 20 %, with a mean of 1.004. Two links of one and the same code did the same (3.7 %, 1.004). Judge cycles by the mean over the rows, and a row by its instructions.
 
+**What was read of one version says so.** Every place of the adapter that depends on how V8 works inside, and not on its headers, names the version it was read from in a `static_assert` (`CRANE_READ_OF_V8` in `v8_wrapper.cpp`) or a constant (`read_from` in `young_objects.zig`), so a new V8 does not compile until each has been read again. Read V8's difference between the two tags at the functions that the place names (`git diff <old> <new> -- src/...` in the checkout), and only then write the new number.
+
+**V8's own profile of its builtins is of V8's own configuration.** `mksnapshot` stops at the first builtin whose operations are not those of the profile: "Rejected profile data ... due to function change". So a GN argument that changes the code or the layout that builtins read is an argument to do without. With `--warn-about-builtin-profile-data` in place of `--abort-on-bad-builtin-profile-data` it names them all.
+
 Three places depend on more than V8's API. Look at them before anything else is built on the new version:
 
 1. **The layout the binding reads.** `src/runtime/engines/v8/v8_layout.h` lists every offset, index and tag the binding reads of a call's frame, a handle's slot and the isolate. `v8_wrapper.cpp` holds each to V8's headers with a `static_assert`, so a moved one does not compile. A `static_assert` holds a number, not its meaning: read again the header functions `v8_layout_reads.zig` names beside each read.
@@ -245,13 +252,13 @@ Three places depend on more than V8's API. Look at them before anything else is 
 ## Installed Directory Layout (Static)
 
 ```text
-jsengines/v8/15.7.112.43-3/
+jsengines/v8/16.0.141.32-1/
 ├── include/                      # V8 & cppgc headers + generated v8-gn.h
 ├── out/static/obj/
 │   ├── libv8_monolith.a          # V8 + embedded ICU code & data
 │   ├── libv8_libplatform_fat.a   # Regular archive of v8_libplatform
 │   ├── libv8_libbase_fat.a       # Regular archive of v8_libbase
-│   ├── libc++_chromium.a         # Chromium hardened libc++ & libc++abi
+│   ├── libc++_chromium.a         # Chromium hardened libc++ (& libc++abi, but for a Mac)
 │   └── librust_v8.a              # Temporal Rust + std objects
 ├── libcxx/
 │   ├── config/                   # __config_site, __assertion_handler
