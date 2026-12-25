@@ -98,14 +98,18 @@ pub fn buildImageCodecs(b: *std.Build, target: std.Build.ResolvedTarget, optimiz
     lib.root_module.addCMacro("XML_STATIC", "1");
     lib.root_module.addCSourceFiles(.{ .root = b.path("src/platform/kit/image_codecs"), .files = &.{ "jpeg.c", "jpeg_vectors.c", "svg.c", "webp.c", "av1.c" }, .flags = &.{"-std=c11"} });
     // The JPEG's vector code once more for the processors that have more of it
-    // (jpeg_kernels_avx2.zig): compiled as Crane's own is, with every check. It
-    // has to say itself that it may lie anywhere in memory: a program under the
-    // thread checker does, and so may one that links Crane's library. The rest of
-    // this archive links the C library, for which Zig makes all code so.
+    // (jpeg_kernels_avx2.zig): compiled as Crane's own is, with every check. As
+    // an object of its own it has to say two things that a program under the
+    // thread checker needs of it. It may lie anywhere in memory (`pic`): the rest
+    // of this archive links the C library, for which Zig makes all code so. And
+    // LLVM makes it in Debug as well (`use_llvm`): the table of addresses that
+    // Zig's own code generator writes for an object has empty entries, for each of
+    // which the checker's symbolizer puts a warning on stderr, where the step that
+    // makes the startup snapshot allows nothing.
     if (target.result.cpu.arch == .x86_64) {
         var query = target.query;
         query.cpu_features_add.addFeature(@backingInt(std.Target.x86.Feature.avx2));
-        lib.root_module.addObject(b.addObject(.{ .name = "jpeg_kernels_avx2", .root_module = b.createModule(.{
+        lib.root_module.addObject(b.addObject(.{ .name = "jpeg_kernels_avx2", .use_llvm = true, .root_module = b.createModule(.{
             .root_source_file = b.path("src/platform/kit/image_codecs/jpeg_kernels_avx2.zig"),
             .target = b.resolveTargetQuery(query),
             .optimize = optimize,
