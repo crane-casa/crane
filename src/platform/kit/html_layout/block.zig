@@ -549,6 +549,27 @@ fn hasRatioMinimum(style: *const LayoutStyle) bool {
     return style.min_width.kind == .auto and !style_mod.scrolls(style.overflow_x);
 }
 
+/// `size`, how wide (`across`) or how high the content box of a box of `style` is
+/// where its own style does not say: no less and no more than what its least and its
+/// largest size on the other axis come to by its aspect ratio (CSS Sizing 4 4.4), whose
+/// percentages are of `basis`. What it says itself for this axis has the last word: the
+/// caller holds it to that then.
+pub fn heldByRatio(style: *const LayoutStyle, size: f64, across: bool, basis: ?f64, extra_h: f64, extra_v: f64) f64 {
+    if (style.aspect_ratio <= 0) return size;
+    const least = if (across) style.min_height else style.min_width;
+    const most = if (across) style.max_height else style.max_width;
+    var held = size;
+    if (style_mod.resolve(style, most, basis)) |length| held = @min(held, throughRatio(style, length, across, extra_h, extra_v));
+    if (style_mod.resolve(style, least, basis)) |length| held = @max(held, throughRatio(style, length, across, extra_h, extra_v));
+    return held;
+}
+
+/// A `length` on the other axis, as a size of the content box on this one.
+fn throughRatio(style: *const LayoutStyle, length: f64, across: bool, extra_h: f64, extra_v: f64) f64 {
+    if (across) return @max(0, style_mod.bounded(@max(length, extra_v) * style.aspect_ratio) - extra_h);
+    return @max(0, style_mod.bounded(@max(length, extra_h) / style.aspect_ratio) - extra_v);
+}
+
 /// The content height an auto height takes from the content width through
 /// the preferred aspect ratio.
 fn ratioHeight(style: *const LayoutStyle, content_width: f64, extra_h: f64, extra_v: f64) ?f64 {
@@ -777,8 +798,13 @@ noinline fn takesHeight(ctx: *Context, index: Index, available: *const Available
     // (Its width may be of its height.)
     if (box.style.aspect_ratio > 0) return false;
     if (box.style.display.inner != .flow and box.style.display.inner != .flow_root) return false;
+    // The baseline of a scroll container is held to its height (`onItself`): where that
+    // did so, only a layout says where its line is.
+    const held = style_mod.isScrollContainer(box.style) and !std.math.isNan(box.baseline);
+    if (held and (box.baseline <= 0 or box.baseline >= box.height)) return false;
     item.offered.height = item.given.height;
     item.offered.definite = item.given.definite;
+    item.offered.by_contents = item.given.by_contents;
     const as_before = cacheHit(ctx, index, available.*, mode);
     item.offered = offered;
     if (!as_before) return false;
@@ -788,6 +814,7 @@ noinline fn takesHeight(ctx: *Context, index: Index, available: *const Available
     const end = item.contents.end;
     try tree.setContentEnd(ctx.allocator, index, if (end.all > content_height) end else null);
     box.height = content_height + frame;
+    if (held) box.baseline = onItself(box, box.baseline);
     box.flags.overflow_valid = false;
     item.given = offered;
     if (box.isSizeContainer()) tree.noteSized(index);
@@ -889,13 +916,17 @@ pub const Midway = struct {
         // Its height as far as it is not by its contents or its width, and whether
         // a percentage in it is of that.
         const height_basis = percentHeightBasis(ctx, box, available);
-        const own_height: ?f64 = if (given_height) |h| @max(0, h - frame_v) else style_mod.contentSize(style, style.height, height_basis, extra_v) orelse placed_height;
+        const own_height: ?f64 = if (given_height) |h| @max(0, h - frame_v) else if (given.by_contents) null else style_mod.contentSize(style, style.height, height_basis, extra_v) orelse placed_height;
         const known_height: ?f64 = if (given_height != null) (if (given.definite) own_height else null) else if (own_height) |h| style_mod.clamp(style, h, style.min_height, style.max_height, height_basis, extra_v) else null;
         // (An anonymous box is ignored by a percentage in it, CSS 2 9.2.1.1: that is of
         // what the box is in.)
         const ignored = box.kind == .anonymous_block;
         const known: Known = .{ .box = index, .height = if (ignored) available.height else known_height, .quirk_height = known_height orelse if (passesQuirkHeight(box)) available.quirk_height else null };
-        const sizes: ?Intrinsic = if (box.replaced == .no and isHeldByContents(style) and (given_width == null or growsWithContents(style))) try widthsAs(ctx, known) else null;
+        const sizes: ?Intrinsic = if (box.replaced == .no and isHeldByContents(style) and (given_width == null or growsWithContents(style)))
+            // (What its contents take where its height is known is what the ratio says.)
+            (if (style.aspect_ratio > 0 and known_height != null) evenly(ratioWidth(style, known_height.?, extra_h, extra_v)) else try widthsAs(ctx, known))
+        else
+            null;
         if (box.replaced != .no) {
             const own = try tree.naturalOf(ctx.reader, index);
             const size = if (given.isNone())
@@ -917,7 +948,7 @@ pub const Midway = struct {
             // through the preferred aspect ratio (the box-sizing box's).
             content_width = ratioWidth(style, known_height.?, extra_h, extra_v);
             if (hasRatioMinimum(style)) {
-                content_width = @max(content_width, (sizes orelse try widthsAs(ctx, known)).min);
+                content_width = @max(content_width, (try widthsAs(ctx, known)).min);
                 box.flags.shrink = true;
             }
             content_width = within(style, content_width, cb_width, extra_h, sizes, fill);
@@ -929,6 +960,7 @@ pub const Midway = struct {
             // (incremental.zig lays it out again).
             box.flags.shrink = width_mode == .shrink or isNamed(style.width);
             content_width = if (box.flags.shrink) ofContents(sizes orelse try widthsAs(ctx, known), fill, if (isNamed(style.width)) style.width.kind else .fit_content) else fill;
+            if (style.width.kind != .stretch) content_width = heldByRatio(style, content_width, true, height_basis, extra_h, extra_v);
             content_width = within(style, content_width, cb_width, extra_h, sizes, fill);
         }
         if (sizes != null) box.flags.shrink = true;
@@ -958,7 +990,8 @@ pub const Midway = struct {
         // The height a percentage of the children resolves against; an auto
         // height with a preferred aspect ratio is the width's through it (CSS
         // Sizing 4), as a minimum the content may exceed (its automatic minimum).
-        const ratio_height = if (replaced_height == null and placed_height == null and given_height == null and style_mod.isAuto(style, style.height, height_basis)) ratioHeight(style, content_width, extra_h, extra_v) else null;
+        // One that is called after its contents (`max-content`) is an automatic one.
+        const ratio_height = if (replaced_height == null and own_height == null) ratioHeight(style, content_width, extra_h, extra_v) else null;
         const specified_height = replaced_height orelse own_height;
         const bfc = establishesBfc(tree, box);
         const shares = !bfc and available.floats != null;
@@ -1115,6 +1148,7 @@ pub const Midway = struct {
         const ends: box_tree.ContentEnd = .{ .all = content_end, .lines = level.lines_end orelse content_end };
         try tree.setContentEnd(ctx.allocator, index, if (box.replaced == .no and content_end > content_height) ends else null);
         box.height = content_height + frame_v;
+        if (style_mod.isScrollContainer(style) and box.replaced == .no and !std.math.isNan(box.baseline)) box.baseline = onItself(box, box.baseline);
         if (box.height > 0 or frame_v > 0) result.collapses_through = false;
         box.flags.placed_floats = level.shares and available.floats.?.count > level.floats_before;
         box.flags.beside_floats = level.shares and level.floats_before > 0;
@@ -1152,7 +1186,8 @@ pub const Midway = struct {
         const box = ctx.tree.get(index);
         const style = box.style;
         var height = level.specified_height orelse contained(box, contents);
-        if (level.ratio_height) |h| height = @max(height, h);
+        // CSS Sizing 4 4.3: its automatic minimum is what its contents take.
+        if (level.ratio_height) |h| height = if (style.min_height.kind == .auto and !style_mod.scrolls(style.overflow_y)) @max(height, h) else h;
         height = style_mod.clamp(style, height, style.min_height, style.max_height, available.height, level.extra_v);
         // Quirks Mode 3.6 and 3.7: the root fills the viewport, the body the
         // root - each at least its normal size.
@@ -1167,6 +1202,13 @@ pub const Midway = struct {
         return if (style_mod.holdsHeight(box.style) and box.replaced == .no) @max(0, box.style.contain_intrinsic_height) else contents;
     }
 };
+
+/// The baseline of scroll container `box`, whose first or last line is at `baseline`: it
+/// is on the box, wherever the line is (Chrome and Firefox; CSS Align 3 9 leaves it
+/// open).
+fn onItself(box: *const Box, baseline: f64) f64 {
+    return @min(@max(0, baseline), box.height);
+}
 
 pub fn numberOrNull(value: f64) ?f64 {
     return if (std.math.isNan(value)) null else value;
@@ -1736,6 +1778,10 @@ pub fn within(style: *const LayoutStyle, width: f64, basis: ?f64, extra: f64, si
 
 pub const Intrinsic = struct { min: f64 = 0, max: f64 = 0 };
 
+fn evenly(width: f64) Intrinsic {
+    return .{ .min = width, .max = width };
+}
+
 /// `intrinsicContent` of the box that is laid out now, of which so much is known.
 fn widthsAs(ctx: *Context, known: Known) Allocator.Error!Intrinsic {
     const before = ctx.known;
@@ -1903,20 +1949,28 @@ noinline fn outerOf(ctx: *const Context, index: Index, sizes: ?*const Intrinsic)
     // (`replaced.contentSize` clamps a replaced one's.)
     var inner = if (sizes) |of| of.* else undefined;
     if (box.replaced == .no) {
+        const extra_v = style_mod.sizingExtra(style, pad, style.border, false);
+        // Where its height is known its contents take what the ratio makes of that.
+        const by_ratio: ?f64 = if (if (style.aspect_ratio > 0) definiteHeight(ctx, index) else null) |height| ratioWidth(style, height, extra, extra_v) else null;
         if (style_mod.contentSize(style, style.width, null, extra)) |w| {
-            inner = .{ .min = w, .max = w };
-        } else if (if (style.aspect_ratio > 0) definiteHeight(ctx, index) else null) |height| {
-            const w = ratioWidth(style, height, extra, style_mod.sizingExtra(style, pad, style.border, false));
-            const width = if (hasRatioMinimum(style)) @max(w, inner.min) else w;
-            inner = .{ .min = width, .max = width };
-        } else switch (style.width.kind) {
-            .min_content => inner.max = inner.min,
-            .max_content => inner.min = inner.max,
-            else => {},
+            inner = evenly(w);
+        } else if (by_ratio) |w| {
+            inner = evenly(if (hasRatioMinimum(style)) @max(w, inner.min) else w);
+        } else {
+            switch (style.width.kind) {
+                .min_content => inner.max = inner.min,
+                .max_content => inner.min = inner.max,
+                else => {},
+            }
+            if (style.aspect_ratio > 0) {
+                const basis = if (style.min_height.has_percent or style.max_height.has_percent) definiteHeight(ctx, box.parent) else null;
+                inner.min = heldByRatio(style, inner.min, true, basis, extra, extra_v);
+                inner.max = heldByRatio(style, inner.max, true, basis, extra, extra_v);
+            }
         }
-        const by: ?Intrinsic = if (isHeldByContents(style)) sizes.?.* else null;
-        inner.min = within(style, inner.min, null, extra, by, 0);
-        inner.max = within(style, inner.max, null, extra, by, std.math.inf(f64));
+        const held: ?Intrinsic = if (isHeldByContents(style)) (if (by_ratio) |w| evenly(w) else sizes.?.*) else null;
+        inner.min = within(style, inner.min, null, extra, held, 0);
+        inner.max = within(style, inner.max, null, extra, held, std.math.inf(f64));
     }
     return .{ .min = inner.min + frame + outer_margins, .max = inner.max + frame + outer_margins };
 }

@@ -483,6 +483,9 @@ pub const Item = struct {
     measured: Measure = .{},
     /// Its container measured it when it was asked how wide it is itself.
     measured_for_widths: bool = false,
+    /// How wide it was when it was laid out for that alone (flex.zig `askAcross`), and
+    /// in what. As old as the measure is.
+    across: Across = .{},
     /// What its container gives it in the layout that it has now, or next
     /// (block.layoutBlockLevel), and what it was given in its last one; how high its
     /// contents were in that.
@@ -501,10 +504,20 @@ pub const Item = struct {
         available_width: f64 = nan,
         available_height: f64 = nan,
         given_width: f64 = nan,
+        by_contents: bool = false,
         /// Its border box, and its contents' height, as if no property said it.
         width: f64 = nan,
         height: f64 = nan,
         contents: f64 = nan,
+    };
+
+    /// How wide an item is that its container has made `height` high.
+    pub const Across = struct {
+        available_width: f64 = nan,
+        available_height: f64 = nan,
+        height: f64 = nan,
+        definite: bool = false,
+        width: f64 = nan,
     };
 
     /// What a container has decided of an item's border box; NaN where the item makes
@@ -515,13 +528,17 @@ pub const Item = struct {
         /// `height` is a definite one: a percentage in the item is of it (CSS Flexbox
         /// 1 9.8), and is as `auto` otherwise.
         definite: bool = false,
+        /// It is asked how high its contents are, and has no height of its own for that,
+        /// whatever its style says (CSS Sizing 3 5.1).
+        by_contents: bool = false,
 
         pub fn isNone(self: *const Given) bool {
             return std.math.isNan(self.width) and std.math.isNan(self.height);
         }
 
         pub fn eql(self: *const Given, other: *const Given) bool {
-            return same(self.width, other.width) and same(self.height, other.height) and (self.definite == other.definite or std.math.isNan(self.height));
+            return same(self.width, other.width) and same(self.height, other.height) and
+                (if (std.math.isNan(self.height)) self.by_contents == other.by_contents else self.definite == other.definite);
         }
     };
 
@@ -759,6 +776,7 @@ pub const Tree = struct {
         if (self.itemOf(index)) |item| {
             item.widths_hold = false;
             item.measure_holds = false;
+            item.across = .{};
         }
     }
 
@@ -769,6 +787,7 @@ pub const Tree = struct {
         while (at != none) : (at = self.get(at).parent) if (self.itemOf(at)) |item| {
             item.widths_hold = false;
             item.measure_holds = false;
+            item.across = .{};
         };
     }
 
