@@ -15,7 +15,7 @@
 
 // v8-version.h: which V8 the rest of this file is of. Two facts that no header has are read of that one alone
 // (young_objects.zig `read_from`).
-CRANE_V8_LAYOUT(v8_version, 0xf00070070002b, (uint64_t{V8_MAJOR_VERSION} << 48) | (uint64_t{V8_MINOR_VERSION} << 32) | (uint64_t{V8_BUILD_NUMBER} << 16) | V8_PATCH_LEVEL)
+CRANE_V8_LAYOUT(v8_version, 0x1000000008d0020, (uint64_t{V8_MAJOR_VERSION} << 48) | (uint64_t{V8_MINOR_VERSION} << 32) | (uint64_t{V8_BUILD_NUMBER} << 16) | V8_PATCH_LEVEL)
 
 // v8-function-callback.h, FunctionCallbackInfo<T>: indexes into values_, eight bytes each.
 CRANE_V8_FRAME(new_target_index, -1, kNewTargetIndex)
@@ -37,7 +37,7 @@ CRANE_V8_LAYOUT(isolate_embedder_data_offset, 0x2b0, internal::Internals::kIsola
 CRANE_V8_LAYOUT(isolate_embedder_data_slots, 4, internal::Internals::kNumIsolateDataSlots)
 CRANE_V8_LAYOUT(isolate_catch_scope_slot, 3, kBindingCatchScopeSlot)
 CRANE_V8_LAYOUT(isolate_cpp_heap_pointer_table_offset, 0x2f8, internal::Internals::kIsolateCppHeapPointerTableOffset + internal::Internals::kExternalEntityTableBasePointerOffset)
-CRANE_V8_LAYOUT(isolate_roots_offset, 0x398, internal::Internals::kIsolateRootsOffset)
+CRANE_V8_LAYOUT(isolate_roots_offset, 0x3a0, internal::Internals::kIsolateRootsOffset)
 
 // v8-internal.h, Internals: the roots the API names.
 CRANE_V8_LAYOUT(undefined_root_index, 0, internal::Internals::kUndefinedValueRootIndex)

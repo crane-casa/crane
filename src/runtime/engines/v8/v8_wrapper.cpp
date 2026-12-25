@@ -2245,12 +2245,7 @@ struct CraneViewInfo {
 /// ArrayBuffer or a growable SharedArrayBuffer (its [[ArrayBufferMaxByteLength]]
 /// is present). Anything else: false.
 static bool craneBufferIsResizable(Local<Value> buffer) {
-    if (buffer->IsArrayBuffer()) return buffer.As<ArrayBuffer>()->IsResizableByUserJavaScript();
-    if (buffer->IsSharedArrayBuffer()) {
-        std::shared_ptr<BackingStore> store = buffer.As<SharedArrayBuffer>()->GetBackingStore();
-        return store && store->IsResizableByUserJavaScript();
-    }
-    return false;
+    return (buffer->IsArrayBuffer() || buffer->IsSharedArrayBuffer()) && buffer.As<ArrayBufferBase>()->IsResizableByUserJavaScript();
 }
 
 static int craneViewKindOf(Local<Value> v) {
@@ -2284,13 +2279,12 @@ bool v8_ArrayBufferView_Describe(Global<Value>* view, CraneViewInfo* out) {
     out->byte_offset = abv->ByteOffset();
     out->byte_length = abv->ByteLength();
     out->length = v->IsTypedArray() ? v.As<TypedArray>()->Length() : abv->ByteLength();
-    Local<Object> buffer_obj = abv->Buffer();
-    out->buffer_shared = buffer_obj->IsSharedArrayBuffer();
-    out->buffer_resizable = craneBufferIsResizable(buffer_obj);
-    if (buffer_obj->IsArrayBuffer()) {
-        Local<ArrayBuffer> ab = buffer_obj.As<ArrayBuffer>();
-        out->buffer_byte_length = ab->ByteLength();
-        out->buffer_detached = ab->WasDetached();
+    Local<ArrayBufferBase> buffer_obj = abv->GetBuffer();
+    out->buffer_shared = buffer_obj->IsShared();
+    out->buffer_resizable = buffer_obj->IsResizableByUserJavaScript();
+    if (!buffer_obj->IsShared()) {
+        out->buffer_byte_length = buffer_obj->ByteLength();
+        out->buffer_detached = buffer_obj->WasDetached();
     } else {
         out->buffer_byte_length = abv->ByteLength();
         out->buffer_detached = false;
@@ -2305,7 +2299,7 @@ Global<Value>* v8_ArrayBufferView_Buffer(Global<Value>* view) {
     HandleScope handle_scope(isolate);
     Local<Value> v = view->Get(isolate);
     if (!v->IsArrayBufferView()) return nullptr;
-    Local<Object> buffer = v.As<ArrayBufferView>()->Buffer();
+    Local<ArrayBufferBase> buffer = v.As<ArrayBufferView>()->GetBuffer();
     return trackHandle(new Global<Value>(isolate, buffer));
 }
 
@@ -2470,7 +2464,7 @@ static void countReactionPooled(Isolate* isolate);
 static void zigReactionTrampoline(const FunctionCallbackInfo<Value>& info) {
     Isolate* isolate = info.GetIsolate();
     HandleScope scope(isolate);
-    Local<Value> data_value = info.DataV2().As<Value>();
+    Local<Value> data_value = info.Data().As<Value>();
     if (!data_value->IsObject()) return;
     Local<Object> holder = data_value.As<Object>();
     if (holder->InternalFieldCount() != kReactionFieldCount) return;
@@ -6370,13 +6364,16 @@ struct IsolateData {
     uint16_t continuation_slot = 0;
     Global<FunctionTemplate> continuation_template;
     /// Where a realm of this isolate keeps the prepared object of the
-    /// interface whose registration index is the position here: the context's
-    /// embedder-data slot, 0 for an interface no realm has wrapped an object
+    /// interface whose registration index is the position here: its slot
+    /// (`preparedIn`), 0 for an interface no realm has wrapped an object
     /// of yet (preparedObject; node650, GitHub #650). Slots are given out in
-    /// the order the interfaces are first wrapped, so a context's array is as
-    /// long as the interfaces this isolate wraps, not as those it registers.
+    /// the order the interfaces are first wrapped, so a context has room for
+    /// the interfaces this isolate wraps, not for those it registers.
     /// The isolate's thread only.
     std::vector<uint16_t> prepared_slots;
+    /// The template of the objects that a realm keeps those in (`prepareIn`).
+    /// Reset by v8_Isolate_Dispose while the isolate lives.
+    Global<FunctionTemplate> prepared_rooms;
     /// The getter of `length`, by the template of the interface whose attribute
     /// it is: what the interface's heirs give their prototype template too
     /// (v8_FunctionTemplate_TakeLength). One for each interface that has one
@@ -11984,6 +11981,7 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             record->dictionary_shapes = {};
             record->iterator_result.Reset();
             record->continuation_template.Reset();
+            record->prepared_rooms.Reset();
             for (PropertyKey& kept : record->property_keys) kept.key.Reset();
             endScriptTraces(record);
         }
@@ -12724,6 +12722,12 @@ size_t v8_Isolate_GetGlobalHandleCapacityBytes(Isolate* isolate) {
 /// had the async iterator prototype for its handler (no trap at all, and
 /// Object.prototype's properties for traps). 0 is V8's own
 /// (Context::kDebugIdIndex).
+///
+/// HOW MANY THERE ARE is fixed when V8 is built: since 16.0 they stand in the
+/// context itself (16.0.141.32 src/objects/contexts.h) and no longer in an array
+/// that grows with the highest that is set. scripts/build-v8.sh asks for as many
+/// as this list has (v8_embedder_data_array_size; V8's own number is 5), and what
+/// can be any number is one object in one slot (`preparedIn`).
 enum CraneContextSlot : int {
     /// The context's Crane id (CraneContextIdOf), an aligned pointer.
     kCraneContextIdIndex = 1,
@@ -12751,16 +12755,18 @@ enum CraneContextSlot : int {
     kArrayPrototypeIndex,
     /// %Error% of the context's realm (v8_Realm_InstallErrorStack).
     kErrorIndex,
-    /// The first of the realm's prepared objects, one slot an interface to the
-    /// array's end (v8_FunctionTemplate_NewWrapper): THE LAST USER, whose
-    /// slots grow. Any other goes above it.
+    /// The realm's prepared objects, in an object of the adapter's
+    /// (`preparedIn`; v8_FunctionTemplate_NewWrapper).
     kPreparedObjectsIndex,
+    kCraneContextSlots,
 };
 static_assert(kCrossOriginFunctionsIndex == 2 && kAsyncIteratorPrototypeIndex == 3 &&
                   kRealmEntryIndex == 4 && kEndedOriginIndex == 5 && kWasmPreparationIndex == 6 &&
                   kWasmIntrinsicsIndex == 7 && kEngineConsoleIndex == 8 && kUint8ArrayIndex == 9 &&
                   kArrayPrototypeIndex == 10 && kErrorIndex == 11 && kPreparedObjectsIndex == 12,
-              "a context's embedder-data slots are 1..11, one user each, and the prepared objects from 12");
+              "a context's embedder-data slots are 1..12, one user each");
+static_assert(kCraneContextSlots == V8_EMBEDDER_DATA_ARRAY_SIZE,
+              "V8 is built with another number of slots: v8_embedder_data_array_size in scripts/build-v8.sh");
 
 /// The value `context` keeps in `slot`, undefined before one is set.
 ///
@@ -12800,7 +12806,7 @@ static void* CraneContextIdOf(Local<Context> ctx) {
     // Shifted so the value is an aligned pointer, as the embedder-data API
     // requires; never zero.
     void* id = reinterpret_cast<void*>(g_next_context_id.fetch_add(1, std::memory_order_relaxed) << 3);
-    ctx->SetAlignedPointerInEmbedderData(kCraneContextIdIndex, id, kCraneEmbedderDataTag);
+    ctx->SetAlignedPointerInEmbedderDataV2(kCraneContextIdIndex, id, kCraneEmbedderDataTag);
     return id;
 }
 
@@ -12823,7 +12829,7 @@ static void keepUint8Array(Isolate* isolate, Local<Context> context) {
     if (!found->IsFunction() || found->IsProxy()) return;
     Local<Function> constructor = found.As<Function>();
     if (constructor->ScriptId() != UnboundScript::kNoScriptId || !constructor->GetBoundFunction()->IsUndefined()) return;
-    context->SetEmbedderDataV2(kUint8ArrayIndex, constructor);
+    context->SetEmbedderDataV3(kUint8ArrayIndex, constructor);
 }
 
 /// Keep %Array.prototype% of `context`'s realm in its slot, for the question
@@ -12831,7 +12837,7 @@ static void keepUint8Array(Isolate* isolate, Local<Context> context) {
 /// prototype of the Arrays that the realm makes, which no script can replace.
 static void keepArrayPrototype(Isolate* isolate, Local<Context> context) {
     Context::Scope scope(context);
-    context->SetEmbedderDataV2(kArrayPrototypeIndex, Array::New(isolate)->GetPrototype());
+    context->SetEmbedderDataV3(kArrayPrototypeIndex, Array::New(isolate)->GetPrototype());
 }
 
 /// It; of a context that no realm was registered for, which keeps none, too:
@@ -12852,7 +12858,7 @@ void v8_Context_SetRealmEntry(Global<Context>* context_handle, void* entry) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     Local<Context> context = context_handle->Get(isolate);
-    context->SetAlignedPointerInEmbedderData(kRealmEntryIndex, entry, kCraneEmbedderDataTag);
+    context->SetAlignedPointerInEmbedderDataV2(kRealmEntryIndex, entry, kCraneEmbedderDataTag);
     keepUint8Array(isolate, context);
     keepArrayPrototype(isolate, context);
     forgetLastCall(isolate);
@@ -13139,7 +13145,7 @@ void v8_Context_KeepEndedOrigin(Global<Context>* context_handle, const uint8_t* 
         if (!String::NewFromOneByte(isolate, origin, NewStringType::kNormal, static_cast<int>(len)).ToLocal(&bytes)) return;
         kept = bytes;
     }
-    context_handle->Get(isolate)->SetEmbedderDataV2(kEndedOriginIndex, kept);
+    context_handle->Get(isolate)->SetEmbedderDataV3(kEndedOriginIndex, kept);
 }
 
 void v8_Isolate_ThrowException(Isolate* isolate, Global<Value>* exception) {
@@ -13564,7 +13570,7 @@ Global<Value>* v8_Context_AsyncIteratorPrototype(Isolate* isolate, Global<Contex
     // An own data property of an object script has never seen.
     Local<Value> intrinsic;
     if (!instance->Get(realm, name).ToLocal(&intrinsic) || !intrinsic->IsObject()) return nullptr;
-    realm->SetEmbedderDataV2(kAsyncIteratorPrototypeIndex, intrinsic);
+    realm->SetEmbedderDataV3(kAsyncIteratorPrototypeIndex, intrinsic);
     return new Global<Value>(isolate, intrinsic);
 }
 
@@ -14976,8 +14982,8 @@ const uint8_t* v8_FunctionCallbackInfo_ArgumentBytes(const FunctionCallbackInfo<
     if (!value->IsArrayBufferView()) return nullptr;
     Local<ArrayBufferView> view = value.As<ArrayBufferView>();
     if (view->HasBuffer()) {
-        Local<ArrayBuffer> buffer = view->Buffer();
-        if (buffer->IsSharedArrayBuffer() || buffer->IsResizableByUserJavaScript()) return nullptr;
+        Local<ArrayBufferBase> buffer = view->GetBuffer();
+        if (buffer->IsShared() || buffer->IsResizableByUserJavaScript()) return nullptr;
     } else if (view->ByteLength() > most) {
         return nullptr;
     }
@@ -15114,8 +15120,8 @@ bool v8_FunctionCallbackInfo_SetReturnUtf8Into(const FunctionCallbackInfo<Value>
     if (!value->IsString() || !into->IsUint8Array()) return false;
     Local<Uint8Array> array = into.As<Uint8Array>();
     // An array whose bytes are on V8's heap has them in a buffer from here on, as after any reading of `buffer`.
-    Local<ArrayBuffer> buffer = array->Buffer();
-    if (buffer->IsSharedArrayBuffer() || buffer->IsResizableByUserJavaScript()) return false;
+    Local<ArrayBufferBase> buffer = array->GetBuffer();
+    if (buffer->IsShared() || buffer->IsResizableByUserJavaScript()) return false;
     Local<String> text = value.As<String>();
     const size_t characters = static_cast<size_t>(text->Length());
     // 0 for one whose buffer was taken away.
@@ -16133,7 +16139,7 @@ struct TextRoom {
         } else {
             Local<String> text = Local<Value>::New(isolate, lookAt(&value)).As<String>();
             if (!text->IsOneByte()) return false;
-            text->WriteOneByteV2(isolate, 0, count, reinterpret_cast<uint8_t*>(to));
+            text->WriteOneByte(isolate, 0, count, reinterpret_cast<uint8_t*>(to));
         }
         uint8_t seen = 0;
         for (uint32_t i = 0; i < count; i++) seen |= static_cast<uint8_t>(to[i]);
@@ -18357,27 +18363,66 @@ void v8_FunctionTemplate_ReadOnlyPrototype(Global<FunctionTemplate>* tpl) {
     local_tpl->ReadOnlyPrototype();
 }
 
-/// The next of the slots a context keeps its prepared objects in.
+/// WHERE A REALM KEEPS ITS PREPARED OBJECTS: in the internal fields of an object
+/// of the adapter's, a ROOM, which the context has in one of its slots
+/// (kPreparedObjectsIndex). It has so many, and in its last field the next room,
+/// once the realm has more to keep. Most pages need one: the slots are given out
+/// in the order in which this isolate first makes something.
+static constexpr int kPreparedRoom = 31;
+
+/// The next of the slots a realm keeps its prepared objects in, from 1.
 static uint16_t newPreparedSlot(IsolateData* record) {
-    return static_cast<uint16_t>(kPreparedObjectsIndex + record->prepared_slots_given++);
+    return ++record->prepared_slots_given;
 }
 
 /// What `ctx` has prepared in `slot`; empty for nothing, and for slot 0, which
 /// is no prepared object's.
 static Local<Object> preparedIn(Local<Context> ctx, uint16_t slot) {
-    if (slot == 0 || ctx->GetNumberOfEmbedderDataFields() <= slot) return Local<Object>();
-    Local<Value> kept = ctx->GetEmbedderDataV2(slot).As<Value>();
-    return kept->IsObject() ? kept.As<Object>() : Local<Object>();
+    if (slot == 0) return Local<Object>();
+    Local<Value> room = ctx->GetEmbedderDataV2(kPreparedObjectsIndex).As<Value>();
+    int at = slot - 1;
+    for (; at >= kPreparedRoom && !room->IsUndefined(); at -= kPreparedRoom) room = room.As<Object>()->GetInternalField(kPreparedRoom).As<Value>();
+    if (room->IsUndefined()) return Local<Object>();
+    Local<Value> kept = room.As<Object>()->GetInternalField(at).As<Value>();
+    return kept->IsUndefined() ? Local<Object>() : kept.As<Object>();
 }
 
+/// Keep `made` in `slot` of `ctx`. Where V8 cannot make a room for it, it is kept
+/// nowhere, and the next that is asked for is made again.
 static void prepareIn(Isolate* isolate, IsolateData* record, Local<Context> ctx, uint16_t slot, Local<Object> made) {
-    // V8 grows the array to exactly the slot asked for, a new array each time:
-    // room for eight interfaces at a time.
-    if (ctx->GetNumberOfEmbedderDataFields() <= slot) {
-        ctx->SetEmbedderDataV2(kPreparedObjectsIndex + ((slot - kPreparedObjectsIndex) | 7), Undefined(isolate));
+    if (record->prepared_rooms.IsEmpty()) {
+        Local<FunctionTemplate> rooms = FunctionTemplate::New(isolate);
+        rooms->InstanceTemplate()->SetInternalFieldCount(kPreparedRoom + 1);
+        record->prepared_rooms.Reset(isolate, rooms);
     }
-    ctx->SetEmbedderDataV2(slot, made);
+    Local<Object> room;
+    for (int at = slot - 1;; at -= kPreparedRoom) {
+        Local<Value> next = (room.IsEmpty() ? ctx->GetEmbedderDataV2(kPreparedObjectsIndex) : room->GetInternalField(kPreparedRoom)).As<Value>();
+        if (next->IsUndefined()) {
+            Local<Object> built;
+            if (!record->prepared_rooms.Get(isolate)->InstanceTemplate()->NewInstance(ctx).ToLocal(&built)) return;
+            if (room.IsEmpty()) {
+                ctx->SetEmbedderDataV3(kPreparedObjectsIndex, built);
+            } else {
+                room->SetInternalField(kPreparedRoom, built);
+            }
+            next = built;
+        }
+        room = next.As<Object>();
+        if (at < kPreparedRoom) {
+            room->SetInternalField(at, made);
+            break;
+        }
+    }
     record->prepared_objects_made++;
+}
+
+/// Whether `object` is one of those rooms, which no script is given.
+/// (Asked inside V8's heap walk too: it allocates nothing on V8's heap.)
+static bool isPreparedRoom(Isolate* isolate, IsolateData* record, Local<Object> object) {
+    if (record->prepared_rooms.IsEmpty()) return false;
+    HandleScope scope(isolate);
+    return record->prepared_rooms.Get(isolate)->HasInstance(object);
 }
 
 /// A new wrapper object for an instance of the interface whose constructor
@@ -18464,7 +18509,8 @@ static void prepareIn(Isolate* isolate, IsolateData* record, Local<Context> ctx,
 ///   `prototype` is not writable, and the prototype's own prototype and
 ///   properties are read through the map's prototype when they are used.
 /// - What it costs a realm that makes one object of an interface: that
-///   object once more (16 bytes for most, plus the slot's 8) and one copy.
+///   object once more (16 bytes for most, plus the slot's 8) and one copy; and
+///   the first that a realm makes at all the room for thirty more, 272 bytes.
 /// - A realm in the snapshot generator keeps none: a snapshot carries no
 ///   embedder data of ours.
 ///
@@ -18558,13 +18604,10 @@ Global<Object>* v8_Context_PreparedObject(Global<Context>* context, uint16_t int
     Isolate* isolate = Isolate::GetCurrent();
     IsolateData* record = g_snapshot_mode ? nullptr : isolateData(isolate);
     if (!record || interface_index >= record->prepared_slots.size()) return nullptr;
-    const uint16_t slot = record->prepared_slots[interface_index];
     HandleScope handle_scope(isolate);
-    Local<Context> ctx = context->Get(isolate);
-    if (slot == 0 || ctx->GetNumberOfEmbedderDataFields() <= slot) return nullptr;
-    Local<Value> kept = ctx->GetEmbedderDataV2(slot).As<Value>();
-    if (!kept->IsObject()) return nullptr;
-    Global<Object>* handle = trackHandle(new Global<Object>(isolate, kept.As<Object>()));
+    Local<Object> kept = preparedIn(context->Get(isolate), record->prepared_slots[interface_index]);
+    if (kept.IsEmpty()) return nullptr;
+    Global<Object>* handle = trackHandle(new Global<Object>(isolate, kept));
     handle->SetWeak();
     return handle;
 }
@@ -19586,7 +19629,7 @@ bool v8_FunctionCallbackInfo_IsConstructCall(const FunctionCallbackInfo<Value>* 
 /// attributes keep each accessor's index there).
 uint32_t v8_FunctionCallbackInfo_DataUint32(const FunctionCallbackInfo<Value>* info) {
     using I = v8::internal::Internals;
-    Local<Data> data = info->DataV2();
+    Local<Data> data = info->Data();
     if (data.IsEmpty()) return UINT32_MAX;
     // A small integer is the word itself: each read or write of a style
     // property asks for one (GitHub #766).
@@ -19602,7 +19645,7 @@ uint32_t v8_FunctionCallbackInfo_DataUint32(const FunctionCallbackInfo<Value>* i
 Global<Value>* v8_FunctionCallbackInfo_Data(const FunctionCallbackInfo<Value>* info) {
     Isolate* isolate = info->GetIsolate();
     HandleScope handle_scope(isolate);
-    Local<Value> data = info->DataV2().As<Value>();
+    Local<Value> data = info->Data().As<Value>();
     return trackHandle(new Global<Value>(isolate, data));
 }
 
@@ -19934,9 +19977,9 @@ void v8_ObjectTemplate_SetCallAsFunctionHandler(
 // Callback types for accessors (using Name instead of String for modern V8 API)
 typedef void (*AccessorNameGetterCallback)(Local<Name> property, const PropertyCallbackInfo<Value>& info);
 // V8 >= 14's native data property setter takes the info a setter gets,
-// PropertyCallbackInfo<Boolean> (v8::AccessorNameSetterCallbackV2); the <void>
+// PropertyCallbackInfo<Boolean> (v8::AccessorNameSetterCallback); the <void>
 // one is deprecated. Named for this file so it is not v8's own typedef's twin.
-using CraneAccessorNameSetterCallback = AccessorNameSetterCallbackV2;
+using CraneAccessorNameSetterCallback = AccessorNameSetterCallback;
 
 // ObjectTemplate - set accessor (getter/setter) using SetNativeDataProperty
 void v8_ObjectTemplate_SetAccessor(
@@ -20127,7 +20170,7 @@ size_t v8_Intercepted_Size() {
 void v8_ObjectTemplate_SetNamedPropertyHandler(
     Global<ObjectTemplate>* tpl,
     NamedPropertyGetterCallback getter,
-    NamedPropertySetterCallbackV2 setter,
+    NamedPropertySetterCallback setter,
     NamedPropertyQueryCallback query,
     NamedPropertyDeleterCallback deleter,
     NamedPropertyEnumeratorCallback enumerator,
@@ -20162,7 +20205,7 @@ typedef Intercepted (*InterceptedNamedDescriptorCallback)(Local<Name> property, 
 void v8_ObjectTemplate_SetNamedPropertyHandlerFull(
     Global<ObjectTemplate>* tpl,
     NamedPropertyGetterCallback getter,
-    NamedPropertySetterCallbackV2 setter,
+    NamedPropertySetterCallback setter,
     InterceptedNamedQueryCallback query,
     NamedPropertyDeleterCallback deleter,
     NamedPropertyEnumeratorCallback enumerator,
@@ -20197,7 +20240,7 @@ typedef Intercepted (*InterceptedNamedDefinerCallback)(
 void v8_ObjectTemplate_SetNamedPropertyHandlerWithDefiner(
     Global<ObjectTemplate>* tpl,
     NamedPropertyGetterCallback getter,
-    NamedPropertySetterCallbackV2 setter,
+    NamedPropertySetterCallback setter,
     InterceptedNamedQueryCallback query,
     NamedPropertyDeleterCallback deleter,
     NamedPropertyEnumeratorCallback enumerator,
@@ -21310,7 +21353,7 @@ bool v8_Object_SetLazyDataPropertyIndexed(
 // A lazy data property's data as the int32 it was given; `fallback` when it
 // is not one. No handle: the getter runs on every first read of a construct.
 int32_t v8_PropertyCallbackInfo_DataInt32(const PropertyCallbackInfo<Value>* info, int32_t fallback) {
-    Local<Value> data = info->Data();
+    Local<Value> data = info->Data().As<Value>();
     if (data.IsEmpty() || !data->IsInt32()) return fallback;
     return data.As<Int32>()->Value();
 }
@@ -22126,7 +22169,7 @@ Global<Function>* v8_PromiseResolver_CreateResolveHandler(
         HandleScope scope(isolate);
         
         // Extract resolver from data
-        Local<External> external = Local<External>::Cast(info.DataV2().As<Value>());
+        Local<External> external = Local<External>::Cast(info.Data().As<Value>());
         auto* resolver = static_cast<Global<Promise::Resolver>*>(external->Value(kCraneExternalTag));
         
         // Get value argument (or undefined if no args)
@@ -22175,7 +22218,7 @@ Global<Function>* v8_PromiseResolver_CreateRejectHandler(
         HandleScope scope(isolate);
         
         // Extract resolver from data
-        Local<External> external = Local<External>::Cast(info.DataV2().As<Value>());
+        Local<External> external = Local<External>::Cast(info.Data().As<Value>());
         auto* resolver = static_cast<Global<Promise::Resolver>*>(external->Value(kCraneExternalTag));
         
         // Get reason argument (or undefined if no args)
@@ -22260,7 +22303,7 @@ Global<Function>* v8_CreateZigFulfillHandler(
         HandleScope scope(isolate);
         
         // Extract callback data
-        Local<External> external = Local<External>::Cast(info.DataV2().As<Value>());
+        Local<External> external = Local<External>::Cast(info.Data().As<Value>());
         auto* data = static_cast<ZigPromiseCallbackData*>(external->Value(kCraneExternalTag));
         
         if (data && data->fulfill_callback) {
@@ -22331,7 +22374,7 @@ Global<Function>* v8_CreateZigRejectHandler(
         HandleScope scope(isolate);
         
         // Extract callback data
-        Local<External> external = Local<External>::Cast(info.DataV2().As<Value>());
+        Local<External> external = Local<External>::Cast(info.Data().As<Value>());
         auto* data = static_cast<ZigPromiseCallbackData*>(external->Value(kCraneExternalTag));
         
         if (data && data->reject_callback) {
@@ -22579,26 +22622,6 @@ bool v8_Value_IsDataView(Global<Value>* value) {
     HandleScope handle_scope(isolate);
     Local<Value> val = value->Get(isolate);
     return val->IsDataView();
-}
-
-/// Get the ArrayBuffer from a TypedArray
-///
-/// Returns the underlying ArrayBuffer that the TypedArray is viewing.
-/// Caller must call v8_ArrayBuffer_Dispose when done.
-Global<ArrayBuffer>* v8_TypedArray_Buffer(Global<Value>* typed_array) {
-    if (!typed_array) return nullptr;
-    
-    Isolate* isolate = Isolate::GetCurrent();
-    HandleScope handle_scope(isolate);
-    Local<Value> val = typed_array->Get(isolate);
-    
-    if (!val->IsTypedArray()) {
-        return nullptr;
-    }
-    
-    Local<TypedArray> ta = val.As<TypedArray>();
-    Local<ArrayBuffer> buffer = ta->Buffer();
-    return trackHandle(new Global<ArrayBuffer>(isolate, buffer));
 }
 
 /// Get TypedArray byte length
@@ -23021,7 +23044,7 @@ static void AsyncIteratorNextCallback(const FunctionCallbackInfo<Value>& info) {
     HandleScope handle_scope(isolate);
     
     // Extract iterator data from function's data (passed via External)
-    Local<Value> data_value = info.DataV2().As<Value>();
+    Local<Value> data_value = info.Data().As<Value>();
     if (!data_value->IsExternal()) {
         isolate->ThrowException(Exception::TypeError(
             String::NewFromUtf8Literal(isolate, "Invalid async iterator callback data")
@@ -23072,7 +23095,7 @@ static void AsyncIteratorReturnCallback(const FunctionCallbackInfo<Value>& info)
     HandleScope handle_scope(isolate);
     
     // Extract iterator data from function's data (passed via External)
-    Local<Value> data_value = info.DataV2().As<Value>();
+    Local<Value> data_value = info.Data().As<Value>();
     if (!data_value->IsExternal()) {
         isolate->ThrowException(Exception::TypeError(
             String::NewFromUtf8Literal(isolate, "Invalid async iterator callback data")
@@ -28145,7 +28168,7 @@ int v8_Module_EvaluateForProtocol(Global<Context>* context, Global<Module>* modu
 static void ProtocolDynamicImportFulfilled(const FunctionCallbackInfo<Value>& info) {
     Isolate* isolate = info.GetIsolate();
     Local<Context> context = isolate->GetCurrentContext();
-    Local<Array> data = info.DataV2().As<Value>().As<Array>();
+    Local<Array> data = info.Data().As<Value>().As<Array>();
     Local<Value> resolver, ns;
     if (!data->Get(context, 0).ToLocal(&resolver) || !data->Get(context, 1).ToLocal(&ns)) return;
     (void)resolver.As<Promise::Resolver>()->Resolve(context, ns);
@@ -28154,7 +28177,7 @@ static void ProtocolDynamicImportFulfilled(const FunctionCallbackInfo<Value>& in
 static void ProtocolDynamicImportRejected(const FunctionCallbackInfo<Value>& info) {
     Isolate* isolate = info.GetIsolate();
     Local<Context> context = isolate->GetCurrentContext();
-    Local<Array> data = info.DataV2().As<Value>().As<Array>();
+    Local<Array> data = info.Data().As<Value>().As<Array>();
     Local<Value> resolver;
     if (!data->Get(context, 0).ToLocal(&resolver)) return;
     (void)resolver.As<Promise::Resolver>()->Reject(context, info[0]);
@@ -28326,7 +28349,7 @@ static void ProtocolImportMetaResolve(const FunctionCallbackInfo<Value>& info) {
     if (!argument->ToString(context).ToLocal(&specifier)) return;
     // Step 4.2: resolve a module specifier given moduleScript and specifier.
     auto dispatch = g_protocol_import_meta_resolve.load(std::memory_order_acquire);
-    String::Utf8Value base_utf8(isolate, info.DataV2().As<Value>());
+    String::Utf8Value base_utf8(isolate, info.Data().As<Value>());
     String::Utf8Value specifier_utf8(isolate, specifier);
     Global<Context> realm(isolate, context);
     size_t len = 0;
@@ -28433,15 +28456,9 @@ bool v8_ArrayBufferView_WriteBytes(Global<Value>* view, const uint8_t* bytes, si
     Local<ArrayBufferView> abv = v.As<ArrayBufferView>();
     size_t view_length = abv->ByteLength();
     if (starting_offset > view_length || length > view_length - starting_offset) return false;
-    Local<Object> buffer = abv->Buffer();
-    void* data = nullptr;
-    if (buffer->IsSharedArrayBuffer()) {
-        data = buffer.As<SharedArrayBuffer>()->Data();
-    } else if (buffer->IsArrayBuffer()) {
-        Local<ArrayBuffer> ab = buffer.As<ArrayBuffer>();
-        if (ab->WasDetached()) return false;
-        data = ab->Data();
-    }
+    Local<ArrayBufferBase> buffer = abv->GetBuffer();
+    if (buffer->WasDetached()) return false;
+    void* data = buffer->Data();
     if (length == 0) return true;
     if (!data || !bytes) return false;
     memcpy(static_cast<uint8_t*>(data) + abv->ByteOffset() + starting_offset, bytes, length);
@@ -30502,14 +30519,13 @@ bool v8_BufferSource_UnsharedBytes(Global<Value>* value, void** data, size_t* by
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     Local<Value> v = value->Get(isolate);
-    Local<ArrayBuffer> ab;
+    Local<ArrayBufferBase> ab;
     size_t offset = 0;
     size_t length = 0;
     if (v->IsArrayBufferView()) {
         Local<ArrayBufferView> view = v.As<ArrayBufferView>();
-        Local<Object> buffer = view->Buffer();
-        if (!buffer->IsArrayBuffer()) return false;
-        ab = buffer.As<ArrayBuffer>();
+        ab = view->GetBuffer();
+        if (ab->IsShared()) return false;
         offset = view->ByteOffset();
         length = view->ByteLength();
     } else if (v->IsArrayBuffer()) {
@@ -30537,30 +30553,18 @@ bool v8_AllowSharedBufferSource_Bytes(Global<Value>* value, void** data, size_t*
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     Local<Value> v = value->Get(isolate);
-    if (v->IsArrayBuffer()) {
-        Local<ArrayBuffer> ab = v.As<ArrayBuffer>();
-        if (ab->WasDetached()) return true;
-        *data = ab->Data();
-        *byte_length = ab->ByteLength();
-        return true;
-    }
-    if (v->IsSharedArrayBuffer()) {
-        Local<SharedArrayBuffer> sab = v.As<SharedArrayBuffer>();
-        *data = sab->Data();
-        *byte_length = sab->ByteLength();
+    if (v->IsArrayBuffer() || v->IsSharedArrayBuffer()) {
+        Local<ArrayBufferBase> buffer = v.As<ArrayBufferBase>();
+        if (buffer->WasDetached()) return true;
+        *data = buffer->Data();
+        *byte_length = buffer->ByteLength();
         return true;
     }
     if (v->IsArrayBufferView()) {
         Local<ArrayBufferView> view = v.As<ArrayBufferView>();
-        Local<Object> buffer = view->Buffer();
-        void* base = nullptr;
-        if (buffer->IsSharedArrayBuffer()) {
-            base = buffer.As<SharedArrayBuffer>()->Data();
-        } else if (buffer->IsArrayBuffer()) {
-            Local<ArrayBuffer> ab = buffer.As<ArrayBuffer>();
-            if (ab->WasDetached()) return true;
-            base = ab->Data();
-        }
+        Local<ArrayBufferBase> buffer = view->GetBuffer();
+        if (buffer->WasDetached()) return true;
+        void* base = buffer->Data();
         size_t length = view->ByteLength();
         if (!base || length == 0) return true;
         *data = static_cast<uint8_t*>(base) + view->ByteOffset();
@@ -30775,7 +30779,7 @@ static bool wasmCaptureExceptionStack(Local<Context> context, Local<Object> exce
 static void WasmExceptionStackGet(const FunctionCallbackInfo<Value>& info) {
     Isolate* isolate = info.GetIsolate();
     Local<Context> context = isolate->GetCurrentContext();
-    Local<Array> brand = info.DataV2().As<Value>().As<Array>();
+    Local<Array> brand = info.Data().As<Value>().As<Array>();
     Local<Value> is_exception, tag, ignored, stack;
     if (!brand->Get(context, 0).ToLocal(&is_exception) || !brand->Get(context, 1).ToLocal(&tag)) return;
     // The captured native is() performs the real internal-slot brand check.
@@ -30928,7 +30932,7 @@ static void WasmConstructorConstruct(const FunctionCallbackInfo<Value>& info) {
     Local<Function> original = info[0].As<Function>();
     Local<Array> arguments = info[1].As<Array>();
     Local<Object> new_target = info[2].As<Object>();
-    const uint32_t index = info.DataV2().As<Value>().As<Uint32>()->Value();
+    const uint32_t index = info.Data().As<Value>().As<Uint32>()->Value();
 
     std::vector<Local<Value>> args;
     args.reserve(arguments->Length());
@@ -30985,7 +30989,7 @@ static void WasmGlobalValueSet(const FunctionCallbackInfo<Value>& info) {
     Isolate* isolate = info.GetIsolate();
     Local<Value> argument = info[0];
     Local<Value> result;
-    if (!info.DataV2().As<Value>().As<Function>()->Call(isolate->GetCurrentContext(), info.This(), 1, &argument).ToLocal(&result)) return;
+    if (!info.Data().As<Value>().As<Function>()->Call(isolate->GetCurrentContext(), info.This(), 1, &argument).ToLocal(&result)) return;
     info.GetReturnValue().Set(result);
 }
 
@@ -31079,7 +31083,7 @@ static bool initializeWasmAdapters(Local<Context> context, Local<Array> preparat
         Integer::New(isolate, fast_script->GetUnboundScript()->ScriptId()), replacements[0], replacements[2]};
     Local<Array> intrinsics = Array::New(isolate, intrinsic_values, 12);
     if (!intrinsics->SetIntegrityLevel(context, IntegrityLevel::kFrozen).FromMaybe(false)) return false;
-    context->SetEmbedderDataV2(kWasmIntrinsicsIndex, intrinsics);
+    context->SetEmbedderDataV3(kWasmIntrinsicsIndex, intrinsics);
     for (uint32_t i = 0; i < kAdapted; ++i) {
         // A received Module/Memory can expose its prototype before namespace
         // access. Leave its lazy constructor alone: its getter returns the
@@ -31145,13 +31149,13 @@ static bool ensureWasmAdapters(Local<Context> context) {
     // check. Do not recreate a deleted or overwritten public namespace.
     if (!preparation->IsArray()) return true;
     if (!initializeWasmAdapters(context, preparation.As<Array>())) return false;
-    context->SetEmbedderDataV2(kWasmPreparationIndex, Undefined(isolate));
+    context->SetEmbedderDataV3(kWasmPreparationIndex, Undefined(isolate));
     return true;
 }
 
 static void WasmNamespaceGet(Local<Name>, const PropertyCallbackInfo<Value>& info) {
     Isolate* isolate = info.GetIsolate();
-    Local<Array> preparation = info.DataV2().As<Value>().As<Array>();
+    Local<Array> preparation = info.Data().As<Value>().As<Array>();
     Local<Context> context;
     // A different realm (or an inheriting receiver) may perform the first
     // read. All adapters and intrinsics must belong to the namespace's realm.
@@ -31164,7 +31168,7 @@ static void WasmNamespaceGet(Local<Name>, const PropertyCallbackInfo<Value>& inf
 
 static void WasmPrototypeConstructorGet(const PropertyCallbackInfo<Value>& info, uint32_t intrinsic_index) {
     Isolate* isolate = info.GetIsolate();
-    Local<Array> preparation = info.DataV2().As<Value>().As<Array>();
+    Local<Array> preparation = info.Data().As<Value>().As<Array>();
     Local<Context> context;
     if (!preparation->GetCreationContext(isolate).ToLocal(&context)) return;
     Context::Scope context_scope(context);
@@ -31235,7 +31239,7 @@ void v8_WebAssembly_InstallAddressDescriptors(Isolate* isolate, Global<Context>*
         !get(array_prototype, "slice", &values[kWasmSlice])) return;
     Local<Array> preparation = Array::New(isolate, values, kWasmPreparationSize);
     if (!preparation->SetIntegrityLevel(context, IntegrityLevel::kFrozen).FromMaybe(false)) return;
-    context->SetEmbedderDataV2(kWasmPreparationIndex, preparation);
+    context->SetEmbedderDataV3(kWasmPreparationIndex, preparation);
     // A native Module or shared Memory can arrive by structured clone before
     // this realm reads WebAssembly (V8 13.1.203 value-serializer.cc:654-658).
     // These are the only cloneable native Wasm object types. Their constructor
@@ -31820,7 +31824,7 @@ extern "C" void v8_Realm_InstallErrorStack(Isolate* isolate, Global<Context>* co
     if (!global->Get(context, String::NewFromUtf8Literal(isolate, "Error", NewStringType::kInternalized)).ToLocal(&error) || !error->IsObject() ||
         !error.As<Object>()->Get(context, String::NewFromUtf8Literal(isolate, "prototype", NewStringType::kInternalized)).ToLocal(&prototype) || !prototype->IsObject() ||
         !memberFunction(isolate, context, &kGet, &name).ToLocal(&get) || !memberFunction(isolate, context, &kSet, &name).ToLocal(&set)) return;
-    context->SetEmbedderDataV2(kErrorIndex, error);
+    context->SetEmbedderDataV3(kErrorIndex, error);
     prototype.As<Object>()->SetAccessorProperty(name, get, set, DontEnum);
 }
 // ---- end WHERE A SCRIPT MADE AN EXCEPTION ----
@@ -32446,7 +32450,7 @@ MaybeLocal<Function> CrossOriginFunction(
     }
     if (map.IsEmpty()) {
         map = Map::New(isolate);
-        current->SetEmbedderDataV2(kCrossOriginFunctionsIndex, map);
+        current->SetEmbedderDataV3(kCrossOriginFunctionsIndex, map);
     }
     Local<Value> found;
     if (map->Get(current, key).ToLocal(&found) && found->IsFunction()) return found.As<Function>();
@@ -32514,7 +32518,7 @@ bool CrossOriginNamedChild(Isolate* isolate, Local<Object> holder, Local<Name> n
 /// CrossOriginNamedSetter, with the V8 lines that were checked.
 Intercepted CrossOriginNamedGetter(Local<Name> name, const PropertyCallbackInfo<Value>& info) {
     Isolate* isolate = info.GetIsolate();
-    int32_t kind = CrossOriginKindOf(info.DataV2().As<Value>());
+    int32_t kind = CrossOriginKindOf(info.Data().As<Value>());
     Local<Context> current = isolate->GetCurrentContext();
     Local<Object> holder = info.Holder();
     size_t index = 0;
@@ -32602,7 +32606,7 @@ Intercepted CrossOriginNamedGetter(Local<Name> name, const PropertyCallbackInfo<
 /// - no Isolate-level state names the lookup's receiver while the callback runs.
 Intercepted CrossOriginNamedSetter(Local<Name> name, Local<Value> value, const PropertyCallbackInfo<Boolean>& info) {
     Isolate* isolate = info.GetIsolate();
-    int32_t kind = CrossOriginKindOf(info.DataV2().As<Value>());
+    int32_t kind = CrossOriginKindOf(info.Data().As<Value>());
     Local<Context> current = isolate->GetCurrentContext();
     size_t index = 0;
     const CrossOriginMember* member = FindCrossOriginMember(isolate, kind, name, &index);
@@ -32624,7 +32628,7 @@ Intercepted CrossOriginNamedSetter(Local<Name> name, Local<Value> value, const P
 /// one read-only; anything else a SecurityError.
 Intercepted CrossOriginNamedQuery(Local<Name> name, const PropertyCallbackInfo<Integer>& info) {
     Isolate* isolate = info.GetIsolate();
-    int32_t kind = CrossOriginKindOf(info.DataV2().As<Value>());
+    int32_t kind = CrossOriginKindOf(info.Data().As<Value>());
     if (const CrossOriginMember* member = FindCrossOriginMember(isolate, kind, name, nullptr)) {
         int attributes = PropertyAttribute::DontEnum;
         if (member->method) attributes |= PropertyAttribute::ReadOnly;
@@ -32643,7 +32647,7 @@ Intercepted CrossOriginNamedQuery(Local<Name> name, const PropertyCallbackInfo<I
 /// [[GetOwnProperty]] (7.2.3.5 steps 4-7, 7.2.4.5 steps 2-4).
 Intercepted CrossOriginNamedDescriptor(Local<Name> name, const PropertyCallbackInfo<Value>& info) {
     Isolate* isolate = info.GetIsolate();
-    int32_t kind = CrossOriginKindOf(info.DataV2().As<Value>());
+    int32_t kind = CrossOriginKindOf(info.Data().As<Value>());
     Local<Context> current = isolate->GetCurrentContext();
     Local<Object> holder = info.Holder();
     size_t index = 0;
@@ -32696,14 +32700,14 @@ Intercepted CrossOriginNamedDescriptor(Local<Name> name, const PropertyCallbackI
 
 /// [[Delete]] (7.2.3.9 step 3, 7.2.4.9 step 2): a SecurityError.
 Intercepted CrossOriginNamedDeleter(Local<Name> name, const PropertyCallbackInfo<Boolean>& info) {
-    ThrowCrossOriginNamedSecurityError(info.GetIsolate(), CrossOriginKindOf(info.DataV2().As<Value>()), kCrossOriginAccessNamedDelete, name);
+    ThrowCrossOriginNamedSecurityError(info.GetIsolate(), CrossOriginKindOf(info.Data().As<Value>()), kCrossOriginAccessNamedDelete, name);
     return Intercepted::kYes;
 }
 
 /// [[DefineOwnProperty]] (7.2.3.6 step 3, 7.2.4.6 step 2): a SecurityError.
 Intercepted CrossOriginNamedDefiner(Local<Name> name, const PropertyDescriptor& desc, const PropertyCallbackInfo<Boolean>& info) {
     (void)desc;
-    ThrowCrossOriginNamedSecurityError(info.GetIsolate(), CrossOriginKindOf(info.DataV2().As<Value>()), kCrossOriginAccessNamedSet, name);
+    ThrowCrossOriginNamedSecurityError(info.GetIsolate(), CrossOriginKindOf(info.Data().As<Value>()), kCrossOriginAccessNamedSet, name);
     return Intercepted::kYes;
 }
 
@@ -32713,7 +32717,7 @@ Intercepted CrossOriginNamedDefiner(Local<Name> name, const PropertyDescriptor& 
 void CrossOriginNamedEnumerator(const PropertyCallbackInfo<Array>& info) {
     Isolate* isolate = info.GetIsolate();
     const CrossOriginDispatch* dispatch = g_cross_origin.load(std::memory_order_acquire);
-    int32_t kind = CrossOriginKindOf(info.DataV2().As<Value>());
+    int32_t kind = CrossOriginKindOf(info.Data().As<Value>());
     std::vector<Local<Value>> keys;
     if (dispatch) {
         const CrossOriginMember* members = kind == kCrossOriginLocation ? dispatch->location_members : dispatch->window_members;
@@ -32737,11 +32741,11 @@ void CrossOriginNamedEnumerator(const PropertyCallbackInfo<Array>& info) {
 /// cross-origin indexed property.
 Intercepted CrossOriginIndexedGetter(uint32_t index, const PropertyCallbackInfo<Value>& info) {
     const CrossOriginDispatch* dispatch = g_cross_origin.load(std::memory_order_acquire);
-    if (CrossOriginKindOf(info.DataV2().As<Value>()) == kCrossOriginWindow && dispatch && dispatch->child_at) {
+    if (CrossOriginKindOf(info.Data().As<Value>()) == kCrossOriginWindow && dispatch && dispatch->child_at) {
         if (dispatch->child_at(index, &info) == Intercepted::kYes) return Intercepted::kYes;
         if (info.GetIsolate()->HasPendingException()) return Intercepted::kYes;
     }
-    ThrowCrossOriginIndexedSecurityError(info.GetIsolate(), CrossOriginKindOf(info.DataV2().As<Value>()), kCrossOriginAccessIndexedGet, index);
+    ThrowCrossOriginIndexedSecurityError(info.GetIsolate(), CrossOriginKindOf(info.Data().As<Value>()), kCrossOriginAccessIndexedGet, index);
     return Intercepted::kYes;
 }
 
@@ -32751,7 +32755,7 @@ Intercepted CrossOriginIndexedGetter(uint32_t index, const PropertyCallbackInfo<
 Intercepted CrossOriginIndexedDescriptor(uint32_t index, const PropertyCallbackInfo<Value>& info) {
     Isolate* isolate = info.GetIsolate();
     const CrossOriginDispatch* dispatch = g_cross_origin.load(std::memory_order_acquire);
-    if (CrossOriginKindOf(info.DataV2().As<Value>()) == kCrossOriginWindow && dispatch && dispatch->child_at) {
+    if (CrossOriginKindOf(info.Data().As<Value>()) == kCrossOriginWindow && dispatch && dispatch->child_at) {
         if (dispatch->child_at(index, &info) == Intercepted::kYes) {
             Local<Value> child = info.GetReturnValue().Get();
             info.GetReturnValue().Set(DataDescriptor(isolate, isolate->GetCurrentContext(), child, true));
@@ -32759,21 +32763,21 @@ Intercepted CrossOriginIndexedDescriptor(uint32_t index, const PropertyCallbackI
         }
         if (isolate->HasPendingException()) return Intercepted::kYes;
     }
-    ThrowCrossOriginIndexedSecurityError(isolate, CrossOriginKindOf(info.DataV2().As<Value>()), kCrossOriginAccessIndexedGet, index);
+    ThrowCrossOriginIndexedSecurityError(isolate, CrossOriginKindOf(info.Data().As<Value>()), kCrossOriginAccessIndexedGet, index);
     return Intercepted::kYes;
 }
 
 Intercepted CrossOriginIndexedQuery(uint32_t index, const PropertyCallbackInfo<Integer>& info) {
     Isolate* isolate = info.GetIsolate();
     const CrossOriginDispatch* dispatch = g_cross_origin.load(std::memory_order_acquire);
-    if (CrossOriginKindOf(info.DataV2().As<Value>()) == kCrossOriginWindow && dispatch && dispatch->child_count) {
+    if (CrossOriginKindOf(info.Data().As<Value>()) == kCrossOriginWindow && dispatch && dispatch->child_count) {
         void* window = CrossOriginPlatformObject(isolate, info.Holder());
         if (window && index < dispatch->child_count(window)) {
             info.GetReturnValue().Set(static_cast<int>(PropertyAttribute::ReadOnly));
             return Intercepted::kYes;
         }
     }
-    ThrowCrossOriginIndexedSecurityError(isolate, CrossOriginKindOf(info.DataV2().As<Value>()), kCrossOriginAccessIndexedGet, index);
+    ThrowCrossOriginIndexedSecurityError(isolate, CrossOriginKindOf(info.Data().As<Value>()), kCrossOriginAccessIndexedGet, index);
     return Intercepted::kYes;
 }
 
@@ -32781,18 +32785,18 @@ Intercepted CrossOriginIndexedQuery(uint32_t index, const PropertyCallbackInfo<I
 /// SecurityError, as are [[Delete]] and [[DefineOwnProperty]].
 Intercepted CrossOriginIndexedSetter(uint32_t index, Local<Value> value, const PropertyCallbackInfo<Boolean>& info) {
     (void)value;
-    ThrowCrossOriginIndexedSecurityError(info.GetIsolate(), CrossOriginKindOf(info.DataV2().As<Value>()), kCrossOriginAccessIndexedSet, index);
+    ThrowCrossOriginIndexedSecurityError(info.GetIsolate(), CrossOriginKindOf(info.Data().As<Value>()), kCrossOriginAccessIndexedSet, index);
     return Intercepted::kYes;
 }
 
 Intercepted CrossOriginIndexedDeleter(uint32_t index, const PropertyCallbackInfo<Boolean>& info) {
-    ThrowCrossOriginIndexedSecurityError(info.GetIsolate(), CrossOriginKindOf(info.DataV2().As<Value>()), kCrossOriginAccessIndexedDelete, index);
+    ThrowCrossOriginIndexedSecurityError(info.GetIsolate(), CrossOriginKindOf(info.Data().As<Value>()), kCrossOriginAccessIndexedDelete, index);
     return Intercepted::kYes;
 }
 
 Intercepted CrossOriginIndexedDefiner(uint32_t index, const PropertyDescriptor& desc, const PropertyCallbackInfo<Boolean>& info) {
     (void)desc;
-    ThrowCrossOriginIndexedSecurityError(info.GetIsolate(), CrossOriginKindOf(info.DataV2().As<Value>()), kCrossOriginAccessIndexedSet, index);
+    ThrowCrossOriginIndexedSecurityError(info.GetIsolate(), CrossOriginKindOf(info.Data().As<Value>()), kCrossOriginAccessIndexedSet, index);
     return Intercepted::kYes;
 }
 
@@ -32802,7 +32806,7 @@ void CrossOriginIndexedEnumerator(const PropertyCallbackInfo<Array>& info) {
     Isolate* isolate = info.GetIsolate();
     const CrossOriginDispatch* dispatch = g_cross_origin.load(std::memory_order_acquire);
     uint32_t count = 0;
-    if (CrossOriginKindOf(info.DataV2().As<Value>()) == kCrossOriginWindow && dispatch && dispatch->child_count) {
+    if (CrossOriginKindOf(info.Data().As<Value>()) == kCrossOriginWindow && dispatch && dispatch->child_count) {
         if (void* window = CrossOriginPlatformObject(isolate, info.Holder())) count = dispatch->child_count(window);
     }
     Local<Context> context = isolate->GetCurrentContext();
@@ -33480,11 +33484,11 @@ static void RefuseWasmStreaming(Isolate* isolate, CraneWasmResponseCompilation* 
 }
 
 /// Isolate::SetWasmStreamingCallback's callback: `info[0]` is what the call's
-/// source fulfilled with, `info.DataV2().As<Value>()` the Managed<WasmStreaming>.
+/// source fulfilled with, `info.Data().As<Value>()` the Managed<WasmStreaming>.
 static void ProtocolWasmStreamingCallback(const FunctionCallbackInfo<Value>& info) {
     Isolate* isolate = info.GetIsolate();
     HandleScope scope(isolate);
-    auto* compilation = new CraneWasmResponseCompilation{isolate, WasmStreaming::Unpack(isolate, info.DataV2().As<Value>())};
+    auto* compilation = new CraneWasmResponseCompilation{isolate, WasmStreaming::Unpack(isolate, info.Data().As<Value>())};
     Local<Context> context = isolate->GetCurrentContext();
     auto dispatch = g_protocol_wasm_streaming.load(std::memory_order_acquire);
     if (!dispatch || context.IsEmpty()) {
@@ -33871,6 +33875,8 @@ public:
             if (statelessNumberOf(record, object) != 0 || numberObjectKindOf(record, object) != 0) return true;
             // What a task handed on (continuationState), and the one that it is a copy of.
             if (isContinuationState(isolate_, record, object)) return false;
+            // What has the prepared objects themselves.
+            if (isPreparedRoom(isolate_, record, object)) return false;
         }
         // A held object (held_objects.zig) has none; the prepared one's field
         // is empty.
@@ -34624,7 +34630,7 @@ void v8_Context_KeepEngineConsole(Global<Context>* context) {
     Local<Object> global = local->Global();
     Local<Value> console;
     if (!global->Get(local, String::NewFromUtf8Literal(isolate, "console")).ToLocal(&console) || !console->IsObject()) return;
-    local->SetEmbedderDataV2(kEngineConsoleIndex, console);
+    local->SetEmbedderDataV3(kEngineConsoleIndex, console);
 }
 
 /// engine.inspectorConsoleMessage: V8's own console[`method`](...args) in
