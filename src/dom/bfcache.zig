@@ -187,7 +187,7 @@ pub const RestoreStep = *const fn (environment: runtime.Context) void;
 /// owner asks again once the page is stored.
 pub const StoredStep = *const fn (environment: runtime.Context) void;
 
-pub const max_owner_steps = 8;
+pub const max_owner_steps = 16;
 
 /// The owners' queries and steps, installed at process start.
 /// An install past a list's bound panics, naming it (hook.List).

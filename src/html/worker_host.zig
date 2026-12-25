@@ -1118,6 +1118,8 @@ pub const WorkerHost = struct {
         const self: *Self = @ptrCast(@alignCast(context));
         const realm = self.realm orelse return;
         @import("dom").service_worker_clients.workerSuspended(realm, suspended);
+        // What it committed is over for everybody else, as its page's is.
+        if (suspended) @import("dom").indexeddb.pageKept(realm);
     }
 
     /// What the suspended worker holds passed its hold budget (runtime.

@@ -871,6 +871,8 @@ pub const Color = union(enum) {
         current: ?Color = null,
         math: @import("math_values.zig").Context = .{},
         forced_colors: bool = false,
+        /// The document's link colors, where its body names any (GitHub #1374).
+        links: ?*const color_mod.LinkColors = null,
     };
 
     /// Query the original stop graph before computed color resolution. The
@@ -949,7 +951,7 @@ pub const Color = union(enum) {
             .system => |s| if (context.forced_colors)
                 .{ .resolved_system = .{ .rgba = s.colorIn(context.scheme, true), .keyword = s.standard() } }
             else
-                .{ .rgba = s.color(context.scheme) },
+                .{ .rgba = (if (context.links) |links| links.of(s) else null) orelse s.color(context.scheme) },
         };
     }
 
