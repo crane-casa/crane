@@ -655,6 +655,7 @@ pub fn installHooks() void {
     });
     dom_module.event_listener_types.install(.{
         .has_listeners_of_type = hasListenersOfType,
+        .has_blocking_listeners = hasBlockingListeners,
         .snapshot_listeners = snapshotListeners,
     });
     dom_module.event_listener_changes.install(watchListeners);
@@ -3216,6 +3217,12 @@ fn hasListeners(instance: *runtime.Instance) bool {
 fn hasListenersOfType(instance: *runtime.Instance, event_type: *const EventTypeKey) bool {
     const listeners = listenersOf(instance) orelse return false;
     return listeners.current().holdsType(event_type.*);
+}
+
+/// dom.event_listener_types: whether one of them is not passive.
+fn hasBlockingListeners(instance: *runtime.Instance, event_type: *const EventTypeKey) bool {
+    const listeners = listenersOf(instance) orelse return false;
+    return listeners.current().holdsBlocking(event_type.*);
 }
 
 /// dom.event_listener_types: snapshot every active listener on `instance` for
