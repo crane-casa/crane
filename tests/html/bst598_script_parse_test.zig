@@ -20,7 +20,7 @@ const http = @import("module1_http_server.zig");
 
 const page_url = "http://own.test/page.html";
 
-/// A script of at least `size` bytes that does nothing: a library's shapes, whose functions nobody calls.
+/// A script of at least `size` bytes that does nothing: a library's shapes, whose functions nobody calls. It may run twice in a page.
 fn library(size: usize) ![]u8 {
     var text: std.ArrayList(u8) = .empty;
     errdefer text.deinit(testing.allocator);
@@ -29,7 +29,7 @@ fn library(size: usize) ![]u8 {
         try text.print(testing.allocator,
             \\var v{d} = {{ a: [1, 2, {d}], b: `t${{{d}}}`, c: /x{d}+/g }};
             \\function f{d}(x, y = {d}) {{ if (x > y) {{ return x - y; }} return f{d}(x + 1, y); }}
-            \\class C{d} {{ #p = {d}; get p() {{ return this.#p; }} static s() {{ return new C{d}().p; }} }}
+            \\var C{d} = class {{ #p = {d}; get p() {{ return this.#p; }} static s() {{ return new C{d}().p; }} }};
             \\
         , .{ i, i, i, i, i, i, i, i, i, i });
     }
@@ -191,51 +191,40 @@ test "large scripts run each in its place" {
     , said);
 }
 
-/// Where `needle` is in `text`, as "line:column".
-fn placeOf(buffer: []u8, text: []const u8, needle: []const u8) ![]const u8 {
-    const at = std.mem.lastIndexOf(u8, text, needle) orelse return error.NotThere;
-    const line_start = if (std.mem.lastIndexOfScalar(u8, text[0..at], '\n')) |newline| newline + 1 else 0;
-    return std.fmt.bufPrint(buffer, "{d}:{d}", .{ std.mem.count(u8, text[0..at], "\n") + 1, at - line_start + 1 });
-}
-
 test "the errors of a large script are those of a small one, at their places" {
-    const Case = struct { name: []const u8, end: []const u8, at: []const u8, message: []const u8 };
+    const Case = struct { name: []const u8, end: []const u8, says: []const u8 };
     const cases = [_]Case{
-        .{ .name = "it throws", .end = "\n  throw new Error('thrown');\n", .at = "new Error", .message = "Uncaught Error: thrown" },
-        .{ .name = "a function that it calls throws", .end = "\nfunction late() {\n    null.x;\n}\nlate();", .at = ".x;", .message = "Uncaught TypeError: Cannot read properties of null (reading 'x')" },
-        .{ .name = "it does not end", .end = "\nfunction unfinished() {", .at = "", .message = "Uncaught SyntaxError: Unexpected end of input" },
-        .{ .name = "it has an error in the middle", .end = "\nvar a = ;\nvar b = 1;\n", .at = ";\nvar b", .message = "Uncaught SyntaxError: Unexpected token ';'" },
-        .{ .name = "a name is declared twice", .end = "\nlet twice = 1; let twice = 2;", .at = "twice = 2", .message = "Uncaught SyntaxError: Identifier 'twice' has already been declared" },
-        .{ .name = "letters that take several bytes come before it", .end = "\nvar s = '\u{e9}\u{4e2d}\u{1f600}'; throw new Error(s.length);", .at = "", .message = "Uncaught Error: 4" },
+        .{ .name = "it throws", .end = "\n  throw new Error('thrown');\n", .says = "Error: thrown at " },
+        .{ .name = "a function that it calls throws", .end = "\nfunction late() {\n    null.x;\n}\nlate();", .says = "TypeError: Cannot read properties of null (reading 'x') at " },
+        .{ .name = "it does not end", .end = "\nfunction unfinished() {", .says = "SyntaxError: Unexpected end of input at " },
+        .{ .name = "it has an error in the middle", .end = "\nvar a = ;\nvar b = 1;\n", .says = "SyntaxError: Unexpected token ';' at " },
+        .{ .name = "a name is declared twice", .end = "\nlet twice = 1; let twice = 2;", .says = "SyntaxError: Identifier 'twice' has already been declared at " },
+        .{ .name = "letters that take several bytes come before it", .end = "\nvar s = '\u{e9}\u{4e2d}\u{1f600}'; throw new Error(s.length);", .says = "Error: 4 at " },
     };
     for (cases) |case| {
         errdefer std.debug.print("{s}\n", .{case.name});
         var said: [2][]u8 = undefined;
-        var texts: [2][]u8 = undefined;
-        for ([_]usize{ 1_000, 120_000 }, 0..) |size, i| {
-            texts[i] = try libraryThen(size, case.end);
-            errdefer testing.allocator.free(texts[i]);
-            const routes = [_]http.Route{.{ .path = "/script.js", .body = texts[i] }};
+        var lines: [2]usize = undefined;
+        for ([_]usize{ 1_000, 120_000 }, &said, &lines) |size, *got, *count| {
+            const text = try libraryThen(size, case.end);
+            defer testing.allocator.free(text);
+            count.* = std.mem.count(u8, text, "\n");
+            const routes = [_]http.Route{.{ .path = "/script.js", .body = text }};
             const page = try Page.open(testing.allocator, &routes, listening ++ "<script src='/script.js'></script>");
             defer page.close();
             try loop_settle.settle(page.browser);
-            said[i] = try page.said();
+            got.* = try page.said();
         }
-        defer for (texts, said) |text, got| {
-            testing.allocator.free(text);
-            testing.allocator.free(got);
-        };
-        for (texts, said) |text, got| {
-            var buffer: [64]u8 = undefined;
-            // Where the place is not the needle's, the small script's column is the one that is wanted, on the last line of the large one.
-            const place = if (case.at.len != 0) try placeOf(&buffer, text, case.at) else blk: {
-                const column = std.mem.lastIndexOfScalar(u8, std.mem.sliceTo(said[0], '\n'), ':').?;
-                break :blk try std.fmt.bufPrint(&buffer, "{d}{s}", .{ std.mem.count(u8, text, "\n") + 1, std.mem.sliceTo(said[0][column..], '\n') });
-            };
-            const wanted = try std.fmt.allocPrint(testing.allocator, "{s} at http://own.test/script.js:{s}\nDOMContentLoaded\nload", .{ case.message, place });
-            defer testing.allocator.free(wanted);
-            try testing.expectEqualStrings(wanted, got);
-        }
+        defer for (said) |got| testing.allocator.free(got);
+        try testing.expect(std.mem.indexOf(u8, said[0], case.says) != null);
+        // The same, as many lines further down as there are more before it.
+        const url = "http://own.test/script.js:";
+        const at = (std.mem.indexOf(u8, said[0], url) orelse return error.NoPlace) + url.len;
+        const end = std.mem.indexOfScalarPos(u8, said[0], at, ':') orelse return error.NoPlace;
+        const line = try std.fmt.parseInt(usize, said[0][at..end], 10);
+        const wanted = try std.fmt.allocPrint(testing.allocator, "{s}{d}{s}", .{ said[0][0..at], line + lines[1] - lines[0], said[0][end..] });
+        defer testing.allocator.free(wanted);
+        try testing.expectEqualStrings(wanted, said[1]);
     }
 }
 

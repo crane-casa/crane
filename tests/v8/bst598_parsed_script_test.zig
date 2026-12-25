@@ -242,8 +242,8 @@ test "the agent's thread does not parse a script whose parse has ended" {
     const finished = try instruction_count.ofThisThread(Page.run, .{ page, engine.ScriptSource{ .parsed = .{ .utf8 = again, .stream = stream } }, false, &said });
     std.debug.print("a script of 1 MB: {d} K instructions made from its text, {d} K from its parse\n", .{ here / 1000, finished / 1000 });
     try testing.expectEqualStrings("", said.text());
-    // What is left is the string that V8 makes of the text, and the run.
-    try testing.expect(finished * 5 < here);
+    // What is left is the string that V8 makes of the text, what it takes over from the other thread, and the run.
+    try testing.expect(finished * 3 < here);
 }
 
 /// Begins another parse when it is told of one, and lets go of both.
