@@ -277,9 +277,9 @@ const Session = struct {
         for (try filesBelow(arena, io, checkout, "test")) |name| {
             // (A fixture is a part of another test.)
             if (std.mem.indexOf(u8, name, "_FIXTURE") != null or !wanted(options.parts, name)) continue;
-            const text = try root.readFileAlloc(io, name, gpa, .limited(16 << 20));
-            defer gpa.free(text);
-            const says = try metadata.read(arena, text);
+            const source = try root.readFileAlloc(io, name, gpa, .limited(16 << 20));
+            defer gpa.free(source);
+            const says = try metadata.read(arena, source);
             if (says.agents) continue;
             const index: u32 = @intCast(tests.items.len);
             try tests.append(arena, .{ .name = name, .says = says });
