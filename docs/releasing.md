@@ -57,6 +57,7 @@ A patch release must rebuild from tags alone, years later, after any third-party
 | SQLite | `www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz` | the mirror |
 | zlib (Chromium's, packaged by Crane) | `git+https://github.com/crane-casa/zlib#<commit>` (`9628bb5222ed`), content hash: Chromium's zlib at `2ca6c6d74020` | tag `crane-X.Y.Z` on crane-casa/zlib |
 | curl's own packages - allyourcodebase's zlib, zstd, openssl, mbedtls and boringssl, and what those pull in (OpenSSL's source, nasm, patch, googletest) - which `--fetch=all` fetches though no build compiles one (Crane links its own zlib, BoringSSL and Mbed TLS) | curl's build.zig.zon | the mirror |
+| The counted profile ([below](#the-counted-profile)) | release asset of this repository, `counted-profile-1`, content hash; a build with `-Dcounted-profile=none` does without | that release, never replaced |
 | V8 15.7.112.43 with ICU (Chrome 157) | `jsengines/v8/15.7.112.43-3` on each host, `~/crane-release-assets/v8/15.7.112.43-3/<target>-static` on the release hosts; built by [`scripts/build-v8-15.7.sh`](../scripts/build-v8-15.7.sh) from tag 15.7.112.43 (`307108153d1e`), depot_tools pinned at `c4cdaeebba9b` | crane-casa/crane release `v8-prebuilt-15.7.112.43-3`, frozen: `build-v8.yml` refuses to replace an asset, so a rebuild is a new number (the script's `V8_BUILD`), tag and directory |
 | The profiles that V8's archives are compiled with (GitHub #51): V8's own of its builtins and Chrome's of the C++, below | names and SHA-256 in [`scripts/build-v8-15.7.sh`](../scripts/build-v8-15.7.sh); fetched from Google's public buckets by its `profile` step | not mirrored: counts that steer the compiler, of which no byte is in an archive, and which Crane does not pass on. The release hosts keep what they fetched; a file that Google has deleted ends the rebuilding of that archive, not its use |
 | Zig 0.17.1-dev+77c319a0f0 | [`tools/zig_toolchain.zig`](../tools/zig_toolchain.zig), `~/crane-toolchains/zig-0.17.1-dev+77c319a0f0` | crane-casa/crane release `toolchain-zig-0.17.1-dev.77c319a0f0`, frozen the same way (`build-zig-toolchain.yml`) |
@@ -279,6 +280,52 @@ The one-line installer at the repository's root ([`install`](../install)) instal
 | library (`lib`) | `libcrane-<tag>-<target>.tar.gz` (the `libcrane-<tag>` release, its own `SHA256SUMS.txt`) | `lib/libcrane.a` (its snapshot inside), `lib/crane-link.txt`, `include/crane.h`, and `lib/pkgconfig/crane.pc`, which the installer writes from `crane-link.txt` |
 
 A change to these asset names or layouts is a change to the installer too. On a terminal the installer's menu chooses the parts; `--components=cli,lib,symbols` (or `--cli`, `--lib`, `--symbols`) chooses them for CI and Docker; with neither, and no terminal for the menu, it installs nothing and prints the flags.
+
+### The counted profile
+
+The release crane is optimized with a count of how often each block of its own code runs while pages do what pages do (GitHub #790), as Chrome's release is. The optimizer then puts in line what is called often, keeps apart what never ran, and lays blocks and functions out by use. Nothing of a page's meaning depends on it: code that the profile does not know is compiled as if there were none. No safety check goes with it, and the release tool asks each program to prove that (`crane --smoke-crash=hot-check`: a check that no page ever failed, in a function that every page runs, ends the process).
+
+**Which builds have it.** The release crane and the production WPT runner, which is the release crane's build, on every target. The library has none: no archive is optimized at its link. Their modes say so: `crane.modes` ends its first line in `counted profile`. `-Dcounted-profile` chooses it:
+
+| Value | What the optimizer is told |
+| :--- | :--- |
+| `pinned` (the default) | The profile that `build.zig.zon` names, `counted_profile`: a release asset of this repository, held by its content hash as every other package is |
+| `none` | Nothing. **Both sides of a comparison of two builds take this**: a function that a change touches has lost its counts, and the change would be charged for them. `perf_bench window` refuses a side that has a profile |
+| a file | That profile: one just recorded, before it is published |
+
+**What it is recorded on.** The pages of [`tests/profile`](../tests/profile/README.md), the TodoMVC apps of the framework matrix, and a list of web platform tests. None of them is a page of the performance suite, so a published figure is what a page gets that nobody trained on.
+
+**Recording one**, on a host that runs the target's programs, from the commit it is for, with the flags that the release tool gives the target's build ([`tools/release/targets.zig`](../tools/release/targets.zig) `zigArgs`):
+
+```bash
+zig build record-profile -j2 -Dcpu=baseline -Dtarget=x86_64-linux-gnu.2.31 -- \
+  --commit=$(git rev-parse HEAD) --out=/tmp/x86_64-linux.profile \
+  --work=/dev/shm/crane-profile --frameworks-dir=$HOME/crane-frameworks
+```
+
+On the pool one command does it for every target at once, each on a host of its system (an Intel Mac's program on an Apple silicon Mac, by Rosetta 2), and packs them: `tmp/remote/counted-profile.sh <worktree> <n>`. A busy host changes nothing in a profile, which counts how often and never how long.
+
+It builds the recording program (the release crane, each of whose blocks counts itself), runs the training pages in it, and writes the profile: a text, a line for each function that ran, with its name, the shape it had, and its counts. Names and shapes, never addresses: a function that a later commit changes is compiled without counts, and every other keeps its own, whatever moved around it.
+
+**Publishing one.** All targets' profiles are one package, `counted-profile-<n>.tar.gz`: one directory of that name, with `<arch>-<os>.profile` in it for each.
+
+```bash
+tar -C /tmp -czf counted-profile-<n>.tar.gz counted-profile-<n>     # the directory that holds the profiles
+gh release create counted-profile-<n> --prerelease --latest=false --title "Counted profile <n>" --notes "How often each block of Crane ran, for the optimizer of a release (docs/releasing.md)" counted-profile-<n>.tar.gz
+zig fetch --save=counted_profile https://github.com/crane-casa/crane/releases/download/counted-profile-<n>/counted-profile-<n>.tar.gz
+```
+
+An asset is never replaced: another profile is another number. A release is then rebuilt from its commit alone, byte for byte. A target that has its first profile joins `counted_targets` in `src/platform/kit/kit_build.zig`.
+
+**When to record again: once a day, on the commit that the nightly builds.** The new package entry lands with the day's first merges. A release records one of its own, on its own commit, and pins that. A function that changed has lost its counts, and what the profile gives goes with them. Measured on x86-64 Linux over the whole performance suite, against the same program without a profile:
+
+| The profile is | Of its counts the program still has | Instructions |
+| :--- | ---: | ---: |
+| of the same tree | 100 % | 0.890 |
+| a day old, a dozen lanes' work | 91 % | 0.912 |
+| a week old | 41 % | 0.986 |
+
+Each release build writes how much of the profile its program still has beside it (`zig-out/bin/crane.counted`) and names the functions that weigh the most among those that lost their counts. Below 75 % it says so in capitals, and so do the daily performance check and the notes of a nightly built that way. It never stops a build, a merge or a nightly: an old profile costs speed and nothing else. `zig build check-counted-profile` is the same as a check: it fails below 75 %.
 
 ### The release notes
 

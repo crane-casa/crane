@@ -1648,6 +1648,7 @@ fn buildTarget(c: *Context, t: targets.Target, repo: []const u8, tag: []const u8
             c.log.line("{s}: smoke: {s}, {s}; exit status after SIGINT: {?d}; banner: {s}", .{ t.name, if (result.ran) "ran 42" else "NO ran 42", snapshotWords(result), result.exit_status, result.banner });
             if (!result.passed()) return error.Smoke;
             try crashSmoke(c, t, &.{}, binary, try std.fmt.allocPrint(a, "{s}/crane-{s}-{s}.crash", .{ out, tag, t.name }));
+            try smokeHotCheck(c, io, t.name, &.{}, binary, log_path);
             ran = if (t.run == .native) .native else .rosetta;
             if (signing.required(channel, t.builder == .macos)) {
                 try signAndNotarize(c, t, repo, binary, try std.fs.path.join(a, &.{ out, try notaryLogName(a, tag, t.name) }));
@@ -1667,6 +1668,7 @@ fn buildTarget(c: *Context, t: targets.Target, repo: []const u8, tag: []const u8
                 c.log.line("{s}: smoke under qemu-aarch64: {s}, {s}; exit status after SIGINT: {?d}", .{ t.name, if (result.ran) "ran 42" else "NO ran 42", snapshotWords(result), result.exit_status });
                 if (!result.passed()) return error.Smoke;
                 try crashSmoke(c, t, &.{ "qemu-aarch64", "-L", libc }, binary, try std.fmt.allocPrint(a, "{s}/crane-{s}-{s}.crash", .{ out, tag, t.name }));
+                try smokeHotCheck(c, io, t.name, &.{ "qemu-aarch64", "-L", libc }, binary, log_path);
                 ran = .qemu;
             } else |_| {
                 c.log.line("{s}: NOT RUN: no {s} (Ubuntu's libc6-arm64-cross) for qemu-aarch64", .{ t.name, libc });
@@ -1691,10 +1693,15 @@ fn buildTarget(c: *Context, t: targets.Target, repo: []const u8, tag: []const u8
     };
     // Run under an emulator: the builder is another architecture.
     const cross = t.run != .native;
-    const summary_line = if (signed)
-        try std.fmt.allocPrint(a, "{s}; signed (Developer ID) and notarized", .{try notes_text.summaryLine(a, cross, floor_text, ran)})
-    else
-        try notes_text.summaryLine(a, cross, floor_text, ran);
+    // What its optimizer had of the counted profile, by the build's report. An
+    // old one stops nothing ([ruling rel805-18]): it is said here and in the notes.
+    const counted = Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ zig_out, "bin", try std.fmt.allocPrint(a, "{s}.counted", .{channel.binaryName()}) }), a, .limited(1 << 16)) catch "no report of its counted profile\n";
+    c.log.line("{s}: {s}", .{ t.name, std.mem.sliceTo(counted, '\n') });
+    const summary_line = try std.fmt.allocPrint(a, "{s}{s}{s}", .{
+        try notes_text.summaryLine(a, cross, floor_text, ran),
+        if (signed) "; signed (Developer ID) and notarized" else "",
+        try notes_text.countedText(a, counted),
+    });
     const build_info = try notes_text.buildInfo(a, .{
         .target = t.name,
         .tag = tag,
@@ -1971,6 +1978,16 @@ fn crashSmoke(c: *Context, t: targets.Target, prefix: []const []const u8, binary
     if (result.problem == null) return;
     c.log.line("{s}: the trace is in {s}", .{ t.name, log_path });
     return error.CrashTrace;
+}
+
+/// The program's deliberate crash in a function that pages run all the time
+/// (smoke.zig `runHotCheck`): a safety check there still ends the process,
+/// though its optimizer knew that no page ever failed it.
+fn smokeHotCheck(c: *Context, io: Io, target: []const u8, prefix: []const []const u8, binary: []const u8, log_path: []const u8) !void {
+    const crash_log = try std.fmt.allocPrint(c.arena, "{s}.hot-check", .{log_path});
+    const crash = try smoke.runHotCheck(c.gpa, io, prefix, binary, crash_log);
+    c.log.line("{s}: a failed check in a hot function: {s}; exit status {?d}", .{ target, if (crash.said) "it said which" else "NOT SAID", crash.exit_status });
+    if (!crash.passed()) return error.Smoke;
 }
 
 /// How a smoke's program started: from the snapshot built into it, or not

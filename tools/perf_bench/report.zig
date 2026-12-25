@@ -2009,6 +2009,21 @@ pub fn ownTasksFrom(m: *const Model) ?u32 {
     return null;
 }
 
+/// The round from which Crane's release (`crane`) is built with a count of how
+/// often each block of its code runs (its modes' `journal.counted_profile`,
+/// GitHub #790). That round's step is the build's, and no change's that landed
+/// since the round before. Null where no round has it, or no earlier one of
+/// Crane's to change from.
+pub fn countedFrom(m: *const Model) ?u32 {
+    var before = false;
+    for (m.rounds) |r| {
+        if (!hasEngine(m, r, .crane)) continue;
+        for (m.cells) |c| if (c.round == r and c.engine == .crane and journal.hasCountedProfile(c.engine_info.optimize orelse "")) return if (before) r else null;
+        before = true;
+    }
+    return null;
+}
+
 /// The footnote for that change (`ownTasksFrom`), in one sentence for each
 /// figure that reads differently.
 fn writeOwnTasksNote(w: W, from: ?u32) !void {
