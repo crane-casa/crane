@@ -2092,10 +2092,11 @@ fn buildNode(session: *PageSession, arena: Allocator, node: *runtime.Instance, d
                     described.contentDocument = content;
                 }
             }
-            // The document element names its document's frame.
+            // The document element names its document's frame, one of another
+            // tab too: a popup's that the page has.
             if (interfaces.Node.get_parentNode(node) catch null) |parent| {
                 if ((interfaces.Node.get_nodeType(parent) catch 0) == 9) {
-                    if (frameOfDocument(session, parent)) |bc| described.frameId = try arena.dupe(u8, session.frameId(bc.id).slice());
+                    if (frames.showing(parent)) |bc| described.frameId = try arena.dupe(u8, session.frameId(bc.id).slice());
                 }
             }
             // A shadow host's root (closed too), to the depth only when

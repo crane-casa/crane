@@ -263,6 +263,14 @@ pub fn frameNamed(session: *const PageSession, frame_id: ?[]const u8) ?*Browsing
     return navigable(session, id);
 }
 
+/// The navigable that shows `document`, in whichever tab of its Browser; null
+/// for one that is shown nowhere.
+pub fn showing(document: *runtime.Instance) ?*BrowsingContext {
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return null;
+    const bc = dom.browser_state.browsingContextOf(window) orelse return null;
+    return if (!bc.is_closed and documentOf(bc) == document) bc else null;
+}
+
 /// `bc`'s active document and Window.
 pub fn documentOf(bc: *BrowsingContext) ?*runtime.Instance {
     const document = bc.getActiveDocument() orelse return null;
