@@ -185,3 +185,14 @@ test "the body element alone names them, wherever another one stands (HTML 15.3.
     try page.expect("document.documentElement.moveBefore(second, at('body')), cs('a', 'color')", "rgb(0, 0, 255)");
     try page.expect("second.remove(), at('body').remove(), getComputedStyle(document.documentElement).color", "rgb(0, 0, 238)");
 }
+
+test "the lines that rules and frame give a table have the color of the text beside them (GitHub #1456)" {
+    // Chrome 160 and Firefox 162 agree. HTML's own sheet says black (15.3.8), which nobody sees on a dark page.
+    const page = try Page.open(
+        \\<!doctype html><body style="color: white"><table id=all rules=all><thead><tr id=r><td id=a style="color: rgb(1, 2, 3)">x</table><table id=frame frame=box><tr><td id=f>x</table>
+        \\<table id=none rules=none><tr><th id=n>x</table><table id=red rules=all style="border-color: red"><tr><td id=own>x</table>
+    );
+    defer page.close();
+    try page.expect("['all', 'r', 'frame', 'f', 'none', 'n', 'own'].map(i => cs(i, 'borderTopColor')).join(' ')", "rgb(255, 255, 255) rgb(255, 255, 255) rgb(255, 255, 255) rgb(255, 255, 255) rgb(255, 255, 255) rgb(255, 255, 255) rgb(255, 255, 255)");
+    try page.expect("cs('a', 'borderTopColor') + ' ' + cs('a', 'borderTopStyle') + ' ' + cs('red', 'borderTopColor')", "rgb(1, 2, 3) solid rgb(255, 0, 0)");
+}
