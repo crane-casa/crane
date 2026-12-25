@@ -11357,6 +11357,16 @@ pub fn slotAssignmentChanged(slot: *NodeBase, old: []const slot_helpers.NodeRef,
     engine.askForUpdate(document);
 }
 
+/// `host`, which has children, was given a shadow root: they are in no flat tree any more until a slot has them, and have no style. Each keeps the one it had,
+/// which the way up from it does not come to (`readStyleIn`); but a read that was proven goes no such way (`provenRead`), so that every proof ends here
+/// (GitHub #1425). Blink takes their boxes away and marks the host (Element::AttachShadowRootInternal, Element::DetachLayoutTree), Gecko destroys their frames
+/// (Element::AttachShadowWithoutNameChecks, DestroyFramesForAndRestyle).
+pub fn shadowRootAttached(host: *NodeBase) void {
+    const document = host.getNodeDocument() orelse return;
+    const engine = invalidation.engineOfNode(document) orelse return;
+    engine.stateChangeHandled(document.instance());
+}
+
 /// `slotAssignmentChanged` for a caller that knows the slot's document, and of each node that it came to the slot or went from
 /// it: the document is asked once, and each node is told by itself (`moved`), with no list made of them. What both forms
 /// invalidate is the same (tests/html/ins653_slot_styles_test.zig).
