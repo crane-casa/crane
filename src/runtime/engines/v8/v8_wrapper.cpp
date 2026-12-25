@@ -29,9 +29,11 @@
 #include <v8-metrics.h>  // GCPhaseRecorder (lane wr1 batch 8)
 #include <v8-fast-api-calls.h>  // fastCallOf (lane bind621)
 #include <v8-external-memory-accounter.h>  // external_memory.zig: one accounter per agent
-// ICU's C API, for its default locale at V8's start (setIcuDefaultLocale). ICU is in V8's archive -
-// code and data (scripts/build-v8-15.7.sh, "ICU") - and its headers and consumer defines beside it
-// (icu/include, icu/flags.txt: engine_build.zig wrapperFlags).
+// ICU's C API, for its default locale at V8's start (setIcuDefaultLocale), and its time zones
+// (SystemTimeZone). ICU is in V8's archive - code and data (scripts/build-v8-15.7.sh, "ICU") - and
+// its headers and consumer defines beside it (icu/include, icu/flags.txt: engine_build.zig
+// wrapperFlags).
+#include <unicode/timezone.h>
 #include <unicode/uloc.h>
 #include <cppgc/allocation.h>
 #include <cppgc/garbage-collected.h>
@@ -202,6 +204,9 @@ struct PlatformStart {
     /// threads that run until the process ends. Its one lock orders them.
     /// Held here, it stays reachable to leak checkers.
     CraneInSandboxAllocator* sandbox_allocator = nullptr;
+    /// ICU's default time zone is Crane's (installSystemTimeZone): from the
+    /// first zone that an agent is given on. Under `mutex`.
+    bool system_time_zone = false;
     /// How many times v8_SetFlagsFromString set flags outside the start
     /// (diagnostics: v8_Platform_FlagWrites). V8 has no public API to read
     /// its flags back; they freeze when it starts, so a write before the
@@ -5791,6 +5796,29 @@ struct IsolateData {
     /// BORROWED until the isolate is disposed.
     int64_t (*clock_wall_now)(void*) = nullptr;
     void* clock_context = nullptr;
+    /// [system_time_zone] What script of this isolate takes for the system's
+    /// time zone (SystemTimeZone, below). All of it is the isolate's thread's.
+    struct TimeZones {
+        /// The zone in force. Null: the machine's.
+        const icu::TimeZone* in_force = nullptr;
+        /// Says which zone the tab of a realm (its registry entry) has: false
+        /// for a realm of no tab. Null while no tab of this agent has one of
+        /// its own, and then V8 asks nothing before a call (askTimeZoneOfCall).
+        bool (*of_realm)(void* realm_entry, const icu::TimeZone** zone) = nullptr;
+        /// The zones the host named, each made once and kept until the isolate
+        /// ends: a tab's is a pointer that nobody has to take back.
+        std::vector<std::pair<std::string, std::unique_ptr<const icu::TimeZone>>> named;
+        /// For each microtask queue, the zone of its realm that ran script last,
+        /// for its next checkpoint; and whether two tabs with two zones share
+        /// one, so that each promise job is asked for (askTimeZoneOfJob).
+        std::vector<std::pair<const MicrotaskQueue*, const icu::TimeZone*>> of_queues;
+        bool jobs_ask = false;
+        /// V8's stamp of what its Dates know of the zone, always odd once there
+        /// is one (putTimeZoneInForce).
+        int stamp = 0;
+        /// How often `of_realm` was asked (v8_Debug_TimeZoneAsks).
+        uint64_t asks = 0;
+    } time_zones;
     /// Error.isError's answer for an API wrapper (V8's
     /// IsJSApiWrapperNativeErrorCallback): whether the platform object behind
     /// it has [[ErrorData]] - a DOMException, whatever its derived interface
@@ -12770,6 +12798,209 @@ void* v8_Isolate_EnteredRealmEntry(Isolate* isolate) {
     HandleScope handle_scope(isolate);
     Local<Context> context = isolate->GetEnteredOrMicrotaskContext();
     return context.IsEmpty() ? nullptr : realmEntryOf(isolate, context);
+}
+
+// ============================================================================
+// [system_time_zone] The system's time zone, as a tab or a worker has it
+// (engine.setSystemTimeZone; system_time_zone.zig; GitHub #718)
+// ============================================================================
+//
+// V8 takes ECMA-262's SystemTimeZoneIdentifier() from ICU's default time zone,
+// which is one for the process: Date from a cache that each isolate has
+// (15.7.112.43 src/objects/intl-objects.cc:2796, ICUTimezoneCache), and
+// Intl.DateTimeFormat (js-date-time-format.cc:2795) and Temporal
+// (intl-objects.cc:3164, Intl::DefaultTimeZone) each time they are asked. All of
+// them call icu::TimeZone::createDefault(), on the isolate's thread with the
+// isolate entered, and that is a clone() of the default. So the default that
+// Crane gives ICU is an object whose clone() is the zone of the isolate that
+// asks, and V8 stays as it is.
+//
+// Blink sets ICU's default itself (core/timezone/timezone_controller.cc
+// SetIcuTimeZoneAndNotifyV8), and WebKit has one zone for the process too (WTF
+// setTimeZoneOverride), as each of their processes has the pages of one client.
+// Gecko's realms each have their own (js/src/vm/Realm.cpp getDateTimeInfo).
+// Crane has many Browsers in a process and many tabs in an isolate.
+//
+// An isolate has ONE zone in force, which Date's cache is of. A window agent's
+// tabs may have several: while one has its own, V8 says before each call into a
+// realm that it makes it (Isolate::AddBeforeCallEnteredCallback), and that
+// realm's tab's comes into force. What V8 does not announce is asked for where it
+// happens: script that goes on after a call into another tab's realm
+// (timeZoneAfterRealm), a queue's promise jobs (timeZoneOfCheckpoint), an
+// inspector's evaluation (InspectorTimeZone). Script that calls a function of
+// another tab's realm by itself runs on in its own tab's zone.
+
+/// ICU's default time zone, from the first zone that an agent was given on
+/// (installSystemTimeZone).
+class SystemTimeZone final : public icu::TimeZone {
+public:
+    /// `machine`: the default that ICU had, OWNED.
+    explicit SystemTimeZone(const icu::TimeZone* machine) : machine_(machine) {}
+
+    /// The zone of the isolate that is current on this thread, or the machine's.
+    /// ICU holds its default's mutex around this call (i18n/timezone.cpp
+    /// TimeZone::createDefault): nothing here takes a lock or asks for the
+    /// default. The record is the calling thread's own.
+    icu::TimeZone* clone() const override { return asked().clone(); }
+
+    // ICU itself only clones its default. The rest answers as the clone would.
+    int32_t getOffset(uint8_t era, int32_t year, int32_t month, int32_t day, uint8_t day_of_week, int32_t millis, UErrorCode& status) const override {
+        return asked().getOffset(era, year, month, day, day_of_week, millis, status);
+    }
+    int32_t getOffset(uint8_t era, int32_t year, int32_t month, int32_t day, uint8_t day_of_week, int32_t millis, int32_t month_length, UErrorCode& status) const override {
+        return asked().getOffset(era, year, month, day, day_of_week, millis, month_length, status);
+    }
+    void getOffset(UDate date, UBool local, int32_t& raw_offset, int32_t& dst_offset, UErrorCode& status) const override {
+        asked().getOffset(date, local, raw_offset, dst_offset, status);
+    }
+    void setRawOffset(int32_t) override {}
+    int32_t getRawOffset() const override { return asked().getRawOffset(); }
+    UBool useDaylightTime() const override { return asked().useDaylightTime(); }
+    UBool inDaylightTime(UDate date, UErrorCode& status) const override { return asked().inDaylightTime(date, status); }
+    UBool hasSameRules(const icu::TimeZone& other) const override { return asked().hasSameRules(other); }
+    int32_t getDSTSavings() const override { return asked().getDSTSavings(); }
+    UClassID getDynamicClassID() const override { return asked().getDynamicClassID(); }
+
+private:
+    const icu::TimeZone& asked() const {
+        const IsolateData* record = isolateData(Isolate::TryGetCurrent());
+        return record && record->time_zones.in_force ? *record->time_zones.in_force : *machine_;
+    }
+
+    const std::unique_ptr<const icu::TimeZone> machine_;
+};
+
+/// Give ICU that default, once. The zone it had stays the machine's: ICU reads
+/// the machine's zone once, when it is first asked for its default, and V8 is
+/// never told to look again, so a machine that changes its zone is followed by
+/// the next process, with an override or without.
+static void installSystemTimeZone() {
+    std::lock_guard<std::mutex> guard(g_platform.mutex);
+    if (g_platform.system_time_zone) return;
+    g_platform.system_time_zone = true;
+    const icu::TimeZone* machine = icu::TimeZone::createDefault();
+    icu::TimeZone::adoptDefault(new SystemTimeZone(machine ? machine : icu::TimeZone::getGMT()->clone()));
+}
+
+/// `zone` is in force from here: what the isolate knows by the old one goes.
+/// `context`, a realm's, is needed for the first zone that an isolate is given.
+///
+/// A Date keeps its local fields with a stamp, which V8 increases at each change that
+/// it is told of; they are right while the isolate has the same. The Date's is a Smi
+/// and the isolate's a bare number, and the builtins compare the two as they are
+/// stored (15.7.112.43 src/builtins/builtins-date-gen.cc:54, src/execution/
+/// isolate-data.h date_cache_stamp_; V8's main too, and Chrome 160 with it): a Date of
+/// the first change passes for one of the second, one of the third for one of the
+/// sixth. No odd number is twice another, so the stamp stays odd. It starts at 0 and
+/// counts once the isolate has had a Date.
+static void putTimeZoneInForce(Isolate* isolate, IsolateData* record, const icu::TimeZone* zone, Local<Context> context = {}) {
+    IsolateData::TimeZones& zones = record->time_zones;
+    if (zones.in_force == zone) return;
+    zones.in_force = zone;
+    if (zones.stamp == 0) (void)Date::New(context, 0);
+    do {
+        isolate->DateTimeConfigurationChangeNotification();
+        zones.stamp = zones.stamp < v8::internal::kSmiMaxValue ? zones.stamp + 1 : 1;
+    } while (zones.stamp % 2 == 0);
+}
+
+static void askTimeZoneOfJob(PromiseHookType type, Local<Promise> promise, Local<Value> parent);
+
+/// Script is about to run in `context`: its tab's zone comes into force. A realm
+/// of no tab leaves the zone as it is: a frame's that was taken out, whose script
+/// still runs, or a context that is no realm of a page's.
+static void askTimeZoneOf(Isolate* isolate, IsolateData* record, Local<Context> context) {
+    IsolateData::TimeZones& zones = record->time_zones;
+    zones.asks += 1;
+    if (context.IsEmpty()) return;
+    void* entry = realmEntryOf(isolate, context);
+    const icu::TimeZone* zone = nullptr;
+    if (!entry || !zones.of_realm(entry, &zone)) return;
+    const MicrotaskQueue* queue = context->GetMicrotaskQueue();
+    const auto known = std::find_if(zones.of_queues.begin(), zones.of_queues.end(), [queue](const auto& one) { return one.first == queue; });
+    if (known == zones.of_queues.end()) {
+        zones.of_queues.emplace_back(queue, zone);
+    } else if (known->second != zone) {
+        // A page and a window that it opened have one queue, and now two zones:
+        // V8 says which realm each of its promise jobs is of.
+        known->second = zone;
+        if (!zones.jobs_ask) isolate->SetPromiseHook(askTimeZoneOfJob);
+        zones.jobs_ask = true;
+    }
+    putTimeZoneInForce(isolate, record, zone, context);
+}
+
+/// V8 is about to make a call that the adapter asked for; its context is the
+/// current one (src/api/api-inl.h CallDepthScope).
+static void askTimeZoneOfCall(Isolate* isolate) {
+    askTimeZoneOf(isolate, isolateData(isolate), isolate->GetCurrentContext());
+}
+
+/// A promise job begins, in its realm's context (src/builtins/
+/// builtins-microtask-queue-gen.cc RunSingleMicrotask).
+static void askTimeZoneOfJob(PromiseHookType type, Local<Promise>, Local<Value>) {
+    if (type == PromiseHookType::kBefore) askTimeZoneOfCall(Isolate::GetCurrent());
+}
+
+/// A realm that the adapter entered is left. Script of another tab's that waits
+/// below goes on in its own zone: that of the realm which was entered for it, for
+/// the current one may be that of the function it called (`opener.focus()`).
+static inline void timeZoneAfterRealm(Isolate* isolate, IsolateData* record) {
+    if (V8_LIKELY(!record || !record->time_zones.of_realm)) return;
+    if (isolate->InContext()) askTimeZoneOf(isolate, record, isolate->GetEnteredOrMicrotaskContext());
+}
+
+/// `queue`'s microtasks are about to run: its promise jobs are of the realm of it
+/// that ran script last, unless each is asked for (askTimeZoneOfJob).
+static void timeZoneOfCheckpoint(Isolate* isolate, IsolateData* record, const MicrotaskQueue* queue) {
+    for (const auto& [known, zone] : record->time_zones.of_queues) {
+        if (known == queue) return putTimeZoneInForce(isolate, record, zone);
+    }
+}
+
+/// The zone that `identifier` names, the isolate's until it ends; null where ICU
+/// knows none. Blink asks the same of ICU (SetIcuTimeZoneAndNotifyV8), so the
+/// identifiers are Chrome's: those of ICU's data by their letters, and
+/// "GMT+05:30". Isolate's thread.
+const icu::TimeZone* v8_Isolate_TimeZoneNamed(Isolate* isolate, const char* identifier, size_t length) {
+    auto& named = isolateData(isolate)->time_zones.named;
+    const std::string_view wanted(identifier, length);
+    for (const auto& [known, zone] : named) if (known == wanted) return zone.get();
+    std::unique_ptr<const icu::TimeZone> zone(icu::TimeZone::createTimeZone(icu::UnicodeString::fromUTF8(icu::StringPiece(identifier, static_cast<int32_t>(length)))));
+    if (!zone || *zone == icu::TimeZone::getUnknown()) return nullptr;
+    installSystemTimeZone();
+    return named.emplace_back(std::string(wanted), std::move(zone)).second.get();
+}
+
+/// `zone` (null: the machine's) is every realm's of the isolate, which is entered:
+/// a worker's. `realm` is one of them.
+void v8_Isolate_SetSystemTimeZone(Isolate* isolate, Global<Context>* realm, const icu::TimeZone* zone) {
+    HandleScope handle_scope(isolate);
+    putTimeZoneInForce(isolate, isolateData(isolate), zone, realm->Get(isolate));
+}
+
+/// A tab of the isolate, which is entered, has another zone now. `of_realm` says
+/// which zone each realm's tab has; null: none has its own any more, the machine's
+/// is in force again, and V8 asks before no call.
+void v8_Isolate_SetTimeZoneOfRealm(Isolate* isolate, bool (*of_realm)(void* realm_entry, const icu::TimeZone** zone)) {
+    IsolateData* record = isolateData(isolate);
+    IsolateData::TimeZones& zones = record->time_zones;
+    if (of_realm && !zones.of_realm) isolate->AddBeforeCallEnteredCallback(askTimeZoneOfCall);
+    if (!of_realm && zones.of_realm) isolate->RemoveBeforeCallEnteredCallback(askTimeZoneOfCall);
+    zones.of_realm = of_realm;
+    // What a queue had is what its tab had.
+    zones.of_queues.clear();
+    if (zones.jobs_ask) isolate->SetPromiseHook(nullptr);
+    zones.jobs_ask = false;
+    if (!of_realm) return putTimeZoneInForce(isolate, record, nullptr);
+    // Script that waits below, as while the debugger pauses it, goes on with it.
+    HandleScope handle_scope(isolate);
+    timeZoneAfterRealm(isolate, record);
+}
+
+/// How often a realm of the isolate's was asked for its zone; for tests.
+uint64_t v8_Debug_TimeZoneAsks(Isolate* isolate) {
+    return isolateData(isolate)->time_zones.asks;
 }
 
 /// The entry of the realm `value` was made in, when `value` is a function whose code is a script's
@@ -20972,13 +21203,16 @@ static void settleMessageListener(Isolate* isolate, IsolateData* record, bool so
 
 /// Before a checkpoint of `queue` - null: the isolate's own - in which a
 /// promise job may end with an exception of its own: V8 gets the message
-/// listener due to it, if a microtask waits there at all.
+/// listener due to it, if a microtask waits there at all. And its jobs may ask
+/// for the time zone.
 static inline void beforeCheckpointOf(Isolate* isolate, MicrotaskQueue* queue) {
     IsolateData* record = isolateData(isolate);
-    if (V8_LIKELY(!record || record->message_listener <= IsolateData::MessageListener::kAdded)) return;
+    if (V8_LIKELY(!record || (record->message_listener <= IsolateData::MessageListener::kAdded && !record->time_zones.of_realm))) return;
     // The isolate's own queue is known from its first realm on, and a promise
     // job has a realm.
     if (!queue) queue = record->own_queue;
+    if (record->time_zones.of_realm) timeZoneOfCheckpoint(isolate, record, queue);
+    if (record->message_listener <= IsolateData::MessageListener::kAdded) return;
     settleMessageListener(isolate, record, queue && queueCount(queue, v8::internal::MicrotaskQueue::kSizeOffset) != 0);
 }
 
@@ -21097,6 +21331,7 @@ void v8_WindowAgentQueue_Delete(WindowAgentQueueHolder* holder) {
         if (IsolateData* record = isolateData(holder->isolate)) {
             auto& queues = record->window_agent_queues;
             queues.erase(std::remove(queues.begin(), queues.end(), queue), queues.end());
+            std::erase_if(record->time_zones.of_queues, [queue](const auto& one) { return one.first == queue; });
         }
     }
     delete holder;
@@ -24210,6 +24445,7 @@ void v8_RealmScope_ExitContext(RealmScope* scope) {
     if (scope->context.IsEmpty()) return;
     scope->context->Exit();
     scope->context.Clear();
+    if (V8_UNLIKELY(scope->record && scope->record->time_zones.of_realm)) timeZoneAfterRealm(Isolate::GetCurrent(), scope->record);
 }
 
 /// End the scope: its context exited, if it is not yet, and its handles gone.
@@ -28378,16 +28614,19 @@ static Local<Value> operationNotCallable(Isolate* isolate) {
 /// already - and leave it at the end of the scope (v8_Callback_Call).
 class MaybeContextScope {
 public:
-    MaybeContextScope(Local<Context> context, bool skip) : context_(context), entered_(!skip) {
+    MaybeContextScope(Isolate* isolate, Local<Context> context, bool skip) : isolate_(isolate), context_(context), entered_(!skip) {
         if (entered_) context_->Enter();
     }
     ~MaybeContextScope() {
-        if (entered_) context_->Exit();
+        if (!entered_) return;
+        context_->Exit();
+        timeZoneAfterRealm(isolate_, isolateData(isolate_));
     }
     MaybeContextScope(const MaybeContextScope&) = delete;
     MaybeContextScope& operator=(const MaybeContextScope&) = delete;
 
 private:
+    Isolate* const isolate_;
     Local<Context> context_;
     bool entered_;
 };
@@ -28594,7 +28833,7 @@ void v8_Callback_Call(CraneCallbackCall* call) {
     // another realm's function runs is still entered).
     const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
     call->context_was_entered = already ? 1 : 0;
-    MaybeContextScope context_scope(context, already);
+    MaybeContextScope context_scope(isolate, context, already);
     // 8. Prepare to run a callback with the stored settings.
     if (call->incumbent && !call->incumbent->IsEmpty()) {
         Context::BackupIncumbentScope incumbent(call->incumbent->Get(isolate));
@@ -28671,7 +28910,7 @@ void v8_Callback_CallScriptFunction(CraneCallbackCall* call) {
     Local<Context> context = call->expected_context->Get(isolate);
     const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
     call->context_was_entered = already ? 1 : 0;
-    MaybeContextScope context_scope(context, already);
+    MaybeContextScope context_scope(isolate, context, already);
     // 8. Prepare to run a callback with the stored settings, where they can
     // be seen (protocol_callbacks.invokeDirectIn).
     if (call->incumbent && !call->incumbent->IsEmpty()) {
@@ -28819,7 +29058,7 @@ __attribute__((always_inline)) static inline int32_t callKnown(CraneKnownCall* c
     }
     const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
     call->context_was_entered = already ? 1 : 0;
-    MaybeContextScope context_scope(context, already);
+    MaybeContextScope context_scope(isolate, context, already);
     if (observer) {
         if (!knownSequence(observer).ToLocal(&argv[0])) return -1;
         if (observer->record) observer->record(observer->data);
@@ -28892,7 +29131,7 @@ __attribute__((always_inline)) static inline int32_t callKnownObject(CraneKnownO
     if (!operationName(isolate, known->op, known->op_len).ToLocal(&name)) return -1;
     const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
     call->context_was_entered = already ? 1 : 0;
-    MaybeContextScope context_scope(context, already);
+    MaybeContextScope context_scope(isolate, context, already);
     std::optional<Context::BackupIncumbentScope> incumbent;
     if (known->incumbent && !known->incumbent->IsEmpty()) incumbent.emplace(known->incumbent->Get(isolate));
     TryCatch try_catch(isolate);
@@ -28970,7 +29209,7 @@ __attribute__((always_inline)) static inline int32_t constructKnown(CraneKnownCo
     Local<Context> context = call->context->Get(isolate);
     const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
     call->context_was_entered = already ? 1 : 0;
-    MaybeContextScope context_scope(context, already);
+    MaybeContextScope context_scope(isolate, context, already);
     TryCatch try_catch(isolate);
     MaybeLocal<Object> made;
     const IsolateData* record = isolateData(isolate);
@@ -32753,6 +32992,14 @@ public:
         return it == contexts_.end() ? 0 : it->second.group;
     }
 
+    /// A context known in `group`; empty when none is.
+    Local<Context> ContextOf(int group) const {
+        for (const auto& entry : contexts_) {
+            if (entry.second.group == group && !entry.second.context.IsEmpty()) return entry.second.context.Get(isolate_);
+        }
+        return Local<Context>();
+    }
+
     // ---- V8InspectorClient ----
 
     /// The inspector's ids (each context's unique id, the isolate's) from a
@@ -32984,6 +33231,31 @@ private:
     v8_inspector::V8Inspector::Channel* const session_;
 };
 
+/// A command of an inspector session runs in its group's time zone, a tab's, for
+/// its length: V8 evaluates for it with no word to the embedder
+/// (src/debug/debug-interface.cc EvaluateGlobal, api-inl.h
+/// PrepareForDebugInterfaceExecutionScope). Script that waits below, which the
+/// debugger paused, then has its own again.
+class InspectorTimeZone {
+public:
+    InspectorTimeZone(const CraneInspector* inspector, int group) : isolate_(inspector->isolate()), record_(isolateData(isolate_)) {
+        if (V8_LIKELY(!record_ || !record_->time_zones.of_realm)) return;
+        HandleScope handle_scope(isolate_);
+        askTimeZoneOf(isolate_, record_, inspector->ContextOf(group));
+    }
+    ~InspectorTimeZone() {
+        if (V8_LIKELY(!record_ || !record_->time_zones.of_realm)) return;
+        HandleScope handle_scope(isolate_);
+        timeZoneAfterRealm(isolate_, record_);
+    }
+    InspectorTimeZone(const InspectorTimeZone&) = delete;
+    InspectorTimeZone& operator=(const InspectorTimeZone&) = delete;
+
+private:
+    Isolate* const isolate_;
+    IsolateData* const record_;
+};
+
 /// One host session of the agent's inspector (engine.inspectorConnect): a
 /// V8InspectorSession in the host's group, whose responses and events go to
 /// the host's channel - CDP's Runtime, Debugger, Profiler and HeapProfiler
@@ -33061,6 +33333,7 @@ public:
         Isolate* isolate = owner_->isolate();
         if (!InspectorCommandScope::startsCheckpoint(isolate)) return DispatchAsStep(utf8, length);
         std::vector<uint16_t> wide;
+        InspectorTimeZone time_zone(owner_, group_);
         InspectorCommandScope command(isolate);
         session_->dispatchProtocolMessage(CraneMessageView(utf8, length, wide));
     }
@@ -33071,6 +33344,7 @@ public:
         if (!session_ || closing_) return;
         CommandScope in_command(this);
         std::vector<uint16_t> wide;
+        InspectorTimeZone time_zone(owner_, group_);
         NativeStepScope native_step(owner_->isolate());
         session_->dispatchProtocolMessage(CraneMessageView(utf8, length, wide));
     }
@@ -33647,6 +33921,7 @@ public:
         // Not a script call: no kAuto microtask checkpoint inside it
         // (NativeStepScope), so an evaluation's outcome comes back at the
         // agent's next checkpoint - or here, for input that does not parse.
+        InspectorTimeZone time_zone(owner_, group);
         NativeStepScope native_step(isolate_);
         current_ = session;
         session->dispatchProtocolMessage(v8_inspector::StringView(json, length));

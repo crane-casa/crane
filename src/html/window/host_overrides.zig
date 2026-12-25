@@ -94,6 +94,28 @@ pub const GeolocationOverride = union(enum) {
     position_unavailable,
 };
 
+/// The name of a time zone that the engine knows (engine.setSystemTimeZone), by
+/// value: a tab's workers have it on threads of their own.
+pub const TimeZoneName = struct {
+    bytes: [max]u8 = undefined,
+    length: u8,
+
+    /// The longest of the IANA names has 32 letters, and the longest offset 12.
+    const max = 64;
+
+    /// Null for a name that is too long to be one.
+    pub fn of(name: []const u8) ?TimeZoneName {
+        if (name.len > max) return null;
+        var self: TimeZoneName = .{ .length = @intCast(name.len) };
+        @memcpy(self.bytes[0..name.len], name);
+        return self;
+    }
+
+    pub fn slice(self: *const TimeZoneName) []const u8 {
+        return self.bytes[0..self.length];
+    }
+};
+
 /// One extra header: fetch's (http_fetch.ExtraHeader), which the request
 /// reader hands on as it is.
 pub const ExtraHeader = @import("fetch").algorithms.http_fetch.ExtraHeader;
@@ -161,6 +183,11 @@ pub const HostOverrides = struct {
     /// emulation.setGeolocationOverride). Null: no override (use platform).
     geolocation: ?GeolocationOverride = null,
     geolocation_owner: Owner = 0,
+    /// The time zone of the tab's realms and workers (CDP
+    /// Emulation.setTimezoneOverride), which html.emulated_time_zone sets, here
+    /// and where it is asked for. Null: the machine's.
+    time_zone: ?TimeZoneName = null,
+    time_zone_owner: Owner = 0,
     /// CSS Color Adjustment 1 section 5.1: "Each top-level traversable has
     /// an associated emulated forced colors theme data ... initially none".
     /// Set by CDP Emulation.setEmulatedMedia's forced-colors feature, as
@@ -281,6 +308,11 @@ pub const HostOverrides = struct {
     /// override that carries none. BORROWED until the override next changes.
     pub fn reportedUserAgentMetadata(self: *const HostOverrides) *const UserAgentMetadata {
         return user_agent_mod.reported(self.user_agent != null, self.user_agent_metadata);
+    }
+
+    pub fn setTimeZone(self: *HostOverrides, owner: Owner, name: ?TimeZoneName) void {
+        self.time_zone = name;
+        self.time_zone_owner = if (name != null) owner else 0;
     }
 
     /// Set the navigator online/offline state override. Returns whether the
