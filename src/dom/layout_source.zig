@@ -1173,6 +1173,12 @@ fn naturalSize(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Natur
     noteAttributesRead(resolved);
     const data = element_data.of(resolved.node) orelse return .{};
     if (std.mem.eql(u8, data.localName(), "object")) return .{ .nested_content = embedded_rendering.representsNestedContent(resolved.node) };
+    // HTML 15.5.12: an image button whose image is there "is expected to be
+    // treated as a replaced element", with that image's natural dimensions.
+    if (std.mem.eql(u8, data.localName(), "input")) {
+        const picture = image_sources.buttonPictureSize(resolved.node) orelse return .{};
+        return .{ .has_width = true, .has_height = true, .width = @floatFromInt(picture[0]), .height = @floatFromInt(picture[1]) };
+    }
     if (!std.mem.eql(u8, data.localName(), "img")) return .{};
     return switch (image_sources.imageUsability(resolved.node)) {
         .good => |source| .{ .has_width = true, .has_height = true, .width = @floatFromInt(source.width), .height = @floatFromInt(source.height) },
