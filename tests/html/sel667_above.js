@@ -16,6 +16,16 @@ globalThis.aboveRows = [
   ['<div id=a style="float: left; width: 50px; height: 50px"><div id=b style="position: relative; width: 50px; height: 20px"></div></div><div id=c style="position: relative; height: 60px"></div>', [[10, 10], [10, 30]], 'c>b>a c>a'],
   ['<div id=a style="position: relative; z-index: 0; width: 100px; height: 100px"><div id=c style="position: absolute; z-index: -1; width: 50px; height: 50px"></div><div id=d style="width: 30px; height: 30px"></div></div>', [[10, 10], [40, 40], [70, 70]], 'd>c>a c>a a'],
   ['<div id=a style="width: 100px; height: 100px"><div id=c style="position: absolute; z-index: -1; width: 50px; height: 50px"></div></div>', [[10, 10]], 'a'],
+  // One that is positioned and no more is no context of its own: what has a `z-index` in it is above and below what the page around it has. So a menu is
+  // above what comes after the box that it hangs in.
+  ['<div id=a style="position: relative; height: 20px"><div id=b style="position: absolute; top: 10px; z-index: 1; width: 50px; height: 50px"></div></div><div id=c style="position: relative; height: 60px"></div>', [[10, 15], [10, 40], [70, 40]], 'b>a b>c c'],
+  ['<div id=a style="position: relative; height: 20px"><div id=d style="position: relative"><div id=b style="position: absolute; top: 10px; z-index: 1; width: 50px; height: 50px"></div></div></div><div id=c style="position: relative; z-index: 0; height: 60px"></div>', [[10, 40]], 'b>c'],
+  ['<div id=a style="position: relative; width: 60px; height: 60px"><p id=d style="margin: 0; height: 60px"></p><div id=b style="position: relative; top: -60px; z-index: -1; width: 50px; height: 50px"></div></div><div id=c style="margin-top: -60px; height: 60px"></div>', [[10, 10], [80, 10]], 'd>a>c c'],
+  ['<div id=a style="position: relative; width: 60px; height: 60px"><i id=b style="float: left; width: 30px; height: 30px"></i><p id=d style="margin: 0; height: 60px"></p><b id=e style="position: absolute; left: 0; top: 0; width: 20px; height: 20px"></b></div>', [[10, 10], [25, 10]], 'e>b>d>a b>d>a'],
+  // With a `z-index` it is one, and so is one that sticks or that is contained.
+  ['<div id=a style="position: relative; z-index: 0; height: 20px"><div id=b style="position: absolute; top: 10px; z-index: 1; width: 50px; height: 50px"></div></div><div id=c style="position: relative; height: 60px"></div>', [[10, 15], [10, 40]], 'b>a c>b'],
+  ['<div id=a style="position: sticky; height: 20px"><div id=b style="position: absolute; top: 10px; z-index: 1; width: 50px; height: 50px"></div></div><div id=c style="position: relative; height: 60px"></div>', [[10, 40]], 'c>b'],
+  ['<div id=a style="contain: layout; height: 20px"><div id=b style="position: absolute; top: 10px; z-index: 1; width: 50px; height: 50px"></div></div><div id=c style="position: relative; height: 60px"></div>', [[10, 40]], 'c>b'],
   // The rows of a table and their groups are nowhere: their cells are.
   ['<table id=t style="border-spacing: 0"><tr id=r><td id=a style="padding: 0; width: 50px; height: 50px"></td></tr></table><div id=c style="width: 30px; height: 30px; margin-top: -20px"></div>', [[10, 40], [40, 40]], 'c>a>t a>t'],
 ];
