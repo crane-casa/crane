@@ -1917,6 +1917,7 @@ pub inline fn answerKept(comptime Interface: type, comptime checked: Receiver, c
 
 /// Whether `first`, `firstOf` an attribute, can say that the first read put the object's wrapper into the owner's (`inOwner`).
 fn inReceiver(comptime first: type) bool {
+    // hasdecl: codegen writes no such part, and the one impl that has it (AbortController's `first_signal`) declares it pub
     return first != void and @hasDecl(first, "inOwner");
 }
 
@@ -1940,7 +1941,6 @@ inline fn tryAnswerKept(comptime Interface: type, comptime checked: Receiver, co
         owner = object.instance;
         // An owner that says that `answerFirst` put the child's wrapper into a field of its own, the receiver's: nothing of the child is
         // read. (The field of a wrapper that came after that one is empty.)
-        // hasdecl: codegen writes no such part, and the one impl that has it (AbortController's `first_signal`) declares it pub
         if (comptime inReceiver(first)) if (first.inOwner(object.state) and layout.returnFullReceiverField(isolate, info, first.owner_field)) {
             if (comptime checks) {
                 const record = wrapper_cache.mainRecordOf(kept(object.state) orelse invariant.fail(@src(), "the owner has the child")) orelse invariant.fail(@src(), "the field names a wrapper that lives");
