@@ -217,7 +217,8 @@ pub fn mainFetchStart(
     // the policy does not allow is blocked too.
     if (csp_check.shouldRequestBeBlocked(request)) {
         request.refuse(.csp, "");
-        return .{ .response = try internal_response.networkError(allocator) };
+        // (A frame's navigation has an error of its own for it in Chromium.)
+        return .{ .response = try internal_response.networkErrorWith(allocator, if (request.mode == .navigate) .blocked_by_csp else .failed) };
     }
 
     // Step 7 (Integrity Policy): reject before dispatch, while reporting

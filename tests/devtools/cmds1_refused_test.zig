@@ -315,7 +315,7 @@ test "a frame that may not be shown says whose header keeps it out" {
         try page.expect(try page.tab.format(frame, .{url}), answer, .log, lines);
     }
     try page.tab.go("/strict");
-    try page.expect(try page.tab.format(frame, .{"OTHER/p"}), "nothing", .log, "security error: Framing 'OTHER/p'" ++ at ++ ": \"frame-src 'self'\". The request has been blocked. | SITE/strict\n");
+    try page.expect(try page.tab.format(frame, .{"OTHER/p"}), "nothing", .requests_too, "security error: Framing 'OTHER/p'" ++ at ++ ": \"frame-src 'self'\". The request has been blocked. | SITE/strict\nfailed 'net::ERR_BLOCKED_BY_CSP'\n");
 }
 
 test "a request that would be mixed content is told as that" {

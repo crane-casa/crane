@@ -21,6 +21,8 @@ pub const Told = struct {
     /// Network.loadingFailed's `blockedReason`, whose errorText is "", and nothing says that a resource failed to load: the rule's own
     /// word says it.
     blocked: ?N.BlockedReason = null,
+    /// Its error is a name of the rule's own, which is said as well: a navigation's that a policy refused, net::ERR_BLOCKED_BY_CSP.
+    names_itself: bool = false,
     /// Its `corsErrorStatus`, for a rule of CORS.
     cors: ?N.CorsErrorStatus = null,
     /// What the console says; null for what it was told before: a policy's violation says itself (dom.console_messages).
@@ -33,7 +35,7 @@ pub const Told = struct {
 pub fn of(arena: Allocator, request: *const InternalRequest, page: []const u8) error{OutOfMemory}!?Told {
     const refusal = request.refusal orelse return null;
     return switch (refusal.rule) {
-        .csp => .{ .blocked = .csp },
+        .csp => if (request.mode == .navigate) .{ .names_itself = true } else .{ .blocked = .csp },
         .mixed_content => .{ .blocked = .@"mixed-content", .said = .{
             .source = .security,
             .text = try std.fmt.allocPrint(arena, "Mixed Content: The page at '{s}' was loaded over HTTPS, but requested an insecure {s} '{s}'. This request has been blocked; the content must be served over HTTPS.", .{ page, insecureKindOf(request), request.currentUrl() }),
