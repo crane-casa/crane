@@ -139,11 +139,11 @@ test "a text is measured letter by letter, with its marks, its spacings and its 
     }
     try std.testing.expectEqual(115, measured.width);
     try std.testing.expectEqual([3]f64{ 16, 4, 16 }, [3]f64{ measured.ascent, measured.descent, measured.x_height });
-    // In a face whose letters differ, by the capitals that are shown.
+    // In a face whose letters differ, by the capitals that are shown, and closer together where the face has a pair of them: a space and an A.
     style = .{ .font_size = 2048, .font_generic = .serif, .text_transform = .capitalize };
     var few: [4]f64 = undefined;
     _ = measure(&style, "a ab", &few);
-    try std.testing.expectEqual([4]f64{ 1479, 512, 1479, 1024 }, few);
+    try std.testing.expectEqual([4]f64{ 1366, 399, 1479, 1024 }, few);
     // What shows nothing takes no room and is no letter: a soft hyphen, a mark that says which way the text goes.
     var hidden: [7]f64 = undefined;
     try std.testing.expectEqual(1479 + 1024, measure(&style, "a\u{ad}\u{200e}b", &hidden).width);

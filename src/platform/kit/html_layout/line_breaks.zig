@@ -175,7 +175,8 @@ pub const Before = struct {
         const a = self.unit.class;
         const b = next.class;
         if (a == .cr and b == .lf) return false;
-        if (self.joined and in(b, &.{ .id, .eb, .em, .al })) return false;
+        // (GB11: a joiner makes one emoji of two. Behind a letter, or before one, it says how those look.)
+        if (self.joined and !self.unit.letter and !next.letter and in(b, &.{ .id, .eb, .em, .al })) return false;
         return !(syllable(a, b) or a == .ri and b == .ri and self.context.odd or b == .em and (a == .eb or a == .pl));
     }
 
@@ -530,7 +531,7 @@ test "line-break: loose, normal and strict" {
 }
 
 test "line-break: anywhere ends a line around every character that a reader sees" {
-    for ([_][]const u8{ "a÷.÷b÷\u{A0}÷c÷\u{2060}÷d", "日÷。÷「÷本", "é÷e\u{301}÷e", "각÷각", "🇩🇪÷🇫🇷÷👍🏽÷👩\u{200D}👧", "(÷a÷)" }) |line| try expectMarked(true, .{ .strictness = .anywhere }, line);
+    for ([_][]const u8{ "a÷.÷b÷\u{A0}÷c÷\u{2060}÷d", "日÷。÷「÷本", "é÷e\u{301}÷e", "각÷각", "🇩🇪÷🇫🇷÷👍🏽÷👩\u{200D}👧", "🏃\u{200D}♂\u{FE0F}÷a\u{200D}÷b", "日\u{200D}÷本", "(÷a÷)" }) |line| try expectMarked(true, .{ .strictness = .anywhere }, line);
 }
 
 test "word-break: keep-all and break-all" {
