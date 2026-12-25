@@ -792,6 +792,8 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
         // Those that a text of theirs was named for, before the box that it is in: that stands for their own boxes too.
         var of_texts: std.ArrayList(*runtime.Instance) = .empty;
         defer of_texts.deinit(allocator);
+        var drawings: Drawings = .{ .document = document, .x = x, .y = y, .targets = targets, .allocator = allocator };
+        defer drawings.deinit();
         for (nodes, 1..) |id, count| {
             const found = dom.layout_source.nodeOf(document, id) orelse continue;
             const is_text = if (dom.instance_bridge.getNodeBase(found)) |base| base.node_type == dom.NodeBase.TEXT_NODE else false;
@@ -800,7 +802,8 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
             if (std.mem.indexOfScalar(*runtime.Instance, of_texts.items, node) != null) continue;
             if (isDrawn(node)) continue;
             if (targets == .pointer and count != nodes.len and inert.isInert(node)) continue;
-            const is_hit = try drawnAt(node, x, y, targets, allocator, &out);
+            try drawings.goTo(found, &out);
+            const is_hit = try drawings.tellRest(node, &out);
             if (is_hit or count == nodes.len) try out.append(allocator, node);
             if (is_text) try of_texts.append(allocator, node);
         }
@@ -808,22 +811,104 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
     }
 }
 
-/// What of the drawing `svg` is at the point, before the svg element itself,
-/// which the layout found there: whether that is hit too, which the layout does
-/// not say (`visibility`, `pointer-events`; protocol 6.9 hitTest). Any other
-/// element is.
-fn drawnAt(svg: *runtime.Instance, x: f64, y: f64, targets: platform.HitTargets, allocator: std.mem.Allocator, out: *std.ArrayList(*runtime.Instance)) !bool {
-    const inside = (try drawingOf(svg, allocator)) orelse return true;
-    defer inside.deinit();
-    if (inside.node != inside.drawing.svg) return true;
-    var found: std.ArrayList(*dom.NodeBase) = .empty;
-    defer found.deinit(allocator);
-    try inside.drawing.elementsAt(allocator, x, y, switch (targets) {
-        .pointer => .pointer,
-        .all => .all,
-    }, &found);
-    for (found.items) |node| try out.append(allocator, node.registeredInstance() orelse continue);
-    const held = (try dom.style.engine.computedStyle(svg, null)) orelse return true;
-    defer held.release();
-    return held.style.keyword(.visibility) == .visible and (targets == .all or held.style.keyword(.pointer_events) != .none);
-}
+/// What the drawings of a page have at a point, for what the layout found there from the top down.
+///
+/// The layout answers for the box of each outermost svg element, and for what is in a foreignObject of it, which it has above that box (SVG 2 12.1; GitHub
+/// #1117). What the drawing paints over one, and under it, stands among those.
+const Drawings = struct {
+    document: *runtime.Instance,
+    x: f64,
+    y: f64,
+    targets: platform.HitTargets,
+    allocator: std.mem.Allocator,
+    asked: std.ArrayList(Asked) = .empty,
+    /// The svg elements whose foreignObjects hold what was found last, the outermost one first.
+    within: std.ArrayList(*runtime.Instance) = .empty,
+
+    const Asked = struct {
+        svg: *runtime.Instance,
+        /// What is at the point, topmost first, and how many of them are among those found by now.
+        found: std.ArrayList(*dom.NodeBase) = .empty,
+        told: usize = 0,
+        /// Whether the svg element is hit too, which the layout does not say (`visibility`, `pointer-events`; protocol 6.9 hitTest).
+        is_hit: bool = true,
+    };
+
+    /// A foreignObject, and the outermost svg element that it is drawn in.
+    const Island = struct { foreign: *dom.NodeBase, svg: *runtime.Instance };
+
+    fn deinit(self: *Drawings) void {
+        for (self.asked.items) |*one| one.found.deinit(self.allocator);
+        self.asked.deinit(self.allocator);
+        self.within.deinit(self.allocator);
+    }
+
+    /// `next`, which the layout found below the ones before it: what the drawings have between the two goes to `out`.
+    fn goTo(self: *Drawings, next: *runtime.Instance, out: *std.ArrayList(*runtime.Instance)) !void {
+        const page = dom.instance_bridge.getNodeBase(self.document) orelse return;
+        if (page.node_type != dom.NodeBase.DOCUMENT_NODE or !page.documentBits().foreign_objects_seen) return;
+        var islands: std.ArrayList(Island) = .empty;
+        defer islands.deinit(self.allocator);
+        try self.islandsAround(next, &islands);
+        std.mem.reverse(Island, islands.items);
+        var kept: usize = 0;
+        while (kept < @min(self.within.items.len, islands.items.len) and self.within.items[kept] == islands.items[kept].svg) kept += 1;
+        while (self.within.items.len > kept) _ = try self.tellRest(self.within.pop().?, out);
+        for (islands.items, 0..) |island, i| {
+            if (i == self.within.items.len) try self.within.append(self.allocator, island.svg);
+            const one = (try self.ask(island.svg)) orelse continue;
+            while (one.told < one.found.items.len) : (one.told += 1) {
+                const node = one.found.items[one.told];
+                if (node == island.foreign or dom.boundary_points.sideInTree(dom.boundary_points.Links, island.foreign, node) != .after) break;
+                try self.tell(node, out);
+            }
+        }
+    }
+
+    /// What is left of the drawing `element` goes to `out`; whether that element itself is hit, as any other element is that the layout found.
+    fn tellRest(self: *Drawings, element: *runtime.Instance, out: *std.ArrayList(*runtime.Instance)) !bool {
+        const one = (try self.ask(element)) orelse return true;
+        while (one.told < one.found.items.len) : (one.told += 1) try self.tell(one.found.items[one.told], out);
+        return one.is_hit;
+    }
+
+    fn tell(self: *Drawings, node: *dom.NodeBase, out: *std.ArrayList(*runtime.Instance)) !void {
+        if (node.registeredInstance()) |element| try out.append(self.allocator, element);
+    }
+
+    /// The foreignObjects that hold `found`, the innermost one first. What is in the top layer is above every drawing, whatever it is in.
+    fn islandsAround(self: *Drawings, found: *runtime.Instance, out: *std.ArrayList(Island)) !void {
+        const top_layer = dom.top_layer.ofDocument(self.document, false) catch null;
+        var at = found;
+        while (true) {
+            if (top_layer) |state| if (state.inTopLayer(at)) return;
+            at = dom.style.engine.flatTreeParentElement(at) orelse return;
+            const data = dom.element_data.of(at) orelse continue;
+            if (!data.name.is(.svg, "foreignObject")) continue;
+            const foreign = dom.instance_bridge.getNodeBase(at) orelse continue;
+            const svg = (dom.svg_geometry.outermostOf(foreign) orelse continue).registeredInstance() orelse continue;
+            try out.append(self.allocator, .{ .foreign = foreign, .svg = svg });
+            at = svg;
+        }
+    }
+
+    /// What is there of the drawing `element`, or null of one that is none.
+    fn ask(self: *Drawings, element: *runtime.Instance) !?*Asked {
+        for (self.asked.items) |*one| if (one.svg == element) return one;
+        const inside = (try drawingOf(element, self.allocator)) orelse return null;
+        defer inside.deinit();
+        if (inside.node != inside.drawing.svg) return null;
+        const one = try self.asked.addOne(self.allocator);
+        one.* = .{ .svg = element };
+        const held = (try dom.style.engine.computedStyle(element, null)) orelse return one;
+        defer held.release();
+        one.is_hit = held.style.keyword(.visibility) == .visible and (self.targets == .all or held.style.keyword(.pointer_events) != .none);
+        // (What it skips is not seen: CSS Contain 2 4.)
+        if (dom.style.content_visibility.contentsSkipped(element, held.style)) return one;
+        try inside.drawing.elementsAt(self.allocator, self.x, self.y, switch (self.targets) {
+            .pointer => .pointer,
+            .all => .all,
+        }, &one.found);
+        return one;
+    }
+};

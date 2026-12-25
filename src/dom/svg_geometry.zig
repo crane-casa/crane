@@ -490,6 +490,11 @@ pub const Drawing = struct {
         return self;
     }
 
+    /// `begin` for the layout, which asks while it lays `svg` out, with a content box as large as `size`: nothing of it is kept.
+    pub fn beginInside(allocator: Allocator, svg: *NodeBase, size: [2]f64) Error!?*Drawing {
+        return beginWith(allocator, of(allocator, svg, .{ .width = size[0], .height = size[1] }, &no_page));
+    }
+
     fn beginWith(allocator: Allocator, made: ?Drawing) Error!?*Drawing {
         const drawing = try allocator.create(Drawing);
         drawing.* = made orelse {
@@ -760,6 +765,55 @@ pub const Drawing = struct {
             return .{ .node = node, .box = box };
         }
         return null;
+    }
+
+    /// A foreignObject that the drawing shows (`foreignObjects`): how wide and how high it is, 0 where its `width` or its `height` is `auto` or no more than
+    /// that, and what takes a point from its corner to the content box of the outermost svg element.
+    pub const Foreign = struct { node: *NodeBase, width: f64, height: f64, matrix: Matrix };
+
+    /// Every foreignObject element that the drawing shows, in the order that it paints them in, which is that of the tree, to `out`, a list of `allocator`'s.
+    /// `Heard.foreign` is told of each one that is there, shown or not, and `Heard.children` of each element whose children were looked through for one. (What a
+    /// `use` element shows has none: 5.6.2.)
+    pub fn foreignObjects(self: *Drawing, allocator: Allocator, out: *std.ArrayList(Foreign), comptime Heard: type) Error!void {
+        Heard.children(self.svg);
+        var next = self.svg.firstChild();
+        while (next) |node| {
+            const kind = self.kindOf(node);
+            if (kind == .foreign_object) {
+                Heard.foreign(self.svg, node);
+                if (try self.placedOf(node)) |placed| if (!placed.stripped) try out.append(allocator, try self.foreignOf(node, placed.matrix));
+            }
+            const into = switch (kind) {
+                .container, .@"switch", .svg => inside: {
+                    Heard.children(node);
+                    break :inside node.firstChild();
+                },
+                else => null,
+            };
+            next = into orelse beside: {
+                var at = node;
+                while (at.next_sibling == null) {
+                    at = at.parent_node orelse break :beside null;
+                    if (at == self.svg) break :beside null;
+                }
+                break :beside at.next_sibling;
+            };
+        }
+    }
+
+    fn foreignOf(self: *Drawing, node: *NodeBase, matrix: Matrix) Error!Foreign {
+        const held = try self.styleOf(node);
+        defer if (held) |style| style.release();
+        const style = if (held) |its| its.style else null;
+        var around: Around = .{ .drawing = self, .node = node };
+        const x = try self.propertyOf(node, style, .x, .{ .across = &around }) orelse 0;
+        const y = try self.propertyOf(node, style, .y, .{ .down = &around }) orelse 0;
+        return .{
+            .node = node,
+            .width = @max(0, try self.propertyOf(node, style, .width, .{ .across = &around }) orelse 0),
+            .height = @max(0, try self.propertyOf(node, style, .height, .{ .down = &around }) orelse 0),
+            .matrix = matrix.translate(x, y),
+        };
     }
 
     /// The elements at (`x`, `y`) of the page, topmost first, appended to `out`, a list of `allocator`'s. The outermost svg element is not among them: the layout

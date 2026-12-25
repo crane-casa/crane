@@ -637,9 +637,10 @@ const nowhere: Reach = .{ nothing, nothing };
 pub fn extent(tree: *Tree, index: Index) Reach {
     const box = tree.get(index);
     if (box.flags.overflow_valid) return .{ box.extent_right, box.extent_bottom };
-    if (box.style.content_visibility_hidden and !(tree.lays_out_skipped and isScrollContainer(tree, index))) {
+    if (box.isDrawing() or box.style.content_visibility_hidden and !(tree.lays_out_skipped and isScrollContainer(tree, index))) {
         // Paint containment: what is skipped is drawn nowhere (CSS Contain 2 3.4, 4).
-        // (A scroll container has it to scroll all the same: root.zig `scrollerOf`.)
+        // (A scroll container has it to scroll all the same: root.zig `scrollerOf`.) And a
+        // drawing scrolls nothing, whatever it holds (Chrome, Firefox).
         box.extent_right, box.extent_bottom = nowhere;
         if (tree.keeps_lefts) tree.lefts.items[index] = no_near;
         if (tree.keeps_tops) tree.tops.items[index] = no_near;

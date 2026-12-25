@@ -269,6 +269,39 @@ test "a change that leaves every style of the document stale is seen at the next
     , "ok");
 }
 
+test "the style that an element gets while it is in no document is nothing to the layout until it comes into one, whatever has left before" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const browser = try open();
+    defer browser.deinit();
+    const bp = try platformOf(browser);
+    try expectAnswer(browser,
+        \\globalThis.wrong = []; globalThis.is = (what, got, want) => { if (got !== want) wrong.push(what + ': ' + got + ', not ' + want); };
+        \\globalThis.answer = () => wrong.splice(0).join('\n') || 'ok'; globalThis.high = () => read() - start;
+        \\globalThis.frame = document.body.appendChild(document.createElement('iframe')); globalThis.inside = frame.contentDocument.body; inside.append(new Text('x')); inside.offsetHeight;
+        \\globalThis.start = read();
+        \\// The list of a parent with no box is read by no pass: it is told of its first change, and of none after that.
+        \\globalThis.leaves = () => { hidden.append(make('p'), make('p')); read(); hidden.firstChild.remove(); read(); hidden.firstChild.remove(); };
+        \\'done'
+    , "done");
+    const full = platform.adapter.layoutFullPasses(bp);
+    try expectAnswer(browser,
+        \\(() => {
+        \\  for (let round = 0; round < 3; round++) {
+        \\    leaves(); const made = make('p'); made.style.height = '30px'; is('a new one', high(), 0);
+        \\    leaves(); hidden.append(made); hidden.firstChild.remove(); made.style.height = '40px'; is('one that has left', high(), 0);
+        \\    // The layout of this document compares its version where that of another one has changed.
+        \\    leaves(); made.style.height = '50px'; inside.firstChild.data = 'y' + round; is('with a change in a frame', high(), 0);
+        \\    // It has that style where it comes in, and so has one that is in it.
+        \\    host.append(made); is('it is there', high(), 50); made.remove(); made.style.height = '20px'; host.append(made); is('out and in again', high(), 20);
+        \\    made.remove(); const outer = make('div', ''), inner = outer.appendChild(make('p')); host.append(outer); is('one in another', high(), 10);
+        \\    leaves(); outer.remove(); inner.style.height = '60px'; host.append(outer); is('its style from outside', high(), 60); outer.remove(); is('gone', high(), 0);
+        \\  }
+        \\  return answer();
+        \\})()
+    , "ok");
+    try testing.expectEqual(full, platform.adapter.layoutFullPasses(bp));
+}
+
 /// The page of the random rounds: `seed` chooses each step. Many changes between two reads, most of them of a few parents.
 const rounds =
     \\(() => {
