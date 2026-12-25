@@ -22,7 +22,8 @@ const dom = @import("dom");
 const engine = @import("engine");
 const fetch = @import("fetch");
 const runtime = @import("runtime");
-const Encoding = @import("html_core").parser.encoding_sniffing.Encoding;
+const encoding_sniffing = @import("html_core").parser.encoding_sniffing;
+const Encoding = encoding_sniffing.Encoding;
 const Entry = fetch.internal.document_resources.Entry;
 
 /// A shorter text is parsed where it runs: a thread made for it, and the turn of the loop that its end takes, are not worth 2 M instructions.
@@ -57,6 +58,8 @@ pub const Parse = struct {
 /// script of its scanner's as the bytes come, script_streamer.cc; Gecko once they are there, dom/script/ScriptLoader.cpp PrepareLoadedRequest.) The text is
 /// that of the response that the document keeps for the element's fetch (dom.document_resources), and is not kept here. One of the objects of the document's
 /// realm until that fetch has it, or until nobody will: the document has been parsed, or goes.
+///
+/// The scripts of a page come in a burst, more of them than may be parsed at a time: each of the others begins when one has ended (`startNext`), in their order.
 pub const Ahead = struct {
     allocator: std.mem.Allocator,
     realm: runtime.Context,
@@ -65,9 +68,12 @@ pub const Ahead = struct {
     document_generation: u64,
     /// The response, a reference.
     entry: *Entry,
-    /// What it was decoded with.
+    /// What it is decoded with.
     encoding: Encoding,
-    parse: Parse,
+    /// Which of the realm's it is, from the first on.
+    number: usize,
+    /// Null until there was room for it.
+    parse: ?Parse = null,
     /// The parse has ended.
     ended: bool = false,
     /// The element's fetch, once it has begun.
@@ -81,30 +87,45 @@ pub const Ahead = struct {
         steps: *const fn (context: *anyopaque) void,
     };
 
-    /// Another thread parses `text`, which is the response of `entry` decoded with `encoding`, for a script of `document`. Nothing where the text is short, or no
-    /// parse can be had now.
+    /// Another thread parses the response of `entry`, which is `text` when it is decoded with `encoding`, for a script of `document`: now, or when there is room for
+    /// one more. Nothing where the text is short.
     pub fn begin(document: *runtime.Instance, entry: *Entry, encoding: Encoding, text: []const u8) void {
         if (text.len < shortest) return;
         const realm = document.ctx;
         const allocator = realm.allocator;
         const self = allocator.create(Ahead) catch return;
-        self.* = .{
-            .allocator = allocator,
-            .realm = realm,
-            .document = document,
-            .document_generation = runtime.SlabAllocator.generationOf(document),
-            .entry = entry,
-            .encoding = encoding,
-            .parse = Parse.begin(realm, text, .{ .context = self, .steps = parseEnded }) orelse return allocator.destroy(self),
-        };
-        _ = entry.retain();
-        realm.addObject(.scripts_parsed_ahead, self) catch self.drop();
+        var number: usize = 0;
+        for (in(realm)) |other| number = @max(number, other.number + 1);
+        self.* = .{ .allocator = allocator, .realm = realm, .document = document, .document_generation = runtime.SlabAllocator.generationOf(document), .entry = entry.retain(), .encoding = encoding, .number = number };
+        realm.addObject(.scripts_parsed_ahead, self) catch return self.drop();
+        self.parse = Parse.begin(realm, text, .{ .context = self, .steps = parseEnded });
     }
 
     fn parseEnded(context: *anyopaque) void {
         const self: *Ahead = @ptrCast(@alignCast(context));
+        const realm = self.realm;
         self.ended = true;
         if (self.taker) |taker| taker.steps(taker.context);
+        startNext(realm);
+    }
+
+    /// A parse of `realm`'s has ended: there is room for the first of those that wait.
+    pub fn startNext(realm: runtime.Context) void {
+        const self = firstWaiting(realm) orelse return;
+        const response = self.entry.response orelse return;
+        const body = response.body orelse return;
+        const text = encoding_sniffing.decode(self.allocator, body.getBytes(), self.encoding) catch return;
+        // The parse has its own copy of it.
+        defer self.allocator.free(text);
+        self.parse = Parse.begin(realm, text, .{ .context = self, .steps = parseEnded });
+    }
+
+    fn firstWaiting(realm: runtime.Context) ?*Ahead {
+        var first: ?*Ahead = null;
+        for (in(realm)) |self| if (self.parse == null and (first == null or self.number < first.?.number)) {
+            first = self;
+        };
+        return first;
     }
 
     fn in(realm: runtime.Context) []const *Ahead {
@@ -120,25 +141,29 @@ pub const Ahead = struct {
     /// is one, whether it has ended or not.
     pub fn giveTo(document: *runtime.Instance, taker: Taker) void {
         for (in(document.ctx)) |self| if (self.isFree(document) and !isPreloaded(document, self.entry)) {
+            // Its text is with the fetch in a moment.
+            if (self.parse == null) return self.drop();
             self.taker = taker;
             taker.place.* = self;
             return;
         };
     }
 
-    /// The parse is the caller's from here, and this is gone.
+    /// The parse, which has begun, is the caller's from here, and this is gone.
     pub fn take(self: *Ahead) Parse {
-        const parse = self.parse;
-        if (self.taker) |taker| taker.place.* = null;
-        self.realm.forgetObject(.scripts_parsed_ahead, self);
-        self.entry.release();
-        self.allocator.destroy(self);
+        const parse = self.parse.?;
+        self.parse = null;
+        self.drop();
         return parse;
     }
 
     /// Nobody will have it. A parse that still runs is ended.
     pub fn drop(self: *Ahead) void {
-        self.take().release();
+        if (self.taker) |taker| taker.place.* = null;
+        self.realm.forgetObject(.scripts_parsed_ahead, self);
+        self.entry.release();
+        if (self.parse) |parse| parse.release();
+        self.allocator.destroy(self);
     }
 
     /// `document` has been parsed, or its parser is gone: no element comes for those that no fetch has.

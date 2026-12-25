@@ -3739,6 +3739,7 @@ fn isAwaitedByParser(element: *runtime.Instance, document: *runtime.Instance) bo
 /// the body came.
 fn bodyParsed(context: *anyopaque) void {
     const self: *ClassicScriptFetch = @ptrCast(@alignCast(context));
+    ScriptAhead.startNext(self.realm);
     if (self.cancel_requested or !self.elementIsLive() or self.element.ctx.getOptionalEventLoop() == null) return finishFetch(self, .teardown);
     queueFetchedTask(self);
 }
