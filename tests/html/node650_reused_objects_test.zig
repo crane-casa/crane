@@ -132,6 +132,9 @@ const others = [_][]const u8{
     "new InputEvent('x')",
     "new CompositionEvent('x')",
     "new ProgressEvent('x')",
+    "new DOMException('m', 'AbortError')",
+    // One that the browser makes, for a call that failed.
+    "try { document.createElement('1'); } catch {}",
 };
 
 fn engagesForTheOthers() !void {
