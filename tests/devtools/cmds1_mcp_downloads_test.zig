@@ -121,12 +121,25 @@ test "what a page downloads is in a folder of the browser's, and a tool's answer
     try testing.expect(!std.mem.eql(u8, folder, its));
 }
 
+/// A folder that the command line names, a relative path, which no other run of a test has.
+const Named = struct {
+    buffer: [40]u8 = undefined,
+
+    fn path(self: *Named) []const u8 {
+        var nonce: [8]u8 = undefined;
+        platform.fillRandom(&nonce);
+        return std.fmt.bufPrint(&self.buffer, "tmp/cmds1-mcp-{x}", .{&nonce}) catch unreachable;
+    }
+};
+
 test "a page fills no more than the folder has room for, and the client hears why" {
-    const folder = "tmp/cmds1-mcp-downloads";
-    platform.deleteTree(Str.from(folder)) catch {};
+    var named: Named = .{};
+    const folder = named.path();
     defer platform.deleteTree(Str.from(folder)) catch {};
     try platform.makeDirectoryPath(Str.from(folder));
-    try platform.writeFileAtomic(Str.from(folder ++ "/report.pdf"), .from("mine"));
+    var buffer: [64]u8 = undefined;
+    const mine = try std.fmt.bufPrint(&buffer, "{s}/report.pdf", .{folder});
+    try platform.writeFileAtomic(Str.from(mine), .from("mine"));
     var client: Client = .{ .h = .{ .options = .{ .downloads = .{ .path = folder, .max_files = 2, .max_bytes = 13 } } } };
     try client.start();
     defer client.stop();
@@ -134,7 +147,7 @@ test "a page fills no more than the folder has room for, and the client hears wh
     const one = (try client.listed(1))[0];
     try testing.expectEqualStrings("report (1).pdf", std.fs.path.basename(member(one, "path")));
     try testing.expect(std.fs.path.isAbsolute(member(one, "path")));
-    try expectFile("mine", folder ++ "/report.pdf");
+    try expectFile("mine", mine);
     try client.click();
     _ = try client.listed(2);
     try client.click();
@@ -148,11 +161,18 @@ test "a page fills no more than the folder has room for, and the client hears wh
         if (std.mem.indexOf(u8, answer, "The download of report.pdf was not saved: the folder has 2 downloads, as many as it may have (--max-downloads).") != null) break;
         try client.h.settle(10);
     }
-    try testing.expectError(error.NotFound, platform.fileInfo(Str.from(folder ++ "/report (3).pdf")));
+    try testing.expectEqual(3, try countIn(folder));
+}
+
+fn countIn(folder: []const u8) !usize {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    return (try platform.listDirectory(arena_state.allocator(), Str.from(folder))).len;
 }
 
 test "a page writes no more bytes than the folder has room for" {
-    const folder = "tmp/cmds1-mcp-downloads-bytes";
+    var named: Named = .{};
+    const folder = named.path();
     defer platform.deleteTree(Str.from(folder)) catch {};
     var client: Client = .{ .h = .{ .options = .{ .downloads = .{ .path = folder, .max_bytes = 11 } } } };
     try client.start();
@@ -164,7 +184,5 @@ test "a page writes no more bytes than the folder has room for" {
     try testing.expectEqualStrings("bytes", member(refused, "limit"));
     try testing.expect(std.mem.endsWith(u8, try client.says("list_downloads", "{}"), try client.format("not saved: the folder may have 11 bytes, and has no room for it (--max-download-bytes), from {s}", .{member(refused, "url")})));
     // Nothing is left of it.
-    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena_state.deinit();
-    try testing.expectEqual(1, (try platform.listDirectory(arena_state.allocator(), Str.from(folder))).len);
+    try testing.expectEqual(1, try countIn(folder));
 }

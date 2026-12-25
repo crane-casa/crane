@@ -168,11 +168,14 @@ test "the browser's own folder has room for so many files and bytes, and what is
     try store.setOwn(.{ .folder = folder.path, .max_files = 2, .max_bytes = 10 }, first);
     try expectPlace(&store, folder.path, .free_name);
     try testing.expect(store.grow(6));
+    _ = try folder.save("a", "123456", .{});
     try expectPlace(&store, folder.path, .free_name);
     try testing.expect(!store.grow(5));
     try testing.expect(store.grow(4));
+    const b = try folder.save("b", "1234", .{});
     try testing.expect(!store.grow(1));
     try testing.expectError(error.TooMany, store.place(testing.allocator));
+    try platform.deleteFile(Str.from(b));
     store.giveBack(4);
     try expectPlace(&store, folder.path, .free_name);
     try testing.expect(store.grow(4));
