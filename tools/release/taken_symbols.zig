@@ -3,10 +3,13 @@
 //!
 //! The optimizer that makes a release one program (kit_build.zig
 //! `optimizeAtLink`) makes everything private that nobody outside the code
-//! names, and drops what then nobody calls. For an ELF program it is given the
-//! libraries and reads them itself. It is the toolchain's ELF linker, though,
-//! and cannot read a Mach-O library: for a macOS program it is told these
-//! names instead (`-u`).
+//! names, and drops what then nobody calls. So it is told these names (`-u`),
+//! and leaves each of them as a library knows it. It is the toolchain's ELF
+//! linker. Of an ELF program it is given the libraries too and reads them
+//! itself, and the names are enough that no library has: to ask it for one
+//! that a library has brings that part of the library into the program. It
+//! cannot read a Mach-O library, and of a macOS program these names are all
+//! that it knows.
 //!
 //! A C++ function that the libraries have themselves is not among them, and the
 //! program's copy of it is its own. There are some forty: functions of a header,
@@ -29,6 +32,9 @@ const macho = std.macho;
 const testing = std.testing;
 
 const Names = std.StringArrayHashMapUnmanaged(void);
+
+/// What a program and its libraries are written in.
+pub const Format = enum { elf, macho };
 
 /// What the libraries take, as far as `add` has read them. The names point into
 /// the files.
@@ -66,20 +72,25 @@ pub const Taken = struct {
         }
     }
 
-    /// The next of the names that the program has to have for the libraries,
-    /// from `at` on, which it moves.
-    pub fn next(self: *const Taken, at: *usize) ?[]const u8 {
+    /// The next of the names that the optimizer is told to keep for the
+    /// libraries of a program of `format`, from `at` on, which it moves.
+    pub fn next(self: *const Taken, at: *usize, format: Format) ?[]const u8 {
         while (at.* < self.used.count()) {
             const name = self.used.keys()[at.*];
             at.* += 1;
-            if (self.asks(name)) return name;
+            if (self.asks(name, format)) return name;
         }
         return null;
     }
 
-    /// Whether the program has to have `name` for the libraries.
-    fn asks(self: *const Taken, name: []const u8) bool {
-        return self.used.contains(name) and !(self.functions.contains(name) and isOfAHeader(name));
+    /// Whether the optimizer is told to keep the program's `name` for the
+    /// libraries.
+    fn asks(self: *const Taken, name: []const u8, format: Format) bool {
+        if (!self.used.contains(name)) return false;
+        return switch (format) {
+            .elf => !self.defined.contains(name),
+            .macho => !(self.functions.contains(name) and isOfAHeader(name)),
+        };
     }
 
     /// The names that `object`, one of the program's own once it is optimized,
@@ -88,11 +99,13 @@ pub const Taken = struct {
     /// library that definition, and the optimizer may have changed how it takes
     /// its arguments (GitHub #1394).
     pub fn exposedBy(self: *const Taken, arena: Allocator, object: []const u8) Error![]const []const u8 {
-        // Of a Mach-O program the optimizer knows what it was told.
-        const told = !isElf(object);
+        const format: Format = if (isElf(object)) .elf else .macho;
         var seen: std.ArrayList([]const u8) = .empty;
         for (try symbolsOf(arena, object)) |symbol| {
-            if (symbol.what == .used or symbol.kept or (told and self.asks(symbol.name))) continue;
+            // What it was told it has kept. A name that a program's source
+            // hides (the kernels that a library's C code calls, say) looks in
+            // an ELF object like one that the optimizer made private.
+            if (symbol.what == .used or symbol.kept or self.asks(symbol.name, format)) continue;
             if (self.used.contains(symbol.name) or self.defined.contains(symbol.name)) try seen.append(arena, symbol.name);
         }
         return seen.items;
@@ -298,8 +311,8 @@ test "an archive takes what its objects use and none of them has to define" {
 
 fn expectTaken(names: []const []const u8, taken: *const Taken) !void {
     var at: usize = 0;
-    for (names) |name| try testing.expectEqualStrings(name, taken.next(&at) orelse "none");
-    try testing.expectEqual(null, taken.next(&at));
+    for (names) |name| try testing.expectEqualStrings(name, taken.next(&at, .macho) orelse "none");
+    try testing.expectEqual(null, taken.next(&at, .macho));
 }
 
 test "a header's function that the libraries have too is the program's own, and nothing else that they have is" {
@@ -421,6 +434,29 @@ test "of an ELF program what was private and comes out for the whole link has no
     const cut = try elfWith(arena, &.{.{ .name = "malloc" }}, false);
     var taken: Taken = .{};
     try testing.expectError(error.NotAnObject, taken.add(arena, cut[0 .. cut.len - 1]));
+}
+
+test "of an ELF program what its source hides and a library calls by its name is the library's to call" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    // A kernel of the JPEG decoder's (kit/image_codecs/jpeg_kernels.zig), which the program has and C code of a library names.
+    var taken: Taken = .{};
+    try taken.add(arena, try archiveOf(arena, &.{
+        try elfWith(arena, &.{ .{ .name = "crane_jpeg_colors", .section = elf.SHN_UNDEF }, .{ .name = "jpeg_colors", .section = elf.SHN_UNDEF } }, false),
+        try elfWith(arena, &.{.{ .name = "jpeg_colors" }}, false),
+    }));
+    const seen = try taken.exposedBy(arena, try elfWith(arena, &.{
+        .{ .name = "crane_jpeg_colors", .visibility = .HIDDEN },
+        // The library has this one itself: the program's is not for it.
+        .{ .name = "jpeg_colors", .visibility = .HIDDEN },
+    }, false));
+    try testing.expectEqual(1, seen.len);
+    try testing.expectEqualStrings("jpeg_colors", seen[0]);
+    // And the optimizer is told of the first alone.
+    var at: usize = 0;
+    try testing.expectEqualStrings("crane_jpeg_colors", taken.next(&at, .elf).?);
+    try testing.expectEqual(null, taken.next(&at, .elf));
 }
 
 test "what is no library, or one cut short, is refused" {
