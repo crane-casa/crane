@@ -33,6 +33,14 @@ test "-webkit-fill-available is the same" {
     try helpers.onFreshThread(olderName);
 }
 
+fn onLines() !void {
+    try answers("stretchLines()", "ok");
+}
+
+test "an item whose size across its line is `stretch`, or its least or its largest one, is as large as the line lets it be" {
+    try helpers.onFreshThread(onLines);
+}
+
 fn steps() !void {
     try answers("stretchSteps()",
         \\first: 5 0 190 100, 5 0 190 50

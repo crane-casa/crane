@@ -194,3 +194,38 @@ globalThis.stretchNames = () => {
     e.style.width = ''; e.style.width = name; const own = e.style.width; return `${name}: ${own || 'no'} ${own ? getComputedStyle(e).width : '-'} ${['width', 'height', 'min-height', 'flex-basis'].map((p) => (CSS.supports(p, name) ? 1 : 0)).join('')}`; });
   e.remove(); return said.join('\n');
 };
+// Items of a flex container whose size across it is `stretch`, or its least or its largest one: as large as the line lets them be, which is as large as the container where one line has
+// it all, and larger or smaller where the lines are as large as what is on them. The container's height, the item's, and how high the one beside it is (null: none); then how high the
+// container is, and the item in a row that wraps, in a column that wraps (where all heights are widths), and in the two that do not. (Chrome 160's. Firefox 162 has no `stretch` there.)
+const lines = [
+  ['height: 50px', 'height: 55px; max-height: stretch', 60, 50, '55 55 45 45'],
+  ['height: 50px', 'height: 55px; max-height: stretch', 20, 50, '45 45 45 45'],
+  ['height: 50px', 'height: 55px; max-height: stretch', null, 50, '45 45 45 45'],
+  ['height: 50px', 'max-height: stretch; align-self: flex-start', null, 50, '2 2 2 2'],
+  ['', 'height: 55px; max-height: stretch', 60, 62, '57 57 57 57'],
+  ['', 'height: 55px; max-height: stretch', null, 62, '57 57 57 57'],
+  ['', 'height: 55px; max-height: stretch', 20, 62, '57 57 57 57'],
+  ['height: 50px', 'height: 10px; min-height: stretch', 60, 50, '55 55 45 45'],
+  ['height: 50px', 'height: 10px; min-height: stretch', 20, 50, '45 45 45 45'],
+  ['height: 50px', 'height: 10px; min-height: stretch', null, 50, '45 45 45 45'],
+  ['', 'height: 10px; min-height: stretch', 60, 60, '55 55 55 55'],
+  ['height: 50px', 'min-height: stretch; align-self: flex-start', 60, 50, '55 55 45 45'],
+  ['height: 50px', 'height: stretch', 60, 50, '55 55 45 45'],
+  ['height: 50px', 'height: stretch', 20, 50, '45 45 45 45'],
+  ['height: 50px', 'height: 30px; min-height: stretch; max-height: stretch', 60, 50, '55 55 45 45'],
+  ['height: 100px; align-content: flex-start', 'height: 55px; max-height: stretch', 20, 100, '57 57 57 57'],
+  ['height: 100px; align-content: flex-start', 'height: 95px; max-height: stretch', 60, 100, '95 95 95 95'],
+  ['height: 100px; align-content: flex-start', 'height: 10px; min-height: stretch', 60, 100, '95 95 95 95'],
+  ['height: 100px; align-content: flex-start', 'height: stretch', 60, 100, '95 95 95 95'],
+];
+globalThis.stretchLines = () => {
+  const at = document.createElement('div'); at.style.cssText = 'position: absolute; left: 0; top: 0; width: 400px'; document.body.append(at); const wrong = [];
+  for (const [around, own, beside, all, answers] of lines) [[false, 'wrap'], [true, 'wrap'], [false, 'nowrap'], [true, 'nowrap']].forEach(([across, wrap], i) => {
+    const turned = (css) => across ? css.replace(/height/g, 'width') : css, one = across ? 'width' : 'height', other = across ? 'height' : 'width';
+    at.innerHTML = `<div style="display: inline-flex; flex-flow: ${across ? 'column' : 'row'} ${wrap}; ${turned(around)}"><div style="margin: ${across ? '0 2px 0 3px' : '2px 0 3px'}; border: 1px solid; ${other}: 20px; ${turned(own)}"></div>${
+      beside === null ? '' : `<div style="${one}: ${beside}px; ${other}: 5px"></div>`}</div>`;
+    const box = at.firstChild, got = `${box.firstChild.getBoundingClientRect()[one]} in ${box.getBoundingClientRect()[one]}`, want = `${answers.split(' ')[i]} in ${all}`;
+    if (got !== want) wrong.push(`${own} beside ${beside} in ${around || 'no height'}, ${across ? 'column' : 'row'} ${wrap}: ${got}, not ${want}`);
+  });
+  at.remove(); return wrong.join('\n') || 'ok';
+};
