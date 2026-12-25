@@ -508,7 +508,8 @@ const NumberedStyle = struct {
             if (asked.state != kept.state) return false;
             if (asked.style == kept.held.style) return true;
             inline for (layout_groups) |g| if (asked.style.slots[g.group] != kept.held.style.slots[g.group]) return false;
-            return true;
+            // (Their effects are not in the hash: the rows of a list that differ in a color have one number.)
+            return !anyDiffers(effect_groups, asked.style, kept.held.style) or Effects.of(asked.style, false) == Effects.of(kept.held.style, false);
         }
     };
 
@@ -1283,6 +1284,8 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
     const held = (source.heldStyleOf(id, element) catch return 0) orelse return 0;
     defer held.release();
     const now = source.stateOf(id, element, held.style);
+    // A filter of the document element holds nothing, and that of any other one what is in it (`Effects.of`).
+    if (Effects.isFiltered(held.style) and isDocumentElement(element)) return 0;
     const entry = pass.numbered.getOrPutAdapted(source.allocator, NumberedStyle.Asked{ .style = held.style, .state = now }, NumberedStyle.Adapted{}) catch return 0;
     if (!entry.found_existing) {
         entry.key_ptr.* = .{ .held = held_style.hold(element.ctx, held.style), .state = now };
@@ -1791,7 +1794,7 @@ pub const Effects = packed struct(u12) {
     pub fn of(style_values: *const ComputedStyle, is_root: bool) Effects {
         const moves = css.used_transform.transforms(style_values);
         const seen_through = !isKeyword(style_values, .perspective, .none);
-        const filtered = !isKeyword(style_values, .filter, .none) or !isKeyword(style_values, .backdrop_filter, .none);
+        const filtered = isFiltered(style_values);
         const in_space = isKeyword(style_values, .transform_style, .preserve_3d);
         const opacity = style_values.get(.opacity);
         const is_seen_through = opacity == .number and opacity.number < 1;
@@ -1846,6 +1849,10 @@ pub const Effects = packed struct(u12) {
             },
             else => {},
         }
+    }
+
+    fn isFiltered(style_values: *const ComputedStyle) bool {
+        return !isKeyword(style_values, .filter, .none) or !isKeyword(style_values, .backdrop_filter, .none);
     }
 
     fn hold(self: *Effects, what: platform.LayoutStyle.Holds) void {

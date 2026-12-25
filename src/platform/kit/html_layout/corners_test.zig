@@ -70,9 +70,10 @@ test "each box at the point is asked for its corners once, and no other one" {
     for (0..20) |_| _ = try f.tree.element(body, "div", sized(100, 100));
     try f.start();
     try testing.expectEqual(@as(u64, 0), f.tree.corners_asked);
-    // The two in it, it - for itself, and for each of the three that it clips -, the body and the root.
+    // The outer one in it, it - for itself, and for each of the three that it clips -, the body and the root. The inner one is there by its text, which
+    // has no corner.
     try expectAt(&f, 5, 5, &.{ last, first, around, body, html });
-    try testing.expectEqual(@as(u64, 5), f.tree.corners_asked);
+    try testing.expectEqual(@as(u64, 4), f.tree.corners_asked);
 }
 
 test "the first piece of an inline box has the corners where the element begins, and the last one those where it ends" {
