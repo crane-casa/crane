@@ -78,6 +78,13 @@ INCLUDE = [
     ('html/dom/',             'Document/Element interfaces, attribute reflection'),
     ('html/syntax/',          'HTML parsing'),
     ('html/the-xhtml-syntax/', 'XHTML parsing and named character references'),
+    # Of html/rendering/, whose files compare pictures or ask for a renderer's sizes, those that read the styles that a table's
+    # attributes and the user agent's sheet give it (15.3.8; #1374, #1375).
+    ('html/rendering/non-replaced-elements/tables/table-border-attributes-computed-style.html', 'computed styles of a table and its cells; no picture'),
+    ('html/rendering/non-replaced-elements/tables/table-border-color-not-inherited.html', 'computed styles of a table and its cells; no picture'),
+    ('html/rendering/non-replaced-elements/tables/table-bordercolor-default.html', 'computed styles of a table and its cells; no picture'),
+    ('html/rendering/non-replaced-elements/tables/table-rules-computed-style.html', 'computed styles of a table and its cells; no picture'),
+    ('html/rendering/non-replaced-elements/tables/table-ua-stylesheet.html', 'computed styles of a table and its cells; no picture'),
     ('html/interaction/focus/', 'focus, autofocus and sequential navigation; the tentative files that depend on a grid or a visual order are out below'),
     ('html/semantics/interactive-elements/', 'dialog, details and summary'),
 
@@ -1817,6 +1824,12 @@ EXCLUSION_EXCEPTIONS = {
     # The key formats raw-secret and raw-public for the algorithms of the Web Cryptography specification itself (#728):
     # Chrome and Firefox pass it whole.
     'WebCryptoAPI/modern-algos/import_export/raw_format_aliases.https.any.js': 'WebCryptoAPI/modern-algos/',
+    # What a table's attributes make of its computed styles (#1374, #1375).
+    'html/rendering/non-replaced-elements/tables/table-border-attributes-computed-style.html': 'html/rendering/',
+    'html/rendering/non-replaced-elements/tables/table-border-color-not-inherited.html': 'html/rendering/',
+    'html/rendering/non-replaced-elements/tables/table-bordercolor-default.html': 'html/rendering/',
+    'html/rendering/non-replaced-elements/tables/table-rules-computed-style.html': 'html/rendering/',
+    'html/rendering/non-replaced-elements/tables/table-ua-stylesheet.html': 'html/rendering/',
 }
 
 
