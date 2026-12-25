@@ -1,4 +1,4 @@
-//! Nodes that a page makes and drops in each of its tasks (GitHub #1075).
+//! Nodes that a page makes and drops in each of its tasks (GitHub #1360).
 //!
 //! Most of a page's script runs in callbacks. What a callback made and dropped is freed inside it, but a collection finds the dead of the
 //! callback before together with those, and they wait: a native frame below may have one in its hand. They are let go of when no callback is

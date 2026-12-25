@@ -9,7 +9,7 @@
 //!   another, backwards from where a draw says;
 //! - the objects of a run get their generations in one step, each its own;
 //! - never more stay than were made in the busiest of the maker's last three periods, beside the newest, and none when all would be too
-//!   young: what waits stays through a collection in the middle of a period, and goes when its maker made none in three (GitHub #1075);
+//!   young: what waits stays through a collection in the middle of a period, and goes when its maker made none in three (GitHub #1360);
 //! - once it is let go of, what its maker made before that leaves nothing in it;
 //! - however their objects died, what waits is issued side by side in memory: put back into the order of its addresses, one
 //!   safe point in eight at most;

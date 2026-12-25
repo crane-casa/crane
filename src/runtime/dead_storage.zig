@@ -54,7 +54,7 @@
 //!
 //! (That a maker did not take what waits by the next safe point is no sign that it wants less. A page that drops 200,000
 //! texts in each of its tasks has a third of its dead only when the task is over. Given back there, they and as many new ones
-//! went through the heap: 1,500 to 2,200 instructions a text, for 1,180 where nothing came between; GitHub #1075.)
+//! went through the heap: 1,500 to 2,200 instructions a text, for 1,180 where nothing came between; GitHub #1360.)
 //!
 //! A safe point that frees fewer than an eighth of what waits is in the middle of a period, not at its end: those few join
 //! the others (`openFor`; GitHub #758). Of those that wait, what goes back to the heap is what waited longest. All of it goes at

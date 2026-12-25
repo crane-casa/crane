@@ -9,7 +9,7 @@
 //! - more than `untold_most` never waits;
 //! - everything else is told as before, beside it;
 //! - what is told is never more than is alive, nor less than it by more than `untold_most`, whatever is freed in between;
-//! - what a collection found and has to wait for a callback's end is told as dead, once, however often it is weighed (GitHub #1075).
+//! - what a collection found and has to wait for a callback's end is told as dead, once, however often it is weighed (GitHub #1360).
 
 const std = @import("std");
 const testing = std.testing;
@@ -125,7 +125,7 @@ test "gh837: what is told is never below nothing, never more than is alive, and 
     }
 }
 
-test "gh1075: what waits for a callback's end is dead to the engine, once, and a look that says less takes nothing back" {
+test "gh1360: what waits for a callback's end is dead to the engine, once, and a look that says less takes nothing back" {
     var memory: ExternalMemory = .{};
     memory.claim(null);
     defer memory.release();
