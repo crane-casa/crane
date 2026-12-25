@@ -262,17 +262,19 @@ fn liveWithin(internal: *const InternalState) ?*runtime.Instance {
     return range;
 }
 
-/// The range that the engine goes by: what the user has in a shadow tree while that is in the document, and else the page's.
+/// ... with its ends, while it is in the document.
+fn endsWithin(internal: *const InternalState) ?dom.range_boundaries.Boundaries {
+    return inDocument(internal, dom.range_boundaries.of(liveWithin(internal) orelse return null));
+}
+
+/// The range that the engine goes by: what the user has in a shadow tree, and else the page's.
 fn rangeOfUser(internal: *const InternalState) ?*runtime.Instance {
-    if (liveWithin(internal)) |range| if (dom.range_boundaries.of(range)) |ends| {
-        if (isInDocument(internal, ends.start_container) and isInDocument(internal, ends.end_container)) return range;
-    };
-    return liveRange(internal);
+    return if (endsWithin(internal) != null) internal.within else liveRange(internal);
 }
 
 /// Whose the next range is that an operation makes of the one there is: the user's stays his.
 fn whose(internal: *const InternalState) Whose {
-    return if (liveWithin(internal) != null) .users else .pages;
+    return if (endsWithin(internal) != null) .users else .pages;
 }
 
 const Whose = enum { pages, users };
@@ -422,17 +424,13 @@ fn isIn(internal: *const InternalState, control: *runtime.Instance) bool {
     return b.start_container == b.end_container and b.start_offset == b.end_offset and b.start_container == parentNode(control);
 }
 
-fn rangeMutated(selection: *runtime.Instance, range: *runtime.Instance, containers_changed: bool) void {
+fn rangeMutated(selection: *runtime.Instance, range: *runtime.Instance, containers_changed: bool, by: dom.selection.ChangedBy) void {
     const internal = getInternal(selection) orelse return;
     if (liveWithin(internal) == range) return scheduleSelectionchange(selection) catch {};
     if (liveRange(internal) != range) return;
     const b = dom.range_boundaries.of(range) orelse return;
-    // The page has given the range that it was shown other ends: the selection is that one now.
-    if (liveWithin(internal)) |within| if (dom.range_boundaries.of(within)) |ends| {
-        const start = placeInDocument(ends.start_container, ends.start_offset);
-        const end = placeInDocument(ends.end_container, ends.end_offset);
-        if (start.node != b.start_container or start.offset != b.start_offset or end.node != b.end_container or end.offset != b.end_offset) internal.takeWithin(selection, null);
-    };
+    // The page has given the range that it was shown other ends: that one is what is selected now.
+    if (by == .range) internal.takeWithin(selection, null);
     // An offset-only setter cannot change its container's document. Adoption
     // separately updates Range ownership; offset changes still queue an event.
     if (containers_changed and (!isInDocument(internal, b.start_container) or !isInDocument(internal, b.end_container))) {
@@ -470,9 +468,13 @@ fn visibleBoundaries(internal: *const InternalState) ?dom.range_boundaries.Bound
     return inDocument(internal, boundaries(internal));
 }
 
-/// Those that the page is shown: of a range that it put into a shadow tree itself, there.
+/// Those that the page is shown: where the host is now that what the user has is in, and of a range that the page put into a shadow tree
+/// itself, there.
 fn pageBoundaries(internal: *const InternalState) ?dom.range_boundaries.Boundaries {
-    return inDocument(internal, dom.range_boundaries.of(liveRange(internal) orelse return null));
+    const ends = endsWithin(internal) orelse return inDocument(internal, dom.range_boundaries.of(liveRange(internal) orelse return null));
+    const start = placeInDocument(ends.start_container, ends.start_offset);
+    const end = placeInDocument(ends.end_container, ends.end_offset);
+    return .{ .start_container = start.node, .start_offset = start.offset, .end_container = end.node, .end_offset = end.offset };
 }
 
 fn inDocument(internal: *const InternalState, ends: ?dom.range_boundaries.Boundaries) ?dom.range_boundaries.Boundaries {
@@ -531,6 +533,7 @@ pub fn get_focusOffset(instance: *runtime.Instance) anyerror!u32 {
 /// A collapsed selection is also known as a caret.
 pub fn get_isCollapsed(instance: *runtime.Instance) anyerror!bool {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
+    if (endsWithin(internal) != null) return isCollapsed(pageBoundaries(internal) orelse return true);
     return isCollapsed(dom.range_boundaries.of(liveRange(internal) orelse return true) orelse return true);
 }
 
@@ -576,7 +579,11 @@ pub fn get_direction(instance: *runtime.Instance) anyerror!runtime.DOMString {
 /// Throws IndexSizeError if index is out of range.
 pub fn call_getRangeAt(instance: *runtime.Instance, index: u32) anyerror!*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    if (index != 0 or pageBoundaries(internal) == null) return error.IndexSizeError;
+    const ends = pageBoundaries(internal) orelse return error.IndexSizeError;
+    if (index != 0) return error.IndexSizeError;
+    // An element that was put before the host does not move a range that stands there, and the host is one place further.
+    if (endsWithin(internal) != null and !std.meta.eql(dom.range_boundaries.of(liveRange(internal).?), ends))
+        internal.takeRange(instance, try newRange(instance, ends.start_container, ends.start_offset, ends.end_container, ends.end_offset));
     return liveRange(internal).?;
 }
 

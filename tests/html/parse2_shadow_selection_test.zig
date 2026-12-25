@@ -92,8 +92,10 @@ fn pages() !void {
     // The host's place is where it is now.
     try hand.drag("closed", 1, 3, 3);
     try hand.expect("before.before(document.createElement('i')), selects()", "<body> 2, <body> 2, collapsed, Caret, none, <body> 2 <body> 2, ; four five 3 four five 3");
+    // (An element right before the host moves no range that stands there.)
+    try hand.expect("closed.before(document.createElement('b')), selects()", "<body> 3, <body> 3, collapsed, Caret, none, <body> 3 <body> 3, ; four five 3 four five 3");
     // The page goes on from what it was told.
-    try hand.expect("globalThis.kept = getSelection().getRangeAt(0), kept.setEnd(after.firstChild, 3), selects().split(', ').slice(0, 6).join(', ') + ', ' + (kept === getSelection().getRangeAt(0))", "<body> 2, after it 3, open, Range, forward, <body> 2 after it 3, true");
+    try hand.expect("globalThis.kept = getSelection().getRangeAt(0), kept.setEnd(after.firstChild, 3), selects().split(', ').slice(0, 6).join(', ') + ', ' + (kept === getSelection().getRangeAt(0))", "<body> 3, after it 3, open, Range, forward, <body> 3 after it 3, true");
     try hand.drag("closed", 1, 3, 3);
     try hand.expect("getSelection().extend(after.firstChild, 2), getSelection().anchorNode.data + ' ' + getSelection().anchorOffset + ', ' + getSelection().focusNode.data + ' ' + getSelection().focusOffset", "after it 2, after it 2");
     try hand.drag("closed", 1, 3, 3);
@@ -102,7 +104,7 @@ fn pages() !void {
     try hand.expect("getSelection().collapse(roots.closed.querySelector('p').firstChild, 3), selects()", "one two three 3, one two three 3, collapsed, Caret, none, one two three 3 one two three 3, ; one two three 3 one two three 3");
     // Its host has left the page, and what is in it is nowhere.
     try hand.drag("closed", 1, 3, 3);
-    try hand.expect("closed.remove(), selects()", "<body> 2, <body> 2, collapsed, Caret, none, <body> 2 <body> 2, ; <body> 2 <body> 2");
+    try hand.expect("closed.remove(), selects()", "<body> 3, <body> 3, collapsed, Caret, none, <body> 3 <body> 3, ; <body> 3 <body> 3");
 }
 
 test "what the user selects in a shadow tree is at its host for the page" {

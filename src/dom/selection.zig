@@ -35,12 +35,15 @@ pub const Operations = struct {
     modify: *const fn (selection: *runtime.Instance, is_extend: bool, is_forward: bool, granularity: []const u8) anyerror!void,
 };
 
+/// What gave a selected range other ends: an operation of its own, or a change of the tree that it is in.
+pub const ChangedBy = enum { range, tree };
+
 /// Each owner supplies its association or notification step; callers never
 /// reach into another interface's state.
 pub const Implementation = struct {
     bind_document: ?*const fn (*runtime.Instance, *runtime.Instance) void = null,
     associate_range: ?*const fn (*runtime.Instance, *runtime.Instance, bool) void = null,
-    range_mutated: ?*const fn (*runtime.Instance, *runtime.Instance, bool) void = null,
+    range_mutated: ?*const fn (*runtime.Instance, *runtime.Instance, containers_changed: bool, by: ChangedBy) void = null,
     schedule_change: ?*const fn (*runtime.Instance) anyerror!void = null,
     enter_control: ?*const fn (selection: *runtime.Instance, control: *runtime.Instance) anyerror!void = null,
     caret_of: ?*const fn (selection: *runtime.Instance) ?page_lines.Caret = null,
@@ -130,9 +133,9 @@ pub fn associateRange(range: *runtime.Instance, selection: *runtime.Instance, as
 /// A live selected Range changed: keep it associated while it stays in the
 /// document, otherwise dissociate; queue the event without ever running script
 /// inside the DOM mutation algorithm.
-pub fn rangeMutated(selection: *runtime.Instance, range: *runtime.Instance, containers_changed: bool) void {
+pub fn rangeMutated(selection: *runtime.Instance, range: *runtime.Instance, containers_changed: bool, by: ChangedBy) void {
     const step = (implementation.get() orelse return).range_mutated orelse return;
-    step(selection, range, containers_changed);
+    step(selection, range, containers_changed, by);
 }
 
 /// The user agent takes the selection of `control`'s document into `control`, a text control that
