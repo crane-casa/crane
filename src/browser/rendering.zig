@@ -1009,6 +1009,7 @@ fn recordUpdate(frames: *Frames, start_ns: i64, documents: []const FrameDocument
     const cost = end - start_ns;
     frames.last_update_start_ns = start_ns;
     frames.paced_cost_ns = 0;
+    if (documents.len != 0 and documents[0].current()) dom_mod.frame_timing.recordUpdateTime(documents[0].document, cost);
     if (cost < frames.interval_ns) return;
     for (documents) |document| {
         if (!document.current()) continue;
