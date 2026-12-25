@@ -32,11 +32,10 @@ pub const most_grown = 4 * 1024 * 1024;
 
 /// What the young collections that an agent asked for were worth, and when it may ask for the next (IsolateTemplates.young_pace).
 ///
-/// V8 finds the wrapper of a node dead in a young collection only while it is as the browser made it (JSObject::IsUnmodifiedApiObject in
-/// 15.7.112.43 and 16.0.141.32 src/objects/js-objects.cc), and what has lived through two is old: a full collection frees it, and no other.
-/// So a young one moves all of a page's own elements, those of a class that it wrote and those that a framework has put a property on,
-/// and the full one has to come for them just the same: 9 in 100 instructions more for each that a page makes and drops. A page that keeps
-/// what it makes has as little of it.
+/// In a page that keeps what it makes one finds little dead, and what has lived through two is old: a full collection frees it, and no
+/// other. So it is in a page that makes and drops trees with wrappers of several nodes and something of its own on one of them, as a
+/// component with a shadow root has: the others hold the tree as well, so a young collection keeps the changed one, and that they do so
+/// for each other alone a full one can say (young_nodes.zig `begins`). A young one moves all of these for nothing.
 ///
 /// So after one that found less than half of what was made since the last dead, the next waits until V8 has had a collection of its own,
 /// after a second in a row until V8 has had three, and seven after more. And it is asked for sooner then, at a quarter of the growth: it is

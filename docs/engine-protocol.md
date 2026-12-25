@@ -72,7 +72,7 @@ engine pointer or a flag saying who frees it.
 | `Reporter` | HTML "report an exception", as the host supplies it to an operation that runs script. |
 | `SourcePosition` | Where a script's text starts in the resource it came from - an inline script's text in its document: the 1-based line and column after the element's start tag, as the HTML parser counts them (Blink's and WebKit's TextPosition, which their ScriptSourceCode keeps). Positions the engine reports from the script - what it throws, `runningScriptLocation` inside it - count from there: every line is offset by `line - 1`, the first line's columns by `column - 1`. The default `{1, 1}` is a resource of its own. A classic script carries it in `ScriptSource.embedded`, a module in `parseModule`'s `start`, an event handler in `EventHandlerSource.lineno`/`colno`. |
 | `ModuleRecord`, `IteratorRecord`, `ImportRequest` | Opaque, OWNED until their release or finish operation. |
-| `NodeWrapperSlot` | The engine's inline per-node storage for the node's one wrapper per agent: NodeBase's `wrapper` field (the wrapper redesign's P1, tmp/redesign/wrapper-redesign-design.md 3.3). The host owns the bytes and asks only `slot.isEmpty()` ("is this node wrapped"), on a slot that starts `.empty`; the adapter owns what is in them and reaches them only through `runtime.lifetime.slotOf(target)` (installed by dom.refcount with `acquire`/`release`), never by naming the field. A non-empty slot is never copied or moved. Each adapter's layout, 8 bytes on all: V8 `extern struct { handle: ?*anyopaque }` (the wrapper cache entry's `Global<Object>*`, BORROWED, until P2); JavaScriptCore, QuickJS and the test adapter 8 opaque bytes, never written (they wrap no node). Blink's `ScriptWrappable::wrapper_`, WebKit's `ScriptWrappable::m_wrapper`. |
+| `NodeWrapperSlot` | The engine's inline per-node storage for the node's one wrapper per agent: NodeBase's `wrapper` field (the wrapper redesign's P1, tmp/redesign/wrapper-redesign-design.md 3.3). The host owns the bytes and asks only `slot.isEmpty()` ("is this node wrapped"), on a slot that starts `.empty`; the adapter owns what is in them and reaches them only through `runtime.lifetime.slotOf(target)` (installed by dom.refcount with `acquire`/`release`), never by naming the field. A non-empty slot is never copied or moved. Each adapter's layout, 8 bytes on all: V8 `extern struct { handle: ?*anyopaque }`, which leads to a word that has the wrapper's address: one of its anchor's until a collection finds the wrapper alive, a handle of V8's from then on (src/runtime/engines/v8/young_nodes.zig; GitHub #1417); JavaScriptCore, QuickJS and the test adapter 8 opaque bytes, never written (they wrap no node). Blink's `ScriptWrappable::wrapper_`, WebKit's `ScriptWrappable::m_wrapper`. |
 | `Tracer` | The engine's marker while it consults the host about node wrappers (the wrapper redesign's P5, tmp/redesign/wrapper-redesign-design.md 3.3 and 4.4): the adapter's type, which the host only passes back to `traceNodeWrapper` and `traceVisitOnce` from inside runtime.lifetime's `traceTree` hook or a holder's `VTable.trace_held_nodes` (P6), for that call's length; never stored. V8: the cppgc visitor of the collection's atomic pause and the agent's per-collection visited set (node_wrappers.zig); JavaScriptCore, QuickJS and the test adapter: an opaque type never made. WebKit's `JSC::AbstractSlotVisitor`. |
 
 Slices an operation returns are allocated with the allocator the caller
@@ -339,7 +339,9 @@ pause from each reached node anchor, holder anchor and keep, and names every
 wrapper it keeps with `traceNodeWrapper`. Nothing is written on a node's
 wrapper: a wrap makes exactly one wrapper (no ancestor is wrapped with it), and
 a wrapper script never changed stays an unmodified API object V8 may drop in a
-scavenge (design 4.11). Until P7 the adapter kept the rule with JS edges - a
+scavenge (design 4.11). One that script has changed goes in a scavenge too while
+it alone holds its node, for then nothing will come to the node again
+(young_nodes.zig `begins`). Until P7 the adapter kept the rule with JS edges - a
 node's wrapper held its parent's (a root's, its node document's) in one private
 slot and a parent's wrapper a Set of its wrapped children's; a wrap wrapped
 every unwrapped ancestor first so the edges reached the root - redrawn by the
@@ -1137,10 +1139,10 @@ for it: every collection was a full one at either size.
 After a young collection that found little dead, the next waits until V8 has had
 one, three and then seven collections of its own, and is then asked for at 1 MB
 more (`Pace`, the same file). A page that keeps what it makes has nothing for a
-young collection to free. Nor has one that makes elements of its own classes, or
-of a framework that puts a property on each: V8 frees such a wrapper in a full
-collection alone (JSObject::IsUnmodifiedApiObject). A young one moves them all
-for nothing.
+young collection to free. Nor has one that makes trees with wrappers of several
+nodes and something of its own on one of them, as a component with a shadow root
+has: the others hold the tree as well, so a young collection keeps the changed
+one, and only a full one can say that they hold the tree for each other alone.
 
 How it is applied: the adapter sets the isolate's ResourceConstraints
 (`set_max_young_generation_size_in_bytes`, include/v8-isolate.h) on its
