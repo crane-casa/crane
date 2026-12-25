@@ -3263,3 +3263,30 @@ test "in quirks mode a percentage past a block that has no height is of the item
         },
     });
 }
+
+test "a column that wraps goes on beside itself at its least height where its largest is less (CSS 2 10.7; GitHub #512)" {
+    // (Chrome 160 and Firefox 162; how wide the second is, is Chrome's.)
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "in a block",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;flex-wrap:wrap;max-height:30px;min-height:60px"><div t=a style="width:50px;height:20px"></div><div style="width:50px;height:20px"></div><div t=b style="width:50px;height:20px"></div><div t=d style="width:50px;height:20px"></div></div>
+            ,
+            .browser = "c=0,0,400,60 | a=0,0,50,20 | b=0,40,50,20 | d=200,0,50,20",
+        },
+        .{
+            .what = "as wide as what is in it",
+            .page =
+            \\<div t=c style="display:inline-flex;flex-direction:column;flex-wrap:wrap;max-height:30px;min-height:60px"><div t=a style="width:50px;height:20px"></div><div style="width:50px;height:20px"></div><div t=b style="width:50px;height:20px"></div><div t=d style="width:50px;height:20px"></div></div>
+            ,
+            .browser = "c=0,0,100,60 | a=0,0,50,20 | b=0,40,50,20 | d=50,0,50,20",
+        },
+        .{
+            .what = "with its paddings in both heights",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;flex-wrap:wrap;max-height:30px;min-height:60px;box-sizing:border-box;padding:5px;float:left"><div t=a style="width:50px;height:20px"></div><div style="width:50px;height:20px"></div><div t=b style="width:50px;height:20px"></div><div t=d style="width:50px;height:20px"></div></div>
+            ,
+            .browser = "c=0,0,110,60 | a=5,5,50,20 | b=55,5,50,20 | d=55,25,50,20",
+        },
+    });
+}
