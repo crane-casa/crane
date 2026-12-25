@@ -279,21 +279,21 @@ test "a release build is told the full commit, which CDP's Browser.getVersion re
 }
 
 test "what is kept free for a build is no less than the most that one of its kind has held" {
-    // The largest process of each, in MB. The programs: on 2026-12-24, with V8
-    // 15.7.112.43-3 and a count of how often each block runs (GitHub #790),
-    // which the optimizer has beside the whole program at its link. The Mac's
-    // libraries: in a dry run on the evening of that day.
-    const Held = struct { target: []const u8, program_mb: u64, library_mb: ?u64 = null };
+    // The largest process of each, in MB, on the hosts that make nightlies, on
+    // 2026-12-24 and in the dry run of 2026-12-25: with V8 15.7.112.43-3, and
+    // the programs with a count of how often each block runs (GitHub #790),
+    // which the optimizer has beside the whole program at its link.
+    const Held = struct { target: []const u8, program_mb: u64, library_mb: u64 };
     for ([_]Held{
-        .{ .target = "linux-x86_64", .program_mb = 28_037 },
-        .{ .target = "linux-arm64", .program_mb = 36_273 },
-        .{ .target = "macos-arm64", .program_mb = 28_030, .library_mb = 17_924 },
-        .{ .target = "macos-x86_64", .program_mb = 16_118, .library_mb = 14_960 },
+        .{ .target = "linux-x86_64", .program_mb = 28_037, .library_mb = 20_823 },
+        .{ .target = "linux-arm64", .program_mb = 31_657, .library_mb = 32_500 },
+        .{ .target = "macos-arm64", .program_mb = 28_030, .library_mb = 18_878 },
+        .{ .target = "macos-x86_64", .program_mb = 14_519, .library_mb = 16_360 },
     }) |held| {
         const t = targets.byName(held.target).?;
         errdefer std.debug.print("{s}: {d} GB for its program, {d} GB for its library\n", .{ t.name, t.program_memory_gb, t.library_memory_gb });
         try testing.expect(t.program_memory_gb * 1024 > held.program_mb);
-        if (held.library_mb) |mb| try testing.expect(t.library_memory_gb * 1024 > mb);
+        try testing.expect(t.library_memory_gb * 1024 > held.library_mb);
     }
 }
 

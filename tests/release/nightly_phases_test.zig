@@ -349,23 +349,32 @@ test "a host without the memory for any of them makes one after another, in thei
     try testing.expectEqual(@as(usize, 0), s.finished());
 }
 
-test "the order in which a host's builds start: the package check, then those that take the most, a target's program before its library" {
+test "the order in which a host's builds start: the package check, then the programs, then the libraries, of each those that take the most memory first" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
+    // A program is optimized as a whole after its compile, which a library is
+    // not: of the four builds of a host the two programs take the longest,
+    // whatever they hold (the dry run of 2026-12-25: 32 and 30 minutes beside
+    // 24 and 23, and 25 and 20 beside 19 and 15).
     const list = try phases.buildsOf(arena.allocator(), 14_000, &.{
-        .{ .program_mb = 21_000, .library_mb = 21_000 },
-        .{ .program_mb = 30_000, .library_mb = 30_000 },
+        .{ .program_mb = 21_000, .library_mb = 19_000 },
+        .{ .program_mb = 30_000, .library_mb = 32_000 },
     });
-    try testing.expectEqualDeep(@as([]const phases.Build, &linux), list);
-    // The Mac has no package check. A library may take less than its program:
-    // the program is optimized as a whole at its link, and it holds more then.
+    try testing.expectEqualDeep(@as([]const phases.Build, &.{
+        .{ .part = .package_check, .memory_mb = 14_000 },
+        .{ .part = .program, .target = 1, .memory_mb = 30_000 },
+        .{ .part = .program, .target = 0, .memory_mb = 21_000 },
+        .{ .part = .library, .target = 1, .memory_mb = 32_000 },
+        .{ .part = .library, .target = 0, .memory_mb = 19_000 },
+    }), list);
+    // The Mac has no package check.
     const mac = try phases.buildsOf(arena.allocator(), null, &.{
         .{ .program_mb = 26_000, .library_mb = 17_000 },
-        .{ .program_mb = 18_000, .library_mb = 16_000 },
+        .{ .program_mb = 14_000, .library_mb = 16_000 },
     });
     try testing.expectEqualDeep(@as([]const phases.Build, &.{
         .{ .part = .program, .target = 0, .memory_mb = 26_000 },
-        .{ .part = .program, .target = 1, .memory_mb = 18_000 },
+        .{ .part = .program, .target = 1, .memory_mb = 14_000 },
         .{ .part = .library, .target = 0, .memory_mb = 17_000 },
         .{ .part = .library, .target = 1, .memory_mb = 16_000 },
     }), mac);
