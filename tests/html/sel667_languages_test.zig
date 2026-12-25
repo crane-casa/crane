@@ -160,3 +160,27 @@ fn randomTrees() !void {
 test "rules and matches() with random languages answer what a walk up the tree says, as languages change and elements move" {
     try helpers.onFreshThread(randomTrees);
 }
+
+fn defaultLanguage() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    // 60 paragraphs that say no language of their own have the one that a meta element gives the page (HTML 4.2.5.3), which is another after
+    // each of these steps, and stays when the element goes.
+    try check(page,
+        \\document.head.innerHTML = '<style>p:lang(fr) { color: rgb(1, 2, 3) } p:lang(de) b { order: 4 } b:not(:lang(fr), :lang(de)) { color: rgb(7, 8, 9) }</style>';
+        \\const add = () => document.body.append(Object.assign(document.createElement('p'), { innerHTML: 'a <b>x</b>' })), meta = (content) => { const e = document.createElement('meta'); e.httpEquiv = 'content-language'; e.content = content; document.head.append(e); return e; };
+        \\for (let i = 0; i < 60; i++) add();
+        \\const look = (when, p, order, b) => { add(); if (when.length % 2) document.body.innerText; for (const each of document.querySelectorAll('p')) { const got = [getComputedStyle(each).color, getComputedStyle(each.lastChild).order, getComputedStyle(each.lastChild).color].join(); if (got !== [`rgb(${p})`, order, `rgb(${b})`].join()) throw new Error(`${when}: ${got}`); } };
+        \\look('no language', '0, 0, 0', 0, '7, 8, 9');
+        \\const first = meta('fr'); look('a meta element with French', '1, 2, 3', 0, '1, 2, 3');
+        \\first.content = 'de'; look('its attribute says German', '0, 0, 0', 4, '0, 0, 0');
+        \\first.setAttribute('content', 'it'); look('and Italian', '0, 0, 0', 0, '7, 8, 9');
+        \\first.content = 'fr-CA'; look('and French', '1, 2, 3', 0, '1, 2, 3');
+        \\first.remove(); look('the element goes', '1, 2, 3', 0, '1, 2, 3');
+        \\meta('de-CH'); look('another one comes', '0, 0, 0', 4, '0, 0, 0');
+    );
+}
+
+test "a page's language that a meta element gives is that of the styles which are there" {
+    try helpers.onFreshThread(defaultLanguage);
+}

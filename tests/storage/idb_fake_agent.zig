@@ -40,7 +40,7 @@ pub const FakeAgent = struct {
         return .{ .thread = self.thread, .sink = self, .ops = &ops };
     }
 
-    const ops: server.SinkOps = .{ .post = post, .release = release };
+    const ops: server.SinkOps = .{ .post = post, .retain = release, .release = release };
 
     fn post(sink: *anyopaque, task: server.Task) bool {
         const self: *FakeAgent = @ptrCast(@alignCast(sink));

@@ -139,7 +139,7 @@ test "setCookieObserved - a null observer behaves exactly like setCookie" {
         .value = "cookie-value",
     });
 
-    var items = try cookiestore.queryCookies(allocator, &jar, HOST, "/", "cookie-name", .strict_or_less);
+    var items = try cookiestore.queryCookies(allocator, &jar, HOST, "/", "cookie-name", .strict_or_less, null);
     defer {
         for (items.items) |*item| item.deinit();
         items.deinit(allocator);
@@ -159,7 +159,7 @@ test "setCookie - the unobserved entry point still records nothing" {
     });
     try cookiestore.deleteCookie(allocator, &jar, HOST, .{ .name = "cookie-name" });
 
-    var items = try cookiestore.queryCookies(allocator, &jar, HOST, "/", null, .strict_or_less);
+    var items = try cookiestore.queryCookies(allocator, &jar, HOST, "/", null, .strict_or_less, null);
     defer {
         for (items.items) |*item| item.deinit();
         items.deinit(allocator);

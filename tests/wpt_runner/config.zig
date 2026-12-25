@@ -32,6 +32,8 @@
 //!   graphics-aria/, svg-aam/
 //! - the page's own scheduler (2026-12-24, GitHub #58): scheduler/,
 //!   longtask-timing/
+//! - SVG without its pixels, and Clear-Site-Data (2026-12-24): svg/,
+//!   clear-site-data/
 //!
 //! `in_scope_categories` below is the list; keep it in step with the INCLUDE
 //! table of tools/wpt_subset.py, which writes the 0.1 worklist. Categories
@@ -239,6 +241,9 @@ pub const in_scope_categories: []const TestCategory = &.{
     .{ .name = "svg-aam", .description = "SVG accessible names and computed roles" },
     // The integrator, 2026-11-25 7:41 PM ET (lane xfo1): HTML 7.7 X-Frame-Options.
     .{ .name = "x-frame-options", .description = "X-Frame-Options framing control (HTML 7.7)" },
+    // The integrator, 2026-12-24 5:46 PM ET ([ruling parse2-90]).
+    .{ .name = "clear-site-data", .description = "Clear Site Data" },
+    .{ .name = "svg", .description = "SVG: elements, animations, computed values, text and shapes without pixels" },
     // Crane's own tests (GH #240, the integrator 2026-12-09 [ruling cwl1-1]):
     // every file under crane/ that WPT's manifest rules make a testharness
     // test or a crashtest, taken from the committed tree by tools/wpt_subset.py

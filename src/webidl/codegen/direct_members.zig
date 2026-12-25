@@ -410,13 +410,14 @@ pub const entries = [_]Entry{
     of("HTMLFieldSetElement", &.{"form"}) ++
     of("HTMLFormElement", &.{"action"}) ++
     of("Slottable", &.{"assignedSlot"}) ++
-    of("HTMLInputElement", &.{ "form", "selectionStart", "selectionEnd" }) ++
+    of("HTMLInputElement", &.{ "form", "selectionStart", "selectionEnd", "willValidate", "checkValidity", "validationMessage" }) ++
     of("HTMLObjectElement", &.{"form"}) ++
     of("HTMLOptionElement", &.{ "form", "label", "selected", "value", "text", "index" }) ++
     of("HTMLOutputElement", &.{"form"}) ++
     of("HTMLOptionsCollection", &.{"length"}) ++
-    of("HTMLSelectElement", &.{ "form", "type", "length", "selectedIndex", "value", "item" }) ++
-    of("HTMLTextAreaElement", &.{ "form", "type", "value", "textLength", "selectionStart", "selectionEnd" }) ++
+    of("HTMLSelectElement", &.{ "form", "type", "length", "selectedIndex", "value", "item", "willValidate", "checkValidity", "validationMessage" }) ++
+    of("HTMLTextAreaElement", &.{ "form", "type", "value", "textLength", "selectionStart", "selectionEnd", "willValidate", "checkValidity", "validationMessage" }) ++
+    of("ValidityState", &.{ "valueMissing", "typeMismatch", "patternMismatch", "tooLong", "tooShort", "rangeUnderflow", "rangeOverflow", "stepMismatch", "badInput", "customError", "valid" }) ++
     // What it reads of a node and of the parts of a tree beside its elements.
     of("Node", &.{ "baseURI", "isEqualNode" }) ++
     of("Attr", &.{ "namespaceURI", "prefix", "localName", "name", "value", "ownerElement" }) ++

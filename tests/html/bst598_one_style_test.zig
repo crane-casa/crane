@@ -137,3 +137,59 @@ fn sharedGroups() !void {
 test "bst598 one style: a style that comes out anew has the groups of the one before it that say the same" {
     try helpers.onFreshThread(sharedGroups);
 }
+
+/// How many styles the elements at place `at` of the shadow trees of `#list`'s children have between them.
+fn stylesInTrees(page: helpers.Page, at: usize) !usize {
+    const document = page.browser.current_context.?.document_instance.?;
+    const list = (try interfaces.Document.call_getElementById(document, runtime.DOMString.initInterned("list"))) orelse return error.NoList;
+    var seen: std.AutoHashMapUnmanaged(usize, void) = .empty;
+    defer seen.deinit(testing.allocator);
+    var child = (dom.instance_bridge.getNodeBase(list) orelse return error.NoList).firstChild();
+    while (child) |host| : (child = host.next_sibling) {
+        var left = at;
+        var inside = (dom.tree_helpers.shadowRootForHost(host) orelse return error.NoTree).firstChild();
+        const node = while (inside) |node| : (inside = node.next_sibling) {
+            if (left == 0) break node;
+            left -= 1;
+        } else return error.NoElement;
+        const state = dom.style.element_style.existingOf(node.registeredInstance() orelse return error.NoElement) orelse return error.NoStyleState;
+        try seen.put(testing.allocator, @intFromPtr((state.cached orelse return error.NoCachedStyle).style), {});
+    }
+    return seen.count();
+}
+
+/// `make(own)`: a component, whose shadow tree adopted the sheet that all have, and one of its own with `own`.
+const components =
+    \\globalThis.sheet = (text) => { const s = new CSSStyleSheet(); s.replaceSync(text); return s; };
+    \\globalThis.shared = sheet(':host { display: block; color: rgb(3, 3, 3); font-family: Some, sans-serif } .a { margin: 2px; padding: var(--own, 3px) } .a > i { font-weight: 700; --own: 4px } b { color: rgb(4, 5, 6) }');
+    \\document.body.innerHTML = '<div id="list"></div>'; globalThis.list = document.getElementById('list');
+    \\globalThis.make = (own) => { const host = list.appendChild(document.createElement('div')), root = host.attachShadow({ mode: 'open' }); root.adoptedStyleSheets = own ? [shared, sheet(own)] : [shared]; root.innerHTML = '<p class="a"><i>text</i></p><b>text</b>'; return host; };
+    \\globalThis.of = (host) => [...host.shadowRoot.querySelectorAll('*')].map((e) => { const s = getComputedStyle(e); return [s.color, s.marginTop, s.paddingTop, s.fontWeight, s.fontFamily, s.getPropertyValue('--own')].join(); }).join('; ');
+    \\globalThis.want = 'rgb(3, 3, 3),2px,3px,400,Some, sans-serif,; rgb(3, 3, 3),0px,0px,700,Some, sans-serif,4px; rgb(4, 5, 6),0px,0px,700,Some, sans-serif,';
+    \\globalThis.is = (what, got, want) => { if (got !== want) throw new Error(what + ': ' + got + ', not ' + want); };
+;
+
+fn betweenTrees() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(components);
+    try page.run("for (let i = 0; i < 40; i++) make(); for (const host of list.children) is('one of forty', of(host), want);");
+    for (0..2) |at| try testing.expectEqual(@as(usize, 1), try stylesInTrees(page, at));
+    // A tree with rules of its own beside them, and a component that comes later.
+    try page.run("const other = make('b { color: rgb(7, 7, 7) }'); is('its own', of(other), want.replace('4, 5, 6', '7, 7, 7')); is('one more', of(make()), want); list.children[3].style.color = 'rgb(9, 9, 9)'; is('one of another colour', of(list.children[3]), want.replaceAll('3, 3, 3', '9, 9, 9'));");
+    try testing.expectEqual(@as(usize, 2), try stylesInTrees(page, 0));
+    try testing.expectEqual(@as(usize, 3), try stylesInTrees(page, 1));
+    // What is of its tree: keyframes, functions and counter styles, each found by a name that all say.
+    try page.run(
+        \\shared.replaceSync(shared.cssRules.length ? '.a { animation: turn 10s -5s paused linear } .a > i { width: --wide(); display: block } b { list-style-type: mine; display: list-item }' : '');
+        \\const some = Array.from(list.children); list.textContent = '';
+        \\for (let i = 0; i < 6; i++) make('@keyframes turn { from { margin-left: ' + i * 10 + 'px } to { margin-left: ' + i * 10 + 'px } } @function --wide() { result: ' + (i + 1) + 'px } @counter-style mine { system: cyclic; symbols: "' + i + '" }');
+        \\for (let i = 0; i < 6; i++) { const root = list.children[i].shadowRoot; is('keyframes ' + i, getComputedStyle(root.querySelector('.a')).marginLeft, i * 10 + 'px'); is('a function ' + i, getComputedStyle(root.querySelector('i')).width, (i + 1) + 'px'); is('a counter style ' + i, getComputedStyle(root.querySelector('b')).listStyleType, 'mine'); }
+    );
+    // One that finds none, after those that found their own.
+    try page.run("const none = make(); is('no keyframes', getComputedStyle(none.shadowRoot.querySelector('.a')).marginLeft, '0px'); is('no function', getComputedStyle(none.shadowRoot.querySelector('i')).width === '1px', false);");
+}
+
+test "bst598 one style: the instances of a component share their styles, but for what a name finds in the tree" {
+    try helpers.onFreshThread(betweenTrees);
+}

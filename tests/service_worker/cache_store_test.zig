@@ -346,3 +346,38 @@ test "a Browser's start purges nothing and makes no store on a profile with no C
     const store = try platform.openStore(browser, platform.Str.from("cache_storage"), .{ .create = false });
     platform.closeStore(store);
 }
+
+test "a storage key's caches go, one that an object holds with that object (GitHub #1169)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const a = "https://a.test https://a.test 0";
+    const longer = "https://a.test https://a.test 01";
+    // Nothing kept yet: no store is made for it.
+    f.storage.clear(f.browser, a);
+    try testing.expectError(error.NotFound, platform.openStore(f.browser, platform.Str.from("cache_storage"), .{ .create = false }));
+    const held = try f.storage.openCache(f.browser, a, "v1");
+    const loose = try f.storage.openCache(f.browser, a, "v2");
+    const other = try f.storage.openCache(f.browser, longer, "v1");
+    const wanted = request("https://a.test/x", "GET", &.{});
+    for ([_]u64{ held, loose, other }) |id| {
+        const answer = response(200, &.{}, "kept");
+        _ = try f.storage.batch(f.browser, id, &.{.{ .kind = .put, .request = &wanted, .response = &answer }});
+    }
+    try f.storage.retain(held);
+
+    f.storage.clear(f.browser, a);
+    const names = try f.storage.cacheNames(f.browser, testing.allocator, a);
+    defer testing.allocator.free(names);
+    try testing.expectEqual(0, names.len);
+    for ([_]struct { u64, usize }{ .{ held, 1 }, .{ loose, 0 }, .{ other, 1 } }) |row| {
+        const entries = try f.storage.query(f.browser, testing.allocator, row[0], cache.store.Query.of(&wanted), .{});
+        defer records.freeEntries(testing.allocator, entries);
+        try testing.expectEqual(row[1], entries.len);
+    }
+    f.storage.release(held);
+    // The next change removes what nobody holds now.
+    try testing.expect(try f.storage.openCache(f.browser, a, "v1") != held);
+    const entries = try f.storage.query(f.browser, testing.allocator, held, null, .{});
+    defer records.freeEntries(testing.allocator, entries);
+    try testing.expectEqual(0, entries.len);
+}

@@ -153,6 +153,29 @@ pub fn algorithm(realm: runtime.Context, input: Input, operation: registry.Opera
     return result;
 }
 
+/// `algorithm`, or null where "an error occurred": what was thrown is let go of.
+pub fn attempt(realm: runtime.Context, input: Input, operation: registry.Operation) engine.Error!?Algorithm {
+    const Attempt = struct {
+        realm: runtime.Context,
+        input: Input,
+        operation: registry.Operation,
+        result: ?Algorithm = null,
+
+        fn steps(data: ?*anyopaque) engine.Error!void {
+            const self: *@This() = @ptrCast(@alignCast(data.?));
+            self.result = algorithm(self.realm, self.input, self.operation) catch |err| switch (err) {
+                error.ExceptionPending => return error.ExceptionPending,
+                error.TypeError => return error.TypeError,
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return,
+            };
+        }
+    };
+    var self: Attempt = .{ .realm = realm, .input = input, .operation = operation };
+    if (try engine.completionOf(realm, Attempt.steps, &self)) |reason| reason.release();
+    return self.result;
+}
+
 const HashInput = union(enum) { string: []u8, object: engine.Owned };
 
 const Converted = struct {
