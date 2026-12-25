@@ -275,9 +275,13 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     const box = tree.get(index).*;
     // One with a size of its own is asked for that each time (`Flex.contentsOf`),
     // one whose widths are of its height for each that it might have, and one that
-    // was measured for the widths of its container at another width too. One may have
-    // answered already, to a box around the container that asked for its widths.
-    if (box.replaced != .no or before.widths_by_height or before.measured_for_widths or before.widths_moved or !std.math.isNan(before.across.height)) return false;
+    // was measured for the widths of its container at another width too. Of a collapsed
+    // one its line was asked, and it is laid out without that. One in which something
+    // has a percentage of its height may have been measured in a container that had a
+    // height and in one that had none. One may have answered already, to a box around
+    // the container that asked for its widths.
+    if (box.replaced != .no or box.style.visibility == .collapse or before.widths_by_height or before.measured_for_widths or before.widths_moved or !std.math.isNan(before.across.height)) return false;
+    if (isMeasuredOtherwise(tree, index)) return false;
     if (!std.math.isNan(before.least)) {
         const known = ctx.known;
         ctx.known = .{ .box = index };
@@ -408,8 +412,15 @@ const Widths = struct {
         // Safari, which hold it by its least size too; Firefox does not).
         const gap = if (self.count == 0) 0 else flex.gap;
         const margins = item.margin[left] + item.margin[right];
-        const least = if (self.sizes and flex.isStuck(item, outer.min - margins)) item.hypothetical + item.frame_width + margins else outer.min;
         const most = if (self.sizes and flex.isStuck(item, outer.max - margins)) item.hypothetical + item.frame_width + margins else outer.max;
+        // (`fit-content` is the least of its contents for the one, the most for the
+        // other.)
+        if (self.sizes and flex.fitsRoom(item)) {
+            flex.pressed = true;
+            try flex.sized(item);
+            flex.pressed = false;
+        }
+        const least = if (self.sizes and flex.isStuck(item, outer.min - margins)) item.hypothetical + item.frame_width + margins else outer.min;
         self.least = if (flex.wraps) (if (self.count == 0) outer.min else @max(self.least, outer.min)) else self.least + gap + least;
         self.most += gap + most;
     }
@@ -463,6 +474,8 @@ const Flex = struct {
     width: ?f64,
     /// Where it is definite.
     height: ?f64,
+    /// Asked how wide its contents are, it is asked how narrow it may be.
+    pressed: bool = false,
     /// Between two items of a line, and between two lines.
     gap: f64,
     line_gap: f64,
@@ -573,6 +586,8 @@ const Flex = struct {
                     switch (item.step) {
                         .new => {
                             item.step = .held;
+                            // (Every size of it is of its natural one, `widthsOf` too.)
+                            if (self.ctx.tree.get(item.box).replaced != .no) _ = try self.ctx.tree.naturalOf(self.ctx.reader, item.box);
                             if (self.isHeldAcross(item)) {
                                 self.asked_for = .held;
                                 return .widths;
@@ -643,7 +658,7 @@ const Flex = struct {
         const item = self.current;
         switch (self.asked_for) {
             .nothing, .contents => {},
-            .held => item.widths = self.answer,
+            .held => item.widths = self.byRatio(item, self.answer),
             .height => {
                 self.ctx.measuring = self.measuring;
                 keepMeasure(self.ctx.tree, item.box, &self.offer, self.measured_width);
@@ -665,6 +680,15 @@ const Flex = struct {
             .aside => self.placeAside(item),
         }
         self.asked_for = .nothing;
+    }
+
+    /// `widths`, of the contents of an item of a column, as they are where it has an aspect
+    /// ratio and a height of its own (block.zig `begin`).
+    fn byRatio(self: *const Flex, item: *const Item, widths: block.Intrinsic) block.Intrinsic {
+        const style = self.ctx.tree.get(item.box).style;
+        if (style.aspect_ratio <= 0) return widths;
+        const own = style_mod.contentSize(style, style.height, self.height, item.extra_height) orelse return block.bothByRatio(style, widths, self.height, item.extra_width, item.extra_height);
+        return block.evenly(block.ratioWidth(style, style_mod.clamp(style, own, style.min_height, style.max_height, self.height, item.extra_height), item.extra_width, item.extra_height));
     }
 
     /// The items are asked for their contents from here on, in a container of which so
@@ -765,11 +789,12 @@ const Flex = struct {
     }
 
     /// Whether `item` is as wide as its column but for what its contents say
-    /// (`max-width: min-content`).
+    /// (`max-width: min-content`), or has its height by a width that they hold so.
     noinline fn isHeldAcross(self: *const Flex, item: *const Item) bool {
-        if (self.axes.across or !item.stretches) return false;
+        if (self.axes.across) return false;
         const box = self.ctx.tree.get(item.box);
-        return box.replaced == .no and block.isHeldByContents(box.style);
+        const style = box.style;
+        return box.replaced == .no and block.isHeldByContents(style) and (item.stretches or style.aspect_ratio > 0);
     }
 
     /// Whether what `item` adds to the width of what is around the container is its
@@ -777,6 +802,12 @@ const Flex = struct {
     /// (`Widths.add`).
     fn isRigid(self: *const Flex, item: *const Item) bool {
         return (item.grow == 0 or item.shrink == 0) and self.definiteBase(self.ctx.tree.get(item.box).style, item) != null;
+    }
+
+    /// Whether one of the sizes of an item of a row is `fit-content`.
+    fn fitsRoom(self: *const Flex, item: *const Item) bool {
+        const style = self.ctx.tree.get(item.box).style;
+        return self.basisOf(style).kind == .fit_content or style.min_width.kind == .fit_content or style.max_width.kind == .fit_content;
     }
 
     /// Whether it cannot get from there to `width`, of its border box.
@@ -879,18 +910,20 @@ const Flex = struct {
         const main = self.definiteMain();
         const contents: Contents = if (item.asks) try self.contentsOf(box, item) else .{};
         const basis = self.basisOf(style);
+        // `fit-content`: of the room that the line has for it alone.
+        const room = if (main) |size| @max(0, size - item.around(self.axes)) else if (self.pressed) 0 else inf;
         // A, or C and E: "its used flex basis in place of its main size, treating a
         // value of content as max-content".
         item.base = self.definiteBase(style, item) orelse switch (basis.kind) {
             .min_content => contents.least,
-            .fit_content => if (main) |size| @min(@max(contents.least, size - item.around(self.axes)), contents.most) else contents.most,
+            .fit_content => contents.named(.fit_content, room),
             else => contents.most,
         };
         const max = if (across) style.max_width else style.max_height;
         const min = if (across) style.min_width else style.min_height;
-        // `fit-content`: of the room that the line has for it alone.
-        const room = if (main) |size| @max(0, size - item.around(self.axes)) else inf;
-        item.most = if (block.isNamed(max)) contents.named(max.kind, room) else if (style_mod.resolve(style, max, main)) |most| @max(0, most - extra) else inf;
+        // (Asked how narrow it may be, one that is no wider than its contents is that:
+        // Chrome and Firefox.)
+        item.most = if (block.isNamed(max)) contents.named(max.kind, if (self.pressed) inf else room) else if (style_mod.resolve(style, max, main)) |most| @max(0, most - extra) else inf;
         // 4.5: the content-based minimum size is no more than the size that the item
         // says, nor than its largest one.
         item.least = if (self.hasAutomaticMinimum(box))
@@ -1007,9 +1040,10 @@ const Flex = struct {
         // (The baseline of one that is aligned by it is its box's, which has to be
         // laid out so.)
         const by_baseline = item.place == .first_baseline or item.place == .last_baseline;
-        if (record.measure_holds and !by_baseline and known.available_width == self.offer.width and same(known.available_height, self.height orelse nan) and same(known.given_width, width)) return true;
         // (Asked in a column, it is asked for how high its contents are.)
-        record.offered = .{ .width = width, .by_contents = !self.axes.across };
+        const by_contents = !self.axes.across;
+        if (record.measure_holds and !by_baseline and known.available_width == self.offer.width and same(known.available_height, self.height orelse nan) and same(known.given_width, width) and known.by_contents == by_contents) return true;
+        record.offered = .{ .width = width, .by_contents = by_contents };
         self.offer.baseline = self.baselineAsked(item);
         return false;
     }
@@ -1165,7 +1199,7 @@ const Flex = struct {
         if (!self.asksCross(item) or item.across != .new) return false;
         item.across = .measured;
         if (self.axes.across) return self.toMeasure(item);
-        if (item.asks and !self.isWideByHeight(item)) return false;
+        if (item.asks and self.ctx.tree.get(item.box).replaced == .no and !self.isWideByHeight(item)) return false;
         const record = self.ctx.tree.itemOf(item.box).?;
         const offered = self.givenTo(item, nan);
         const known = &record.across;
@@ -1185,10 +1219,9 @@ const Flex = struct {
     }
 
     fn isWideByHeight(self: *const Flex, item: *const Item) bool {
-        const box = self.ctx.tree.get(item.box);
-        const style = box.style;
+        const style = self.ctx.tree.get(item.box).style;
         if (style_mod.contentSize(style, style.width, self.width, item.extra_width) != null) return false;
-        return box.replaced != .no or style.aspect_ratio > 0 or self.ctx.tree.itemOf(item.box).?.widths_by_height;
+        return style.aspect_ratio > 0 or self.ctx.tree.itemOf(item.box).?.widths_by_height;
     }
 
     /// Whether the size of `item` across its line is asked: it makes that of the

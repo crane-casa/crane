@@ -220,7 +220,9 @@ pub const Flags = packed struct(u16) {
     /// Its last layout's Result.collapses_through.
     collapses_through: bool = false,
     /// Its last layout met floats in the formatting context it shares
-    /// with its parent: where they were placed it (block.cacheHit).
+    /// with its parent: where they were placed it (block.cacheHit). Or it has a
+    /// formatting context of its own, and stood beside floats: `Tree.rooms` has what
+    /// room those left it.
     beside_floats: bool = false,
     /// Its level (its children) holds an in-flow block-level box: a block,
     /// or an anonymous block around an inline run. Exact: set where a level
@@ -591,6 +593,10 @@ pub const Tree = struct {
     /// than they are (block.zig). What is in such a box is placed from there
     /// (`contentOrigin`).
     content_shifts: std.AutoArrayHashMapUnmanaged(Index, f64) = .empty,
+    /// How wide the room was for the margin box of each box that was laid out
+    /// between floats (block.zig `besideFloats`; `Flags.beside_floats`): it is laid out
+    /// again when that is another one.
+    rooms: std.AutoArrayHashMapUnmanaged(Index, f64) = .empty,
     /// The rectangle of an inline box without the lines that the blocks in it
     /// have to themselves, for one that has such a line (`Flags.block_line`):
     /// there it has no box of its own (CSS 2 9.2.1.1), though its rectangle and
@@ -685,6 +691,7 @@ pub const Tree = struct {
         self.offsets.deinit(allocator);
         self.content_ends.deinit(allocator);
         self.content_shifts.deinit(allocator);
+        self.rooms.deinit(allocator);
         self.line_areas.deinit(allocator);
         self.lefts.deinit(allocator);
         self.tops.deinit(allocator);
@@ -716,6 +723,7 @@ pub const Tree = struct {
         self.offsets.clearRetainingCapacity();
         self.content_ends.clearRetainingCapacity();
         self.content_shifts.clearRetainingCapacity();
+        self.rooms.clearRetainingCapacity();
         self.line_areas.clearRetainingCapacity();
         self.lefts.clearRetainingCapacity();
         self.tops.clearRetainingCapacity();
@@ -764,9 +772,27 @@ pub const Tree = struct {
             break :place @intCast(self.items.items.len - 1);
         };
         // (What was laid out in it before said nothing to nobody.)
-        self.items.items[place] = .{ .reads_height = self.get(index).flags.laid_out };
+        self.items.items[place] = .{ .reads_height = self.get(index).flags.laid_out or self.holdsLaidOut(index) };
         self.get(index).fragment_start = place + 1;
         return &self.items.items[place];
+    }
+
+    /// Whether something in box `index` that a percentage of its height may be of was laid
+    /// out already: what an anonymous block or an inline box holds is among that.
+    fn holdsLaidOut(self: *const Tree, index: Index) bool {
+        var at = self.get(index).first_child;
+        while (at != none) {
+            const box = self.get(at);
+            if (box.flags.laid_out) return true;
+            if ((box.kind == .anonymous_block or box.kind == .inline_box) and box.first_child != none) {
+                at = box.first_child;
+                continue;
+            }
+            while (at != index and self.get(at).next_sibling == none) at = self.get(at).parent;
+            if (at == index) return false;
+            at = self.get(at).next_sibling;
+        }
+        return false;
     }
 
     /// Something in box `index` is another one, or it is itself: it is laid out
@@ -977,6 +1003,7 @@ pub const Tree = struct {
         if (box.flags.offset) _ = self.offsets.swapRemove(index);
         if (box.flags.block_line) _ = self.line_areas.swapRemove(index);
         if (box.more.contents_shifted) _ = self.content_shifts.swapRemove(index);
+        if (box.flags.beside_floats) _ = self.rooms.swapRemove(index);
         // `keepItem` made room.
         if (self.itemOf(index) != null) self.free_items.appendAssumeCapacity(box.fragment_start - 1);
         self.dropContentEnd(index);
@@ -1213,6 +1240,11 @@ pub const Tree = struct {
     pub fn contentEnd(self: *const Tree, index: Index) ?ContentEnd {
         if (self.content_ends.count() == 0) return null;
         return self.content_ends.get(index);
+    }
+
+    /// `rooms` of `index`; null for a box that stands beside no float.
+    pub fn setRoom(self: *Tree, allocator: Allocator, index: Index, room: ?f64) Allocator.Error!void {
+        if (room) |width| try self.rooms.put(allocator, index, width) else _ = self.rooms.swapRemove(index);
     }
 
     /// `content_shifts` of `index`.

@@ -1271,4 +1271,5 @@ test {
     _ = @import("lazy635_oom_pass_test.zig");
     _ = @import("flex_test.zig");
     _ = @import("ratio_test.zig");
+    _ = @import("floats_test.zig");
 }
