@@ -147,7 +147,7 @@ const nfc = [_]Row{
     .{ "shown(record('mime', new Uint8Array([97]), { mediaType: 'none' }))", "mime application/octet-stream null null null <a>" },
     .{ "shown(record('unknown', new Uint8Array([97])))", "unknown null null null null <a>" },
     .{ "shown(record('foo.eXamPle.com:bAr*-', new Uint8Array([97])))", "foo.eXamPle.com:bAr*- null null null null <a>" },
-    .{ "shown(record('a'.repeat(251) + ':xyz', new Uint8Array([97]))).length", "278" },
+    .{ "shown(record('a'.repeat(251) + ':xyz', new Uint8Array([97]))).length", "279" },
     // What is in a record: as bytes of the tag, and read back.
     .{ "inside('example.com:a', [{ recordType: 'text', data: 'b', id: 'i' }, { recordType: 'empty' }, { recordType: 'url', data: 'https://www.example.com/' }, { recordType: 'mime', data: new Uint8Array([99]), mediaType: 'image/gif' }])", "text null i utf-8 en <b>; empty null null null null null; url null null null null <https://www.example.com/>; mime image/gif null null null <c>" },
     .{ "inside('example.com:a', [{ recordType: 'absolute-url', data: 'tel:1' }, { recordType: 'unknown', data: new Uint8Array([100]) }, { recordType: 'h\\u00e5ndv\\u00e6rker.dk:x', data: new Uint8Array([101]) }, { recordType: ':l', data: new Uint8Array([102]) }])", "absolute-url null null null null <tel:1>; unknown null null null null <d>; h\xc3\xa5ndv\xc3\xa6rker.dk:x null null null null <e>; :l null null null null <f>" },
