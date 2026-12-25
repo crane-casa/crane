@@ -419,6 +419,8 @@ pub const WholeBody = struct {
     stream: ?*anyopaque = null,
     /// The engine has no streaming parse.
     no_stream: bool = false,
+    /// The process ran as many parses as it allows when this one was last asked for.
+    no_place: bool = false,
     end_sent: bool = false,
     ended: bool = false,
     body_failed: bool = false,
@@ -473,12 +475,13 @@ pub const WholeBody = struct {
         if (self.streaming()) |s| {
             const p = self.parser.?;
             if (self.stream == null and !self.no_stream) {
+                self.no_place = false;
                 if (s.begin(p.context)) |stream| {
                     self.stream = stream;
                 } else |err| switch (err) {
                     // The process runs as many parses as it allows: the
                     // text waits for one.
-                    error.Busy => {},
+                    error.Busy => self.no_place = true,
                     error.NotSupported => self.no_stream = true,
                     error.OutOfMemory => return error.OutOfMemory,
                 }

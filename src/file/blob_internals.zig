@@ -624,7 +624,14 @@ pub const BlobData = struct {
     /// part (including 0-byte files).
     pub fn materialize(self: *const BlobData, allocator: std.mem.Allocator) FileReadError![]u8 {
         switch (self.storage) {
-            .memory => |mem| return allocator.dupe(u8, mem.bytes),
+            .memory => |mem| {
+                if (mem.bytes.len == 0) return &.{};
+                // `Allocator.dupe`, which in a build that checks writes the
+                // memory once before the copy does.
+                const copy = (allocator.rawAlloc(mem.bytes.len, .of(u8), @returnAddress()) orelse return error.OutOfMemory)[0..mem.bytes.len];
+                @memcpy(copy, mem.bytes);
+                return copy;
+            },
             .parts => |parts| {
                 const total = std.math.cast(usize, parts.total_size) orelse return error.OutOfMemory;
                 const out = try allocator.alloc(u8, total);

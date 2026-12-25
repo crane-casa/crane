@@ -7491,6 +7491,19 @@ pub fn build(b: *std.Build) void {
     b.step("line-break-tables", "Regenerate the pinned Unicode line breaking classes from local inputs").dependOn(&line_break_tables_run.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = line_break_tables_module }), "tools-line_break_tables", null).step);
 
+    // Which way a character runs in a line, for the same layout.
+    const bidi_tables_module = b.createModule(.{
+        .root_source_file = b.path("tools/unicode/generate_bidi_tables.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const bidi_tables_run = b.addRunArtifact(b.addExecutable(.{ .name = "bidi_tables", .root_module = bidi_tables_module }));
+    bidi_tables_run.setCwd(b.path("."));
+    bidi_tables_run.has_side_effects = true;
+    bidi_tables_run.addPassthruArgs();
+    b.step("bidi-tables", "Regenerate the pinned Unicode bidirectional classes from local inputs").dependOn(&bidi_tables_run.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = bidi_tables_module }), "tools-bidi_tables", null).step);
+
     const unicode_identifier_module = b.createModule(.{
         .root_source_file = b.path("tools/unicode/generate_identifier_tables.zig"),
         .target = b.graph.host,
@@ -9424,9 +9437,13 @@ fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Buil
         }
         fn program(owner: *std.Build, optimizer: *std.Build.Step.Compile, compiled: *std.Build.Step.Compile, name: []const u8, counts: kit_build.Counts) Made {
             const module = compiled.root_module;
-            const optimized = kit_build.optimizeAtLink(owner, .{ .name = name, .target = module.resolved_target.?.result, .tool = optimizer, .code = &.{compiled.getEmittedLlvmBc()}, .archives = &.{}, .counts = counts });
+            // C code that calls a function of the program by its name.
+            const library = owner.addLibrary(.{ .name = "counted_library", .linkage = .static, .root_module = owner.createModule(.{ .target = module.resolved_target, .optimize = module.optimize, .link_libc = true }) });
+            library.root_module.addCSourceFile(.{ .file = owner.path("tests/release/counted_library.c") });
+            const optimized = kit_build.optimizeAtLink(owner, .{ .name = name, .target = module.resolved_target.?.result, .tool = optimizer, .code = &.{compiled.getEmittedLlvmBc()}, .archives = &.{library.getEmittedBin()}, .counts = counts });
             const exe = owner.addExecutable(.{ .name = name, .root_module = owner.createModule(.{ .target = module.resolved_target, .optimize = module.optimize, .link_libc = true }) });
             for (optimized.objects) |object| exe.root_module.addObjectFile(object);
+            exe.root_module.linkLibrary(library);
             return .{ .exe = exe, .optimized = optimized };
         }
     };
@@ -11001,6 +11018,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         devtools_mod.addImport("engine", engine_mod);
         devtools_mod.addImport("fetch", fetch_mod);
         devtools_mod.addImport("infra", infra_mod);
+        devtools_mod.addImport("css", css_mod); // the encoding that a style sheet names (body_text.zig)
         devtools_mod.addImport("url", url_mod); // the MCP server's validateUrl (lane mcp1)
         devtools_mod.addImport("cookiestore", cookiestore_mod); // the CDP cookie commands (lane cookie1, GH #229)
         devtools_mod.addImport("credentials", credentials_mod); // the WebAuthn domain (lane webauthn1)

@@ -827,7 +827,9 @@ pub fn inspectorExceptionThrown(realm: Context, exception: JSValue, details: *co
     defer if (held) |h| ffi.v8_Global_Dispose(h);
     const stack: ?*const ffi.InspectorStack = if (details.stack) |captured| CapturedStack.of(captured).native else null;
     const detailed = details.detailed_message orelse details.message;
-    return ffi.v8_Inspector_ExceptionThrown(inspector.native, entered.context(), held, details.message.ptr, details.message.len, detailed.ptr, detailed.len, details.url.ptr, details.url.len, details.line, details.column, stack);
+    // An `engine.ErrorInfo` of this adapter's is of V8's record (protocol_scripts.protocolErrorInfo).
+    const thrown: ?*const ffi.V8ErrorInfo = if (details.thrown_at) |site| @ptrCast(@alignCast(site)) else null;
+    return ffi.v8_Inspector_ExceptionThrown(inspector.native, entered.context(), held, details.message.ptr, details.message.len, detailed.ptr, detailed.len, details.url.ptr, details.url.len, details.line, details.column, stack, thrown);
 }
 
 /// What engine.inspectorCaptureStack hands out: V8's stack (C++, freed by

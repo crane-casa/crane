@@ -67,15 +67,9 @@ pub fn installHooks() void {
 
 /// HTML "report an exception" for `global`: an observer callback threw.
 fn reportException(global: *runtime.Instance, info: *const engine.ErrorInfo) void {
-    const extracted: runtime.ErrorInfo = .{
-        .message = info.message,
-        .filename = info.filename,
-        .lineno = info.lineno,
-        .colno = info.colno,
-        .error_value = if (info.error_value == .undefined) null else info.error_value,
-        .muted = info.muted,
-    };
-    _ = @import("html").report_exception.reportErrorInfo(global, &extracted, .{});
+    const report_exception = @import("html").report_exception;
+    const extracted = report_exception.errorInfoOf(info, info.realm);
+    _ = report_exception.reportErrorInfo(global, &extracted, .{});
 }
 
 /// Construction (the generated chain made the object): an observer no timeline lists.

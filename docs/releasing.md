@@ -57,7 +57,7 @@ A patch release must rebuild from tags alone, years later, after any third-party
 | SQLite | `www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz` | the mirror |
 | zlib (Chromium's, packaged by Crane) | `git+https://github.com/crane-casa/zlib#<commit>` (`9628bb5222ed`), content hash: Chromium's zlib at `2ca6c6d74020` | tag `crane-X.Y.Z` on crane-casa/zlib |
 | curl's own packages - allyourcodebase's zlib, zstd, openssl, mbedtls and boringssl, and what those pull in (OpenSSL's source, nasm, patch, googletest) - which `--fetch=all` fetches though no build compiles one (Crane links its own zlib, BoringSSL and Mbed TLS) | curl's build.zig.zon | the mirror |
-| The counted profile ([below](#the-counted-profile)) | release asset of this repository, `counted-profile-2`, content hash; a build with `-Dcounted-profile=none` does without | that release, never replaced |
+| The counted profile ([below](#the-counted-profile)) | release asset of [crane-casa/build-files](https://github.com/crane-casa/build-files), `counted-profile-2`, content hash; a build with `-Dcounted-profile=none` does without | that release, never replaced |
 | V8 15.7.112.43 with ICU (Chrome 157) | `jsengines/v8/15.7.112.43-3` on each host, `~/crane-release-assets/v8/15.7.112.43-3/<target>-static` on the release hosts; built by [`scripts/build-v8-15.7.sh`](../scripts/build-v8-15.7.sh) from tag 15.7.112.43 (`307108153d1e`), depot_tools pinned at `c4cdaeebba9b` | crane-casa/crane release `v8-prebuilt-15.7.112.43-3`, frozen: `build-v8.yml` refuses to replace an asset, so a rebuild is a new number (the script's `V8_BUILD`), tag and directory |
 | The profiles that V8's archives are compiled with (GitHub #51): V8's own of its builtins and Chrome's of the C++, below | names and SHA-256 in [`scripts/build-v8-15.7.sh`](../scripts/build-v8-15.7.sh); fetched from Google's public buckets by its `profile` step | not mirrored: counts that steer the compiler, of which no byte is in an archive, and which Crane does not pass on. The release hosts keep what they fetched; a file that Google has deleted ends the rebuilding of that archive, not its use |
 | Zig 0.17.1 | [`tools/zig_toolchain.zig`](../tools/zig_toolchain.zig), `~/crane-toolchains/zig-0.17.1` | crane-casa/crane release `toolchain-zig-0.17.1`: ziglang.org's four archives, unchanged, never replaced. (v0.1.0 and the nightlies before it build from `toolchain-zig-0.17.1-dev.77c319a0f0`, which stays) |
@@ -289,7 +289,7 @@ The release crane is optimized with a count of how often each block of its own c
 
 | Value | What the optimizer is told |
 | :--- | :--- |
-| `pinned` (the default) | The profile that `build.zig.zon` names, `counted_profile`: a release asset of this repository, held by its content hash as every other package is |
+| `pinned` (the default) | The profile that `build.zig.zon` names, `counted_profile`: a release asset of [crane-casa/build-files](https://github.com/crane-casa/build-files), held by its content hash as every other package is |
 | `none` | Nothing. **Both sides of a comparison of two builds take this**: a function that a change touches has lost its counts, and the change would be charged for them. `perf_bench window` refuses a side that has a profile |
 | a file | That profile: one just recorded, before it is published |
 
@@ -311,11 +311,11 @@ It builds the recording program (the release crane, each of whose blocks counts 
 
 ```bash
 tar -C /tmp -czf counted-profile-<n>.tar.gz counted-profile-<n>     # the directory that holds the profiles
-gh release create counted-profile-<n> --prerelease --latest=false --title "Counted profile <n>" --notes "How often each block of Crane ran, for the optimizer of a release (docs/releasing.md)" counted-profile-<n>.tar.gz
-zig fetch --save=counted_profile https://github.com/crane-casa/crane/releases/download/counted-profile-<n>/counted-profile-<n>.tar.gz
+gh release create counted-profile-<n> --repo crane-casa/build-files --title "Counted profile <n>" --notes "How often each block of Crane ran, for the optimizer of a release (docs/releasing.md)" counted-profile-<n>.tar.gz
+zig fetch --save=counted_profile https://github.com/crane-casa/build-files/releases/download/counted-profile-<n>/counted-profile-<n>.tar.gz
 ```
 
-An asset is never replaced: another profile is another number. A release is then rebuilt from its commit alone, byte for byte. A target that has its first profile joins `counted_targets` in `src/platform/kit/kit_build.zig`.
+An asset is never replaced: another profile is another number. One a day would bury the nightlies and versions on Crane's own release page, so these files have a repository of their own (GitHub #1423). A release is then rebuilt from its commit alone, with the same code and the same data ([what may differ](#two-builds-of-one-commit)). A target that has its first profile joins `counted_targets` in `src/platform/kit/kit_build.zig`.
 
 **When to record again: once a day, on the commit that the nightly builds.** The new package entry lands with the day's first merges. A release records one of its own, on its own commit, and pins that. A function that changed has lost its counts, and what the profile gives goes with them. Measured on x86-64 Linux over the whole performance suite, against the same program without a profile:
 
@@ -377,13 +377,27 @@ Every target of 88c769fb5, made anew by the dry run of 2026-12-25 beside the lan
 | macos-x86_64, program | 25 | 14,519 MB | 16 GB |
 | macos-x86_64, library | 15 | 16,360 MB | 18 GB |
 
-It took 59 minutes from its start to its last asset, and held the Linux host for 53 of them and the Mac for 54. On the Linux host it had 67 GB in use at most. The nightly of the day before, which made one build after another, held the Linux host for 3 hours 34 minutes.
+It took 59 minutes from its start to its last asset, and held the Linux host for 53 of them and the Mac for 54. On the Linux host it had 67 GB in use at most. The nightly of the same commit, an hour later and still one build after another, held the Linux host for 2 hours 16 minutes and the Mac for 79; the one of the day before had held the Linux host for 3 hours 34.
 
 ### Dry runs keep their assets apart
 
 `crane_release nightly --dry-run [--commit=<sha>]` builds and checks exactly as the nightly does, and publishes nothing. No debug file goes to Sentry either: nothing published has a dry run's programs, and every file counts against the project's quota; the log names the files that a nightly would have sent (`sentry.delivery`). It is dated like the nightly of its day, so it keeps its local assets under `~/crane-release-assets/builds/dryrun/` and `symbols/dryrun/`, which each dry run empties first, never in the nightly's `builds/<tag>/` or `symbols/<tag>/` (`tools/release/package.zig` `localDirs`). It holds the window queues of the hosts it builds on as the nightly does, but under its own name, `nightly-dryrun`, with the reason `dryrun/<tag>: a dry run builds here (nothing is published)` and a 4-hour lease (`tools/release/nightly_hold.zig`): it runs outside the systemd unit, so no ExecStopPost releases its holds if it dies, and a lease it outlives is not renewed - the hold lapses and the keeper raises an ALERT. The nightly's and a dry run's holds never release each other. `--tool=<full sha>` has the macOS targets made by the tool of that commit, where otherwise the tool comes from the commit that is built: a change of the release tool makes a published nightly's commit once more, on that nightly's day (the date is in the program), and every file of its archives is compared with the published one.
 
 3a's dry run on 2026-12-07 moved its files over that night's `builds/nightly-2026-12-07` and `symbols/nightly-2026-12-07`: those local copies are the dry run's (commit 30e293db3), not the published nightly's, whose GitHub assets are intact.
+
+### Two builds of one commit
+
+They have the same code and the same data, on whichever hosts they were made. They are not the same bytes: some names differ, and what is computed from them. Each byte in which the dry run of 2026-12-25 differed from the nightly of the same commit, made on two other hosts, was put down to one of these:
+
+| What differs | Where | Why |
+| :--- | :--- | :--- |
+| `o/<32 hex digits>/`, a directory of Zig's cache | Linux: debug files, member names in `libcrane.a` | A copied directory of headers is named by a hash of its files in the order in which the file system lists them, and ext4 lists them in another order on each host. The names of what is compiled with those headers follow: C files that Zig translates, and C objects |
+| The same | macOS: the programs' symbol tables, for the C libraries and the program's own object file | A library of C files is named by a hash that takes each header in the order in which the C files are ready: another one at each compile |
+| The number in `__anon_<number>`, 10 to 25 constants | Symbol names, on every target | They are in the runtime library that Zig compiles for itself, once for each global cache; the number has the compiler's thread in it |
+| `b/<32 hex digits>/builtin.zig` | macOS: the dSYM and `libcrane.a` | The hash has an address in it, which macOS changes from process to process |
+| Build ID, UUID, times of object files, code signature, the checksum of the debug file | The programs and their debug files | They are computed from the lines above, or say when |
+
+A program for Linux differs in 24 bytes, its build ID and the checksum. On one host with its caches as they were, the first and the third line stay the same.
 
 ### Dry runs take whichever hosts are free
 

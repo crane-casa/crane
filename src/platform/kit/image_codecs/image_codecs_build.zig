@@ -9,8 +9,10 @@ const kit_build = @import("../kit_build.zig");
 pub const words = [_][]const u8{ "jpeg", "expat", "nanosvg" };
 
 /// The testing image decoders. Unmodified pinned sources; no tools, test
-/// corpus, system JPEG/XML dependency, or build-time interpreter. Scalar JPEG
-/// builds on every target, including iOS, without assembler or CPU globals.
+/// corpus, system JPEG/XML dependency, or build-time interpreter. JPEG has no
+/// assembler: its vector code is Zig (jpeg_kernels.zig, through
+/// jpeg_vectors.c), on every target, iOS too. What the processor has is asked
+/// for each picture, and no global keeps it.
 pub fn buildImageCodecs(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, sanitize_c: ?std.zig.SanitizeC, prepare: ?kit_build.PrepareC) ?*std.Build.Step.Compile {
     const jpeg = b.lazyDependency("jpeg", .{}) orelse return null;
     const nanosvg = b.lazyDependency("nanosvg", .{}) orelse return null;
@@ -61,6 +63,7 @@ pub fn buildImageCodecs(b: *std.Build, target: std.Build.ResolvedTarget, optimiz
     // Apple's libc declares setenv unconditionally.
     if (target.result.os.tag == .linux) jpeg_lib.root_module.addCMacro("_DEFAULT_SOURCE", "1");
     jpeg_lib.root_module.addCSourceFiles(.{ .root = jpeg.path("src"), .files = &jpeg_sources, .flags = &.{"-std=c11"} });
+    jpeg_lib.root_module.addCSourceFiles(.{ .root = jpeg.path("src"), .files = &jpeg_vector_sources, .flags = &.{ "-std=c11", "-DWITH_SIMD=1" } });
 
     const xml_headers = b.addWriteFiles();
     _ = xml_headers.add("expat_config.h", b.fmt(
@@ -89,7 +92,26 @@ pub fn buildImageCodecs(b: *std.Build, target: std.Build.ResolvedTarget, optimiz
     lib.root_module.addIncludePath(expat.path("expat/lib"));
     lib.root_module.addIncludePath(nanosvg.path("src"));
     lib.root_module.addCMacro("XML_STATIC", "1");
-    lib.root_module.addCSourceFiles(.{ .root = b.path("src/platform/kit/image_codecs"), .files = &.{ "jpeg.c", "svg.c" }, .flags = &.{"-std=c11"} });
+    lib.root_module.addCSourceFiles(.{ .root = b.path("src/platform/kit/image_codecs"), .files = &.{ "jpeg.c", "jpeg_vectors.c", "svg.c" }, .flags = &.{"-std=c11"} });
+    // The JPEG's vector code once more for the processors that have more of it
+    // (jpeg_kernels_avx2.zig): compiled as Crane's own is, with every check. As
+    // an object of its own it has to say two things that a program under the
+    // thread checker needs of it. It may lie anywhere in memory (`pic`): the rest
+    // of this archive links the C library, for which Zig makes all code so. And
+    // LLVM makes it in Debug as well (`use_llvm`): the table of addresses that
+    // Zig's own code generator writes for an object has empty entries, for each of
+    // which the checker's symbolizer puts a warning on stderr, where the step that
+    // makes the startup snapshot allows nothing.
+    if (target.result.cpu.arch == .x86_64) {
+        var query = target.query;
+        query.cpu_features_add.addFeature(@backingInt(std.Target.x86.Feature.avx2));
+        lib.root_module.addObject(b.addObject(.{ .name = "jpeg_kernels_avx2", .use_llvm = true, .root_module = b.createModule(.{
+            .root_source_file = b.path("src/platform/kit/image_codecs/jpeg_kernels_avx2.zig"),
+            .target = b.resolveTargetQuery(query),
+            .optimize = optimize,
+            .pic = true,
+        }) }));
+    }
     lib.root_module.linkLibrary(jpeg_lib);
     lib.root_module.linkLibrary(xml_lib);
     if (target.result.os.tag == .linux) lib.root_module.linkSystemLibrary("m", .{});
@@ -98,7 +120,24 @@ pub fn buildImageCodecs(b: *std.Build, target: std.Build.ResolvedTarget, optimiz
     return lib;
 }
 
-// libjpeg-turbo 3.1.3 CMakeLists.txt JPEG_SOURCES, including all sample precisions.
+/// Those of libjpeg-turbo's sources whose code WITH_SIMD changes in a decoder
+/// of 8-bit samples: what asks for vector code (jpeg_vectors.c), the inverse
+/// transforms, whose tables it makes 16 bits wide, and the memory manager,
+/// which then aligns to 32 bytes. Upstream sets it for the 8-bit files alone
+/// too (jconfigint.h.in), and for its encoder's, which Crane links none of.
+const jpeg_vector_sources = [_][]const u8{
+    "wrapper/jdcolor-8.c",
+    "wrapper/jddctmgr-8.c",
+    "wrapper/jdmerge-8.c",
+    "wrapper/jdsample-8.c",
+    "wrapper/jidctflt-8.c",
+    "wrapper/jidctfst-8.c",
+    "wrapper/jidctint-8.c",
+    "wrapper/jidctred-8.c",
+    "jmemmgr.c",
+};
+
+// The rest of libjpeg-turbo 3.1.3's CMakeLists.txt JPEG_SOURCES, including all sample precisions.
 const jpeg_sources = [_][]const u8{
     "jcapimin.c",
     "wrapper/jcapistd-8.c",
@@ -144,10 +183,8 @@ const jpeg_sources = [_][]const u8{
     "jdatasrc.c",
     "wrapper/jdcoefct-8.c",
     "wrapper/jdcoefct-12.c",
-    "wrapper/jdcolor-8.c",
     "wrapper/jdcolor-12.c",
     "wrapper/jdcolor-16.c",
-    "wrapper/jddctmgr-8.c",
     "wrapper/jddctmgr-12.c",
     "wrapper/jddiffct-8.c",
     "wrapper/jddiffct-12.c",
@@ -164,13 +201,11 @@ const jpeg_sources = [_][]const u8{
     "wrapper/jdmainct-16.c",
     "jdmarker.c",
     "jdmaster.c",
-    "wrapper/jdmerge-8.c",
     "wrapper/jdmerge-12.c",
     "jdphuff.c",
     "wrapper/jdpostct-8.c",
     "wrapper/jdpostct-12.c",
     "wrapper/jdpostct-16.c",
-    "wrapper/jdsample-8.c",
     "wrapper/jdsample-12.c",
     "wrapper/jdsample-16.c",
     "jdtrans.c",
@@ -180,15 +215,10 @@ const jpeg_sources = [_][]const u8{
     "wrapper/jfdctfst-12.c",
     "wrapper/jfdctint-8.c",
     "wrapper/jfdctint-12.c",
-    "wrapper/jidctflt-8.c",
     "wrapper/jidctflt-12.c",
-    "wrapper/jidctfst-8.c",
     "wrapper/jidctfst-12.c",
-    "wrapper/jidctint-8.c",
     "wrapper/jidctint-12.c",
-    "wrapper/jidctred-8.c",
     "wrapper/jidctred-12.c",
-    "jmemmgr.c",
     "jmemnobs.c",
     "jpeg_nbits.c",
     "wrapper/jquant1-8.c",

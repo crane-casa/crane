@@ -719,8 +719,9 @@ class Ring {
         size_ -= n;
         if (size_ == 0 && room_ * sizeof(T) > 4096) clear();
     }
-    /// The values from the front on that lie one after another in the block, at most `most` of them.
-    const T* front_run(size_t most, size_t* n) const {
+    /// The values from the front on that lie one after another in the block, at most `most` of them: the caller may put them into
+    /// another order.
+    T* front_run(size_t most, size_t* n) {
         *n = std::min(most, std::min(size_, room_ - head_));
         return items_.get() + head_;
     }
@@ -819,8 +820,11 @@ class FinalizerList {
     }
 
     /// The words of the oldest, as many of at most `most` as lie one after
-    /// another; and those `n` go.
-    const uintptr_t* front_run(size_t most, size_t* n) const { return items_.front_run(most, n); }
+    /// another; and those `n` go. Those of one collection have no order that
+    /// anybody may count on: the caller may give them one.
+    uintptr_t* front_run(size_t most, size_t* n) {
+        return items_.front_run(std::min(most, oldestCount()), n);
+    }
     void drop_front(size_t n) {
         items_.drop_front(n);
         while (n != 0) {
@@ -1382,7 +1386,37 @@ struct V8ErrorInfo {
     // muted errors (namesMutedScript): HTML "report an exception" steps 3-4.
     // False when it names none.
     bool muted;
+    // That script's id (0: none), and the stack of the throw where V8 took one,
+    // which it does of any thrown value while a client has Runtime enabled
+    // (V8's inspector turns it on). Owned by this struct, as `exception` is.
+    // The inspector asks for both (v8_Inspector_ExceptionThrown).
+    int script_id;
+    Global<StackTrace>* thrown_at;
 };
+
+/// What a thrown value says, malloc'd: its ToString - or `otherwise`, where
+/// that throws - and for a Symbol, which has none, "Symbol(description)", as
+/// every browser's message has it. The caller holds a TryCatch.
+static char* textOfThrown(Isolate* isolate, Local<Value> value, const char* otherwise) {
+    if (!value.IsEmpty() && value->IsSymbol()) {
+        Local<Value> description = value.As<Symbol>()->Description(isolate);
+        String::Utf8Value text(isolate, description);
+        std::string said = "Symbol(";
+        if (description->IsString() && *text) said.append(*text, text.length());
+        said += ")";
+        return strdup(said.c_str());
+    }
+    String::Utf8Value text(isolate, value);
+    return strdup(*text ? *text : otherwise);
+}
+
+/// Keep what the inspector asks of a throw while `message` is at hand: the
+/// value alone, unless it is an Error, does not say it again.
+static void keepThrowSite(Isolate* isolate, V8ErrorInfo* info, Local<Message> message) {
+    info->script_id = message->GetScriptOrigin().ScriptId();
+    Local<StackTrace> stack = message->GetStackTrace();
+    if (!stack.IsEmpty() && stack->GetFrameCount() > 0) info->thrown_at = new Global<StackTrace>(isolate, stack);
+}
 
 /// Whether the script `message` names was compiled with muted errors - by the
 /// adapter, which marks such a script opaque and not shared cross-origin, and
@@ -1418,8 +1452,7 @@ static V8ErrorInfo* extractException(Isolate* isolate, TryCatch* try_catch) {
     
     // Extract exception message
     Local<Value> exception = try_catch->Exception();
-    String::Utf8Value exception_str(isolate, exception);
-    info->message = strdup(*exception_str ? *exception_str : "Unknown error");
+    info->message = textOfThrown(isolate, exception, "Unknown error");
     info->exception = nullptr;
     if (!exception.IsEmpty()) {
         info->exception = trackHandle(new Global<Value>(isolate, exception));
@@ -1434,6 +1467,7 @@ static V8ErrorInfo* extractException(Isolate* isolate, TryCatch* try_catch) {
         info->line_number = message->GetLineNumber(ctx).FromMaybe(-1);
         info->muted = namesMutedScript(message);
         info->column_number = message->GetStartColumn();
+        keepThrowSite(isolate, info, message);
         
         // Source line
         MaybeLocal<String> source_line_maybe = message->GetSourceLine(ctx);
@@ -1479,6 +1513,10 @@ void v8_FreeErrorInfo(V8ErrorInfo* info) {
         info->exception->Reset();
         delete info->exception;
     }
+    if (info->thrown_at) {
+        info->thrown_at->Reset();
+        delete info->thrown_at;
+    }
 
     delete info;
 }
@@ -1518,8 +1556,7 @@ V8ErrorInfo* v8_Exception_GetErrorInfo(Global<Context>* context, Global<Value>* 
     info->column_number = -1;
     info->exception = trackHandle(new Global<Value>(isolate, value));
 
-    String::Utf8Value text(isolate, value);
-    info->message = strdup(*text ? *text : "Uncaught exception");
+    info->message = textOfThrown(isolate, value, "Uncaught exception");
 
     Local<Message> message = Exception::CreateMessage(isolate, value);
     if (!message.IsEmpty()) {
@@ -6430,7 +6467,7 @@ struct IsolateData {
     /// by `collection`, of which `waiting` are left there, and the answer how
     /// many of them, from the first on, it ended. It calls nothing that could
     /// run script, collect or come back to the list.
-    size_t (*platform_wrappers_end)(void* data, const uintptr_t* words, size_t n, uint32_t collection,
+    size_t (*platform_wrappers_end)(void* data, uintptr_t* words, size_t n, uint32_t collection,
                                     size_t waiting, uint32_t innermost) = nullptr;
     /// The binding changed a wrapper an anchored record holds by a traced
     /// reference - a private property, its prototype, a captured stack - so
@@ -7513,15 +7550,15 @@ static constexpr size_t kPlainRun = 64;
 
 /// The objects at the front of `list` that have nothing to end, at most `most`
 /// of them, are freed: how many. Nothing runs between them, so the list is what
-/// it was but for them - and one that has something to end is the next record's
-/// own finalizer's. Inside a callback, only those made since the innermost one
+/// it was but for them, and for the order of those that were looked at - and one
+/// that has something to end is the next record's own finalizer's. Inside a callback, only those made since the innermost one
 /// began, at `innermost` on the agent's callback clock; 0 where whatever is
 /// next may go (depth zero, a cleared record).
 static size_t endPlainRun(IsolateData* record, FinalizerList& list, size_t most, uint32_t innermost) {
     if (!record->platform_wrappers_end || list.empty()) return 0;
     size_t n = 0;
     const size_t waiting = list.oldestCount();
-    const uintptr_t* words = list.front_run(std::min({most, kPlainRun, waiting}), &n);
+    uintptr_t* words = list.front_run(std::min(most, kPlainRun), &n);
     const size_t ended =
         record->platform_wrappers_end(record->platform_wrappers, words, n, list.oldestEpoch(), waiting, innermost);
     if (ended == 0) return 0;
@@ -10421,7 +10458,7 @@ extern "C" bool v8_Isolate_SetPlatformWrapperHooks(Isolate* isolate, void* data,
                                                    size_t (*dropped)(void*, CraneWrapperCell*),
                                                    void (*changed)(void*, CraneWrapperCell*),
                                                    ZigWeakCallbackFn finalize,
-                                                   size_t (*end_plainly)(void*, const uintptr_t*, size_t, uint32_t,
+                                                   size_t (*end_plainly)(void*, uintptr_t*, size_t, uint32_t,
                                                                          size_t, uint32_t),
                                                    uint64_t (*drained)(void*),
                                                    size_t (*died)(void*, const uintptr_t*, size_t),
@@ -25445,6 +25482,21 @@ Global<Value>* v8_ObservableArray_Value(Global<Object>* handler) {
     return trackHandle(new Global<Value>(isolate, handler->Get(isolate)->GetInternalField(kObservableArrayProxy).As<Value>()));
 }
 
+/// The number of the array that `value` is, which its handler has in a field; -1
+/// for a value that is no Proxy, or one whose handler is no observable array's: a
+/// page may make a Proxy of any object, whose fields are not these.
+int32_t v8_ObservableArray_NumberOf(Global<Value>* value) {
+    Isolate* isolate = Isolate::GetCurrent();
+    IsolateData* record = isolateData(isolate);
+    if (!record || record->observable_array_handler.IsEmpty()) return -1;
+    HandleScope handle_scope(isolate);
+    Local<Value> local = value->Get(isolate);
+    if (!local->IsProxy()) return -1;
+    Local<Value> handler = local.As<Proxy>()->GetHandler();
+    if (!handler->IsObject() || !record->observable_array_handler.Get(isolate)->HasInstance(handler)) return -1;
+    return handler.As<Object>()->GetInternalField(kObservableArrayNumber).As<Value>().As<Integer>()->Value();
+}
+
 /// Where the String "length" is that every property of that name has, by its
 /// compressed address: one of the strings that V8 keeps where nothing moves, the
 /// same for each isolate.
@@ -28581,6 +28633,7 @@ static V8ErrorInfo* errorInfoOf(Isolate* isolate, Local<Context> ctx, Local<Mess
     info->resource_name = nullptr;
     info->exception = nullptr;
     info->muted = namesMutedScript(message);
+    keepThrowSite(isolate, info, message);
     info->line_number = message->GetLineNumber(ctx).FromMaybe(-1);
     // V8 answers 0 for both when it has no place: no line is line 0, and
     // column 0 is a line's first.
@@ -28594,8 +28647,7 @@ static V8ErrorInfo* errorInfoOf(Isolate* isolate, Local<Context> ctx, Local<Mess
     }
     {
         TryCatch to_string(isolate);
-        String::Utf8Value text(isolate, exception);
-        info->message = strdup(*text ? *text : "Uncaught exception");
+        info->message = textOfThrown(isolate, exception, "Uncaught exception");
     }
     return info;
 }
@@ -34342,7 +34394,7 @@ unsigned v8_Inspector_ExceptionThrown(CraneInspector* inspector, Global<Context>
                                       const uint8_t* message, size_t message_length,
                                       const uint8_t* detailed_message, size_t detailed_message_length,
                                       const uint8_t* url, size_t url_length,
-                                      unsigned line, unsigned column, const CraneInspectorStack* site) {
+                                      unsigned line, unsigned column, const CraneInspectorStack* site, const V8ErrorInfo* thrown) {
     if (!inspector || !inspector->inspector() || !context || context->IsEmpty()) return 0;
     Isolate* isolate = inspector->isolate();
     HandleScope handle_scope(isolate);
@@ -34354,6 +34406,8 @@ unsigned v8_Inspector_ExceptionThrown(CraneInspector* inspector, Global<Context>
         Local<StackTrace> trace = Exception::GetStackTrace(value);
         if (!trace.IsEmpty() && trace->GetFrameCount() > 0) stack = inspector->inspector()->createStackTrace(trace);
     }
+    // A thrown text, number or plain object has no stack: the throw's.
+    if (!stack && thrown && thrown->thrown_at) stack = inspector->inspector()->createStackTrace(thrown->thrown_at->Get(isolate));
     // Where it happened, captured then (an unhandled rejection's reject
     // call): its stack, and - with no location given - its top frame's URL,
     // line, column and script, as Blink's SourceLocation for
@@ -34362,7 +34416,9 @@ unsigned v8_Inspector_ExceptionThrown(CraneInspector* inspector, Global<Context>
     std::vector<uint16_t> wide_message;
     std::vector<uint16_t> wide_url;
     v8_inspector::StringView url_view = CraneMessageView(url ? url : reinterpret_cast<const uint8_t*>(""), url ? url_length : 0, wide_url);
-    int script_id = 0;
+    // The script that threw: V8's inspector shows a client the value of a
+    // script that the page may read, and of no script that it does not know.
+    int script_id = thrown ? thrown->script_id : 0;
     std::string message_url;
     if (site && site->trace && !site->trace->isEmpty()) {
         if (!stack) stack = site->trace->clone();
@@ -34373,7 +34429,7 @@ unsigned v8_Inspector_ExceptionThrown(CraneInspector* inspector, Global<Context>
             column = static_cast<unsigned>(site->trace->topColumnNumber());
             script_id = site->trace->topScriptId();
         }
-    } else if (!url || url_length == 0) {
+    } else if ((!url || url_length == 0) && script_id == 0) {
         // No location given and none captured (a promise reaction's throw:
         // its frame had unwound when it rejected): the exception's own
         // message's, as Blink's CaptureSourceLocation reads it from
@@ -34401,7 +34457,8 @@ unsigned v8_Inspector_ExceptionThrown(CraneInspector* inspector, Global<Context>
             }
         }
     }
-    if (!stack) stack = inspector->inspector()->captureStackTrace(false);
+    // Of a throw that V8 took no stack of there is none: what runs now is its caller.
+    if (!stack && !thrown) stack = inspector->inspector()->captureStackTrace(false);
     v8_inspector::StringView message_view = CraneMessageView(message ? message : reinterpret_cast<const uint8_t*>(""), message ? message_length : 0, wide_message);
     // Blink's two strings (core/inspector/main_thread_debugger.cc
     // MainThreadDebugger::ExceptionThrown; BSD-3 - reproduced, not copied):
