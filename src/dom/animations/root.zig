@@ -86,6 +86,8 @@ pub fn constructKeyframeEffect(effect_instance: *runtime.Instance, target: ?*run
 pub fn setKeyframes(effect: *model.Effect, keyframe_input: ?JSValue) !void {
     var list = try keyframes.process(effect.instance.ctx, effect.allocator, keyframe_input);
     errdefer list.deinit(effect.allocator);
+    // (Blink's EffectInput::Convert parses with the target's document, or the window's where there is no target.)
+    if (effect.targetElement() orelse registry.documentOfRealm(effect.instance.ctx)) |node| try list.resolve(effect.allocator, .{ .node = node });
     effect.keyframes.deinit(effect.allocator);
     effect.keyframes = list;
     css_transitions.keyframesReplaced(effect);

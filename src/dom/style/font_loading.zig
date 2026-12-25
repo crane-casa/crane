@@ -2533,12 +2533,6 @@ pub fn selectUsedFonts(set: *Set, selection: ?*ResourceSelection, which: Which) 
     }
     if (members <= prior) if (which.touched) |touched| {
         for (touched) |*one| if (one.nodeIn(document)) |node| try selector.selectTouched(selection, node, one.below);
-        // What an animation puts on its target is another at each frame.
-        var targets = @import("../animations/effect_stack.zig").targetsIn(document.ctx) orelse return;
-        while (targets.next()) |target| {
-            const node = @import("../instance_bridge.zig").getNodeBase(target) orelse continue;
-            if (node.is_connected and node.documentInstance() == document) try selector.selectTouched(selection, node, false);
-        }
         return;
     };
     var walk: ShadowIncludingWalk = .init(@import("../instance_bridge.zig").getNodeBase(document) orelse return);

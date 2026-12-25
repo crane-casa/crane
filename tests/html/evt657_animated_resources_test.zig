@@ -186,12 +186,15 @@ test "evt657 animated resources: the image of the style under an animation is as
     try helpers.onFreshThread(ends);
 }
 
-/// Whether the page's styles asked for `url`.
-fn askedFor(page: Page, url: []const u8) !bool {
-    const state = (try stateOf(page)) orelse return false;
+/// The page's styles asked for `url`.
+fn expectAskedFor(page: Page, url: []const u8) !void {
+    const state = (try stateOf(page)) orelse return error.NoSelection;
     var images = state.cache.entries.keyIterator();
-    while (images.next()) |key| if (std.mem.eql(u8, key.url, url)) return true;
-    return false;
+    while (images.next()) |key| if (std.mem.eql(u8, key.url, url)) return;
+    std.debug.print("{s} was not asked for; these were:\n", .{url});
+    images = state.cache.entries.keyIterator();
+    while (images.next()) |key| std.debug.print("  {s}\n", .{key.url});
+    return error.TestExpectedEqual;
 }
 
 /// Port 1 of this machine answers nobody: what is asked for there fails at once.
@@ -210,11 +213,11 @@ fn bases() !void {
         \\document.querySelector('base').href = 'http://127.0.0.1:1/other/';
     );
     try page.settle();
-    try testing.expect(try askedFor(page, "http://127.0.0.1:1/css/from.png"));
-    try testing.expect(try askedFor(page, "http://127.0.0.1:1/page/from.png"));
-    try page.run("at(1000)");
+    try expectAskedFor(page, "http://127.0.0.1:1/css/from.png");
+    try expectAskedFor(page, "http://127.0.0.1:1/page/from.png");
+    try page.run("at(750)");
     try page.settle();
-    try testing.expect(try askedFor(page, "http://127.0.0.1:1/css/to.png"));
+    try expectAskedFor(page, "http://127.0.0.1:1/css/to.png");
 }
 
 test "evt657 animated resources: a url() in a sheet's keyframes is resolved against the sheet, and one given to animate() against the document" {
@@ -259,7 +262,7 @@ const animated =
     \\for (let i = 0; i < 200; i++) {
     \\  const d = document.createElement('div'); d.textContent = 't'; document.body.append(d);
     \\  if (i % 2) d.className = 'turns';
-    \\  else { const a = d.animate(i % 4 ? { opacity: [0, 1], width: ['1px', '90px'] } : [{ color: 'red', backgroundColor: 'rgb(1 2 3)' }, { color: 'blue', backgroundPosition: '3px' }], 1000); a.pause(); a.currentTime = 500; }
+    \\  else { const a = d.animate([{ opacity: [0, 1], width: ['1px', '90px'] }, [{ color: 'red', backgroundColor: 'rgb(1 2 3)' }, { color: 'blue', backgroundPosition: '3px' }], { '--angle': ['0deg', 'calc(1deg * 90)'] }][i / 2 % 3], 1000); a.pause(); a.currentTime = 500; }
     \\}
     \\document.body.insertAdjacentHTML('beforeend', '<p id=line>one</p>');
 ;
