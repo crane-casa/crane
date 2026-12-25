@@ -730,6 +730,7 @@ INCLUDE = [
     # Authentication Level 3 against virtual authenticators (testdriver's WebAuthn WebDriver extension
     # commands); the two .tentative files stay out by the blanket tentative exclusion.
     ('webauthn/',      'Web Authentication L3: navigator.credentials, PublicKeyCredential, virtual authenticators'),
+    ('credential-management/', 'Credential Management 1: the container, a password and an account of a provider that a page made (#223)'),
     ('webstorage/',    'localStorage / sessionStorage and storage events'),
     ('domxpath/',      'document.evaluate / XPath'),
     ('domparsing/',    'DOMParser, XMLSerializer, innerHTML/outerHTML, insertAdjacentHTML'),
@@ -1049,6 +1050,12 @@ INCLUDE = [
 # Substring or prefix -> why it is out. Only the two tentative rules below
 # allow an exact-path INCLUDE exception; every other exclusion wins.
 EXCLUDE = [
+    # Credential Management 1 (#223, [ruling parse2-120]): the files that pass whole are in.
+    ('credential-management/otpcredential-', 'the code of a text message (WebOTP): only Chrome has it, and the files bring a telephone for Chrome alone'),
+    ('credential-management/credentialscontainer-create-basics.https.html',
+     'no browser passes it whole: 16 of 17 in Chrome and in Crane; the last wants the reason of an abort() that comes after the promise is rejected'),
+    ('credential-management/credentialscontainer-get-basics.https.html',
+     'no browser passes it whole: 1 of 7 in Chrome, 3 of 6 in Firefox, 4 of 6 in Safari and in Crane; two want a rejection that no specification has'),
     # Lane evt657 (GitHub #58; [ruling evt657-67], 2026-12-24): two files of longtask-timing/ that no browser passes at this pin.
     ('longtask-timing/idlharness.window.js', 'fetches /interfaces/longtasks.idl, which upstream took out of interfaces/ before the pin of 2026-11-14'),
     ('longtask-timing/longtask-in-childiframe-crossorigin.html', "asks for an empty container of a frame of another origin, where Long Tasks 4.1 step 6.4.6 gives the frame's own (Chrome 159 times out on it)"),
