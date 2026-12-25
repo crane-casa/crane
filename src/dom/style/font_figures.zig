@@ -27,14 +27,19 @@ const View = css.font_request.View;
 /// Those of one font, each null where nobody can say it.
 const Figures = std.EnumArray(Metric, ?f64);
 
+/// How far a line of a font goes above the baseline and below it, and what stands between two of them, in ems.
+const Line = struct { ascent: f64, descent: f64, gap: f64 };
+
 /// What was asked for in a document, by the font (`keyOf`), until its fonts are others.
 pub const Known = struct {
     fonts: std.AutoHashMapUnmanaged(u64, Figures) = .empty,
+    lines: std.AutoHashMapUnmanaged(u64, ?Line) = .empty,
     /// `reach`. (By a pointer: a set of fonts has tests of its own, which make no style and are linked without a JavaScript engine.)
     reaches: *const fn (engine: *engine_mod.StyleEngine, document: *Instance) void,
 
     pub fn deinit(self: *Known, allocator: std.mem.Allocator) void {
         self.fonts.deinit(allocator);
+        self.lines.deinit(allocator);
     }
 };
 
@@ -51,12 +56,43 @@ pub fn of(engine: *engine_mod.StyleEngine, document: *Instance, font: View, metr
     return figures.get(metric);
 }
 
+/// How high a line is where `line-height` is `normal`, of the first available font of `font`, `size` px large: what `lh` is then (GitHub #1405).
+///
+/// It is the layout's own (platform/kit/html_layout/text_metrics.zig `normalLineHeight`: each part in whole px, as in Blink), so that a box of 3lh is as
+/// high as three lines, which is what the unit is there for. So a font that the page has loaded does not count, which the layout measures no text with.
+pub fn lineOf(engine: *engine_mod.StyleEngine, document: *Instance, font: View, size: f64) ?f64 {
+    const known = engine.fontFigures();
+    const key = keyOf(font);
+    const kept = if (known) |own| own.lines.get(key) else null;
+    const line = (kept orelse read: {
+        const found = readLine(document, font);
+        if (known) |own| {
+            if (own.lines.count() >= 256) own.lines.clearRetainingCapacity();
+            own.lines.put(engine.allocator, key, found) catch {};
+        }
+        break :read found;
+    }) orelse return null;
+    return @round(line.ascent * size) + @round(line.descent * size) + @round(line.gap * size);
+}
+
+fn readLine(document: *Instance, font: View) ?Line {
+    const metrics = for (font.families) |family| switch (family) {
+        .named => |named| if (hooks.textMetrics(document, named.name, .none, font)) |metrics| break metrics,
+        .generic => |generic| break hooks.textMetrics(document, "", layoutGeneric(generic), font),
+    } else hooks.textMetrics(document, "", .none, font);
+    const own = metrics orelse return null;
+    const em: f64 = @floatFromInt(own.units_per_em);
+    if (em == 0) return null;
+    return .{ .ascent = own.ascent / em, .descent = own.descent / em, .gap = own.line_gap / em };
+}
+
 /// Another font is there, or one has gone or describes itself otherwise: each style that has a length made of a font's figures is stale.
 pub fn moved(document: *Instance) void {
     const engine = hooks.engineOf(document) orelse return;
     // No style ever asked.
     const known = engine.fontFiguresKept() orelse return;
     known.fonts.clearRetainingCapacity();
+    known.lines.clearRetainingCapacity();
     known.reaches(engine, document);
 }
 

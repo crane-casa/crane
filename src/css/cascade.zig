@@ -192,6 +192,7 @@ pub const Context = struct {
     /// The root element's computed font-size (rem); the initial 16px for
     /// the root itself.
     root_font_size: f64 = 16,
+    /// Its line height, null where that is `normal`.
     root_line_height: ?f64 = null,
     root_vertical: bool = false,
     root_upright: bool = false,
@@ -3235,13 +3236,15 @@ const Builder = struct {
         }
     }
 
-    fn usedLineHeight(style: *const ComputedStyle) f64 {
-        const em = style.get(.font_size).length.value;
-        return switch (style.get(.line_height)) {
-            .number => |n| n * em,
-            .length => |length| length.value,
-            else => em * 1.2, // Existing normal-line-height estimate, Q17.
+    /// The line height of `whose`, or of an element that says nothing, in px: null where it is `normal`, which the font says (`ownLine`).
+    fn lineHeightOf(self: *const Builder, whose: ?*const ComputedStyle) ?f64 {
+        const em = if (whose) |style| style.get(.font_size).length.value else 16;
+        if (whose) |style| switch (style.get(.line_height)) {
+            .number => |n| return n * em,
+            .length => |length| return length.value,
+            else => {},
         };
+        return if (self.ctx.font_metric_ratios == null) em * 1.2 else null;
     }
 
     fn pendingTreeCounts(raw: *anyopaque) @import("math_values.zig").TreeCounts {
@@ -3280,8 +3283,8 @@ const Builder = struct {
         const font_affecting = @import("font_values.zig").isFontAffecting(l);
         const parent_em = self.parentValue(.font_size).length.value;
         const em = if (font_affecting) parent_em else self.fontSize();
-        const parent_lh = if (self.ctx.parent) |parent| usedLineHeight(parent) else 19.2;
-        const own_lh = if (font_affecting or l == .line_height) parent_lh else usedLineHeight(self.style);
+        const of_parent = font_affecting or l == .line_height;
+        const own_lh = self.lineHeightOf(if (of_parent) self.ctx.parent else self.style);
         const root_self = self.ctx.is_root and !font_affecting;
         const root_em = if (root_self) self.fontSize() else self.ctx.root_font_size;
         const mode = if (font_affecting) self.parentValue(.writing_mode).keyword else self.writing_mode;
@@ -3289,14 +3292,11 @@ const Builder = struct {
         return .{
             .random_base = self.ctx.random_base,
             .container = self.ctx.container,
-            .font = if (self.ctx.font_metric_ratios == null) null else .{ .context = self, .get = if (font_affecting) &parentFigure else &ownFigure },
+            .font = if (self.ctx.font_metric_ratios == null) null else .{ .context = self, .get = if (font_affecting) &parentFigure else &ownFigure, .line = if (of_parent) &parentLine else &ownLine },
             .font_size = em,
             .root_font_size = root_em,
             .line_height = own_lh,
-            .root_line_height = if (self.ctx.is_root)
-                (if (font_affecting or l == .line_height) parent_lh else own_lh)
-            else
-                self.ctx.root_line_height orelse self.ctx.root_font_size * 1.2,
+            .root_line_height = if (self.ctx.is_root) own_lh else self.ctx.root_line_height orelse if (self.ctx.font_metric_ratios == null) self.ctx.root_font_size * 1.2 else null,
             .vertical = mode == .vertical_rl or mode == .vertical_lr,
             .upright = orientation == .upright,
             .root_vertical = if (root_self) self.writing_mode == .vertical_rl or self.writing_mode == .vertical_lr else self.ctx.root_vertical,
@@ -3320,6 +3320,35 @@ const Builder = struct {
         const self: *const Builder = @ptrCast(@alignCast(raw));
         if (whose == .root and !self.ctx.is_root) return self.rootFigure(metric);
         return self.figureOf(self.ctx.parent, metric);
+    }
+
+    /// How high a line of the element's own font is where `line-height` is `normal` (CSS Values 4 6.1.1, "converted to an absolute length by using only the
+    /// metrics of the first available font").
+    fn ownLine(raw: *const anyopaque, whose: FontInput.Whose) ?f64 {
+        const self: *const Builder = @ptrCast(@alignCast(raw));
+        if (whose == .root and !self.ctx.is_root) return self.rootLine();
+        return self.lineOf(self.style);
+    }
+
+    /// The same of its parent's, for what the font and the line's height themselves are made of.
+    fn parentLine(raw: *const anyopaque, whose: FontInput.Whose) ?f64 {
+        const self: *const Builder = @ptrCast(@alignCast(raw));
+        if (whose == .root and !self.ctx.is_root) return self.rootLine();
+        return self.lineOf(self.ctx.parent);
+    }
+
+    fn rootLine(self: *const Builder) ?f64 {
+        self.record("font_metrics");
+        const provider = self.ctx.font_metric_ratios.?;
+        return provider.rootLine(provider.context);
+    }
+
+    fn lineOf(self: *const Builder, style: ?*const ComputedStyle) ?f64 {
+        self.record("font_metrics");
+        const requests = @import("font_request.zig");
+        const provider = self.ctx.font_metric_ratios.?;
+        const known = style orelse return provider.line(provider.context, requests.initial, 16);
+        return provider.line(provider.context, requests.fromComputed(known) orelse requests.initial, known.get(.font_size).length.value);
     }
 
     fn rootFigure(self: *const Builder, metric: FontInput.Metric) ?f64 {

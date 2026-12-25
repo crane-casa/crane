@@ -341,6 +341,9 @@ pub const ContainerInput = struct {
 pub const FontInput = struct {
     context: *const anyopaque,
     get: *const fn (*const anyopaque, Whose, Metric) ?f64,
+    /// How high a line is whose `line-height` is `normal`, in px, which the font says: of the element's - of its parent's for `line-height` as well -, or of
+    /// the root element's.
+    line: *const fn (*const anyopaque, Whose) ?f64,
 
     pub const Whose = enum { own, root };
     pub const Metric = @import("font_size_adjust.zig").Metric;
@@ -349,8 +352,9 @@ pub const FontInput = struct {
 pub const Context = struct {
     font_size: f64 = 16,
     root_font_size: f64 = 16,
-    line_height: f64 = 19.2,
-    root_line_height: f64 = 19.2,
+    /// Null where it is `normal` (`FontInput.line`).
+    line_height: ?f64 = 19.2,
+    root_line_height: ?f64 = 19.2,
     vertical: bool = false,
     upright: bool = false,
     root_vertical: bool = false,
@@ -423,6 +427,15 @@ pub const Context = struct {
         return font.get(font.context, whose, metric) orelse assumed;
     }
 
+    /// The `line-height: normal` of one or of the other. (1.2 em is what a browser without the font takes for it.)
+    fn normalLine(self: Context, whose: FontInput.Whose) f64 {
+        if (self.font) |font| if (font.line(font.context, whose)) |height| return height;
+        return 1.2 * switch (whose) {
+            .own => self.font_size,
+            .root => self.root_font_size,
+        };
+    }
+
     pub fn resolve(self: Context, number: Numeric) Numeric {
         return self.resolveTyped(number, true);
     }
@@ -438,8 +451,8 @@ pub const Context = struct {
             .rch => self.root_font_size * (if (self.root_vertical and self.root_upright) 1 else self.figure(.root, .ch_width, 0.5)),
             .ic => self.font_size,
             .ric => self.root_font_size,
-            .lh => self.line_height,
-            .rlh => self.root_line_height,
+            .lh => self.line_height orelse self.normalLine(.own),
+            .rlh => self.root_line_height orelse self.normalLine(.root),
             // "the font's ascent must be used" where there is no cap-height: Times New Roman's is 0.89 em.
             .cap => if (self.font != null) self.font_size * self.figure(.own, .cap_height, 0.9) else return number,
             .rcap => if (self.font != null) self.root_font_size * self.figure(.root, .cap_height, 0.9) else return number,
@@ -1963,9 +1976,15 @@ test "a length in ex, cap or ch is made of the figures of its font, and of half 
                 else => null,
             };
         }
+
+        fn line(raw: *const anyopaque, whose: FontInput.Whose) ?f64 {
+            const self: *@This() = @ptrCast(@alignCast(@constCast(raw)));
+            self.asked += 1;
+            return if (whose == .own) 11 else null;
+        }
     };
     var font: Font = .{};
-    const context: Context = .{ .font_size = 10, .root_font_size = 100, .font = .{ .context = &font, .get = Font.get } };
+    const context: Context = .{ .font_size = 10, .root_font_size = 100, .font = .{ .context = &font, .get = Font.get, .line = Font.line } };
     for ([_]struct { Unit, f64 }{ .{ .ex, 4 }, .{ .ch, 5.5 }, .{ .cap, 7 }, .{ .rex, 60 }, .{ .rch, 45 }, .{ .rcap, 90 } }) |case| {
         const length = context.resolve(.{ .value = 1, .unit = case[0] });
         try std.testing.expectEqual(Unit.px, length.unit);
@@ -1979,6 +1998,13 @@ test "a length in ex, cap or ch is made of the figures of its font, and of half 
     upright.upright = true;
     try std.testing.expectEqual(@as(f64, 10), upright.resolve(.{ .value = 1, .unit = .ch }).value);
     try std.testing.expectEqual(@as(usize, 6), font.asked);
+    // How high a normal line is, the font says too, and nobody else asks it.
+    var normal = context;
+    normal.line_height = null;
+    normal.root_line_height = null;
+    try std.testing.expectEqual(@as(f64, 22), normal.resolve(.{ .value = 2, .unit = .lh }).value);
+    try std.testing.expectEqual(@as(f64, 120), normal.resolve(.{ .value = 1, .unit = .rlh }).value);
+    try std.testing.expectEqual(@as(usize, 8), font.asked);
     // A caller without an element.
     const alone: Context = .{ .font_size = 10 };
     try std.testing.expectEqual(@as(f64, 5), alone.resolve(.{ .value = 1, .unit = .ex }).value);
