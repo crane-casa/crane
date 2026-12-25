@@ -190,7 +190,7 @@ test "a trace from below a page's script is whole when it goes through the engin
     for (std.enums.values(Problem)) |p| try testing.expect(p.text().len > 20);
 }
 
-test "the crash smoke starts the program with a home of its own and no report of its crash, and reads how it ended and its trace; one that goes on is ended (GitHub #1102)" {
+test "the crash smoke starts the program with a home of its own, and reads how it ended and its trace; one that goes on is ended (GitHub #1102)" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -202,6 +202,7 @@ test "the crash smoke starts the program with a home of its own and no report of
     try environ.put("PATH", "/usr/bin:/bin");
     try environ.put("HOME", "/home/of/the/host");
     try environ.put("XDG_STATE_HOME", "/home/of/the/host/state");
+    // Whoever builds a release may have reports on: this crash is no report.
     try environ.put("CRANE_CRASH_REPORTS", "1");
     try environ.put("WANTED_HOME", home);
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "trace", .data = linux_arm64 });
