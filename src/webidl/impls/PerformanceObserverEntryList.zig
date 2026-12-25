@@ -28,7 +28,7 @@ pub const InternalState = struct {
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): its entries, in
     /// a collection's atomic pause. Read-only.
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
-        const internal = instance.getState(State).own._internal orelse return;
+        const internal = (instance.stateAs(State) orelse return).own._internal orelse return;
         internal.entries.trace(tracer);
     }
 };
