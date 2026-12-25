@@ -93,6 +93,8 @@ pub const TopLevelChooser = struct {
     /// `url`: the URL the hyperlink or form navigates to, serialized - what
     /// a host is told the new window opens (CDP's Page.windowOpen).
     choose: *const fn (current_window: *runtime.Instance, target: []const u8, noopener: bool, url: []const u8) ?Chosen,
+    /// `openForUser`.
+    open_for_user: *const fn (window: *runtime.Instance, url: []const u8) ?Chosen,
 };
 
 /// A hook like `implementation`: one stateless function, installed once at
@@ -115,6 +117,16 @@ pub fn installTopLevelChooser(impl: TopLevelChooser) void {
 pub fn chooseTopLevel(current_window: *runtime.Instance, target: []const u8, noopener: bool, url: []const u8) ?Chosen {
     const impl = top_level_chooser.get() orelse return null;
     return impl.choose(current_window, target, noopener, url);
+}
+
+/// The user asks the browser for a hyperlink of `window`'s document in a tab of
+/// its own: a new top-level traversable, whose first page is to be `url`, with
+/// no opener and no name. The page asks for no window, so no host is told that
+/// it does (CDP's Page.windowOpen). Null when none can be made, as for a
+/// document whose sandbox lets it open none.
+pub fn openForUser(window: *runtime.Instance, url: []const u8) ?Chosen {
+    const impl = top_level_chooser.get() orelse return null;
+    return impl.open_for_user(window, url);
 }
 
 /// A new auxiliary navigable opened by `opener_browsing_context` (an

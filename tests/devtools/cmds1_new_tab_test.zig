@@ -6,6 +6,7 @@
 const std = @import("std");
 const testing = std.testing;
 const platform = @import("platform");
+const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
 const Tab = @import("cmds1_tabs.zig").Tab;
 
@@ -26,6 +27,7 @@ const pages = [_]events.Page{
     .{ "/to", "<!doctype html><title>to</title>", "" },
 };
 
+const alt = 1;
 const shift = 8;
 
 /// The platform's command key, and the other of the two.
@@ -40,14 +42,16 @@ fn press(tab: Tab, button: []const u8, modifiers: u8) !void {
     for ([_][]const u8{ "mousePressed", "mouseReleased" }) |kind| _ = try tab.ok("Input.dispatchMouseEvent", .{ .type = kind, .x = 10, .y = 10, .button = button, .clickCount = 1, .modifiers = modifiers });
 }
 
-/// The page has opened a tab at /to, which has no opener and names its referrer, and is as
-/// it was itself, with `said` heard.
+/// The page has opened a tab at /to, which has no opener, for a client too, and names its
+/// referrer. It is as it was itself, with `said` heard.
 fn expectOpened(tab: Tab, said: []const u8) !void {
     const opened = try tab.popup("/to");
     try opened.expect(try tab.format("null  {s}", .{try tab.says("location.href")}), "`${opener} ${name} ${document.referrer}`");
     try tab.expect(said, "said");
-    _ = try Tab.browser(tab.fx).ok("Target.closeTarget", .{ .targetId = opened.target });
-    _ = try Tab.browser(tab.fx).hears("Target.targetDestroyed", 0, &.{.{ .path = "params.targetId", .equals = opened.target }});
+    const client: Tab = .browser(tab.fx);
+    try testing.expectEqual(null, cdp.at(try client.ok("Target.getTargetInfo", .{ .targetId = opened.target }), "targetInfo.openerId"));
+    _ = try client.ok("Target.closeTarget", .{ .targetId = opened.target });
+    _ = try client.hears("Target.targetDestroyed", 0, &.{.{ .path = "params.targetId", .equals = opened.target }});
 }
 
 test "a click with the command key or Shift, and one of the middle button, open a link in a tab of its own" {
@@ -57,7 +61,7 @@ test "a click with the command key or Shift, and one of the middle button, open 
     const tab: Tab = .first(&fx);
     _ = try Tab.browser(&fx).ok("Target.setDiscoverTargets", .{ .discover = true });
     const key, const other_key = command();
-    for ([_][]const u8{ "/link", "/named", "/svg", "/area" }) |path| for ([_]struct { []const u8, u8 }{ .{ "left", key }, .{ "left", shift }, .{ "left", key | shift }, .{ "middle", 0 }, .{ "middle", shift } }) |click| {
+    for ([_][]const u8{ "/link", "/named", "/svg" }) |path| for ([_]struct { []const u8, u8 }{ .{ "left", key }, .{ "left", shift }, .{ "left", key | shift }, .{ "left", alt | shift }, .{ "middle", 0 }, .{ "middle", shift } }) |click| {
         errdefer std.debug.print("{s}, {s} button, modifiers {d}\n", .{ path, click[0], click[1] });
         // One is enough of the others.
         if (!std.mem.eql(u8, path, "/link") and click[1] & shift != 0) continue;
@@ -65,11 +69,14 @@ test "a click with the command key or Shift, and one of the middle button, open 
         try press(tab, click[0], click[1]);
         try expectOpened(tab, if (click[0][0] == 'm') "auxclick" else "click");
     };
-    // Enter on the link clicks it.
-    try tab.go("/link");
-    try tab.run("document.querySelector('a').focus()");
-    for ([_][]const u8{ "rawKeyDown", "keyUp" }) |kind| _ = try tab.ok("Input.dispatchKeyEvent", .{ .type = kind, .key = "Enter", .code = "Enter", .windowsVirtualKeyCode = 13, .modifiers = key });
-    try expectOpened(tab, "click");
+    // Enter clicks what has the focus.
+    for ([_][]const u8{ "/link", "/area" }) |path| {
+        errdefer std.debug.print("{s}, Enter\n", .{path});
+        try tab.go(path);
+        try tab.run("document.querySelector('a, area').focus()");
+        for ([_][]const u8{ "rawKeyDown", "keyUp" }) |kind| _ = try tab.ok("Input.dispatchKeyEvent", .{ .type = kind, .key = "Enter", .code = "Enter", .windowsVirtualKeyCode = 13, .modifiers = key });
+        try expectOpened(tab, "click");
+    }
     // Without them, and with the key that is another platform's, the page itself goes.
     for ([_]u8{ 0, if (key == 4) 0 else other_key }) |modifiers| {
         try tab.go("/link");

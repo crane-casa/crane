@@ -27,6 +27,9 @@ pub const Behavior = struct {
     /// The activation behaviour, given the event and the node it was dispatched at - which the event's own target is not
     /// when that node is in a shadow tree: the dispatch leaves the target retargeted, or null.
     run: *const fn (target: *runtime.Instance, event: *runtime.Instance, dispatched_at: *runtime.Instance) void,
+    /// It follows a hyperlink: the middle button, whose auxclick HTML gives no activation
+    /// behaviour, asks for it too (html.hyperlink_activation).
+    is_hyperlink: bool = false,
     /// Legacy-pre-activation behaviour, run before the event's listeners.
     legacy_pre_activation: ?*const fn (target: *runtime.Instance) void = null,
     /// Legacy-canceled-activation behaviour, run when the event was cancelled.

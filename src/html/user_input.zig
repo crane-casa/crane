@@ -368,7 +368,19 @@ fn firePointerEventOnly(target: *Instance, comptime event_type: []const u8, poin
         @import("popover.zig").lightDismiss(target, comptime std.mem.eql(u8, event_type, "pointerdown"));
         @import("dialog.zig").lightDismiss(target, pointer.point, comptime std.mem.eql(u8, event_type, "pointerdown"));
     };
+    // The middle button opens the link that it is released over, unless a listener has
+    // canceled its auxclick: in no step of HTML's, and in every browser (GitHub #1260).
+    if (comptime std.mem.eql(u8, event_type, "auxclick")) if (button == 1 and result) followLinkOf(target, event);
     return result;
+}
+
+/// Follow the hyperlink that `target` is in, if it is in one, as `event` asks.
+fn followLinkOf(target: *Instance, event: *Instance) void {
+    var current: ?*Instance = target;
+    while (current) |element| : (current = form_associated.flatParentOf(element)) {
+        const behavior = dom.activation.of(element) orelse continue;
+        if (behavior.is_hyperlink) return behavior.run(element, event, target);
+    }
 }
 
 /// HTML "fire a synthetic pointer event named click" at `target`, with the
@@ -1433,7 +1445,12 @@ fn pointerDownSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
 /// a Mac, wpt-results/lanes/str652/996-evidence/labels-macos.txt). On Windows the release
 /// asks: that is for its platform to say, when Crane has one (GitHub #133).
 fn asksForMenu(button: u3, modifiers: Modifiers) bool {
-    return button == 2 or (button == 0 and modifiers.ctrl and isMac(@import("platform").identity.navigator_platform.slice()));
+    return button == 2 or (button == 0 and modifiers.ctrl and commandKeyIsMeta());
+}
+
+/// Whether the platform's command key is Meta, as on a Mac, and not Control.
+pub fn commandKeyIsMeta() bool {
+    return isMac(@import("platform").identity.navigator_platform.slice());
 }
 
 fn isMac(platform: []const u8) bool {

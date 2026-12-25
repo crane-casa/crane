@@ -33,7 +33,7 @@ pub fn installHooks() void {
     // xlink:href in its absence - a change of either changes it.
     @import("dom").attribute_change_steps.installForAttribute(svg_namespace, "href", .{ .change = &hrefChanged, .namespaced = true });
     // Its activation behaviour: following its hyperlink (dom.activation).
-    @import("dom").activation.install(.{ .only_of = &interfaces.SVGAElement.vtable, .has = &hasActivationBehavior, .run = &runActivationBehavior });
+    @import("dom").activation.install(.{ .only_of = &interfaces.SVGAElement.vtable, .has = &hasActivationBehavior, .run = &runActivationBehavior, .is_hyperlink = true });
 }
 
 fn ownsOriginExtraction(instance: *runtime.Instance) bool {
@@ -82,9 +82,7 @@ fn runActivationBehavior(target: *runtime.Instance, event: *runtime.Instance, _:
     const has_href = interfaces.Element.call_hasAttribute(target, runtime.DOMString.initInterned("href")) catch false;
     const has_xlink_href = interfaces.Element.call_hasAttributeNS(target, runtime.DOMString.initInterned(xlink_namespace), runtime.DOMString.initInterned("href")) catch false;
     if (!has_href and !has_xlink_href) return;
-    const navigables = @import("dom").navigables;
-    // "With userInvolvement set to event's user navigation involvement."
-    navigables.followHyperlink(target, @import("html").user_activation.userNavigationInvolvement(event));
+    @import("html").hyperlink_activation.follow(target, event);
 }
 
 /// Deinitialize instance, through its ancestors: SVGElement's deinit frees

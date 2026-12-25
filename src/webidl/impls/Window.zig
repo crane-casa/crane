@@ -442,7 +442,7 @@ pub fn installHooks() void {
     });
     // A hyperlink's or form's target that names no frame: the popups this
     // window keeps, or a new one (the rules for choosing a navigable).
-    @import("dom").auxiliary_navigables.installTopLevelChooser(.{ .choose = &chooseTopLevelTraversable });
+    @import("dom").auxiliary_navigables.installTopLevelChooser(.{ .choose = &chooseTopLevelTraversable, .open_for_user = &openTabForUser });
     // The user activation algorithms (src/html/user_activation.zig) keep a
     // window's activation timestamps here, on its Browser's clock.
     @import("dom").user_activation_state.install(.{ .get = &userActivationTimestamps, .set = &setUserActivationTimestamps, .now = &userActivationNow, .input_depth = &userInputDepth, .set_input_depth = &setUserInputDepth });
@@ -4853,6 +4853,13 @@ fn chooseTopLevelTraversable(current_window: *runtime.Instance, target: []const 
     notifyWindowOpen(current_window, url, if (coop_noopener) "_blank" else target, .{}, false, noopener or coop_noopener, @import("html").user_activation.hasTransientActivation(current_window));
     if (sandboxingFlagsOfWindow(current_window).auxiliary_navigation) return null;
     const created = (newTopLevelTraversable(current_window, if (coop_noopener) "_blank" else target, noopener or coop_noopener, false, current_window, url) catch null) orelse return null;
+    return .{ .integration = @ptrCast(created.integration), .window = created.window };
+}
+
+/// dom.auxiliary_navigables `openForUser`.
+fn openTabForUser(window: *runtime.Instance, url: []const u8) ?@import("dom").auxiliary_navigables.Chosen {
+    if (sandboxingFlagsOfWindow(window).auxiliary_navigation) return null;
+    const created = (newTopLevelTraversable(window, "_blank", true, false, window, url) catch null) orelse return null;
     return .{ .integration = @ptrCast(created.integration), .window = created.window };
 }
 

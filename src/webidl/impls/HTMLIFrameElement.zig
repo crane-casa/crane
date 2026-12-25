@@ -8516,7 +8516,8 @@ fn navigateNavigable(realm: runtime.Context, navigable: u64, source: dom_module.
 }
 
 /// dom.navigables: HTML "follow the hyperlink created by" `subject`, an `a`
-/// or `area` element (4.6.4), with no hyperlink suffix.
+/// or `area` element (4.6.4), with no hyperlink suffix - or, with the user
+/// involvement "browser UI", open it in a tab of its own (GitHub #1260).
 ///
 /// Not modelled, stated: blob URL entries (step 6's noopener for a blob:
 /// URL).
@@ -8561,6 +8562,7 @@ fn followHyperlink(subject: *runtime.Instance, user_involvement: dom_module.navi
     // does, rather than the URL constructor's UTF-8 default.
     const url = (dom_module.encoding_parse.encodingParseAndSerialize(document, href.asSlice()) catch null) orelse return;
     defer document.ctx.allocator.free(url);
+    if (user_involvement == .browser_ui) return openHyperlinkInNewTab(subject, document, url);
 
     // Step 6: "get an element's noopener" - steps 1-2 from its link types,
     // step 3 for a blob URL whose creator is not same site with the
@@ -8576,21 +8578,41 @@ fn followHyperlink(subject: *runtime.Instance, user_involvement: dom_module.navi
     navigateByTargetWithReferrerPolicy(document, .{ .target = target, .url = url, .noopener = noopener, .source_element = subject, .user_involvement = user_involvement, .reason = .hyperlink }, hyperlinkReferrerPolicy(subject));
 }
 
+/// The user opens the hyperlink to `url` that `subject`, in `document`, creates
+/// in a tab of its own. Neither the element's target nor its page's opener is
+/// asked then, as in Chrome 160: the page itself hears nothing, and a script's
+/// address, which is the page's, does nothing in another tab. It is the page's
+/// navigation all the same, with its referrer and its limits: no page opens a
+/// file: URL in this way either.
+fn openHyperlinkInNewTab(subject: *runtime.Instance, document: *runtime.Instance, url: []const u8) void {
+    if (navigate_steps.isJavascript(url)) return;
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
+    const opened = dom_module.auxiliary_navigables.openForUser(window, url) orelse return;
+    navigate(@ptrCast(@alignCast(opened.integration orelse return)), url, .{
+        .source_document = document,
+        .source_element = subject,
+        .user_involvement = .activation,
+        .referrer_policy = hyperlinkReferrerPolicy(subject),
+        .reason = .hyperlink,
+    });
+}
+
 /// HTML "download the hyperlink" created by `subject` (an `a` or `area`
 /// element with a download attribute, or one whose user has asked for it:
-/// browser UI), with no hyperlink suffix.
-fn downloadHyperlink(subject: *runtime.Instance, user_involvement: dom_module.navigation_api.UserInvolvement) void {
-    const document = (interfaces.Node.get_ownerDocument(subject) catch null) orelse return;
+/// browser UI), with no hyperlink suffix. False where it is to be followed
+/// instead.
+fn downloadHyperlink(subject: *runtime.Instance, user_involvement: dom_module.navigation_api.UserInvolvement) bool {
+    const document = (interfaces.Node.get_ownerDocument(subject) catch null) orelse return true;
     // Step 1: "If subject cannot navigate, then return."
-    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return true;
     const is_anchor = subject.stateAs(interfaces.HTMLAnchorElement.State) != null;
-    if (!is_anchor and !(interfaces.Node.get_isConnected(subject) catch false)) return;
+    if (!is_anchor and !(interfaces.Node.get_isConnected(subject) catch false)) return true;
     // Steps 3-4: "Let urlString be the result of encoding-parsing-and-
     // serializing a URL given subject's href attribute value, relative to
     // subject's node document. If urlString is failure, then return."
     const allocator = document.ctx.allocator;
-    const href = (interfaces.Element.call_getAttribute(subject, runtime.DOMString.initInterned("href")) catch null) orelse return;
-    const url = parseRelativeToDocument(document, href.asSlice()) orelse return;
+    const href = (interfaces.Element.call_getAttribute(subject, runtime.DOMString.initInterned("href")) catch null) orelse return true;
+    const url = parseRelativeToDocument(document, href.asSlice()) orelse return true;
     defer allocator.free(url);
     // The attribute is heard for what is of the document's own origin, as in
     // all three browsers; a hyperlink to another's is followed
@@ -8598,22 +8620,22 @@ fn downloadHyperlink(subject: *runtime.Instance, user_involvement: dom_module.na
     const origin = documentOriginOf(document, allocator);
     defer if (origin) |serialized| allocator.free(serialized);
     if (user_involvement != .browser_ui) {
-        const is_own = html_module.downloads.isOf(allocator, origin orelse "null", url) catch return;
-        if (!is_own) return followHyperlink(subject, user_involvement);
+        const is_own = html_module.downloads.isOf(allocator, origin orelse "null", url) catch return true;
+        if (!is_own) return false;
     }
     // Step 2: "If subject's node document's active sandboxing flag set has
     // the sandboxed downloads browsing context flag set, then return."
-    if (dom_module.document_scripts.activeSandboxingFlags(document).downloads) return;
+    if (dom_module.document_scripts.activeSandboxingFlags(document).downloads) return true;
     // Step 6, before the navigate event: its listeners may change subject.
     const referrer_policy = hyperlinkReferrerPolicy(subject);
     const attribute = interfaces.Element.call_getAttribute(subject, runtime.DOMString.initInterned("download")) catch null;
-    const filename = if (attribute) |value| allocator.dupe(u8, value.asSlice()) catch return else null;
+    const filename = if (attribute) |value| allocator.dupe(u8, value.asSlice()) catch return true else null;
     defer if (filename) |name| allocator.free(name);
     // Step 7: not "browser UI": the download request navigate event, with
     // the download attribute's value as its filename.
     if (user_involvement != .browser_ui) {
         // 7.4-7.5: "If continue is false, then return."
-        if (!dom_module.navigation_api.fireDownloadRequest(window, url, user_involvement, subject, filename orelse "")) return;
+        if (!dom_module.navigation_api.fireDownloadRequest(window, url, user_involvement, subject, filename orelse "")) return true;
         // 7.6: "Inform the navigation API about aborting navigation given
         // subject's node navigable."
         dom_module.navigation_api.informAboutAbortingNavigation(window);
@@ -8621,11 +8643,12 @@ fn downloadHyperlink(subject: *runtime.Instance, user_involvement: dom_module.na
     // Step 8's option ("the user agent may return") is not taken. Steps 9-10:
     // the request, fetched, and its response handled as a download
     // (html.downloads). The listeners may have taken the document away.
-    const navigable = dom_module.browser_state.browsingContextOf(window) orelse return;
-    var asker = html_module.downloads.Asker.of(window.ctx, navigable) orelse return;
+    const navigable = dom_module.browser_state.browsingContextOf(window) orelse return true;
+    var asker = html_module.downloads.Asker.of(window.ctx, navigable) orelse return true;
     asker.origin = origin orelse "null";
     asker.filename = filename;
     html_module.downloads.fetchHyperlink(window, asker, url, referrer_policy);
+    return true;
 }
 
 /// HTML "hyperlink referrer policy" of `subject`: "no-referrer" when its link

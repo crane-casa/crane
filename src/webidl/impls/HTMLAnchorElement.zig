@@ -52,7 +52,7 @@ pub const InternalState = struct {
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
     // Its activation behaviour: following its hyperlink (dom.activation).
-    @import("dom").activation.install(.{ .only_of = &interfaces.HTMLAnchorElement.vtable, .has = &hasActivationBehavior, .run = &runActivationBehavior });
+    @import("dom").activation.install(.{ .only_of = &interfaces.HTMLAnchorElement.vtable, .has = &hasActivationBehavior, .run = &runActivationBehavior, .is_hyperlink = true });
 }
 
 /// HTMLAnchorElement's own construction steps: the generated chain runs HTMLElement's first.
@@ -208,29 +208,14 @@ fn hasActivationBehavior(target: *runtime.Instance) bool {
 }
 
 /// dom.activation: the a element's activation behaviour (HTML 4.6.4): "if
-/// element has no href attribute, then return"; otherwise follow the
-/// hyperlink (dom.navigables), auditing it (hyperlink_auditing: the ping
-/// attribute) - or, with a download attribute, download it (its download
-/// request navigate event). The image map coordinates of an ismap image are
-/// not modelled.
+/// element has no href attribute, then return"; otherwise what the click asks
+/// of the hyperlink (html.hyperlink_activation). The image map coordinates of
+/// an ismap image are not modelled.
 fn runActivationBehavior(target: *runtime.Instance, event: *runtime.Instance, _: *runtime.Instance) void {
     // Browser rule: editable links do not activate (Blink IsLiveLink;
     // Chrome/Firefox/Safari pass anchor-contenteditable-navigate.html).
     if (interfaces.HTMLElement.get_isContentEditable(target) catch false) return;
     const data = element_data.of(target) orelse return;
     if (element_data.getAttributeByNamespaceAndLocalName(data, null, "href") == null) return;
-    const navigables = @import("dom").navigables;
-    // HTML 4.6.6: following it sends the element's pings, before the
-    // navigation starts.
-    @import("html").hyperlink_auditing.audit(target);
-    // Steps 4-7: "Let userInvolvement be event's user navigation
-    // involvement", or "browser UI" where "the user has expressed a preference
-    // to download the hyperlink". "If element has a download attribute, or"
-    // in that case, "download the hyperlink created by element ... with
-    // userInvolvement"; otherwise follow it.
-    const user_activation = @import("html").user_activation;
-    if (user_activation.prefersDownload(event)) return navigables.downloadHyperlink(target, .browser_ui);
-    const user_involvement = user_activation.userNavigationInvolvement(event);
-    if (element_data.getAttributeByNamespaceAndLocalName(data, null, "download") != null) return navigables.downloadHyperlink(target, user_involvement);
-    navigables.followHyperlink(target, user_involvement);
+    @import("html").hyperlink_activation.activate(target, event, element_data.getAttributeByNamespaceAndLocalName(data, null, "download") != null);
 }
