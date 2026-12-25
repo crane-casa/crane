@@ -276,7 +276,11 @@ crane-pool.sh queue linux-1 <mirror> ab --est <min> \
   - `bug`: the tip's bug-finding runner and `wpt_build_compare`.
   - `rerun`: the changed files `--reruns` times on each side.
   - `timers`: `--timers` times on each side, crashes counted.
-  - `verify` (and `verifybase`): `--repeat=10 --verify` over the Crane tests and the changed files.
+  - `verify` (and `verifybase`): `--repeat=10 --verify` over the Crane tests and the changed files, the
+    files of each repetition beside each other on the window's runners. A file that ended by its time-out in
+    the comparison and in every re-run, on both sides and with the same results each time, is left out, and
+    the log names it: ten time-outs more would say the same. Five such files among 60 once made a verify of
+    54 minutes (GitHub #1415).
 - **A crash is never chance** (GitHub #853). A page often crashes for what the page before it left, so a
   crashed file run again alone passes. Each step runs every crash of its runs again, `--reruns` times on
   both sides, in one process after the last ten files its runner ran before it (from the runner's own
