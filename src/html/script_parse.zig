@@ -103,10 +103,10 @@ pub const Ahead = struct {
 
     fn parseEnded(context: *anyopaque) void {
         const self: *Ahead = @ptrCast(@alignCast(context));
-        const realm = self.realm;
         self.ended = true;
+        startNext(self.realm);
+        // They end this, and may end more.
         if (self.taker) |taker| taker.steps(taker.context);
-        startNext(realm);
     }
 
     /// A parse of `realm`'s has ended: there is room for the first of those that wait.
