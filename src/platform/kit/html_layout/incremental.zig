@@ -154,8 +154,9 @@ const Pass = struct {
     /// it was another one than the boxes are made with (`unboxedMoved`).
     unboxed: std.AutoHashMapUnmanaged(u64, bool) = .empty,
     /// The nodes that have no box, nor has anything in them, as this pass found
-    /// out: what hides something, and what it was told of in there.
-    hidden: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    /// out: what hides something, and what it was told of in there; and by which
+    /// box, 0 where a `display: none` does it (`isHidden`).
+    hidden: std.AutoHashMapUnmanaged(u64, u64) = .empty,
     /// The nodes whose box is another one now and stands in its level until
     /// that is generated again, which takes them out of here.
     remade: Remade = .{},
@@ -846,7 +847,7 @@ const Pass = struct {
             // No box: a display: contents element's children are its
             // nearest boxed ancestor's level; a display: none one's have no
             // box at all.
-            if (self.hidden.contains(node.id) or !try self.producesBoxes(node)) return;
+            if (self.isHidden(node) or !try self.producesBoxes(node)) return;
             return self.recheckChildren(node);
         };
         if (self.tree.get(index).node_kind != .element) return;
@@ -1163,9 +1164,9 @@ const Pass = struct {
         while (true) {
             const up = self.reader.parent(at);
             if (up.id == 0) return; // out of every flat tree
-            if (self.hidden.contains(up.id)) {
-                try self.hidden.put(self.scratch, at.id, {});
-                return self.hide(chain.items);
+            if (self.isHidden(up)) {
+                try chain.append(self.scratch, at);
+                return self.hide(chain.items, self.hidden.get(up.id).?);
             }
             try chain.append(self.scratch, at);
             if (up.id == self.document.id) {
@@ -1184,9 +1185,7 @@ const Pass = struct {
         // None yet in a container that waits for its size.
         if (boxed.more.waits) return;
         // A replaced element's children, a hidden content's: no box.
-        if (boxed.isChildless() or boxed.node_kind != .element) return self.hide(chain.items);
-        if (boxed.style.content_visibility_hidden and !self.tree.lays_out_skipped) return self.hide(chain.items);
-        if (self.isSkipped(boxed.style, chain.items[chain.items.len - 1])) return self.hide(chain.items);
+        if (self.skipsAll(ancestor) or self.isSkipped(boxed.style, chain.items[chain.items.len - 1])) return self.hide(chain.items, boxed.node.id);
         // From the top: the chain's elements under the boxed ancestor.
         var k = chain.items.len;
         while (k > 0) {
@@ -1224,7 +1223,7 @@ const Pass = struct {
                     try self.keepFor(link, style);
                     switch (style.display.box) {
                         .none => {
-                            try self.hide(chain.items[0 .. k + 1]);
+                            try self.hide(chain.items[0 .. k + 1], 0);
                             // None now, display: contents before: its
                             // children's boxes go. They are in the level it
                             // was generated into, which the entry kept for it
@@ -1245,7 +1244,7 @@ const Pass = struct {
                                 if (reason == .tree) return self.regenerateOnce(ancestor);
                                 return self.regenerateLevel(ancestor, true);
                             }
-                            if (self.isSkipped(style, chain.items[k - 1])) return self.hide(chain.items[0..k]);
+                            if (self.isSkipped(style, chain.items[k - 1])) return self.hide(chain.items[0..k], 0);
                         },
                         // It makes a box now.
                         else => return self.regenerateLevel(ancestor, true),
@@ -1256,9 +1255,26 @@ const Pass = struct {
         }
     }
 
-    /// `nodes` have no box, nor has anything in them (`Pass.hidden`).
-    fn hide(self: *Pass, nodes: []const LayoutNode) Error!void {
-        for (nodes) |node| try self.hidden.put(self.scratch, node.id, {});
+    /// `nodes` have no box, nor has anything in them, for `by` (`Pass.hidden`).
+    fn hide(self: *Pass, nodes: []const LayoutNode, by: u64) Error!void {
+        for (nodes) |node| try self.hidden.put(self.scratch, node.id, by);
+    }
+
+    /// Whether `node` was found to be `hidden`, and is. What the source says of a
+    /// style it says for all of the pass; a box may take another style by a report
+    /// that is read after that, as of a details element that is open now.
+    fn isHidden(self: *const Pass, node: LayoutNode) bool {
+        const by = self.hidden.get(node.id) orelse return false;
+        if (by == 0) return true;
+        const index = self.tree.of(.{ .id = by }) orelse return false;
+        const style = self.tree.get(index).style;
+        return self.skipsAll(index) or (style.details and !style.details_open and !self.tree.lays_out_skipped);
+    }
+
+    /// Whether nothing that is in the node of box `index` has a box.
+    fn skipsAll(self: *const Pass, index: Index) bool {
+        const box = self.tree.get(index);
+        return box.isChildless() or box.node_kind != .element or (box.style.content_visibility_hidden and !self.tree.lays_out_skipped);
     }
 
     /// Whether `node` (with no box) is display: contents with boxes up to

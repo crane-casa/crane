@@ -26,6 +26,10 @@ pub const Fixture = struct {
     /// child list, or a text, that it said it reads again anyway, no more until
     /// it has (GitHub #1125). Off, of every change.
     marks: bool = false,
+    /// It is told what changes in a select that is in no document, which Crane tells
+    /// nobody yet: the select has its old label when it comes back (GitHub #512's
+    /// lane found it; TODO with that fixed: always).
+    tells_options: bool = false,
     /// How many changes it was told of none of, and of all that were made.
     held_back: usize = 0,
     changed: usize = 0,
@@ -98,7 +102,7 @@ pub const Fixture = struct {
     fn tell(self: *Fixture, node: u64, reason: platform.InvalidationReason, child: u64) void {
         if (self.elsewhere) return self.note("(in another document) ", .{});
         const n = self.tree.at(node);
-        if (self.marks and n.kind == .element and !n.styled and !self.tree.isIn(node)) return self.note("(new) ", .{});
+        if (self.marks and n.kind == .element and !n.styled and !self.tree.isIn(node) and !(self.tells_options and self.inSelect(node))) return self.note("(new) ", .{});
         const of_node = switch (reason) {
             .tree, .inserted, .removed => n.kind != .text and n.kind != .document,
             .text => n.kind == .text,
@@ -112,6 +116,12 @@ pub const Fixture = struct {
         }
         self.tree.touch();
         if (self.layout.invalidate(TestTree.document, .{ .id = node }, reason, .{ .id = child }) and self.marks and of_node) n.marked = true;
+    }
+
+    fn inSelect(self: *Fixture, node: u64) bool {
+        var at = node;
+        while (at != 0) : (at = self.tree.at(at).parent) if (std.mem.eql(u8, self.tree.at(at).name, "select")) return true;
+        return false;
     }
 
     /// `child` inserted into `parent` (DOM insert): its report names both,
@@ -3196,6 +3206,7 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
     var f = try Fixture.init();
     defer f.deinit();
     f.marks = model.marks;
+    f.tells_options = version >= 22;
     defer if (model.held_back) |count| {
         count.* += f.held_back;
     };
@@ -3549,8 +3560,4 @@ test "fuzz (version 22): flex containers in one another, rows and columns that w
 test "fuzz (version 22), of few changes: what a container keeps of its items is old once something in one of them is another one (GitHub #512)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1512);
     for (0..60) |_| try fuzzRoundWith(prng.random().int(u64), 22, .{ .changes = 1 });
-}
-
-test "zzreplay0" {
-    try fuzzRoundWith(0x92d77155134dccba, 22, .{ .marks = true, .changes = 40 });
 }
