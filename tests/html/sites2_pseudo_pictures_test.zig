@@ -154,6 +154,12 @@ fn after(page: Page, change: []const u8) !void {
     try page.settle();
 }
 
+fn missingAfter(page: Page, change: []const u8, name: []const u8) !usize {
+    if (try asked(page, name)) return 0;
+    std.debug.print("after {s}: {s} is not asked for\n", .{ change, name });
+    return 1;
+}
+
 fn eachComesWithItsBox() !void {
     const page = try Page.open();
     defer page.close();
@@ -168,7 +174,7 @@ fn eachComesWithItsBox() !void {
         \\#named::placeholder { background-image: url(data:image/gif,named) }
         \\#dialog::backdrop { background-image: url(data:image/gif,backdrop) }
         \\</style>`;
-        \\document.body.innerHTML = '<p id=one>x</p><p id=empty class=letter></p><div id=around class=inside><p><b id=deep></b></p></div><ul><li id=item>x</ul><input id=field placeholder=x value=y><input id=named><dialog id=dialog>x</dialog>';
+        \\document.body.innerHTML = '<p id=one>x</p><p id=empty class=letter></p><div id=around class=inside><p><b id=deep></b></p></div><ul><li id=item>x</ul><input id=field placeholder=x value=y><input id=named><dialog id=dialog>x</dialog><details id=details><summary>s</summary>x</details>';
     );
     try page.settle();
     inline for (.{ "mask", "line", "letter", "inside", "item", "placeholder", "named", "backdrop" }) |name| {
@@ -188,15 +194,13 @@ fn eachComesWithItsBox() !void {
         .{ "dialog.showModal()", "backdrop" },
     }) |change| {
         try after(page, change[0]);
-        if (try asked(page, change[1])) continue;
-        std.debug.print("after {s}: {s} is not asked for\n", .{ change[0], change[1] });
-        missing += 1;
+        missing += try missingAfter(page, change[0], change[1]);
     }
-    // A sheet that comes later, for elements whose own styles stay as they are.
-    try after(page, "document.head.append(Object.assign(document.createElement('style'), { textContent: '#one::first-letter { background-image: url(data:image/gif,late) }' }))");
-    if (!try asked(page, "late")) {
-        std.debug.print("after a new sheet: late is not asked for\n", .{});
-        missing += 1;
+    // A sheet that comes later, for elements whose own styles stay as they are: a rule for a pseudo-element that others are for too, and the
+    // first one for another.
+    inline for (.{ .{ "#one::first-letter", "late" }, .{ "#details::details-content", "contents" } }) |rule| {
+        try after(page, "document.head.append(Object.assign(document.createElement('style'), { textContent: '" ++ rule[0] ++ " { background-image: url(data:image/gif," ++ rule[1] ++ ") }' }))");
+        missing += try missingAfter(page, "a sheet with a rule for " ++ rule[0], rule[1]);
     }
     try testing.expectEqual(@as(usize, 0), missing);
 }
