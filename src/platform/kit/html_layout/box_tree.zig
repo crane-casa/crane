@@ -114,6 +114,16 @@ pub const Replaced = enum(u8) {
     select,
     meter,
     progress,
+
+    /// Whether it is a field or another control: laid out as a replaced element is, by a size
+    /// of its own, but none (HTML 15.5). So what is `normal` of the alignment of its box is as
+    /// of any other element, in every browser.
+    pub fn isControl(self: Replaced) bool {
+        return switch (self) {
+            .text_input, .date_input, .checkbox, .radio, .range, .color, .file, .textarea, .select, .meter, .progress => true,
+            .no, .image, .video, .canvas, .iframe, .frame, .embed, .object, .svg, .audio, .image_input => false,
+        };
+    }
 };
 
 /// `fixed_held`: `position: fixed` in a box that holds it (`Box.

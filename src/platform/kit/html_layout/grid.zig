@@ -462,10 +462,15 @@ pub fn isStretched(tree: *const Tree, index: Index) bool {
     if (style.height.kind == .stretch) return true;
     if (style.margin[top].kind == .auto or style.margin[bottom].kind == .auto) return false;
     return switch (alignOf(container.style, style, if (container.style.writing_mode == .horizontal_tb) .rows else .columns).position) {
-        .normal, .auto => box.replaced == .no,
+        .normal, .auto => !hasNaturalSize(box),
         .stretch => true,
         else => false,
     };
+}
+
+/// Whether `normal` leaves `box` the size that it has by itself: a picture, in either axis.
+fn hasNaturalSize(box: *const Box) bool {
+    return box.replaced != .no and !box.replaced.isControl();
 }
 
 /// 11.3, 11.4: `justify-self` or `align-self` of an item of `style`, and the container's
@@ -762,7 +767,7 @@ const Grid = struct {
             // relevant axis (if it is a replaced element), the grid item is sized as for
             // align-self: stretch. Otherwise, the grid item is sized consistent with the size
             // calculation rules for block-level elements for the corresponding axis."
-            .normal, .auto => item.fill[s] = if (!automatic or box.replaced != .no) .never else if (style.aspect_ratio > 0) .normal else .always,
+            .normal, .auto => item.fill[s] = if (!automatic or hasNaturalSize(box)) .never else if (style.aspect_ratio > 0) .normal else .always,
             .stretch => item.fill[s] = if (automatic) .always else .never,
             .baseline => item.place[s] = .first_baseline,
             .last_baseline => item.place[s] = .last_baseline,
