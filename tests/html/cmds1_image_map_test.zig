@@ -80,6 +80,22 @@ test "the area of an image map that has a point is what is there" {
     try helpers.onFreshThread(points);
 }
 
+/// The user moves `mouse` to `at` of the page and clicks what is there.
+fn click(page: helpers.Page, mouse: *user_input.Pointer, at: pointer_point.Point) !void {
+    const document = (page.browser.current_context orelse return error.NoPage).document_instance orelse return error.NoDocument;
+    const root = (try interfaces.Document.get_documentElement(document)) orelse return error.NoRoot;
+    const hit = pointer_point.elementAt(document, at) orelse return error.NothingThere;
+    // What a debugger asks for (DOM.getNodeForLocation).
+    try testing.expectEqual(hit, pointer_point.elementOf(document, at, .all));
+    // The user's input is a task of the event loop's, which keeps what it hands to script.
+    const task = engine.enterNativeFrame(page.browser.agent);
+    defer task.leave();
+    mouse.place(.{ .origin = user_input.Weak.of(root), .x = at.x, .y = at.y, .from_viewport = true });
+    user_input.pointerMove(mouse, hit, .{});
+    user_input.pointerDown(mouse, 0, .{});
+    user_input.pointerUp(mouse, 0, .{});
+}
+
 fn pressed() !void {
     const page = try helpers.Page.open();
     defer page.close();
@@ -89,22 +105,8 @@ fn pressed() !void {
         \\show = (areas) => { f.contentDocument.body.style.margin = 0; f.contentDocument.body.innerHTML = `<map name=m>${areas}</map>${image()}`; };
         \\show(shapes); globalThis.log = []; for (const kind of ['mousemove', 'mousedown', 'click']) f.contentWindow.addEventListener(kind, e => log.push(kind + ' ' + called(e.target) + ' ' + e.clientX));
     );
-    const document = (page.browser.current_context orelse return error.NoPage).document_instance orelse return error.NoDocument;
-    const root = (try interfaces.Document.get_documentElement(document)) orelse return error.NoRoot;
     var mouse: user_input.Pointer = .{};
-    for ([_]f64{ 40, 118 }) |x| {
-        const at: pointer_point.Point = .{ .x = x, .y = 40 };
-        const hit = pointer_point.elementAt(document, at) orelse return error.NothingThere;
-        // What a debugger asks for (DOM.getNodeForLocation).
-        try testing.expectEqual(hit, pointer_point.elementOf(document, at, .all));
-        // The user's input is a task of the event loop's, which keeps what it hands to script.
-        const task = engine.enterNativeFrame(page.browser.agent);
-        defer task.leave();
-        mouse.place(.{ .origin = user_input.Weak.of(root), .x = at.x, .y = at.y, .from_viewport = true });
-        user_input.pointerMove(&mouse, hit, .{});
-        user_input.pointerDown(&mouse, 0, .{});
-        user_input.pointerUp(&mouse, 0, .{});
-    }
+    for ([_]f64{ 40, 118 }) |x| try click(page, &mouse, .{ .x = x, .y = 40 });
     const log = try page.evaluate("log.join()");
     defer testing.allocator.free(log);
     try testing.expectEqualStrings("mousemove r 10,mousedown r 10,click r 10,mousemove i 88,mousedown i 88,click i 88", log);
@@ -113,6 +115,40 @@ fn pressed() !void {
 test "a pointer goes to the area of an image map that has its point" {
     if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
     try helpers.onFreshThread(pressed);
+}
+
+const Turned = struct { style: []const u8, points: []const [2]f64, clicked: []const u8 };
+
+/// The image scaled, turned and with a border and a padding, and what a click at points of the page is a click on: an area where the image
+/// has it, wherever that is on the page. Chrome 160's answers (evidence/imagemap/turned-chrome160.txt), but for the border's two.
+const turned = [_]Turned{
+    .{ .style = "transform:scale(2)", .points = &.{ .{ 10, 10 }, .{ 110, 70 }, .{ 130, 70 }, .{ 200, 12 }, .{ 170, 12 }, .{ 330, 60 }, .{ 282, 60 } }, .clicked = "r,r,i,c,i,p,i" },
+    .{ .style = "transform:translate(100px,0) rotate(90deg)", .points = &.{ .{ 90, 50 }, .{ 90, 70 }, .{ 80, 100 }, .{ 94, 88 }, .{ 70, 170 }, .{ 70, 142 } }, .clicked = "r,i,c,i,p,i" },
+    .{ .style = "transform:translate(60px,20px) rotate(30deg)", .points = &.{ .{ 65, 30 }, .{ 100, 60 }, .{ 120, 70 }, .{ 137, 87 }, .{ 190, 100 } }, .clicked = "r,r,i,c,p" },
+    // From the image itself: Chrome measures from the border's edge, and has r, r, i, i, i for both.
+    .{ .style = "border:5px solid;padding:10px;transform:scale(2)", .points = &.{ .{ 20, 20 }, .{ 40, 40 }, .{ 148, 100 }, .{ 152, 100 }, .{ 230, 70 } }, .clicked = "i,r,r,i,c" },
+    .{ .style = "border:5px solid;padding:10px;transform:translate(100px,0) rotate(90deg)", .points = &.{ .{ 92, 18 }, .{ 82, 18 }, .{ 50, 70 }, .{ 50, 78 }, .{ 65, 115 } }, .clicked = "i,r,r,i,c" },
+};
+
+fn turns() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(script ++ "globalThis.log = []; addEventListener('click', e => log.push(called(e.target)));");
+    for (turned) |one| {
+        errdefer std.debug.print("{s}\n", .{one.style});
+        var buffer: [160]u8 = undefined;
+        try page.run(try std.fmt.bufPrint(&buffer, "show(shapes, 'transform-origin:0 0;{s}');", .{one.style}));
+        var mouse: user_input.Pointer = .{};
+        for (one.points) |at| try click(page, &mouse, .{ .x = at[0], .y = at[1] });
+        const log = try page.evaluate("log.splice(0).join()");
+        defer testing.allocator.free(log);
+        try testing.expectEqualStrings(one.clicked, log);
+    }
+}
+
+test "a click on an image that is scaled, turned or has a border goes to the area that is there" {
+    if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
+    try helpers.onFreshThread(turns);
 }
 
 fn entered() !void {
