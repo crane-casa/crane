@@ -1144,6 +1144,12 @@ nodes and something of its own on one of them, as a component with a shadow root
 has: the others hold the tree as well, so a young collection keeps the changed
 one, and only a full one can say that they hold the tree for each other alone.
 
+When the event loop has had nothing to do for 100 ms, one runs for as little as
+256 KB (`rest_ns`, `least_at_rest`): what a page's last tasks dropped would stay
+for as long as the page is open, for V8's memory reducer comes behind a full
+collection alone. The engine says so when the loop asks how long it may wait
+(`nextEngineTaskDelay`).
+
 How it is applied: the adapter sets the isolate's ResourceConstraints
 (`set_max_young_generation_size_in_bytes`, include/v8-isolate.h) on its
 CreateParams before the isolate initializes, at both isolate-creation sites
