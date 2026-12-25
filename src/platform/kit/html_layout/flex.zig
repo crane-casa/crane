@@ -565,6 +565,8 @@ const Flex = struct {
         var i: usize = 0;
         it = tree.children(index);
         while (it.next()) |child| {
+            // (A container of items cuts none of them off: one that comes from elsewhere may have been.)
+            tree.showAll(child);
             if (tree.get(child).out_of_flow.isPositioned()) continue;
             _ = try tree.keepItem(ctx.allocator, child);
             self.items[i] = self.describe(child);

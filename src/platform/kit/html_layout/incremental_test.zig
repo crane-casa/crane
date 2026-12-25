@@ -4097,6 +4097,32 @@ test "in quirks mode a percentage is of an item's height past a block between th
     try testing.expectEqual(@as(f64, 25), (try f.rect(late)).height);
 }
 
+test "what a line-clamp container cut off is there again in a flex container that takes it in (GitHub #1326)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var clamps = test_tree.block();
+    clamps.width = LayoutLength.fixed(50);
+    clamps.line_clamp = 1;
+    const around = try f.tree.element(body, "div", clamps);
+    const between = try f.tree.element(around, "div", test_tree.contents());
+    _ = try f.tree.text(between, "aaaaa bbbbb");
+    var low = test_tree.block();
+    low.height = LayoutLength.fixed(10);
+    const last = try f.tree.element(between, "div", low);
+    const out = try f.tree.element(between, "div", low);
+    f.tree.at(out).style.position = .absolute;
+    try f.start();
+    try testing.expect(f.doc().tree.isSuppressed(f.doc().tree.of(.{ .id = last }).?));
+    f.tree.at(between).style = clamps;
+    f.tree.at(between).style.line_clamp = 0;
+    f.tree.at(between).style.display.inner = .flex;
+    f.tree.at(between).style.position = .fixed;
+    f.restyled(between);
+    try f.expectWhole();
+    try testing.expect(!f.doc().tree.isSuppressed(f.doc().tree.of(.{ .id = last }).?));
+}
+
 test "fuzz (version 26): flex containers in one another, rows and columns that wrap or not, whose items grow, shrink, are ordered, aligned and measured: every box is where the whole layout has it (GitHub #512)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x512);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 26, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
