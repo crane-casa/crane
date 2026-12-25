@@ -941,12 +941,13 @@ pub const StyleEngine = struct {
         /// (tests/html/sel667_lone_read_lineage_test.zig).
         heap_lineages: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// What the active sheets' selectors name (match_sharing.Mentions;
-        /// lane sel667, GitHub #667, [ruling sel667-27]): made by the first
-        /// tree walk long enough to use it after the sheets were built
-        /// (`sharingOf`).
+        /// lane sel667, GitHub #667, [ruling sel667-27]): made of the
+        /// document's own by the first tree walk long enough to use it after
+        /// the sheets were built (`sharingOf`), and of a shadow tree's when an
+        /// element of it is first given a path (`Memo.treePath`).
         mentions: ?match_sharing.Mentions = null,
-        /// The paths of the document's elements and what matches each, for as
-        /// long as the rules are the same.
+        /// The paths of the document's elements, those of its shadow trees
+        /// too, and what matches each, for as long as the rules are the same.
         paths: match_sharing.Memo = .{},
         /// Debug builds: the elements that took the answers an earlier
         /// element's match recorded (`replayMatched`) while this Rare
