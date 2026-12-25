@@ -611,12 +611,15 @@ fn historyDocumentInfo(document: *anyopaque, allocator: std.mem.Allocator) anyer
 ///
 /// Deviation, stated: before "destroy a child navigable" runs, the frame's
 /// document and its descendants are unloaded - pagehide and unload fire at
-/// each, children first - as Chrome, Firefox and Safari all do when an
-/// iframe is removed. HTML's "destroy a child navigable" does not unload,
+/// each, children first - as Firefox 162 and Safari do when an iframe is
+/// removed, and Chrome did up to 157; Chrome 160 fires neither (measured
+/// December 25, 2026). HTML's "destroy a child navigable" does not unload,
 /// and WPT's dom/nodes/insertion-removing-steps/insertion-removing-steps-iframe
-/// removal subtests, which assert it, fail in all three browsers; pages
-/// rely on the browsers' order (fetch/api/cors/cors-keepalive's "in unload"
-/// posts to its parent from the frame's unload handler).
+/// removal subtests assert it; pages rely on the events (fetch/api/cors/
+/// cors-keepalive's "in unload" posts to its parent from the frame's unload
+/// handler). So script runs in the middle of "remove", and "insert" and
+/// "replace" ask again what it may have changed (dom.mutation askAgain;
+/// GitHub #1532, docs/deviations.md).
 pub fn destroyChildNavigable(container: *runtime.Instance, integration: *IFrameIntegration) void {
     // Step 4: "Inform the navigation API about child navigable destruction
     // given navigable" - before the unload below, which destroys the
