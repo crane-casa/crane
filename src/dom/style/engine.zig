@@ -257,6 +257,42 @@ const Scope = struct {
 /// `precedes`, where a type has one of its own.
 const nodePrecedes = precedes;
 
+/// The names that styles of the document have had for their animation-name since every style was last made anew for its sheets, whether there were keyframes
+/// of the name or not. `@keyframes` of another name that come to the document's sheets, or go, change no style; until GitHub #1318 they had every element
+/// styled again, and the page laid out whole. Gecko asks the same of its device (animation_name_may_be_referenced, servo/components/style/invalidation/
+/// stylesheets.rs). Blink styles again where an animation did not begin for the want of its keyframes, and tells its running animations of the others
+/// (ScopedStyleResolver::KeyframesRulesAdded); WebKit tells the running ones of the name (Document::keyframesRuleDidChange).
+const AnimationNames = struct {
+    /// OWNED.
+    // tombstones: none - they go all at once
+    names: std.StringHashMapUnmanaged(void) = .empty,
+    /// There are more than are kept, or there was no memory for one: any name may be among them.
+    any: bool = false,
+
+    /// Pages have a handful; one that makes a name for each element is asked nothing.
+    const most = 256;
+
+    fn note(self: *AnimationNames, allocator: Allocator, name: []const u8) void {
+        if (self.any or self.names.contains(name)) return;
+        self.any = true;
+        if (self.names.count() == most) return;
+        const own = allocator.dupe(u8, name) catch return;
+        self.names.put(allocator, own, {}) catch return allocator.free(own);
+        self.any = false;
+    }
+
+    fn has(self: *const AnimationNames, name: []const u8) bool {
+        return self.any or self.names.contains(name);
+    }
+
+    fn clear(self: *AnimationNames, allocator: Allocator) void {
+        var names = self.names.keyIterator();
+        while (names.next()) |name| allocator.free(name.*);
+        self.names.clearAndFree(allocator);
+        self.any = false;
+    }
+};
+
 /// Every top-level sheet that the build of a tree's sheets looked at - the
 /// disabled ones and those whose media did not match too - with the version it
 /// saw, held: a sheet enabled again or edited moves its version.
@@ -712,6 +748,8 @@ pub const StyleEngine = struct {
         /// every build that moves the generation (`recountFaces`).
         face_counts: std.StringHashMapUnmanaged(u32) = .empty,
         face_counts_valid: bool = false,
+        /// What the styles of the document name for their animations.
+        animation_names: AnimationNames = .{},
         /// CSSOM View 4.2: the MediaQueryList objects whose document this
         /// is, in the order they were created - raw back links, by a link in
         /// each list, which takes itself out in its own teardown. The engine
@@ -1038,6 +1076,7 @@ pub const StyleEngine = struct {
             self.adopting.deinit(allocator);
             clearFaceCounts(&self.face_counts, allocator);
             self.face_counts.deinit(allocator);
+            self.animation_names.clear(allocator);
             if (self.preferred_set_name) |name| allocator.free(name);
             if (self.inspector_sheet) |record| record.unref();
             // The values that were parsed with it still hold it.
@@ -2410,6 +2449,8 @@ pub const StyleEngine = struct {
     /// and any text another font.
     fn sheetsRebuilt(self: *StyleEngine, active: *const Active) void {
         self.moveGeneration(.sheets_rebuilt);
+        // Each says anew what it names.
+        if (self.rare) |rare| rare.animation_names.clear(self.allocator);
         self.recountFaces(active);
         self.resourcesChanged();
     }
@@ -2432,6 +2473,11 @@ pub const StyleEngine = struct {
         // trace switch, read once (update_counts.UpdateTrace).
         rare.animations.trace = update_counts.traceEnabled(document);
         @import("../update_the_rendering.zig").watchStyle(document);
+    }
+
+    fn noteAnimationNames(self: *StyleEngine, style: *const ComputedStyle) void {
+        const rare = self.ensureRare() catch return;
+        for (style.get(.animation_name).animation_list.items.items) |item| if (item == .name) rare.animation_names.note(self.allocator, item.name);
     }
 
     /// `restyleChanged` for a build of all trees, `old` the previous build and
@@ -2620,9 +2666,10 @@ pub const StyleEngine = struct {
         // name up from the declaring tree outward through the hosts - which
         // is what invalidateShadowScope invalidates; a held keyframes rule
         // is keyed on the rules epoch this rebuild moves (GitHub #427,
-        // [ruling walk2-4]). The document's own reach every tree's.
-        const global_keyframes = faces == null and contents.keyframes_rules.items.len != 0;
-        if (contents.property_rules.items.len != 0 or global_keyframes or contents.other_global_rules) return false;
+        // [ruling walk2-4]). The document's own reach every tree's, and
+        // no style that has not named one of them (GitHub #1318).
+        if (contents.property_rules.items.len != 0 or contents.other_global_rules) return false;
+        if (faces == null) if (self.rare) |rare| for (contents.keyframes_rules.items) |entry| if (rare.animation_names.has(entry.rule.prelude)) return false;
         if (contents.font_rules.items.len == 0) return true;
         const delta = faces orelse return false;
         for (contents.font_rules.items) |entry| {
@@ -6587,6 +6634,7 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
     errdefer base.release();
     // It is no style of the element's, and begins nothing.
     if (res.unsized) return error.Unsized;
+    if (base.get(.animation_name) == .animation_list) res.engine.noteAnimationNames(base);
     const rendered = change.parent_rendered and base.display().box != .none;
     var transitions_changed = false;
     if (change.event) |event| {
