@@ -300,9 +300,32 @@ pub fn label(arena: Allocator, round: u32) ![]const u8 {
     return std.fmt.allocPrint(arena, "{d}L", .{round});
 }
 
+/// What a round says of itself, that its figures do not say: why it is not
+/// shown, or what was left out of it (GitHub #1503). It stands in the round's
+/// directory, in `file`, whether the round has a journal there or not.
+pub const Remark = struct {
+    round: u32,
+    /// US Eastern, in days since 1970-01-01.
+    day: i64,
+    /// For a reader who knows nothing of how the rounds are made.
+    text: []const u8,
+
+    pub const file = "remark.txt";
+
+    /// The day on the first line ("2026-12-25"), what is to be said below it.
+    pub fn parse(arena: Allocator, round: u32, bytes: []const u8) error{ NoDay, NoText, OutOfMemory }!Remark {
+        _ = arena;
+        _ = round;
+        _ = bytes;
+        return error.NoDay;
+    }
+};
+
 pub const Inputs = struct {
     /// The Linux series: round 14L on.
     linux: *const Model,
+    /// What rounds of it say of themselves.
+    remarks: []const Remark = &.{},
     /// Safari's weekly windows.
     safari: ?*const Model = null,
     /// Where the archive's page is, from this page.
@@ -2336,6 +2359,59 @@ test "how often each browser ran: one number for all of them, and Crane's own be
     for (0..2) |run| for ([_]EngineName{ .crane, .lightpanda }) |name| try recs.append(a, try rec(a, .{ .round = 29, .name = name, .version = "1", .run = @intCast(run), .time = "2026-12-26T10:00:00Z" }));
     const mixed = try report.build(a, recs.items);
     try expectSays(try textOf(a, try sectionOf((try render(a, .{ .linux = &mixed }, .{})).index_html, "method")), "Crane runs every test twice, the other browsers two to three times, on one idle machine: AMD");
+}
+
+test "how often a test ran, where a round has fewer runs of some tests than of others: at least and at most (GitHub #1503)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // The first run of dom.a was left out, in every browser.
+    var recs: std.ArrayList(journal.Record) = .empty;
+    for (0..3) |run| for (five[0..4]) |b| for ([_][]const u8{ "dom.a", "dom.b" }) |workload| {
+        if (run == 0 and std.mem.eql(u8, workload, "dom.a")) continue;
+        try recs.append(a, try rec(a, .{ .round = 28, .name = b[0], .version = b[1], .workload = workload, .run = @intCast(run) }));
+    };
+    const cut = try report.build(a, recs.items);
+    try expectSays(try textOf(a, try sectionOf((try render(a, .{ .linux = &cut }, .{})).index_html, "method")), "Each browser runs every test two to three times on one idle machine: AMD");
+    // The next day Crane runs alone, and the others' figures stand.
+    for (0..5) |run| for ([_][]const u8{ "dom.a", "dom.b" }) |workload| try recs.append(a, try rec(a, .{ .round = 29, .name = .crane, .version = "0123456789a", .workload = workload, .run = @intCast(run), .time = "2026-12-26T10:00:00Z" }));
+    const next = try report.build(a, recs.items);
+    try expectSays(try textOf(a, try sectionOf((try render(a, .{ .linux = &next }, .{})).index_html, "method")), "Crane runs every test five times, the other browsers two to three times, on one idle machine: AMD");
+}
+
+test "what a round says of itself: the day, and under it the words" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const r = try Remark.parse(a, 28, "2026-12-25\n\nOther tests ran on the same machine,\n  so nothing of it is shown.\n");
+    try testing.expectEqual(@as(u32, 28), r.round);
+    try testing.expectEqualStrings("2026-12-25", try isoText(a, r.day));
+    try testing.expectEqualStrings("Other tests ran on the same machine, so nothing of it is shown.", r.text);
+    for ([_][]const u8{ "", "Other tests ran.\n", "2026-13-25\nOther tests ran.\n", "2026-12-25 Other tests ran.\n" }) |bytes| {
+        errdefer std.debug.print("of: {s}\n", .{bytes});
+        try testing.expectError(error.NoDay, Remark.parse(a, 28, bytes));
+    }
+    try testing.expectError(error.NoText, Remark.parse(a, 28, "2026-12-25\n \n"));
+}
+
+test "the history has what a round says of itself: of one that is shown, and of a day that has none (GitHub #1503)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const m = try report.build(a, (try seriesOf(a, &december)).items);
+    const remarks = [_]Remark{
+        .{ .round = 26, .day = easternDay("2026-12-24T01:10:00Z").?, .text = "Other tests ran beside 20 of the 82 pages, so one of three runs of these is left out." },
+        .{ .round = 27, .day = easternDay("2026-12-24T17:00:00Z").?, .text = "The machine had <no> power." },
+    };
+    const page = (try render(a, .{ .linux = &m, .remarks = &remarks }, .{})).index_html;
+    const progress = try sectionOf(page, "progress");
+    const said = try textOf(a, progress[std.mem.indexOf(u8, progress, "Every round in numbers").?..]);
+    try expectSays(said, "December 23, round 26L: Other tests ran beside 20 of the 82 pages, so one of three runs of these is left out.");
+    try expectSays(said, "December 24: round 27L is not shown. The machine had <no> power.");
+    try testing.expect(has(page, "had &lt;no&gt; power"));
+    // It is still the page of the last round that has figures, and a series without remarks says none.
+    try testing.expect(has(page, "<title>Crane performance: round 26L</title>"));
+    try testing.expect(!has((try render(a, .{ .linux = &m }, .{})).index_html, "is not shown"));
 }
 
 test "a row of every test says its plain words to a pointer, and its name alone where it has none" {

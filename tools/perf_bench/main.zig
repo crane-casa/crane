@@ -1426,6 +1426,41 @@ fn writePageFiles(io: Io, arena: Allocator, out_dir: []const u8, out: report.Out
 
 /// `perf_bench report --archive=...`: the Linux series' page and the
 /// archive's (linux_report.zig).
+/// What the rounds below `dir_path` say of themselves (`Remark.file` in a
+/// round's directory), by their numbers.
+fn readRemarks(arena: Allocator, io: Io, dir_path: []const u8) ![]const linux_report.Remark {
+    _ = arena;
+    _ = io;
+    _ = dir_path;
+    return &.{};
+}
+
+test "what the rounds say of themselves is read from their directories, with a journal there or without one (GitHub #1503)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    for ([_][2][]const u8{
+        .{ "9/remark.txt", "2026-12-06\nIt was cold.\n" },
+        .{ "28/remark.txt", "2026-12-25\nOther tests ran.\n" },
+        .{ "28/journal.jsonl", "" },
+        .{ "27/note.txt", "Main 88c769fb5.\n" },
+        // No round.
+        .{ "old/remark.txt", "2026-12-25\nOf nothing.\n" },
+    }) |f| {
+        try tmp.dir.createDirPath(io, std.fs.path.dirname(f[0]).?);
+        try tmp.dir.writeFile(io, .{ .sub_path = f[0], .data = f[1] });
+    }
+    const remarks = try readRemarks(a, io, try tmp.dir.realPathFileAlloc(io, ".", a));
+    try std.testing.expectEqual(@as(usize, 2), remarks.len);
+    for (remarks, [_]u32{ 9, 28 }, [_][]const u8{ "It was cold.", "Other tests ran." }) |r, round, text| {
+        try std.testing.expectEqual(round, r.round);
+        try std.testing.expectEqualStrings(text, r.text);
+    }
+}
+
 fn writeLinuxReport(arena: Allocator, io: Io, args: *const Args) !void {
     const linux = try report.build(arena, try readJournals(arena, io, args.need("journals")));
     const archive = try report.build(arena, try readJournals(arena, io, args.need("archive")));
