@@ -274,7 +274,10 @@ fn goes() !void {
     var hold: memory_release.HoldOff = .{};
     // A release of memory is held off throughout: the storage does not wait for one.
     hold.not_before_ns.store(std.math.maxInt(i64) / 2, .release);
-    loop.memory_gate = .{ .hold = &hold };
+    const gate: memory_release.Gate = .{ .hold = &hold };
+    // (A critical notice starts one all the same, on a thread that writes into the record when it is done.)
+    defer gate.settle();
+    loop.memory_gate = gate;
 
     // The next safe point that ends dead events, with as many as were made since.
     try twice(page, event);
