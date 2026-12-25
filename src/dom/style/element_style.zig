@@ -201,6 +201,15 @@ pub const Generated = packed struct(u8) {
         if (std.mem.eql(u8, name, "marker")) return self.marker;
         return false;
     }
+
+    /// `name` alone; none, where it is not one of the three.
+    pub fn of(name: []const u8) Generated {
+        return .{ .before = std.mem.eql(u8, name, "before"), .after = std.mem.eql(u8, name, "after"), .marker = std.mem.eql(u8, name, "marker") };
+    }
+
+    pub fn with(self: Generated, other: Generated) Generated {
+        return @bitCast(@as(u8, @bitCast(self)) | @as(u8, @bitCast(other)));
+    }
 };
 
 pub const PseudoCached = struct {

@@ -3845,7 +3845,7 @@ inline fn dataOf(node: *NodeBase) ?ElementData {
 /// `:where(:host)` under a default namespace, the host's own or a foreign
 /// one, and accept `:host` and `:host:host` (css/selectors/
 /// featureless-007.html, wpt.fyi aligned run 2358bd4835) - golden rule 2.
-fn featurelessAllows(compound: *const CompoundSelector) bool {
+pub fn featurelessAllows(compound: *const CompoundSelector) bool {
     var allowed = false;
     var namespaced = false;
     var host_only = true;

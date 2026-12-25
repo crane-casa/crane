@@ -6532,6 +6532,15 @@ inline fn contextOf(res: *Resolution, providers: *Providers, element: *runtime.I
     };
 }
 
+/// Debug builds: a rule that makes a box for the element's pseudo-element `name`, a ::before, an ::after or a ::marker, is one that the element's own
+/// style said there may be (`Cached.generated`). A layout and an update ask for the style of no other, so its box would be missing.
+fn checkForeseen(res: *const Resolution, state: *const ElementStyle, name: []const u8) void {
+    const one: element_style.Generated = .of(name);
+    const own = if (state.cached) |*cached| cached else return;
+    if (one == element_style.Generated{} or own.generated.has(name)) return;
+    for (res.matched.items) |*declared| if (one.marker or sheet_mod.declaresContent(declared.block)) invariant.fail(@src(), "a rule makes a pseudo-element that its element's style did not say there may be");
+}
+
 /// The cascade for one element (or pseudo-element), its parent's style
 /// computed. At a style change event the base style - the cascade without
 /// the animation and transition origins - is the after-change style CSS
@@ -6549,9 +6558,10 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
     // sel667-9] R3-4; tests/html/sel667_easy_match_test.zig).
     const easy_before = reads.easy_chains;
     try collectMatched(res, element, node, state, pseudo, reads);
-    if (builtin.mode == .debug) if (res.engine.rare) |rare| {
-        rare.easy_chains += reads.easy_chains - easy_before;
-    };
+    if (builtin.mode == .debug) {
+        if (res.engine.rare) |rare| rare.easy_chains += reads.easy_chains - easy_before;
+        if (pseudo) |name| checkForeseen(res, state, name);
+    }
     var providers: Providers = .of(res, element, node, pseudo);
     const ctx = contextOf(res, &providers, element, pseudo, parent, is_root);
     // The SMIL override block of computed values (resolveSmil): `matched`
@@ -8366,23 +8376,18 @@ noinline fn replayMatched(res: *Resolution, sharing: Sharing, element: *runtime.
         declared.source.tree_scope = .{ .serial = own_scope };
         if (declared.source.origin == .author) declared.source.tree_depth = depth;
     };
-    if (hasOtherTrees(node, root, data)) try matchFromOtherTrees(res, element, node, root, data, null, reads);
-    if (othersMayGenerate(node, root)) {
-        res.generated = .all;
-    } else {
-        var generated: element_style.Generated = .{};
-        for (answers.generated) |step| {
-            const name = step.rule.pseudo.?;
-            if (generated.has(name)) continue;
-            if (step.retest) {
-                replay.noteRetest();
-                const matcher = replay.matcherOf() orelse return;
-                if (!matcher.isIn(node, step.rule.own_states) or !matcher.matchesCandidate(node, step.rule.complex, name)) continue;
-            }
-            noteGenerated(&generated, name);
+    var generated: element_style.Generated = if (hasOtherTrees(node, root, data)) try matchFromOtherTrees(res, element, node, root, data, null, reads) else .{};
+    for (answers.generated) |step| {
+        const name = step.rule.pseudo.?;
+        if (generated.has(name)) continue;
+        if (step.retest) {
+            replay.noteRetest();
+            const matcher = replay.matcherOf() orelse return;
+            if (!matcher.isIn(node, step.rule.own_states) or !matcher.matchesCandidate(node, step.rule.complex, name)) continue;
         }
-        res.generated = generated;
+        generated = generated.with(.of(name));
     }
+    res.generated = generated;
     try appendStyleAttribute(res, element, data, state, res.active.quirks, depth, own_scope);
     if (answers.hints.svg) try appendAnimated(res, element, depth, own_scope);
     if (builtin.mode == .debug) {
@@ -8704,7 +8709,7 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
             .none => {},
         };
     }
-    if (hasOtherTrees(node, root, data)) try matchFromOtherTrees(res, element, node, root, data, pseudo, reads);
+    const of_others: element_style.Generated = if (hasOtherTrees(node, root, data)) try matchFromOtherTrees(res, element, node, root, data, pseudo, reads) else .{};
 
     if (pseudo == null) try appendStyleAttribute(res, element, data, state, quirks, own_depth, own_scope);
     res.smil_entry = null;
@@ -8712,7 +8717,7 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
     if (hint_kinds.svg) try appendAnimated(res, element, own_depth, own_scope);
     // The pseudo-elements with a box of their own a rule can match: the
     // ones the step-16 update resolves without a read (Cached.generated).
-    if (pseudo == null) res.generated = try pseudoRulesFor(recording, res, &matcher, element, node, root, &keys, quirks);
+    if (pseudo == null) res.generated = (try pseudoRulesFor(recording, res, &matcher, element, node, root, &keys, quirks)).with(of_others);
 }
 
 /// Whether the rules of a tree beside `node`'s own may say something of it:
@@ -8726,14 +8731,18 @@ inline fn hasOtherTrees(node: *const NodeBase, root: *NodeBase, data: element_da
 
 /// What those rules declare for it, after the rules of its own tree and before its
 /// style attribute. Nothing of it is its path's (match_sharing): each element
-/// is matched, whether its own tree's rules were or were taken.
-noinline fn matchFromOtherTrees(res: *Resolution, element: *runtime.Instance, node: *NodeBase, root: *NodeBase, data: element_data.View, pseudo: ?[]const u8, reads: *selector_matching.StateReads) Error!void {
+/// is matched, whether its own tree's rules were or were taken. The answer: which
+/// of its ::before, ::after and ::marker they may make (`Contents.Facts.of_host` and
+/// the two beside it).
+noinline fn matchFromOtherTrees(res: *Resolution, element: *runtime.Instance, node: *NodeBase, root: *NodeBase, data: element_data.View, pseudo: ?[]const u8, reads: *selector_matching.StateReads) Error!element_style.Generated {
+    var generated: element_style.Generated = .{};
     // A shadow host: its shadow tree's :host rules, the host featureless
     // there (3.1.1), in the shadow tree's - innermost - context.
     if (node.is_shadow_host) if (custom_elements.shadowRootOf(element)) |shadow| if (instance_bridge.getNodeBase(shadow)) |shadow_node| {
         if (res.active.scopeOf(shadow_node)) |scope| if (selector_matching.StyleMatcher.initForHost(element, shadow, reads, res.has_cache)) |host_matcher| {
             var m = host_matcher;
             for (scope.sheets.items) |*s| {
+                generated = generated.with(s.facts.of_host);
                 try matchHostRules(res, &m, element, s.contents, pseudo, .{ .origin = .author, .order = s.order_base, .tree_depth = innermost, .tree_scope = .{ .serial = scopeSerial(scope.ref.node) } }, s);
             }
         };
@@ -8760,6 +8769,7 @@ noinline fn matchFromOtherTrees(res: *Resolution, element: *runtime.Instance, no
         if (res.active.scopeOf(slot_root)) |scope| if (selector_matching.StyleMatcher.init(slot_instance, reads, res.has_cache)) |slot_matcher| {
             var m = slot_matcher;
             for (scope.sheets.items) |*s| {
+                generated = generated.with(s.facts.of_slotted);
                 try matchAroundRules(res, &m, .slotted, element, slot_instance, &.{}, s.contents, pseudo, .{ .origin = .author, .order = s.order_base, .tree_depth = scope.depth, .tree_scope = .{ .serial = scopeSerial(scope.ref.node) } }, s);
             }
         };
@@ -8783,10 +8793,12 @@ noinline fn matchFromOtherTrees(res: *Resolution, element: *runtime.Instance, no
             var part_matcher = selector_matching.StyleMatcher.init(host, reads, res.has_cache) orelse break :part;
             if (host_root.node_type == NodeBase.DOCUMENT_NODE) {
                 for (res.active.sheets.items) |*s| {
+                    generated = generated.with(s.facts.of_part);
                     try matchAroundRules(res, &part_matcher, .part, element, host, names.items, s.contents, pseudo, .{ .origin = .author, .order = s.order_base }, s);
                 }
             } else if (res.active.scopeOf(host_root)) |scope| {
                 for (scope.sheets.items) |*s| {
+                    generated = generated.with(s.facts.of_part);
                     try matchAroundRules(res, &part_matcher, .part, element, host, names.items, s.contents, pseudo, .{ .origin = .author, .order = s.order_base, .tree_depth = scope.depth, .tree_scope = .{ .serial = scopeSerial(host_root) } }, s);
                 }
             }
@@ -8802,6 +8814,7 @@ noinline fn matchFromOtherTrees(res: *Resolution, element: *runtime.Instance, no
             part_root = host_root;
         }
     };
+    return generated;
 }
 
 /// The kinds of presentational hints that are no rules which `data`'s
@@ -8908,14 +8921,12 @@ fn appendStyleAttribute(res: *Resolution, element: *runtime.Instance, data: elem
 /// with the pseudo-element (ignoring @container conditions, and the @media
 /// ones of a sheet that is not filed by them, and
 /// taking a scoped rule as matching - a superset, which only costs a
-/// resolution). A shadow host's, a slotted element's, a part's and a use
-/// element's instance's are reached by other trees' rules (:host::before,
-/// ::slotted(x)::before, ::part(x)::before, another document's sheets): all
-/// three taken as possible.
+/// resolution). A shadow host's, a slotted element's and a part's are reached by
+/// other trees' rules as well (:host::before, ::slotted(x)::before,
+/// ::part(x)::before): `matchFromOtherTrees`. A use element's instance has another
+/// tree's sheets, which may be another document's: all three taken as possible.
 fn pseudoRulesFor(comptime recording: bool, res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, root: *NodeBase, keys: *const sheet_mod.ElementKeys, quirks: bool) Error!element_style.Generated {
-    const all = othersMayGenerate(node, root);
-    // (The steps are the path's: another element of it may be in no other tree's rules.)
-    if (all and !recording) return .all;
+    if (isShadowRoot(root) and svg_use_shadow.ruleSourceOf(root) != null) return .all;
     var found: element_style.Generated = .{};
     if (ua_sheet.get()) |ua| {
         try generatedIn(recording, res, matcher, element, node, keys, ua.rules, quirks, &found);
@@ -8927,18 +8938,7 @@ fn pseudoRulesFor(comptime recording: bool, res: *Resolution, matcher: *selector
     } else if (res.active.scopeOf(root)) |scope| {
         for (scope.sheets.items) |*s| try generatedIn(recording, res, matcher, element, node, keys, s.contents, quirks, &found);
     }
-    return if (all) .all else found;
-}
-
-/// Whether a rule of another tree than its own may make a ::before, an ::after or
-/// a ::marker of `node`.
-fn othersMayGenerate(node: *NodeBase, root: *NodeBase) bool {
-    if (node.is_shadow_host) return true;
-    if (slot_helpers.slottable(node)) |slottable| if (slottable.state.assignedSlot() != null) return true;
-    if (!isShadowRoot(root)) return false;
-    if (svg_use_shadow.ruleSourceOf(root) != null) return true;
-    const data = element_data.ofNode(node) orelse return false;
-    return data.findAttribute(null, "part") != null;
+    return found;
 }
 
 fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, keys: *const sheet_mod.ElementKeys, contents: *const Contents, quirks: bool, found: *element_style.Generated) Error!void {
@@ -8960,44 +8960,24 @@ fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_ma
         if (rule.starting and !res.starting) continue;
         if (found.has(name)) {
             // Not matched here: another element of the path may need it.
-            if (recording and (std.mem.eql(u8, name, "marker") or declaresContent(try rule.declarations(contents)))) try noteGeneratedStep(res, rule, rule.scope == null);
+            if (recording and (std.mem.eql(u8, name, "marker") or sheet_mod.declaresContent(try rule.declarations(contents)))) try noteGeneratedStep(res, rule, rule.scope == null);
             continue;
         }
-        // ::before and ::after only from a rule that declares `content`:
-        // without one the pseudo-element makes no box (CSS Pseudo 4 3.1,
-        // content: normal computes to none on them), and Blink's
-        // ElementRuleCollector::DidMatchRule sets no HasPseudoElementStyle
-        // bit for such a rule (`*::before { box-sizing: border-box }` would
-        // otherwise give every element both).
-        if (!std.mem.eql(u8, name, "marker") and !declaresContent(try rule.declarations(contents))) continue;
+        // ::before and ::after only from a rule that declares `content`.
+        if (!std.mem.eql(u8, name, "marker") and !sheet_mod.declaresContent(try rule.declarations(contents))) continue;
         if (recording) matcher.matcher.state_reads.?.beyond_path = false;
         const holds = matcher.isIn(node, rule.own_states) and (rule.scope != null or matcher.matchesCandidate(node, rule.complex, name));
         if (recording) {
             const retest = matcher.matcher.state_reads.?.beyond_path;
             if (holds or retest) try noteGeneratedStep(res, rule, retest);
         }
-        if (holds) noteGenerated(found, name);
+        if (holds) found.* = found.with(.of(name));
     }
-}
-
-fn noteGenerated(found: *element_style.Generated, name: []const u8) void {
-    if (std.mem.eql(u8, name, "before")) found.before = true else if (std.mem.eql(u8, name, "after")) found.after = true else if (std.mem.eql(u8, name, "marker")) found.marker = true;
 }
 
 fn noteGeneratedStep(res: *Resolution, rule: *const RuleData, retest: bool) Error!void {
     const sharing = res.sharing.?;
     try sharing.memo.generated.append(sharing.allocator, .{ .rule = rule, .retest = retest });
-}
-
-/// Whether `block` declares `content` - itself, or through `all` or a var()
-/// left for computed-value time.
-fn declaresContent(block: *const css.declarations.DeclarationBlock) bool {
-    for (block.entries.items) |*entry| switch (entry.*) {
-        .typed => |d| if (d.longhand == .content) return true,
-        .unparsed => |u| if (std.mem.eql(u8, u.name, "content") or std.mem.eql(u8, u.name, "all")) return true,
-        .custom => {},
-    };
-    return false;
 }
 
 /// Reuse the existing document-local shadow identity, never a new counter.
