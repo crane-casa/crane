@@ -38,6 +38,7 @@ const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
 const flex = @import("flex.zig");
+const foreign = @import("foreign.zig");
 const source_mod = @import("source.zig");
 const style_mod = @import("style.zig");
 const root_mod = @import("root.zig");
@@ -90,6 +91,7 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platfo
     // resolution whose values its children inherit moved: `.inherited`),
     // read in the same pass - or one more than are kept (`allKept`).
     try pass.planChildChanges();
+    pass.builder.moved = pass.lists_moved;
     if (doc.tree.containers != 0) try pass.beginLevel();
     // A node that went to another document has no box of its own any more, and is
     // made again where it is now: nobody told what changed in it there. (One whose report a
@@ -99,11 +101,17 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platfo
         for (reports) |report| if (report.reason == .adopted) try pass.remade.put(scratch, report.node);
     }
     var i: usize = 0;
-    while (i < doc.reports.items.len) : (i += 1) {
-        const report = doc.reports.items[i];
-        // (Asked of each: one before it may have made a container.)
-        if (doc.tree.containers != 0 and try pass.postpones(report)) continue;
-        try pass.process(report);
+    while (true) {
+        while (i < doc.reports.items.len) : (i += 1) {
+            const report = doc.reports.items[i];
+            // (Asked of each: one before it may have made a container.)
+            if (doc.tree.containers != 0 and try pass.postpones(report)) continue;
+            try pass.process(report);
+            try pass.allKept();
+        }
+        if (pass.reads_drawings) break;
+        // What a style that is read for them brings is read too.
+        try pass.readDrawings();
         try pass.allKept();
     }
     doc.reports.clearRetainingCapacity();
@@ -169,6 +177,8 @@ const Pass = struct {
     lists_moved: bool = false,
     /// The Browser's count of how reported styles were checked.
     rechecks: *root_mod.Rechecks,
+    /// The drawings are being read, or were (`readDrawings`).
+    reads_drawings: bool = false,
 
     const Remade = struct {
         // tombstones: short-lived - one pass's, in its scratch arena.
@@ -216,6 +226,44 @@ const Pass = struct {
             .adopted => {},
             // (Heard as it was told: Layout.boxMoved.)
             .transform => {},
+        }
+    }
+
+    /// What the drawings of the document show of foreignObject elements is asked for
+    /// again: a report of anything that says which, how large or where names an
+    /// element that has no box (foreign.zig).
+    noinline fn readDrawings(self: *Pass) Error!void {
+        self.reads_drawings = true;
+        const tree = self.tree;
+        if (tree.drawings.count() == 0 or !self.reader.hasForeignObjects(self.document)) return;
+        for (try self.scratch.dupe(Index, tree.drawings.keys())) |index| {
+            // (One that is in another's may be gone by now.)
+            if (!tree.drawings.contains(index) or tree.get(index).more.waits or tree.skips(tree.get(index).style)) continue;
+            // (Nor one that is elsewhere by now, in another drawing it may be, whose
+            // leaving a later round reads: what is in it would have two boxes.)
+            if (!self.stands(index)) continue;
+            // They inherit from elements that have no box either: a report that says so
+            // of one of those reaches none of them (`inheritedChanged`).
+            var it = tree.children(index);
+            while (it.next()) |child| {
+                const node = tree.get(child).node;
+                // (Not of one that is elsewhere by now, whose style is that of its box there.)
+                if (self.stale(child) or !self.lists(index, child)) continue;
+                const seen = try self.checked.getOrPut(self.scratch, node.id);
+                if (!seen.found_existing and try self.check(child)) try self.remade.put(self.scratch, node);
+            }
+            var state = try foreign.stateOf(tree, self.reader, index, self.lists_moved);
+            it = tree.children(index);
+            while (it.next()) |child| if (self.remade.nodes.contains(tree.get(child).node.id)) {
+                state = .others;
+            };
+            switch (state) {
+                .same => {},
+                .resized => try self.markLayout(index),
+                .others => try self.regenerateLevel(index, true),
+            }
+            it = tree.children(index);
+            while (it.next()) |child| self.doc.moves.forget(child);
         }
     }
 
@@ -1133,7 +1181,7 @@ const Pass = struct {
     /// or has none (`Box.isChildless`).
     fn skipsContents(self: *const Pass, index: Index) bool {
         const box = self.tree.get(index);
-        return box.isChildless() or box.more.waits or (box.style.content_visibility_hidden and !self.tree.lays_out_skipped);
+        return box.isChildless() or box.more.waits or self.tree.skips(box.style);
     }
 
     /// Whether the element box `index` has a box for its ::marker (slot 0),
@@ -1298,7 +1346,7 @@ const Pass = struct {
     /// Whether nothing that is in the node of box `index` has a box.
     fn skipsAll(self: *const Pass, index: Index) bool {
         const box = self.tree.get(index);
-        return box.isChildless() or box.node_kind != .element or (box.style.content_visibility_hidden and !self.tree.lays_out_skipped);
+        return box.isChildless() or box.node_kind != .element or self.tree.skips(box.style);
     }
 
     /// Whether `node` (with no box) is display: contents with boxes up to
@@ -1536,7 +1584,25 @@ const Pass = struct {
         // known here, and what is read of the box is let go with it.)
         var up = self.reader.parent(self.tree.get(child).node);
         while (self.tree.contents.contains(up.id)) up = self.reader.parent(up);
+        // (Nothing between a foreignObject and the drawing has a box.)
+        if (self.tree.get(index).isDrawing()) while (up.id != 0 and self.tree.of(up) == null) {
+            up = self.reader.parent(up);
+        };
         return self.tree.of(up) == index;
+    }
+
+    /// Whether the node of box `index` is where the box is, and so is each node around it: so it
+    /// is once every report was read. One that a later round reads may say otherwise, which
+    /// asks about the drawings again.
+    fn stands(self: *Pass, index: Index) bool {
+        if (!self.lists_moved or self.doc.postponed.items.len == 0) return true;
+        var at = index;
+        while (true) {
+            const up = self.levelParent(at);
+            if (up == none) return true;
+            if (!self.lists(up, at)) return false;
+            at = up;
+        }
     }
 
     /// `restyled` and `attributed`, of the reports there are by now.
@@ -1591,7 +1657,8 @@ const Pass = struct {
         if (self.stale(index)) return;
         // It is made when the source knows how large the container is.
         if (tree.get(index).more.waits) return;
-        if (tree.get(index).isChildless()) return self.relabel(index);
+        // (What a drawing holds is asked for once, at the end: `readDrawings`.)
+        if (tree.get(index).isChildless() and !(self.reads_drawings and tree.get(index).isDrawing())) return self.relabel(index);
         const node = tree.get(index).node;
         try self.readLevel(index);
         // What one of its reports did gave its node another box, whose level is
@@ -1668,10 +1735,12 @@ const Pass = struct {
         builder.begin(index);
         builder.offered = if (can_reuse) &offered else null;
         if (box.node_kind == .element) {
-            if (style.content_visibility_hidden and !tree.lays_out_skipped) {
+            if (tree.skips(style)) {
                 // No children.
             } else if (style.base_select) {
                 try builder.selectChildren(index, node, style);
+            } else if (box.isDrawing()) {
+                try builder.foreignIn(index, node, style);
             } else {
                 try builder.childrenOf(index, node, style);
             }

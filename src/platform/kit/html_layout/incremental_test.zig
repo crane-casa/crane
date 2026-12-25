@@ -2720,7 +2720,8 @@ const Fuzz = struct {
     /// whose items have factors, bases, orders and alignments; 27: and the least or
     /// the largest size of some is what is in them, and the height of some a part of
     /// another's; 28: and positioned boxes are aligned in their containing blocks, in
-    /// grids too).
+    /// grids too; 29: and a fifth of the elements are svg elements, in which half of the
+    /// others are foreignObjects, which the drawing makes larger, turns and moves).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -2775,6 +2776,7 @@ const Fuzz = struct {
     /// What a new element is called.
     fn newName(self: *Fuzz) []const u8 {
         if (!self.skipsContents()) return "div";
+        if (self.version >= 29 and self.rand.uintLessThan(u8, 5) == 0) return "svg";
         if (self.version >= 22 and self.rand.uintLessThan(u8, 5) == 0) return "wbr";
         if (self.version >= 19 and self.rand.uintLessThan(u8, 5) == 0) return "select";
         if (self.version >= 15 and self.rand.uintLessThan(u8, 3) == 0) return if (self.rand.uintLessThan(u8, 3) == 0) "input" else "button";
@@ -3061,11 +3063,27 @@ const Fuzz = struct {
     /// What a new element of that name has besides a style.
     fn dress(self: *Fuzz, id: u64) !void {
         self.decide(id);
+        if (self.version >= 29) {
+            const n = self.f.tree.at(id);
+            if (std.mem.eql(u8, n.name, "svg")) n.namespace = .svg else if (self.rand.boolean()) self.draw(id);
+        }
         if (std.mem.eql(u8, self.f.tree.at(id).name, "select") and self.rand.uintLessThan(u8, 3) == 0) return self.f.tree.setAttribute(id, "size", "2");
         if (self.version < 15 or !std.mem.eql(u8, self.f.tree.at(id).name, "input")) return;
         if (self.rand.boolean()) return;
         self.f.tree.at(id).text = self.word();
         try self.f.tree.setAttribute(id, "type", "button");
+    }
+
+    /// How large foreignObject `id` is, and where, in a drawing.
+    fn draw(self: *Fuzz, id: u64) void {
+        const r = self.rand;
+        const own = self.moves().own;
+        self.f.tree.at(id).foreign = .{
+            .width = @floatFromInt(r.uintLessThan(u32, 200)),
+            .height = @floatFromInt(r.uintLessThan(u32, 120)),
+            .in_percent = r.uintLessThan(u8, 4) == 0,
+            .matrix = .{ .a = own[0], .b = own[1], .c = own[4], .d = own[5], .e = own[12], .f = own[13] },
+        };
     }
 
     /// Whether the container that `id` is in decides how wide it is.
@@ -3216,6 +3234,13 @@ const Fuzz = struct {
             f.note("transform {d}; ", .{element});
             _ = f.layout.invalidate(TestTree.document, .{ .id = element }, .transform, .none);
             return;
+        }
+        if (self.version >= 29 and self.elements.items.len != 0 and r.uintLessThan(u8, 4) == 0) {
+            // An attribute of a foreignObject, which has no box to report it of.
+            const element = self.elements.items[r.uintLessThan(usize, self.elements.items.len)];
+            if (f.tree.at(element).foreign == null) return;
+            self.draw(element);
+            return f.mutated(element, .attribute);
         }
         switch (r.uintLessThan(u8, if (self.version >= 2) 7 else 6)) {
             // A pseudo-element's content or style: its element's style
@@ -3467,6 +3492,7 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
     defer f.deinit();
     f.marks = model.marks;
     f.tells_options = version >= 26;
+    f.tree.draws = version >= 29;
     defer if (model.held_back) |count| {
         count.* += f.held_back;
     };
@@ -4159,6 +4185,17 @@ test "fuzz (version 27): the same, with sizes that are held by what is in the bo
 test "fuzz (version 28): positioned boxes that are aligned between their insets or where they were met, in blocks, on lines, in flex and in grid containers: every one is where the whole layout has it (GitHub #1325)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1325);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 28, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
+}
+
+test "fuzz rounds that once differed (version 29): a list in a drawing that changed twice between two layouts was told of no more; a box came to a drawing that had been elsewhere; a foreignObject's box is another one by its style; an svg element skipped what is in it; a foreignObject inherits from an element that has no box; an svg element, or what had a box and has none in a drawing, went into one out of a size container (GitHub #1117)" {
+    for ([_]u64{ 0x89b1c875884e4a0a, 0x7bc19054598930f7, 0x415fd371c4cb0303, 0x580209b9ec86fa51, 0x3ff6a7759df791c9, 0xe614a619116c0191 }) |seed| try fuzzRoundWith(seed, 29, .{ .marks = true, .changes = 40 });
+    for ([_]u64{ 0x750dcd7b35cbd4bf, 0x4a6921cf33b01fed, 0x247b48296835577b }) |seed| try fuzzRoundWith(seed, 29, .{ .marks = true });
+    try fuzzRoundWith(0x677879f870337a92, 29, .{ .changes = 40 });
+}
+
+test "fuzz (version 29): drawings whose foreignObjects come and go, grow, turn and move with anything in them: each box is where the whole layout has it, and is hit there (GitHub #1117)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1117);
+    for (0..90) |n| try fuzzRoundWith(prng.random().int(u64), 29, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
 }
 
 test "fuzz (version 26), of few changes: what a container keeps of its items is old once something in one of them is another one (GitHub #512)" {
