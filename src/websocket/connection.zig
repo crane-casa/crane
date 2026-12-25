@@ -395,6 +395,9 @@ pub const WebSocketConnection = struct {
         /// the handshake cross-site for its cookies (Fetch "determine the
         /// same-site mode" step 4).
         client_has_cross_site_ancestor: bool = false,
+        /// The site at the top of the client's, whose partition the
+        /// handshake's cookies are of (borrowed for the call).
+        client_top_level_site: ?[]const u8 = null,
     };
 
     /// Establish the WebSocket connection, waiting for it. For callers with
@@ -422,6 +425,7 @@ pub const WebSocketConnection = struct {
             .cookie_jar = options.cookie_jar,
             .network = options.network,
             .client_has_cross_site_ancestor = options.client_has_cross_site_ancestor,
+            .client_top_level_site = options.client_top_level_site,
         });
         self.backend = backend;
         self.network = options.network;

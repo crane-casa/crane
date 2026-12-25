@@ -37,14 +37,19 @@ pub fn importRaw(allocator: std.mem.Allocator, algorithm: keys.Algorithm, materi
     return result;
 }
 
-pub fn generate(allocator: std.mem.Allocator, io: std.Io, algorithm: keys.Algorithm, extractable: bool, usages: keys.Usages) !keys.Slots {
-    // AES/HMAC Generate Key step 1.
+/// AES/HMAC Generate Key steps 1-2: how many bits the new key has.
+pub fn checkGenerate(algorithm: keys.Algorithm, usages: keys.Usages) !u32 {
     if (algorithm.id == .hkdf or algorithm.id == .pbkdf2) return error.NotSupportedError;
     try checkUsages(algorithm, usages);
     // HMAC generate step 2 differs from Get Key Length's zero-length error.
     if (algorithm.id == .hmac and algorithm.length == 0) return error.OperationError;
     const bits = (try getKeyLength(algorithm)) orelse return error.NotSupportedError;
     try available(algorithm.id, bits);
+    return bits;
+}
+
+pub fn generate(allocator: std.mem.Allocator, io: std.Io, algorithm: keys.Algorithm, extractable: bool, usages: keys.Usages) !keys.Slots {
+    const bits = try checkGenerate(algorithm, usages);
     const material = try allocator.alloc(u8, (@as(usize, bits) + 7) / 8);
     defer {
         std.crypto.secureZero(u8, material);

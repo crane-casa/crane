@@ -27,7 +27,7 @@ test "queryItems returns the named cookie" {
 
     try seed(&jar, "cookie-name", "cookie-value");
 
-    var items = try cookiestore.queryItems(allocator, &jar, url, "cookie-name", .strict_or_less);
+    var items = try cookiestore.queryItems(allocator, &jar, url, "cookie-name", .strict_or_less, null);
     defer cookiestore.freeItems(allocator, &items);
 
     try std.testing.expectEqual(@as(usize, 1), items.items.len);
@@ -43,7 +43,7 @@ test "queryItems returns nothing for a name that was never set" {
 
     try seed(&jar, "cookie-name", "cookie-value");
 
-    var items = try cookiestore.queryItems(allocator, &jar, url, "absent", .strict_or_less);
+    var items = try cookiestore.queryItems(allocator, &jar, url, "absent", .strict_or_less, null);
     defer cookiestore.freeItems(allocator, &items);
 
     try std.testing.expectEqual(@as(usize, 0), items.items.len);
@@ -58,7 +58,7 @@ test "queryItems with a null name returns every cookie" {
     try seed(&jar, "one", "1");
     try seed(&jar, "two", "2");
 
-    var items = try cookiestore.queryItems(allocator, &jar, url, null, .strict_or_less);
+    var items = try cookiestore.queryItems(allocator, &jar, url, null, .strict_or_less, null);
     defer cookiestore.freeItems(allocator, &items);
 
     try std.testing.expectEqual(@as(usize, 2), items.items.len);
@@ -70,7 +70,7 @@ test "queryItems on an empty jar returns an empty list" {
     var jar = cookiestore.CookieJar.init(allocator);
     defer jar.deinit();
 
-    var items = try cookiestore.queryItems(allocator, &jar, url, null, .strict_or_less);
+    var items = try cookiestore.queryItems(allocator, &jar, url, null, .strict_or_less, null);
     defer cookiestore.freeItems(allocator, &items);
 
     try std.testing.expectEqual(@as(usize, 0), items.items.len);
@@ -85,7 +85,7 @@ test "queryCookies empty name never matches a named cookie" {
     defer jar.deinit();
     try seed(&jar, "named", "value");
 
-    var items = try cookiestore.queryCookies(allocator, &jar, "example.com", "/", "", .strict_or_less);
+    var items = try cookiestore.queryCookies(allocator, &jar, "example.com", "/", "", .strict_or_less, null);
     defer {
         for (items.items) |*item| item.deinit();
         items.deinit(allocator);
@@ -100,7 +100,7 @@ test "queryCookies empty and null name filters remain distinct" {
     try seed(&jar, "named", "value");
     try seed(&jar, "", "nameless");
 
-    var named = try cookiestore.queryCookies(allocator, &jar, "example.com", "/", "", .strict_or_less);
+    var named = try cookiestore.queryCookies(allocator, &jar, "example.com", "/", "", .strict_or_less, null);
     defer {
         for (named.items) |*item| item.deinit();
         named.deinit(allocator);
@@ -109,7 +109,7 @@ test "queryCookies empty and null name filters remain distinct" {
     try std.testing.expectEqualStrings("", named.items[0].name);
     try std.testing.expectEqualStrings("nameless", named.items[0].value);
 
-    var all = try cookiestore.queryCookies(allocator, &jar, "example.com", "/", null, .strict_or_less);
+    var all = try cookiestore.queryCookies(allocator, &jar, "example.com", "/", null, .strict_or_less, null);
     defer {
         for (all.items) |*item| item.deinit();
         all.deinit(allocator);
@@ -126,12 +126,12 @@ test "queryItems answers for the URL's host and path, and never with an HttpOnly
     _ = try cookiestore.parseAndStoreCookie(allocator, &jar, "hidden=1; Path=/; HttpOnly", "/", http);
     _ = try cookiestore.parseAndStoreCookie(allocator, &jar, "elsewhere=1; Path=/other", "/", http);
 
-    var items = try cookiestore.queryItems(allocator, &jar, url, null, .strict_or_less);
+    var items = try cookiestore.queryItems(allocator, &jar, url, null, .strict_or_less, null);
     defer cookiestore.freeItems(allocator, &items);
     try std.testing.expectEqual(@as(usize, 1), items.items.len);
     try std.testing.expectEqualStrings("visible", items.items[0].name);
 
-    var other_host = try cookiestore.queryItems(allocator, &jar, "https://other.test/", null, .strict_or_less);
+    var other_host = try cookiestore.queryItems(allocator, &jar, "https://other.test/", null, .strict_or_less, null);
     defer cookiestore.freeItems(allocator, &other_host);
     try std.testing.expectEqual(@as(usize, 0), other_host.items.len);
 }

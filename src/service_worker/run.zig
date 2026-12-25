@@ -141,7 +141,10 @@ fn fetchForUpdate(manager: *Manager, plan: *const registry_mod.FetchPlan) regist
     defer manager.allocator.free(own_origin);
     const partition = partitionKeyOf(manager.allocator, plan.storage_key, own_origin) catch return .{ .failure = .network };
     defer if (partition) |p| manager.allocator.free(p);
-    var fetcher: Fetcher = .{ .client = client, .manager = manager, .fallback_origin = own_origin, .referrer = plan.referrer, .partition_key = partition };
+    // Whether a frame of another site is around the registration's clients,
+    // its storage key says as well, for a job with no client too.
+    const cross_site = if (html_core.web_storage.StorageKey.parse(plan.storage_key)) |key| key.has_cross_site_ancestor else false;
+    var fetcher: Fetcher = .{ .client = client, .manager = manager, .fallback_origin = own_origin, .referrer = plan.referrer, .partition_key = partition, .has_cross_site_ancestor = cross_site };
     return update_fetch.run(manager.allocator, plan, fetcher.interface());
 }
 
@@ -175,6 +178,7 @@ const Fetcher = struct {
     referrer: ?[]const u8 = null,
     /// The requests' network partition key (`partitionKeyOf`; BORROWED).
     partition_key: ?[]const u8 = null,
+    has_cross_site_ancestor: bool = false,
 
     fn interface(self: *Fetcher) update_fetch.Fetcher {
         return .{ .ctx = self, .fetch = fetchOne, .wrap_policy = wrapPolicy };
@@ -189,7 +193,7 @@ const Fetcher = struct {
             .origin = if (client) |c| c.origin orelse self.fallback_origin else self.fallback_origin,
             .policy_container = if (client) |c| if (c.policy_container) |*p| p else null else null,
             .cookie_jar = if (client) |c| c.cookie_jar else null,
-            .client_has_cross_site_ancestor = if (client) |c| c.has_cross_site_ancestor else false,
+            .client_has_cross_site_ancestor = self.has_cross_site_ancestor,
             .network = if (client) |c| c.network else self.networkOfManager(),
             .blob_url_store = if (client) |c| c.blob_url_store else null,
             .network_partition_key = self.partition_key,
