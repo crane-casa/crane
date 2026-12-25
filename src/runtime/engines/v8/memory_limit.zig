@@ -71,8 +71,11 @@ const ffi = @import("ffi.zig");
 const cage_budget = @import("cage_budget.zig");
 const protocol_agents = @import("protocol_agents.zig");
 const builtin = @import("builtin");
+const invariant = @import("invariant");
 
 const log = std.log.scoped(.memory_limit);
+/// Whether this build has the check of the callback's thread.
+const checked = builtin.mode == .debug;
 
 /// How much each call of the callback raises the limit: Node's
 /// kExtraHeapAllowance (src/node_worker.cc Worker::NearHeapLimit: "Give the
@@ -143,6 +146,9 @@ pub const State = struct {
     /// The callbacks' data (the agent's record), which taking the epilogue
     /// off names again.
     data: ?*anyopaque = null,
+    /// A checking build: the agent's thread, the only one that may call back
+    /// (`Callback.call`).
+    thread: if (checked) std.Thread.Id else void = if (checked) 0 else {},
 
     pub inline fn isExceeded(self: *const State) bool {
         return self.exceeded.load(.monotonic);
@@ -224,6 +230,7 @@ pub fn install(isolate: *ffi.Isolate, state: *State, data: *anyopaque, comptime 
     state.young_charge = grant.young;
     state.cap = grant.cap;
     state.data = data;
+    if (checked) state.thread = std.Thread.getCurrentId();
     var heap_size_limit: usize = 0;
     var used: usize = 0;
     ffi.v8_Isolate_HeapSizeLimit(isolate, &heap_size_limit, &used);
@@ -378,6 +385,11 @@ pub fn Callback(comptime agentOf: fn (*anyopaque) Agent) type {
         pub fn call(data: ?*anyopaque, current_heap_limit: usize, initial_heap_limit: usize) callconv(.c) usize {
             const agent = agentOf(data.?);
             const state = agent.state;
+            // V8 has made a handle scope of the agent's by now, and noted that its
+            // host runs: on any other thread the agent's own scopes are broken by it.
+            // V8's compile threads came here (GitHub #1231) until V8 was told to make
+            // no code there: snapshot_loader.zig, `--no-maglev-build-code-on-background`.
+            if (checked) invariant.assert(state.thread == std.Thread.getCurrentId(), @src());
             // [cage budget] Below its own limit, the agent asks the budget
             // first; granted, it goes on with the higher ceiling - and with
             // the room for what it is asking for, which may be more than twice
