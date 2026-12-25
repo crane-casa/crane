@@ -268,7 +268,7 @@ jsengines/v8/16.0.141.32-1/
 │   ├── libv8_libplatform_fat.a   # Regular archive of v8_libplatform
 │   ├── libv8_libbase_fat.a       # Regular archive of v8_libbase
 │   ├── libc++_chromium.a         # Chromium hardened libc++ (& libc++abi, but for a Mac)
-│   └── librust_v8.a              # Temporal Rust + std objects
+│   └── librust_v8.a              # Temporal Rust + std objects; on an arm64 Mac clang's routines for Arm's streaming mode too
 ├── libcxx/
 │   ├── config/                   # __config_site, __assertion_handler
 │   ├── include/                  # Chromium libc++ headers

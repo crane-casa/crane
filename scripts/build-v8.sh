@@ -1121,6 +1121,13 @@ step_verify() {
 # file kept, reads Chrome's recipe from it - the rlibs, Rust's allocator shims, the -framework / -l
 # system libraries - repacks the rlibs' objects into ONE archive (librust_v8.a: objects only, no
 # rmeta members) and writes system-libs.txt; Crane's link adds both. d8 also runs V8's own smoke test.
+#
+# THE COMPILER'S RUNTIME. What clang calls where there is no instruction for it is in clang's own runtime library, compiler-rt, which
+# d8's link names too. Zig's link adds Zig's, and that has all that V8's code calls but for one thing, on an arm64 Mac: V8 writes
+# Uint8Array.prototype.toHex in the processor's streaming mode there, from 192 bytes (src/objects/simd.cc, Uint8ArrayToHexFastWithSME2),
+# and the routines that such a function calls are in neither Zig's library nor macOS 27's. So clang's own come along in librust_v8.a.
+runtime_members() { if [ "$HOST_OS/$TARGET_CPU" = mac/arm64 ]; then echo arm_apple_sme_abi.s.o; fi; }
+
 step_rust() {
   check_stop rust
   cd "$V8"
@@ -1163,7 +1170,7 @@ PYIN
   log "d8's other inputs (V8's and d8's own objects): $(grep -c '^other ' "$OUT/d8-link-inputs.txt" || true)"
   if [ "$V8_LINK" = static ]; then
   # One archive of the rlibs' and shims' objects (an rlib is an ar archive: its objects plus lib.rmeta).
-  local w="$OUT/rust-objs" n=0 f
+  local w="$OUT/rust-objs" n=0 f m
   rm -rf "$w"; mkdir -p "$w"
   while read -r kind f; do
     case "$kind" in
@@ -1175,7 +1182,7 @@ PYIN
             if [ "$(head -c 7 "$f")" = '!<thin>' ]; then
               # A thin archive names its members by path, relative to the archive's directory.
               # With --thinlto the C++ ones (the error handler of Rust's allocator) are LLVM code: compiled again.
-              local m d; d=$(dirname "$f")
+              local d; d=$(dirname "$f")
               "$LLVM/bin/llvm-ar" t "$f" | while IFS= read -r m; do
                 case "$m" in /*) ;; *) m="$d/$m" ;; esac
                 if [ "$(object_kind "$m")" = llvm ]; then
@@ -1189,6 +1196,15 @@ PYIN
     esac
   done < "$OUT/d8-link-inputs.txt"
   find "$w" -type f ! -name '*.o' -delete
+  if [ -n "$(runtime_members)" ]; then
+    f=$(sed -n 's/^other \(.*libclang_rt\.[a-z0-9_]*\.a\)$/\1/p' "$OUT/d8-link-inputs.txt")
+    [ -n "$f" ] || die "d8's link names no runtime library of clang's"
+    mkdir "$w/runtime"; ( cd "$OUT" && lipo -thin "$TARGET_CPU" "$f" -output "$V8/$w/runtime.a" ) || die "no $TARGET_CPU in $f"
+    # shellcheck disable=SC2046
+    ( cd "$w/runtime" && "$LLVM/bin/llvm-ar" x ../runtime.a $(runtime_members) ) || die "$f has no $(runtime_members)"
+    rm "$w/runtime.a"
+    for m in $(runtime_members); do [ -s "$w/runtime/$m" ] || die "$f has no $m"; echo "runtime $f $m"; done >> "$OUT/d8-link-inputs.txt"
+  fi
   while IFS= read -r f; do
     [ "$(object_kind "$f")" = machine ] || die "librust_v8.a: $(basename "$f") is no machine code, and Zig's linker reads no other"
   done < <(find "$w" -type f -name '*.o')
@@ -1505,7 +1521,8 @@ step_smoke() {
 # tests/release/notices_test.zig holds THIRD_PARTY_NOTICES.md to. What it lists, and how it knows:
 #  - what the link takes (license_linked): d8-link-inputs.txt, which step rust reads from d8's link (Chrome's
 #    recipe: V8's objects and Temporal's Rust with the standard library) - each obj/third_party/<dir> object,
-#    each Rust crate's rlib, the standard library's crates, Chromium's Rust allocator shim;
+#    each Rust crate's rlib, the standard library's crates, Chromium's Rust allocator shim, and what step rust
+#    took of the compiler's runtime;
 #  - what GN puts in the archives' targets - v8_monolith, v8_libbase, v8_libplatform, Chromium's libc++ and
 #    libc++abi - besides (license_graph): the directory of each third_party label they depend on, header-only
 #    ones included, and of each third_party file they list among their sources or inputs;
@@ -1556,9 +1573,11 @@ license_graph() {
 # One "<component> linked" line per component the link inputs $@ name (d8-link-inputs.txt, which step rust
 # reads from d8's link, Chrome's recipe: V8's objects - the monolith's content - and Temporal's Rust with the
 # standard library, which librust_v8.a repacks): each obj/third_party/<dir> object or archive, each Rust crate's
-# rlib, the standard library's crates (lib<crate>_<crate>.rlib in the toolchain's sysroot), the allocator shim.
+# rlib, the standard library's crates (lib<crate>_<crate>.rlib in the toolchain's sysroot), the allocator shim, and
+# a member of the compiler's runtime ("THE COMPILER'S RUNTIME").
 license_linked() {
   awk '
+    $1 == "runtime" { print "llvm/compiler-rt linked"; next }
     $1 == "other" && $2 ~ /^obj\/third_party\// { split($2, p, "/"); print (p[3] == "v8" ? "third_party/v8/" p[4] : "third_party/" p[3]) " linked"; next }
     ($1 == "rlib" || $1 == "rustobj") && $2 ~ /\/obj\/third_party\/rust\// { s = $2; sub(/.*\/obj\/third_party\/rust\//, "", s); split(s, p, "/"); print "third_party/rust/" p[1] "/" p[2] " linked"; next }
     ($1 == "rlib" || $1 == "rustobj") && $2 ~ /\/obj\/build\/rust\/allocator\// { print "build/rust/allocator linked"; next }
@@ -1602,6 +1621,10 @@ license_record() {
     .)
       name=V8; version="$V8_TAG $(git rev-parse HEAD)"; license="BSD-3-Clause"
       files="LICENSE LICENSE.v8 LICENSE.strongtalk LICENSE.fdlibm" ;;
+    llvm/compiler-rt)
+      # It comes with clang, which brings no text of it: the LLVM project's, from another of its libraries here.
+      name=compiler-rt; version=$(cat third_party/llvm-build/Release+Asserts/cr_build_revision); license="Apache-2.0 WITH LLVM-exception"
+      files="third_party/llvm-libc/src/LICENSE.TXT" ;;
     rust-std/*)
       # A crate of the Rust standard library the toolchain builds (//build/rust/std): its library/Cargo.lock
       # entry, its vendored source (a registry crate) or its in-tree one, its Cargo.toml's license.
