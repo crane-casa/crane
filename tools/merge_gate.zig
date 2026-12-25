@@ -9953,7 +9953,12 @@ test "fixture, lane norepl1's release smoke on a pool Mac: the release crane bui
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const ar = arena.allocator();
-    const log = parseRemoteLog(fixture_smoke).?;
+    // As it was recorded, it is refused for one thing: its build had no step yet that starts the crane as its users do (GitHub #1394).
+    const recorded = try nativeItems(ar, "smoke.log", parseRemoteLog(fixture_smoke).?);
+    try testing.expect(mem.indexOf(u8, recorded[0].shape.?, "no `crane-smoke` beside `crane-release`") != null);
+    const with_step = try mem.replaceOwned(u8, ar, fixture_smoke, "crane-release -j2", "crane-release crane-smoke -j2");
+    const passed = try mem.replaceOwned(u8, ar, with_step, "Build Summary: 160/160", "crane-smoke: PASS: crane 0.2.0-dev (69ece51fd)\nBuild Summary: 160/160");
+    const log = parseRemoteLog(passed).?;
     try testing.expectEqual(Os.macos, log.os.?);
     const items = try nativeItems(ar, "smoke.log", log);
     try testing.expectEqual(@as(usize, 1), items.len);
