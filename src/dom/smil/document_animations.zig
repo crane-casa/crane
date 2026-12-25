@@ -1272,6 +1272,11 @@ fn addSharedTime(state: *AnimationState, document: *runtime.Instance, which: par
 /// `copy` was made of `element` for the tree of a `use` element
 /// (dom.svg_use_shadow): an instance of the animation, if it is one, that plays
 /// in that tree.
+///
+/// DEPARTURE (docs/deviations.md): SVG 2 5.5.4 has the user agent "generate an
+/// element instance" of an animation that is not in what the `use` element shows
+/// and targets an element of it. There is none here, as in Chrome 159 and
+/// Firefox 162: the original moves and its picture does not.
 pub fn instanceMade(copy: *runtime.Instance, element: *runtime.Instance) void {
     const original = stateOf(element) orelse return;
     const state = stateOf(copy) orelse return;
