@@ -121,6 +121,14 @@ pub fn shapeOf(element: *runtime.Instance, allocator: std.mem.Allocator) std.mem
     return .{ .drawing = (try dom.svg_geometry.Drawing.beginAlone(allocator, svg, &drawing_host)) orelse return null, .node = node };
 }
 
+/// The elements of `svg`, an svg element, of which some or all is within `rect` (SVG 2 5.13.2; dom.svg_geometry `elementsIn`), into `out`, a list of
+/// `allocator`'s. None of a drawing that is not rendered.
+pub fn elementsWithin(svg: *runtime.Instance, rect: dom.svg_geometry.Rect, part: dom.svg_geometry.Drawing.Part, allocator: std.mem.Allocator, out: *std.ArrayList(*dom.NodeBase)) std.mem.Allocator.Error!void {
+    const inside = (try drawingOf(svg, allocator)) orelse return;
+    defer inside.deinit();
+    try inside.drawing.elementsIn(allocator, inside.node, rect, part, out);
+}
+
 /// The letters of an element of a drawing's text, for as long as the read of the drawing goes on.
 pub const InText = struct {
     inside: Inside,

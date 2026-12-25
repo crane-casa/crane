@@ -540,6 +540,7 @@ pub const canvas_2d = @import("canvas_2d.zig");
 /// path, a Path2D's) and the 2D transformation matrix.
 pub const canvas_path = @import("canvas_path.zig");
 pub const path_length = @import("path_length.zig");
+pub const path_overlap = @import("path_overlap.zig");
 /// HTML 4.12.5.5: a bitmap serialized as a file, and its data: URL.
 pub const bitmap_serialization = @import("bitmap_serialization.zig");
 

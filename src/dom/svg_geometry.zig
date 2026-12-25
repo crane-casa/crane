@@ -34,6 +34,7 @@ const image_sources = @import("image_sources.zig");
 const instance_bridge = @import("instance_bridge.zig");
 const layout_source = @import("layout_source.zig");
 const path_length = @import("path_length.zig");
+const path_overlap = @import("path_overlap.zig");
 const platform = @import("platform");
 const style_engine = @import("style/engine.zig");
 const svg_fragments = @import("svg_fragments.zig");
@@ -83,8 +84,20 @@ pub const Box = struct {
     right: f64,
     bottom: f64,
 
+    const everywhere: Box = .{ .left = -std.math.inf(f64), .top = -std.math.inf(f64), .right = std.math.inf(f64), .bottom = std.math.inf(f64) };
+
     fn ofRect(r: Rect) Box {
         return .{ .left = r.x, .top = r.y, .right = r.x + r.width, .bottom = r.y + r.height };
+    }
+
+    /// The box of a rectangle that a page made: one of a negative size has its corner at the other end, and one of no size is a point, as small as
+    /// can be.
+    fn between(r: Rect) Box {
+        const least = 1e-4;
+        var out: Box = .{ .left = @min(r.x, r.x + r.width), .top = @min(r.y, r.y + r.height), .right = @max(r.x, r.x + r.width), .bottom = @max(r.y, r.y + r.height) };
+        if (out.right - out.left < least) out.right = out.left + least;
+        if (out.bottom - out.top < least) out.bottom = out.top + least;
+        return out;
     }
 
     fn rect(self: Box) Rect {
@@ -280,6 +293,19 @@ const Kind = enum {
         };
     }
 };
+
+/// What `node` is for "find the non-container graphics elements" (SVG 2 5.13.2): one that holds others, one that is drawn by itself - a `use`
+/// element too, which is in the lists of what a rectangle has - or neither.
+pub fn roleOf(node: *const NodeBase) enum { container, graphics, other } {
+    if (node.node_type != NodeBase.ELEMENT_NODE) return .other;
+    const name = element_data.ofElement(node).name;
+    if (name.namespace != .svg) return .other;
+    return switch (Kind.names.get(name.local_name) orelse return .other) {
+        .container, .@"switch", .svg => .container,
+        .use, .circle, .ellipse, .line, .path, .polygon, .polyline, .rect, .foreign_object, .image, .text => .graphics,
+        .none, .symbol, .span => .other,
+    };
+}
 
 /// The outermost svg element of the drawing that `element` is in: itself for one. Null for an element that is in none.
 pub fn outermostOf(element: *NodeBase) ?*NodeBase {
@@ -874,9 +900,142 @@ pub const Drawing = struct {
         return out;
     }
 
-    fn found(allocator: Allocator, element: *NodeBase, first: usize, out: *std.ArrayList(*NodeBase)) Error!void {
+    /// The elements of `svg`, the drawing's outermost one or one in it, of which some or all is within `rect`: the shapes, pictures and texts, in
+    /// the order of the tree, and for what a `use` element shows that element (SVG 2 5.13.2, "find the intersecting or enclosed descendants").
+    /// Appended to `out`, a list of `allocator`'s.
+    ///
+    /// The rectangle is one of the coordinates that `svg` itself is in, before its viewBox: pixels of the outermost one's content box. SVG 1.1 says so
+    /// ("the values are in the initial coordinate system for the current svg element", 5.11.2), and Chrome and Safari have it so; SVG 2 says
+    /// "the current svg element's coordinate system". Firefox has none of the four methods.
+    ///
+    /// "Let region be the shape in child's coordinate system that is sensitive to hit detection, taking into account the rules for
+    /// interpreting child's pointer-events value." It is the shape itself, not the box around it: an outline that has no fill has nothing within a
+    /// rectangle inside of it (as in Chrome 159; Safari takes the boxes). A side that both have is nothing that both have (Chrome counts it). Of
+    /// what a clip path leaves it is the box, and a dashed line has no gaps here.
+    pub fn elementsIn(self: *Drawing, allocator: Allocator, svg: *NodeBase, rect: Rect, part: Part, out: *std.ArrayList(*NodeBase)) Error!void {
+        if (svg != self.svg and try self.placedOf(svg) == null) return;
+        const first = out.items.len;
+        const within = Box.between(rect);
+        const from = try self.own(svg, .svg);
+        var levels: std.ArrayList(Level) = .empty;
+        defer levels.deinit(self.allocator);
+        try levels.append(self.allocator, .{ .node = svg, .kind = .svg, .matrix = from, .seen = (try self.clippedBox(svg, .svg, from, .everywhere)) orelse return });
+        while (levels.items.len > 0) {
+            const top = &levels.items[levels.items.len - 1];
+            const child = (try self.nextDrawn(top, .first_last)) orelse {
+                _ = levels.pop();
+                continue;
+            };
+            const kind = self.kindOf(child);
+            const matrix = top.matrix.multiply(try self.own(child, kind));
+            const seen = (try self.clippedBox(child, kind, matrix, top.seen)) orelse continue;
+            if (kind.hasChildren()) {
+                try levels.append(self.allocator, .{ .node = child, .kind = kind, .matrix = matrix, .seen = seen });
+                continue;
+            }
+            if (!try self.isWithin(child, kind, matrix, within, seen, part)) continue;
+            const element = shownAs(child) orelse continue;
+            // (What a use element shows comes in one go.)
+            if (out.items.len == first or out.items[out.items.len - 1] != element) try out.append(allocator, element);
+        }
+    }
+
+    pub const Part = enum { some, all };
+
+    /// Whether some or all of where `node` takes a pointer is in `rect`; both are in the coordinates that `matrix` takes its own to, and `seen` is the
+    /// box of what is to be seen of it.
+    fn isWithin(self: *Drawing, node: *NodeBase, kind: Kind, matrix: Matrix, rect: Box, seen: Box, part: Part) Error!bool {
+        // What is left of the rectangle for it to be in. (Of what is left out nothing is outside of the rectangle either.)
+        const left = rect.within(seen) orelse return false;
+        const back = matrix.invert() orelse return false;
+        var corners: path_overlap.Quad = .{ .{ .x = left.left, .y = left.top }, .{ .x = left.right, .y = left.top }, .{ .x = left.right, .y = left.bottom }, .{ .x = left.left, .y = left.bottom } };
+        for (&corners) |*corner| corner.* = back.apply(corner.*);
+        if (kind == .text) return self.isTextWithin(node, matrix, rect, seen, corners, part);
+
+        const held = (try self.styleOf(node)) orelse return false;
+        defer held.release();
+        const style = held.style;
+        var asked: Asked = .{ .fill = .any, .stroke = .no };
+        const is_box = style.keyword(.pointer_events) == .bounding_box;
+        if (!is_box) asked = Asked.of(style, .pointer) orelse return false;
+        const is_filled = is_box or kind == .image or kind == .foreign_object or
+            kind != .line and (asked.fill == .any or asked.fill == .painted and self.paints(node, style.get(.fill)));
+        const stroke = if (is_box or kind == .image or kind == .foreign_object or asked.stroke == .no or asked.stroke == .painted and !self.paints(node, style.get(.stroke)))
+            null
+        else
+            try self.lineOf(node, style);
+
+        var room: Path = .{};
+        defer room.deinit(self.allocator);
+        const commands = (try self.commandsOf(node, kind, style, &room)) orelse return false;
+        switch (part) {
+            .all => {
+                var box: Bounds = .{};
+                if (stroke) |line| try self.strokeBounds(&box, node, style, commands, line, matrix);
+                if (is_filled) {
+                    var drawn: Path = .{};
+                    defer drawn.deinit(self.allocator);
+                    try drawn.appendTransformed(self.allocator, commands, matrix);
+                    box.path(drawn.commands.items);
+                }
+                return isBoxWithin((box.box orelse return false).within(seen) orelse return false, rect);
+            },
+            .some => {
+                const flattening = canvas_path.flatteningUnder(matrix);
+                const rule: canvas_path.FillRule = if (style.keyword(.fill_rule) == .evenodd) .evenodd else .nonzero;
+                if (is_filled and try path_overlap.fillIsIn(self.allocator, commands, rule, corners, flattening)) return true;
+                const line = stroke orelse return false;
+                if (style.keyword(.vector_effect) != .non_scaling_stroke) return path_overlap.strokeIsIn(self.allocator, commands, line.width, corners, flattening);
+                // As wide on the page as it says: it is looked at there.
+                const on_page = try self.matrixOf(node, .page);
+                for (&corners) |*corner| corner.* = on_page.apply(corner.*);
+                var drawn: Path = .{};
+                defer drawn.deinit(self.allocator);
+                try drawn.appendTransformed(self.allocator, commands, on_page);
+                return path_overlap.strokeIsIn(self.allocator, drawn.commands.items, line.width, corners, .{});
+            },
+        }
+    }
+
+    /// `isWithin` of a text: of its letters' cells, those that take a pointer.
+    fn isTextWithin(self: *Drawing, node: *NodeBase, matrix: Matrix, rect: Box, seen: Box, corners: path_overlap.Quad, part: Part) Error!bool {
+        const text = try self.textOf(node);
+        var run: ?*const svg_text.Text.Run = null;
+        var takes_it = false;
+        var box: Bounds = .{};
+        for (text.letters, 0..) |letter, i| {
+            if (letter.hidden) continue;
+            if (run != text.runOf(i)) {
+                run = text.runOf(i);
+                takes_it = try self.letterTakes(run.?.element, .pointer);
+            }
+            if (!takes_it) continue;
+            const its = text.cornersOf(i, 0);
+            var cell: [4]canvas_path.Command = undefined;
+            // (Its corners are the upper two and the lower two, each from the left.)
+            for ([_]usize{ 0, 1, 3, 2 }, &cell, 0..) |corner, *command, at| {
+                const point: Point = .{ .x = its[corner][0], .y = its[corner][1] };
+                command.* = if (at == 0) .{ .move = point } else .{ .line = point };
+                box.point(matrix.apply(point));
+            }
+            if (part == .some and try path_overlap.fillIsIn(self.allocator, &cell, .nonzero, corners, .{})) return true;
+        }
+        return part == .all and isBoxWithin((box.box orelse return false).within(seen) orelse return false, rect);
+    }
+
+    fn isBoxWithin(box: Box, around: Box) bool {
+        return box.left >= around.left and box.top >= around.top and box.right <= around.right and box.bottom <= around.bottom;
+    }
+
+    /// The element of the document that shows `element`: itself, or for one that a `use` element shows that element.
+    fn shownAs(element: *NodeBase) ?*NodeBase {
         var node = element;
-        while (svg_use_shadow.useHostOfRoot(node.getRoot())) |use| node = instance_bridge.getNodeBase(use) orelse return;
+        while (svg_use_shadow.useHostOfRoot(node.getRoot())) |use| node = instance_bridge.getNodeBase(use) orelse return null;
+        return node;
+    }
+
+    fn found(allocator: Allocator, element: *NodeBase, first: usize, out: *std.ArrayList(*NodeBase)) Error!void {
+        const node = shownAs(element) orelse return;
         if (std.mem.indexOfScalar(*NodeBase, out.items[first..], node) == null) try out.append(allocator, node);
     }
 
@@ -895,6 +1054,8 @@ pub const Drawing = struct {
         /// It, or an element around it, does not show all of itself (`itemsOf`).
         clipped: bool = false,
         box: Bounds = .{},
+        /// What it and the elements around it leave to be seen, by its box (`elementsIn`).
+        seen: Box = .everywhere,
     };
 
     fn kindOf(self: *const Drawing, node: *const NodeBase) Kind {
