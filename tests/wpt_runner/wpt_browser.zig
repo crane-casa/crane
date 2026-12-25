@@ -65,6 +65,15 @@ const log = std.log.scoped(.wpt_browser);
 /// told so — see `originOfUrl`.
 const WPT_ORIGIN = "http://web-platform.test:8000";
 
+/// WPT's ports `http-local`, `http-public` and their https ones
+/// (tests/wpt/config.json), all of this machine, play the local network and
+/// the public web for Local Network Access: crane's
+/// --ip-address-space-overrides, which wptrunner passes to Chrome
+/// (tools/wptrunner/wptrunner/browsers/chrome.py) and sets in Firefox's
+/// profile (firefox.py `_get_address_space_override_prefs`) as WPT's RFC on
+/// address space overrides asks.
+const wpt_address_spaces = "127.0.0.1:8002=local,127.0.0.1:8003=public,127.0.0.1:8445=local,127.0.0.1:8446=public";
+
 /// The inner size of WPT's test window, CSS px (`sizeTestWindow`).
 const wpt_window_width = 800;
 const wpt_window_height = 600;
@@ -141,10 +150,13 @@ pub const WptBrowser = struct {
         // console's --enable-test-utils, as Gecko's WPT profile sets
         // dom.testing.testutils.enabled and Chromium's WPT runs pass
         // --js-flags=--expose-gc to the shipped Chrome.
+        // And which of WPT's servers play the local network and the public
+        // web (`wpt_address_spaces`).
         const browser_instance = try Browser.init(allocator, .{
             .ca_bundle_path = ca,
             .poison_freed_state = poison_freed_state,
             .enable_test_utils = true,
+            .address_space_overrides = wpt_address_spaces,
         });
         errdefer browser_instance.deinit();
         // The production configuration only: the Browser's general memory is
