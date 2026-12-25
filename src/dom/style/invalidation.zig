@@ -1600,7 +1600,7 @@ const AttributeChange = struct {
         "class",   "id",       "style",       "lang",        "dir",      "href",        "headingoffset",   "headingreset",   "link",  "vlink",   "alink",     "name",
         "content", "border",   "cellpadding", "cellspacing", "rules",    "frame",       "contenteditable", "exportparts",    "open",  "popover", "disabled",  "type",
         "checked", "selected", "value",       "required",    "readonly", "placeholder", "min",             "max",            "step",  "pattern", "minlength", "maxlength",
-        "low",     "high",     "optimum",     "multiple",    "size",     "form",        "novalidate",      "formnovalidate", "label", "list",
+        "low",     "high",     "bordercolor", "multiple",    "size",     "form",        "novalidate",      "formnovalidate", "label", "list",    "optimum",
     });
     /// The static names in no namespace that ASCII lowercase changes, SVG's: a sheet's names are in lower case.
     const mixed_case: NameSet = .of(mixed: {
@@ -1818,7 +1818,7 @@ fn readersOf(element: *runtime.Instance, local_name: []const u8, namespace: ?[]c
     // HTMLTableElement::ParseAttribute -> SetNeedsTableStyleRecalc and
     // AdditionalCellStyle). Crane has no cellpadding hint yet (GitHub #238):
     // the row stands for when it has.
-    if (is(tag, "table") and (is(local_name, "border") or is(local_name, "cellpadding") or is(local_name, "cellspacing") or is(local_name, "rules") or is(local_name, "frame"))) return .{ .subtree = true };
+    if (is(tag, "table") and (is(local_name, "border") or is(local_name, "cellpadding") or is(local_name, "cellspacing") or is(local_name, "rules") or is(local_name, "frame") or is(local_name, "bordercolor"))) return .{ .subtree = true };
     // Editing hosts' :read-write (Blink HTMLElement::ParseAttribute,
     // contenteditable -> PseudoStateChangedForThisAndDescendants).
     if (is(local_name, "contenteditable")) return .{ .pseudo = .{ .read_write = true }, .subtree = true };

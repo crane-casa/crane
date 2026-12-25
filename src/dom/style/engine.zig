@@ -8229,29 +8229,6 @@ fn isGeneratedPseudo(name: []const u8) bool {
     return std.mem.eql(u8, name, "before") or std.mem.eql(u8, name, "after") or std.mem.eql(u8, name, "marker");
 }
 
-/// The cellpadding attribute of the HTML table cell `cell`'s table: its
-/// row's parent when that is a table, else the row group's parent (HTML
-/// 4.9's table model: a cell's row is a tr child of the table or of a
-/// thead, tbody or tfoot child of it).
-fn tableCellpadding(cell: *NodeBase) ?[]const u8 {
-    const row = cell.parent_node orelse return null;
-    if (!isHtmlNamed(row, "tr")) return null;
-    var table = row.parent_node orelse return null;
-    if (isHtmlNamed(table, "thead") or isHtmlNamed(table, "tbody") or isHtmlNamed(table, "tfoot")) table = table.parent_node orelse return null;
-    if (!isHtmlNamed(table, "table")) return null;
-    const instance = table.registeredInstance() orelse return null;
-    const data = element_data.of(instance) orelse return null;
-    return data.findValue(null, "cellpadding");
-}
-
-fn isHtmlNamed(node: *NodeBase, local: []const u8) bool {
-    if (node.node_type != NodeBase.ELEMENT_NODE) return false;
-    const instance = node.registeredInstance() orelse return false;
-    const data = element_data.of(instance) orelse return false;
-    const ns = data.namespaceSlice() orelse return false;
-    return std.mem.eql(u8, ns, html_namespace) and std.mem.eql(u8, data.localName(), local);
-}
-
 /// The root of `element`'s tree (a document or a shadow root).
 fn rootOf(element: *runtime.Instance) ?*NodeBase {
     var root = instance_bridge.getNodeBase(element) orelse return null;
@@ -8920,9 +8897,9 @@ noinline fn appendHints(res: *Resolution, element: *runtime.Instance, node: *Nod
     if (kinds.font) try appendHint(res, try font_hints.fontHint(state, given.font), .{});
     if (kinds.dimension) {
         var attributes = given.dimension;
-        // 15.3.8: a td's or th's table's cellpadding (the table the cell's
-        // row is in: tr, then a row group or the table itself).
-        if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) attributes.set(.table_cellpadding, tableCellpadding(node));
+        // 15.3.8: a td's or th's table's cellpadding and border (the table the
+        // cell's row is in: tr, then a row group or the table itself).
+        if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) attributes.takeTableOf(node);
         try appendHint(res, try dimension_hints.dimensionHint(state, local, attributes), .{ .serial = own_scope });
     }
     // (Few items of a list have any, and few had.)

@@ -120,7 +120,9 @@ table[rules=cols i], table[rules=all i] {
  border-style: hidden;
  border-collapse: collapse;
 }
-table[border] { border-style: outset; } /* only if border is not equivalent to zero */
+/* "table[border] { border-style: outset; }" and the rule for the cells of such
+ * a table hold "only if border is not equivalent to zero", which no selector can
+ * say: they are made in dimension_hints.zig (GitHub #1375). */
 table[frame=void i] { border-style: hidden; }
 table[frame=above i] { border-style: outset hidden hidden hidden; }
 table[frame=below i] { border-style: hidden hidden outset hidden; }
@@ -130,14 +132,6 @@ table[frame=rhs i] { border-style: hidden outset hidden hidden; }
 table[frame=vsides i] { border-style: hidden outset; }
 table[frame=box i], table[frame=border i] { border-style: outset; }
 
-table[border] > tr > td, table[border] > tr > th,
-table[border] > thead > tr > td, table[border] > thead > tr > th,
-table[border] > tbody > tr > td, table[border] > tbody > tr > th,
-table[border] > tfoot > tr > td, table[border] > tfoot > tr > th {
- /* only if border is not equivalent to zero */
- border-width: 1px;
- border-style: inset;
-}
 table[rules=none i] > tr > td, table[rules=none i] > tr > th,
 table[rules=none i] > thead > tr > td, table[rules=none i] > thead > tr > th,
 table[rules=none i] > tbody > tr > td, table[rules=none i] > tbody > tr > th,
