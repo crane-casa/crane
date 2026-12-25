@@ -144,6 +144,8 @@ const Item = struct {
     safe: bool,
     /// Its cross size is automatic, and is its line's.
     stretches: bool,
+    /// It is `stretch`: as large as the container, and then its line.
+    fills: bool = false,
     /// Those of its contents, where the width of its line is held by them.
     widths: ?block.Intrinsic = null,
     /// Its flex basis is what its contents take.
@@ -750,6 +752,7 @@ const Flex = struct {
         // Sizing 4 `stretch`; Chrome).
         if ((if (self.axes.across) style.height.kind else style.width.kind) == .stretch) {
             item.stretches = true;
+            item.fills = true;
             item.place = .start;
         }
         return item;
@@ -1351,6 +1354,10 @@ const Flex = struct {
             if (!by_baseline and self.line_cross != null) continue;
             const measured_as = &tree.itemOf(item.box).?.measured;
             if (self.asksCross(item) and item.across != .known) item.cross = if (axes.across) measured_as.height else measured_as.width;
+            // (What says `stretch` fills the container, before it is as large as its line.)
+            if (item.fills) if (if (axes.across) self.height else self.width) |room| {
+                item.cross = @max(0, room - axes.crossOf(&item.margin));
+            };
             const outer = item.cross + axes.crossOf(&item.margin);
             if (!by_baseline) {
                 largest = @max(largest, outer);
@@ -1443,16 +1450,19 @@ const Flex = struct {
         const start = item.margin[axes.crossStart()];
         if (!axes.across) return start + if (if (axes.row) axes.cross_far != axes.cross_start_far else axes.cross_far) item.cross else 0;
         const box = self.ctx.tree.get(item.box);
-        const own = alongLine(box);
+        // (The lines of a container that is written down go by their middles, CSS Writing
+        // Modes 4 4.2.)
+        const is_horizontal = self.ctx.tree.get(self.index).style.writing_mode == .horizontal_tb;
+        const own = alongLine(box, if (is_horizontal) box.height else box.height / 2);
         return start + if (axes.cross_far) box.height - own else own;
     }
 
     /// Where `box` has the baseline that a line of a page's direction asks it for: one
-    /// that is written down has none that goes that way, but its bottom edge (CSS Align 3
-    /// 9.1).
-    fn alongLine(box: *const Box) f64 {
-        if (box.style.writing_mode != .horizontal_tb) return box.height;
-        return box.baselineOrNull() orelse box.height;
+    /// that is written down has none that goes that way, but the edge that `none` is
+    /// (CSS Align 3 9.1).
+    fn alongLine(box: *const Box, none: f64) f64 {
+        if (box.style.writing_mode != .horizontal_tb) return none;
+        return box.baselineOrNull() orelse none;
     }
 
     // ------------------------------------------------------------------
@@ -1620,7 +1630,7 @@ const Flex = struct {
         }
         const item = &self.items[line.first + if (first == (axes.main_far == axes.main_start_far)) 0 else line.count - 1];
         const box = self.ctx.tree.get(item.box);
-        return box.y + alongLine(box);
+        return box.y + alongLine(box, box.height);
     }
 
     /// 4.1: "the static-position rectangle of an absolutely-positioned child" is the

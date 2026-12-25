@@ -534,7 +534,7 @@ const Pass = struct {
                     else => {},
                 };
             },
-            .tree, .inserted, .removed, .adopted => {},
+            .tree, .inserted, .removed, .adopted, .transform => {},
         }
     }
 

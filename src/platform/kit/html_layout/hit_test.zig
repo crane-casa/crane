@@ -242,13 +242,21 @@ fn inOrder(tree: *const Tree, arena: Allocator, container: Index) Allocator.Erro
 
 /// Whether nothing of `box` itself is painted for a point to be on: a table's row,
 /// a group of them, a column. The cells are what is there, and the table (Chrome,
-/// Firefox).
-fn isPartOfTable(box: *const Box) bool {
+/// Firefox). But where one holds what is no part of a table there is a cell around that
+/// (CSS Tables 3 3.7.1), which is no other element's than its own.
+fn isPartOfTable(tree: *const Tree, index: Index) bool {
+    const box = tree.get(index);
     if (box.style.display.box != .internal or box.kind == .text) return false;
-    return switch (box.style.display.internal) {
-        .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column => true,
-        else => false,
-    };
+    switch (box.style.display.internal) {
+        .table_column_group, .table_column => return true,
+        .table_row_group, .table_header_group, .table_footer_group, .table_row => {},
+        else => return false,
+    }
+    var it = tree.children(index);
+    return while (it.next()) |child| {
+        const c = tree.get(child);
+        if (c.inFlow() and (c.kind == .text or c.style.display.box != .internal)) break false;
+    } else true;
 }
 
 /// What each box's position and fragments are from (box_tree.Tree.
@@ -408,7 +416,7 @@ pub fn hit(tree: *const Tree, reader: Reader, order: []const Index, point: platf
         // An svg element is there whatever it says of itself: who asks knows
         // what of its drawing is (protocol 6.9 hitTest).
         if (box.replaced != .svg and (box.style.visibility != .visible or box.style.pointer_events_none and targets == .pointer)) continue;
-        if (isPartOfTable(box)) continue;
+        if (isPartOfTable(tree, order[i])) continue;
         const points: Points = .{ .point = point, .by_box = by_box, .scroll = if (fragments.inFixedSubtree(tree, order[i])) .{} else frame.scroll };
         const seen = seenFrom(moved, order[i], points.in(order[i]));
         if (!contains(tree, order[i], at_origins[order[i]], seen)) continue;
