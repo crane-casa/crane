@@ -2682,3 +2682,130 @@ test "a picture in a column is as wide as its height makes it once it has flexed
         },
     });
 }
+
+test "an absolutely positioned child is aligned by no baseline: it stands at the start of the writing mode, or at its end (CSS Align 3 4.2)" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "abs in a row, wrap-reverse, baseline",
+            .page =
+            \\<div t=c style="display:flex;flex-wrap:wrap-reverse;align-items:baseline;height:50px"><div t=a style="position:absolute;width:10px;height:10px"></div></div>
+            ,
+            .browser = "c=0,0,400,50 | a=0,0,10,10",
+        },
+        .{
+            .what = "abs in a row, wrap-reverse, last baseline",
+            .page =
+            \\<div t=c style="display:flex;flex-wrap:wrap-reverse;align-items:last baseline;height:50px"><div t=a style="position:absolute;width:10px;height:10px"></div></div>
+            ,
+            .browser = "c=0,0,400,50 | a=0,40,10,10",
+        },
+        .{
+            .what = "abs in a row, baseline",
+            .page =
+            \\<div t=c style="display:flex;align-items:baseline;height:50px"><div t=a style="position:absolute;width:10px;height:10px"></div></div>
+            ,
+            .browser = "c=0,0,400,50 | a=0,0,10,10",
+        },
+        .{
+            .what = "abs in a row, last baseline",
+            .page =
+            \\<div t=c style="display:flex;align-items:last baseline;height:50px"><div t=a style="position:absolute;width:10px;height:10px"></div></div>
+            ,
+            .browser = "c=0,0,400,50 | a=0,40,10,10",
+        },
+        .{
+            .what = "abs in a column, rtl, baseline",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;align-items:baseline;direction:rtl"><div t=a style="position:absolute;width:10px;height:10px"></div></div>
+            ,
+            .browser = "c=0,0,400,0 | a=390,0,10,10",
+        },
+        .{
+            .what = "abs in a column, rtl, last baseline",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;align-items:last baseline;direction:rtl"><div t=a style="position:absolute;width:10px;height:10px"></div></div>
+            ,
+            .browser = "c=0,0,400,0 | a=0,0,10,10",
+        },
+        .{
+            .what = "abs in a column, wrap-reverse, baseline",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;flex-wrap:wrap-reverse;align-items:baseline"><div t=a style="position:absolute;width:10px;height:10px"></div></div>
+            ,
+            .browser = "c=0,0,400,0 | a=0,0,10,10",
+        },
+        .{
+            .what = "abs in a row, wrap-reverse, stretch",
+            .page =
+            \\<div t=c style="display:flex;flex-wrap:wrap-reverse;height:50px"><div t=a style="position:absolute;width:10px;height:10px"></div></div>
+            ,
+            .browser = "c=0,0,400,50 | a=0,40,10,10",
+        },
+    });
+}
+
+test "the baseline of a container is the one that it is asked for, whichever its items are aligned by (CSS Flexbox 1 8.5)" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "row, last baseline, of a column whose item is aligned by its first",
+            .page =
+            \\<div t=c style="display:flex;align-items:last baseline"><div t=a style="display:flex;flex-direction:column"><div t=x style="width:20px;align-self:baseline">AA BB</div></div><div t=b>B</div></div>
+            ,
+            .browser = "c=0,0,400,20 | a=0,0,20,20 | x=0,0,20,20 | b=20,10,10,10",
+        },
+        .{
+            .what = "row, baseline, of a column whose item is aligned by its last",
+            .page =
+            \\<div t=c style="display:flex;align-items:baseline"><div t=a style="display:flex;flex-direction:column"><div t=x style="width:20px;align-self:last baseline">AA BB</div></div><div t=b>B</div></div>
+            ,
+            .browser = "c=0,0,400,20 | a=0,0,20,20 | x=0,0,20,20 | b=20,0,10,10",
+        },
+        .{
+            .what = "row, last baseline, of a row whose item is aligned by its first",
+            .page =
+            \\<div t=c style="display:flex;align-items:last baseline"><div t=a style="display:flex"><div t=x style="width:20px;align-self:baseline">AA BB</div></div><div t=b>B</div></div>
+            ,
+            .browser = "c=0,0,400,20 | a=0,0,20,20 | x=0,0,20,20 | b=20,0,10,10",
+        },
+        .{
+            .what = "row, last baseline, of a row whose items are aligned by first and last",
+            .page =
+            \\<div t=c style="display:flex;align-items:last baseline"><div t=a style="display:flex"><div t=x style="width:20px;align-self:baseline">AA BB CC</div><div t=y style="width:20px;align-self:last baseline">AA BB</div></div><div t=b>B</div></div>
+            ,
+            .browser = "c=0,0,400,30 | a=0,0,40,30 | x=0,0,20,30 | y=20,10,20,20 | b=40,20,10,10",
+        },
+    });
+}
+
+test "an item of a column is as wide as its height makes it, itself or what is in it (CSS Flexbox 1 9.4 step 7)" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "column, wrap, a row in it with a picture that is stretched",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;flex-wrap:wrap;align-items:flex-start;align-content:flex-start;height:200px"><div t=a style="flex:0 0 100px;display:flex"><canvas t=x width=40 height=20></canvas></div><div t=b style="height:150px">B</div></div>
+            ,
+            .browser = "c=0,0,400,200 | a=0,0,200,100 | x=0,0,200,100 | b=200,0,10,150",
+        },
+        .{
+            .what = "column, wrap-reverse, the same",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;flex-wrap:wrap-reverse;align-items:start"><div t=a style="flex:2 1 100px;overflow:auto;display:flex;height:10px"><canvas t=x width=40 height=20></canvas><div t=y style="width:300px">Y</div></div></div>
+            ,
+            .browser = "c=0,0,400,100 | a=-100,0,500,100 | x=-100,0,200,100 | y=100,0,300,100",
+        },
+        .{
+            .what = "column, wrap, stretched picture, max-width fit-content",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column;flex-wrap:wrap;height:25px"><canvas t=a width=10 height=40 style="height:120px;max-width:fit-content"></canvas><div t=b>B</div></div>
+            ,
+            .browser = "c=0,0,400,25 | a=0,0,10,40 | b=200,0,200,10",
+        },
+        .{
+            .what = "column, stretched picture, max-width max-content",
+            .page =
+            \\<div t=c style="display:flex;flex-direction:column"><canvas t=a width=10 height=40 style="max-width:max-content"></canvas><div t=b>B</div></div>
+            ,
+            .browser = "c=0,0,400,50 | a=0,0,10,40 | b=0,40,400,10",
+        },
+    });
+}

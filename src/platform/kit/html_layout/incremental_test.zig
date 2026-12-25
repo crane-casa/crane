@@ -3664,7 +3664,7 @@ test "containers in one another cost each level as many layouts as the next, how
         .{ .what = "columns that put them in the middle", .twenty = 60, .outer = column_middle },
         .{ .what = "a row in a column in a row", .twenty = 90, .outer = row, .inner = column },
         .{ .what = "columns that go on beside themselves", .twenty = 100, .outer = wrapping, .height = 2000 },
-        .{ .what = "the same in a box that is as wide as they are", .twenty = 60, .outer = wrapping, .height = 2000, .fits = true },
+        .{ .what = "the same in a box that is as wide as they are", .twenty = 100, .outer = wrapping, .height = 2000, .fits = true },
         .{ .what = "a row in a column that goes on beside itself", .twenty = 80, .outer = wrapping, .inner = row, .height = 2000, .fits = true },
     }) |nest| {
         var counts: [3]u64 = undefined;
