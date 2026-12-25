@@ -240,8 +240,21 @@ const Pass = struct {
             // (One that is in another's may be gone by now.)
             if (!tree.drawings.contains(index) or tree.get(index).more.waits or tree.skips(tree.get(index).style)) continue;
             // (Nor one that is elsewhere by now, in another drawing it may be, whose
-            // leaving a later round reads: what is in it would have two boxes.)
-            if (!self.stands(index)) continue;
+            // leaving a later round reads: what is in it would have two boxes. What this
+            // round found to be another box in it, that one makes again: the source says
+            // that of a style once.)
+            if (!self.stands(index)) {
+                var it = tree.children(index);
+                while (it.next()) |child| if (self.remade.nodes.contains(tree.get(child).node.id)) {
+                    tree.drawings.getPtr(index).?.* = true;
+                };
+                continue;
+            }
+            if (tree.drawings.get(index).?) {
+                tree.drawings.getPtr(index).?.* = false;
+                try self.regenerateLevel(index, false);
+                continue;
+            }
             // They inherit from elements that have no box either: a report that says so
             // of one of those reaches none of them (`inheritedChanged`).
             var it = tree.children(index);
@@ -1699,8 +1712,9 @@ const Pass = struct {
                 // last box here, while a report read earlier gave it a new one in
                 // that element - and the builder offers this level's boxes to
                 // the new element's children too. A node is in a second level
-                // only where it moved from one to the other.
-                if (self.lists_moved) {
+                // only where it moved from one to the other - or did in an earlier round,
+                // which did not read this drawing (`readDrawings`).
+                if (self.lists_moved or box.isDrawing()) {
                     if (self.stale(child)) break :kept false;
                 } else if (builtin.mode == .debug and self.stale(child)) std.debug.panic("html_layout: a node is in two levels, and no child list changed", .{});
                 // Nor one that is another box now.

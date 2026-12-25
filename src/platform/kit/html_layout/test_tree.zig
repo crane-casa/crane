@@ -454,13 +454,15 @@ pub const TestTree = struct {
     }
 
     /// Whether `n` is an element of a drawing: no foreignObject is between it and the
-    /// svg element.
+    /// svg element, which has a box. (One with `display: contents` draws nothing: what is
+    /// in it is in the level that the element is in, and nothing says that it went from
+    /// there to another element of that level.)
     fn isInDrawing(self: *TestTree, n: *const Node) bool {
         if (!self.draws) return false;
         var up = n.parent;
         while (up != 0) {
             const around = self.at(up);
-            if (around.isSvg()) return true;
+            if (around.isSvg() and around.style.display.box != .contents) return true;
             if (around.foreign != null) return false;
             up = around.parent;
         }
