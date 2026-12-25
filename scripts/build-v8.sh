@@ -1573,13 +1573,14 @@ license_graph() {
 # One "<component> linked" line per component the link inputs $@ name (d8-link-inputs.txt, which step rust
 # reads from d8's link, Chrome's recipe: V8's objects - the monolith's content - and Temporal's Rust with the
 # standard library, which librust_v8.a repacks): each obj/third_party/<dir> object or archive, each Rust crate's
-# rlib, the standard library's crates (lib<crate>_<crate>.rlib in the toolchain's sysroot), the allocator shim, and
-# a member of the compiler's runtime ("THE COMPILER'S RUNTIME").
+# rlib (its directory is <crate>/<epoch>, v2; Chromium's own, icu4x_data, has no epoch), the standard library's
+# crates (lib<crate>_<crate>.rlib in the toolchain's sysroot), the allocator shim, and a member of the compiler's
+# runtime ("THE COMPILER'S RUNTIME").
 license_linked() {
   awk '
     $1 == "runtime" { print "llvm/compiler-rt linked"; next }
     $1 == "other" && $2 ~ /^obj\/third_party\// { split($2, p, "/"); print (p[3] == "v8" ? "third_party/v8/" p[4] : "third_party/" p[3]) " linked"; next }
-    ($1 == "rlib" || $1 == "rustobj") && $2 ~ /\/obj\/third_party\/rust\// { s = $2; sub(/.*\/obj\/third_party\/rust\//, "", s); split(s, p, "/"); print "third_party/rust/" p[1] "/" p[2] " linked"; next }
+    ($1 == "rlib" || $1 == "rustobj") && $2 ~ /\/obj\/third_party\/rust\// { s = $2; sub(/.*\/obj\/third_party\/rust\//, "", s); split(s, p, "/"); print "third_party/rust/" p[1] (p[2] ~ /^v[0-9]/ ? "/" p[2] : "") " linked"; next }
     ($1 == "rlib" || $1 == "rustobj") && $2 ~ /\/obj\/build\/rust\/allocator\// { print "build/rust/allocator linked"; next }
     $1 == "rlib" && $2 ~ /\/rustlib\/[^\/]+\/lib\/lib[^\/]+\.rlib$/ {
       f = $2; sub(/.*\/lib\/lib/, "", f); sub(/\.rlib$/, "", f)
