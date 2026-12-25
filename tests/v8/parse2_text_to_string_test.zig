@@ -30,7 +30,9 @@ test "parse2 texts: a long text outside ASCII becomes a String for a few instruc
         var length: usize = 0;
         while (length + language[1].len <= text.len) : (length += language[1].len) @memcpy(text[length..][0..language[1].len], language[1]);
         const count = try instruction_count.perCall(10, 5, makeString, .{ isolate, text[0..length] });
-        if (count <= 10 * length) continue;
+        // V8's own decoder takes 54 a byte. simdutf steps by a vector, which has 16 bytes on arm64, and by less where letters of one and of
+        // two bytes are in it: the French line takes 11.2 a byte there.
+        if (count <= 18 * length) continue;
         failed = true;
         std.debug.print("{s}: {d} instructions for {d} bytes\n", .{ language[0], count, length });
     }

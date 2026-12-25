@@ -541,6 +541,9 @@ pub const IFrameIntegration = struct {
     /// load). Set just before a commit, taken when the document is made,
     /// cleared after.
     next_persisted_state: ?[]const u8 = null,
+    /// Where that document begins instead of at its fragment ("restore
+    /// persisted state" step 1), for a traversal or a reload: taken with it.
+    next_beginning: ?joint_history.JointHistory.Beginning = null,
     /// Whether the document the next commit makes is "initial about:blank"
     /// too: the document a navigable's synchronously committed first
     /// navigation to about:blank makes stays the initial one in all three
@@ -575,6 +578,11 @@ pub const IFrameIntegration = struct {
     /// #465's crawl signals). Set just before the commit and cleared after,
     /// as `next_refresh`. Owned.
     next_robots_tag: ?[]u8 = null,
+
+    /// The `Content-Language` header of that response, isomorphic decoded: the
+    /// document's language where nothing in it says one (HTML 3.2.6.2). Set
+    /// just before the commit and cleared after, as `next_refresh`. Owned.
+    next_content_language: ?[]u8 = null,
 
     /// HTML lastModified: the source timestamp passed to the next document
     /// as a construction fact. A value, cleared after the commit.
@@ -797,6 +805,14 @@ pub const IFrameIntegration = struct {
         const copy: ?[]u8 = if (header_value) |v| infra.bytes.isomorphicDecodeToUtf8(self.allocator, v) catch null else null;
         if (self.next_robots_tag) |old| self.allocator.free(old);
         self.next_robots_tag = copy;
+    }
+
+    /// The isomorphic decoding of the next document's response's
+    /// `Content-Language` header value (a copy made here), or null for none.
+    pub fn setNextContentLanguage(self: *IFrameIntegration, header_value: ?[]const u8) void {
+        const copy: ?[]u8 = if (header_value) |v| infra.bytes.isomorphicDecodeToUtf8(self.allocator, v) catch null else null;
+        if (self.next_content_language) |old| self.allocator.free(old);
+        self.next_content_language = copy;
     }
 
     /// The policy container for the next document this navigable makes,

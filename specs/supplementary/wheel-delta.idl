@@ -1,0 +1,17 @@
+// Crane supplementary IDL - not in webref.
+// WheelEvent's `wheelDelta`, `wheelDeltaX` and `wheelDeltaY`: the members of the
+// `mousewheel` event that `wheel` came after. No specification has them, and all
+// three browsers do:
+//
+// - Blink, third_party/blink/renderer/core/events/wheel_event.idl
+// - Gecko, dom/webidl/WheelEvent.webidl
+// - WebKit, Source/WebCore/dom/WheelEvent.idl
+//
+// Pages and libraries read them to tell how far the wheel turned, or a wheel from
+// a trackpad.
+
+partial interface WheelEvent {
+  readonly attribute long wheelDeltaX;
+  readonly attribute long wheelDeltaY;
+  readonly attribute long wheelDelta;
+};

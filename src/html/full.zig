@@ -166,6 +166,8 @@ pub const module_script = @import("module_script.zig");
 /// started, result, ...), and the hook the processing model reaches an
 /// element's through - Blink's ScriptLoader, WebKit's ScriptElement.
 pub const script_element = @import("script_element.zig");
+/// What HTMLScriptElement and SVGScriptElement keep and do alike.
+pub const script_element_owner = @import("script_element_owner.zig");
 
 /// "Report an exception": runtime script errors reach the global's error
 /// event and `onerror` through here.
