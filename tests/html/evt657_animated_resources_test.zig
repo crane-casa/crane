@@ -265,6 +265,8 @@ const animated =
     \\  else { const a = d.animate([{ opacity: [0, 1], width: ['1px', '90px'] }, [{ color: 'red', backgroundColor: 'rgb(1 2 3)' }, { color: 'blue', backgroundPosition: '3px' }], { '--angle': ['0deg', 'calc(1deg * 90)'] }][i / 2 % 3], 1000); a.pause(); a.currentTime = 500; }
     \\}
     \\document.body.insertAdjacentHTML('beforeend', '<p id=line>one</p>');
+    \\// (Asked for here: getAnimations() brings every style up to date.)
+    \\globalThis.moving = document.getAnimations();
 ;
 
 fn nothingRead() !void {
@@ -276,7 +278,7 @@ fn nothingRead() !void {
         "line.className = 'pic'",
         "line.style.color = 'red'",
         // Its own animations have moved with it.
-        "for (const a of document.getAnimations()) a.currentTime = 250; line.className = ''",
+        "for (const a of moving) a.currentTime = 250; line.className = ''",
     }) |change| {
         try page.run("setTimeout(() => { " ++ change ++ " }, 0)");
         try page.settle();
