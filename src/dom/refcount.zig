@@ -1092,6 +1092,9 @@ pub fn formAssociationChanged(element: *runtime.Instance) void {
     if (countsOfNodeDocument(node)) |counts| {
         counts.formsMoved(.names_form);
         bumpTreeVersion(counts, .{ .instance = element }, .of(counts, node, .attribute), .none);
+        // Its styles, and those of the form that it had and of the one that it has, for a document whose style was ever read.
+        const document = node.documentBase() orelse return;
+        if (document.documentBits().styles_read) @import("style/invalidation.zig").formOwnerChanged(node, document);
     }
 }
 
