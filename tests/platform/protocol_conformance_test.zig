@@ -123,8 +123,9 @@ test "conformance: the bound platform matches every operation" {
     // (6.9: where a caret stands in a text, and its line; GitHub #1067); 279 since
     // textRects (6.9: where some letters of a text are; GitHub #1145); 280 since
     // textMetrics (6.9: the metrics of the font that a text is measured with;
-    // GitHub #1207).
-    try testing.expectEqual(@as(usize, 280), count);
+    // GitHub #1207); 281 since mapRect (6.9: a part of the viewport in a box
+    // that is transformed, and back; GitHub #513).
+    try testing.expectEqual(@as(usize, 281), count);
 }
 
 test "address space (6.11): this platform reserves, commits, decommits and releases" {
@@ -882,6 +883,13 @@ test "every built-in platform lays out through the source it is handed: the HTML
     const rects = try platform.adapter.clientRects(browser, document, root, allocator);
     defer allocator.free(rects);
     try testing.expectEqual(@as(usize, 1), rects.len);
+    // mapRect: a part of the viewport from the box's corner, and back (GitHub #513).
+    for ([_]platform.BoxWay{ .into, .out_of }) |way| {
+        const mapped = platform.adapter.mapRect(browser, document, root, .{ .x = 7, .y = 4, .width = 2 }, way) orelse return error.NoBox;
+        const sign: f64 = if (way == .into) -1 else 1;
+        try testing.expectEqual(platform.Rect{ .x = 7 + sign * rects[0].x, .y = 4 + sign * rects[0].y, .width = 2 }, mapped);
+    }
+    try testing.expectEqual(@as(?platform.Rect, null), platform.adapter.mapRect(browser, document, .{ .id = 3 }, .{}, .into));
     const hits = try platform.adapter.hitTest(browser, document, .{ .x = 5, .y = 5 }, .pointer, allocator);
     defer allocator.free(hits);
     try testing.expectEqual(@as(usize, 1), hits.len);

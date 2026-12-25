@@ -52,6 +52,7 @@ const source_mod = @import("source.zig");
 const replaced_mod = @import("replaced.zig");
 const date_fields = replaced_mod.date_fields;
 const style_mod = @import("style.zig");
+const moved_mod = @import("moved.zig");
 
 const LayoutNode = platform.LayoutNode;
 const LayoutStyle = platform.LayoutStyle;
@@ -360,15 +361,42 @@ pub const Box = struct {
         return self.node.id != 0 or (self.kind == .block and self.node_kind == .none);
     }
 
-    /// Whether it is the containing block of the absolutely positioned boxes in it (CSS 2 10.1): it is positioned, or `holdsFixed`.
+    /// Whether it is the containing block of the absolutely positioned boxes in it (CSS 2 10.1): it is positioned, or will be, or
+    /// `holdsFixed`.
     pub fn holdsPositioned(self: *const Box) bool {
-        return self.style.position != .static or self.holdsFixed();
+        return self.style.position != .static or self.style.holds == .absolute or self.holdsFixed();
     }
 
     /// Whether it is the containing block of the fixed positioned boxes in it: it has layout or paint containment (CSS Contain 2 3.3,
-    /// 3.4), as one that skips its contents does (4).
+    /// 3.4), as one that skips its contents does (4), or is looked at through a filter, or transformed, which a non-replaced inline box
+    /// is not (LayoutStyle.holds).
     pub fn holdsFixed(self: *const Box) bool {
-        return self.style.holdsContents();
+        return self.style.holdsContents() or switch (self.style.holds) {
+            .nothing, .absolute => false,
+            .transformable => self.kind != .inline_box,
+            .any => true,
+        };
+    }
+
+    /// Whether it makes a stacking context, for what is in it is painted at its place among those around it.
+    pub fn stacks(self: *const Box) bool {
+        return self.holdsPositioned() or (self.style.stacks and self.kind != .text);
+    }
+
+    /// Whether it is the box of a "transformable element" (CSS Transforms 1 3): of an element or a pseudo-element that has one of its
+    /// own. (A text box has its parent's style, and an anonymous one none.)
+    pub fn isTransformable(self: *const Box) bool {
+        return self.isFrame() and self.node.id != 0;
+    }
+
+    /// Whether it, or what is in it, is seen somewhere else than the layout has it (moved.zig).
+    pub fn isTransformed(self: *const Box) bool {
+        return self.style.transformed and self.isTransformable();
+    }
+
+    /// Whether it is in the top layer (CSS Position 4 3): nothing of the page is around it.
+    pub fn isTopLayer(self: *const Box) bool {
+        return self.style.top_layer and self.isFrame();
     }
 
     /// Whether its children are laid out in its own content box (a block
@@ -465,7 +493,8 @@ pub const Tree = struct {
     /// How far relative positioning (CSS Position 3 3.3) moves each box it
     /// moves, from where the flow put it: a box's stored position stays the
     /// flow's, which its siblings are laid out by, and a read adds the
-    /// offsets. Beside the boxes, as `naturals`: few boxes are moved. A box
+    /// offsets. And, between two layouts, how far sticky ones are from there
+    /// (sticky.zig). Beside the boxes, as `naturals`: few boxes are moved. A box
     /// that has one has `Flags.offset`.
     offsets: std.AutoArrayHashMapUnmanaged(Index, platform.Point) = .empty,
     /// Where the content ends of each box whose content is higher than its
@@ -500,6 +529,10 @@ pub const Tree = struct {
     has_fixed_held: bool = false,
     /// A box in the top layer was made in this tree.
     has_top_layer: bool = false,
+    /// A transformed box was: only then does a read ask where a box is seen.
+    any_moved: bool = false,
+    /// What says where (moved.zig): the document's, for as long as it is laid out.
+    moves: ?*moved_mod.Moves = null,
     /// Those there are, in the order that `paint_order` has them.
     top_order: std.ArrayList(LayoutNode) = .empty,
     /// How many boxes are size containers (LayoutStyle.size_container).
@@ -539,6 +572,8 @@ pub const Tree = struct {
     /// Every absolutely positioned and fixed box, by box, with its static
     /// position: placed after the flow (block.layoutPositioned).
     positioned: std.AutoArrayHashMapUnmanaged(Index, Static) = .empty,
+    /// Every box of a sticky element (sticky.zig).
+    sticky: std.AutoArrayHashMapUnmanaged(Index, void) = .empty,
     styles: StyleStore = .{},
     /// The text of the control that was asked for its last (control_text.zig
     /// `measure`): no layout of the document knows of any.
@@ -576,6 +611,7 @@ pub const Tree = struct {
         self.by_node.deinit(allocator);
         self.contents.deinit(allocator);
         self.positioned.deinit(allocator);
+        self.sticky.deinit(allocator);
         self.styles.deinit(allocator);
         self.top_order.deinit(allocator);
         self.waiting.deinit(allocator);
@@ -602,6 +638,7 @@ pub const Tree = struct {
         self.has_fixed = false;
         self.has_fixed_held = false;
         self.has_top_layer = false;
+        self.any_moved = false;
         self.containers = 0;
         self.waiting.clearRetainingCapacity();
         self.sized.clearRetainingCapacity();
@@ -612,6 +649,7 @@ pub const Tree = struct {
         self.by_node.clearRetainingCapacity();
         self.contents.clearRetainingCapacity();
         self.positioned.clearRetainingCapacity();
+        self.sticky.clearRetainingCapacity();
         self.invalidatePaintOrder(allocator);
         self.control = null;
         self.root = none;
@@ -800,6 +838,7 @@ pub const Tree = struct {
             if (at == index) _ = self.by_node.swapRemove(box.node.id);
         };
         if (box.out_of_flow.isPositioned()) _ = self.positioned.swapRemove(index);
+        if (self.sticky.count() != 0) _ = self.sticky.swapRemove(index);
         // A positioned box met in this box's flow keeps its record until its
         // own box goes or its next static position replaces it.
         self.fragment_garbage += box.fragment_count;
@@ -940,6 +979,18 @@ pub const Tree = struct {
         return at;
     }
 
+    /// Whether a positioned box is in `index`'s: what one is placed in is
+    /// another box when `index`'s begins or ceases to hold those in it. (One made
+    /// in this pass is in no list yet: a fixed one is looked for, and any other
+    /// is placed by what holds it then.)
+    pub fn hasPositionedIn(self: *const Tree, index: Index) bool {
+        for (self.positioned.keys()) |box| {
+            var at = self.get(box).parent;
+            while (at != none) : (at = self.get(at).parent) if (at == index) return true;
+        }
+        return self.has_fixed and self.hasFixed(index);
+    }
+
     /// Whether `index`'s box is a fixed one, or has one in it.
     fn hasFixed(self: *const Tree, index: Index) bool {
         const box = self.get(index);
@@ -984,16 +1035,24 @@ pub const Tree = struct {
         }
     }
 
-    /// `index`'s own relative offset; none for a box that is not moved.
+    /// `index`'s own offset, by relative positioning or by sticking
+    /// (sticky.zig); none for a box that is not moved.
     pub fn offsetOf(self: *const Tree, index: Index) platform.Point {
         if (!self.get(index).flags.offset) return .{};
+        return self.offsets.get(index).?;
+    }
+
+    /// The one by relative positioning: what the scrollable overflow counts.
+    pub fn relativeOffsetOf(self: *const Tree, index: Index) platform.Point {
+        const box = self.get(index);
+        if (!box.flags.offset or box.style.position != .relative) return .{};
         return self.offsets.get(index).?;
     }
 
     /// Relatively positioned `index` is moved by `offset` from where the
     /// flow put it: its ancestors' extents are stale when it was not.
     pub fn setOffset(self: *Tree, allocator: Allocator, index: Index, offset: platform.Point) Allocator.Error!void {
-        const old = self.offsetOf(index);
+        const old = self.relativeOffsetOf(index);
         if (old.x == offset.x and old.y == offset.y) return;
         if (offset.x == 0 and offset.y == 0) {
             _ = self.offsets.swapRemove(index);
@@ -1514,6 +1573,7 @@ pub const Builder = struct {
         if (is_input and replaced == .no and role == .other) role = .input_button;
         const kind, var out_of_flow = kindOf(style, replaced, if (is_br) .line_break else if (role.isButton()) .button else .other);
         if (style.top_layer) self.tree.has_top_layer = true;
+        if (style.transformed) self.tree.any_moved = true;
         if (out_of_flow == .fixed) {
             self.tree.has_fixed = true;
             if (!style.top_layer and self.tree.holderOfFixed(parent) != none) {
@@ -1532,6 +1592,7 @@ pub const Builder = struct {
             .flags = .{ .reads_attributes = reads_attributes or base_select },
         });
         try self.tree.by_node.put(self.allocator, node.id, index);
+        if (style.position == .sticky) try self.tree.sticky.put(self.allocator, index, {});
         if (style.size_container and node_kind == .element) try self.tree.keepContainer(self.allocator, index, self.tree.get(index).isChildless() or (style.content_visibility_hidden and !self.tree.lays_out_skipped));
         if (replaced != .no) {
             try self.tree.naturals.put(self.allocator, index, try self.naturalOf(node, replaced));

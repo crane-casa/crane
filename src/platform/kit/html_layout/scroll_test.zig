@@ -203,3 +203,42 @@ test "nothing is kept of a node that is no more, though nobody told of its remov
     _ = f.layout.layoutBox(TestTree.document, .{ .id = body });
     try testing.expectEqual(@as(usize, 0), f.doc().positions.count());
 }
+
+test "a sticky box is where it sticks with nothing laid out for the scroll, what is fixed in it stays, and none of it is more to scroll (GitHub #513)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const outer = try f.tree.element(body, "div", scroller(200, 100));
+    _ = try f.tree.element(outer, "div", sized(100, 40));
+    const part = try f.tree.element(outer, "div", sized(100, 200));
+    var sticks = sized(50, 20);
+    sticks.position = .sticky;
+    sticks.inset[0] = LayoutLength.fixed(10);
+    const box = try f.tree.element(part, "div", sticks);
+    const inner = try f.tree.element(box, "div", sized(5, 5));
+    const fixed = try f.tree.element(inner, "div", placed(.fixed, 7, 9));
+    const absolute = try f.tree.element(inner, "div", placed(.absolute, 1, 2));
+    _ = try f.tree.element(outer, "div", sized(100, 400));
+    try f.start();
+    try expectPlace(&f, box, 0, 40);
+    const passes = f.layout.passes;
+    const height = f.layout.layoutBox(TestTree.document, .{ .id = outer }).?.scroll_height;
+    try testing.expectEqual(@as(f64, 640), height);
+    // Not yet at its edge, at it, and pushed out by the end of what it is in.
+    for ([_][2]f64{ .{ 20, 20 }, .{ 30, 10 }, .{ 100, 10 }, .{ 215, 5 }, .{ 300, -80 } }) |at| {
+        scroll(&f, outer, 0, at[0]);
+        try expectPlace(&f, box, 0, at[1]);
+        try expectPlace(&f, inner, 0, at[1]);
+        try expectPlace(&f, absolute, 1, at[1] + 2);
+        try expectPlace(&f, fixed, 7, 9);
+        try testing.expectEqual(at[0] + at[1], f.layout.layoutBox(TestTree.document, .{ .id = box }).?.offset.y);
+        try testing.expectEqual(height, f.layout.layoutBox(TestTree.document, .{ .id = outer }).?.scroll_height);
+    }
+    try testing.expectEqual(passes, f.layout.passes);
+    // A layout knows nothing of it.
+    f.tree.at(inner).style = sized(5, 6);
+    f.restyled(inner);
+    try f.expectWhole();
+    try expectPlace(&f, box, 0, -80);
+    try expectPlace(&f, fixed, 7, 9);
+}

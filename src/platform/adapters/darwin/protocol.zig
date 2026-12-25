@@ -379,6 +379,7 @@ pub const protocol = struct {
     pub const textRects = layout_ops.textRects;
     pub const textMetrics = layout_ops.textMetrics;
     pub const clientRects = layout_ops.clientRects;
+    pub const mapRect = layout_ops.mapRect;
     pub const scrollPosition = layout_ops.scrollPosition;
     pub const setScrollPosition = layout_ops.setScrollPosition;
     pub const hitTest = layout_ops.hitTest;

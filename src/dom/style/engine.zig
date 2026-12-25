@@ -5512,6 +5512,8 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
                 old.rendered == resolved.rendered and old.generated == res.generated and !@import("../layout_source.zig").layoutValuesDiffer(old.style, resolved.style)
             else
                 false;
+            // The same box to the layout, and seen somewhere else (GitHub #513).
+            const is_moved = layout_same and @import("../layout_source.zig").transformsDiffer(state.cached.?.style, resolved.style);
             // (One that is not displayed, and was not, has no box. One that never
             // had a style never had a box, and below an element that is shown now,
             // and was not, it gets its own with that one's.)
@@ -5557,6 +5559,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             // (Walk.resolved). A kept one is, so they stand.
             if (subtree_marked and state.cached.?.serial != serial_before) state.walk.resolved = true;
             if (layout_same) state.layout.own = layout_was.own;
+            if (is_moved) @import("../layout_source.zig").changed(e, .transform);
             if (alone) @import("../layout_source.zig").restyled(e, entry.node, !layout_same, reaches_layout, res.generated);
             if (laid_out and !told_alone) {
                 // A read by itself: no update comes to it again. (A layout's own
@@ -6207,6 +6210,7 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
         prev.rendered == resolved.rendered and !@import("../layout_source.zig").layoutValuesDiffer(prev.style, resolved.style)
     else
         false;
+    const is_moved = layout_same and @import("../layout_source.zig").transformsDiffer(had.?.style, resolved.style);
     const layout_was = state.layout;
     if (laid_out and !layout_same) noteCounted(res.engine, node, if (had) |prev| prev.style else null, resolved.style, false);
     try state.setPseudoCached(p, .{
@@ -6223,6 +6227,7 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
         .rendered = resolved.rendered,
     });
     if (layout_same) state.layout.restorePseudo(p, layout_was) else if (laid_out and !res.in_layout) @import("../layout_source.zig").changed(element, .style);
+    if (is_moved) @import("../layout_source.zig").changed(element, .transform);
     if (res.engine.resourceState()) |resources| if (resources.interested()) resources.touch(element, false);
     return &state.pseudoCached(p).?.cached;
 }

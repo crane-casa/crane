@@ -45,6 +45,8 @@ pub const Node = struct {
     /// How often `style` answered one that has another width than before.
     widths_given: u32 = 0,
     width_given: ?f64 = null,
+    /// What moves its box where it is seen (LayoutSource.transform), of a style that says so.
+    moves: platform.BoxTransforms = .{},
 };
 
 /// Node 1 is the document; ids are indexes + 1.
@@ -104,6 +106,8 @@ pub const TestTree = struct {
     all_told: bool = false,
     /// What a select's text was made in last (`labelsOf`).
     labels: std.ArrayList(u8) = .empty,
+    /// How often a transform was asked for (LayoutSource.transform).
+    transforms_asked: u64 = 0,
 
     pub const document: LayoutNode = .{ .id = 1 };
 
@@ -236,6 +240,7 @@ pub const TestTree = struct {
             .scrolled = scrolledOf,
             .heldBack = heldBackOf,
             .topLayer = topLayerOf,
+            .transform = transformOf,
             .containerSized = containerSizedOf,
             .passEnds = passEndsOf,
         };
@@ -347,6 +352,13 @@ pub const TestTree = struct {
         const list = of(context).top_layer.items;
         for (list[0..@min(list.len, capacity)], 0..) |id, i| out[i] = .{ .id = id };
         return @intCast(list.len);
+    }
+
+    fn transformOf(context: ?*anyopaque, node: LayoutNode, _: *const platform.TransformBox, out: *platform.BoxTransforms) callconv(.c) bool {
+        const self = of(context);
+        self.transforms_asked += 1;
+        out.* = (self.nodeOf(node) orelse return false).moves;
+        return true;
     }
 
     fn scrolledOf(context: ?*anyopaque, _: LayoutNode, _: LayoutNode) callconv(.c) void {

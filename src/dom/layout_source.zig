@@ -350,6 +350,7 @@ pub const Source = struct {
             .topLayer = topLayer,
             .containerSized = containerSized,
             .passEnds = passEnds,
+            .transform = boxTransforms,
         };
     }
 };
@@ -679,7 +680,7 @@ fn tell(document: *Instance, base: *NodeBase, node: *Instance, reason: platform.
         .tree => generated_text.treeMoved(document, base),
         .inserted, .removed => if (child) |came| if (bridge.getNodeBase(came)) |its| if (its.node_type == NodeBase.ELEMENT_NODE) generated_text.treeMoved(document, base),
         .style, .attribute => if (element_data.ofNode(base)) |data| if (data.name.is(.html, "details") or data.name.is(.html, "object")) generated_text.treeMoved(document, base),
-        .text, .inherited, .adopted => {},
+        .text, .inherited, .adopted, .transform => {},
     }
     const send = style_hooks.layoutChanged() orelse return;
     if (!send(document, node, reason, child)) return;
@@ -688,7 +689,7 @@ fn tell(document: *Instance, base: *NodeBase, node: *Instance, reason: platform.
         // is connected.)
         .tree, .inserted, .removed => if (base.child_facts.leaf or base.node_type == NodeBase.DOCUMENT_NODE) return,
         .text => if (!base.child_facts.leaf) return,
-        .style, .attribute, .inherited, .adopted => return,
+        .style, .attribute, .inherited, .adopted, .transform => return,
     }
     base.child_facts.layout_told = true;
 }
@@ -1199,7 +1200,47 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         };
         if (state) |s| s.layout.answeredPseudo(@tagName(resolved.pseudo));
     }
+    const effects: Effects = .of(held.style, resolved.pseudo == .none and isDocumentElement(resolved.node));
+    out.holds = effects.holds;
+    out.stacks = effects.stacks;
+    out.transformed = effects.transformed;
+    // (An `overflow` of `clip` too, in Chrome 160 and Firefox 162; the text says other than visible or clip.)
+    out.preserves_3d = effects.preserves_3d and out.overflow_x == .visible and out.overflow_y == .visible and !out.paint_containment;
+    out.hides_back = effects.hides_back;
     return true;
+}
+
+fn isDocumentElement(element: *Instance) bool {
+    const base = bridge.getNodeBase(element) orelse return false;
+    const parent = base.parent_node orelse return false;
+    return parent.node_type == NodeBase.DOCUMENT_NODE;
+}
+
+/// The matrices of `id`'s box, `box` (LayoutSource.transform). A style that nobody reads any more has none.
+fn boxTransforms(context: ?*anyopaque, id: LayoutNode, box: *const platform.TransformBox, out: *platform.BoxTransforms) callconv(.c) bool {
+    const source = sourceOf(context);
+    const resolved = source.resolveRead(id) orelse return false;
+    const held = ((if (resolved.pseudo == .none) source.heldStyleOf(id, resolved.node) else source.readStyleOf(resolved.node, pseudoName(resolved.pseudo))) catch {
+        noteOutOfMemory(source);
+        return false;
+    }) orelse return false;
+    defer held.release();
+    // CSS Transforms 1 9: of a box, `fill-box` is its content box, and `stroke-box` and `view-box` are its border box.
+    const reference: css.used_transform.Reference = switch (held.style.keyword(.transform_box)) {
+        .content_box, .fill_box => .{ .x = box.content.x, .y = box.content.y, .width = box.content.width, .height = box.content.height },
+        else => .{ .width = box.width, .height = box.height },
+    };
+    const own = css.used_transform.matrixOf(source.allocator, held.style, reference) catch {
+        noteOutOfMemory(source);
+        return false;
+    };
+    const contents = css.used_transform.perspectiveOf(source.allocator, held.style, reference) catch {
+        noteOutOfMemory(source);
+        return false;
+    };
+    if (own) |matrix| out.own = matrix;
+    if (contents) |matrix| out.contents = matrix;
+    return own != null or contents != null;
 }
 
 /// A number for what `style` would answer for the element `id` names, the
@@ -1671,29 +1712,126 @@ fn parentOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) LayoutNode {
 /// answer of `styleChanged`) covers every value a layout reads by
 /// construction; a test holds that it compares each one.
 pub const layout_longhands = [_]Longhand{
-    .display,                  .position,             .float,              .clear,
-    .box_sizing,               .width,                .height,             .min_width,
-    .min_height,               .max_width,            .max_height,         .margin_top,
-    .margin_right,             .margin_bottom,        .margin_left,        .padding_top,
-    .padding_right,            .padding_bottom,       .padding_left,       .top,
-    .right,                    .bottom,               .left,               .border_top_width,
-    .border_right_width,       .border_bottom_width,  .border_left_width,  .border_top_style,
-    .border_right_style,       .border_bottom_style,  .border_left_style,  .overflow_x,
-    .overflow_y,               .visibility,           .pointer_events,     .z_index,
-    .opacity,                  .font_size,            .line_height,        .font_family,
-    .font_weight,              .font_style,           .letter_spacing,     .word_spacing,
-    .text_indent,              .text_align,           .text_transform,     .white_space_collapse,
-    .text_wrap_mode,           .word_break,           .overflow_wrap,      .direction,
-    .writing_mode,             .baseline_shift,       .alignment_baseline, .list_style_position,
-    .aspect_ratio,             .content_visibility,   .contain,            .contain_intrinsic_width,
-    .contain_intrinsic_height, .margin_trim,          .appearance,         .content,
-    .container_type,           .overflow_clip_margin, .overlay,            .baseline_source,
-    .table_layout,             .flex_direction,       .flex_wrap,          .column_gap,
-    .list_style_type,          .list_style_image,     .counter_reset,      .counter_increment,
-    .counter_set,              .quotes,               .line_break,         .hyphens,
+    .display,              .position,            .float,                   .clear,
+    .box_sizing,           .width,               .height,                  .min_width,
+    .min_height,           .max_width,           .max_height,              .margin_top,
+    .margin_right,         .margin_bottom,       .margin_left,             .padding_top,
+    .padding_right,        .padding_bottom,      .padding_left,            .top,
+    .right,                .bottom,              .left,                    .border_top_width,
+    .border_right_width,   .border_bottom_width, .border_left_width,       .border_top_style,
+    .border_right_style,   .border_bottom_style, .border_left_style,       .overflow_x,
+    .overflow_y,           .visibility,          .pointer_events,          .z_index,
+    .font_size,            .line_height,         .font_family,             .font_weight,
+    .font_style,           .letter_spacing,      .word_spacing,            .text_indent,
+    .text_align,           .text_transform,      .white_space_collapse,    .text_wrap_mode,
+    .word_break,           .overflow_wrap,       .direction,               .writing_mode,
+    .baseline_shift,       .alignment_baseline,  .list_style_position,     .aspect_ratio,
+    .content_visibility,   .contain,             .contain_intrinsic_width, .contain_intrinsic_height,
+    .margin_trim,          .appearance,          .content,                 .container_type,
+    .overflow_clip_margin, .overlay,             .baseline_source,         .table_layout,
+    .flex_direction,       .flex_wrap,           .column_gap,              .list_style_type,
+    .list_style_image,     .counter_reset,       .counter_increment,       .counter_set,
+    .quotes,               .line_break,          .hyphens,
 };
 
 const Longhand = css.properties.Longhand;
+
+/// The longhands that a layout is told nothing of but what `Effects` says (GitHub #513): whether the box is moved where it is seen, holds the
+/// positioned boxes in it, makes a stacking context. The values themselves are read by who asks where the box is (`transform`), so an animation
+/// of one of them lays nothing out.
+pub const effect_longhands = [_]Longhand{
+    .transform, .translate,       .rotate,      .scale,          .transform_style, .perspective, .offset_path, .backface_visibility,
+    .filter,    .backdrop_filter, .will_change, .mix_blend_mode, .isolation,       .clip_path,   .mask_image,  .opacity,
+    .clip,
+};
+
+/// The longhands that `transform` makes its matrices of.
+pub const transform_longhands = [_]Longhand{ .transform, .translate, .rotate, .scale, .transform_origin, .transform_box, .perspective, .perspective_origin };
+
+/// What a layout hears of `effect_longhands`, as flags of LayoutStyle: what they make of an element's box, whatever is laid out. (dom.
+/// containing_block asks the same.)
+pub const Effects = packed struct(u12) {
+    holds: platform.LayoutStyle.Holds = .nothing,
+    stacks: bool = false,
+    transformed: bool = false,
+    preserves_3d: bool = false,
+    hides_back: bool = false,
+
+    /// `is_root`: a filter of the document element holds nothing ("except if the element it applies to is a document root element", Filter
+    /// Effects 1 5).
+    pub fn of(style_values: *const ComputedStyle, is_root: bool) Effects {
+        const moves = css.used_transform.transforms(style_values);
+        const seen_through = !isKeyword(style_values, .perspective, .none);
+        const filtered = !isKeyword(style_values, .filter, .none) or !isKeyword(style_values, .backdrop_filter, .none);
+        const in_space = isKeyword(style_values, .transform_style, .preserve_3d);
+        const opacity = style_values.get(.opacity);
+        const is_seen_through = opacity == .number and opacity.number < 1;
+        // (`overflow` and paint containment are in this too, and a layout reads those: `style`.)
+        const is_one_picture = filtered or is_seen_through or !isKeyword(style_values, .mix_blend_mode, .normal) or isKeyword(style_values, .isolation, .isolate) or
+            !isKeyword(style_values, .clip_path, .none) or !isKeyword(style_values, .mask_image, .none);
+        var out: Effects = .{
+            .holds = if (filtered and !is_root) .any else if (moves or seen_through or in_space or !isKeyword(style_values, .offset_path, .none)) .transformable else .nothing,
+            .stacks = is_one_picture,
+            .transformed = moves or seen_through,
+            // The used value is `flat` where what is in the box is drawn as one picture ("grouping property values", CSS Transforms 2 4.1).
+            .preserves_3d = in_space and !is_one_picture and isKeyword(style_values, .clip, .auto),
+            .hides_back = isKeyword(style_values, .backface_visibility, .hidden),
+        };
+        const will = style_values.get(.will_change);
+        if (will == .text) {
+            var names = std.mem.splitSequence(u8, will.text.bytes, ", ");
+            while (names.next()) |one| if (css.properties.lookup(one)) |property| switch (property) {
+                .longhand => |longhand| out.willChange(longhand, style_values, is_root),
+                .shorthand => |shorthand| switch (shorthand) {
+                    ._webkit_transform, ._webkit_perspective, .mask => for (shorthand.longhands()) |longhand| out.willChange(longhand, style_values, is_root),
+                    else => {},
+                },
+            };
+        }
+        return out;
+    }
+
+    /// "If any non-initial value of a property would cause the element to generate a containing block for absolutely positioned elements,
+    /// specifying that property in will-change must cause the element to" (CSS Will Change 1 3), and the same of fixed ones and of a stacking
+    /// context, which what holds a box makes too. (Chrome 160 and Firefox 162 have each of these, and nothing for `content-visibility`.)
+    fn willChange(self: *Effects, longhand: Longhand, style_values: *const ComputedStyle, is_root: bool) void {
+        switch (longhand) {
+            .transform, .translate, .rotate, .scale, .offset_path, .perspective, .transform_style, .contain => self.hold(.transformable),
+            .filter, .backdrop_filter => {
+                if (!is_root) self.hold(.any);
+                self.stacks = true;
+            },
+            .position => {
+                self.hold(.absolute);
+                self.stacks = true;
+            },
+            // What is in it is one picture, as they have it of no other name.
+            .opacity => {
+                self.preserves_3d = false;
+                self.stacks = true;
+            },
+            .mix_blend_mode, .isolation, .clip_path, .mask_image, .view_transition_name => self.stacks = true,
+            // (Of a box that `z-index` applies to.)
+            .z_index => if (!style_values.get(.position).isKeyword(.static)) {
+                self.stacks = true;
+            },
+            else => {},
+        }
+    }
+
+    fn hold(self: *Effects, what: platform.LayoutStyle.Holds) void {
+        if (@backingInt(what) > @backingInt(self.holds)) self.holds = what;
+    }
+
+    fn isKeyword(style_values: *const ComputedStyle, comptime l: Longhand, comptime keyword: css.style_values.Keyword) bool {
+        comptime var known = false;
+        comptime for (effect_longhands) |one| {
+            if (one == l) known = true;
+        };
+        if (!known) @compileError("dom.layout_source reads " ++ @tagName(l) ++ ", which effect_longhands lacks: a change of it would never reach the layout");
+        return style_values.get(l).isKeyword(keyword);
+    }
+};
 
 fn readsLonghand(comptime l: Longhand) bool {
     inline for (layout_longhands) |known| if (known == l) return true;
@@ -1748,20 +1886,26 @@ const Read = struct {
 /// reads.
 const LayoutGroup = struct { group: u8, indexes: []const u8 };
 
-const layout_groups: []const LayoutGroup = blk: {
-    @setEvalBranchQuota(100_000);
-    const groups = css.computed_style.groups;
-    var out: []const LayoutGroup = &.{};
-    for (0..groups.count) |g| {
-        var indexes: []const u8 = &.{};
-        for (layout_longhands) |l| {
-            const loc = groups.location[@backingInt(l)];
-            if (loc.group == g) indexes = indexes ++ [_]u8{loc.index};
+const layout_groups = groupsOf(&layout_longhands);
+const effect_groups = groupsOf(&effect_longhands);
+const transform_groups = groupsOf(&transform_longhands);
+
+fn groupsOf(comptime longhands: []const Longhand) []const LayoutGroup {
+    comptime {
+        @setEvalBranchQuota(100_000);
+        const groups = css.computed_style.groups;
+        var out: []const LayoutGroup = &.{};
+        for (0..groups.count) |g| {
+            var indexes: []const u8 = &.{};
+            for (longhands) |l| {
+                const loc = groups.location[@backingInt(l)];
+                if (loc.group == g) indexes = indexes ++ [_]u8{loc.index};
+            }
+            if (indexes.len > 0) out = out ++ [_]LayoutGroup{.{ .group = g, .indexes = indexes }};
         }
-        if (indexes.len > 0) out = out ++ [_]LayoutGroup{.{ .group = g, .indexes = indexes }};
+        return out;
     }
-    break :blk out;
-};
+}
 
 /// Whether a value a layout reads differs between two computed styles of
 /// one element (GitHub #637): the style engine's question at each
@@ -1778,6 +1922,23 @@ pub fn layoutValuesDiffer(old: *const ComputedStyle, new: *const ComputedStyle) 
             // A display that is not identical is another one to the layout,
             // which reads what `eql` leaves out (css.style_values.Display.was_inline).
             if (!css.computed_style.identical(a[i], b[i]) and (a[i] == .display or !a[i].eql(b[i]))) return true;
+        };
+    }
+    return anyDiffers(effect_groups, old, new) and Effects.of(old, false) != Effects.of(new, false);
+}
+
+/// Whether a value that `transform` reads differs between two styles of one element that are the same to a layout (`layoutValuesDiffer`): its
+/// box, and what is in it, may be somewhere else (InvalidationReason.transform).
+pub fn transformsDiffer(old: *const ComputedStyle, new: *const ComputedStyle) bool {
+    return old != new and anyDiffers(transform_groups, old, new);
+}
+
+inline fn anyDiffers(comptime groups: []const LayoutGroup, old: *const ComputedStyle, new: *const ComputedStyle) bool {
+    inline for (groups) |g| {
+        const a = old.slots[g.group];
+        const b = new.slots[g.group];
+        if (a != b) inline for (g.indexes) |i| {
+            if (!css.computed_style.identical(a[i], b[i]) and !a[i].eql(b[i])) return true;
         };
     }
     return false;
@@ -1886,8 +2047,6 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     const z = computed.get(.z_index);
     out.z_index_auto = z != .integer;
     out.z_index = if (z == .integer) z.integer else 0;
-    const opacity = computed.get(.opacity);
-    out.opacity = if (opacity == .number) @floatCast(opacity.number) else 1;
     out.font_size = px(computed.get(.font_size));
     const line_height = computed.get(.line_height);
     out.line_height = switch (line_height) {

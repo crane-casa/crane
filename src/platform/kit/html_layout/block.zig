@@ -515,7 +515,7 @@ pub fn establishesBfc(tree: *const Tree, box: *const Box) bool {
     if (style.display.inner != .flow) return true;
     if (style.display.box == .internal) return true;
     // Layout and paint containment (CSS Contain 2 3.3, 3.4, 4).
-    if (box.holdsFixed()) return true;
+    if (style.holdsContents()) return true;
     if (style.overflow_x != .visible and style.overflow_x != .clip) return true;
     if (style.overflow_y != .visible and style.overflow_y != .clip) return true;
     if (box.kind == .anonymous_block) return false;

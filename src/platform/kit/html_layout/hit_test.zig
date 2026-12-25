@@ -2,9 +2,11 @@
 //! topmost first - reverse painting order (CSS 2 Appendix E, CSS Position 3
 //! 2.2): each stacking context paints its own box, then its negative z-index
 //! layers, then its flow (`Flow`), then its positioned descendants with z-index
-//! auto or 0 in tree order, then its positive layers. A box with visibility
-//! other than visible or pointer-events: none is not hit (its descendants still
-//! may be), but for an svg element; a point outside an ancestor scroll
+//! auto or 0 in tree order, and those that make a stacking context by anything
+//! else (`Box.stacks`), then its positive layers. A transformed box is hit where
+//! it is seen (moved.zig). A box with visibility other than visible or
+//! pointer-events: none is not hit (its descendants still may be), but for an svg
+//! element; a point outside an ancestor scroll
 //! container's padding box does not hit what that container clips. A hit
 //! on text or a pseudo-element's box answers its element; the root element
 //! answers any point in the viewport no box covers (Blink's hit test ends
@@ -17,6 +19,7 @@ const box_tree = @import("box_tree.zig");
 const fragments = @import("fragments.zig");
 const style_mod = @import("style.zig");
 const scroll_mod = @import("scroll.zig");
+const moved_mod = @import("moved.zig");
 
 const Box = box_tree.Box;
 const Index = box_tree.Index;
@@ -95,15 +98,16 @@ const Layer = struct {
 };
 
 /// Whether `box`, which has a layer, has those of what is in it too: with a
-/// `z-index`, or fixed, or sticky, or holding what is in it (CSS 2 9.9.1, CSS
-/// Position 3 2.2, CSS Contain 2 3.3). For one that is positioned and no more "any
-/// positioned descendants and descendants which actually create a new stacking
-/// context should be considered part of the parent stacking context" (Appendix E.2,
-/// step 8): a menu is above what comes after the box that it hangs in.
+/// `z-index`, or fixed, or sticky, holding what is in it or seen as one picture
+/// with it (CSS 2 9.9.1, CSS Position 3 2.2, CSS Contain 2 3.3, CSS Transforms 1
+/// 3, CSS Color 4 3.2). For one that is positioned and no more "any positioned
+/// descendants and descendants which actually create a new stacking context should
+/// be considered part of the parent stacking context" (Appendix E.2, step 8): a
+/// menu is above what comes after the box that it hangs in.
 fn isContext(box: *const Box) bool {
     return switch (box.style.position) {
         .static, .fixed, .sticky => true,
-        .relative, .absolute => !box.style.z_index_auto or box.holdsFixed(),
+        .relative, .absolute => !box.style.z_index_auto or box.holdsFixed() or box.style.stacks,
     };
 }
 
@@ -158,8 +162,9 @@ fn collect(tree: *const Tree, arena: Allocator, index: Index, flow: *Flow, layer
     // One in the top layer is no part of what is around it.
     if (box.style.top_layer) return;
     // A box that holds its contents is a stacking context, `z-index` or not
-    // (CSS Contain 2 3.3, 3.4).
-    if (box.holdsPositioned()) {
+    // (CSS Contain 2 3.3, 3.4), and so is one with a transform, an opacity and
+    // the like, which are seen as one picture (CSS Transforms 1 3, Color 4 3.2).
+    if (box.stacks()) {
         const at_0 = box.style.z_index_auto or box.style.position == .static;
         const place = layers.items.len;
         try layers.append(arena, .{ .z = if (at_0) 0 else box.style.z_index, .order = place, .box = index });
@@ -258,20 +263,35 @@ fn seenFrom(moved: ?[]const platform.Point, index: Index, point: platform.Point)
     return if (moved) |by| sum(point, by[index]) else point;
 }
 
-/// Whether an ancestor of `index` clips `point` away (`scroll.shows`).
-fn clipped(tree: *const Tree, at_origins: Origins, moved: ?[]const platform.Point, index: Index, point: platform.Point) bool {
+/// Whether an ancestor of `index` clips what is at the point away (`scroll.
+/// shows`): each in the plane that it is in itself.
+fn clipped(tree: *const Tree, at_origins: Origins, moved: ?[]const platform.Point, index: Index, points: Points) bool {
     var at = tree.containingBlock(index);
     while (at != box_tree.none) : (at = tree.containingBlock(at)) {
         const a = tree.get(at);
         if (a.parent == box_tree.none and !a.style.paint_containment) break;
         const shown = scroll_mod.shows(tree, at) orelse continue;
-        const seen = seenFrom(moved, at, point);
+        const seen = seenFrom(moved, at, points.in(at));
         const x = seen.x - at_origins[at].x - a.x;
         const y = seen.y - at_origins[at].y - a.y;
         if (x < shown.edges.left or x >= shown.edges.right or y < shown.edges.top or y >= shown.edges.bottom) return true;
     }
     return false;
 }
+
+/// A point of the viewport where the layout has what is seen there.
+const Points = struct {
+    /// Where nothing is transformed.
+    point: platform.Point,
+    /// By box, where something is (moved_mod.Matrices.underAll).
+    by_box: ?[]const moved_mod.Matrices.Place,
+    /// What the viewport is scrolled by, for the boxes that go with the document.
+    scroll: platform.Point,
+
+    fn in(self: *const Points, index: Index) platform.Point {
+        return sum(if (self.by_box) |all| all[index].point else self.point, self.scroll);
+    }
+};
 
 /// The elements at `point` (in the initial containing block's coordinates),
 /// topmost first, each once: those of `targets`.
@@ -284,7 +304,11 @@ pub fn hit(tree: *const Tree, order: []const Index, point: platform.Point, targe
     // document's, which the viewport's scroll moves - except a box in a
     // position: fixed subtree, placed against the viewport itself
     // (fragments.inFixedSubtree; CSS 2 9.6.1) [ruling lazy635-15].
-    const page = sum(point, frame.scroll);
+    const by_box = try (moved_mod.Matrices{ .tree = tree, .frame = frame }).underAll(point, allocator);
+    defer if (by_box) |all| allocator.free(all);
+    // Where those of `out` are, while there is `by_box`.
+    var places: std.ArrayList(moved_mod.Matrices.Place) = .empty;
+    defer places.deinit(allocator);
     var i = order.len;
     while (i > 0) {
         i -= 1;
@@ -293,13 +317,20 @@ pub fn hit(tree: *const Tree, order: []const Index, point: platform.Point, targe
         // what of its drawing is (protocol 6.9 hitTest).
         if (box.replaced != .svg and (box.style.visibility != .visible or box.style.pointer_events_none and targets == .pointer)) continue;
         if (isPartOfTable(box)) continue;
-        const at = if (fragments.inFixedSubtree(tree, order[i])) point else page;
-        if (!contains(tree, box, at_origins[order[i]], seenFrom(moved, order[i], at))) continue;
+        const points: Points = .{ .point = point, .by_box = by_box, .scroll = if (fragments.inFixedSubtree(tree, order[i])) .{} else frame.scroll };
+        if (!contains(tree, box, at_origins[order[i]], seenFrom(moved, order[i], points.in(order[i])))) continue;
         const element = tree.elementOf(order[i]);
         if (element.id == 0) continue;
-        if (clipped(tree, at_origins, moved, order[i], at)) continue;
+        if (clipped(tree, at_origins, moved, order[i], points)) continue;
         if (has(out.items, element)) continue;
-        try out.append(allocator, element);
+        // In one space the nearest is the topmost.
+        var at = out.items.len;
+        if (by_box) |all| {
+            const own = &all[order[i]];
+            while (at > 0 and own.isAbove(&places.items[at - 1])) at -= 1;
+            try places.insert(allocator, at, own.*);
+        }
+        try out.insert(allocator, at, element);
     }
     if (tree.root != box_tree.none) {
         const root = tree.elementOf(tree.root);

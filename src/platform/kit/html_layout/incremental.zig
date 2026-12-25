@@ -200,6 +200,8 @@ const Pass = struct {
             .inherited => try self.inheritedChanged(report.node),
             // Its box goes when its level is generated again (`relayout`).
             .adopted => {},
+            // (Heard as it was told: Layout.boxMoved.)
+            .transform => {},
         }
     }
 
@@ -434,7 +436,7 @@ const Pass = struct {
         var inside = switch (report.reason) {
             .tree, .inserted, .removed, .inherited => true,
             // (`.adopted`: where its own box still stands.)
-            .style, .attribute, .text, .adopted => false,
+            .style, .attribute, .text, .adopted, .transform => false,
         };
         while (true) {
             if (tree.of(node)) |boxed| {
@@ -888,7 +890,9 @@ const Pass = struct {
         // Equal values are one kept style (box_tree.StyleStore).
         if (new == tree.get(index).style) {
             tree.styles.release(self.allocator, new);
-        } else if (structural(tree.get(index), tree.get(index).style, new)) {
+        } else if (structural(tree.get(index), tree.get(index).style, new) or
+            tree.get(index).style.holds != new.holds and tree.hasPositionedIn(index))
+        {
             try self.keepFor(node, new);
             return true;
         } else try self.restyle(index, new);
@@ -1268,6 +1272,20 @@ const Pass = struct {
         return false;
     }
 
+    /// Whether `old` and `new` differ in no more than where a box is seen, what
+    /// it holds and what it is painted with: nothing is laid out for that where
+    /// nothing positioned is in it.
+    fn isLaidOutAs(old: *const LayoutStyle, new: *const LayoutStyle) bool {
+        const effects = [_][]const u8{ "holds", "stacks", "transformed", "preserves_3d", "hides_back" };
+        const differ = inline for (effects) |field| {
+            if (@field(old, field) != @field(new, field)) break true;
+        } else false;
+        if (!differ) return false;
+        var same = new.*;
+        inline for (effects) |field| @field(same, field) = @field(old, field);
+        return style_mod.sameStyle(&same, old);
+    }
+
     /// The element box `index` takes the kept style `new`, and the caller's
     /// reference on it: its text and anonymous children with it (theirs is its,
     /// or made from its), and it lays out again - its block children too, which
@@ -1278,8 +1296,15 @@ const Pass = struct {
         tree.get(index).style = new;
         if (tree.get(index).replaced == .select and !style_mod.sameText(old, new)) tree.relabel(index);
         try self.restyleLevel(index, old, new);
-        if (old.z_index != new.z_index or old.z_index_auto != new.z_index_auto) self.paint_order_stale = true;
+        if (old.z_index != new.z_index or old.z_index_auto != new.z_index_auto or old.stacks != new.stacks or old.holds != new.holds) self.paint_order_stale = true;
+        if (old.transformed or new.transformed) {
+            // Where it is seen, what is around it reaches (fragments.extent).
+            tree.any_moved = true;
+            tree.invalidateOverflow(index);
+        }
+        const moves_only = isLaidOutAs(old, new);
         tree.styles.release(self.allocator, old);
+        if (moves_only) return;
         try self.markLayout(index);
         // An atomic inline's line reads its style besides its size - its
         // vertical-align, its font for sub and super, its overflow for its

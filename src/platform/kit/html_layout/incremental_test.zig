@@ -101,7 +101,7 @@ pub const Fixture = struct {
         const of_node = switch (reason) {
             .tree, .inserted, .removed => n.kind != .text and n.kind != .document,
             .text => n.kind == .text,
-            .style, .attribute, .inherited, .adopted => false,
+            .style, .attribute, .inherited, .adopted, .transform => false,
         };
         self.changed += 1;
         if (self.marks and of_node and n.marked) {
@@ -2752,7 +2752,33 @@ const Fuzz = struct {
         if (self.version < 22) return s;
         if (r.uintLessThan(u8, 8) == 0) s.hyphens = .none;
         if (s.position == .static and r.uintLessThan(u8, 4) == 0) s.position = .relative;
+        if (self.version < 23) return s;
+        switch (r.uintLessThan(u8, 6)) {
+            // A filter, a transform, an opacity.
+            0 => s.holds = ([_]LayoutStyle.Holds{ .absolute, .any })[r.uintLessThan(usize, 2)],
+            1, 2 => {
+                s.holds = .transformable;
+                s.transformed = true;
+                s.preserves_3d = r.uintLessThan(u8, 4) == 0;
+            },
+            3 => s.stacks = true,
+            else => {},
+        }
+        s.stacks = s.stacks or s.holds != .nothing;
         return s;
+    }
+
+    /// Some transform, of a box and of what is in it.
+    fn moves(self: *Fuzz) platform.BoxTransforms {
+        const r = self.rand;
+        var out: platform.BoxTransforms = .{};
+        const turn: f64 = if (r.uintLessThan(u8, 3) == 0) @as(f64, @floatFromInt(r.uintLessThan(u32, 64))) / 10 else 0;
+        const size: f64 = if (r.uintLessThan(u8, 3) == 0) @as(f64, @floatFromInt(r.uintLessThan(u32, 9))) / 4 else 1;
+        out.own[0], out.own[1] = .{ size * @cos(turn), size * @sin(turn) };
+        out.own[4], out.own[5] = .{ -size * @sin(turn), size * @cos(turn) };
+        for (out.own[12..15]) |*step| step.* = @floatFromInt(@as(i32, @intCast(r.uintLessThan(u32, 90))) - 30);
+        if (r.uintLessThan(u8, 5) == 0) out.contents[2 * 4 + 3] = -1.0 / 200.0;
+        return out;
     }
 
     /// What a new element of that name has besides a style.
@@ -2889,6 +2915,14 @@ const Fuzz = struct {
     fn mutate(self: *Fuzz) !void {
         const f = self.f;
         const r = self.rand;
+        if (self.version >= 23 and self.elements.items.len != 0 and r.uintLessThan(u8, 4) == 0) {
+            // A transform, which moves no revision: the layout stays current.
+            const element = self.elements.items[r.uintLessThan(usize, self.elements.items.len)];
+            f.tree.at(element).moves = self.moves();
+            f.note("transform {d}; ", .{element});
+            _ = f.layout.invalidate(TestTree.document, .{ .id = element }, .transform, .none);
+            return;
+        }
         switch (r.uintLessThan(u8, if (self.version >= 2) 7 else 6)) {
             // A pseudo-element's content or style: its element's style
             // report (Crane invalidates an element's pseudo-elements with it).
@@ -3320,6 +3354,11 @@ test "fuzz (version 21): list items with blocks, lines or nothing in them, and b
 test "fuzz (version 22): words with soft hyphens, `<wbr>`s, and positioned boxes in positioned inline boxes: every line ends, and every box is held, where the whole layout has it (GitHub #1150, #1208, #1284)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1150);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 22, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
+}
+
+test "fuzz (version 23): transformed boxes and boxes that hold and stack what is in them, whose transforms change with nothing laid out: every box reaches as far, and is hit, as in the whole layout (GitHub #513)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x513);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 23, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
 }
 
 /// A relatively positioned box of `style` whose left and right insets are both

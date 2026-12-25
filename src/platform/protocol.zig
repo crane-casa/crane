@@ -1777,6 +1777,9 @@ pub const UsedBox = extern struct {
     inline_box: bool,
 };
 
+/// Which way a rectangle goes between a viewport and a box (`mapRect`).
+pub const BoxWay = enum(u8) { into, out_of };
+
 /// What a box shows of the boxes that it is around (`clipAround`; GitHub #640),
 /// in viewport coordinates: its padding box for a scroll container, and what is
 /// within its overflow clip edge for one with `overflow: clip` or paint
@@ -2052,7 +2055,6 @@ pub const LayoutStyle = extern struct {
     /// The edge of the box that `overflow_clip_margin` is measured from.
     overflow_clip_box: ClipBox = .padding_box,
     z_index: i32 = 0,
-    opacity: f32 = 1,
     font_size: f64 = 16,
     line_height: LayoutLineHeight = .{},
     /// The first generic family in the `font-family` list (`none`: the list
@@ -2171,6 +2173,26 @@ pub const LayoutStyle = extern struct {
     /// as if it were empty, which is as large on the axes that are asked for
     /// (`size_containment`), and its contents after it was told.
     size_container: bool = false,
+    /// Which of the positioned boxes in it the box is the containing block of for
+    /// a transform, a perspective or a filter that it has, or that `will-change`
+    /// says it will have. (One that is positioned itself holds the absolute ones,
+    /// and one with containment all of them.)
+    holds: Holds = .nothing,
+    /// The box makes a stacking context by an opacity, a filter, a blend mode, a
+    /// clip path or a mask, or isolates what is in it: it is painted, and hit,
+    /// above what is in the flow (CSS 2 Appendix E, step 8). An inline box too. One
+    /// that holds what is positioned in it (`holds`, containment) is another.
+    stacks: bool = false,
+    /// The box, or what is in it, is somewhere else than the layout has it:
+    /// `LayoutSource.transform` says where. A layout does not read more of it: the
+    /// matrix is asked for by who asks where the box is.
+    transformed: bool = false,
+    /// `transform-style: preserve-3d`: the boxes in it are in its space, not
+    /// drawn flat on it (CSS Transforms 2 4).
+    preserves_3d: bool = false,
+    /// `backface-visibility: hidden`: a box that shows its back is not seen, nor
+    /// hit.
+    hides_back: bool = false,
     /// The steps of its lengths that are calculations (`LayoutLength`), the
     /// source's, until it is asked for the next style: a layout that keeps the
     /// style copies them.
@@ -2203,6 +2225,17 @@ pub const LayoutStyle = extern struct {
     pub const FlexDirection = enum(u8) { row = 0, row_reverse = 1, column = 2, column_reverse = 3 };
 
     pub const Position = enum(u8) { static = 0, relative = 1, absolute = 2, fixed = 3, sticky = 4 };
+    pub const Holds = enum(u8) {
+        nothing = 0,
+        /// The absolutely positioned ones: `will-change: position` (CSS Will Change
+        /// 1 3).
+        absolute = 1,
+        /// All, if it is the box of a "transformable element" (CSS Transforms 1 3),
+        /// which an inline box is not: the renderer knows which box is one.
+        transformable = 2,
+        /// All, whichever box it is: a filter (Filter Effects 1 5).
+        any = 3,
+    };
     pub const Float = enum(u8) { none = 0, left = 1, right = 2 };
     pub const Clear = enum(u8) { none = 0, left = 1, right = 2, both = 3 };
     pub const BoxSizing = enum(u8) { content_box = 0, border_box = 1 };
@@ -2425,6 +2458,38 @@ pub const LayoutSource = extern struct {
     /// style asks for the size of a container for the first time: no box was told
     /// to be one until then. Optional.
     passEnds: ?*const fn (context: ?*anyopaque, document: LayoutNode) callconv(.c) LayoutRest = null,
+    /// Where the box of `node`, one with `LayoutStyle.transformed`, and what is in
+    /// it are seen (CSS Transforms 1 and 2; GitHub #513): two matrices about the
+    /// corner of its border box, which `box` says how large it is. False: neither
+    /// is there, and `out` stays as it is.
+    ///
+    /// Asked at a read of a rectangle or a hit, never for a layout, as often as the
+    /// renderer likes: the answer stands until the box has another size or a
+    /// report names the node (`InvalidationReason.transform`). Optional: a source
+    /// that never sets `transformed` leaves it null.
+    ///
+    /// (A renderer that draws frames by itself while a page animates may want the
+    /// list of functions rather, to go from one to the next: a question for the
+    /// first one that does.)
+    transform: ?*const fn (context: ?*anyopaque, node: LayoutNode, box: *const TransformBox, out: *BoxTransforms) callconv(.c) bool = null,
+};
+
+/// The box that a transform is about and has its percentages of
+/// (LayoutSource.transform): its border box, and its content box from the corner of
+/// that.
+pub const TransformBox = extern struct { width: f64, height: f64, content: Rect };
+
+/// What moves a box and what is in it (LayoutSource.transform). Column by column:
+/// the number of column c and row r is at c * 4 + r.
+pub const BoxTransforms = extern struct {
+    /// Its own: `translate`, `rotate`, `scale` and `transform` about
+    /// `transform-origin`.
+    own: [16]f64 = in_place,
+    /// What the boxes in it are seen through: `perspective` about
+    /// `perspective-origin`.
+    contents: [16]f64 = in_place,
+
+    pub const in_place: [16]f64 = .{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
 };
 
 /// What a layout pass has left to read (LayoutSource.passEnds).
@@ -2562,6 +2627,12 @@ pub const InvalidationReason = enum(u8) {
     /// of what was taken out of the document, from the top, before any of them is
     /// changed there: so what stood in the box of one that was told of is known.
     adopted,
+    /// The element is transformed otherwise than it was (`LayoutSource.
+    /// transform`), and nothing else of its style that a layout reads is another
+    /// (GitHub #513): no box is laid out again for it, but the element, and what
+    /// is in it, is somewhere else, and may reach out of what holds it as it did not. An
+    /// animation's every frame is one.
+    transform,
 };
 
 /// The node's box metrics; null: no layout box (offsetWidth 0, offsetParent
@@ -2628,6 +2699,18 @@ pub inline fn usedBox(browser: *BrowserPlatform, document: LayoutNode, node: Lay
 pub inline fn clientRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: std.mem.Allocator) Error![]Rect {
     comptime gate(.layout, "clientRects");
     return impl.clientRects(browser, document, node, allocator);
+}
+
+/// `rect` of the document's viewport from the corner of the node's border box, where the layout has it (`.into`), or a part of that box in the
+/// viewport (`.out_of`): with the transforms of the box and of those around it undone, or done (GitHub #513) - the smallest rectangle around the
+/// corners, then. One of no size is a point. What a frame is in, and what a pointer is over, is asked so: MouseEvent's offsetX is "relative to the
+/// origin of the padding edge of the target node" however that is turned, and what is at a point in a scaled frame is at another one of the page
+/// in it. An inline box's corner is that of its first line (`clientRects`). Blink's LayoutObject::AbsoluteToLocalPoint and LocalToAbsoluteQuad,
+/// Gecko's nsLayoutUtils::TransformRect, WebKit's RenderObject::absoluteToLocal. Null: no layout box, or none that a point is on (one that is
+/// scaled to nothing, or behind the eye).
+pub inline fn mapRect(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, rect: Rect, way: BoxWay) ?Rect {
+    comptime gate(.layout, "mapRect");
+    return impl.mapRect(browser, document, node, rect, way);
 }
 
 /// Where the letters from `first` to `last` of a Text node are (GitHub #1145): a

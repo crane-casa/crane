@@ -8,6 +8,7 @@ const block = @import("block.zig");
 const style_mod = @import("style.zig");
 const scroll_mod = @import("scroll.zig");
 const control_text = @import("control_text.zig");
+const moved_mod = @import("moved.zig");
 
 const Box = box_tree.Box;
 const Index = box_tree.Index;
@@ -51,8 +52,19 @@ pub const Frame = struct {
 
 /// getClientRects (CSSOM View 6): the border box of each fragment of the
 /// node's box, in viewport coordinates; an inline box's fragments, one per
-/// line; empty with no box.
+/// line; empty with no box. Where they are seen: "the transforms that apply to
+/// the element and its ancestors" with them.
 pub fn clientRects(tree: *const Tree, frame: Frame, index: Index, allocator: Allocator) Allocator.Error![]Rect {
+    const rects = try placesOf(tree, frame, index, allocator);
+    if (tree.any_moved) {
+        const matrices: moved_mod.Matrices = .{ .tree = tree, .frame = frame };
+        for (rects) |*rect| rect.* = matrices.seen(index, rect.*);
+    }
+    return rects;
+}
+
+/// `clientRects` as the layout has them.
+fn placesOf(tree: *const Tree, frame: Frame, index: Index, allocator: Allocator) Allocator.Error![]Rect {
     const box = tree.get(index);
     const scroll = frame.scrolledBy(tree, index);
     if (box.kind == .inline_box or box.kind == .text) {
@@ -74,6 +86,14 @@ pub fn clientRects(tree: *const Tree, frame: Frame, index: Index, allocator: All
     const out = try allocator.alloc(Rect, 1);
     out[0] = .{ .x = x - scroll.x, .y = y - scroll.y, .width = box.width, .height = box.height };
     return out;
+}
+
+/// The corner of `index`'s border box as the layout has it, in viewport
+/// coordinates: of an inline box's first line.
+pub fn cornerOf(tree: *const Tree, frame: Frame, index: Index) platform.Point {
+    const x, const y = firstCorner(tree, index);
+    const by = frame.scrolledBy(tree, index);
+    return .{ .x = x - by.x, .y = y - by.y };
 }
 
 /// Whether `index` or one of its ancestors is a fixed box of the viewport's.
@@ -456,7 +476,7 @@ pub fn offsetParent(tree: *const Tree, index: Index) ?Index {
 pub fn overflow(tree: *Tree, index: Index) struct { f64, f64 } {
     const contents_right, const contents_bottom = extent(tree, index);
     const box = tree.get(index);
-    if (index == tree.root and box.holdsFixed()) return rootOverflow(tree);
+    if (index == tree.root and box.style.holdsContents()) return rootOverflow(tree);
     const flat_right, const flat_bottom = if (box.more.flat_reaches) flatReach(tree, index) else nowhere;
     const border = box.border();
     return .{
@@ -607,9 +627,9 @@ pub fn extent(tree: *Tree, index: Index) Reach {
         const c = tree.get(child);
         const x = child_x + c.x;
         const y = child_y + c.y;
-        const moved = tree.offsetOf(child);
+        const moved = tree.relativeOffsetOf(child);
         if (!c.out_of_flow.isPositioned() or held.counts(c.out_of_flow)) {
-            const own_right, const own_bottom = reach(tree, child, contents);
+            const own_right, const own_bottom = if (c.isTransformed()) endOf(seenOn(tree, index, child)) else reach(tree, child, contents);
             const flow_right, const flow_bottom = inFlowReach(tree, child, c, contents);
             max_right = @max(max_right, x + @max(moved.x + own_right, flow_right));
             max_bottom = @max(max_bottom, y + @max(moved.y + own_bottom, flow_bottom));
@@ -680,10 +700,11 @@ noinline fn leftReach(tree: *const Tree, index: Index, scrolls: bool, held: Held
     while (it.next()) |child| {
         const c = tree.get(child);
         const x = child_x + c.x;
-        const moved = x + tree.offsetOf(child).x;
+        const moved = x + tree.relativeOffsetOf(child).x;
         if (held.counts(c.out_of_flow)) {
             const contents = tree.lefts.items[child];
-            min_left = @min(min_left, moved + ownLeft(tree, child, contents), x + inFlowLeft(tree, child, c, contents));
+            const own_left = if (c.isTransformed()) seenOn(tree, index, child).x else ownLeft(tree, child, contents);
+            min_left = @min(min_left, moved + own_left, x + inFlowLeft(tree, child, c, contents));
             if (ends_left) end_left = @min(end_left, x + flowEndLeft(tree, box, child));
         }
         if (held.absolute and c.flags.escapes) min_left = @min(min_left, moved + escapedLeft(tree, child, held));
@@ -699,8 +720,8 @@ fn escapedLeft(tree: *const Tree, index: Index, up: Held) f64 {
     var it = tree.children(index);
     while (it.next()) |child| {
         const c = tree.get(child);
-        const x = child_x + c.x + tree.offsetOf(child).x;
-        if (c.out_of_flow.isPositioned() and held.counts(c.out_of_flow)) min_left = @min(min_left, x + ownLeft(tree, child, tree.lefts.items[child]));
+        const x = child_x + c.x + tree.relativeOffsetOf(child).x;
+        if (c.out_of_flow.isPositioned() and held.counts(c.out_of_flow)) min_left = @min(min_left, x + if (c.isTransformed()) seenOn(tree, index, child).x else ownLeft(tree, child, tree.lefts.items[child]));
         if (c.flags.escapes) min_left = @min(min_left, x + escapedLeft(tree, child, held));
     }
     return min_left;
@@ -854,11 +875,12 @@ fn escaped(tree: *Tree, index: Index, up: Held) Reach {
     var it = tree.children(index);
     while (it.next()) |child| {
         const c = tree.get(child);
-        const moved = tree.offsetOf(child);
+        const moved = tree.relativeOffsetOf(child);
         const x = child_x + c.x + moved.x;
         const y = child_y + c.y + moved.y;
         if (c.out_of_flow.isPositioned() and held.counts(c.out_of_flow)) {
-            const own_right, const own_bottom = reach(tree, child, extent(tree, child));
+            const contents = extent(tree, child);
+            const own_right, const own_bottom = if (c.isTransformed()) endOf(seenOn(tree, index, child)) else reach(tree, child, contents);
             max_right = @max(max_right, x + own_right);
             max_bottom = @max(max_bottom, y + own_bottom);
         }
@@ -894,6 +916,28 @@ inline fn reach(tree: *const Tree, index: Index, contents: Reach) Reach {
 noinline fn reachAroundBlocks(tree: *const Tree, index: Index, contents: Reach) Reach {
     const own = linesOf(tree, index, tree.get(index)) orelse return contents;
     return .{ @max(own.x + own.width, contents[0]), @max(own.y + own.height, contents[1]) };
+}
+
+/// `reach` of transformed child `index` of `parent`'s box, whose extent is known,
+/// and `ownLeft` with it: where it is seen on that box, from the corner of its own
+/// border box where the layout has it. (Up is not kept of any box, and what
+/// reaches out there counts from the box's top.) Of no area, `unseen`.
+noinline fn seenOn(tree: *const Tree, parent: Index, index: Index) Rect {
+    const c = tree.get(index);
+    const own_right, const own_bottom = reach(tree, index, .{ c.extent_right, c.extent_bottom });
+    if (own_right == nothing) return unseen;
+    const own_left = if (tree.has_rtl) @min(0, ownLeft(tree, index, tree.lefts.items[index])) else 0;
+    const child_x, const child_y = childOrigin(tree, parent);
+    const moved = tree.relativeOffsetOf(index);
+    const rect = moved_mod.reachOf(tree, index, child_x + c.x + moved.x, child_y + c.y + moved.y, .{ .x = own_left, .width = own_right - own_left, .height = own_bottom });
+    return if (rect.width > 0 and rect.height > 0) rect else unseen;
+}
+
+/// To the right of everything, and ends to the left of it (`no_left`, `nowhere`).
+const unseen: Rect = .{ .x = no_left, .y = no_left, .width = nothing, .height = nothing };
+
+fn endOf(rect: Rect) Reach {
+    return if (rect.x == no_left) nowhere else .{ rect.x + rect.width, rect.y + rect.height };
 }
 
 /// Whether `overflow` applies to `box`: to "block containers, flex containers,

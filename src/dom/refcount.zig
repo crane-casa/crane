@@ -731,7 +731,7 @@ const Told = union(enum) {
         if (!node.is_connected and node.node_type != NodeBase.DOCUMENT_NODE and !(counts.left and mayHaveBoxes(node))) return .outside;
         return switch (reason) {
             .tree, .inserted, .removed, .text => if (node.child_facts.layout_told) .{ .already = reason } else .{ .report = reason },
-            .style, .attribute, .inherited, .adopted => .{ .report = reason },
+            .style, .attribute, .inherited, .adopted, .transform => .{ .report = reason },
         };
     }
 };
