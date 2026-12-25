@@ -46,6 +46,7 @@ const platform = @import("platform");
 const engine = @import("engine");
 const runtime = @import("runtime");
 const dom = @import("dom");
+const html = @import("html");
 const idle_periods = dom.idle_periods;
 const rendering = @import("rendering.zig");
 const memory_release = @import("memory_release.zig");
@@ -343,6 +344,11 @@ pub const EventLoop = struct {
     /// 6). In real time (platform.monotonicNow), whatever the Browser's
     /// clock: what a release costs is real.
     memory_idle: memory_release.IdleWatch = .{},
+    /// How long the layout of a page is kept that nobody asks about
+    /// (`releaseRestingLayouts`): a test's is as short as it likes.
+    layout_rest_ns: u64 = memory_release.layout_rest_ns,
+    /// When the next page's rest is over, in real monotonic ns; null for none.
+    layouts_due_ns: ?i64 = null,
 
     /// The gate the loop asks through: the process's
     /// (memory_release.processGate, over the process's own record), since
@@ -1247,6 +1253,7 @@ pub const EventLoop = struct {
         // heap's spans that have been empty a while.
         self.releaseMemoryWhenIdle(did_work, turn_now);
         self.decommitWhenIdle(did_work);
+        self.releaseRestingLayouts(did_work, turn_now);
 
         // Tasks queued during this turn - by the tasks above or by timer
         // callbacks - wait for the next one, which a non-empty queue makes
@@ -1317,6 +1324,24 @@ pub const EventLoop = struct {
         dom.prepared_elements.forgetAll(runtime.BrowserScope.ofHeap(heap.heap));
     }
 
+    /// Step 6, the pages' part: the boxes of each one that nobody has asked about
+    /// for `layout_rest_ns` go (GitHub #1529), whatever else it does meanwhile, and
+    /// their memory with the allocator's next release, which this asks for as the
+    /// end of a stretch of work does. On an idle turn: there is one behind every
+    /// stretch, a question's too, and that is where its rest begins. The loop wakes
+    /// for the end of a rest (`idleStepsWaitMs`), and for nothing once the boxes went.
+    /// `turn_now` as for `releaseMemoryWhenIdle`.
+    fn releaseRestingLayouts(self: *Self, did_work: bool, turn_now: i64) void {
+        if (did_work) return;
+        const scope = self.scope orelse return;
+        const now = if (self.browser_clock.isReal()) turn_now else realMonotonicNs();
+        if (self.layouts_due_ns) |due| if (now >= due) {
+            self.memory_idle.armed = true;
+        };
+        const left = html.platform_state.releaseLayouts(scope, .{ .ns = @intCast(now) }, self.layout_rest_ns);
+        self.layouts_due_ns = if (left) |ns| now +| @as(i64, @intCast(ns)) else null;
+    }
+
     /// Step 6, the heap's half: on a turn of an idle stretch past
     /// memory_release.idle_delay_ns, decommit the heap's spans that have been
     /// empty for heap.decommit_age_ms (design 5.1: libpas's 1.5 s on Mac),
@@ -1366,7 +1391,8 @@ pub const EventLoop = struct {
     /// stretch - and, when the process's gate held it off, again once the
     /// hold-off ends - and the heap's decommit, then when its next span comes
     /// of age. The stretch begins at the first turn that finds nothing to run
-    /// after the loop worked: due at once. Real time, as step 6 reads it.
+    /// after the loop worked: due at once. Real time, as step 6 reads it. And the
+    /// end of the rest of a page's layout, if one is kept (`releaseRestingLayouts`).
     fn idleStepsWaitMs(self: *Self) ?u64 {
         const now = realMonotonicNs();
         const stretch_ripe: i64 = if (self.memory_idle.idle_since_ns) |since| since + memory_release.idle_delay_ns else now;
@@ -1386,6 +1412,7 @@ pub const EventLoop = struct {
             }
             due = if (due) |d| @min(d, at) else at;
         }
+        if (self.layouts_due_ns) |at| due = if (due) |d| @min(d, at) else at;
         const at = due orelse return null;
         if (at <= now) return 0;
         return ceilMs(@intCast(at - now));

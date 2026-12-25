@@ -129,8 +129,10 @@ test "conformance: the bound platform matches every operation" {
     // since webSocketHandshakeText (6.7: the two heads of a WebSocket's
     // handshake as they were on the wire; GitHub #1300); 288 since mapRect (6.9:
     // a part of the viewport in a box that is transformed, and back; GitHub #513);
-    // 289 since textBoxes (6.9: the pieces of a text on its lines; GitHub #1191).
-    try testing.expectEqual(@as(usize, 289), count);
+    // 289 since textBoxes (6.9: the pieces of a text on its lines; GitHub #1191);
+    // 290 since releaseLayouts (6.9: the boxes that nobody asks about go back;
+    // GitHub #1529).
+    try testing.expectEqual(@as(usize, 290), count);
 }
 
 test "address space (6.11): this platform reserves, commits, decommits and releases" {
@@ -932,6 +934,20 @@ test "every built-in platform lays out through the source it is handed: the HTML
         try testing.expect(platform.adapter.invalidateLayout(browser, document, root, .removed, .{ .id = 3 }));
         try testing.expect(platform.adapter.invalidateLayout(browser, document, root, .inserted, .{ .id = 3 }));
         try testing.expect(platform.adapter.layoutBox(browser, document, root) != null);
+    }
+    // releaseLayouts: a layout that somebody asked about just now rests from the
+    // time that this call says, and goes when its rest is over; with a rest of 0
+    // it goes at once. The next read answers as the last did, from another layout.
+    try testing.expectEqual(@as(?u64, 40), platform.adapter.releaseLayouts(browser, .{ .ns = 1000 }, 40));
+    try testing.expectEqual(@as(?u64, 1), platform.adapter.releaseLayouts(browser, .{ .ns = 1039 }, 40));
+    try testing.expect(platform.adapter.currentLayout(browser, document) != 0);
+    for ([_]u64{ 40, 0 }) |rest| {
+        const kept = platform.adapter.currentLayout(browser, document);
+        try testing.expectEqual(@as(?u64, null), platform.adapter.releaseLayouts(browser, .{ .ns = 1040 }, rest));
+        try testing.expectEqual(@as(u32, 0), platform.adapter.currentLayout(browser, document));
+        try testing.expectEqual(size.offset, (platform.adapter.boxSize(browser, document, root) orelse return error.NoBox).offset);
+        const again = platform.adapter.currentLayout(browser, document);
+        try testing.expect(again != 0 and again != kept);
     }
     _ = platform.adapter.invalidateLayout(browser, document, root, .attribute, .none);
     // The document's end: its layout goes; a later read lays out afresh.

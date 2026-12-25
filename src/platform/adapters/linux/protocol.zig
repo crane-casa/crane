@@ -390,6 +390,7 @@ pub const protocol = struct {
     pub const forceLayout = layout_ops.forceLayout;
     pub const setLayoutSource = layout_ops.setLayoutSource;
     pub const discardLayout = layout_ops.discardLayout;
+    pub const releaseLayouts = layout_ops.releaseLayouts;
     pub const platformPermissionState = headless.platformPermissionState;
     pub const requestPermission = headless.requestPermission;
     pub const cancelRequest = headless.cancelRequest;

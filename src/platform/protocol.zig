@@ -3112,6 +3112,22 @@ pub inline fn discardLayout(browser: *BrowserPlatform, document: LayoutNode) voi
     return impl.discardLayout(browser, document);
 }
 
+/// Gives back what the implementation keeps of `browser`'s documents and can make
+/// again, their boxes and lines: of each that nobody has asked about for `rest_ns`,
+/// and of all for a rest of 0, when memory is short. It keeps what it cannot make
+/// again, how far each of them is scrolled. The next read about such a document
+/// lays it out again and answers as the kept layout would have.
+///
+/// `now` is the event loop's time, for the implementation reads no clock: the rest
+/// of a document begins at the first call behind the last question about it. The
+/// answer is how long it is until the next one's is over, and null where no layout
+/// is kept, so that the loop wakes for nothing. From the event loop, between two
+/// tasks: never while a layout reads the source.
+pub inline fn releaseLayouts(browser: *BrowserPlatform, now: Instant, rest_ns: u64) ?u64 {
+    comptime gate(.layout, "releaseLayouts");
+    return impl.releaseLayouts(browser, now, rest_ns);
+}
+
 // ============================================================================
 // 6.10 Capabilities offered to pages
 // ============================================================================

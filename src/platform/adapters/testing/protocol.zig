@@ -908,6 +908,7 @@ pub const protocol = struct {
     pub const forceLayout = layout_ops.forceLayout;
     pub const setLayoutSource = layout_ops.setLayoutSource;
     pub const discardLayout = layout_ops.discardLayout;
+    pub const releaseLayouts = layout_ops.releaseLayouts;
 
     pub fn platformPermissionState(browser: *platform.BrowserPlatform, requester: *const platform.Requester, descriptor: *const platform.PermissionDescriptor) platform.PlatformPermission {
         _ = requester;

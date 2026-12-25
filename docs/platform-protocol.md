@@ -824,6 +824,7 @@ answers. Decision 19b's stopgap, which sized an img's box from facts Crane hande
 | `forceLayout` | `(browser, document) void` | agent | Before a layout-dependent query that must be current. |
 | `setLayoutSource` | `(browser, source: LayoutSource) void` | agent | Once, as the Browser starts, before any other 6.9 call; the source's context outlives every 6.9 call. |
 | `discardLayout` | `(browser, document) void` | agent | The document is gone (its unloading cleanup): the implementation frees what it keeps for it. |
+| `releaseLayouts` | `(browser, now: Instant, rest_ns) ?u64` | agent | The implementation gives back the boxes and lines of each document that nobody has asked about for `rest_ns` - of all of them for 0, when memory is short - and keeps how far each is scrolled. The next read lays the document out again, and answers as before. The answer: how long until the next one's rest is over, null where no layout is kept. |
 
 CSS environment values are host facts available **without** the `layout` capability. They do not
 require boxes or a renderer. The pure CSS layer validates names and index counts; the DOM provider

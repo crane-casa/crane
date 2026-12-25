@@ -268,6 +268,11 @@ pub fn discardLayout(browser: *BrowserPlatform, document: LayoutNode) void {
     _ = .{ browser, document };
 }
 
+pub fn releaseLayouts(browser: *BrowserPlatform, now: platform.Instant, rest_ns: u64) ?u64 {
+    _ = .{ browser, now, rest_ns };
+    return null;
+}
+
 // ---------------------------------------------------------------------------
 // 6.1 resident memory: diagnostics report nothing
 // ---------------------------------------------------------------------------
