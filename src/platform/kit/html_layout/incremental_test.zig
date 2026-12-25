@@ -4187,8 +4187,9 @@ test "fuzz (version 28): positioned boxes that are aligned between their insets 
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 28, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
 }
 
-test "fuzz rounds that once differed (version 29): a list in a drawing that changed twice between two layouts was told of no more; a box came to a drawing that had been elsewhere (GitHub #1117)" {
+test "fuzz rounds that once differed (version 29): a list in a drawing that changed twice between two layouts was told of no more; a box came to a drawing that had been elsewhere; a foreignObject's box is another one by its style (GitHub #1117)" {
     for ([_]u64{ 0x89b1c875884e4a0a, 0x7bc19054598930f7 }) |seed| try fuzzRoundWith(seed, 29, .{ .marks = true, .changes = 40 });
+    try fuzzRoundWith(0x750dcd7b35cbd4bf, 29, .{ .marks = true });
 }
 
 test "fuzz (version 29): drawings whose foreignObjects come and go, grow, turn and move with anything in them: each box is where the whole layout has it, and is hit there (GitHub #1117)" {
