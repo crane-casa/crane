@@ -162,8 +162,12 @@ pub const World = struct {
     }
 };
 
-/// A fork of a dependency, at the commit that the build pins.
-pub const Fork = struct { owner: []const u8 = Release.owner, name: []const u8, commit: []const u8 };
+/// A repository that the build pins by a commit, which a tag keeps there.
+pub const Fork = struct {
+    owner: []const u8 = Release.owner,
+    name: []const u8,
+    commit: []const u8,
+};
 
 /// The release, as the tool read it at its commit.
 pub const Release = struct {
@@ -201,38 +205,632 @@ pub const Go = union(enum) { no, yes, sure: []const u8 };
 
 // ---- one step -----------------------------------------------------------
 
-/// Nothing does a step yet, and nothing looks.
+/// Does `step` of the release `r`, or says what it would do. Answers the exit
+/// status: 0, the step is done and has left its proof; 1, it is not.
 pub fn run(w: World, a: Allocator, r: Release, step: Step, go: Go) !u8 {
-    _ = .{ w, a, r, step, go, &isDocsPath };
+    try w.say(a, "{t}: {s} (Crane {s} at {s})", .{ step, step.says(), r.version, short(r.commit) });
+    for (std.enums.values(Step)) |before| {
+        if (before == step) break;
+        switch (try standing(w, a, r, before)) {
+            .proved => {},
+            .none => {
+                try w.say(a, "{t}: refused: `{t}` comes first and has left no proof", .{ step, before });
+                return 1;
+            },
+            .other => |why| {
+                try w.say(a, "{t}: refused: the proof of `{t}` is of other code: {s}", .{ step, before, why });
+                return 1;
+            },
+            .unknown => |what| {
+                try w.say(a, "{t}: cannot tell whether the proof of `{t}` still stands: no answer to `{s}`", .{ step, before, what });
+                return 1;
+            },
+        }
+    }
+    if (proofOnly(step) and try standing(w, a, r, step) == .proved) {
+        try w.say(a, "{t}: done already: its proof is there", .{step});
+        return 0;
+    }
+    // What a round did it looks at as at everything else, and never does it
+    // twice: GitHub may take a moment to show what was written.
+    var did: std.ArrayList([]const u8) = .empty;
+    while (true) {
+        const acts = switch (try look(w, a, r, step)) {
+            .missing => |acts| acts,
+            else => |found| return end(w, a, r, step, found),
+        };
+        var last: []const u8 = "";
+        for (acts, 0..) |act, i| {
+            const line = switch (act) {
+                .work => |work| work.says(),
+                .write => |c| try std.mem.join(a, " ", c.argv),
+            };
+            for (did.items) |done| if (std.mem.eql(u8, done, line)) {
+                try w.say(a, "{t}: not done: GitHub does not show yet what was written. Start it again in a moment", .{step});
+                return 1;
+            };
+            if (act.wantsGo()) if (try held(w, a, r, step, go, acts[i..])) return 1;
+            switch (act) {
+                .work => |work| {
+                    try w.say(a, "{t}: {s}", .{ step, work.says() });
+                    if (!(w.vtable.work(w.ctx, work) catch false)) return stopped(w, a, step);
+                },
+                .write => |c| {
+                    const argv = try filled(a, c.argv, last);
+                    try w.say(a, "{t}: {s}: $ {s}", .{ step, c.does, try std.mem.join(a, " ", argv) });
+                    last = w.vtable.write(w.ctx, argv) catch return stopped(w, a, step);
+                },
+            }
+            try did.append(a, line);
+        }
+        if (proofOnly(step)) return end(w, a, r, step, .{ .done = "" });
+    }
+}
+
+/// Whether the step stops here because it was not told to go. Then it has said
+/// what it would write.
+fn held(w: World, a: Allocator, r: Release, step: Step, go: Go, acts: []const Act) !bool {
+    if (go == .sure and !std.mem.eql(u8, go.sure, r.commit)) {
+        try w.say(a, "{t}: refused: --go={s} names another commit than {s}", .{ step, go.sure, r.commit });
+        return true;
+    }
+    if (if (step.publishes()) go == .sure else go != .no) return false;
+    for (acts) |act| switch (act) {
+        .work => |work| try w.say(a, "{t}: would do: {s}", .{ step, work.says() }),
+        .write => |c| try w.say(a, "{t}: would do: {s}: $ {s}", .{ step, c.does, try std.mem.join(a, " ", c.argv) }),
+    };
+    if (step.publishes()) {
+        try w.say(a, "{t}: this makes Crane {s} public, from {s}. Nothing was written. It goes with the commit repeated: --go={s}", .{ step, r.version, r.commit, r.commit });
+    } else {
+        try w.say(a, "{t}: nothing was written. It goes with --go", .{step});
+    }
+    return true;
+}
+
+fn stopped(w: World, a: Allocator, step: Step) !u8 {
+    try w.say(a, "{t}: stopped. Started again, it goes on with what is missing", .{step});
     return 1;
 }
 
-pub fn survey(w: World, a: Allocator, r: Release) !u8 {
-    _ = .{ w, a, r };
+fn end(w: World, a: Allocator, r: Release, step: Step, found: Found) !u8 {
+    switch (found) {
+        .done => |seen| {
+            try w.vtable.leave(w.ctx, step, try std.fmt.allocPrint(a, "commit {s}\n{s}\n", .{ r.commit, if (seen.len > 0) seen else step.says() }));
+            try w.say(a, "{t}: done{s}{s}", .{ step, if (seen.len > 0) ": " else "", seen });
+            return 0;
+        },
+        .refused => |reasons| for (reasons) |why| try w.say(a, "{t}: refused: {s}", .{ step, why }),
+        .unknown => |what| try w.say(a, "{t}: cannot tell: no answer to `{s}`", .{ step, what }),
+        .missing => unreachable,
+    }
     return 1;
+}
+
+/// Where every step stands. Reads only; the exit status is 0 when all are done.
+pub fn survey(w: World, a: Allocator, r: Release) !u8 {
+    var status: u8 = 0;
+    // What stands in the way of one step stands in the way of others: it is
+    // said once.
+    var said: std.ArrayList([]const u8) = .empty;
+    for (std.enums.values(Step)) |step| {
+        const found: Found = switch (try standing(w, a, r, step)) {
+            .unknown => |what| .{ .unknown = what },
+            // Main goes on after a release: what was true of it then is proved.
+            .proved => if (proofOnly(step) or step == .green or step == .numbers) .{ .done = "" } else try look(w, a, r, step),
+            .none, .other => try look(w, a, r, step),
+        };
+        if (found != .done) status = 1;
+        switch (found) {
+            .done => |seen| try w.say(a, "{t}: done{s}{s}", .{ step, if (seen.len > 0) ": " else "", seen }),
+            .unknown => |what| try w.say(a, "{t}: cannot tell: no answer to `{s}`", .{ step, what }),
+            .refused => |reasons| {
+                const before = said.items.len;
+                next: for (reasons) |why| {
+                    for (said.items[0..before]) |s| if (std.mem.eql(u8, s, why)) continue :next;
+                    try said.append(a, why);
+                }
+                const new = said.items[before..];
+                try w.say(a, "{t}: not yet{s}", .{ step, if (new.len == 0) ", for what is said above" else if (new.len < reasons.len) ", for what is said above, and:" else ":" });
+                for (new) |why| try w.say(a, "  {s}", .{why});
+            },
+            .missing => |acts| {
+                try w.say(a, "{t}: to do", .{step});
+                for (acts) |act| try w.say(a, "  {s}", .{switch (act) {
+                    .work => |work| work.says(),
+                    .write => |c| c.does,
+                }});
+            },
+        }
+    }
+    return status;
+}
+
+/// The steps whose work nothing outside shows: their proof is all there is.
+fn proofOnly(step: Step) bool {
+    return step == .hosts or step == .rehearsal or step == .check;
 }
 
 pub fn look(w: World, a: Allocator, r: Release, step: Step) !Found {
-    _ = .{ w, a, r, step };
-    return .{ .unknown = "" };
+    var eyes: Eyes = .{ .w = w, .a = a };
+    return switch (step) {
+        .green => green(&eyes, r),
+        .forks => forks(&eyes, r),
+        .mirror => mirror(&eyes, r),
+        .hosts => one(a, .hosts),
+        .rehearsal => one(a, .rehearse),
+        .numbers => numbers(&eyes, r),
+        .tag => tag(&eyes, r),
+        .release => release(&eyes, r),
+        .check => one(a, .check),
+        .after => after(&eyes, r),
+    } catch |err| switch (err) {
+        error.NoAnswer => .{ .unknown = eyes.asked },
+        else => |other| return other,
+    };
 }
 
+fn one(a: Allocator, work: Work) !Found {
+    return .{ .missing = try a.dupe(Act, &.{.{ .work = work }}) };
+}
+
+/// What reads: it remembers the command that it asked last.
+const Eyes = struct {
+    w: World,
+    a: Allocator,
+    asked: []const u8 = "",
+
+    fn read(e: *Eyes, argv: []const []const u8) ![]const u8 {
+        e.asked = try std.mem.join(e.a, " ", argv);
+        return e.w.vtable.read(e.w.ctx, argv) catch error.NoAnswer;
+    }
+
+    fn print(e: *Eyes, comptime fmt: []const u8, args: anytype) ![]const u8 {
+        return std.fmt.allocPrint(e.a, fmt, args);
+    }
+};
+
+// ---- the proofs ---------------------------------------------------------
+
+const Standing = union(enum) { proved, none, other: []const u8, unknown: []const u8 };
+
+/// Whether `step`'s proof is one for the released commit.
+fn standing(w: World, a: Allocator, r: Release, step: Step) !Standing {
+    const text = try w.vtable.proof(w.ctx, step) orelse return .none;
+    const first = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len];
+    const commit = if (std.mem.startsWith(u8, first, "commit ")) first["commit ".len..] else return .none;
+    if (std.mem.eql(u8, commit, r.commit)) return .proved;
+    if (!step.standsAcrossDocuments()) return .{ .other = try std.fmt.allocPrint(a, "of {s}", .{short(commit)}) };
+    var eyes: Eyes = .{ .w = w, .a = a };
+    const between = difference(&eyes, commit, r.commit) catch |err| switch (err) {
+        error.NoAnswer => return .{ .unknown = eyes.asked },
+        else => |other| return other,
+    };
+    return switch (between) {
+        .documents => .proved,
+        .other => |why| .{ .other = try std.fmt.allocPrint(a, "of {s}, and {s}", .{ short(commit), why }) },
+    };
+}
+
+/// What lies between two commits: documents alone or nothing at all, or what
+/// else.
+const Difference = union(enum) { documents, other: []const u8 };
+
+/// GitHub's comparison names no more files than these.
+const most_compared = 300;
+
+/// `from` may be the beginning of a commit's name.
+fn difference(e: *Eyes, from: []const u8, to: []const u8) !Difference {
+    return differenceBut(e, from, to, "");
+}
+
+/// `difference`, for which `but` may differ as well.
+fn differenceBut(e: *Eyes, from: []const u8, to: []const u8, but: []const u8) !Difference {
+    if (from.len >= 7 and std.mem.startsWith(u8, to, from)) return .documents;
+    const answer = try e.read(&.{
+        "gh", "api",                                                                               try e.print("repos/" ++ Release.repo ++ "/compare/{s}...{s}", .{ from, to }),
+        "-q", ".status, (.files | length), (.files[] | .filename, (.previous_filename // empty))",
+    });
+    var lines = std.mem.splitScalar(u8, answer, '\n');
+    const status = lines.first();
+    if (!std.mem.eql(u8, status, "ahead") and !std.mem.eql(u8, status, "identical")) return .{ .other = "it does not come before this one" };
+    const files = std.fmt.parseInt(usize, lines.next() orelse "", 10) catch return error.NoAnswer;
+    if (files >= most_compared) return .{ .other = try e.print("{d} files or more differ", .{most_compared}) };
+    while (lines.next()) |path| if (path.len > 0 and !isDocsPath(path) and !std.mem.eql(u8, path, but)) return .{ .other = try e.print("{s} differs", .{path}) };
+    return .documents;
+}
+
+// ---- the steps that read ------------------------------------------------
+
+fn green(e: *Eyes, r: Release) !Found {
+    var why: std.ArrayList([]const u8) = .empty;
+    try why.appendSlice(e.a, r.problems);
+    try ripe(e, r, &why);
+    // The commit that pins the profile, and says the version, changes
+    // build.zig.zon and nothing else (docs/releasing.md, "Preconditions").
+    if (r.profile_commit) |p| switch (try differenceBut(e, p, r.commit, "build.zig.zon")) {
+        .documents => {},
+        .other => |what| try why.append(e.a, try e.print("the counted profile was recorded at {s}, and since then {s}", .{ short(p), what })),
+    } else try why.append(e.a, "the counted profile that build.zig.zon pins does not say which commit it was recorded on");
+    if (why.items.len > 0) return .{ .refused = why.items };
+    return .{ .done = "" };
+}
+
+/// What has to be true as long as the version is not public: main stands at the
+/// commit, its tests are green, nothing of the version is open.
+fn ripe(e: *Eyes, r: Release, why: *std.ArrayList([]const u8)) !void {
+    const head = try e.read(&.{ "git", "ls-remote", Release.url, "refs/heads/main" });
+    if (!std.mem.startsWith(u8, head, r.commit)) try why.append(e.a, try e.print("main is at {s}, not at {s}", .{ short(head), short(r.commit) }));
+    try tests(e, r, why);
+    try open(e, r, why);
+}
+
+const workflow = "Test Suite";
+
+/// The tests of main are green when the newest of their runs that ended, of this
+/// code, is: a run of an earlier commit counts when documents alone differ.
+fn tests(e: *Eyes, r: Release, why: *std.ArrayList([]const u8)) !void {
+    const runs = try e.read(&.{
+        "gh",         "run",    "list",                      "--repo", Release.repo,
+        "--workflow", workflow, "--branch",                  "main",   "--limit",
+        "20",         "--json", "headSha,status,conclusion", "-q",     ".[] | .headSha + \" \" + .status + \" \" + .conclusion",
+    });
+    var lines = std.mem.splitScalar(u8, runs, '\n');
+    while (lines.next()) |line| {
+        var fields = std.mem.splitScalar(u8, line, ' ');
+        const commit = fields.first();
+        if (commit.len != 40) continue;
+        const status = fields.next() orelse "";
+        const conclusion = fields.next() orelse "";
+        switch (try difference(e, commit, r.commit)) {
+            .documents => {},
+            .other => break,
+        }
+        // Under way, or given up for a newer push: an older one tells.
+        if (!std.mem.eql(u8, status, "completed") or std.mem.eql(u8, conclusion, "cancelled")) continue;
+        if (!std.mem.eql(u8, conclusion, "success")) try why.append(e.a, try e.print("main's tests ended with \"{s}\" at {s}", .{ conclusion, short(commit) }));
+        return;
+    }
+    try why.append(e.a, try e.print("no run of main's tests has ended that is of the code of {s}", .{short(r.commit)}));
+}
+
+/// How many open issues a refusal names.
+const most_named = 20;
+
+fn open(e: *Eyes, r: Release, why: *std.ArrayList([]const u8)) !void {
+    const milestone = try Milestone.of(e, r) orelse return why.append(e.a, try e.print("GitHub has no milestone {s}", .{r.minor()}));
+    if (milestone.open == 0) return;
+    try why.append(e.a, try e.print("{d} issues of {s} are open: each is closed or has another milestone before a release", .{ milestone.open, r.minor() }));
+    const listed = try e.read(&.{
+        "gh",                                                                                                                                                                                                   "issue", "list", "--repo", Release.repo, "--milestone", r.minor(), "--state", "open", "--limit", "1000", "--json", "number,title,labels", "-q",
+        // What crashes, leaks or got worse first.
+        "sort_by([.labels[].name] | if index(\"crash\") then 0 elif index(\"leak\") then 1 elif index(\"flake\") then 2 else 3 end) | .[] | \"#\\(.number) [\\([.labels[].name] | join(\", \"))] \\(.title)\"",
+    });
+    var lines = std.mem.splitScalar(u8, listed, '\n');
+    var named: usize = 0;
+    while (lines.next()) |line| {
+        if (line.len == 0) continue;
+        if (named == most_named) {
+            try why.append(e.a, try e.print("and {d} more", .{milestone.open -| named}));
+            break;
+        }
+        try why.append(e.a, line);
+        named += 1;
+    }
+}
+
+const Milestone = struct {
+    number: []const u8,
+    closed: bool,
+    open: usize,
+
+    /// An unknown title gets an empty list of issues from GitHub, as a finished
+    /// one does: the milestone itself is asked.
+    fn of(e: *Eyes, r: Release) !?Milestone {
+        const listed = try e.read(&.{ "gh", "api", "repos/" ++ Release.repo ++ "/milestones?state=all&per_page=100", "-q", ".[] | [.title, .number, .state, .open_issues] | @tsv" });
+        var lines = std.mem.splitScalar(u8, listed, '\n');
+        while (lines.next()) |line| {
+            var fields = std.mem.splitScalar(u8, line, '\t');
+            if (!std.mem.eql(u8, fields.first(), r.minor())) continue;
+            const number = fields.next() orelse return error.NoAnswer;
+            const state = fields.next() orelse return error.NoAnswer;
+            return .{ .number = number, .closed = std.mem.eql(u8, state, "closed"), .open = std.fmt.parseInt(usize, fields.next() orelse "", 10) catch return error.NoAnswer };
+        }
+        return null;
+    }
+};
+
+fn numbers(e: *Eyes, r: Release) !Found {
+    var why: std.ArrayList([]const u8) = .empty;
+    try why.appendSlice(e.a, r.problems);
+    for (r.placeholders) |place| try why.append(e.a, try e.print("still to be filled in: {s}", .{place}));
+    try ripe(e, r, &why);
+    if (try generation(e)) |measured| {
+        switch (try difference(e, measured, r.commit)) {
+            .documents => {},
+            .other => |what| try why.append(e.a, try e.print("the newest web test generation is of {s}, and {s}", .{ short(measured), what })),
+        }
+        const page = try e.read(&.{ "curl", "-fsSL", "https://raw.githubusercontent.com/" ++ Release.repo ++ "/gh-pages/performance/index.html" });
+        if (std.mem.indexOf(u8, page, try e.print("<code>{s}", .{short(measured)})) == null)
+            try why.append(e.a, try e.print("the performance page has no round of {s}, which the web tests were run at", .{short(measured)}));
+    } else try why.append(e.a, "no web test generation is published");
+    if (why.items.len > 0) return .{ .refused = why.items };
+    return .{ .done = "" };
+}
+
+/// The commit that the newest generation on the results site was measured at.
+fn generation(e: *Eyes) !?[]const u8 {
+    const messages = try e.read(&.{ "gh", "api", "repos/" ++ Release.repo ++ "/commits?sha=gh-pages&per_page=100", "-q", ".[].commit.message | split(\"\\n\")[0]" });
+    var lines = std.mem.splitScalar(u8, messages, '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "results: generation ")) continue;
+        const marker = ", Crane ";
+        const at = std.mem.indexOf(u8, line, marker) orelse continue;
+        const rest = line[at + marker.len ..];
+        return rest[0 .. std.mem.indexOfAny(u8, rest, " ,") orelse rest.len];
+    }
+    return null;
+}
+
+// ---- the steps that write -----------------------------------------------
+
+/// A name on GitHub that has to stand at a commit: a tag or a branch.
+const Ref = struct { repo: []const u8, ref: []const u8, commit: []const u8 };
+
+/// Whether `ref` is there. One that is there at another commit goes to `why`:
+/// nothing here moves a name.
+fn there(e: *Eyes, ref: Ref, why: *std.ArrayList([]const u8)) !bool {
+    // An annotated tag's commit is on a second line, `<ref>^{}`.
+    const listed = try e.read(&.{ "git", "ls-remote", try e.print("https://github.com/{s}.git", .{ref.repo}), ref.ref, try e.print("{s}^{{}}", .{ref.ref}) });
+    var at: ?[]const u8 = null;
+    var lines = std.mem.splitScalar(u8, listed, '\n');
+    while (lines.next()) |line| {
+        const tab = std.mem.indexOfScalar(u8, line, '\t') orelse continue;
+        const name = line[tab + 1 ..];
+        if (std.mem.eql(u8, name, ref.ref)) at = at orelse line[0..tab];
+        if (std.mem.startsWith(u8, name, ref.ref) and std.mem.eql(u8, name[ref.ref.len..], "^{}")) at = line[0..tab];
+    }
+    const commit = at orelse return false;
+    if (!std.mem.eql(u8, commit, ref.commit)) try why.append(e.a, try e.print("{s} of {s} stands at {s}, not at {s}", .{ ref.ref, ref.repo, short(commit), short(ref.commit) }));
+    return true;
+}
+
+fn makeRef(e: *Eyes, does: []const u8, ref: Ref) !Act {
+    return .{ .write = .{ .does = does, .argv = try e.a.dupe([]const u8, &.{
+        "gh",                                  "api",                              try e.print("repos/{s}/git/refs", .{ref.repo}),
+        "-f",                                  try e.print("ref={s}", .{ref.ref}), "-f",
+        try e.print("sha={s}", .{ref.commit}), "-q",                               ".ref",
+    }) } };
+}
+
+fn forks(e: *Eyes, r: Release) !Found {
+    var acts: std.ArrayList(Act) = .empty;
+    var why: std.ArrayList([]const u8) = .empty;
+    var names: std.ArrayList([]const u8) = .empty;
+    for (r.forks) |fork| {
+        try names.append(e.a, fork.name);
+        if (!std.mem.eql(u8, fork.owner, Release.owner)) {
+            try why.append(e.a, try e.print("{s}/{s} is pinned by a commit and is not of " ++ Release.owner ++ ": no tag of ours can keep it", .{ fork.owner, fork.name }));
+            continue;
+        }
+        const ref: Ref = .{ .repo = try e.print("{s}/{s}", .{ fork.owner, fork.name }), .ref = try e.print("refs/tags/crane-{s}", .{r.version}), .commit = fork.commit };
+        if (try there(e, ref, &why)) continue;
+        try acts.append(e.a, try makeRef(e, try e.print("gives {s} the tag crane-{s} at {s}", .{ ref.repo, r.version, short(fork.commit) }), ref));
+    }
+    if (why.items.len > 0) return .{ .refused = why.items };
+    if (acts.items.len > 0) return .{ .missing = acts.items };
+    return .{ .done = try std.mem.join(e.a, ", ", names.items) };
+}
+
+fn tag(e: *Eyes, r: Release) !Found {
+    var why: std.ArrayList([]const u8) = .empty;
+    const branch: Ref = .{ .repo = Release.repo, .ref = try e.print("refs/heads/{s}", .{r.minor()}), .commit = r.commit };
+    const name: Ref = .{ .repo = Release.repo, .ref = try e.print("refs/tags/v{s}", .{r.version}), .commit = r.commit };
+    const has_tag = try there(e, name, &why);
+    // Once the version is out its branch may go on.
+    var moved: std.ArrayList([]const u8) = .empty;
+    const has_branch = try there(e, branch, if (has_tag) &moved else &why);
+    // A day has passed since `green`: what opened or broke in it stops the
+    // release here, before the version is public.
+    if (!has_tag) try ripe(e, r, &why);
+    if (why.items.len > 0) return .{ .refused = why.items };
+    var acts: std.ArrayList(Act) = .empty;
+    if (!has_branch) try acts.append(e.a, try makeRef(e, try e.print("makes the branch {s} at {s}", .{ r.minor(), r.commit }), branch));
+    if (!has_tag) {
+        try acts.append(e.a, .{ .write = .{ .does = try e.print("makes the tag v{s} of {s}, \"Crane {s}\"", .{ r.version, r.commit, r.version }), .argv = try e.a.dupe([]const u8, &.{
+            "gh",                                           "api",                                 "repos/" ++ Release.repo ++ "/git/tags",
+            "-f",                                           try e.print("tag=v{s}", .{r.version}), "-f",
+            try e.print("message=Crane {s}", .{r.version}), "-f",                                  try e.print("object={s}", .{r.commit}),
+            "-f",                                           "type=commit",                         "-q",
+            ".sha",
+        }) } });
+        try acts.append(e.a, try makeRef(e, "puts it on GitHub", .{ .repo = Release.repo, .ref = name.ref, .commit = Act.answer }));
+    }
+    if (acts.items.len > 0) return .{ .missing = acts.items };
+    return .{ .done = try e.print("{s} and v{s} at {s}", .{ r.minor(), r.version, r.commit }) };
+}
+
+/// A release on GitHub, and which of the files it has to have are missing.
+const Published = struct {
+    /// Not there at all.
+    absent: bool = false,
+    /// Begun and not finished: nobody sees it yet.
+    draft: bool = false,
+    missing: []const []const u8 = &.{},
+
+    fn whole(p: Published) bool {
+        return !p.absent and !p.draft and p.missing.len == 0;
+    }
+
+    fn of(e: *Eyes, name: []const u8, files: []const []const u8) !Published {
+        const listed = try e.read(&.{ "gh", "release", "list", "--repo", Release.repo, "--limit", "200", "--json", "tagName,isDraft", "-q", ".[] | .tagName + \" \" + (.isDraft | tostring)" });
+        var p: Published = .{ .absent = true };
+        var lines = std.mem.splitScalar(u8, listed, '\n');
+        while (lines.next()) |line| {
+            const space = std.mem.lastIndexOfScalar(u8, line, ' ') orelse continue;
+            if (!std.mem.eql(u8, line[0..space], name)) continue;
+            p = .{ .draft = std.mem.eql(u8, line[space + 1 ..], "true") };
+            break;
+        }
+        if (p.absent) return p;
+        const names = try assets(e, name);
+        var missing: std.ArrayList([]const u8) = .empty;
+        for (files) |file| if (!hasLine(names, file)) try missing.append(e.a, file);
+        p.missing = missing.items;
+        return p;
+    }
+};
+
+fn assets(e: *Eyes, name: []const u8) ![]const u8 {
+    return e.read(&.{ "gh", "release", "view", name, "--repo", Release.repo, "--json", "assets", "-q", ".assets[].name" });
+}
+
+fn release(e: *Eyes, r: Release) !Found {
+    const program = try Published.of(e, try e.print("v{s}", .{r.version}), r.program_files);
+    const library = try Published.of(e, try e.print("libcrane-v{s}", .{r.version}), r.library_files);
+    if (program.whole() and library.whole()) return .{ .done = try e.print("v{s} with {d} files, libcrane-v{s} with {d}", .{ r.version, r.program_files.len, r.version, r.library_files.len }) };
+    if (r.built) return one(e.a, .publish_built);
+    // Built again they would be other files than those that somebody may have
+    // checked already.
+    if (!program.absent or !library.absent) return .{ .refused = try e.a.dupe([]const u8, &.{
+        "a part of the release is published, and this host does not have the files of its build: publish the rest from the host that built it",
+    }) };
+    return one(e.a, .release);
+}
+
+/// The release that keeps the packages. Whether it has all of them its own
+/// SHA256SUMS says, which is made last (`Work.packages`).
+fn mirror(e: *Eyes, r: Release) !Found {
+    const name = try e.print("deps-v{s}", .{r.version});
+    const p = try Published.of(e, name, &.{"SHA256SUMS"});
+    if (!p.absent and p.missing.len == 0) {
+        const sums = try e.read(&.{ "gh", "release", "download", name, "--repo", Release.repo, "--pattern", "SHA256SUMS", "--output", "-" });
+        // Another pin than those it was made of: another set of packages.
+        for (r.packages) |hash| if (std.mem.indexOf(u8, sums, hash) == null) return .{ .refused = try e.a.dupe([]const u8, &.{
+            try e.print("{s} does not have the package {s} that build.zig.zon names: it was made of other pins", .{ name, hash }),
+        }) };
+        var files: std.ArrayList([]const u8) = .empty;
+        var lines = std.mem.splitScalar(u8, sums, '\n');
+        while (lines.next()) |line| if (std.mem.lastIndexOfScalar(u8, line, ' ')) |space| try files.append(e.a, std.mem.trimStart(u8, line[space + 1 ..], "*"));
+        if ((try Published.of(e, name, files.items)).whole()) return .{ .done = try e.print("{s} with {d} packages", .{ name, files.items.len }) };
+    }
+    e.asked = "the packages that this host made";
+    const made = e.w.vtable.packages(e.w.ctx) catch return error.NoAnswer;
+    if (made.len == 0) return one(e.a, .packages);
+    if (p.absent) return .{ .missing = try e.a.dupe(Act, &.{.{ .write = .{ .does = try e.print("publishes {d} packages and their sums as {s}", .{ made.len - 1, name }), .argv = try std.mem.concat(e.a, []const u8, &.{
+        &.{ "gh", "release", "create", name },
+        made,
+        &.{
+            "--repo",                                                                                                                                                                                                                                                                             Release.repo, "--target", r.commit, "--title", try e.print("Crane {s} dependencies", .{r.version}), "--latest=false", "--notes",
+            try e.print("The packages that Crane {s}'s build fetches, one for each content hash, for a build after an address is gone: copy them unchanged into $ZIG_GLOBAL_CACHE_DIR/p/, and never `zig fetch` one, which stores it one directory too deep (docs/releasing.md).", .{r.version}),
+        },
+    }) } }}) };
+    // Begun and stopped. What is there already are the same bytes: a package is
+    // named by its hash.
+    const names = try assets(e, name);
+    var left: std.ArrayList([]const u8) = .empty;
+    for (made) |path| if (!hasLine(names, std.fs.path.basename(path))) try left.append(e.a, path);
+    var acts: std.ArrayList(Act) = .empty;
+    if (left.items.len > 0) try acts.append(e.a, .{ .write = .{ .does = try e.print("gives {s} the {d} files that it lacks", .{ name, left.items.len }), .argv = try std.mem.concat(e.a, []const u8, &.{ &.{ "gh", "release", "upload", name }, left.items, &.{ "--repo", Release.repo } }) } });
+    if (p.draft) try acts.append(e.a, .{ .write = .{ .does = try e.print("publishes {s}, which was begun and not finished", .{name}), .argv = try e.a.dupe([]const u8, &.{ "gh", "release", "edit", name, "--repo", Release.repo, "--draft=false", "--latest=false" }) } });
+    if (acts.items.len == 0) return .{ .refused = try e.a.dupe([]const u8, &.{try e.print("{s} lacks packages that this host did not make: it was made elsewhere", .{name})}) };
+    return .{ .missing = acts.items };
+}
+
+fn after(e: *Eyes, r: Release) !Found {
+    var acts: std.ArrayList(Act) = .empty;
+    const milestone = try Milestone.of(e, r) orelse return .{ .refused = try e.a.dupe([]const u8, &.{try e.print("GitHub has no milestone {s}", .{r.minor()})}) };
+    if (!milestone.closed) try acts.append(e.a, .{ .write = .{ .does = try e.print("closes the milestone {s}", .{r.minor()}), .argv = try e.a.dupe([]const u8, &.{
+        "gh", "api", "-X", "PATCH", try e.print("repos/" ++ Release.repo ++ "/milestones/{s}", .{milestone.number}), "-f", "state=closed", "-q", ".state",
+    }) } });
+    const branch = try e.print("repos/" ++ Release.repo ++ "/branches/{s}", .{r.minor()});
+    if (!std.mem.eql(u8, try e.read(&.{ "gh", "api", branch, "-q", ".protected" }), "true")) try acts.append(e.a, .{
+        .write = .{
+            .does = try e.print("protects the branch {s}: changes by pull request alone, no forced push, no deletion", .{r.minor()}),
+            .argv = try e.a.dupe([]const u8, &.{
+                "gh",                                                               "api",                         "-X",                "PUT",                 try e.print("{s}/protection", .{branch}),
+                // No approving review: with one maintainer nobody could give it.
+                "-F",                                                               "required_status_checks=null", "-F",                "enforce_admins=true", "-F",
+                "required_pull_request_reviews[required_approving_review_count]=0", "-F",                          "restrictions=null", "-F",                  "allow_force_pushes=false",
+                "-F",                                                               "allow_deletions=false",       "-q",                ".url",
+            }),
+        },
+    });
+    if (acts.items.len > 0) return .{ .missing = acts.items };
+    return .{ .done = "by hand still: main's next version, and the website" };
+}
+
+// ---- what a commit says ---------------------------------------------------
+
+/// What build.zig.zon pins by a commit, whoever has it: a commit is there as
+/// long as a branch or a tag has it, so each needs one, and a new one is in this
+/// list by itself.
 pub fn pinnedForks(a: Allocator, zon: []const u8) ![]const Fork {
-    _ = .{ a, zon };
-    return &.{};
+    var found: std.ArrayList(Fork) = .empty;
+    var lines = std.mem.splitScalar(u8, zon, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trimStart(u8, raw, " ");
+        const url = ".url = \"";
+        if (!std.mem.startsWith(u8, line, url ++ "git+")) continue;
+        const pin = line[url.len .. std.mem.indexOfScalarPos(u8, line, url.len, '"') orelse return error.NoCommit];
+        const github = "git+https://github.com/";
+        if (!std.mem.startsWith(u8, pin, github)) return error.NotOnGitHub;
+        const hash = std.mem.indexOfScalar(u8, pin, '#') orelse return error.NoCommit;
+        const path = pin[github.len..hash];
+        const slash = std.mem.indexOfScalar(u8, path, '/') orelse return error.NoCommit;
+        if (!isCommit(pin[hash + 1 ..])) return error.NoCommit;
+        const name = path[slash + 1 ..];
+        try found.append(a, .{ .owner = path[0..slash], .name = if (std.mem.endsWith(u8, name, ".git")) name[0 .. name.len - ".git".len] else name, .commit = pin[hash + 1 ..] });
+    }
+    return found.toOwnedSlice(a);
 }
 
+/// The content hashes that build.zig.zon names.
 pub fn pinnedPackages(a: Allocator, zon: []const u8) ![]const []const u8 {
-    _ = .{ a, zon };
-    return &.{};
+    const marker = ".hash = \"";
+    var found: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.splitScalar(u8, zon, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trimStart(u8, raw, " ");
+        if (!std.mem.startsWith(u8, line, marker)) continue;
+        const rest = line[marker.len..];
+        try found.append(a, rest[0 .. std.mem.indexOfScalar(u8, rest, '"') orelse return error.NoHash]);
+    }
+    return found.toOwnedSlice(a);
 }
 
+/// The commit that a counted profile says it was recorded on.
 pub fn profileCommit(profile: []const u8) ?[]const u8 {
-    _ = profile;
+    var lines = std.mem.splitScalar(u8, profile, '\n');
+    var n: usize = 0;
+    while (lines.next()) |line| : (n += 1) {
+        if (n == 8) return null;
+        if (!std.mem.startsWith(u8, line, "commit: ")) continue;
+        const commit = std.mem.trim(u8, line["commit: ".len..], " \r");
+        return if (isCommit(commit)) commit else null;
+    }
     return null;
 }
 
 pub fn isCommit(s: []const u8) bool {
-    _ = s;
+    if (s.len != 40) return false;
+    for (s) |c| if (!std.ascii.isDigit(c) and !(c >= 'a' and c <= 'f')) return false;
+    return true;
+}
+
+// ---- small things ---------------------------------------------------------
+
+fn short(commit: []const u8) []const u8 {
+    return commit[0..@min(commit.len, 9)];
+}
+
+fn hasLine(text: []const u8, line: []const u8) bool {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |l| if (std.mem.eql(u8, l, line)) return true;
     return false;
+}
+
+fn filled(a: Allocator, argv: []const []const u8, last: []const u8) ![]const []const u8 {
+    const out = try a.alloc([]const u8, argv.len);
+    for (argv, out) |arg, *o| o.* = try std.mem.replaceOwned(u8, a, arg, Act.answer, last);
+    return out;
 }

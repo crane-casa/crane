@@ -8,6 +8,8 @@
 //!
 //!     crane_release nightly [--dry-run [--commit=<full sha>] [--tool=<full sha>]] [--targets=<t>,...]
 //!     crane_release changes <tag> [--repo=<git dir>]
+//!     crane_release steps <vX.Y.Z> --commit=<full sha>
+//!     crane_release step <name> <vX.Y.Z> --commit=<full sha> [--go[=<full sha>]]
 //!     crane_release nightly-hold
 //!     crane_release nightly-end
 //!     crane_release build-target <target>,... --tag=<tag> --sha=<short> --out=<dir> [--repo=<dir>] [--hold [--dry-run]]
@@ -131,6 +133,11 @@
 //! file, one valid Developer ID Application identity, the notarytool
 //! profile answering, and no nightly or dry run building there; it refuses
 //! with each thing missing. `mac-check` runs that check alone.
+//!
+//! `steps` and `step`: the whole of a release, step by step (steps.zig, GitHub
+//! #1506), of which the run above is one. `steps` says where each stands, and
+//! reads only. `step` does one, or says what it would write: it writes with
+//! `--go`, and makes a version public with the commit repeated, `--go=<sha>`.
 //! docs/releasing.md is the whole process.
 
 const std = @import("std");
@@ -140,6 +147,8 @@ const linkage = @import("release_linkage");
 const notes_text = @import("release_notes");
 const changes = @import("release_changes");
 const phases = @import("release_phases");
+const release_steps = @import("release_steps");
+const release_checks = @import("release_checks");
 const output = phases.output;
 const package = @import("release_package");
 const pool_slot = @import("release_pool_slot");
@@ -395,6 +404,8 @@ const usage =
     \\usage: crane_release nightly [--dry-run [--commit=<full sha>] [--tool=<full sha>]] [--targets=<target>,...]
     \\       crane_release release <vX.Y.Z> --commit=<full sha> [--dry-run] [--targets=<target>,...]
     \\       crane_release changes <tag> [--repo=<git dir>]
+    \\       crane_release steps <vX.Y.Z> --commit=<full sha>
+    \\       crane_release step <name> <vX.Y.Z> --commit=<full sha> [--go[=<full sha>]]
     \\       crane_release nightly-hold
     \\       crane_release nightly-end
     \\       crane_release build-target <target>,... --tag=<tag> --sha=<short sha> --out=<dir> [--repo=<dir>] [--hold [--dry-run]]
@@ -462,6 +473,10 @@ pub fn main(init: std.process.Init) !u8 {
     }
     if (std.mem.eql(u8, command, "changes")) return changesCommand(&c, args[2..]) catch |err| {
         log.line("changes: FAILED: {t}", .{err});
+        return 1;
+    };
+    if (std.mem.eql(u8, command, "steps") or std.mem.eql(u8, command, "step")) return stepsCommand(&c, command.len == "steps".len, args[2..]) catch |err| {
+        log.line("{s}: FAILED: {t}", .{ command, err });
         return 1;
     };
     if (std.mem.eql(u8, command, "mac-check")) {
@@ -698,6 +713,9 @@ fn publishRun(c: *Context, what: Run, target_list: ?[]const u8, ref: []const u8,
         // Its notes are read before the builds, which take an hour: whatever
         // is missing in them is found here (GitHub #1500).
         own_notes = try releaseText(c, tag, c.paths.repo, listed) orelse return 1;
+        const left = try placesLeft(c, full_sha);
+        for (left) |place| c.log.line("{s}{s}: still to be filled in: {s}", .{ if (c.dry_run) "WARNING: release " else "release ", tag, place });
+        if (left.len > 0 and !c.dry_run) return 1;
     }
 
     const staging = try std.fmt.allocPrint(c.arena, "{s}/{s}.staging", .{ c.paths.builds, tag });
@@ -1290,12 +1308,39 @@ fn releaseText(c: *Context, tag: []const u8, dir: []const u8, listed: []const u8
             c.log.line("release {s}: no notes: {s}", .{ tag, why });
             return null;
         },
+        // Its places come with those of the other pages (`placesLeft`).
         .open => |o| return .{ .section = o.text, .pointer = try changes.releasePointer(a, repo_slug, tag) },
         .text => |text| {
             c.log.line("release {s}: its notes say what is new in {d} characters, from CHANGELOG.md", .{ tag, text.len });
             return .{ .section = text, .pointer = try changes.releasePointer(a, repo_slug, tag) };
         },
     }
+}
+
+/// Every place of a page at `commit` that is still to be filled in, as
+/// "README.md:30: {{GEN_PASSED}}": the numbers of a release are measured last
+/// (docs/releasing.md, which writes about them, is left out).
+fn placesLeft(c: *Context, commit: []const u8) ![]const []const u8 {
+    const a = c.arena;
+    const result = try std.process.run(a, c.io, .{ .argv = &.{
+        "git", "-C", c.paths.repo, "grep", "-n", "-o", "-E", "\\{\\{[A-Z0-9_]+\\}\\}", commit, "--", "*.md", ":(exclude)docs/releasing.md", ":(exclude)docs/lessons", ":(exclude)tests", ":(exclude)specs", ":(exclude)src",
+    } });
+    // 1: nothing is found.
+    if (result.term == .exited and result.term.exited == 1 and result.stderr.len == 0) return &.{};
+    if (!result.term.success()) {
+        c.log.line("the pages at {s}: git grep: {f}: {s}", .{ commit, result.term, std.mem.trim(u8, result.stderr, " \r\n") });
+        return error.CommandFailed;
+    }
+    var places: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.splitScalar(u8, result.stdout, '\n');
+    while (lines.next()) |line| {
+        // <commit>:<file>:<line>:<placeholder>
+        if (line.len <= commit.len + 1) continue;
+        const rest = line[commit.len + 1 ..];
+        const last = std.mem.lastIndexOfScalar(u8, rest, ':') orelse continue;
+        try places.append(a, try std.fmt.allocPrint(a, "{s}: {s}", .{ rest[0..last], rest[last + 1 ..] }));
+    }
+    return places.toOwnedSlice(a);
 }
 
 /// `changesInner`, but a failure of any kind (GitHub, git, the writer) is
@@ -2336,7 +2381,21 @@ fn publish(c: *Context, channel: Channel, series: retention.Series, tag: []const
     const notes = try std.fs.path.join(c.arena, &.{ dir, "NOTES.md" });
     const exists = if (c.capture(null, &.{ c.gh, "release", "view", tag, "--repo", repo_slug, "--json", "tagName" })) |_| true else |_| false;
     var argv: std.ArrayList([]const u8) = .empty;
-    if (exists) {
+    if (exists and channel == .release) {
+        // A run before this one stopped here. What is out stays as it is:
+        // somebody may have checked its sum already.
+        const out = try c.capture(null, &.{ c.gh, "release", "view", tag, "--repo", repo_slug, "--json", "assets", "-q", ".assets[].name" });
+        try argv.appendSlice(c.arena, &.{ c.gh, "release", "upload", tag, "--repo", repo_slug });
+        const none = argv.items.len;
+        next: for (assets.items) |asset| {
+            var names = std.mem.splitScalar(u8, out, '\n');
+            while (names.next()) |name| if (std.mem.eql(u8, name, std.fs.path.basename(asset))) continue :next;
+            try argv.append(c.arena, asset);
+        }
+        if (argv.items.len > none) try c.exec(null, argv.items);
+        const latest = if (series == .cli) "--latest" else "--latest=false";
+        try c.exec(null, &.{ c.gh, "release", "edit", tag, "--repo", repo_slug, "--draft=false", latest, "--notes-file", notes });
+    } else if (exists) {
         try argv.appendSlice(c.arena, &.{ c.gh, "release", "upload", tag });
         try argv.appendSlice(c.arena, assets.items);
         try argv.appendSlice(c.arena, &.{ "--repo", repo_slug, "--clobber" });
@@ -2409,6 +2468,406 @@ fn pruneLocal(c: *Context) !void {
         try dir.deleteTree(io, name);
     }
 }
+
+/// `steps <tag> --commit=<sha>`: where each step of the release stands.
+/// `step <name> <tag> --commit=<sha> [--go[=<sha>]]`: one of them
+/// (tools/release/steps.zig).
+fn stepsCommand(c: *Context, all: bool, args: []const []const u8) !u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    var commit: []const u8 = "";
+    var go: release_steps.Go = .no;
+    for (args) |arg| {
+        if (std.mem.startsWith(u8, arg, "--commit=")) {
+            commit = arg["--commit=".len..];
+        } else if (std.mem.eql(u8, arg, "--go") and !all) {
+            go = .yes;
+        } else if (std.mem.startsWith(u8, arg, "--go=") and !all) {
+            go = .{ .sure = arg["--go=".len..] };
+        } else if (!std.mem.startsWith(u8, arg, "-")) {
+            try names.append(c.arena, arg);
+        } else {
+            c.log.line("crane_release: {s}: unknown argument", .{arg});
+            return 2;
+        }
+    }
+    const step: ?release_steps.Step = if (all or names.items.len == 0) null else std.meta.stringToEnum(release_steps.Step, names.items[0]) orelse {
+        c.log.line("crane_release step: {s} is none of a release's steps", .{names.items[0]});
+        for (std.enums.values(release_steps.Step)) |s| c.log.line("  {t}: {s}", .{ s, s.says() });
+        return 2;
+    };
+    const wanted: usize = if (all) 1 else 2;
+    if (names.items.len != wanted or targets.channelOf(names.items[wanted - 1]) != .release or !isFullSha(commit)) {
+        c.log.line("usage: crane_release {s} <vX.Y.Z> --commit=<the full 40-digit commit>{s}", .{ if (all) "steps" else "step <name>", if (all) "" else " [--go[=<commit>]]" });
+        return 2;
+    }
+    const tag = names.items[wanted - 1];
+    var w: StepsWorld = .{ .c = c, .tag = tag, .commit = commit, .dir = try std.fs.path.join(c.arena, &.{ c.paths.assets, "release", tag }) };
+    try w.facts();
+    return if (step) |s| release_steps.run(w.world(), c.arena, w.release, s, go) else release_steps.survey(w.world(), c.arena, w.release);
+}
+
+/// What a release's steps see and do from here (release_steps.World): GitHub
+/// through `gh` and `git`, this host, and the ones that ssh reaches.
+const StepsWorld = struct {
+    c: *Context,
+    tag: []const u8,
+    commit: []const u8,
+    /// The proofs, a file for each step, and the packages:
+    /// ~/crane-release-assets/release/<tag>.
+    dir: []const u8,
+    release: release_steps.Release = undefined,
+
+    fn world(w: *StepsWorld) release_steps.World {
+        return .{ .ctx = w, .vtable = &.{ .read = read, .write = write, .work = work, .packages = packages, .proof = proof, .leave = leave, .say = say } };
+    }
+
+    fn of(ctx: *anyopaque) *StepsWorld {
+        return @ptrCast(@alignCast(ctx));
+    }
+
+    /// `gh` is where this host keeps it.
+    fn command(w: *StepsWorld, argv: []const []const u8) ![]const []const u8 {
+        const own = try w.c.arena.dupe([]const u8, argv);
+        if (std.mem.eql(u8, own[0], "gh")) own[0] = w.c.gh;
+        return own;
+    }
+
+    fn read(ctx: *anyopaque, argv: []const []const u8) anyerror![]const u8 {
+        const w = of(ctx);
+        const result = try std.process.run(w.c.arena, w.c.io, .{ .argv = try w.command(argv) });
+        if (!result.term.success()) return error.CommandFailed;
+        return std.mem.trim(u8, result.stdout, " \r\n");
+    }
+
+    fn write(ctx: *anyopaque, argv: []const []const u8) anyerror![]const u8 {
+        const w = of(ctx);
+        return w.c.capture(null, try w.command(argv));
+    }
+
+    fn say(ctx: *anyopaque, line: []const u8) void {
+        of(ctx).c.log.line("{s}", .{line});
+    }
+
+    fn proofPath(w: *StepsWorld, step: release_steps.Step) ![]const u8 {
+        return std.fmt.allocPrint(w.c.arena, "{s}/{t}.proof", .{ w.dir, step });
+    }
+
+    fn proof(ctx: *anyopaque, step: release_steps.Step) anyerror!?[]const u8 {
+        const w = of(ctx);
+        return Io.Dir.cwd().readFileAlloc(w.c.io, try w.proofPath(step), w.c.arena, .limited(64 << 10)) catch |err| switch (err) {
+            error.FileNotFound => null,
+            else => err,
+        };
+    }
+
+    fn leave(ctx: *anyopaque, step: release_steps.Step, text: []const u8) anyerror!void {
+        const w = of(ctx);
+        try Io.Dir.cwd().createDirPath(w.c.io, w.dir);
+        var buffer: [40]u8 = undefined;
+        const now = window_common.easternTime(&buffer, nowSeconds(w.c.io), true);
+        try Io.Dir.cwd().writeFile(w.c.io, .{ .sub_path = try w.proofPath(step), .data = try std.fmt.allocPrint(w.c.arena, "{s}{s}\n", .{ text, now }) });
+    }
+
+    /// A file of the released commit.
+    fn at(w: *StepsWorld, path: []const u8) ![]const u8 {
+        return w.c.capture(w.c.paths.repo, &.{ "git", "show", try std.fmt.allocPrint(w.c.arena, "{s}:{s}", .{ w.commit, path }) });
+    }
+
+    /// Reads the release from its commit, which this host's checkout gets from
+    /// GitHub when it does not have it. The working tree stays as it is.
+    fn facts(w: *StepsWorld) !void {
+        const c = w.c;
+        const a = c.arena;
+        const here = try std.process.run(a, c.io, .{ .argv = &.{ "git", "-C", c.paths.repo, "cat-file", "-e", try std.fmt.allocPrint(a, "{s}^{{commit}}", .{w.commit}) } });
+        if (!here.term.success()) try c.exec(c.paths.repo, &.{ "git", "fetch", "--quiet", "--depth", "1", "origin", w.commit });
+        const zon = try w.at("build.zig.zon");
+        const version = w.tag[1..];
+
+        var forks: std.ArrayList(release_steps.Fork) = .empty;
+        try forks.appendSlice(a, try release_steps.pinnedForks(a, zon));
+        // The web platform tests, "160000 commit <sha>\ttests/wpt".
+        var tree = std.mem.tokenizeAny(u8, try c.capture(c.paths.repo, &.{ "git", "ls-tree", w.commit, "tests/wpt" }), " \t");
+        _ = tree.next();
+        _ = tree.next();
+        const pin = tree.next() orelse "";
+        if (!release_steps.isCommit(pin)) return error.NoTestsPin;
+        try forks.append(a, .{ .name = "wpt", .commit = pin });
+
+        var program: std.ArrayList([]const u8) = .empty;
+        var library: std.ArrayList([]const u8) = .empty;
+        for (targets.all) |t| {
+            for ([_]package.Asset{ .cli, .symbols }) |kind| try program.append(a, try std.fmt.allocPrint(a, "{s}.tar.gz", .{try package.assetName(a, kind, w.tag, t.name)}));
+            if (signing.required(.release, t.builder == .macos)) try program.append(a, try notaryLogName(a, w.tag, t.name));
+            try library.append(a, try std.fmt.allocPrint(a, "{s}.tar.gz", .{try package.assetName(a, .lib, w.tag, t.name)}));
+        }
+        for ([_]*std.ArrayList([]const u8){ &program, &library }) |list| try list.append(a, "SHA256SUMS.txt");
+
+        var problems: std.ArrayList([]const u8) = .empty;
+        _ = targets.releaseVersion(w.tag, zon) catch |err| try problems.append(a, try std.fmt.allocPrint(a, "build.zig.zon does not say the version {s} ({t})", .{ version, err }));
+        switch (try changes.releaseSection(a, repo_slug, w.tag, null, try w.at("CHANGELOG.md"))) {
+            .text, .open => {},
+            .refused => |why| try problems.append(a, why),
+        }
+        w.release = .{
+            .version = version,
+            .commit = w.commit,
+            .forks = forks.items,
+            .packages = try release_steps.pinnedPackages(a, zon),
+            .program_files = program.items,
+            .library_files = library.items,
+            .built = w.built(program.items, library.items),
+            .profile_commit = w.profileCommit(zon) catch null,
+            .problems = problems.items,
+            .placeholders = try placesLeft(c, w.commit),
+        };
+    }
+
+    fn libraryTag(w: *StepsWorld) ![]const u8 {
+        var buffer: [64]u8 = undefined;
+        return w.c.arena.dupe(u8, try retention.seriesTag(&buffer, .lib, w.tag));
+    }
+
+    /// Whether a run of this commit has left every file of both releases here.
+    fn built(w: *StepsWorld, program: []const []const u8, library: []const []const u8) bool {
+        return w.has(w.tag, program) and w.has(w.libraryTag() catch return false, library);
+    }
+
+    fn has(w: *StepsWorld, name: []const u8, files: []const []const u8) bool {
+        const c = w.c;
+        var dir = Io.Dir.cwd().openDir(c.io, std.fs.path.join(c.arena, &.{ c.paths.builds, name }) catch return false, .{}) catch return false;
+        defer dir.close(c.io);
+        for (files) |file| dir.access(c.io, file, .{}) catch return false;
+        const notes = dir.readFileAlloc(c.io, "NOTES.md", c.arena, .limited(1 << 20)) catch return false;
+        return std.mem.indexOf(u8, notes, w.commit) != null;
+    }
+
+    /// The commit of the counted profile that build.zig.zon pins, as the
+    /// package says it.
+    fn profileCommit(w: *StepsWorld, zon: []const u8) !?[]const u8 {
+        const c = w.c;
+        const at_pin = std.mem.indexOf(u8, zon, ".counted_profile = .{") orelse return null;
+        const marker = ".url = \"";
+        const start = (std.mem.indexOfPos(u8, zon, at_pin, marker) orelse return null) + marker.len;
+        const url = zon[start .. std.mem.indexOfScalarPos(u8, zon, start, '"') orelse return null];
+        const name = std.fs.path.basename(url);
+        const file = try std.fs.path.join(c.arena, &.{ w.dir, name });
+        Io.Dir.cwd().access(c.io, file, .{}) catch {
+            try Io.Dir.cwd().createDirPath(c.io, w.dir);
+            const part = try std.fmt.allocPrint(c.arena, "{s}.part", .{file});
+            _ = try c.capture(null, &.{ "curl", "-fsSL", "-o", part, url });
+            try Io.Dir.cwd().rename(part, Io.Dir.cwd(), file, c.io);
+        };
+        const member = try std.fmt.allocPrint(c.arena, "{s}/x86_64-linux.profile", .{name[0 .. name.len - ".tar.gz".len]});
+        // The head alone: a profile is a line for every function.
+        return release_steps.profileCommit(try c.capture(null, &.{ "bash", "-c", "tar -xzOf \"$1\" \"$2\" 2> /dev/null | head -8", "profile", file, member }));
+    }
+
+    // ---- the works ------------------------------------------------------
+
+    fn work(ctx: *anyopaque, what: release_steps.Work) anyerror!bool {
+        const w = of(ctx);
+        const c = w.c;
+        switch (what) {
+            .packages => return w.makePackages(),
+            .hosts => return w.checkHosts(),
+            .check => return w.checkPublished(),
+            .rehearse, .release => {
+                c.dry_run = what == .rehearse;
+                // The run closes the log file that it opened for itself.
+                defer {
+                    c.dry_run = false;
+                    c.log.file = null;
+                }
+                return try publishRun(c, .{ .release = w.tag }, null, w.commit, null) == 0;
+            },
+            .publish_built => {
+                for ([_]retention.Series{ .cli, .lib }) |series| {
+                    const name = if (series == .cli) w.tag else try w.libraryTag();
+                    try publish(c, .release, series, name, w.commit, try std.fs.path.join(c.arena, &.{ c.paths.builds, name }), &targets.all);
+                }
+                return true;
+            },
+        }
+    }
+
+    fn packagesDir(w: *StepsWorld) ![]const u8 {
+        return std.fs.path.join(w.c.arena, &.{ w.dir, "packages" });
+    }
+
+    /// What `makePackages` left, when it is of this commit's pins.
+    fn packages(ctx: *anyopaque) anyerror![]const []const u8 {
+        const w = of(ctx);
+        const c = w.c;
+        const dir_path = try w.packagesDir();
+        const sums = Io.Dir.cwd().readFileAlloc(c.io, try std.fs.path.join(c.arena, &.{ dir_path, "SHA256SUMS" }), c.arena, .limited(1 << 20)) catch |err| switch (err) {
+            error.FileNotFound => return &.{},
+            else => return err,
+        };
+        for (w.release.packages) |hash| if (std.mem.indexOf(u8, sums, hash) == null) return &.{};
+        var files: std.ArrayList([]const u8) = .empty;
+        var lines = std.mem.splitScalar(u8, sums, '\n');
+        while (lines.next()) |line| if (line.len > 66) try files.append(c.arena, try std.fs.path.join(c.arena, &.{ dir_path, line[66..] }));
+        try files.append(c.arena, try std.fs.path.join(c.arena, &.{ dir_path, "SHA256SUMS" }));
+        return files.toOwnedSlice(c.arena);
+    }
+
+    /// Every package that a build of the commit fetches, from the network into
+    /// an empty cache, as the cache holds it: a file named by its content hash.
+    /// Each must give back that hash, and a second fetch must find them all with
+    /// no network (docs/releasing.md, "Dependencies and their tags").
+    fn makePackages(w: *StepsWorld) !bool {
+        const c = w.c;
+        const a = c.arena;
+        const io = c.io;
+        const made = try w.packagesDir();
+        const tmp = try std.fs.path.join(a, &.{ w.dir, "packages.tmp" });
+        for ([_][]const u8{ made, tmp }) |d| Io.Dir.cwd().deleteTree(io, d) catch {};
+        defer Io.Dir.cwd().deleteTree(io, tmp) catch {};
+        const checkout = try std.fs.path.join(a, &.{ tmp, "src" });
+        try Io.Dir.cwd().createDirPath(io, checkout);
+        // A tree of the commit of its own: the nightly's stays as it is.
+        _ = try c.capture(null, &.{ "bash", "-o", "pipefail", "-c", "git -C \"$1\" archive \"$2\" | tar -xf - -C \"$3\"", "tree", c.paths.repo, w.commit, checkout });
+        const fetch = [_][]const u8{ c.zig, "build", "--fetch=all", "-j2" };
+        const first = try std.fmt.allocPrint(a, "ZIG_GLOBAL_CACHE_DIR={s}/first", .{tmp});
+        try c.exec(checkout, try std.mem.concat(a, []const u8, &.{ &.{ "env", first, try std.fmt.allocPrint(a, "ZIG_LOCAL_PKG_DIR={s}/first-trees", .{tmp}) }, &fetch }));
+
+        const fetched = try std.fs.path.join(a, &.{ tmp, "first", "p" });
+        var names: std.ArrayList([]const u8) = .empty;
+        {
+            var dir = try Io.Dir.cwd().openDir(io, fetched, .{ .iterate = true });
+            defer dir.close(io);
+            var it = dir.iterate();
+            while (try it.next(io)) |entry| if (std.mem.endsWith(u8, entry.name, ".tar.gz")) try names.append(a, try a.dupe(u8, entry.name));
+        }
+        std.mem.sort([]const u8, names.items, {}, struct {
+            fn lessThan(_: void, x: []const u8, y: []const u8) bool {
+                return std.mem.order(u8, x, y) == .lt;
+            }
+        }.lessThan);
+        for (w.release.packages) |hash| {
+            const name = try std.fmt.allocPrint(a, "{s}.tar.gz", .{hash});
+            for (names.items) |n| {
+                if (std.mem.eql(u8, n, name)) break;
+            } else {
+                c.log.line("the package {s} of build.zig.zon was not fetched", .{hash});
+                return false;
+            }
+        }
+        // One cache for all of them, without its packages each time: in a new
+        // one Zig first compiles its fetch program, for 90 s.
+        const own = try std.fs.path.join(a, &.{ tmp, "own" });
+        var sums: std.ArrayList(u8) = .empty;
+        const second = try std.fs.path.join(a, &.{ tmp, "second", "p" });
+        try Io.Dir.cwd().createDirPath(io, second);
+        for (names.items) |name| {
+            const file = try std.fs.path.join(a, &.{ fetched, name });
+            Io.Dir.cwd().deleteTree(io, try std.fs.path.join(a, &.{ own, "p" })) catch {};
+            const hash = try c.capture(tmp, &.{ "env", try std.fmt.allocPrint(a, "ZIG_GLOBAL_CACHE_DIR={s}", .{own}), c.zig, "fetch", file });
+            if (!std.mem.eql(u8, hash, name[0 .. name.len - ".tar.gz".len])) {
+                c.log.line("the package {s} gives back another hash: {s}", .{ name, hash });
+                return false;
+            }
+            var hex: [64]u8 = undefined;
+            try window_common.sha256File(io, file, &hex);
+            try sums.print(a, "{s}  {s}\n", .{ &hex, name });
+            try Io.Dir.cwd().copyFile(file, Io.Dir.cwd(), try std.fs.path.join(a, &.{ second, name }), io, .{});
+        }
+        // Nobody listens on port 9: whatever still asks the network fails.
+        const dead = "http://127.0.0.1:9";
+        try c.exec(checkout, try std.mem.concat(a, []const u8, &.{ &.{
+            "env",                                                                "https_proxy=" ++ dead,
+            "http_proxy=" ++ dead,                                                "HTTPS_PROXY=" ++ dead,
+            "HTTP_PROXY=" ++ dead,                                                "ALL_PROXY=" ++ dead,
+            try std.fmt.allocPrint(a, "ZIG_GLOBAL_CACHE_DIR={s}/second", .{tmp}), try std.fmt.allocPrint(a, "ZIG_LOCAL_PKG_DIR={s}/second-trees", .{tmp}),
+        }, &fetch }));
+        try Io.Dir.cwd().rename(second, Io.Dir.cwd(), made, io);
+        try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ made, "SHA256SUMS" }), .data = sums.items });
+        c.log.line("{d} packages in {s}: each has its own hash, and a build finds them all with no network", .{ names.items.len, made });
+        return true;
+    }
+
+    /// The engine's archives on both hosts, against the published ones; the
+    /// toolchain's release; and that the signing host can build and sign.
+    fn checkHosts(w: *StepsWorld) !bool {
+        const c = w.c;
+        const a = c.arena;
+        var good = true;
+        const engine_tag = "v8-prebuilt-" ++ engine_version;
+        const listed = try c.capture(null, &.{ c.gh, "release", "view", engine_tag, "--repo", repo_slug, "--json", "assets", "-q", ".assets[] | .name + \" \" + (.digest // \"\")" });
+        for ([_]targets.Builder{ .linux, .macos }) |builder| {
+            var names: std.ArrayList([]const u8) = .empty;
+            for (targets.all) |t| if (t.builder == builder) try names.append(a, t.name);
+            const archives = release_checks.publishedArchives(a, engine_version, names.items, listed) catch {
+                c.log.line("{s} does not have a static archive for each target", .{engine_tag});
+                return false;
+            };
+            const where = if (builder == .linux) "this host" else c.mac_host;
+            const said = try w.answers(if (builder == .linux) null else c.mac_host, try release_checks.engineScript(a, engine_version, archives));
+            for (try release_checks.problems(a, said, names.items)) |p| {
+                c.log.line("the engine's archives on {s}: {s}", .{ where, p });
+                good = false;
+            }
+        }
+        const pinned = try w.at("tools/zig_toolchain.zig");
+        const marker = "pub const pinned_version = \"";
+        const start = (std.mem.indexOf(u8, pinned, marker) orelse return error.NoToolchain) + marker.len;
+        const zig_version = pinned[start .. std.mem.indexOfScalarPos(u8, pinned, start, '"') orelse return error.NoToolchain];
+        // A tag's name has no `+`.
+        const toolchain = try std.mem.replaceOwned(u8, a, try std.fmt.allocPrint(a, "toolchain-zig-{s}", .{zig_version}), "+", ".");
+        const kept = c.capture(null, &.{ c.gh, "release", "view", toolchain, "--repo", repo_slug, "--json", "assets", "-q", ".assets | length" }) catch "0";
+        if (std.mem.eql(u8, kept, "0")) {
+            c.log.line("no release {s} keeps the toolchain that builds this commit", .{toolchain});
+            good = false;
+        }
+        checkSigningHost(c) catch {
+            good = false;
+        };
+        return good;
+    }
+
+    /// What a script says on this host, or on another over ssh.
+    fn answers(w: *StepsWorld, host: ?[]const u8, script: []const u8) ![]const u8 {
+        const c = w.c;
+        const argv: []const []const u8 = if (host) |h| &.{ "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", h, try remote_shell.bashCommand(c.arena, script) } else &.{ "bash", "-c", script };
+        const result = try std.process.run(c.arena, c.io, .{ .argv = argv });
+        return result.stdout;
+    }
+
+    /// From the published files alone (docs/releasing.md, "Verifying a
+    /// release"): in an empty container on this host, and in a home directory of
+    /// its own on an arm64 host and on a Mac, neither of which built them.
+    /// CRANE_CHECK_ARM64 and CRANE_CHECK_MAC name those two.
+    fn checkPublished(w: *StepsWorld) !bool {
+        const c = w.c;
+        const a = c.arena;
+        const listed = try c.capture(null, &.{ "git", "ls-remote", "--tags", repo_url });
+        const previous = changes.previousRelease(try targets.tagNames(a, listed), w.tag);
+        const version: release_checks.Version = .{ .version = w.release.version, .short = w.commit[0..9], .previous = if (previous) |p| p[1..] else null };
+        // The oldest glibc that a release runs with (targets.glibc_floor).
+        const container = try std.fmt.allocPrint(a, "run=$(command -v podman || command -v docker) && \"$run\" run --rm docker.io/library/ubuntu:20.04 bash -c {s}", .{try remote_shell.shellQuote(a, try release_checks.linuxScript(a, .container, version))});
+        const Place = struct { name: []const u8, host: ?[]const u8, script: []const u8, wanted: []const []const u8 };
+        var places: std.ArrayList(Place) = .empty;
+        try places.append(a, .{ .name = "linux-x86_64", .host = null, .script = container, .wanted = release_checks.linuxAnswers(version) });
+        var good = true;
+        for ([_]struct { env: []const u8, name: []const u8, script: []const u8, wanted: []const []const u8 }{
+            .{ .env = "CRANE_CHECK_ARM64", .name = "linux-arm64", .script = try release_checks.linuxScript(a, .home, version), .wanted = release_checks.linuxAnswers(version) },
+            .{ .env = "CRANE_CHECK_MAC", .name = "macOS", .script = try release_checks.macScript(a, version), .wanted = &release_checks.mac_answers },
+        }) |p| {
+            if (c.env.get(p.env)) |host| {
+                try places.append(a, .{ .name = p.name, .host = host, .script = p.script, .wanted = p.wanted });
+            } else {
+                c.log.line("{s} is not checked: {s} names no host for it", .{ p.name, p.env });
+                good = false;
+            }
+        }
+        for (places.items) |p| {
+            const found = try release_checks.problems(a, try w.answers(p.host, p.script), p.wanted);
+            for (found) |why| c.log.line("{s}: {s}", .{ p.name, why });
+            if (found.len == 0) c.log.line("{s}: {s}: right", .{ p.name, try std.mem.join(a, ", ", p.wanted) }) else good = false;
+        }
+        return good;
+    }
+};
 
 /// The units in tools/release/systemd/, into the user's systemd directory,
 /// and the timer enabled.

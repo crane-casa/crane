@@ -178,6 +178,21 @@ pub const ReleaseNotes = union(enum) {
     refused: []const u8,
 };
 
+/// The first place of `text` that is still to be filled in, `{{NAME}}` in
+/// capitals, or null. A page may write other braces of its own.
+pub fn placeholder(text: []const u8) ?[]const u8 {
+    var from: usize = 0;
+    while (std.mem.indexOfPos(u8, text, from, "{{")) |at| : (from = at + 1) {
+        const end = std.mem.indexOfPos(u8, text, at, "}}") orelse return null;
+        const name = text[at + 2 .. end];
+        if (name.len == 0) continue;
+        for (name) |c| {
+            if (!std.ascii.isUpper(c) and !std.ascii.isDigit(c) and c != '_') break;
+        } else return text[at .. end + 2];
+    }
+    return null;
+}
+
 /// A release's own part of its notes: the section of its version in
 /// `changelog`, CHANGELOG.md at the released commit, and the full diff from the
 /// release before it (GitHub #1500). A nightly's notes are made of its merges'
@@ -187,11 +202,6 @@ pub fn releaseSection(a: Allocator, repo_slug: []const u8, tag: []const u8, prev
     const version = tag[1..];
     const found = changelogSection(changelog, version) orelse
         return .{ .refused = try std.fmt.allocPrint(a, "CHANGELOG.md has no section [{s}]", .{version}) };
-    // In its heading too, where the day of the release is filled in.
-    for ([_][]const u8{ found.heading, found.body }) |part| if (std.mem.indexOf(u8, part, "{{")) |at| {
-        const end = if (std.mem.indexOfPos(u8, part, at, "}}")) |e| e + 2 else part.len;
-        return .{ .refused = try std.fmt.allocPrint(a, "the section [{s}] of CHANGELOG.md has a placeholder left: {s}", .{ version, part[at..@min(end, at + 60)] }) };
-    };
     if (found.body.len == 0) return .{ .refused = try std.fmt.allocPrint(a, "the section [{s}] of CHANGELOG.md is empty", .{version}) };
 
     var out: std.ArrayList(u8) = .empty;
@@ -202,7 +212,10 @@ pub fn releaseSection(a: Allocator, repo_slug: []const u8, tag: []const u8, prev
     if (length > section_most) return .{ .refused = try std.fmt.allocPrint(a, "the section [{s}] of CHANGELOG.md has {d} characters: more than the {d} that leave the rest of the notes its room in the {d} that GitHub takes", .{ version, length, section_most, github_most }) };
     try out.appendSlice(a, "\n\n");
     if (previous) |p| try out.print(a, "**Full diff:** https://github.com/{s}/compare/{s}...{s}\n\n", .{ repo_slug, p, tag });
-    return .{ .text = try out.toOwnedSlice(a) };
+    const text = try out.toOwnedSlice(a);
+    // In its heading too, where the day of the release is filled in.
+    if (placeholder(found.heading) orelse placeholder(found.body)) |left| return .{ .open = .{ .text = text, .left = left } };
+    return .{ .text = text };
 }
 
 /// The library release's one line, which points at the program release's notes.
