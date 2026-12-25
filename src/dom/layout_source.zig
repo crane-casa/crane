@@ -1407,7 +1407,9 @@ fn pulledFrom(source: *const Source, engine: ?*style_engine.StyleEngine, sheets:
         mix = combine(mix, e.slotVersion());
     }
     const navigables = browser_state.existingNavigablesIn(source.scope);
-    return combine(mix, if (navigables) |n| n.layout_inputs else 0);
+    // Not for a frame's Window: the page that an advertisement's frame came to was laid out whole, and again for each document that the frame loaded
+    // (GitHub #1319).
+    return combine(mix, if (navigables) |n| n.layout_inputs -% n.child_windows else 0);
 }
 
 /// The tab `document`'s realm is of (0: none), as html.platform_state.tabOf.
