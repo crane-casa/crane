@@ -466,6 +466,15 @@ pub const Loader = struct {
         self.finishPending();
     }
 
+    /// The element has no image any more, nor one on its way. Whether it had one.
+    pub fn forget(self: *Loader) bool {
+        self.cancel();
+        const image = self.image orelse return false;
+        self.image = null;
+        image.release();
+        return true;
+    }
+
     fn finishPending(self: *Loader) void {
         self.pending = false;
         if (self.delaying_load) {

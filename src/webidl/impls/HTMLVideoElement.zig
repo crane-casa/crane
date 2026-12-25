@@ -49,6 +49,7 @@ pub fn installHooks() void {
     // video's poster lazy load resumption steps (the media element's own
     // steps, 1-5, are HTMLMediaElement's).
     dom.attribute_change_steps.installForAttribute("http://www.w3.org/1999/xhtml", "loading", .{ .change = &loadingChangeSteps });
+    dom.image_sources.installVideoElement(&posterSize);
     dom.orphan_states.installRegistrySweep(Registry);
     dom.document_fetches.install(.{ .discard = discardRealm, .prepare_abort = prepareAbort, .abort = abortDocument });
 }
@@ -113,7 +114,7 @@ fn posterChangeSteps(instance: *runtime.Instance, _: []const u8, _: ?[]const u8,
 /// determine the element's poster frame (regardless of the value of the
 /// element's show poster flag)" - the parser's attributes too, whose change
 /// steps run as the element is created (dom.element_attributes.setParsed).
-/// A renderer would show the frame; without one the fetch is still made, as
+/// A renderer shows the frame; without one the fetch is still made, as
 /// all three browsers make it (resource-timing/initiator-type/video.html's
 /// "<video poster>": Chrome 157, Firefox 160 and Safari 27.2 pass).
 fn determinePosterFrame(instance: *runtime.Instance, poster: ?[]const u8) void {
@@ -128,8 +129,12 @@ fn determinePosterFrame(instance: *runtime.Instance, poster: ?[]const u8) void {
     // 2. "If the poster attribute's value is the empty string or if the
     //    attribute is absent: set element's poster lazy load resumption
     //    steps to null. There is no poster frame; return."
-    const value = poster orelse return;
-    if (value.len == 0) return;
+    const value = poster orelse "";
+    if (value.len == 0) {
+        const loader = (existing orelse return).poster orelse return;
+        if (loader.forget()) posterChanged(instance);
+        return;
+    }
     const internal = existing orelse blk: {
         const made = Registry.createIn(instance, runtime.arenaOf(instance)) catch return;
         made.* = .{};
@@ -162,7 +167,19 @@ fn fetchPoster(instance: *runtime.Instance, internal: *InternalState, value: []c
     //    set." 7. Fetch it, delaying the node document's load event. 8. An
     //    image obtained is the poster frame; otherwise there is none - and no
     //    event fires either way.
-    internal.poster.?.start(value, .{ .initiator = .video, .fire_events = false }) catch {};
+    internal.poster.?.start(value, .{ .initiator = .video, .fire_events = false, .changed = &posterChanged }) catch {};
+}
+
+/// The element's box is as large as what it shows (4.8.8, its natural dimensions): the layout is told.
+fn posterChanged(instance: *runtime.Instance) void {
+    @import("html").layout_reads.invalidate(instance);
+}
+
+/// How large the poster frame is (dom.image_sources), once there is one.
+fn posterSize(instance: *runtime.Instance) ?[2]u32 {
+    const internal = Registry.get(instance) orelse return null;
+    const image = (internal.poster orelse return null).image orelse return null;
+    return .{ image.width, image.height };
 }
 
 fn discardRealm(realm: runtime.Context) void {

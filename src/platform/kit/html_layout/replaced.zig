@@ -140,7 +140,8 @@ pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSi
         .no => .{},
         .image, .image_input => if (natural.has_width or natural.has_height or natural.ratio > 0) natural else .{ .has_width = true, .has_height = true },
         .svg => if (natural.has_width or natural.has_height or natural.ratio > 0) natural else .{},
-        .video => if (natural.has_width and natural.has_height) natural else sized(300, 150),
+        // With nothing to show it has no natural size, and the default one has no ratio (csswg-drafts#12053; Chrome 160, but not Firefox 162).
+        .video => if (natural.has_width and natural.has_height) natural else .{},
         .canvas => natural,
         .iframe, .embed, .object => sized(300, 150),
         .audio => sized(300, 54),

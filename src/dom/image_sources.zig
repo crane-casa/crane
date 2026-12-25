@@ -13,7 +13,7 @@
 //! build and read it) and whether a CanvasPattern is origin-clean (the
 //! fillStyle and strokeStyle setters' step 2).
 //!
-//! lint-impls: hook for HTMLImageElement, SVGImageElement, HTMLCanvasElement, CanvasRenderingContext2D, ImageBitmap, OffscreenCanvas, OffscreenCanvasRenderingContext2D, Path2D, CanvasPattern
+//! lint-impls: hook for HTMLImageElement, HTMLVideoElement, SVGImageElement, HTMLCanvasElement, CanvasRenderingContext2D, ImageBitmap, OffscreenCanvas, OffscreenCanvasRenderingContext2D, Path2D, CanvasPattern
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -95,6 +95,7 @@ pub const Implementation = struct {
     svg_picture_size: ?*const fn (image: *runtime.Instance) ?[2]u32 = null,
     /// HTMLInputElement: the same of an image button (HTML 4.10.5.1.19).
     button_picture_size: ?*const fn (input: *runtime.Instance) ?[2]u32 = null,
+    poster_size: ?*const fn (video: *runtime.Instance) ?[2]u32 = null,
     /// HTMLCanvasElement: its usability as an image source - its bitmap.
     canvas_usability: ?*const fn (canvas: *runtime.Instance) Usability = null,
     /// ImageBitmap: its usability as an image source - its bitmap data.
@@ -182,6 +183,16 @@ pub fn svgPictureSize(image: *runtime.Instance) ?[2]u32 {
 /// HTMLInputElement's installHooks.
 pub fn installImageButton(picture_size: *const fn (*runtime.Instance) ?[2]u32) void {
     implementation.installField("button_picture_size", picture_size);
+}
+
+pub fn installVideoElement(poster_size: *const fn (video: *runtime.Instance) ?[2]u32) void {
+    implementation.installField("poster_size", poster_size);
+}
+
+/// The size of the poster frame of `video`; null while it has none.
+pub fn posterSize(video: *runtime.Instance) ?[2]u32 {
+    const step = implementation.read().poster_size orelse return null;
+    return step(video);
 }
 
 /// The size of the picture of `input`; null while it has none, and for an input that is no image button.

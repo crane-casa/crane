@@ -59,6 +59,7 @@ const form_controls = @import("form_controls.zig");
 const option_list = @import("option_list.zig");
 const pointer_states = @import("pointer_states.zig");
 const image_sources = @import("image_sources.zig");
+const media_elements = @import("media_elements.zig");
 const html_pseudo_classes = @import("html_pseudo_classes.zig");
 const embedded_rendering = @import("embedded_rendering.zig");
 const svg_lengths = @import("svg_lengths.zig");
@@ -1289,6 +1290,17 @@ fn naturalSize(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Natur
         return .{ .has_width = true, .has_height = true, .width = @floatFromInt(picture[0]), .height = @floatFromInt(picture[1]) };
     }
     if (data.name.is(.svg, "svg")) return drawingsSize(resolved.node);
+    // HTML 4.8.8: "The natural width of a video element's playback area is the natural width of the poster frame, if that is available and
+    // the element currently represents its poster frame; otherwise, it is the natural width of the video resource, if that is available;
+    // otherwise the natural width is missing." (Chrome and Safari take the video's as soon as it is known, under its poster too, and the page
+    // moves before anything is played.)
+    if (std.mem.eql(u8, data.localName(), "video")) {
+        const video = media_elements.videoSize(resolved.node);
+        const has_video = video.width != 0 and video.height != 0;
+        const poster = if (has_video and !video.under_poster) null else image_sources.posterSize(resolved.node);
+        const size: [2]u32 = poster orelse if (has_video) .{ video.width, video.height } else return .{};
+        return .{ .has_width = true, .has_height = true, .width = @floatFromInt(size[0]), .height = @floatFromInt(size[1]) };
+    }
     if (!std.mem.eql(u8, data.localName(), "img")) return .{};
     return switch (image_sources.imageUsability(resolved.node)) {
         .good => |source| .{ .has_width = true, .has_height = true, .width = @floatFromInt(source.width), .height = @floatFromInt(source.height) },
