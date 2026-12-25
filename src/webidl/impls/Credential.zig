@@ -1,9 +1,9 @@
 //! Implementation for Credential interface
 //!
-//! Credential Management Level 1 2.2: a credential's id, and its interface
-//! object's [[type]] slot - "public-key" for a PublicKeyCredential, the one
-//! Credential Crane makes (src/credentials/client.zig). Both are given when
-//! the object is made (construction argument `credential`).
+//! Credential Management Level 1 2.2: a credential's id, its interface
+//! object's [[type]] slot - "public-key", "password" or "federated" - and the
+//! name and the icon of its user (2.2.1, credentials.user_data). All are given
+//! when the object is made (construction argument `credential`).
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -27,48 +27,66 @@ pub const ImplError = error{
 pub const construction_args = .{"credential"};
 
 pub const InternalState = struct {
-    allocator: std.mem.Allocator,
+    pub const embedded_in_state = true;
+
     /// 2.2 `id`: for a PublicKeyCredential, the base64url encoding of its
-    /// [[identifier]] (WebAuthn 5.1). Owned.
-    id: []u8,
-    /// The interface object's [[type]]. Static.
-    type: []const u8,
+    /// [[identifier]] (WebAuthn 5.1). OWNED, as the two below.
+    id: []const u8 = "",
+    /// The interface object's [[type]], static; null for an object that was
+    /// made with no credential.
+    type: ?[]const u8 = null,
+    /// 2.2.1, "" for a credential that has none of the two.
+    name: []const u8 = "",
+    icon_url: []const u8 = "",
 };
+const Own = runtime.OwnState(State, InternalState);
 
-fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    const state = instance.stateAs(State) orelse return null;
-    return state.own._internal;
-}
-
-pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
-    _ = StateType;
-    if (!@hasField(@TypeOf(args), "credential")) return;
+pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime Made: type, args: anytype) !void {
+    if (comptime !@hasField(@TypeOf(args), "credential")) {
+        Own.createFor(Made, instance).* = .{};
+        return;
+    }
     const given: credentials.client.Credential = args.credential;
-    const internal = try allocator.create(InternalState);
-    errdefer allocator.destroy(internal);
-    internal.* = .{ .allocator = allocator, .id = try allocator.dupe(u8, given.id), .type = given.type };
-    instance.getState(State).own._internal = internal;
+    const allocator = runtime.allocatorOf(instance);
+    const id = try allocator.dupe(u8, given.id);
+    errdefer allocator.free(id);
+    const name = try allocator.dupe(u8, given.name);
+    errdefer allocator.free(name);
+    const icon_url = try allocator.dupe(u8, given.icon_url);
+    // (Nothing fails from here on.)
+    Own.createFor(Made, instance).* = .{ .id = id, .type = given.type, .name = name, .icon_url = icon_url };
 }
 
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return;
-    internal.allocator.free(internal.id);
-    internal.allocator.destroy(internal);
-    state.own._internal = null;
+    const own = Own.get(instance) orelse return;
+    const allocator = runtime.allocatorOf(instance);
+    allocator.free(own.id);
+    allocator.free(own.name);
+    allocator.free(own.icon_url);
+    Own.remove(instance);
+}
+
+/// The hook this impl owns: what CredentialUserData's members say.
+pub fn installHooks() void {
+    credentials.user_data.install(&userDataOf);
+}
+
+fn userDataOf(instance: *runtime.Instance) ?credentials.user_data.UserData {
+    const own = Own.get(instance) orelse return null;
+    return .{ .name = own.name, .icon_url = own.icon_url };
 }
 
 /// Getter for id.
 pub fn get_id(instance: *runtime.Instance) anyerror!runtime.USVString {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
+    const own = Own.get(instance) orelse return error.InvalidStateError;
     // The binding frees the string it is handed.
-    return instance.ctx.allocator.dupe(u8, internal.id);
+    return instance.ctx.allocator.dupe(u8, own.id);
 }
 
 /// Getter for type: the interface object's [[type]].
 pub fn get_type(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    return runtime.DOMString.initInterned(internal.type);
+    const own = Own.get(instance) orelse return error.InvalidStateError;
+    return runtime.DOMString.initInterned(own.type orelse return error.InvalidStateError);
 }
 
 /// Credential.isConditionalMediationAvailable(): Credential's default

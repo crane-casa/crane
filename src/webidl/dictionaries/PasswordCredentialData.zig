@@ -13,6 +13,6 @@ pub const PasswordCredentialData = struct {
 
     name: ?runtime.USVString = null,
     iconURL: ?runtime.USVString = null,
-    origin: runtime.USVString,
     password: runtime.USVString,
+    origin: ?runtime.USVString = null,
 };
