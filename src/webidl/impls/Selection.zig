@@ -68,10 +68,10 @@ pub const InternalState = struct {
 
     /// The associated live range (null only for an empty selection)
     /// Per spec, most browsers only support a single range per selection
-    /// Written only through `setRange`, which keeps it.
+    /// Written only by `take`, which keeps it, and `end`.
     ///
     /// Kept while it is this selection's range by an edge from the
-    /// selection's wrapper (engine.traceChild, member "range"). addRange()
+    /// selection's wrapper (engine.traceChildChecked, member "range"). addRange()
     /// step 3: "Set this's range to range by a strong reference (not by making
     /// a copy)" - script need not keep it (`getSelection().addRange(
     /// document.createRange())`), and getRangeAt(0) must still return that
@@ -160,12 +160,11 @@ pub const InternalState = struct {
         self.visible_positions.deinit();
     }
 
-    /// Make `range` the range of `selection` (whose state this is), or clear
-    /// it, keeping the range while it is one (see `range`): the page's, which is shown it.
-    fn setRange(self: *InternalState, selection: *runtime.Instance, range: ?*runtime.Instance, direction: Direction) void {
+    /// Make `range` the range of `selection` (whose state this is), keeping it while it is one (see `range`): the page's, which is shown it.
+    fn setRange(self: *InternalState, selection: *runtime.Instance, range: *runtime.Instance, direction: Direction) !void {
         const before = snapshot(self);
-        self.takeRange(selection, range);
-        self.takeWithin(selection, null);
+        try self.take(selection, .range, range);
+        self.end(selection, .within);
         self.setDirection(selection, direction, before);
     }
 
@@ -173,13 +172,26 @@ pub const InternalState = struct {
     fn setRangeOfUser(self: *InternalState, selection: *runtime.Instance, range: *runtime.Instance, direction: Direction) !void {
         const ends = dom.range_boundaries.of(range) orelse return;
         const start = placeInDocument(ends.start_container, ends.start_offset);
-        const end = placeInDocument(ends.end_container, ends.end_offset);
-        if (start.node == ends.start_container and end.node == ends.end_container) return self.setRange(selection, range, direction);
-        const shown = try newRange(selection, start.node, start.offset, end.node, end.offset);
+        const last = placeInDocument(ends.end_container, ends.end_offset);
+        if (start.node == ends.start_container and last.node == ends.end_container) return self.setRange(selection, range, direction);
+        const generation = runtime.SlabAllocator.generationOf(range);
+        errdefer range.releaseIfUnwrapped(generation);
+        const shown = try newRange(selection, start.node, start.offset, last.node, last.offset);
         const before = snapshot(self);
-        self.takeRange(selection, shown);
-        self.takeWithin(selection, range);
+        try self.take(selection, .range, shown);
+        self.take(selection, .within, range) catch |err| {
+            self.end(selection, .within);
+            return err;
+        };
         self.setDirection(selection, direction, before);
+    }
+
+    /// ... and take both away.
+    fn clear(self: *InternalState, selection: *runtime.Instance) void {
+        const before = snapshot(self);
+        self.end(selection, .range);
+        self.end(selection, .within);
+        self.setDirection(selection, .none, before);
     }
 
     fn setDirection(self: *InternalState, selection: *runtime.Instance, direction: Direction, before: Snapshot) void {
@@ -188,48 +200,52 @@ pub const InternalState = struct {
         if (!std.meta.eql(before, snapshot(self))) scheduleSelectionchange(selection) catch {};
     }
 
-    fn takeRange(self: *InternalState, selection: *runtime.Instance, range: ?*runtime.Instance) void {
-        const current = liveRange(self);
-        if (current == null and self.range != null) {
-            // Freed under the selection: nothing to dissociate, and its slot
-            // may hold another object - possibly `range` - now.
-            self.range = null;
-            self.range_generation = 0;
-            if (range == null) engine.forgetTracedChild(selection, range_slot);
-        }
-        if (current == range) return;
-        if (current) |old| if (liveWithin(self) != old) dom.selection.associateRange(old, selection, false);
-        self.range = range;
-        if (range) |r| {
-            self.range_generation = runtime.SlabAllocator.generationOf(r);
-            // traced-edges: leak-shape: the range is read only while its slab generation is range_generation, so a lost edge never reads a freed range
-            engine.traceChild(selection, r, range_slot);
-            dom.selection.associateRange(r, selection, true);
-        } else {
-            self.range_generation = 0;
-            engine.forgetTracedChild(selection, range_slot);
-        }
+    /// Keep `range` as `which` of the two. On an error, which is that it could not be kept, the selection has what it had, and a range that
+    /// script has not seen, which nothing else keeps, is freed.
+    fn take(self: *InternalState, selection: *runtime.Instance, comptime which: Which, range: *runtime.Instance) !void {
+        if (self.live(which) == range) return;
+        const generation = runtime.SlabAllocator.generationOf(range);
+        engine.traceChildChecked(selection, range, which.slot()) catch |err| {
+            range.releaseIfUnwrapped(generation);
+            return err;
+        };
+        self.dissociate(selection, which);
+        @field(self, @tagName(which)) = range;
+        @field(self, @tagName(which) ++ "_generation") = generation;
+        dom.selection.associateRange(range, selection, true);
     }
 
-    fn takeWithin(self: *InternalState, selection: *runtime.Instance, range: ?*runtime.Instance) void {
-        if (self.within == null and range == null) return;
-        const current = liveWithin(self);
-        if (current != null and current == range) return;
-        if (current) |old| if (liveRange(self) != old) dom.selection.associateRange(old, selection, false);
-        self.within = range;
-        if (range) |r| {
-            self.within_generation = runtime.SlabAllocator.generationOf(r);
-            // traced-edges: leak-shape: the range is read only while its slab generation is within_generation, so a lost edge never reads a freed range
-            engine.traceChild(selection, r, within_slot);
-            dom.selection.associateRange(r, selection, true);
-        } else {
-            self.within_generation = 0;
-            engine.forgetTracedChild(selection, within_slot);
-        }
+    fn end(self: *InternalState, selection: *runtime.Instance, comptime which: Which) void {
+        if (@field(self, @tagName(which)) == null) return;
+        self.dissociate(selection, which);
+        @field(self, @tagName(which)) = null;
+        @field(self, @tagName(which) ++ "_generation") = 0;
+        engine.forgetTracedChild(selection, which.slot());
     }
+
+    /// The range that is `which` now is told of no more, unless it is the other one too. (One that was freed under the selection is none: its
+    /// slot may hold another object.)
+    fn dissociate(self: *InternalState, selection: *runtime.Instance, comptime which: Which) void {
+        const old = self.live(which) orelse return;
+        if (self.live(if (which == .range) .within else .range) != old) dom.selection.associateRange(old, selection, false);
+    }
+
+    fn live(self: *const InternalState, comptime which: Which) ?*runtime.Instance {
+        return if (which == .range) liveRange(self) else liveWithin(self);
+    }
+
+    /// The two ranges a selection may have: `range` and `within`.
+    const Which = enum {
+        range,
+        within,
+
+        fn slot(comptime self: Which) engine.TracedSlot {
+            return if (self == .range) range_slot else within_slot;
+        }
+    };
 };
 
-/// The member a selection keeps its range in (engine.traceChild).
+/// The members that a selection keeps its two ranges in (engine.traceChildChecked).
 const range_slot: engine.TracedSlot = .{ .name = "range" };
 const within_slot: engine.TracedSlot = .{ .name = "within" };
 
@@ -398,7 +414,7 @@ fn modifyForUser(selection: *runtime.Instance, is_extend: bool, is_forward: bool
 
 fn put(internal: *InternalState, selection: *runtime.Instance, range: *runtime.Instance, direction: Direction, who: Whose) !void {
     switch (who) {
-        .pages => internal.setRange(selection, range, direction),
+        .pages => try internal.setRange(selection, range, direction),
         .users => try internal.setRangeOfUser(selection, range, direction),
     }
 }
@@ -430,7 +446,7 @@ fn rangeMutated(selection: *runtime.Instance, range: *runtime.Instance, containe
     if (liveRange(internal) != range) return;
     const b = dom.range_boundaries.of(range) orelse return;
     // The page has given the range that it was shown other ends: that one is what is selected now.
-    if (by == .range) internal.takeWithin(selection, null);
+    if (by == .range) internal.end(selection, .within);
     // An offset-only setter cannot change its container's document. Adoption
     // separately updates Range ownership; offset changes still queue an event.
     if (containers_changed and (!isInDocument(internal, b.start_container) or !isInDocument(internal, b.end_container))) {
@@ -439,8 +455,7 @@ fn rangeMutated(selection: *runtime.Instance, range: *runtime.Instance, containe
         // Blink Range::RemoveFromSelectionIfInDifferentRoot (core/dom/range.cc),
         // Gecko nsRange::NotifySelectionListenersAfterRangeSet (dom/base/nsRange.cpp),
         // WebKit Range::updateAssociatedSelection/updateDocument (WebCore/dom/Range.cpp).
-        internal.setRange(selection, null, .none);
-        return;
+        return internal.clear(selection);
     }
     scheduleSelectionchange(selection) catch {};
 }
@@ -583,7 +598,7 @@ pub fn call_getRangeAt(instance: *runtime.Instance, index: u32) anyerror!*runtim
     if (index != 0) return noRange(index);
     // An element that was put before the host does not move a range that stands there, and the host is one place further.
     if (endsWithin(internal) != null and !std.meta.eql(dom.range_boundaries.of(liveRange(internal).?), ends))
-        internal.takeRange(instance, try newRange(instance, ends.start_container, ends.start_offset, ends.end_container, ends.end_offset));
+        try internal.take(instance, .range, try newRange(instance, ends.start_container, ends.start_offset, ends.end_container, ends.end_offset));
     return liveRange(internal).?;
 }
 
@@ -630,7 +645,7 @@ pub fn call_removeRange(instance: *runtime.Instance, range: *runtime.Instance) a
 /// Removes all ranges from the selection, leaving it empty.
 pub fn call_removeAllRanges(instance: *runtime.Instance) anyerror!void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    internal.setRange(instance, null, .none);
+    internal.clear(instance);
 }
 
 /// Selection API - empty()

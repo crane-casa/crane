@@ -13,7 +13,7 @@ const helpers = @import("edges_node_holders_helpers.zig");
 const Row = struct { []const u8, []const u8 };
 
 /// `V` is a drawing with a viewBox of 200 by 100 and no size, `N` one with neither, `W` one with that viewBox and a width of 80, `P` a picture
-/// of 4 by 2 pixels.
+/// of 4 by 2 pixels, `C` the beginning of it: the header, and less than its pixels.
 const rows = [_]Row{
     .{ "<img src=V>", "400 x 200" },
     .{ "text <img src=V> more", "400 x 200" },
@@ -47,7 +47,9 @@ const rows = [_]Row{
     .{ "<img srcset='P 4w' sizes='16px'>", "16 x 8" },
     .{ "<img srcset='P 4w' sizes='2px' style='width: 8px'>", "8 x 4" },
     .{ "<img srcset='P 3x'>", "1.33 x 0.67" },
+    .{ "<img srcset='P 0.5x'>", "8 x 4" },
     .{ "<picture><source srcset='P 2x'><img src=N></picture>", "2 x 1" },
+    .{ "<img src=C>", "4 x 2" },
 };
 
 fn sizes() !void {
@@ -62,9 +64,9 @@ fn sizes() !void {
     }
     const code = try std.fmt.allocPrint(testing.allocator,
         \\const drawing = (attributes) => 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" ' + attributes + '><rect width="200" height="100"/></svg>');
-        \\const files = {{ V: drawing('viewBox="0 0 200 100"'), N: drawing(''), W: drawing('width="80" viewBox="0 0 200 100"'), P: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR42mP4z8AARwzIHABvqgf5aN2vpwAAAABJRU5ErkJggg==' }};
+        \\const files = {{ V: drawing('viewBox="0 0 200 100"'), N: drawing(''), W: drawing('width="80" viewBox="0 0 200 100"'), P: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR42mP4z8AARwzIHABvqgf5aN2vpwAAAABJRU5ErkJggg==', C: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR42mP4' }};
         \\document.head.innerHTML = '<style>* {{ margin: 0 }} body {{ font: 10px/20px Ahem }} section {{ width: 400px; overflow: hidden }}</style>';
-        \\document.body.innerHTML = `{s}`.replace(/(src=|srcset=')([VNWP])/g, (all, name, file) => name === 'src=' ? 'src="' + files[file] + '"' : name + files[file]);
+        \\document.body.innerHTML = `{s}`.replace(/(src=|srcset=')([VNWPC])/g, (all, name, file) => name === 'src=' ? 'src="' + files[file] + '"' : name + files[file]);
         \\const plain = n => Math.round(n * 100) / 100;
         \\globalThis.size = i => {{ const r = document.querySelectorAll('section')[i].querySelector('img, input').getBoundingClientRect(); return plain(r.width) + ' x ' + plain(r.height); }};
     , .{markup.items});
@@ -84,7 +86,7 @@ fn sizes() !void {
     // The default size of a drawing is not the file's, and no density divides it.
     const natural = try page.evaluate("[...document.querySelectorAll('img')].filter(e => e.srcset).map(e => e.naturalWidth + 'x' + e.naturalHeight).join()");
     defer testing.allocator.free(natural);
-    try testing.expectEqualStrings("300x150,2x1,16x8,2x1,1x0", natural);
+    try testing.expectEqualStrings("300x150,2x1,16x8,2x1,1x0,8x4", natural);
     // Nothing was decoded for all this.
     const decodes = dom.image_decodes.of(page.browser.scope) orelse return error.NoDecodes;
     try testing.expectEqual(@as(u32, 0), decodes.probe.agent.load(.monotonic));

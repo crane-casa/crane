@@ -103,13 +103,13 @@ fn nodeDocument(node: *Instance) ?*Instance {
 /// of its own on the user interaction task source, owned by the target's
 /// node document, and the task is timed as every task is - Long Animation
 /// Frames' "record task start time" before it and "record task end time"
-/// after it (dom.script_timing.beginInputTask). Null - nothing to end - for
+/// after it (dom.script_timing.beginDocumentTask). Null - nothing to end - for
 /// no target, or one whose document is not fully active.
-fn beginInputTask(target: ?*Instance) ?dom.script_timing.InputTask {
+fn beginInputTask(target: ?*Instance) ?dom.script_timing.DocumentTask {
     const node = target orelse return null;
     const document = nodeDocument(node) orelse return null;
     if (!isFullyActive(document)) return null;
-    return dom.script_timing.beginInputTask(document);
+    return dom.script_timing.beginDocumentTask(document);
 }
 
 /// GitHub #560, [ruling net10-3]: the target's Window is handling user input
@@ -1278,7 +1278,7 @@ fn fireMouseBoundaries(pointer: *const Pointer, old: ?*Instance, new: ?*Instance
 /// at the pointer's capture target instead while it is captured.
 pub fn pointerMove(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) void {
     const task = beginInputTask(hit);
-    defer dom.script_timing.endInputTask(task);
+    defer dom.script_timing.endDocumentTask(task);
     pointerMoveSteps(pointer, hit, modifiers, .moved);
 }
 
@@ -1290,7 +1290,7 @@ pub fn pointerMove(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) void
 /// SendBoundaryEvents run for every event, the move events for a move).
 pub fn pointerFound(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) void {
     const task = beginInputTask(hit);
-    defer dom.script_timing.endInputTask(task);
+    defer dom.script_timing.endDocumentTask(task);
     pointerMoveSteps(pointer, hit, modifiers, .found);
 }
 
@@ -1391,7 +1391,7 @@ fn noteDiscreteInput(node: *Instance) void {
 
 pub fn pointerDown(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     const task = beginInputTask(underPointer(pointer));
-    defer dom.script_timing.endInputTask(task);
+    defer dom.script_timing.endDocumentTask(task);
     const handling = beginHandlingUserInput(underPointer(pointer));
     defer handling.end();
     pointerDownSteps(pointer, button, modifiers);
@@ -1740,7 +1740,7 @@ fn commonAncestor(a: *Instance, b: *Instance) ?*Instance {
 /// Events 3.3.12.3).
 pub fn pointerUp(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     const task = beginInputTask(underPointer(pointer));
-    defer dom.script_timing.endInputTask(task);
+    defer dom.script_timing.endDocumentTask(task);
     const handling = beginHandlingUserInput(underPointer(pointer));
     defer handling.end();
     pointerUpSteps(pointer, button, modifiers);
@@ -1903,7 +1903,7 @@ pub fn wheel(pointer: *const Pointer, hit: *Instance, delta: WheelDelta, modifie
     // pointer lock's target's (Pointer Lock 2), and so what they scroll.
     const target = pointer_lock.targetOf(hit) orelse hit;
     const task = beginInputTask(target);
-    defer dom.script_timing.endInputTask(task);
+    defer dom.script_timing.endDocumentTask(task);
     if (inFullyActiveDocument(target) == null) return true;
     // The page that was under the pointer: a listener may take the target out.
     const document = nodeDocument(target) orelse return true;
@@ -2122,7 +2122,7 @@ pub fn touchFrame(points: []const *Pointer, modifiers: Modifiers) void {
         if (target != null) break;
     }
     const task = beginInputTask(target);
-    defer dom.script_timing.endInputTask(task);
+    defer dom.script_timing.endDocumentTask(task);
     // A frame where a contact begins or ends carries touchstart or
     // touchend: user input; one that only moves does not.
     const starts_or_ends = for (points) |point| {
@@ -2640,7 +2640,7 @@ fn isKey(key: Key, comptime name: []const u8) bool {
 /// and the default action.
 pub fn keyDown(keyboard: *Keyboard, document: *Instance, key: Key, modifiers: Modifiers) void {
     const task = if (isFullyActive(document)) beginInputTask(keyTarget(document)) else null;
-    defer dom.script_timing.endInputTask(task);
+    defer dom.script_timing.endDocumentTask(task);
     const handling = if (isFullyActive(document) and keyIsUserInput(key)) beginHandlingUserInput(keyTarget(document)) else user_activation.HandlingUserInput{};
     defer handling.end();
     keyDownSteps(keyboard, document, key, modifiers);
@@ -2861,7 +2861,7 @@ fn blocksImplicitSubmission(element: *Instance) bool {
 /// Release `key`: keyup, then Space's keyboard activation.
 pub fn keyUp(keyboard: *Keyboard, document: *Instance, key: Key, modifiers: Modifiers) void {
     const task = if (isFullyActive(document)) beginInputTask(keyTarget(document)) else null;
-    defer dom.script_timing.endInputTask(task);
+    defer dom.script_timing.endDocumentTask(task);
     const handling = if (isFullyActive(document) and keyIsUserInput(key)) beginHandlingUserInput(keyTarget(document)) else user_activation.HandlingUserInput{};
     defer handling.end();
     keyUpSteps(keyboard, document, key, modifiers);
