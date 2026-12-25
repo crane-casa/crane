@@ -232,6 +232,26 @@ test "sibling-index() and sibling-count() count in a registered property, in a r
     try helpers.onFreshThread(counts);
 }
 
+fn ranges() !void {
+    try answers("smallRanges()",
+        \\first: no yes no, no yes no, no yes yes, yes yes yes, no no no, yes yes yes, black green black, no yes no
+        \\  in the container: no yes no, yes yes yes, no yes yes
+        \\the first is last: no yes no, no yes no, no yes yes, yes yes yes, no no no, yes yes yes, black green black, no yes no
+        \\  in the container: no yes no, yes yes yes, no yes yes
+        \\one less: no yes, no yes, no yes, yes yes, no no, no no, black green, no yes
+        \\  in the container: no yes, yes yes, no yes
+        \\a plain container: no yes no
+        \\a plain container: no yes
+        \\a plain container: no yes no
+        \\a plain container: no yes no
+        \\in a shadow tree: yes, yes
+    );
+}
+
+test "they count in the ranges of style(), on the element in if() and on the container in @container" {
+    try helpers.onFreshThread(ranges);
+}
+
 fn taints() !void {
     try answers("smallTaints()",
         \\from nothing: nothing, no image, ["initial","url(\"data:,a\")"]

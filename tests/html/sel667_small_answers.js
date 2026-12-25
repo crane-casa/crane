@@ -108,6 +108,25 @@ globalThis.smallCounts = () => {
   const now = (name) => said.push(`${name}: ${['.rule', '.frames'].map((s) => { const c = getComputedStyle(at.querySelector(s)); return `${c.getPropertyValue('--smallN')} ${c.getPropertyValue('--smallL')}`; }).join(', ')}, ${getComputedStyle(shadow.lastChild).getPropertyValue('--smallN')}`);
   now('first'); at.querySelector('i').remove(); now('one less'); at.append(document.createElement('i')); now('one more'); at.remove(); return said.join('\n');
 };
+// And in the ranges of style(), in if() on the element itself and in @container on the container. Each word is a list item's: "yes" where the range holds. (Firefox 162 has no if(). Chrome 160 has
+// all of these but the last word: in a rule from outside of the element's shadow tree its counts are 0, and 1 here, docs/deviations.md.)
+globalThis.smallRanges = () => {
+  const at = smallAt(`<style>@property --smallL { syntax: "<length>"; inherits: false; initial-value: 0px }
+    p { --smallL: calc(100px * sibling-index()); --is-two: if(style(sibling-index() = 2): yes; else: no); --even: if(style(mod(sibling-index(), 2) = 0): yes; else: no); --more: if(style(sibling-index() > 1): yes; else: no);
+      --length: if(style(--smallL = calc(100px * sibling-index())): yes; else: no); --next: if(style(--smallL = calc(100px * (sibling-index() + 1))): yes; else: no); --of-three: if(style(sibling-count() = 3): yes; else: no);
+      color: if(style(sibling-index() = 2): rgb(0, 128, 0); else: rgb(1, 1, 1)) }
+    p::before { --is-two: if(style(sibling-index() = 2): yes; else: no) }
+    @container style(sibling-index() = 2) { .two { opacity: 0.5 } } @container style(--smallL = calc(100px * sibling-index())) { .length { opacity: 0.5 } } @container style(1 < sibling-index() <= 3) { .more { opacity: 0.5 } }
+    div::part(it) { --outer: if(style(sibling-index() = 1): yes; else: no) }</style><section>${'<p><b class=two></b><b class=length></b><b class=more></b></p>'.repeat(3)}</section><ol>${'<li><b class=two></b></li>'.repeat(3)}</ol><div></div>`);
+  const list = at.querySelector('section'), plain = at.querySelector('ol'), said = [], shadow = at.lastChild.attachShadow({ mode: 'open' }); shadow.innerHTML = '<style>u { --inner: if(style(sibling-index() = 3): yes; else: no) }</style><u></u><u part=it></u>';
+  const each = (f) => [...list.children].map(f).join(' ');
+  const now = (name) => { said.push(`${name}: ${['--is-two', '--even', '--more', '--length', '--next', '--of-three'].map((n) => each((p) => getComputedStyle(p).getPropertyValue(n))).join(', ')}, ${each((p) => getComputedStyle(p).color === 'rgb(0, 128, 0)' ? 'green' : 'black')}, ${each((p) => getComputedStyle(p, '::before').getPropertyValue('--is-two'))}`);
+    said.push(`  in the container: ${['.two', '.length', '.more'].map((s) => each((p) => getComputedStyle(p.querySelector(s)).opacity === '0.5' ? 'yes' : 'no')).join(', ')}`); };
+  now('first'); list.append(list.firstChild); now('the first is last'); list.lastChild.remove(); now('one less');
+  // (A container whose own style asks for no count.)
+  const items = () => said.push(`a plain container: ${[...plain.children].map((l) => getComputedStyle(l.firstChild).opacity === '0.5' ? 'yes' : 'no').join(' ')}`); items(); plain.firstChild.remove(); items(); plain.prepend(document.createElement('li')); plain.firstChild.innerHTML = '<b class=two></b>'; items(); plain.append(plain.firstChild); items();
+  const it = getComputedStyle(shadow.lastChild); said.push(`in a shadow tree: ${it.getPropertyValue('--inner')}, ${it.getPropertyValue('--outer')}`); at.remove(); return said.join('\n');
+};
 // A transition of a custom property from no value and to none; and what a value that an animation makes of two keeps of the taint of one (CSS Values 5 8.7.2: no url() is loaded that would tell
 // what an attribute says). Chrome 160 has all of these, but that the keyframe of no value says nothing, where Firefox 162 says `initial` as here. Firefox begins no transition to the same text
 // where only its taint is another.
