@@ -892,9 +892,14 @@ const Flex = struct {
     /// is by the contents.
     fn definiteBase(self: *const Flex, style: *const LayoutStyle, item: *const Item) ?f64 {
         const basis = self.basisOf(style);
-        const main = self.definiteMain();
-        if (basis.kind == .stretch) return @max(0, (main orelse return null) - item.around(self.axes));
-        return style_mod.contentSize(style, basis, main, if (self.axes.across) item.extra_width else item.extra_height);
+        if (basis.kind == .stretch) return self.filling(item);
+        return style_mod.contentSize(style, basis, self.definiteMain(), if (self.axes.across) item.extra_width else item.extra_height);
+    }
+
+    /// The size on the main axis of the content box of an `item` that fills its container
+    /// (CSS Sizing 3 4.2 `stretch`), null where that has none before its items have theirs.
+    fn filling(self: *const Flex, item: *const Item) ?f64 {
+        return @max(0, (self.definiteMain() orelse return null) - item.around(self.axes));
     }
 
     noinline fn whatToAsk(self: *Flex, item: *Item) enum { nothing, widths, height } {
@@ -912,9 +917,10 @@ const Flex = struct {
         return if (across) .widths else .height;
     }
 
-    /// 4.5: a scroll container has no automatic least size. (Nor has one with `contain:
-    /// size` in Chrome, whatever `contain-intrinsic-size` says that its contents
-    /// take; it is held by that here, as the text says and Firefox does.)
+    /// 4.5: a scroll container has no automatic least size, nor has a body whose overflow
+    /// is the viewport's (Chrome and Firefox). (Nor has one with `contain: size` in Chrome,
+    /// whatever `contain-intrinsic-size` says that its contents take; it is held by that
+    /// here, as the text says and Firefox does.)
     fn hasAutomaticMinimum(self: *const Flex, box: *const Box) bool {
         const style = box.style;
         if (self.axes.across) return style.min_width.kind == .auto and !style_mod.scrolls(style.overflow_x);
@@ -976,7 +982,8 @@ const Flex = struct {
         const contents: Contents = if (item.asks) try self.contentsOf(box, item) else .{};
         const basis = self.basisOf(style);
         // `fit-content`: of the room that the line has for it alone.
-        const room = if (main) |size| @max(0, size - item.around(self.axes)) else if (self.pressed) 0 else inf;
+        const filling_size = self.filling(item);
+        const room = filling_size orelse if (self.pressed) 0 else inf;
         // A, or C and E: "its used flex basis in place of its main size, treating a
         // value of content as max-content".
         item.base = self.definiteBase(style, item) orelse switch (basis.kind) {
@@ -988,12 +995,12 @@ const Flex = struct {
         const min = if (across) style.min_width else style.min_height;
         // (Asked how narrow it may be, one that is no wider than its contents is that:
         // Chrome and Firefox.)
-        item.most = if (block.isNamed(max)) contents.named(max.kind, if (self.pressed) inf else room) else if (style_mod.resolve(style, max, main)) |most| @max(0, most - extra) else inf;
+        item.most = if (block.isNamed(max)) contents.named(max.kind, if (self.pressed) inf else room) else if (max.kind == .stretch) filling_size orelse inf else if (style_mod.resolve(style, max, main)) |most| @max(0, most - extra) else inf;
         // 4.5: the content-based minimum size is no more than the size that the item
         // says, nor than its largest one.
         item.least = if (self.hasAutomaticMinimum(box))
             (if (item.asks) @min(self.specified(box, item) orelse inf, contents.suggested, item.most) else 0)
-        else if (block.isNamed(min)) contents.named(min.kind, room) else if (style_mod.resolve(style, min, main)) |least| @max(0, least - extra) else 0;
+        else if (block.isNamed(min)) contents.named(min.kind, room) else if (min.kind == .stretch) filling_size orelse 0 else if (style_mod.resolve(style, min, main)) |least| @max(0, least - extra) else 0;
         if (block.growsWithContents(style)) item.least = @max(item.least, contents.least);
         item.most = @max(item.most, item.least);
         item.hypothetical = @max(item.least, @min(item.most, item.base));

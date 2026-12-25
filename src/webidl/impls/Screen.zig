@@ -56,6 +56,20 @@ pub fn get_availHeight(instance: *runtime.Instance) anyerror!i32 {
     return screenOf(instance).avail_height;
 }
 
+/// Getter for availLeft (specs/supplementary/screen-available-position.idl): where the
+/// available part of the screen begins. No host says that the menu bar or the dock is on
+/// that side: the platform's screen has the sizes alone (platform.ScreenInfo).
+pub fn get_availLeft(instance: *runtime.Instance) anyerror!i32 {
+    _ = instance;
+    return 0;
+}
+
+/// Getter for availTop: the same from the top.
+pub fn get_availTop(instance: *runtime.Instance) anyerror!i32 {
+    _ = instance;
+    return 0;
+}
+
 /// Getter for width (CSSOM View: the width of the output device)
 pub fn get_width(instance: *runtime.Instance) anyerror!i32 {
     return screenOf(instance).width;

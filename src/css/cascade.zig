@@ -192,6 +192,7 @@ pub const Context = struct {
     /// The root element's computed font-size (rem); the initial 16px for
     /// the root itself.
     root_font_size: f64 = 16,
+    /// Its line height, null where that is `normal`.
     root_line_height: ?f64 = null,
     root_vertical: bool = false,
     root_upright: bool = false,
@@ -1272,6 +1273,9 @@ const Builder = struct {
     /// Where the custom properties that the value being substituted asks for
     /// are written down, if what it comes out as may be kept.
     asking: ?*Asking = null,
+    /// The value that is substituted now may count siblings (`ValueSource.tree_count_allowed`): in
+    /// the ranges of style() too.
+    counts_trees: bool = true,
 
     const Original = struct {
         content_attributes: ?@import("generated_content.zig").AttributeLookup = null,
@@ -1596,7 +1600,7 @@ const Builder = struct {
     /// ConvertRegisteredPropertyVariableData; WebKit
     /// computeCustomPropertyValueForSyntax). A failed parse is invalid at
     /// computed-value time: unset. Retained.
-    fn typedCustom(self: *Builder, name: []const u8, reg: *const registered_mod.Snapshot.Entry, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending, unavailable: *bool) Allocator.Error!?*custom_mod.Text {
+    fn typedCustom(self: *Builder, name: []const u8, reg: *const registered_mod.Snapshot.Entry, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending, counts_trees: bool, unavailable: *bool) Allocator.Error!?*custom_mod.Text {
         // §2.5 / unit-cycles.html: font-relative units make font-size (and
         // lh line-height) a dependency. While that property is itself being
         // substituted - its var() reached here - both are in a cycle (Blink
@@ -1617,7 +1621,7 @@ const Builder = struct {
             if (deps.line_height) try self.ensureLineHeight();
         }
         const allocator = self.ctx.allocator;
-        const result = try self.computeTypedResult(allocator, reg, text, taint, pending);
+        const result = try self.computeSyntaxResult(allocator, &reg.syntax, text, taint, pending, .width, counts_trees);
         if (result.unavailable) {
             unavailable.* = true;
             return null;
@@ -1640,21 +1644,18 @@ const Builder = struct {
     /// context, serialized (owned by `allocator`); null when the syntax
     /// does not match.
     fn computeTyped(self: *Builder, allocator: Allocator, reg: *const registered_mod.Snapshot.Entry, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending) Allocator.Error!?[]u8 {
-        return (try self.computeTypedResult(allocator, reg, text, taint, pending)).bytes;
+        return (try self.computeSyntaxResult(allocator, &reg.syntax, text, taint, pending, .width, self.counts_trees)).bytes;
     }
 
     // Q102: a synchronous return value, never a flag in custom storage.
     // Invalid syntax defaults; unavailable input retries the next candidate.
     const TypedResult = struct { bytes: ?[]u8 = null, unavailable: bool = false };
 
-    fn computeTypedResult(self: *Builder, allocator: Allocator, reg: *const registered_mod.Snapshot.Entry, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending) Allocator.Error!TypedResult {
-        return self.computeSyntaxResult(allocator, &reg.syntax, text, taint, pending, .width);
-    }
-
     /// `text` parsed against `definition` and computed in this element's
     /// context - `math_longhand`'s math (.width: the element's own) - its
-    /// computed value serialized in `allocator`.
-    fn computeSyntaxResult(self: *Builder, allocator: Allocator, definition: *const @import("syntax_definitions.zig").Definition, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending, math_longhand: Longhand) Allocator.Error!TypedResult {
+    /// computed value serialized in `allocator`. `counts_trees`: whether
+    /// sibling-index() and sibling-count() in it may count (`computationContext`).
+    fn computeSyntaxResult(self: *Builder, allocator: Allocator, definition: *const @import("syntax_definitions.zig").Definition, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending, math_longhand: Longhand, counts_trees: bool) Allocator.Error!TypedResult {
         // A declaration's own url()s resolve against its base (the
         // pending value keeps them); a query value's are left as written.
         var value = (if (pending) |p|
@@ -1663,7 +1664,7 @@ const Builder = struct {
             try definition.parseValue(.{ .allocator = allocator, .tainted_ranges = taint }, text)) orelse return .{};
         defer value.deinit();
         var computed = try value.compute(allocator, .{
-            .math = self.mathContext(math_longhand),
+            .math = self.countingContext(math_longhand, counts_trees),
             .color = .{ .scheme = self.used_scheme, .forced_colors = self.style.flags.forced_colors_active },
             .writing_mode = self.writing_mode,
             .direction = self.direction,
@@ -1948,7 +1949,7 @@ const Builder = struct {
                 .text => |t| {
                     if (self.typedRegistration(name)) |reg| {
                         var unavailable = false;
-                        const result = try self.typedCustom(name, reg, t.bytes, t.taint, null, &unavailable);
+                        const result = try self.typedCustom(name, reg, t.bytes, t.taint, null, c.source.tree_count_allowed, &unavailable);
                         if (unavailable) continue;
                         return result;
                     }
@@ -1979,7 +1980,7 @@ const Builder = struct {
                             const reg = self.typedRegistration(name) orelse return text;
                             defer text.release();
                             var unavailable = false;
-                            const typed = try self.typedCustom(name, reg, text.bytes, text.taint, pending, &unavailable);
+                            const typed = try self.typedCustom(name, reg, text.bytes, text.taint, pending, c.source.tree_count_allowed, &unavailable);
                             if (unavailable) continue;
                             return typed;
                         },
@@ -2055,7 +2056,10 @@ const Builder = struct {
         const candidate_input = self.ctx.container;
         defer self.ctx.container = candidate_input;
         if (self.ctx.container) |*input| input.note = &control_note;
-        var host = self.substitutionHost(self.mathContext(.width));
+        const outer = self.counts_trees;
+        self.counts_trees = c.source.tree_count_allowed;
+        defer self.counts_trees = outer;
+        var host = self.substitutionHost(self.countingContext(.width, self.counts_trees));
         host.tree_scope = c.source.tree_scope.serial;
         const outcome = try pending.substituteCustom(self.allocatorFor(pending), host, name);
         if (!unavailableContainerInput(control_note, false)) return outcome;
@@ -2292,7 +2296,7 @@ const Builder = struct {
         const source = substitution.originalText(text);
         if (!substitution.mentionsFunction(source)) return .{ .text = source, .tainted = false };
         const nodes = try substitution.parse(allocator, source);
-        const rendered = try substitution.substituteAndRender(allocator, nodes, self.substitutionHost(self.mathContext(.width)), .{});
+        const rendered = try substitution.substituteAndRender(allocator, nodes, self.substitutionHost(self.countingContext(.width, self.counts_trees)), .{});
         return .{ .text = rendered.text, .tainted = rendered.taint.len != 0 };
     }
 
@@ -2300,7 +2304,7 @@ const Builder = struct {
     /// or a math function - computed with the shared math in this element's
     /// context and converted to canonical units.
     fn numeric(self: *Builder, allocator: Allocator, text: []const u8) Allocator.Error!?substitution.Numeric {
-        return numericOperand(allocator, text, self.mathContext(.width));
+        return numericOperand(allocator, text, self.countingContext(.width, self.counts_trees));
     }
 
     /// attr() (Codex row 122): the element's attribute through the DOM's
@@ -2368,7 +2372,7 @@ const Builder = struct {
                 if (deps.line_height) try self.ensureLineHeight();
             }
         }
-        const result = try self.computeSyntaxResult(allocator, definition, text, taint, null, calling orelse .width);
+        const result = try self.computeSyntaxResult(allocator, definition, text, taint, null, calling orelse .width, self.counts_trees);
         if (result.unavailable) return error.Unavailable;
         return result.bytes;
     }
@@ -2464,9 +2468,10 @@ const Builder = struct {
     fn substitutedProperty(self: *Builder, pending: *const Pending, l: Longhand, source: ValueSource) Allocator.Error!pending_values.Outcome {
         // Pending key math may need counts; the selected assignment's
         // normal dependency query still runs after substitution.
-        var context = self.mathContext(l);
-        if (!source.tree_count_allowed) context.tree_counts = .{ .index = 0, .count = 0 } else context.tree_count_provider = .{ .context = self, .get = pendingTreeCounts };
-        var host = self.substitutionHost(context);
+        const outer = self.counts_trees;
+        self.counts_trees = source.tree_count_allowed;
+        defer self.counts_trees = outer;
+        var host = self.substitutionHost(self.countingContext(l, self.counts_trees));
         host.tree_scope = source.tree_scope.serial;
         // CSS Mixins 1 §3: the calling context's property.
         host.calling_longhand = l;
@@ -2828,7 +2833,7 @@ const Builder = struct {
         if (declared.* != .value) return null;
         const v = declared.value;
         return switch (v) {
-            .keyword => if (takes.keyword.contains(l)) v else null,
+            .keyword => |keyword| if (takes.keyword.contains(l) and keyword.unprefixedSize() == null) v else null,
             .length => |len| if ((len.unit == .px or len.unit == .percent) and takes.length.contains(l)) v else null,
             .number, .integer => if (takes.number.contains(l)) v else null,
             .color => |c| if (l == .color or l == .fill or l == .stroke) null else switch (c) {
@@ -3077,6 +3082,7 @@ const Builder = struct {
             // Q31/probe31: retain Chrome/Safari's specified overlay spelling,
             // then compute auto on all four axes as every browser does.
             .overflow_x, .overflow_y, .overflow_block, .overflow_inline => if (v.isKeyword(.overlay)) return Value.kw(.auto),
+            .width, .height, .min_width, .min_height, .max_width, .max_height, .inline_size, .block_size, .min_inline_size, .min_block_size, .max_inline_size, .max_block_size => if (v == .keyword) if (v.keyword.unprefixedSize()) |size| return Value.kw(size),
             // Overflow 5 §3.1.3: the omitted mode computes to links (Q12).
             .scroll_marker_group => if (v == .box_keywords) {
                 var pair = v.box_keywords;
@@ -3234,38 +3240,48 @@ const Builder = struct {
         }
     }
 
-    fn usedLineHeight(style: *const ComputedStyle) f64 {
-        const em = style.get(.font_size).length.value;
-        return switch (style.get(.line_height)) {
-            .number => |n| n * em,
-            .length => |length| length.value,
-            else => em * 1.2, // Existing normal-line-height estimate, Q17.
+    /// The line height of `whose`, or of an element that says nothing, in px: null where it is `normal`, which the font says (`ownLine`).
+    fn lineHeightOf(self: *const Builder, whose: ?*const ComputedStyle) ?f64 {
+        const em = if (whose) |style| style.get(.font_size).length.value else 16;
+        if (whose) |style| switch (style.get(.line_height)) {
+            .number => |n| return n * em,
+            .length => |length| return length.value,
+            else => {},
         };
+        return if (self.ctx.font_metric_ratios == null) em * 1.2 else null;
     }
 
     fn pendingTreeCounts(raw: *anyopaque) @import("math_values.zig").TreeCounts {
         const self: *Builder = @ptrCast(@alignCast(raw));
         self.record("tree_counts");
         if (self.cached_tree_counts == null) {
-            self.cached_tree_counts = if (self.ctx.tree_counts) |provider| provider.get(provider.context) else .{ .index = 1, .count = 1 };
+            self.cached_tree_counts = if (self.ctx.tree_counts) |provider| provider.get(provider.context) else .alone;
         }
         return self.cached_tree_counts.?;
     }
 
+    /// `mathContext` for a value that may ask for its element's place among its siblings before it is known whether it does; `counts_trees`: as
+    /// its rule may (`TreeCounts.alone`).
+    fn countingContext(self: *Builder, l: Longhand, counts_trees: bool) @import("math_values.zig").Context {
+        var context = self.mathContext(l);
+        if (counts_trees) context.tree_count_provider = .{ .context = self, .get = pendingTreeCounts } else context.tree_counts = .alone;
+        return context;
+    }
+
     /// Values 5 §10: the source restriction belongs to the winning value,
-    /// including every nested expression. No inherited value is recomputed.
+    /// including every nested expression (`TreeCounts.alone`). No inherited value is recomputed.
     fn computationContext(self: *Builder, l: Longhand, v: Value, source: ValueSource) @import("math_values.zig").Context {
         var context = self.mathContext(l);
         if (v.needsTreeCounts()) {
             if (!source.tree_count_allowed) {
-                context.tree_counts = .{ .index = 0, .count = 0 };
+                context.tree_counts = .alone;
             } else {
                 self.record("tree_counts");
                 if (self.cached_tree_counts == null) {
                     self.cached_tree_counts = if (self.ctx.tree_counts) |provider|
                         provider.get(provider.context)
                     else
-                        .{ .index = 1, .count = 1 };
+                        .alone;
                 }
                 context.tree_counts = self.cached_tree_counts;
             }
@@ -3279,8 +3295,8 @@ const Builder = struct {
         const font_affecting = @import("font_values.zig").isFontAffecting(l);
         const parent_em = self.parentValue(.font_size).length.value;
         const em = if (font_affecting) parent_em else self.fontSize();
-        const parent_lh = if (self.ctx.parent) |parent| usedLineHeight(parent) else 19.2;
-        const own_lh = if (font_affecting or l == .line_height) parent_lh else usedLineHeight(self.style);
+        const of_parent = font_affecting or l == .line_height;
+        const own_lh = self.lineHeightOf(if (of_parent) self.ctx.parent else self.style);
         const root_self = self.ctx.is_root and !font_affecting;
         const root_em = if (root_self) self.fontSize() else self.ctx.root_font_size;
         const mode = if (font_affecting) self.parentValue(.writing_mode).keyword else self.writing_mode;
@@ -3288,14 +3304,11 @@ const Builder = struct {
         return .{
             .random_base = self.ctx.random_base,
             .container = self.ctx.container,
-            .font = if (self.ctx.font_metric_ratios == null) null else .{ .context = self, .get = if (font_affecting) &parentFigure else &ownFigure },
+            .font = if (self.ctx.font_metric_ratios == null) null else .{ .context = self, .get = if (font_affecting) &parentFigure else &ownFigure, .line = if (of_parent) &parentLine else &ownLine },
             .font_size = em,
             .root_font_size = root_em,
             .line_height = own_lh,
-            .root_line_height = if (self.ctx.is_root)
-                (if (font_affecting or l == .line_height) parent_lh else own_lh)
-            else
-                self.ctx.root_line_height orelse self.ctx.root_font_size * 1.2,
+            .root_line_height = if (self.ctx.is_root) own_lh else self.ctx.root_line_height orelse if (self.ctx.font_metric_ratios == null) self.ctx.root_font_size * 1.2 else null,
             .vertical = mode == .vertical_rl or mode == .vertical_lr,
             .upright = orientation == .upright,
             .root_vertical = if (root_self) self.writing_mode == .vertical_rl or self.writing_mode == .vertical_lr else self.ctx.root_vertical,
@@ -3319,6 +3332,35 @@ const Builder = struct {
         const self: *const Builder = @ptrCast(@alignCast(raw));
         if (whose == .root and !self.ctx.is_root) return self.rootFigure(metric);
         return self.figureOf(self.ctx.parent, metric);
+    }
+
+    /// How high a line of the element's own font is where `line-height` is `normal` (CSS Values 4 6.1.1, "converted to an absolute length by using only the
+    /// metrics of the first available font").
+    fn ownLine(raw: *const anyopaque, whose: FontInput.Whose) ?f64 {
+        const self: *const Builder = @ptrCast(@alignCast(raw));
+        if (whose == .root and !self.ctx.is_root) return self.rootLine();
+        return self.lineOf(self.style);
+    }
+
+    /// The same of its parent's, for what the font and the line's height themselves are made of.
+    fn parentLine(raw: *const anyopaque, whose: FontInput.Whose) ?f64 {
+        const self: *const Builder = @ptrCast(@alignCast(raw));
+        if (whose == .root and !self.ctx.is_root) return self.rootLine();
+        return self.lineOf(self.ctx.parent);
+    }
+
+    fn rootLine(self: *const Builder) ?f64 {
+        self.record("font_metrics");
+        const provider = self.ctx.font_metric_ratios.?;
+        return provider.rootLine(provider.context);
+    }
+
+    fn lineOf(self: *const Builder, style: ?*const ComputedStyle) ?f64 {
+        self.record("font_metrics");
+        const requests = @import("font_request.zig");
+        const provider = self.ctx.font_metric_ratios.?;
+        const known = style orelse return provider.line(provider.context, requests.initial, 16);
+        return provider.line(provider.context, requests.fromComputed(known) orelse requests.initial, known.get(.font_size).length.value);
     }
 
     fn rootFigure(self: *const Builder, metric: FontInput.Metric) ?f64 {
@@ -4465,7 +4507,7 @@ fn ci1NestedColorSource(allocator: Allocator, allowed: bool) !void {
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(allocator);
     try nested.filter.serializeResolved(values.Color.black, &out, allocator);
-    try testing.expectEqualStrings(if (allowed) "drop-shadow(rgb(60, 0, 0) 1px 2px 0px)" else "drop-shadow(rgb(0, 0, 0) 1px 2px 0px)", out.items);
+    try testing.expectEqualStrings(if (allowed) "drop-shadow(rgb(60, 0, 0) 1px 2px 0px)" else "drop-shadow(rgb(20, 0, 0) 1px 2px 0px)", out.items);
     try testing.expectEqual(@as(usize, if (allowed) 1 else 0), probe.calls);
 }
 

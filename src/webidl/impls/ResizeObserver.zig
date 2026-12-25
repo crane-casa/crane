@@ -520,6 +520,10 @@ fn gather(document: *runtime.Instance, allocator: std.mem.Allocator, depth: usiz
             const target = observation.target.instance;
             const current = calculateBoxSize(target, observation.observed_box);
             if (current.inline_size == observation.last_reported.inline_size and current.block_size == observation.last_reported.block_size) continue;
+            // CSS Contain 2 4.5: "From the perspective of a ResizeObserver, the skipped
+            // contents of an element never change their size", until they are seen
+            // again; so of what a closed details holds (Chrome, Firefox; GitHub #1405).
+            if (dom.style.engine.isSkipped(target) catch false) continue;
             if (depthOf(target) > depth) {
                 internal.active.append(runtime.allocatorOf(held.observer), observation.target) catch {};
             } else internal.skipped = true;

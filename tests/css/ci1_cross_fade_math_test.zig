@@ -151,7 +151,7 @@ const Checks = if (available) struct {
             break :blk try css.cascade.cascade(.{ .allocator = allocator, .parent = parent }, &.{.{ .block = &block, .source = .{ .origin = .author, .tree_count_allowed = !allowed } }});
         };
         defer child.destroy();
-        try testing.expectApproxEqAbs(@as(f64, if (allowed) 0.31 else 0.01), css.image_values.view(child.get(.list_style_image)).?.cross_fade.normalizedWeight().?, 1e-10);
+        try testing.expectApproxEqAbs(@as(f64, if (allowed) 0.31 else 0.11), css.image_values.view(child.get(.list_style_image)).?.cross_fade.normalizedWeight().?, 1e-10);
         try testing.expectEqual(@as(usize, if (allowed) 1 else 0), counts.calls);
         try testing.expect(!child.get(.list_style_image).needsTreeCounts());
     }

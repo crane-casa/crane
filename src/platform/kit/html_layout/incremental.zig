@@ -39,6 +39,7 @@ const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
 const flex = @import("flex.zig");
 const foreign = @import("foreign.zig");
+const fragments = @import("fragments.zig");
 const source_mod = @import("source.zig");
 const style_mod = @import("style.zig");
 const root_mod = @import("root.zig");
@@ -122,6 +123,7 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platfo
     try pass.tree.compactFragments(allocator);
     var fresh: block.Fresh = try .init(scratch, pass.tree);
     pass.ctx.fresh = &fresh;
+    try pass.markBodies();
     try pass.layOutRoots();
     try block.layoutPositioned(&pass.ctx);
     rechecks.placed += pass.ctx.placed;
@@ -1905,6 +1907,22 @@ const Pass = struct {
         for (order.items) |root| {
             if (!tree.get(root.box).flags.needs_layout) continue;
             try self.climb(root.box);
+        }
+    }
+
+    /// The viewport may have the overflow of another body than before, or of none: the
+    /// root element's style says so, and which body is the first one. A body whose overflow
+    /// it had or has holds its margins and its floats now where it did not, or the other way
+    /// around (block.establishesBfc).
+    fn markBodies(self: *Pass) Error!void {
+        const tree = self.tree;
+        const before = tree.viewport_body;
+        const now = fragments.bodyOfViewport(tree);
+        if (now == before) return;
+        tree.viewport_body = now;
+        // (The box of the one before may be gone, and its place be another one's.)
+        for ([_]Index{ before, now }) |body| {
+            if (body != none and !tree.get(body).flags.free and tree.get(body).html_role == .body) try self.markLayout(body);
         }
     }
 

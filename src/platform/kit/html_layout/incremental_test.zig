@@ -2089,6 +2089,72 @@ test "a body put before the first one: the other's overflow is its own from then
     try testing.expectEqual(@as(f64, 200), f.layout.layoutBox(TestTree.document, .{ .id = body }).?.scroll_width);
 }
 
+test "a body holds the margins and the floats in it where its overflow is its own, and that follows the root element's style and the bodies before it (CSS Overflow 3 3.1.4; GitHub #1469)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const html, const body = try test_tree.page(&f.tree);
+    var title = sized(test_tree.block(), null, 20);
+    title.margin[0] = LayoutLength.fixed(30);
+    title.margin[2] = LayoutLength.fixed(30);
+    _ = try f.tree.element(body, "div", title);
+    var floating = sized(test_tree.block(), 20, 90);
+    floating.float = .left;
+    _ = try f.tree.element(body, "div", floating);
+    f.tree.at(body).style.overflow_x = .hidden;
+    f.tree.at(body).style.overflow_y = .auto;
+    const first = try f.tree.create(.{ .kind = .element, .name = "body", .style = sized(test_tree.block(), null, 10) });
+    try f.start();
+    // The viewport's: the margins go through the body, and the float out of it.
+    try testing.expectEqual(platform.Rect{ .x = 0, .y = 30, .width = 800, .height = 20 }, try f.rect(body));
+    f.tree.at(html).style.overflow_x = .clip;
+    f.restyled(html);
+    try f.expectWhole();
+    try testing.expectEqual(platform.Rect{ .x = 0, .y = 0, .width = 800, .height = 170 }, try f.rect(body));
+    f.tree.at(html).style.overflow_x = .visible;
+    f.restyled(html);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 20), (try f.rect(body)).height);
+    try f.tree.insertBefore(html, first, body);
+    f.inserted(html, first);
+    try f.expectWhole();
+    try testing.expectEqual(platform.Rect{ .x = 0, .y = 10, .width = 800, .height = 170 }, try f.rect(body));
+    f.tree.remove(first);
+    f.removed(html, first);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 20), (try f.rect(body)).height);
+    // Any of that after any other, one at a time and some together.
+    var prng = std.Random.DefaultPrng.init(testing.random_seed);
+    const r = prng.random();
+    var is_first_in = false;
+    for (0..80) |_| {
+        for (0..1 + r.uintLessThan(usize, 3)) |_| switch (r.uintLessThan(u8, 6)) {
+            0, 1 => {
+                const style = &f.tree.at(if (r.boolean()) html else body).style;
+                style.overflow_x = r.enumValue(LayoutStyle.Overflow);
+                style.overflow_y = if (style.overflow_x == .visible or style.overflow_x == .clip) style.overflow_x else .auto;
+                f.restyled(html);
+                f.restyled(body);
+            },
+            2 => {
+                const node = if (r.boolean()) html else body;
+                f.tree.at(node).style.contained = r.boolean();
+                f.restyled(node);
+            },
+            3 => {
+                const node = if (r.boolean()) html else body;
+                f.tree.at(node).style.display.inner = if (r.boolean()) .flow else .flow_root;
+                f.restyled(node);
+            },
+            else => {
+                if (is_first_in) f.tree.remove(first) else try f.tree.insertBefore(html, first, if (r.boolean()) body else 0);
+                if (is_first_in) f.removed(html, first) else f.inserted(html, first);
+                is_first_in = !is_first_in;
+            },
+        };
+        try f.expectWhole();
+    }
+}
+
 test "how far a scroll container scrolls follows its last child, its lines and its own height as they change (CSS Overflow 3 3.3; GitHub #839)" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -3053,9 +3119,10 @@ const Fuzz = struct {
     /// the largest size of some is what is in them, and the height of some a part of
     /// another's; 28: and positioned boxes are aligned in their containing blocks, in
     /// grids too; 29: and a fifth of the elements are svg elements, in which half of the
-    /// others are foreignObjects, which the drawing makes larger, turns and moves; 30: and half of those that were
-    /// flex containers are grids, which say something of their tracks, and some of the boxes
-    /// say where they are to be in one).
+    /// others are foreignObjects, which the drawing makes larger, turns and moves; 30: and
+    /// some sizes are `stretch`, and what is in some blocks stands in their middle or at
+    /// their end; 31: and half of those that were flex containers are grids, which say
+    /// something of their tracks, and some of the boxes say where they are to be in one).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -3327,8 +3394,22 @@ const Fuzz = struct {
             if (r.uintLessThan(u8, 4) != 0) s.align_self = self.alignment();
         }
         if (self.version < 30) return s;
+        self.asStretched(&s);
+        if (self.version < 31) return s;
         self.asGrid(&s) catch @panic("a grid of the fuzz is none");
         return s;
+    }
+
+    /// Sizes that fill what the box is in, and contents that stand in the middle of their
+    /// block or at its end.
+    fn asStretched(self: *Fuzz, s: *LayoutStyle) void {
+        const r = self.rand;
+        // (Most boxes are in one whose height is automatic, which has nothing to fill.)
+        if (s.height.kind == .auto and r.uintLessThan(u8, 3) == 0) s.height = LayoutLength.fixed(@floatFromInt(40 + r.uintLessThan(u32, 100)));
+        for ([_]*LayoutLength{ &s.width, &s.height, &s.min_width, &s.max_width, &s.min_height, &s.max_height }, [_]u8{ 5, 3, 10, 10, 8, 8 }) |size, each| {
+            if (r.uintLessThan(u8, each) == 0) size.* = .{ .kind = .stretch };
+        }
+        if (r.uintLessThan(u8, 3) == 0) s.align_content = self.alignment();
     }
 
     /// Some transform, of a box and of what is in it.
@@ -4754,12 +4835,17 @@ test "fuzz (version 29): drawings whose foreignObjects come and go, grow, turn a
     for (0..90) |n| try fuzzRoundWith(prng.random().int(u64), 29, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
 }
 
-test "fuzz (version 30): grids among them, their tracks of every kind, their items placed by lines, names, spans or not at all: every box is where the whole layout has it (GitHub #512)" {
+test "fuzz (version 31): grids among them, their tracks of every kind, their items placed by lines, names, spans or not at all: every box is where the whole layout has it (GitHub #512)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x3512);
-    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 30, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 31, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
 test "fuzz (version 26), of few changes: what a container keeps of its items is old once something in one of them is another one (GitHub #512)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1512);
     for (0..60) |_| try fuzzRoundWith(prng.random().int(u64), 26, .{ .changes = 1 });
+}
+
+test "fuzz (version 30): boxes that fill what they are in, and blocks whose contents stand in their middle or at their end: every one is where the whole layout has it (GitHub #1395, #1390)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1395);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 30, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
 }

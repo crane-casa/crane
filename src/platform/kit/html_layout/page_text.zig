@@ -700,7 +700,15 @@ pub const Asked = struct {
             .atomic_inline => .{ .x = box.x, .y = box.y, .width = box.width, .height = box.height },
             else => return false,
         };
-        return rect.x >= last.x + last.width - slack and rect.y < last.y + last.height and last.y < rect.y + rect.height;
+        return rect.x >= last.x + last.width + self.takenBack(before, style_mod.right) + self.takenBack(index, style_mod.left) - slack and rect.y < last.y + last.height and last.y < rect.y + rect.height;
+    }
+
+    /// How far the negative margins of the inline boxes around box `index` on `side` may have the text beside it stand over it, a number below 0.
+    fn takenBack(self: Asked, index: Index, side: usize) f64 {
+        var sum: f64 = 0;
+        var at = self.tree.get(index).parent;
+        while (at != box_tree.none and self.tree.get(at).kind == .inline_box) : (at = self.tree.get(at).parent) sum += @min(0, self.tree.get(at).margin[side]);
+        return sum;
     }
 
     /// What is before box `index` on the lines of its block, but for texts without a letter.

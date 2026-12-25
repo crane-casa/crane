@@ -191,17 +191,18 @@ fn withinLimits(w: f64, h: f64, ratio: f64, least: [2]f64, most: [2]f64) struct 
     return .{ w, h };
 }
 
-/// How far below the top of its border box a form control's baseline is, by
-/// which it stands on a line (HTML 15.5 leaves it to the user agent); null for
-/// one that stands on its bottom margin edge as an image does (CSS 2 10.8.1).
+/// How far below the top of its border box a form control's baseline is (HTML 15.5
+/// leaves it to the user agent); null for one that has none, as an image (CSS 2
+/// 10.8.1).
 ///
 /// A field and a drop-down box: their one line's, which is in the middle of the
 /// content box, higher than it or lower, but for a drop-down box's, which is
 /// never above its top. A file's: its line's, at the top. A
-/// colour's: the content box's bottom edge. A box to tick stands on its own edge,
-/// whatever its margins are, unless the page draws it (`appearance: none`). Chrome 159, Firefox 161 and Safari 27.3 have all of
-/// these, but for a pixel or two of a box to tick in the last two; a textarea
-/// has its margin edge in Chrome and Safari.
+/// colour's: the content box's bottom edge. A box to tick has none, and stands on a
+/// line on its own edge (inline.zig `atomicBaseline`). Chrome 159, Firefox 161 and
+/// Safari 27.3 have all of these, but for a pixel or two of a box to tick in the last
+/// two. A text area and a list box: their first line's, which is not where they stand on
+/// a line (`hasRows`).
 pub fn baseline(box: *const Box, own: ?platform.NaturalSize, content_height: f64) ?f64 {
     const border = box.border();
     const start = border[style_mod.top] + box.padding[style_mod.top];
@@ -210,9 +211,9 @@ pub fn baseline(box: *const Box, own: ?platform.NaturalSize, content_height: f64
         .text_input => start + inTheMiddle(content_height, textLine(box.style, content_height, font), font),
         .date_input => start + inTheMiddle(content_height, fieldLine(box.style, font), font),
         .file => start + fileLine(box.style, font)[0],
-        .select => if (own != null and isListBox(own.?)) null else start + inTheMiddle(@max(content_height, dropDownHeight(box.style, font)), labelHeight(box.style, font), font),
+        .textarea => start + style_mod.leadingAbove(style_mod.lineHeight(box.style, font) - font.ascent() - font.descent()) + font.ascent(),
+        .select => if (own != null and isListBox(own.?)) start + font.ascent() else start + inTheMiddle(@max(content_height, dropDownHeight(box.style, font)), labelHeight(box.style, font), font),
         .color => start + content_height,
-        .checkbox, .radio => if (box.style.appearance_none) null else start + content_height + box.padding[style_mod.bottom] + border[style_mod.bottom],
         else => null,
     };
 }
@@ -337,6 +338,11 @@ const file_button_edge = 3;
 /// What a drop-down box has before its label, and after it with the arrow.
 const drop_down_start = 4;
 const drop_down_end = 16;
+
+/// Whether `box` shows several lines of its own: a text area, a list box.
+pub fn hasRows(box: *const Box, own: ?platform.NaturalSize) bool {
+    return box.replaced == .textarea or box.replaced == .select and own != null and isListBox(own.?);
+}
 
 /// Whether a select is a list box, of `natural.height` rows; a drop-down box has
 /// 0 (HTML 15.5.16).

@@ -479,7 +479,11 @@ pub const ElementStyle = struct {
         /// that no selector mentions reaches those (Blink's
         /// HasAttributeDependentStyle).
         reads_attributes: bool = false,
-        _: u5 = 0,
+        /// Something in it asked for its place among its siblings: an @container whose
+        /// style() counts them. Another place is another answer for all that is in it,
+        /// though its own style is the same.
+        contents_count: bool = false,
+        _: u4 = 0,
 
         pub fn any(self: Structure) bool {
             return @as(u16, @bitCast(self)) != 0;

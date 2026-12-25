@@ -1667,12 +1667,13 @@ fn isTextControl(data: element_data.View) bool {
     return std.mem.eql(u8, local, "input") or std.mem.eql(u8, local, "textarea");
 }
 
-/// The full test: `element` matches :read-write and its parent element - its
-/// host, for a child of a shadow root - does not.
+/// The full test: `element` matches :read-write and its parent element does not. One
+/// at the top of a shadow tree has no parent that makes it editable: its host does not
+/// (HTML 6.8.1 asks for the parent; Chrome 160 and Firefox 162; GitHub #1261).
 fn editingRoot(element: *runtime.Instance) bool {
     if (!html_pseudo_classes.matches(element, .read_write)) return false;
-    const above = (bridge.getNodeBase(element) orelse return true).parent_node orelse return true;
-    const parent = (if (retarget.isShadowRoot(above)) retarget.hostOf(above) else above) orelse return true;
+    const parent = (bridge.getNodeBase(element) orelse return true).parent_node orelse return true;
+    if (retarget.isShadowRoot(parent)) return true;
     return !html_pseudo_classes.matches(a11y.instance(parent) orelse return true, .read_write);
 }
 
@@ -2261,9 +2262,11 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     if (out.display.inner == .flex) try flexContainer(computed, calculations, out);
     if (out.display.inner == .grid) try gridContainer(computed, calculations, out);
     try flexItem(computed, calculations, out);
-    // What a positioned child without insets is aligned by, one of any container by the first and of a grid by both.
+    // What a positioned child without insets is aligned by, one of any container by the first and of a grid by both. What is in a block is
+    // moved down as one by its `align-content` (CSS Align 3 5.1.1; a flex and a grid container have read their own).
     if (computed.hasOwn(.justify_items)) {
         out.justify_items = alignment(computed.get(.justify_items));
+        if (out.display.inner != .flex and out.display.inner != .grid) out.align_content = alignment(computed.get(.align_content));
     }
     try gridItem(computed, calculations, out);
     out.position = switch (computed.keyword(.position)) {

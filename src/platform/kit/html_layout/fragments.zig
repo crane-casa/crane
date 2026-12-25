@@ -422,20 +422,22 @@ pub inline fn isScrollContainer(tree: *const Tree, index: Index) bool {
 /// visible, propagates to the viewport (`isScrollContainer` steps 1-3): its
 /// used overflow is then visible.
 pub fn propagatesToViewport(tree: *const Tree, index: Index) bool {
-    const box = tree.get(index);
     // 1 and 3: the root's own propagates, whatever its namespace.
     if (index == tree.root) return true;
-    // 2 and 3: the first body child of an HTML html root whose overflow is
-    // visible in both axes, no containment on either.
-    if (box.html_role != .body or box.parent == box_tree.none or box.parent != tree.root) return false;
-    const root = tree.get(box.parent);
-    if (root.html_role != .root or root.style.overflow_x != .visible or root.style.overflow_y != .visible) return false;
-    if (root.style.contained or box.style.contained) return false;
-    var sibling = root.first_child;
-    while (sibling != index and sibling != box_tree.none) : (sibling = tree.get(sibling).next_sibling) {
-        if (tree.get(sibling).html_role == .body) return false;
+    return tree.get(index).html_role == .body and index == bodyOfViewport(tree);
+}
+
+/// 2 and 3: the first body child of an HTML html root whose overflow is
+/// visible in both axes, no containment on either; none where there is no such.
+pub fn bodyOfViewport(tree: *const Tree) Index {
+    if (tree.root == box_tree.none) return box_tree.none;
+    const root = tree.get(tree.root);
+    if (root.html_role != .root or root.style.overflow_x != .visible or root.style.overflow_y != .visible or root.style.contained) return box_tree.none;
+    var child = root.first_child;
+    while (child != box_tree.none) : (child = tree.get(child).next_sibling) {
+        if (tree.get(child).html_role == .body) return if (tree.get(child).style.contained) box_tree.none else child;
     }
-    return true;
+    return box_tree.none;
 }
 
 /// CSSOM View 7's offsetParent over the box tree: null for the root, the
@@ -642,9 +644,10 @@ const nowhere: Reach = .{ nothing, nothing };
 pub fn extent(tree: *Tree, index: Index) Reach {
     const box = tree.get(index);
     if (box.flags.overflow_valid) return .{ box.extent_right, box.extent_bottom };
-    if (box.style.content_visibility_hidden or box.isDrawing()) {
-        // Paint containment: what is skipped is drawn nowhere (CSS Contain 2 3.4, 4). And
-        // a drawing scrolls nothing, whatever it holds (Chrome, Firefox).
+    if (box.isDrawing() or box.style.content_visibility_hidden and !(tree.lays_out_skipped and isScrollContainer(tree, index))) {
+        // Paint containment: what is skipped is drawn nowhere (CSS Contain 2 3.4, 4).
+        // (A scroll container has it to scroll all the same: root.zig `scrollerOf`.) And a
+        // drawing scrolls nothing, whatever it holds (Chrome, Firefox).
         box.extent_right, box.extent_bottom = nowhere;
         if (tree.keeps_lefts) tree.lefts.items[index] = no_near;
         if (tree.keeps_tops) tree.tops.items[index] = no_near;

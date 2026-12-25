@@ -3448,7 +3448,8 @@ const Resolution = struct {
     /// focus checks on ordinary elements (`isFocused`).
     focused_element: ?*runtime.Instance = null,
     root_font_size: f64 = 16,
-    root_line_height: f64 = 19.2,
+    /// Null where it is `normal`, which the font says (`rootLine`).
+    root_line_height: ?f64 = null,
     root_vertical: bool = false,
     root_upright: bool = false,
     /// The page color scheme (CSS Color Adjustment 1 2.1) and the user's
@@ -3566,7 +3567,7 @@ const Resolution = struct {
         self.root_line_height = switch (root.get(.line_height)) {
             .length => |length| length.value,
             .number => |number| number * self.root_font_size,
-            else => self.root_font_size * 1.2, // Existing normal estimate.
+            else => null,
         };
         const mode = root.keyword(.writing_mode);
         self.root_vertical = mode == .vertical_rl or mode == .vertical_lr;
@@ -4916,7 +4917,7 @@ const LineageState = struct {
 /// The root element's metrics root-relative lengths read (Values 4 6.1.1).
 const RootMetrics = struct {
     font_size: f64 = 16,
-    line_height: f64 = 19.2,
+    line_height: ?f64 = null,
     vertical: bool = false,
     upright: bool = false,
 };
@@ -6502,13 +6503,34 @@ fn fontFigure(raw: ?*anyopaque, font: css.font_request.View, metric: css.font_si
     return font_figures.of(res.engine, res.document, font, metric);
 }
 
-/// The same of the root element's font, whose style is there: it was resolved before any below it.
+/// The same of the root element's font.
 fn rootFontFigure(raw: ?*anyopaque, metric: css.font_size_adjust.Metric) ?f64 {
     const res: *Resolution = @ptrCast(@alignCast(raw.?));
     res.measured = true;
+    const style = rootStyle(res) orelse return null;
+    return fontFigure(raw, css.font_request.fromComputed(style) orelse return null, metric);
+}
+
+/// The root element's style, which is there: it was resolved before any below it.
+fn rootStyle(res: *const Resolution) ?*const ComputedStyle {
     const root = (interfaces.Document.get_documentElement(res.document) catch null) orelse return null;
     const cached = (element_style.existingOf(root) orelse return null).cached orelse return null;
-    return fontFigure(raw, css.font_request.fromComputed(cached.style) orelse return null, metric);
+    return cached.style;
+}
+
+/// How high a line of `font` is, `size` px large, where `line-height` is `normal` (font_figures.zig).
+fn fontLine(raw: ?*anyopaque, font: css.font_request.View, size: f64) ?f64 {
+    const res: *Resolution = @ptrCast(@alignCast(raw.?));
+    res.measured = true;
+    return font_figures.lineOf(res.engine, res.document, font, size);
+}
+
+/// The same of the root element's font.
+fn rootLine(raw: ?*anyopaque) ?f64 {
+    const res: *Resolution = @ptrCast(@alignCast(raw.?));
+    res.measured = true;
+    const style = rootStyle(res) orelse return null;
+    return fontLine(raw, css.font_request.fromComputed(style) orelse return null, style.get(.font_size).length.value);
 }
 
 /// The figure `metric`, in ems, of the first available font of `element`, or with `of_root` of its document's root element; null for one without a
@@ -6532,11 +6554,11 @@ inline fn contextOf(res: *Resolution, providers: *Providers, element: *runtime.I
         .tree_counts = .{ .context = providers.container.node, .get = treeCounts },
         .random_base = .{ .context = &providers.random, .get = randomBase },
         .container = .{ .context = &providers.container, .get = containerEligibility, .note = &providers.note },
-        .font_metric_ratios = .{ .context = res, .resolve = fontFigure },
+        .font_metric_ratios = .{ .context = res, .resolve = fontFigure, .line = fontLine, .rootLine = rootLine },
         .root_font_metric = rootFontFigure,
         .pseudo = pseudo,
         .root_font_size = if (is_root) 16 else res.root_font_size,
-        .root_line_height = if (is_root) 19.2 else res.root_line_height,
+        .root_line_height = if (is_root) null else res.root_line_height,
         .root_vertical = !is_root and res.root_vertical,
         .root_upright = !is_root and res.root_upright,
         .viewport_width = res.active.media.width,
@@ -7356,6 +7378,15 @@ pub fn treeCounts(context: *anyopaque) css.math_values.TreeCounts {
     return counts;
 }
 
+/// `treeCounts` of a container for what is in it.
+fn countsForContents(context: *anyopaque) css.math_values.TreeCounts {
+    const node: *NodeBase = @ptrCast(@alignCast(context));
+    if (instanceOf(node)) |element| if (element_style.of(element)) |state| {
+        state.structure.contents_count = true;
+    };
+    return treeCounts(context);
+}
+
 /// Values 5 §9.4: borrowed only while the cascade computes this element.
 /// The key owns its names; neither the hash nor the computed value retains
 /// this stack context, an element pointer, or the pseudo name.
@@ -8026,7 +8057,7 @@ const ContainerEvaluation = struct {
     fn mathContextWith(self: *const ContainerEvaluation, of: *Units) css.math_values.Context {
         var context = self.mathContext();
         context.container = .{ .context = &of.context, .get = containerEligibility, .note = &of.note };
-        context.tree_count_provider = .{ .context = of.context.node, .get = treeCounts };
+        context.tree_count_provider = .{ .context = of.context.node, .get = countsForContents };
         return context;
     }
 
@@ -8076,7 +8107,8 @@ const ContainerEvaluation = struct {
             // parsed as one numeric value (else false), and compared.
             .range => |range| {
                 var values: [3]css.substitution.Numeric = undefined;
-                const math = self.mathContext();
+                var around = self.unitsAround();
+                const math = self.mathContextWith(&around);
                 for (range.operands, 0..) |operand, i| {
                     const text = if (std.mem.startsWith(u8, operand, "--") and css.custom_properties.isName(operand))
                         (self.container.style.customValue(operand) orelse return .false).computed().text
@@ -8159,7 +8191,7 @@ const ContainerEvaluation = struct {
             .line_height = switch (style_.get(.line_height)) {
                 .length => |length| length.value,
                 .number => |number| number * em,
-                else => em * 1.2,
+                else => null,
             },
             .root_line_height = self.res.root_line_height,
             .vertical = mode == .vertical_rl or mode == .vertical_lr,
@@ -8169,7 +8201,7 @@ const ContainerEvaluation = struct {
             .viewport_vertical = mode != .horizontal_tb,
             .viewport_width = self.res.active.media.width,
             .viewport_height = self.res.active.media.height,
-            .font = .{ .context = self, .get = figureOfContainer },
+            .font = .{ .context = self, .get = figureOfContainer, .line = lineOfContainer },
         };
     }
 
@@ -8177,6 +8209,13 @@ const ContainerEvaluation = struct {
         const self: *const ContainerEvaluation = @ptrCast(@alignCast(raw));
         if (whose == .root) return rootFontFigure(self.res, metric);
         return fontFigure(self.res, css.font_request.fromComputed(self.container.style) orelse return null, metric);
+    }
+
+    fn lineOfContainer(raw: *const anyopaque, whose: css.math_values.FontInput.Whose) ?f64 {
+        const self: *const ContainerEvaluation = @ptrCast(@alignCast(raw));
+        if (whose == .root) return rootLine(self.res);
+        const container = self.container.style;
+        return fontLine(self.res, css.font_request.fromComputed(container) orelse return null, container.get(.font_size).length.value);
     }
 };
 
@@ -10802,6 +10841,14 @@ pub fn isBeingRendered(element: *runtime.Instance) Error!bool {
 /// Accepting its own display:contents does not bypass a hidden ancestor.
 pub fn isBeingRenderedOrDelegating(element: *runtime.Instance) Error!bool {
     return renderedInFlatTree(null, element, .{ .delegates = true });
+}
+
+/// Whether `element` is in what something skips - `content-visibility: hidden` (CSS
+/// Contain 2 4), or a closed details (dom.details_contents) -, and nothing else in its
+/// document keeps it from being rendered.
+pub fn isSkipped(element: *runtime.Instance) Error!bool {
+    return try renderedInFlatTree(null, element, .{ .delegates = true, .skipped = .boxed, .in_document = true }) and
+        !try renderedInFlatTree(null, element, .{ .delegates = true, .in_document = true });
 }
 
 /// HTML focusability and CSS UI 4 §6.3. Reuse the target's style read for

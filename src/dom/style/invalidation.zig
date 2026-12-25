@@ -4052,8 +4052,10 @@ fn childListInvalidation(features: *Features, parent: *NodeBase, of_parent: OfPa
         var child = parent.firstChild();
         while (child) |c| : (child = c.next_sibling) {
             if (c == node or c.node_type != NodeBase.ELEMENT_NODE) continue;
-            if (!invalidate(c, keep and !c.is_shadow_host)) return false;
-            if (!keep or c.is_shadow_host or !relation.ancestor or c.firstChild() == null) continue;
+            // (Or its contents asked for its place themselves.)
+            const is_whole = !keep or c.is_shadow_host or (if (styleOf(c)) |state| state.structure.contents_count else false);
+            if (!invalidate(c, !is_whole)) return false;
+            if (is_whole or !relation.ancestor or c.firstChild() == null) continue;
             var sets: SetList = .{};
             _ = sets.add(&features.positional_subjects);
             if (!invalidateDescendantsOnce(features, c, &sets)) return false;

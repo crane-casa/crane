@@ -819,6 +819,9 @@ pub const Tree = struct {
     sized: std.ArrayList(LayoutNode) = .empty,
     /// The root element's box; `none` when the document has no box at all.
     root: Index = none,
+    /// The body whose overflow is the viewport's, if one's was when the document was laid
+    /// out last (fragments.bodyOfViewport).
+    viewport_body: Index = none,
     /// Each node's box.
     by_node: std.AutoArrayHashMapUnmanaged(u64, Index) = .empty,
     /// Each display: contents element generated, by id: the node whose box's
@@ -845,6 +848,8 @@ pub const Tree = struct {
     /// Every absolutely positioned and fixed box, by box, with its static
     /// position: placed after the flow (block.layoutPositioned).
     positioned: std.AutoArrayHashMapUnmanaged(Index, Static) = .empty,
+    /// Whether a box in the flow was as high as there is room for it (block.zig `asksAround`).
+    stretches_down: bool = false,
     /// Every box of a sticky element (sticky.zig).
     sticky: std.AutoArrayHashMapUnmanaged(Index, void) = .empty,
     /// Every box that `isDrawing`, and whether all that is in it is made again when it is read next (incremental.zig `readDrawings`). And whether one ever
@@ -962,6 +967,7 @@ pub const Tree = struct {
         self.contents.clearRetainingCapacity();
         self.positioned.clearRetainingCapacity();
         self.sticky.clearRetainingCapacity();
+        self.stretches_down = false;
         self.drawings.clearRetainingCapacity();
         self.has_foreign = false;
         self.items.clearRetainingCapacity();

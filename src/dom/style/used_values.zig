@@ -15,7 +15,7 @@ pub const UsedBox = css.used_values.UsedBox;
 /// or it has no box.
 pub fn boxFor(element: *runtime.Instance, pseudo: ?[]const u8, style: *const css.computed_style.ComputedStyle, property: css.properties.Property) ?UsedBox {
     if (!css.used_values.asksForBox(style, property)) return null;
-    return boxOf(element, pseudo);
+    return boxWith(element, pseudo, css.used_values.isOfReferenceBox(property));
 }
 
 /// ComputedStyle.serializeResolvedProperty of a property that may ask
@@ -44,9 +44,17 @@ pub fn serializeTracks(element: *runtime.Instance, pseudo: ?[]const u8, style: *
 }
 
 /// Those values, whatever they are for: a reader of many properties asks once.
-pub noinline fn boxOf(element: *runtime.Instance, pseudo: ?[]const u8) ?UsedBox {
+pub fn boxOf(element: *runtime.Instance, pseudo: ?[]const u8) ?UsedBox {
+    return boxWith(element, pseudo, true);
+}
+
+/// `with_reference`: for a transform or an origin too, which of an element in a drawing
+/// are by a box of the drawing's (GitHub #1405).
+noinline fn boxWith(element: *runtime.Instance, pseudo: ?[]const u8, with_reference: bool) ?UsedBox {
     const which: layout_source.Pseudo = if (pseudo) |name| pseudoOf(name) orelse return null else .none;
-    const box = @import("html").layout_reads.usedBox(element, which) orelse return null;
+    const reads = @import("html").layout_reads;
+    const reference = if (with_reference and pseudo == null) reads.referenceBoxOf(element) else null;
+    const box = reads.usedBox(element, which) orelse return if (reference) |size| .drawn(size) else null;
     return .{
         .width = box.content.width,
         .height = box.content.height,
@@ -55,6 +63,7 @@ pub noinline fn boxOf(element: *runtime.Instance, pseudo: ?[]const u8) ?UsedBox 
         .padding = box.padding,
         .inset = box.inset,
         .inline_box = box.inline_box,
+        .reference = reference,
     };
 }
 

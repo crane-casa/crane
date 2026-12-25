@@ -3526,6 +3526,14 @@ pub fn call_scrollIntoView(instance: *runtime.Instance, arg: webidl.Opt(typedefs
     return dom.scroll_promises.settled(instance);
 }
 
+/// Operation: scrollIntoViewIfNeeded - what no specification has, but Chrome and Safari
+/// (specs/supplementary/scroll-into-view-if-needed.idl; GitHub #1405). It returns nothing,
+/// not even a promise.
+pub fn call_scrollIntoViewIfNeeded(instance: *runtime.Instance, center_if_needed: webidl.Opt(bool)) anyerror!void {
+    dom.style.engine.updateStyleForRead(instance);
+    @import("html").scrolling.intoViewIfNeeded(instance, !center_if_needed.was_passed or center_if_needed.value);
+}
+
 fn alignOf(position: enums.ScrollLogicalPosition) @import("html").scrolling.Align {
     return switch (position) {
         ._start_ => .start,
