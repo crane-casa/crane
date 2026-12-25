@@ -791,6 +791,13 @@ pub fn merge(allocator: Allocator, output_dir: []const u8, total: usize) !Merged
     };
 }
 
+/// The result streams of the runners in `output_dir`, one after the other. The
+/// caller owns them.
+pub fn readStreams(allocator: Allocator, output_dir: []const u8) ![]u8 {
+    _ = output_dir;
+    return allocator.dupe(u8, "");
+}
+
 pub const MergeCounts = struct { records: usize, duplicates: usize, missing: usize };
 
 /// Fold the runners' journals in `output_dir` into `journal_path`: written
@@ -1432,6 +1439,23 @@ test "the merge counts a file journalled twice, and a file never journalled" {
     try testing.expectEqual(@as(usize, 0), m.records[0].index);
     // The first record of a file stands.
     try testing.expectEqual(journal.Status.ok, m.records[1].status);
+}
+
+test "a run's result streams are its runners', one after the other, and a line that a crash cut off keeps to itself" {
+    var s = try Scratch.init();
+    defer s.deinit();
+    const out = try s.path("out");
+    defer testing.allocator.free(out);
+    try host.cwd().createDirPath(host.io(), out);
+    // Runner 1's child never got as far as a result.
+    for ([_]usize{ 0, 2 }, [_][]const u8{ "{\"test\":\"/a.html\"}\n{\"test\":\"/b.h", "{\"test\":\"/c.html\"}\n" }) |runner, text| {
+        const sp = try slotStreamPath(testing.allocator, out, runner);
+        defer testing.allocator.free(sp);
+        try host.cwd().writeFile(host.io(), .{ .sub_path = sp, .data = text });
+    }
+    const all = try readStreams(testing.allocator, out);
+    defer testing.allocator.free(all);
+    try testing.expectEqualStrings("{\"test\":\"/a.html\"}\n{\"test\":\"/b.h\n{\"test\":\"/c.html\"}\n", all);
 }
 
 test "the run's journal names its build on every record, the ones the supervisor wrote included" {

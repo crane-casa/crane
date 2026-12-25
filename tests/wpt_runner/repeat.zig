@@ -59,6 +59,13 @@ pub fn totalRuns(n: usize, alternating: bool) usize {
     return if (alternating) 2 * n else n;
 }
 
+/// How many runners run the files of one repetition: `requested` is the
+/// series' `--parallel=N`, null without one.
+pub fn runnersOf(requested: ?usize, alternating: bool, files: usize, cpu_count: usize) usize {
+    _ = .{ requested, alternating, files, cpu_count };
+    return 1;
+}
+
 /// The directory runner binary `exe` runs from: `<root>` for
 /// `<root>/zig-out/bin/<exe>`, the layout of a build and of a
 /// ~/crane-frozen/main-<sha>/ copy. A runner once found its V8 snapshot
@@ -609,6 +616,19 @@ test "a repetition's files live under <output>/repeat/<k>/, below where the prog
         try testing.expect(!std.mem.endsWith(u8, t, ".jsonl"));
         try testing.expectEqual(@as(usize, 0), depthBelow(out, t));
     }
+}
+
+test "a series with --parallel runs the files of each repetition beside each other, one for each runner; without it, or with a second runner, one child runs them all (GitHub #1415)" {
+    try testing.expectEqual(@as(usize, 16), runnersOf(16, false, 55, 32));
+    // Never more runners than there are files.
+    try testing.expectEqual(@as(usize, 3), runnersOf(16, false, 3, 32));
+    // --parallel=0: as many as the machine has processors.
+    try testing.expectEqual(@as(usize, 32), runnersOf(0, false, 55, 32));
+    // One file many times over, to find how often it fails: as it always was.
+    try testing.expectEqual(@as(usize, 1), runnersOf(null, false, 1, 32));
+    try testing.expectEqual(@as(usize, 1), runnersOf(null, false, 55, 32));
+    // Two runners take turns, and the second may be from before the queue.
+    try testing.expectEqual(@as(usize, 1), runnersOf(16, true, 55, 32));
 }
 
 test "a repetition's child keeps its own journal, never the parent's" {
