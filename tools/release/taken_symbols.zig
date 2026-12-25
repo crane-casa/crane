@@ -9,7 +9,7 @@
 //! names instead (`-u`).
 //!
 //! A C++ function that the libraries have themselves is not among them, and the
-//! program's copy of it is its own. There are a dozen: functions of a header,
+//! program's copy of it is its own. There are some forty: functions of a header,
 //! of which each object that uses one has a copy. Kept for the libraries, the
 //! copy is one of several to the program's last link, which gives all of them
 //! the address of one, a library's; the debug information then says of the
@@ -344,7 +344,7 @@ test "a definition that the last link could give a library is named, unless the 
         try objectWith(arena, &.{ .{ .name = append }, .{ .name = "_crane_a" }, .{ .name = "_malloc" } }),
         try objectWith(arena, &.{ .{ .name = append, .section = .code }, .{ .name = "_table", .section = .data }, .{ .name = "_a_step", .section = .code } }),
     }));
-    // What the optimizer made for all to see, with one change or another of its own: a dozen megabytes further on V8 calls it by the name.
+    // What the optimizer took for the program's own, and shows.
     const seen = try taken.exposedBy(arena, try objectWith(arena, &.{
         .{ .name = append, .section = .code },     .{ .name = "_table", .section = .data }, .{ .name = "_a_step", .section = .code },
         // Asked for by the library, no library's, and used by the program itself.
