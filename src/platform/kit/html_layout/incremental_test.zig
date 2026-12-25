@@ -2720,7 +2720,8 @@ const Fuzz = struct {
     /// whose items have factors, bases, orders and alignments; 27: and the least or
     /// the largest size of some is what is in them, and the height of some a part of
     /// another's; 28: and positioned boxes are aligned in their containing blocks, in
-    /// grids too).
+    /// grids too; 30: and some sizes are `stretch`, and what is in some blocks stands in
+    /// their middle or at their end).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -2985,10 +2986,25 @@ const Fuzz = struct {
             s.display.list_item = false;
             if (r.boolean()) s.align_items = self.alignment();
         }
-        if (s.position != .absolute and s.position != .fixed) return s;
-        if (r.uintLessThan(u8, 4) != 0) s.justify_self = self.alignment();
-        if (r.uintLessThan(u8, 4) != 0) s.align_self = self.alignment();
+        if (s.position == .absolute or s.position == .fixed) {
+            if (r.uintLessThan(u8, 4) != 0) s.justify_self = self.alignment();
+            if (r.uintLessThan(u8, 4) != 0) s.align_self = self.alignment();
+        }
+        if (self.version < 30) return s;
+        self.asStretched(&s);
         return s;
+    }
+
+    /// Sizes that fill what the box is in, and contents that stand in the middle of their
+    /// block or at its end.
+    fn asStretched(self: *Fuzz, s: *LayoutStyle) void {
+        const r = self.rand;
+        // (Most boxes are in one whose height is automatic, which has nothing to fill.)
+        if (s.height.kind == .auto and r.uintLessThan(u8, 3) == 0) s.height = LayoutLength.fixed(@floatFromInt(40 + r.uintLessThan(u32, 100)));
+        for ([_]*LayoutLength{ &s.width, &s.height, &s.min_width, &s.max_width, &s.min_height, &s.max_height }, [_]u8{ 5, 3, 10, 10, 8, 8 }) |size, each| {
+            if (r.uintLessThan(u8, each) == 0) size.* = .{ .kind = .stretch };
+        }
+        if (r.uintLessThan(u8, 3) == 0) s.align_content = self.alignment();
     }
 
     /// Some transform, of a box and of what is in it.
@@ -4164,4 +4180,9 @@ test "fuzz (version 28): positioned boxes that are aligned between their insets 
 test "fuzz (version 26), of few changes: what a container keeps of its items is old once something in one of them is another one (GitHub #512)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1512);
     for (0..60) |_| try fuzzRoundWith(prng.random().int(u64), 26, .{ .changes = 1 });
+}
+
+test "fuzz (version 30): boxes that fill what they are in, and blocks whose contents stand in their middle or at their end: every one is where the whole layout has it (GitHub #1395, #1390)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1395);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 30, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else 3 });
 }
