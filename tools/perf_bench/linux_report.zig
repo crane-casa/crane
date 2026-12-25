@@ -2397,6 +2397,28 @@ test "how often a test ran, where a round has fewer runs of some tests than of o
     try expectSays(try textOf(a, try sectionOf((try render(a, .{ .linux = &next }, .{})).index_html, "method")), "Crane runs every test five times, the other browsers two to three times, on one idle machine: AMD");
 }
 
+test "what a bar shows: the middle run, and of an even number of runs the value half way between the middle two (GitHub #1503)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // The three runs of each test took 8, 2 and 4 ms an operation.
+    var recs: std.ArrayList(journal.Record) = .empty;
+    for ([_]f64{ 8000, 2000, 4000 }, 0..) |ms, run| for (five[0..2]) |b| for ([_][]const u8{ "dom.a", "dom.b" }) |workload| {
+        try recs.append(a, try rec(a, .{ .round = 28, .name = b[0], .version = b[1], .workload = workload, .run = @intCast(run), .ms = ms }));
+    };
+    const all = try report.build(a, recs.items);
+    const page = (try render(a, .{ .linux = &all }, .{})).index_html;
+    try expectSays(try textOf(a, try panelOf(try sectionOf(page, "round"), "t")), "dom.a µs 4,000 4,000 dom.b µs 4,000 4,000");
+    try expectSays(try textOf(a, try sectionOf(page, "method")), "A bar shows the middle run.");
+    // The first run of dom.a is left out: 2 and 4 are left.
+    var kept: std.ArrayList(journal.Record) = .empty;
+    for (recs.items) |r| if (r.run != 0 or !std.mem.eql(u8, r.workload, "dom.a")) try kept.append(a, r);
+    const cut = try report.build(a, kept.items);
+    const after = (try render(a, .{ .linux = &cut }, .{})).index_html;
+    try expectSays(try textOf(a, try panelOf(try sectionOf(after, "round"), "t")), "dom.a µs 3,000 3,000 dom.b µs 4,000 4,000");
+    try expectSays(try textOf(a, try sectionOf(after, "method")), "A bar shows the middle run, or the value half way between the middle two.");
+}
+
 test "what a round says of itself: the day, and under it the words" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
