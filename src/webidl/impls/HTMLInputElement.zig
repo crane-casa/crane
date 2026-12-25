@@ -1029,10 +1029,9 @@ fn pictureChanged(instance: *runtime.Instance) void {
 }
 
 /// How large the picture of an image button is (dom.image_sources), once there is one.
-fn pictureSize(instance: *runtime.Instance) ?[2]u32 {
+fn pictureSize(instance: *runtime.Instance) ?dom.image_sources.Picture {
     if (typeOf(instance) != .image) return null;
-    const image = (loaderOf(instance) orelse return null).image orelse return null;
-    return .{ image.width, image.height };
+    return .of((loaderOf(instance) orelse return null).image orelse return null);
 }
 
 /// The record of `instance`'s image, made now; null without memory.
@@ -2438,7 +2437,7 @@ fn imageDimension(instance: *runtime.Instance, comptime side: enum { width, heig
     if (borrowedAttribute(instance, @tagName(side))) |text| if (reflection.parseNonNegativeInteger(text)) |parsed| return @intCast(@min(parsed, std.math.maxInt(u32)));
     // 3 and 4. Its natural size, and 0 with no image.
     const picture = pictureSize(instance) orelse return 0;
-    return picture[@backingInt(side)];
+    return @intFromFloat(@field(picture, @tagName(side)));
 }
 
 /// Getter for list

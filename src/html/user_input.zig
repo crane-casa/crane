@@ -1649,12 +1649,10 @@ const CaretStep = union(enum) {
 fn moveSelectionByKey(target: *Instance, right: bool, extend: bool, step: CaretStep) bool {
     const document = nodeDocument(target) orelse return false;
     const selection = (interfaces.Document.call_getSelection(document) catch return false) orelse return false;
-    if ((interfaces.Selection.get_rangeCount(selection) catch 0) == 0) return false;
-    const was_collapsed = interfaces.Selection.get_isCollapsed(selection) catch false;
-    const caret_node = interfaces.Selection.get_focusNode(selection) catch null;
-    const caret_offset = interfaces.Selection.get_focusOffset(selection) catch 0;
+    const before = dom.selection.endsOf(selection) orelse return false;
     const page = modifySelection(selection, extend, right, step);
-    const is_collapsed = interfaces.Selection.get_isCollapsed(selection) catch true;
+    const after = dom.selection.endsOf(selection);
+    const is_collapsed = if (after) |ends| ends.isCollapsed() else true;
     // Extending a caret into a range starts a selection: the Selection API's
     // selectstart, at the caret's container, and a cancelled one leaves the
     // caret where it was. Only when the extension moved something: Blink's
@@ -1662,15 +1660,12 @@ fn moveSelectionByKey(target: *Instance, right: bool, extend: bool, step: CaretS
     // it did not move, then DispatchSelectStart at the extent's container
     // (selection/onselectstart-on-key-in-contenteditable.html: no
     // selectstart at the host's start or end).
-    if (extend and was_collapsed and !is_collapsed) {
-        const node = caret_node orelse return false;
-        interfaces.Selection.call_collapse(selection, node, .passed(caret_offset)) catch return false;
-        if (!@import("execcommand/root.zig").fireSelectStart(node)) return true;
-        if ((interfaces.Selection.get_rangeCount(selection) catch 0) == 0) return true;
+    if (extend and before.isCollapsed() and !is_collapsed) {
+        dom.selection.collapse(selection, before.focus.node, before.focus.offset) catch return false;
+        if (!@import("execcommand/root.zig").fireSelectStart(before.focus.node)) return true;
+        if (dom.selection.endsOf(selection) == null) return true;
         _ = modifySelection(selection, extend, right, step);
-    } else if (is_collapsed == was_collapsed and (interfaces.Selection.get_focusNode(selection) catch null) == caret_node and (interfaces.Selection.get_focusOffset(selection) catch 0) == caret_offset) {
-        return false;
-    }
+    } else if (after) |ends| if (is_collapsed == before.isCollapsed() and std.meta.eql(ends.focus, before.focus)) return false;
     if (!extend and page != 0) caret_view.goAlong(document, page);
     caret_view.moved(document);
     return true;
@@ -1678,19 +1673,13 @@ fn moveSelectionByKey(target: *Instance, right: bool, extend: bool, step: CaretS
 
 /// How far down a page took the caret.
 fn modifySelection(selection: *Instance, extend: bool, right: bool, step: CaretStep) f64 {
-    const Opt = webidl.Opt(runtime.DOMString);
     switch (step) {
-        .by => |granularity| interfaces.Selection.call_modify(
-            selection,
-            Opt.passed(runtime.DOMString.initInterned(if (extend) "extend" else "move")),
-            Opt.passed(runtime.DOMString.initInterned(if (right) "right" else "left")),
-            Opt.passed(runtime.DOMString.initInterned(granularity)),
-        ) catch {},
+        .by => |granularity| dom.selection.modify(selection, extend, right, granularity) catch {},
         .page => |by| {
             var from = dom.selection.caretOf(selection) orelse return 0;
             // From the end of what is selected that the key goes to, as in a text area.
-            if (!extend and !(interfaces.Selection.get_isCollapsed(selection) catch true)) {
-                const range = interfaces.Selection.call_getRangeAt(selection, 0) catch return 0;
+            if (!extend and !dom.selection.isCollapsed(selection)) {
+                const range = dom.selection.rangeOf(selection) orelse return 0;
                 const ends = dom.range_boundaries.of(range) orelse return 0;
                 from = .{ .position = if (right) .{ .node = ends.end_container, .offset = ends.end_offset } else .{ .node = ends.start_container, .offset = ends.start_offset } };
             }

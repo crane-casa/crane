@@ -550,8 +550,9 @@ fn dimensions(instance: *runtime.Instance) struct { u32, u32 } {
     var width: u32 = 0;
     var height: u32 = 0;
     if (availableImage(instance)) |image| {
-        width = densityCorrected(instance, image.width);
-        height = densityCorrected(instance, image.height);
+        const natural = naturalSize(instance, image);
+        width = asLong(natural.width);
+        height = asLong(natural.height);
     }
     // Steps 4-5: the attributes, parsed as non-negative integers; an error
     // leaves the natural size.
@@ -575,24 +576,35 @@ pub fn get_height(instance: *runtime.Instance) anyerror!u32 {
 /// Spec: https://html.spec.whatwg.org/multipage/embedded-content.html#dom-img-naturalwidth
 pub fn get_naturalWidth(instance: *runtime.Instance) anyerror!u32 {
     const image = availableImage(instance) orelse return 0;
-    return densityCorrected(instance, image.width);
+    return asLong(naturalSize(instance, image).width);
 }
 
 /// Getter for naturalHeight
 /// Spec: https://html.spec.whatwg.org/multipage/embedded-content.html#dom-img-naturalheight
 pub fn get_naturalHeight(instance: *runtime.Instance) anyerror!u32 {
     const image = availableImage(instance) orelse return 0;
-    return densityCorrected(instance, image.height);
+    return asLong(naturalSize(instance, image).height);
 }
 
-fn densityCorrected(instance: *runtime.Instance, dimension: u32) u32 {
-    const internal = getInternal(instance) orelse return 0;
-    if (internal.current.pixel_density == 1) return dimension;
-    const value = @as(f64, @floatFromInt(dimension)) / internal.current.pixel_density;
+/// HTML 4.8.4.3, "density-corrected natural width and height" of `image`, which `instance` has: over the density that its source was chosen
+/// for, and as large in a layout (GitHub #1320). The default size of a drawing that gives none is no natural one: no density divides it
+/// (Chrome 160 and Firefox 162).
+fn naturalSize(instance: *runtime.Instance, image: DecodedImage) dom.image_sources.Picture {
+    var picture: dom.image_sources.Picture = .of(image);
+    const density = if (getInternal(instance)) |internal| internal.current.pixel_density else 1;
+    if (density == 1 or image.sizeless) return picture;
     // HTML permits 0x (infinite natural dimensions) and a zero source size
-    // (infinite density). Bound the former before converting to WebIDL.
-    if (std.math.isNan(value) or value <= 0) return 0;
-    return @intFromFloat(@min(value, @as(f64, @floatFromInt(std.math.maxInt(u32)))));
+    // (infinite density): the former is bound.
+    const largest: f64 = @floatFromInt(std.math.maxInt(u32));
+    for ([_]*f64{ &picture.width, &picture.height }) |side| {
+        side.* /= density;
+        side.* = if (std.math.isNan(side.*)) 0 else std.math.clamp(side.*, 0, largest);
+    }
+    return picture;
+}
+
+fn asLong(side: f64) u32 {
+    return @intFromFloat(side);
 }
 
 /// Getter for complete
@@ -783,9 +795,9 @@ fn imageUsability(instance: *runtime.Instance) dom.image_sources.Usability {
 }
 
 /// `imageUsability` for one who asks for the size alone: nothing is decoded.
-fn usableSize(instance: *runtime.Instance) ?[2]u32 {
+fn usableSize(instance: *runtime.Instance) ?dom.image_sources.Picture {
     return switch (usableImage(instance)) {
-        .image => |image| .{ image.width, image.height },
+        .image => |image| naturalSize(instance, image),
         .bad, .invalid_state => null,
     };
 }

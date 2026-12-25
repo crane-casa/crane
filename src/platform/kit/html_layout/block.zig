@@ -795,7 +795,7 @@ const Midway = struct {
         const fill = @max(0, room - (margins[left] orelse 0) - (margins[right] orelse 0) - frame_h);
         const sizes: ?Intrinsic = if (box.replaced == .no and isHeldByContents(style)) try intrinsicContent(ctx, index) else null;
         if (box.replaced != .no) {
-            const size = replaced.contentSize(box, try tree.naturalOf(ctx.reader, index), cb_width, available.height, extra_h, extra_v, mode == .normal);
+            const size = replaced.contentSize(box, try tree.naturalOf(ctx.reader, index), cb_width, available.height, extra_h, extra_v, fill);
             content_width = size[0];
             replaced_height = size[1];
             if (placing) |p| if (p.width) |w| {
@@ -1628,8 +1628,8 @@ noinline fn intrinsicOfItself(ctx: *Context, index: Index, out: *Intrinsic) Allo
         const extra_h = style_mod.sizingExtra(box.style, pad, box.style.border, true);
         const extra_v = style_mod.sizingExtra(box.style, pad, box.style.border, false);
         out.* = .{
-            .min = replaced.contentSize(box, own, 0, null, extra_h, extra_v, false)[0],
-            .max = replaced.contentSize(box, own, null, null, extra_h, extra_v, false)[0],
+            .min = replaced.contentSize(box, own, 0, null, extra_h, extra_v, null)[0],
+            .max = replaced.contentSize(box, own, null, null, extra_h, extra_v, null)[0],
         };
         return true;
     }

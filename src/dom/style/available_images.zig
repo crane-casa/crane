@@ -92,6 +92,8 @@ pub fn decodeResponse(response: *const fetch.internal.InternalResponse, element:
     return Image.create(allocator, .{
         .width = size.width,
         .height = size.height,
+        .sizeless = size.sizeless,
+        .ratio = size.ratio,
         .cors_same_origin = response.response_type != .@"opaque" and response.response_type != .opaqueredirect,
         .encoded = encoded,
         // HTML decode() step 2.3: "decoding does not need to be performed
@@ -170,6 +172,9 @@ pub const Image = struct {
     refs: usize = 1,
     width: u32,
     height: u32,
+    /// The file gives no size of its own, but the ratio of the default one that it has here (platform.ImageMetadata).
+    sizeless: bool = false,
+    ratio: f64 = 0,
     /// The decoded pixels, the decode's own allocation, adopted with no copy;
     /// empty while it has none: not decoded yet, a decode that failed, or gone
     /// for others (`Pixels`).
@@ -221,6 +226,8 @@ pub const Image = struct {
     pub const Data = struct {
         width: u32,
         height: u32,
+        sizeless: bool = false,
+        ratio: f64 = 0,
         /// Decoded pixels, adopted on success; or none, with `encoded`.
         pixels: []u8 = &.{},
         cors_same_origin: bool,
@@ -240,6 +247,8 @@ pub const Image = struct {
             .allocator = allocator,
             .width = data.width,
             .height = data.height,
+            .sizeless = data.sizeless,
+            .ratio = data.ratio,
             .pixels = data.pixels,
             .cors_same_origin = data.cors_same_origin,
             .status = data.status,
@@ -731,6 +740,15 @@ pub const Loader = struct {
             self.release(); // the transport's reference; terminate has no callbacks
         }
         self.finishPending();
+    }
+
+    /// The element has no image any more, nor one on its way. Whether it had one.
+    pub fn forget(self: *Loader) bool {
+        self.cancel();
+        const image = self.image orelse return false;
+        self.image = null;
+        image.release();
+        return true;
     }
 
     fn finishPending(self: *Loader) void {

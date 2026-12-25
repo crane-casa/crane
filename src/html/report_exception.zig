@@ -36,6 +36,15 @@ const log = std.log.scoped(.report_exception);
 pub const ReportOptions = struct {
     /// omitError (step 5).
     omit_error: bool = false,
+    /// The error is the user agent's own: no script threw it. Step 7 tells the
+    /// developer console of it, and no DevTools client, for which
+    /// Runtime.exceptionThrown is an error of the page's scripts: Puppeteer
+    /// and Playwright raise `pageerror` (GitHub #1338). Blink does both too
+    /// (main_thread_debugger.cc ExceptionThrown: the message to the browser's
+    /// log, and the inspector is told where the event has the world of a
+    /// script); WebKit has a line in its inspector's console (Document::
+    /// reportException), Gecko the event alone (dom/base/Document.cpp).
+    no_script: bool = false,
 };
 
 /// Report an exception for `global` whose error information the engine has
@@ -53,7 +62,7 @@ pub fn reportErrorInfo(global: *runtime.Instance, info: *const runtime.ErrorInfo
     const not_handled = reportExtracted(global, info, options.omit_error, world);
     // Step 7's other consumer: an exception no handler canceled reaches the
     // agent's inspector too, in the realm that threw.
-    if (not_handled) reportToInspector(realm, info, options.omit_error);
+    if (not_handled and !options.no_script) reportToInspector(realm, info, options.omit_error);
     return not_handled;
 }
 
