@@ -33336,6 +33336,8 @@ struct CraneScriptStream {
     bool bounded = false;
     /// It holds one of the process's slots.
     bool holds_slot = true;
+    /// Text was pushed: what comes is not the text's beginning. The agent's thread alone.
+    bool begun = false;
     /// The text pushed, in bytes, that is part of the process's `script_stream_bytes`: until the parse stops.
     size_t counted = 0;
     /// Orders everything below between the agent's thread and the parse's.
@@ -33438,8 +33440,16 @@ void v8_ScriptStream_Run(CraneScriptStream* stream) {
 /// bounded stream's text would pass kScriptStreamBytes: none of it is queued.
 int v8_ScriptStream_Push(CraneScriptStream* stream, const uint8_t* data, size_t len) {
     if (len == 0) return 1;
+    // V8 passes over a byte order mark that a stream begins with. The text has none any more: what it begins with is its own, and V8 is handed one to pass over.
+    static constexpr uint8_t kMark[] = {0xEF, 0xBB, 0xBF};
+    const bool marked = !stream->begun && len >= sizeof(kMark) && memcmp(data, kMark, sizeof(kMark)) == 0;
+    stream->begun = true;
     const size_t held = g_platform.script_stream_bytes.fetch_add(len, std::memory_order_acq_rel) + len;
     std::deque<std::pair<std::unique_ptr<uint8_t[]>, size_t>> pieces;
+    if (marked) {
+        pieces.emplace_back(new uint8_t[sizeof(kMark)], sizeof(kMark));
+        memcpy(pieces.back().first.get(), kMark, sizeof(kMark));
+    }
     size_t at = 0;
     if (!stream->bounded || held <= kScriptStreamBytes) {
         while (at < len) {

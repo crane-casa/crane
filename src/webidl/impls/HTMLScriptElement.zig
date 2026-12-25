@@ -245,17 +245,11 @@ pub fn set_text(instance: *runtime.Instance, value: typedefs.TrustedScriptOrDOMS
     try setScriptText(instance, compliant);
     // 3. "String replace all with the given value within this."
     //
-    // Caching alone is not enough. "Prepare the script element" step 5 takes
-    // its source from the element's CHILD TEXT CONTENT, and step 6 returns
-    // early when that is empty and there is no src - so `s.text = "..."`
-    // followed by an insert produced a script the preparation algorithm
-    // considered blank and refused to run. "String replace all" is what puts a
-    // Text child there, and `Node.set_textContent` is that algorithm.
+    // "Prepare the script element" step 5 takes its source from the element's
+    // CHILD TEXT CONTENT, and step 6 returns early when that is empty and there
+    // is no src: "string replace all" is what puts a Text child there, and
+    // `Node.set_textContent` is that algorithm.
     try interfaces.Node.set_textContent(instance, runtime.DOMString.initInterned(compliant));
-
-    // Still cached, because `get_text` reads the cache and `runClassicScript`
-    // takes its source from it rather than re-walking the children.
-    if (Scripts.stateOf(instance)) |state| try state.cacheSourceText(compliant);
 }
 
 /// Trusted Types 4.1.2.1: set the script text slot to a copy of `text`.
