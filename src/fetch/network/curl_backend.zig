@@ -513,15 +513,14 @@ pub const LibcurlBackend = struct {
         // break: tests/fetch/net2_header_order_test.zig reads the field names
         // a server receives, Host's place included.
         //
-        // Proxy-Authorization (step 8.22) of a request that goes through a
-        // tunnel is the proxy's to read, in the CONNECT, and never the site's
-        // (RFC 9110 11.7.2): CURLOPT_PROXYHEADER. For an http: URL the proxy
-        // reads the request itself.
-        const by_tunnel = std.ascii.startsWithIgnoreCase(request.url, "https:");
+        // Proxy-Authorization (step 8.22) is the proxy's to read and never the
+        // site's (RFC 9110 11.7.2): curl sends a CURLOPT_PROXYHEADER in the
+        // CONNECT, or in a request that the proxy itself answers, and to no
+        // site that it reaches directly.
         var has_content_type = false;
         var has_content_length = false;
         for (request.headers) |header| {
-            if (by_tunnel and std.ascii.eqlIgnoreCase(header.name, "proxy-authorization")) {
+            if (std.ascii.eqlIgnoreCase(header.name, "proxy-authorization")) {
                 const line = try std.fmt.allocPrintSentinel(ctx.allocator, "{s}: {s}", .{ header.name, header.value }, 0);
                 defer ctx.allocator.free(line);
                 ctx.proxy_header_list = curl.slist_append(ctx.proxy_header_list, line.ptr);
