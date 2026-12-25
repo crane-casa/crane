@@ -915,9 +915,7 @@ pub const Tree = struct {
     /// chain"): its parent, for a box in the flow and a float; for an
     /// absolutely positioned one the nearest positioned ancestor, for a fixed
     /// one the nearest that holds it (`Box.holdsFixed`); `none` for the
-    /// viewport's, and past the root. (For its geometry an
-    /// absolutely positioned box looks past inline boxes:
-    /// block.placePositioned.)
+    /// viewport's, and past the root.
     pub fn containingBlock(self: *const Tree, index: Index) Index {
         const box = self.get(index);
         switch (box.out_of_flow) {

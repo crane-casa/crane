@@ -219,6 +219,46 @@ test "a point hits what is painted last: the boxes of the blocks, the floats ove
     try testing.expectEqual(@as(?u64, layer), try f.hit(5, 40));
 }
 
+test "an absolutely positioned box in a positioned inline box is placed from where that one begins to where it ends (CSS 2 10.1, point 4)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var holds = test_tree.inlineBox();
+    holds.position = .relative;
+    var held = sized(test_tree.block(), 4, 4);
+    held.position = .absolute;
+    var stretched = test_tree.block();
+    stretched.position = .absolute;
+    stretched.inset = @splat(LayoutLength.fixed(0));
+    const Case = struct { before: []const u8, text: []const u8, border: f64 = 0, begin: [2]f64, end: [2]f64 };
+    for ([_]Case{
+        .{ .before = "XX ", .text = "XXX", .begin = .{ 30, 0 }, .end = .{ 60, 10 } },
+        .{ .before = "XX ", .text = "XXX", .border = 1, .begin = .{ 31, 0 }, .end = .{ 61, 10 } },
+        .{ .before = "XX ", .text = "XXX XXXXX", .begin = .{ 30, 0 }, .end = .{ 50, 20 } },
+        // It ends before it begins.
+        .{ .before = "XXXX ", .text = "XXXX XX", .begin = .{ 50, 0 }, .end = .{ 50, 20 } },
+    }) |case| {
+        errdefer std.debug.print("\"{s}\" \"{s}\"\n", .{ case.before, case.text });
+        const p = try f.tree.element(body, "p", sized(test_tree.block(), 100, 20));
+        _ = try f.tree.text(p, case.before);
+        holds.border = @splat(case.border);
+        const span = try f.tree.element(p, "span", holds);
+        _ = try f.tree.text(span, case.text);
+        held.inset = .{ LayoutLength.fixed(0), .{}, .{}, LayoutLength.fixed(0) };
+        const at_begin = try f.tree.element(span, "b", held);
+        held.inset = .{ .{}, LayoutLength.fixed(0), LayoutLength.fixed(0), .{} };
+        const at_end = try f.tree.element(span, "b", held);
+        const all = try f.tree.element(span, "i", stretched);
+        f.start();
+        const y = (try f.rect(p)).y;
+        const width = case.end[0] - case.begin[0];
+        const height = case.end[1] - case.begin[1];
+        try expectRect(.{ .x = case.begin[0], .y = y + case.begin[1], .width = 4, .height = 4 }, try f.rect(at_begin));
+        try expectRect(.{ .x = case.end[0] - 4, .y = y + case.end[1] - 4, .width = 4, .height = 4 }, try f.rect(at_end));
+        try expectRect(.{ .x = case.begin[0], .y = y + case.begin[1], .width = width, .height = height }, try f.rect(all));
+    }
+}
+
 test "display: none generates nothing; display: contents gives its children to its parent (Display 4 2.5)" {
     var f = try Fixture.init();
     defer f.deinit();

@@ -1745,8 +1745,8 @@ pub fn layoutPositioned(ctx: *Context) Allocator.Error!void {
     }
 }
 
-/// The containing block of a positioned box: its padding box, or the viewport,
-/// from the initial containing block's origin.
+/// The containing block of a positioned box: the padding box of the one that holds
+/// it, or the viewport, from the initial containing block's origin.
 pub const Room = struct { x: f64, y: f64, width: f64, height: f64, direction: LayoutStyle.Direction };
 
 pub fn roomOf(tree: *const Tree, viewport: platform.Size, index: Index) Room {
@@ -1755,20 +1755,49 @@ pub fn roomOf(tree: *const Tree, viewport: platform.Size, index: Index) Room {
         var at = tree.get(index).parent;
         while (at != box_tree.none) : (at = tree.get(at).parent) {
             const a = tree.get(at);
-            if ((if (placed_as == .fixed_held) a.holdsFixed() else a.holdsPositioned()) and (a.kind != .inline_box)) {
-                const x, const y = tree.absolute(at);
-                const border = a.border();
-                return .{
-                    .x = x + border[left],
-                    .y = y + border[top],
-                    .width = a.width - border[left] - border[right],
-                    .height = a.height - border[top] - border[bottom],
-                    .direction = a.style.direction,
-                };
-            }
+            if (!(if (placed_as == .fixed_held) a.holdsFixed() else a.holdsPositioned())) continue;
+            if (a.kind == .inline_box) return roomOfInline(tree, at);
+            const x, const y = tree.absolute(at);
+            const border = a.border();
+            return .{
+                .x = x + border[left],
+                .y = y + border[top],
+                .width = a.width - border[left] - border[right],
+                .height = a.height - border[top] - border[bottom],
+                .direction = a.style.direction,
+            };
         }
     }
     return .{ .x = 0, .y = 0, .width = viewport.width, .height = viewport.height, .direction = tree.get(tree.root).style.direction };
+}
+
+/// The containing block that inline box `index` is: "the bounding box around the
+/// padding boxes of the first and the last inline boxes generated for that element"
+/// (CSS 2 10.1, point 4), from the corner where the first begins to the opposite
+/// one where the last ends (CSS Position 3 2.1). On two lines the last may end
+/// before the first begins: it has no width then, in Chrome and Firefox too (Blink:
+/// OutOfFlowLayoutPart, InlineContainingBlockGeometry).
+fn roomOfInline(tree: *const Tree, index: Index) Room {
+    const box = tree.get(index);
+    const x, const y = tree.flowOrigin(index);
+    const pieces = tree.fragmentsOf(box);
+    // On no line it is where it would be, and has no size.
+    const place: platform.Rect = .{ .x = box.x, .y = box.y };
+    const first = if (pieces.len != 0) pieces[0] else place;
+    const last = if (pieces.len != 0) pieces[pieces.len - 1] else place;
+    const border = box.border();
+    const frame = tree.frameOf(index);
+    const begins_right = frame != box_tree.none and tree.get(frame).style.direction == .rtl;
+    const begin = if (begins_right) first.x + first.width - border[right] else first.x + border[left];
+    const end = if (begins_right) last.x + border[left] else last.x + last.width - border[right];
+    const width = @max(0, if (begins_right) begin - end else end - begin);
+    return .{
+        .x = x + if (begins_right) begin - width else begin,
+        .y = y + first.y + border[top],
+        .width = width,
+        .height = @max(0, last.y + last.height - border[bottom] - first.y - border[top]),
+        .direction = box.style.direction,
+    };
 }
 
 /// Whether the box, whose size is automatic, is as large as its two insets
