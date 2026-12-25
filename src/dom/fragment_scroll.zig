@@ -70,6 +70,13 @@ fn indicate(document: *runtime.Instance, does: enum { scroll, stay }) void {
 /// goes where it was, as far as it is long enough already, and its fragment
 /// scrolls nothing: "the user is no longer interested" in it (Blink
 /// FrameLoader::ProcessFragment, will_restore_scroll_from_history).
+///
+/// "The user agent may continue to attempt to do so periodically": it goes there
+/// again before its load event (`loaded`), and for the last time after it
+/// (`settled`). What a script does until then does not count, as in the text and
+/// in Chrome: many a page says scrollTo(0, 0) as it starts, and a reload would
+/// take its reader to the top. (Firefox leaves a page where its script scrolled
+/// it: docs/deviations.md.)
 pub fn begin(document: *runtime.Instance) void {
     const page = if (runtime.BrowserScope.ofInstance(document).existing(Loading)) |loading| loading.take(document) else null;
     const again = page orelse return scrollToTheFragment(document);
@@ -88,20 +95,20 @@ pub fn beginAt(document: *runtime.Instance, beginning: Beginning) void {
 
 pub const Beginning = @import("html_core").navigation.joint_history.JointHistory.Beginning;
 
-/// "Restore scroll position data" for `page`, unless its user or a script of it
-/// has scrolled it since it was made (docs/deviations.md): "the user agent may
-/// continue to attempt to do so periodically" - `again`, when it has loaded.
+/// "Restore scroll position data" for `page`: not when it "has been scrolled by
+/// the user" since it was made.
 fn goBack(document: *runtime.Instance, page: Loading.Page, then: enum { again, no_more }) void {
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
     const beginning = page.aim.beginning;
-    if (!std.meta.eql(window_globals.scrolls(window), beginning.scrolls)) return;
+    if (window_globals.scrolls(window).user != beginning.scrolls.user) return;
     const position = switch (beginning.at) {
         .position => |position| position,
         .of_its_own => return,
     };
-    window_globals.performScroll(window, position[0], position[1], .nobody);
-    const there = window_globals.scrollPosition(window);
-    if (then == .no_more or (there[0] == position[0] and there[1] == position[1])) return;
+    // (A scroll lays the page out, to know where it ends.)
+    const now = window_globals.scrollPosition(window);
+    if (now[0] != position[0] or now[1] != position[1]) window_globals.performScroll(window, position[0], position[1], .nobody);
+    if (then == .no_more) return;
     const loading = runtime.BrowserScope.ofInstance(document).of(Loading) catch return;
     loading.pages.append(loading.allocator, page) catch {};
 }
@@ -113,7 +120,7 @@ fn goBack(document: *runtime.Instance, page: Loading.Page, then: enum { again, n
 /// element_fragment_anchor.cc, ElementFragmentAnchor::Invoke and DidScroll),
 /// WebKit scrolls to it again in FrameLoader::checkCompleted; HTML leaves the
 /// moment to the user agent ("try to scroll to the fragment" step 1). And the
-/// pages that were made again and are not where they were yet (`beginAt`).
+/// pages that were made again, until their load event is over (`beginAt`).
 const Loading = struct {
     allocator: std.mem.Allocator,
     pages: std.ArrayList(Page) = .empty,
@@ -159,19 +166,27 @@ fn keepInView(document: *runtime.Instance, target: same_object.Link) void {
     loading.pages.append(loading.allocator, .{ .document = .to(document), .aim = .{ .target = .{ .element = target, .x = at.x, .y = at.y } } }) catch {};
 }
 
-/// `document` has loaded: its fragment's target is scrolled into view again, or it
-/// goes where it was, unless it was scrolled by something else (`Loading`).
+/// `document` has loaded, and its load event is to be fired: its fragment's target
+/// is scrolled into view again, unless it was scrolled by something else, or the
+/// page goes where it was (`Loading`).
 pub fn loaded(document: *runtime.Instance) void {
     const loading = runtime.BrowserScope.ofInstance(document).existing(Loading) orelse return;
     const page = loading.take(document) orelse return;
     const target = switch (page.aim) {
         .target => |target| target,
-        .beginning => return goBack(document, page, .no_more),
+        .beginning => return goBack(document, page, .again),
     };
     const html = @import("html");
     const now = html.layout_reads.viewportScrollPosition(document) orelse return;
     if (!target.element.isLive() or now.x != target.x or now.y != target.y) return;
     html.scrolling.intoView(target.element.instance, .start, .nearest, false, .nobody);
+}
+
+/// The load event of `document` has been fired.
+pub fn settled(document: *runtime.Instance) void {
+    const loading = runtime.BrowserScope.ofInstance(document).existing(Loading) orelse return;
+    const page = loading.take(document) orelse return;
+    if (page.aim == .beginning) goBack(document, page, .no_more);
 }
 
 /// CSSOM View "scroll to the beginning of the document" for `document`:

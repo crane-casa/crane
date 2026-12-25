@@ -13,10 +13,13 @@ const Browser = @import("browser").Browser;
 const head = "<!doctype html><link rel=icon href=data:,><style>body { margin: 0 }</style>";
 const routes = [_]http.Route{
     .{ .path = "/long.html", .content_type = "text/html", .body = head ++ "<title>long</title><div style='height:1000px'></div><p id=t style=margin:0>x</p><div style='height:3000px'></div>" },
-    // Long only when its parser is done, and two that go somewhere themselves.
+    // Long only when its parser is done, and long in the load event alone; and those that scroll as they load, and after that.
     .{ .path = "/late.html", .content_type = "text/html", .body = head ++ "<title>late</title><script>addEventListener('DOMContentLoaded', () => { document.body.style.height = '3000px' })</script>" },
-    .{ .path = "/goes.html", .content_type = "text/html", .body = head ++ "<title>goes</title><div style='height:3000px'></div><script>addEventListener('DOMContentLoaded', () => scrollTo(0, 50))</script>" },
-    .{ .path = "/both.html", .content_type = "text/html", .body = head ++ "<title>both</title><script>addEventListener('DOMContentLoaded', () => { document.body.style.height = '3000px'; scrollTo(0, 60) })</script>" },
+    .{ .path = "/later.html", .content_type = "text/html", .body = head ++ "<title>later</title><script>addEventListener('load', () => { document.body.style.height = '3000px' })</script>" },
+    .{ .path = "/parse.html", .content_type = "text/html", .body = head ++ "<title>parse</title><div style='height:3000px'></div><script>scrollTo(0, 50)</script>" },
+    .{ .path = "/dcl.html", .content_type = "text/html", .body = head ++ "<title>dcl</title><div style='height:3000px'></div><script>addEventListener('DOMContentLoaded', () => scrollTo(0, 0))</script>" },
+    .{ .path = "/load.html", .content_type = "text/html", .body = head ++ "<title>load</title><div style='height:3000px'></div><script>addEventListener('load', () => scrollTo(0, 50))</script>" },
+    .{ .path = "/after.html", .content_type = "text/html", .body = head ++ "<title>after</title><div style='height:3000px'></div><script>addEventListener('load', () => setTimeout(() => { scrollTo(0, 50); document.title = 'after' })); document.title = 'before'</script>" },
     .{ .path = "/other.html", .content_type = "text/html", .body = head ++ "<title>other</title>" },
 };
 
@@ -114,19 +117,25 @@ fn whileItLoads() !void {
     var site: Site = undefined;
     try site.start();
     defer site.end();
-    try site.go("location.href = '/late.html'", "late");
-    try site.go("scrollTo(0, 800); location.href = '/other.html'", "other");
-    try site.go("history.back()", "late");
-    try site.expect("800,,back_forward");
-    for ([_][3][]const u8{ .{ "location.href = '/goes.html'", "goes", "50,,back_forward" }, .{ "location.href = '/both.html'", "both", "60,,back_forward" } }) |page| {
-        try site.go(page[0], page[1]);
-        try site.go("scrollTo(0, 800); location.href = '/other.html'", "other");
-        try site.go("history.back()", page[1]);
-        try site.expect(page[2]);
+    for ([_]struct { []const u8, []const u8 }{ .{ "late", "800" }, .{ "later", "800" }, .{ "parse", "800" }, .{ "dcl", "800" }, .{ "load", "800" }, .{ "after", "50" } }) |page| {
+        const there = try std.fmt.allocPrint(testing.allocator, "location.href = '/{s}.html'", .{page[0]});
+        defer testing.allocator.free(there);
+        try site.go(there, page[0]);
+        for ([_][]const u8{ "back_forward", "reload" }) |type_of| {
+            if (std.mem.eql(u8, type_of, "reload")) {
+                try site.go("scrollTo(0, 800); location.reload()", page[0]);
+            } else {
+                try site.go("scrollTo(0, 800); location.href = '/other.html'", "other");
+                try site.go("history.back()", page[0]);
+            }
+            const expected = try std.fmt.allocPrint(testing.allocator, "{s},,{s}", .{ page[1], type_of });
+            defer testing.allocator.free(expected);
+            try site.expect(expected);
+        }
     }
 }
 
-test "a page is where it was as soon as it is long enough, unless it goes somewhere itself" {
+test "a page is where it was as soon as it is long enough, and whatever its scripts scroll until it has loaded" {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
     try helpers.onFreshThread(whileItLoads);
 }

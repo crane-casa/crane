@@ -6526,8 +6526,10 @@ fn completeLoading(document: *runtime.Instance) void {
     reportLifecycle(document, window, .load);
     // "Restore persisted state" step 2 at the latest: right after the
     // window's load event, before pageshow (Blink
-    // LocalDOMWindow::DispatchLoadAndPageshowEvents -> RestoreImmediately).
+    // LocalDOMWindow::DispatchLoadAndPageshowEvents -> RestoreImmediately). And
+    // step 1, where a script has scrolled since.
     @import("html").forms.form_state.restoreAll(document);
+    @import("dom").fragment_scroll.settled(document);
     const internal = getInternal(document) orelse return;
     // The window's load listeners ran script: a document they took out of
     // its navigable (they removed its frame) finishes nothing more.
