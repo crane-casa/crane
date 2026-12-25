@@ -41,23 +41,34 @@ fn settle(page: h.Page) !void {
     }
 }
 
+/// A young collection of the engine's own, and a return to script, where what it found is let go of.
+const young =
+    \\globalThis.young = () => { const at = minorCollections(); let last; while (minorCollections() === at) last = new Array(1 << 14).fill(0); document.body.title = 'x'; };
+;
+
 fn theTwoGoInOneStep() !void {
+    var probes: Probes = .{};
     const page = try h.Page.open();
     defer page.close();
+    try probes.define(page.browser.getRealm() orelse return error.NoRealm);
+    try page.run(young);
     // The first contents, and the first of each interface, are made by the steps, and the inert document with them.
-    try page.run("for (let i = 0; i < 3; i++) document.createElement('template').content.nodeType;");
+    try page.run("for (let i = 0; i < 3; i++) document.createElement('template').content.nodeType; young();");
     try settle(page);
     const scope = page.browser.scope;
     var counts: work_counts.Counts = .{};
     const override = work_counts.overrideForTest(&counts);
     defer override.restore();
     const start = Books.of(page);
-    const source = "(function () { for (let i = 0; i < 3000; i++) if (document.createElement('template').content.nodeType !== 11) throw new Error('no fragment'); })();";
+    // A young collection lets go of the template's wrapper where it finds it, and the contents' is the last hold of the two; a full one
+    // finds both, and the template goes last.
+    const loop = "(function () { for (let i = 0; i < 3000; i++) if (document.createElement('template').content.nodeType !== 11) throw new Error('no fragment'); })();";
+    const sources = [_][]const u8{ loop ++ " young();", loop };
     var fewest: usize = std.math.maxInt(usize);
     for (0..6) |round| {
         const asked = scope.slab.stats().total_allocated;
         const before = Books.of(page);
-        try page.run(source);
+        try page.run(sources[round % 2]);
         try settle(page);
         const after = Books.of(page);
         errdefer std.debug.print("round {d}: {d} trees read, {d} queued, {d} alone, {d} asked of the heap, {d} nodes and {d} bytes more than at the start\n", .{ round, counts.dead_trees_read, after.queued - before.queued, after.alone - before.alone, scope.slab.stats().total_allocated - asked, after.nodes -| start.nodes, after.held -| start.held });
@@ -99,12 +110,8 @@ fn whatLivesOnIsWhole() !void {
     const page = try h.Page.open();
     defer page.close();
     try probes.define(page.browser.getRealm() orelse return error.NoRealm);
-    try page.run(
-        \\globalThis.none = () => { for (let i = 0; i < 100; i++) document.createElement('template').content.nodeType; };
-        \\// A young collection of the engine's own, and a return to script, where what it found is let go of.
-        \\globalThis.young = () => { const at = minorCollections(); let last; while (minorCollections() === at) last = new Array(1 << 14).fill(0); document.body.title = 'x'; };
-        \\none();
-    );
+    try page.run(young);
+    try page.run("globalThis.none = () => { for (let i = 0; i < 100; i++) document.createElement('template').content.nodeType; }; none();");
     var source: [4096]u8 = undefined;
     // The first round makes what stays: a document for the contents of each document's templates.
     var start: Books = undefined;
