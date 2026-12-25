@@ -12,7 +12,8 @@
 //!
 //! The waiting is the fetch's driver's, as the network's is (fetch_job.zig's
 //! `.service_worker` step): `AsyncFetch` asks the call at each turn of its
-//! agent's event loop (`take`), the blocking `fetch()` waits for it (`wait`).
+//! agent's event loop (`take`), which the answer wakes (`Call.watch`), the
+//! blocking `fetch()` waits for it (`wait`).
 //! A response's body crosses threads through a `BodyRelay`: the service
 //! worker's side writes the chunks its realm reads, the fetching side drains
 //! them into the PipeSource its response's body reads from.
@@ -29,6 +30,11 @@ const Allocator = std.mem.Allocator;
 const InternalRequest = @import("request.zig").InternalRequest;
 const InternalResponse = @import("response.zig").InternalResponse;
 const ServiceWorkerTimingInfo = @import("fetch_timing.zig").ServiceWorkerTimingInfo;
+/// The event loop of the agent on one side, as the other side's thread wakes
+/// it: BORROWED, from when that agent asks to be told (`Call.watch`,
+/// `BodyRelay.watchBody`, `BodyRelay.watchReader`) until it has let go of what
+/// it waits for, which happens before its fetches end.
+const Waker = @import("../network/scheduler.zig").Waker;
 const platform = @import("platform");
 
 /// How long a blocking fetch (fetch.zig: a synchronous XMLHttpRequest,
@@ -110,6 +116,8 @@ pub const Call = struct {
     /// driver at its `.service_worker` step (`takeUpload`) - never touched by
     /// any other thread.
     upload: ?Upload = null,
+    /// The fetching agent's loop, while the call is pending (`watch`).
+    waker: ?*Waker = null,
 
     pub const State = enum { pending, answered, taken, abandoned, lost };
 
@@ -179,6 +187,8 @@ pub const Call = struct {
         }
         self.slot = value;
         self.state = .answered;
+        if (self.waker) |waker| waker.wake();
+        self.waker = null;
         unlock(&self.mutex);
         _ = self.wake.fetchAdd(1, .release);
         futexIo().futexWake(u32, &self.wake.raw, 1);
@@ -189,6 +199,25 @@ pub const Call = struct {
         lock(&self.mutex);
         defer unlock(&self.mutex);
         return self.state == .abandoned;
+    }
+
+    /// The fetching side's event loop is woken by the answer, until fetch has
+    /// it or gives up on the call - at once, if it is there already.
+    pub fn watch(self: *Call, waker: *Waker) void {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        switch (self.state) {
+            .pending => self.waker = waker,
+            .answered => waker.wake(),
+            .taken, .abandoned, .lost => {},
+        }
+    }
+
+    /// The fetching agent ends with the call still pending: its loop is gone.
+    pub fn unwatch(self: *Call) void {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        self.waker = null;
     }
 
     /// The fetching side: the answer, if it has come - once.
@@ -232,6 +261,7 @@ pub const Call = struct {
         lock(&self.mutex);
         const waiting = self.slot;
         self.slot = null;
+        self.waker = null;
         self.state = .abandoned;
         unlock(&self.mutex);
         if (waiting) |value| freeAnswer(value);
@@ -247,6 +277,7 @@ pub const Call = struct {
         lock(&self.mutex);
         const waiting = self.slot;
         self.slot = null;
+        self.waker = null;
         if (self.state != .abandoned) self.state = .lost;
         unlock(&self.mutex);
         if (waiting) |value| freeAnswer(value);
@@ -351,6 +382,7 @@ pub const Upload = struct {
 
     fn finish(self: *Upload) void {
         self.pipe.release();
+        self.relay.unwatchReader();
         self.relay.release();
     }
 };
@@ -379,6 +411,10 @@ pub const BodyRelay = struct {
     drained: u64 = 0,
     /// Bumped by every write and end: the futex word `collect` sleeps on.
     wake: std.atomic.Value(u32) = .init(0),
+    /// The reader's loop, while it reads (`watchBody`).
+    body_waker: ?*Waker = null,
+    /// The writer's loop, while it writes (`watchReader`).
+    reader_waker: ?*Waker = null,
 
     pub const End = enum { open, closed, errored };
 
@@ -411,10 +447,14 @@ pub const BodyRelay = struct {
             unlock(&self.mutex);
             return false;
         }
+        const first = self.pending.items.len == 0;
         const kept = if (self.pending.appendSlice(self.allocator, bytes)) |_| true else |_| blk: {
             self.end = .errored;
             break :blk false;
         };
+        // The reader takes all there is: what is written before it has, it
+        // was woken for already.
+        if (first or !kept) if (self.body_waker) |waker| waker.wake();
         unlock(&self.mutex);
         self.bump();
         return kept;
@@ -451,9 +491,24 @@ pub const BodyRelay = struct {
         return self.cancelled;
     }
 
+    /// The writer's event loop is woken when the reader goes, until the writer
+    /// does (`unwatchReader`) - at once, if it has gone already.
+    pub fn watchReader(self: *BodyRelay, waker: *Waker) void {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        if (self.cancelled) waker.wake() else self.reader_waker = waker;
+    }
+
+    pub fn unwatchReader(self: *BodyRelay) void {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        self.reader_waker = null;
+    }
+
     fn finishWith(self: *BodyRelay, end: End) void {
         lock(&self.mutex);
         if (self.end == .open) self.end = end;
+        if (self.body_waker) |waker| waker.wake();
         unlock(&self.mutex);
         self.bump();
     }
@@ -465,6 +520,22 @@ pub const BodyRelay = struct {
 
     // -- The reader (a response's fetching side, a request's worker side) ---
 
+    /// The reader's event loop is woken by what is written and by the end,
+    /// until the reader has drained that or gone - at once, if some is there.
+    pub fn watchBody(self: *BodyRelay, waker: *Waker) void {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        self.body_waker = waker;
+        if (self.pending.items.len > 0 or self.end != .open) waker.wake();
+    }
+
+    /// The reader's agent ends with the body still open: its loop is gone.
+    pub fn unwatchBody(self: *BodyRelay) void {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        self.body_waker = null;
+    }
+
     /// Hand what was written since the last drain to `source`, and its end
     /// once it has ended. `.open` while more may come.
     pub fn drainInto(self: *BodyRelay, source: *PipeSource) End {
@@ -472,6 +543,7 @@ pub const BodyRelay = struct {
         var taken = self.pending;
         self.pending = .empty;
         const end = self.end;
+        if (end != .open) self.body_waker = null;
         unlock(&self.mutex);
         defer taken.deinit(self.allocator);
         self.drained += taken.items.len;
@@ -517,6 +589,9 @@ pub const BodyRelay = struct {
         lock(&self.mutex);
         const first = !self.cancelled;
         self.cancelled = true;
+        self.body_waker = null;
+        if (self.reader_waker) |waker| waker.wake();
+        self.reader_waker = null;
         self.pending.clearAndFree(self.allocator);
         const hook = if (first) self.reader_gone else null;
         if (first) self.reader_gone = null;

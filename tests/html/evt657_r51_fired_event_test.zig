@@ -41,19 +41,14 @@ const fired = [_]Fired{
 
 fn fire(page: h.Page, case: Fired) !void {
     try page.run(case.fire);
-    const waiting: give_up.Deadline = .default();
-    while (case.later) {
-        const context = page.browser.current_context orelse return error.NoPage;
-        const all = try context.evaluateScriptToString("String(heard === 200)", testing.allocator);
-        defer testing.allocator.free(all);
-        if (std.mem.eql(u8, all, "true")) return;
-        if (!waiting.on("two hundred events")) return error.TestUnexpectedResult;
-        _ = try page.browser.runEventLoopBlocking(20);
-    }
+    // Nothing is asked of the page while they come: a question makes four handles, and a slow machine takes more of them.
+    if (case.later) try @import("loop_settle.zig").settle(page.browser);
 }
 
 fn countHandles() !void {
-    const page = try h.Page.open();
+    // On the machine's own clock the script takes more than 50 ms now and then, when the machine has a load. It is the page's first
+    // long task then, and the two objects that tell of it were counted too: 458 handles for 200 events (GitHub #1287).
+    const page = try h.Page.openStill();
     defer page.close();
     try page.run("globalThis.heard = 0; globalThis.hear = () => { heard++; }; globalThis.all = [];");
     var failed = false;

@@ -60,6 +60,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const invariant = @import("invariant");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
@@ -316,10 +317,12 @@ fn storedResponseOf(allocator: Allocator, filtered: *const InternalResponse) All
     return out;
 }
 
-/// A response from its record. OWNED.
-fn internalResponseOf(allocator: Allocator, stored: *const records.StoredResponse) !*InternalResponse {
+/// The response of `entry`, from its record. OWNED.
+fn internalResponseOf(allocator: Allocator, entry: *const records.Entry) !*InternalResponse {
+    const stored = &entry.response;
     const response = try InternalResponse.init(allocator);
     errdefer response.deinit();
+    try response.setCacheName(entry.cache_name);
     response.response_type = enumOf(@TypeOf(response.response_type), stored.response_type, .default);
     for (stored.url_list) |url| {
         const copy = try allocator.dupe(u8, url);
@@ -338,6 +341,8 @@ fn internalResponseOf(allocator: Allocator, stored: *const records.StoredRespons
             return err;
         };
     }
+    // A body that was not read would be a null one here.
+    invariant.assert(!stored.body_unread, @src());
     if (stored.body) |body| response.body = try fetch.internal.Body.fromBytes(allocator, body);
     response.range_requested = stored.range_requested;
     response.request_includes_credentials = stored.request_includes_credentials;
@@ -362,8 +367,8 @@ fn wrapNow(realm: runtime.Context, object: *runtime.Instance) !*runtime.Instance
 
 /// "A new Response object associated with response and a new Headers object
 /// whose guard is immutable", in `realm`.
-fn responseObject(realm: runtime.Context, stored: *const records.StoredResponse) !*runtime.Instance {
-    const internal = try internalResponseOf(realm.allocator, stored);
+fn responseObject(realm: runtime.Context, entry: *const records.Entry) !*runtime.Instance {
+    const internal = try internalResponseOf(realm.allocator, entry);
     const object = interfaces.Response.init(realm.allocator, realm) catch |err| {
         internal.deinit();
         return err;
@@ -475,7 +480,7 @@ fn routerMatchSteps(realm: runtime.Context, allocator: Allocator, storage_key: [
     var entry = (storage.routerMatch(browser, allocator, storage_key, cache_name, store_mod.Query.of(&stored)) catch return null) orelse return null;
     defer entry.deinit(allocator);
     // 13.3.3.7.4.2. Its response.
-    return try internalResponseOf(allocator, &entry.response);
+    return try internalResponseOf(allocator, &entry);
 }
 
 // ============================================================================
@@ -635,7 +640,11 @@ pub fn match(cache_object: *runtime.Instance, handle: CacheHandle, request: Requ
 /// made of the entries in the task that settles the promise (`answer`).
 fn startQuery(scope: *Scope, cache: u64, request: ?RequestInfo, options: store_mod.QueryOptions, answer: Call.Answer) !runtime.JSValue {
     const realm = scope.realm;
-    var work: Call.Work = .{ .query = .{ .cache = cache, .options = options } };
+    var work: Call.Work = .{ .query = .{ .cache = cache, .options = options, .bodies = switch (answer) {
+        .first_response => .first,
+        .requests => .none,
+        else => .all,
+    } } };
     if (request) |info| {
         var stored = try storedRequestFromInfo(realm, info);
         defer stored.deinit(realm.allocator);
@@ -1327,14 +1336,14 @@ const PendingCall = struct {
                 const entries = outcome.entries;
                 if (try corpBlocks(realm, entries)) return self.reject(error.TypeError);
                 if (entries.len == 0) return self.resolve(runtime.JSValue.jsUndefined);
-                try self.resolve(runtime.JSValue.fromInstance(try responseObject(realm, &entries[0].response)));
+                try self.resolve(runtime.JSValue.fromInstance(try responseObject(realm, &entries[0])));
             },
             .responses => {
                 const entries = outcome.entries;
                 if (try corpBlocks(realm, entries)) return self.reject(error.TypeError);
                 const values = try realm.allocator.alloc(runtime.JSValue, entries.len);
                 defer realm.allocator.free(values);
-                for (entries, values) |*entry, *value| value.* = runtime.JSValue.fromInstance(try responseObject(realm, &entry.response));
+                for (entries, values) |*entry, *value| value.* = runtime.JSValue.fromInstance(try responseObject(realm, entry));
                 const array = try engine.createFrozenArray(realm, values);
                 defer array.release();
                 try self.resolve(array.borrow());
@@ -1434,7 +1443,7 @@ const Call = struct {
         delete_cache: []u8,
         names,
         match_storage: struct { request: records.StoredRequest, options: store_mod.QueryOptions, cache_name: ?[]u8 = null },
-        query: struct { cache: u64, request: ?records.StoredRequest = null, options: store_mod.QueryOptions },
+        query: struct { cache: u64, request: ?records.StoredRequest = null, options: store_mod.QueryOptions, bodies: store_mod.Bodies },
         batch: struct { cache: u64, operations: []OwnedOperation },
 
         fn deinit(self: *Work, allocator: Allocator) void {
@@ -1622,8 +1631,11 @@ const Call = struct {
             },
             .delete_cache => |name| return .{ .boolean = try store.deleteCache(browser, key, name) },
             .names => return .{ .names = try store.cacheNames(browser, allocator, key) },
-            .match_storage => |*m| return .{ .entries = try matchStorage(store, browser, allocator, key, m.request, m.options, m.cache_name) },
-            .query => |*q| return .{ .entries = try store.query(browser, allocator, q.cache, if (q.request) |*request| store_mod.Query.of(request) else null, q.options) },
+            // CacheStorage's match() (5.5.1): options["cacheName"]'s cache alone
+            // (step 1; none when the map has no such cache), else each cache in
+            // order until one matches (step 2).
+            .match_storage => |*m| return .{ .entries = try store.matchIn(browser, allocator, key, m.cache_name, store_mod.Query.of(&m.request), m.options, .first) },
+            .query => |*q| return .{ .entries = try store.queryWith(browser, allocator, q.cache, if (q.request) |*request| store_mod.Query.of(request) else null, q.options, q.bodies) },
             .batch => |b| {
                 const operations = try allocator.alloc(store_mod.Operation, b.operations.len);
                 defer allocator.free(operations);
@@ -1636,31 +1648,6 @@ const Call = struct {
                 return .{ .removed = try store.batch(browser, b.cache, operations) };
             },
         }
-    }
-
-    /// CacheStorage's match() (5.5.1), on the sequence: the named cache's
-    /// entries for the request (none when the map has no such cache), or
-    /// those of the first cache in the map with a match. OWNED.
-    fn matchStorage(store: *Storage, browser: *platform.BrowserPlatform, allocator: Allocator, key: []const u8, request: records.StoredRequest, options: store_mod.QueryOptions, cache_name: ?[]const u8) store_mod.Error![]records.Entry {
-        const caches = try store.caches(browser, allocator, key);
-        defer {
-            for (caches) |c| allocator.free(c.name);
-            allocator.free(caches);
-        }
-        // 1. options["cacheName"]: that cache's match(), or undefined.
-        if (cache_name) |name| {
-            for (caches) |c| {
-                if (std.mem.eql(u8, c.name, name)) return store.query(browser, allocator, c.cache, store_mod.Query.of(&request), options);
-            }
-            return allocator.alloc(records.Entry, 0);
-        }
-        // 2. Each cache in order, until one matches.
-        for (caches) |c| {
-            const entries = try store.query(browser, allocator, c.cache, store_mod.Query.of(&request), options);
-            if (entries.len != 0) return entries;
-            allocator.free(entries);
-        }
-        return allocator.alloc(records.Entry, 0);
     }
 
     /// The realm's thread: the pending call settled, if its realm still

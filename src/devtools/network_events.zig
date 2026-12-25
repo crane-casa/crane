@@ -29,6 +29,14 @@ pub const Head = struct {
     charset: []u8,
     /// The HTTP version it came over; null for a response that did not.
     http_version: ?fetch.network.HttpVersion = null,
+    /// What a service worker made it of; null where none answered.
+    worker: ?InternalResponse.ServiceWorkerSource = null,
+    /// The cache of the Cache API that it was found in. Empty: none.
+    cache_name: []u8 = &.{},
+    /// It came from the HTTP cache.
+    cached: bool = false,
+    /// When it came, in milliseconds since 1970.
+    received: f64 = 0,
 
     pub fn of(allocator: Allocator, response: *const InternalResponse) !Head {
         var headers: std.json.ObjectMap = .empty;
@@ -48,7 +56,35 @@ pub const Head = struct {
         const mime = try allocator.dupe(u8, if (content_type) |v| essence(v) else "");
         errdefer allocator.free(mime);
         const charset = try allocator.dupe(u8, if (content_type) |v| charsetOf(v) else "");
-        return .{ .url = url, .status = response.status, .status_text = status_text, .headers = headers, .mime_type = mime, .charset = charset, .http_version = response.http_version };
+        errdefer allocator.free(charset);
+        const of_worker = response.service_worker_timing_info != null;
+        const cache_name = try allocator.dupe(u8, if (of_worker) response.cache_name else "");
+        return .{
+            .url = url,
+            .status = response.status,
+            .status_text = status_text,
+            .headers = headers,
+            .mime_type = mime,
+            .charset = charset,
+            .http_version = response.http_version,
+            .worker = if (of_worker) response.service_worker_source else null,
+            .cache_name = cache_name,
+            .cached = response.cache_state == .local,
+            .received = wallSeconds() * std.time.ms_per_s,
+        };
+    }
+
+    /// Of the response that `request` is handed. One of a service worker's has the address that was asked for, whatever the worker
+    /// made it of and `response.url` says, as in Chrome.
+    pub fn answering(allocator: Allocator, request: *const InternalRequest, response: *const InternalResponse) !Head {
+        var head = try of(allocator, response);
+        errdefer head.deinit(allocator);
+        if (head.worker != null) {
+            const url = try allocator.dupe(u8, request.currentUrl());
+            allocator.free(head.url);
+            head.url = url;
+        }
+        return head;
     }
 
     pub fn deinit(self: *Head, allocator: Allocator) void {
@@ -56,6 +92,7 @@ pub const Head = struct {
         allocator.free(self.status_text);
         allocator.free(self.mime_type);
         allocator.free(self.charset);
+        allocator.free(self.cache_name);
         freeHeaders(allocator, &self.headers);
     }
 
@@ -72,6 +109,18 @@ pub const Head = struct {
             .encodedDataLength = encoded_length,
             .securityState = securityStateOf(self.url),
             .protocol = protocolOf(self.url, self.http_version),
+            .fromServiceWorker = self.worker != null,
+            .serviceWorkerResponseSource = if (self.worker) |source| switch (source) {
+                .script => .@"fallback-code",
+                .cache_storage => .@"cache-storage",
+                .http_cache => .@"http-cache",
+                .network => .network,
+            } else null,
+            .cacheStorageCacheName = if (self.cache_name.len != 0) self.cache_name else null,
+            // (Chrome's was_fetched_via_cache: from the store of a cache, whichever.)
+            .fromDiskCache = self.cached or self.worker == .cache_storage,
+            .fromPrefetchCache = false,
+            .responseTime = self.received,
         };
     }
 };

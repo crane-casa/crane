@@ -888,6 +888,14 @@ pub const FetchJob = struct {
         self.early_answer = early;
     }
 
+    /// `observeRequestSent` for a request that goes again with the password
+    /// that its observer gave (`answerPromptEarly`): to that one it is the
+    /// request that it has heard of (GitHub #1371).
+    pub fn requestSentAgain(self: *FetchJob) void {
+        if (self.network_request_is_preflight) return;
+        if (self.cache_transaction) |*transaction| transaction.requestSent();
+    }
+
     /// The driver hands the waiting network request to the network now:
     /// its observer hears the headers it goes with (request_sent).
     pub fn observeRequestSent(self: *FetchJob) void {
@@ -1477,6 +1485,15 @@ pub const FetchJob = struct {
 
     fn httpNetworkOrCacheFetch(self: *FetchJob) FetchError!Step {
         const allocator = self.allocator;
+        // The proxy-authentication entry that step 8.22 sends: the one that a
+        // prompt of this fetch was answered with, or the one that the proxy
+        // took from an earlier one.
+        if (self.proxy_credentials == null) if (self.request.network) |context| {
+            if (try context.proxyPassword(allocator, self.request.currentUrl())) |kept| {
+                defer kept.deinit(allocator);
+                self.proxy_credentials = try OwnedCredentials.of(allocator, kept.username, kept.password);
+            }
+        };
         const network_start = http_fetch.httpNetworkOrCacheFetchStart(allocator, self.params, self.networkOrCacheOptions()) catch |err| {
             return self.httpFetchFailed(err);
         };
@@ -1559,6 +1576,15 @@ pub const FetchJob = struct {
 
     /// HTTP fetch, once HTTP-network-or-cache fetch has returned `response`.
     fn httpNetworkOrCacheFetchReturned(self: *FetchJob, network_response: *InternalResponse) FetchError!Step {
+        // A 407 to a request that had a password with it: that one is refused,
+        // and no other request is sent with it (Chromium's
+        // HttpAuthController::HandleAuthChallenge,
+        // INVALIDATE_HANDLER_AND_CACHED_CREDENTIALS).
+        if (network_response.status == 407) if (self.proxy_credentials) |refused| {
+            if (self.request.network) |context| context.forgetProxyPassword(self.request.currentUrl(), refused.username, refused.password);
+            refused.deinit(self.allocator);
+            self.proxy_credentials = null;
+        };
         // The rest of HTTP-network-or-cache fetch (steps 15-17: a 401, a
         // 407, a 421).
         const finished = http_fetch.httpNetworkOrCacheFetchFinish(self.allocator, self.params, self.networkOrCacheOptions(), network_response) catch |err| {
@@ -1589,6 +1615,10 @@ pub const FetchJob = struct {
                 const slot = if (prompt.source == .proxy) &self.proxy_credentials else &self.prompted;
                 if (slot.*) |old| old.deinit(allocator);
                 slot.* = owned;
+                // 16.4. "store the result as a proxy-authentication entry".
+                if (prompt.source == .proxy) if (self.request.network) |context| {
+                    context.keepProxyPassword(self.request.currentUrl(), owned.username, owned.password);
+                };
                 break :blk .{ .credentials = owned.borrowed() };
             },
         };
@@ -1724,6 +1754,13 @@ pub const FetchJob = struct {
             self.beginWholeBody(response) catch return self.orbOutOfMemory();
         }
         return self.wholeBodyReady(arrivingPipe(response));
+    }
+
+    /// Whether the `.opaque_response` step waits for the process to run one parse less. Nobody tells of that: the driver asks
+    /// (`opaqueResponseReady`) again by itself.
+    pub fn waitsForParsePlace(self: *const FetchJob) bool {
+        const whole = if (self.orb_whole) |*w| w else return false;
+        return whole.no_place and whole.result == null;
     }
 
     fn orbOutOfMemory(self: *FetchJob) bool {
@@ -1873,9 +1910,12 @@ pub const FetchJob = struct {
                 self.is_new_connection_fetch = false;
                 if (self.authentication_realm) |realm| self.allocator.free(realm);
                 self.authentication_realm = null;
-                // A prompt's answer was for that URL's challenge.
+                // A prompt's answer was for that URL's challenge, and a proxy's
+                // password for that URL's proxy.
                 if (self.prompted) |c| c.deinit(self.allocator);
                 self.prompted = null;
+                if (self.proxy_credentials) |c| c.deinit(self.allocator);
+                self.proxy_credentials = null;
                 // HTTP-redirect fetch steps 20-22: main fetch again, one deeper.
                 self.depth += 1;
                 // The same fetch goes on to the new URL.
