@@ -198,9 +198,10 @@ test "node650: a page's read of a controller's signal is answered in the call, f
     try ok(page.realm,
         \\globalThis.make = { read: () => new AbortController(), aborted: () => { const c = new AbortController(); c.abort('a'); return c; }, native: () => new AbortController(), heir: () => new TaskController() };
         \\globalThis.all = {}; for (const how in make) all[how] = make[how]();
+        \\globalThis.native = all.native; globalThis.read = all.read;
         \\'ok'
     );
-    _ = try interfaces.AbortController.get_signal(try page_mod.platformObject(page.realm, "all.native"));
+    _ = try interfaces.AbortController.get_signal(try page_mod.platformObject(page.realm, "native"));
     try ok(page.realm, "globalThis.first = {}; for (const how in all) { first[how] = all[how].signal; first[how].mine = how; } 'ok'");
     const check = "(() => { for (let i = 0; i < 100; i++) for (const how in all) { const s = all[how].signal; if (s !== first[how] || s.mine !== how || !(s instanceof AbortSignal)) return how; } return 'ok'; })()";
     const before = if (comptime builtin.mode == .debug) try answeredInTheCall(&page) else 0;
@@ -216,7 +217,7 @@ test "node650: a page's read of a controller's signal is answered in the call, f
     const world = try page.world(9);
     const global: engine.Owned = .{ .value = .fromHandle(@ptrCast(try page_mod.global(world, "globalThis"))) };
     defer global.release();
-    try engine.setProperty(world, global.value, "given", .{ .instance = try page_mod.platformObject(page.realm, "all.read") });
+    try engine.setProperty(world, global.value, "given", .{ .instance = try page_mod.platformObject(page.realm, "read") });
     try page_mod.expect(world, "String(given.signal === given.signal) + given.signal.aborted + given.signal.mine", "truetrueundefined");
 }
 
