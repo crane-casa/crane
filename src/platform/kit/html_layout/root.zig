@@ -132,6 +132,9 @@ pub const DocumentLayout = struct {
     unboxed_moved: std.AutoHashMapUnmanaged(u64, void) = .empty,
     /// The reports' `alone` are known, for all the rounds of the pass.
     children_planned: bool = false,
+    /// Some child list changed, or what a slot is assigned, for all the rounds of the
+    /// pass: a box that a node left may stand until a report of a later one is read.
+    lists_moved: bool = false,
     /// The pass makes the boxes of what is in a size container, from the source
     /// as it is: what that reports of the styles that it computes for it is known.
     reading_contents: bool = false,
@@ -664,6 +667,7 @@ pub const Layout = struct {
         doc.unboxed_moved = .empty;
         doc.reports_overflowed = false;
         doc.children_planned = false;
+        doc.lists_moved = false;
     }
 
     /// Whether the pass of `doc` has had more `rounds` than it can need, each

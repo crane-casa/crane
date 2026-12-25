@@ -375,13 +375,14 @@ const Pass = struct {
         const reports = self.doc.reports.items;
         var any = false;
         for (reports) |report| switch (report.reason) {
-            .tree => self.lists_moved = true,
+            .tree => self.doc.lists_moved = true,
             .inserted, .removed => {
-                self.lists_moved = true;
+                self.doc.lists_moved = true;
                 if (report.child.id != 0) any = true;
             },
             else => {},
         };
+        self.lists_moved = self.doc.lists_moved;
         if (!any or self.doc.children_planned) return;
         self.doc.children_planned = true;
         const levels = try self.scratch.alloc(Level, reports.len);
