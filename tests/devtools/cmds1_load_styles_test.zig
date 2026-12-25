@@ -3,6 +3,8 @@
 //! as in Chrome 160 and Firefox 162 (wpt-results/lanes/cmds1/evidence/loadstyle/), and not first from those of its first frame.
 
 const std = @import("std");
+const testing = std.testing;
+const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
 const Tab = @import("cmds1_tabs.zig").Tab;
 
@@ -34,7 +36,9 @@ const pages = [_]events.Page{
     page("/picture", "document.addEventListener('DOMContentLoaded', () => setTimeout(go))</script><img src=/held><script>"),
     // The sheet of its head holds the page's first picture back, and comes once the parser is done.
     .{ "/sheet", "<!doctype html><title>t</title><style>div { transition: opacity 0.05s }</style><script>let runs = 0; document.ontransitionrun = () => runs++</script><link rel=stylesheet href=/sheet.css>" ++ shown, "" },
+    .{ "/sheets", "<!doctype html><title>t</title><link rel=stylesheet href=/sheet.css><link rel=stylesheet href=/other.css>" ++ shown, "" },
     .{ "/held", "", "Content-Type: image/png\r\n" },
+    .{ "/other.css", "p { color: green }", "Content-Type: text/css\r\n" },
     .{ "/sheet.css", "div { opacity: 0.9 } .dim { opacity: 0.5 }", "Content-Type: text/css\r\n" },
 };
 
@@ -123,5 +127,23 @@ test "a client that writes a page and hears of its load changes it with a transi
         try it.tab.run("document.open(); document.write(`<!doctype html>" ++ styles ++ shown ++ "`); document.close()");
         _ = try it.tab.hears("Page.loadEventFired", from, &.{});
         try it.tab.expect("opacity", "new Promise(f => { box.ontransitionend = e => f(e.propertyName); box.classList.add('dim'); if (!document.getAnimations().length) f('no transition') })");
+    }
+}
+
+test "a client that goes on as a page has loaded has heard of the page's style sheets" {
+    var it: Page = .{};
+    try it.start();
+    defer it.stop();
+    // Playwright's CSS coverage over several pages: page.goto() after page.goto(). None of the sheets has a transition.
+    for ([_][]const u8{ "DOM.enable", "CSS.enable" }) |method| _ = try it.tab.ok(method, .{});
+    for (0..3) |_| {
+        const from = it.fx.rec.log.items.len;
+        try it.tab.go("/sheets");
+        const loaded = it.fx.rec.eventIndex("Page.loadEventFired", it.tab.session, from, &.{}).?;
+        var sheets: usize = 0;
+        for (from..loaded) |i| {
+            if (std.mem.eql(u8, cdp.stringAt(it.fx.rec.at(i), "method") orelse continue, "CSS.styleSheetAdded")) sheets += 1;
+        }
+        try testing.expectEqual(2, sheets);
     }
 }
