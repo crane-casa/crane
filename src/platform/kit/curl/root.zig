@@ -116,6 +116,7 @@ pub const hostTrustAnchorCount = @import("host_request.zig").hostTrustAnchorCoun
 const websocket = @import("websocket.zig");
 pub const openWebSocket = websocket.open;
 pub const pollWebSocketHandshake = websocket.pollHandshake;
+pub const webSocketHandshakeText = websocket.handshakeText;
 pub const sendWebSocketFrame = websocket.send;
 pub const receiveWebSocketFrame = websocket.receive;
 pub const closeWebSocket = websocket.close;

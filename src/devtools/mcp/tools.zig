@@ -495,6 +495,10 @@ pub fn find(name: []const u8) ?Tool {
     return null;
 }
 
+/// What a tool says when its page is closed while it waits for it (GitHub
+/// #1346); the next call finds no page.
+const page_closed = "The page was closed before the tool was done.";
+
 /// What a tool says of a page that crashed, in the call it crashed in and in
 /// every one until it is back (GitHub #831). Crane's own words: Puppeteer's
 /// calls on a crashed page wait for its protocol timeout.
@@ -552,7 +556,8 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
         if (!resolved.crashed) {
             try pages.emulateFocus(&ctx, resolved);
             try logpoints.initUniverse(session, resolved);
-            logpoint_tools.syncSourceMaps(&ctx, resolved) catch |err| if (err != error.PageCrashed) return err;
+            // Of a page that goes meanwhile, the tool's own first command says so.
+            logpoint_tools.syncSourceMaps(&ctx, resolved) catch |err| if (err != error.PageCrashed and err != error.PageClosed) return err;
         }
         if (tool.set_page) response.page = resolved;
         response.routed_page = resolved;
@@ -563,10 +568,10 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
     }
     const crashes = if (page) |resolved| resolved.crashes else 0;
     tool.run(&ctx, arguments.object, page, &response) catch |err| switch (err) {
-        error.ToolFailed, error.PageCrashed => {
-            // Whatever the tool made of it, the crash is why.
+        error.ToolFailed, error.PageCrashed, error.PageClosed => {
+            // Whatever the tool made of it, the crash or the end is why.
             const crashed = err == error.PageCrashed or (page != null and page.?.crashed);
-            const message = if (crashed) page_crashed else ctx.failure orelse "Error";
+            const message = if (err == error.PageClosed) page_closed else if (crashed) page_crashed else ctx.failure orelse "Error";
             if (ctx.plain) return errorResult(arena, message);
             response.error_message = message;
         },

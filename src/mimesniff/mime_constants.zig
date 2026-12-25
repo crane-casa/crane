@@ -44,6 +44,16 @@ pub const IMAGE_WEBP = mime_type.MimeType{
     .allocator = undefined,
 };
 
+/// Not a type of the MIME Sniffing Standard's tables: `isAvif` in
+/// pattern_matching.zig says why it is here.
+pub const IMAGE_AVIF = mime_type.MimeType{
+    .type = &.{ 'i', 'm', 'a', 'g', 'e' },
+    .subtype = &.{ 'a', 'v', 'i', 'f' },
+    .parameters = empty_params,
+    .owned = false,
+    .allocator = undefined,
+};
+
 pub const IMAGE_BMP = mime_type.MimeType{
     .type = &.{ 'i', 'm', 'a', 'g', 'e' },
     .subtype = &.{ 'b', 'm', 'p' },

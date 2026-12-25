@@ -960,7 +960,7 @@ fn computeIntersections(observer: *runtime.Instance, internal: *InternalState) !
         const shown = if (rects.len != 0) visible_area.shownOf(target, .of(.{ .x = target_x, .y = target_y, .width = target_width, .height = target_height }), up_to, if (own_origin) internal.scrollMargin() else margin.zero) else null;
         const intersection: ?Area = if (shown) |part| blk: {
             const inside = part.area.within(root_rect) orelse break :blk null;
-            break :blk inside.movedBy(.{ .x = 0 - part.origin.x, .y = 0 - part.origin.y });
+            break :blk visible_area.inPageOf(target, inside, up_to);
         } else if (stands_in) Area.size(0, 0).within(root_rect) else null;
 
         var intersect: Rect = .{};
@@ -1099,7 +1099,7 @@ fn rootRectangle(internal: *const InternalState, target: *runtime.Instance, own_
     const box = dom.client_rects.boundingRect(rects);
     // 3. A root with a content clip: "it's the element's padding area".
     if (html.layout_reads.layoutBox(root.?)) |metrics| if (metrics.flags.scroll_container or clips(root.?)) {
-        const area: Area = .of(.{ .x = box.x + metrics.client.x, .y = box.y + metrics.client.y, .width = metrics.client.width, .height = metrics.client.height });
+        const area: Area = .of(html.layout_reads.mapRect(root.?, metrics.client, .out_of) orelse box);
         return grown(area, internal, own_origin, metrics.flags.scroll_container);
     };
     // 4. "The result of getting the bounding box for the intersection root."

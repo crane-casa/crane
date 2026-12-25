@@ -97,7 +97,7 @@ test "no script of the page that is there runs once a client has switched them o
     const world = cdp.at(try page.ok("Page.createIsolatedWorld", .{ .frameId = cdp.stringAt(tree, "frameTree.frame.id").?, .worldName = "client" }), "executionContextId").?.integer;
     try testing.expectEqualStrings("true", try page.saysIn(world, "(heard => (b.addEventListener('click', () => { heard = true }), b.click(), heard))(false)"));
     try testing.expectEqualStrings("a frame", try page.saysIn(world, "new Promise(there => requestAnimationFrame(() => there('a frame')))"));
-    try testing.expectEqualStrings("idle", try page.saysIn(world, "new Promise(there => requestIdleCallback(() => there('idle')))"));
+    try testing.expectEqualStrings("idle", try page.saysIn(world, "new Promise(there => requestIdleCallback(() => there('idle'), { timeout: 50 }))"));
 
     _ = try page.ok(disable, .{ .value = false });
     // A frame and an idle callback that were dropped ask for no next one.

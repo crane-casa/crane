@@ -52,18 +52,25 @@ pub fn isAuto(style: *const LayoutStyle, length: LayoutLength, basis: ?f64) bool
     return resolve(style, length, basis) == null and length.kind != .min_content and length.kind != .max_content and length.kind != .fit_content and length.kind != .stretch;
 }
 
+/// `resolve` of a length where it is, which for most is what it says: a block asks
+/// this eight times and more each time that it is laid out.
+inline fn resolveAt(style: *const LayoutStyle, length: *const LayoutLength, basis: f64) f64 {
+    if (length.kind == .length and !length.has_percent) return length.px;
+    return resolveOr(style, length.*, basis, 0);
+}
+
 /// The used paddings: percentages of the containing block's width, even
 /// vertically (CSS 2 8.4); never negative.
 pub fn paddings(style: *const LayoutStyle, cb_width: f64) [4]f64 {
     var out: [4]f64 = undefined;
-    for (0..4) |i| out[i] = @max(0, resolveOr(style, style.padding[i], cb_width, 0));
+    for (&style.padding, &out) |*padding, *used| used.* = @max(0, resolveAt(style, padding, cb_width));
     return out;
 }
 
 /// The used margins, with `auto` as null (the formatting context decides).
 pub fn margins(style: *const LayoutStyle, cb_width: f64) [4]?f64 {
     var out: [4]?f64 = undefined;
-    for (0..4) |i| out[i] = if (style.margin[i].kind == .auto) null else resolveOr(style, style.margin[i], cb_width, 0);
+    for (&style.margin, &out) |*margin, *used| used.* = if (margin.kind == .auto) null else resolveAt(style, margin, cb_width);
     return out;
 }
 
@@ -100,13 +107,24 @@ pub fn lineHeight(style: *const LayoutStyle, font: text_metrics.Font) f64 {
     };
 }
 
+/// How much of `leading` - what a line is higher by than its letters - is above
+/// them: half of it (CSS 2 10.8.1), in whole pixels, and the rest is below them.
+/// The letters are whole pixels high, as Blink has them (text_metrics), and so
+/// they stand on whole pixels of their line there (CalculateLeadingSpace);
+/// Gecko and WebKit halve it (docs/deviations.md).
+pub fn leadingAbove(leading: f64) f64 {
+    // A line height such as 1.15 * 20 may be a hair below its whole number.
+    const hair = 1.0 / 128.0;
+    return @floor(leading / 2 + hair);
+}
+
 /// Whether the box's overflow makes it a scroll container (CSS Overflow 3
 /// 3.1): hidden, scroll or auto on either axis.
 pub fn isScrollContainer(style: *const LayoutStyle) bool {
     return scrolls(style.overflow_x) or scrolls(style.overflow_y);
 }
 
-fn scrolls(overflow: LayoutStyle.Overflow) bool {
+pub fn scrolls(overflow: LayoutStyle.Overflow) bool {
     return overflow == .hidden or overflow == .scroll or overflow == .auto;
 }
 

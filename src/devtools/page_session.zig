@@ -63,6 +63,14 @@ pub const PageSession = struct {
     /// with the tab - a script it would start cannot hold the close back
     /// (GH #130).
     closing: std.atomic.Value(bool) = .init(false),
+    /// Its tab is being closed and unloads its documents (the navigation
+    /// observer's `unloading`): it hears what their listeners do, and not what
+    /// ends with them, which is what a navigation looks like to a client
+    /// (GitHub #1346). Once they are unloaded its link ends: nothing is told of
+    /// the contexts that go, and the commands that wait in them have no
+    /// answer. Chrome's sessions end with the page's frame host, before its
+    /// renderer takes any of that apart.
+    leaving: bool = false,
     /// The client's messages held while the tab navigates, in arrival
     /// order, each OWNED (held_commands.zig: Chrome's suspended
     /// DevToolsSession keeps them in pending_messages_).
@@ -391,12 +399,18 @@ pub const PageSession = struct {
 
     /// Send event `E` (a generated event: `protocol.Page.frameNavigated`).
     pub fn emit(self: *PageSession, comptime E: type, params: E.Params) void {
-        if (self.isGone()) return;
+        if (self.isGone() or self.leaving and comptime endsWithDocument(E)) return;
         const message = json_rpc.encodeEvent(self.allocator, E, params, self.link.sessionId()) catch {
             log.warn("out of memory sending {s}", .{E.method});
             return;
         };
         self.link.send(message);
+    }
+
+    /// Whether `E` tells of what a document's unload ends.
+    fn endsWithDocument(comptime E: type) bool {
+        const protocol = @import("protocol/root.zig");
+        return E == protocol.Network.loadingFailed or E == protocol.Page.frameStoppedLoading or E == protocol.Page.frameDetached;
     }
 
     /// Send a message V8's inspector made, with this session's id added.

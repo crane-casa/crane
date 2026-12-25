@@ -31,14 +31,35 @@ pub fn markup(comptime name: []const u8, comptime more: []const u8) []const u8 {
 /// One page of a site.
 pub const Page = struct { []const u8, []const u8, []const u8 };
 
+/// The body of a page that says what its request was: it answers with the
+/// request's own head.
+pub const echo = "the head of the request";
+
+/// The body of a page that there is none of: its answer is a 204.
+pub const nothing = "no document";
+
+/// The first header line of a page whose status is no 200: `status_line ++ "404 Not Found\r\n"`.
+pub const status_line = "X-Status: ";
+
+/// The value of `head`'s header `name`: a request's, as an `echo` page has it.
+pub fn header(head: []const u8, name: []const u8) ?[]const u8 {
+    var lines = std.mem.splitScalar(u8, head, '\n');
+    _ = lines.next();
+    while (lines.next()) |line| {
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
+        if (std.ascii.eqlIgnoreCase(line[0..colon], name)) return std.mem.trim(u8, line[colon + 1 ..], " \r");
+    }
+    return null;
+}
+
 /// A loopback server of `pages` - path, body and more header lines, each
-/// ended "\r\n" - each request on a thread of its own with
-/// `Connection: close` (cdp450_site.zig's shape).
+/// ended "\r\n", a redirect's first `Location:` - each request on a thread
+/// of its own with `Connection: close` (cdp450_site.zig's shape).
 pub const Site = struct {
     allocator: Allocator,
     pages: []const Page,
-    /// What was asked for, in order: a line each, the path and the cache's
-    /// headers.
+    /// What was asked for, in order: a line each, the path, the cache's headers
+    /// and `x-from`, a test's own.
     asked: std.ArrayListUnmanaged(u8) = .empty,
     /// The page whose answer waits (`hold`), and how many requests do.
     held: ?[]const u8 = null,
@@ -96,10 +117,10 @@ pub const Site = struct {
         var reader = stream.reader(std.testing.io, &input);
         while (std.mem.indexOf(u8, reader.interface.buffered(), "\r\n\r\n") == null) try reader.interface.fillMore();
         const head_len = std.mem.indexOf(u8, reader.interface.buffered(), "\r\n\r\n").? + 4;
+        // A form's body, before the answer.
+        const body_len = try std.fmt.parseInt(usize, header(reader.interface.buffered()[0..head_len], "Content-Length") orelse "0", 10);
+        while (reader.interface.buffered().len < head_len + body_len) try reader.interface.fillMore();
         const head = reader.interface.buffered()[0..head_len];
-        // The form's body, before the answer.
-        const post = std.mem.startsWith(u8, head, "POST ");
-        while (post and reader.interface.buffered().len < head_len + "p=1".len) try reader.interface.fillMore();
         var parts = std.mem.tokenizeScalar(u8, head[0..std.mem.indexOf(u8, head, "\r\n").?], ' ');
         _ = parts.next() orelse return;
         const target = parts.next() orelse return;
@@ -119,14 +140,22 @@ pub const Site = struct {
                 try out.print("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {d}\r\n{s}Connection: close\r\n\r\n{s}{s}{s}", .{ page[1].len - own_request.len + line.len, page[2], page[1][0..at], line, page[1][at + own_request.len ..] });
                 return out.flush();
             }
-            const half = page[1].len / 2;
-            try out.print("HTTP/1.1 200 OK\r\nContent-Type: {s}\r\nContent-Length: {d}\r\n{s}Connection: close\r\n\r\n{s}", .{ if (std.mem.endsWith(u8, path, ".js")) "text/javascript" else "text/html", page[1].len, page[2], page[1][0..half] });
+            if (std.mem.eql(u8, page[1], nothing)) {
+                try out.writeAll("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+                return out.flush();
+            }
+            const body = if (std.mem.eql(u8, page[1], echo)) head else page[1];
+            const status = if (std.mem.startsWith(u8, page[2], status_line)) page[2][status_line.len..std.mem.indexOfScalar(u8, page[2], '\r').?] else if (std.mem.startsWith(u8, page[2], "Location: ")) "302 Found" else "200 OK";
+            const half = body.len / 2;
+            try out.print("HTTP/1.1 {s}\r\n", .{status});
+            if (!std.mem.startsWith(u8, page[2], "Content-Type: ")) try out.print("Content-Type: {s}\r\n", .{if (std.mem.endsWith(u8, path, ".js")) "text/javascript" else "text/html"});
+            try out.print("Content-Length: {d}\r\n{s}Connection: close\r\n\r\n{s}", .{ body.len, page[2], body[0..half] });
             if (self.isHalved(path)) {
                 try out.flush();
                 while (self.isHalved(path)) std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
                 if (self.cut) return;
             }
-            try out.writeAll(page[1][half..]);
+            try out.writeAll(body[half..]);
             return out.flush();
         };
         // No error for a favicon: a failed resource is a Log entry.
@@ -153,7 +182,7 @@ pub const Site = struct {
         errdefer out.deinit(self.allocator);
         try out.appendSlice(self.allocator, target);
         var lines = std.mem.splitSequence(u8, head, "\r\n");
-        while (lines.next()) |line| for ([_][]const u8{ "cache-control: ", "pragma: ", "if-none-match: " }) |name| {
+        while (lines.next()) |line| for ([_][]const u8{ "cache-control: ", "pragma: ", "if-none-match: ", "x-from: " }) |name| {
             if (std.ascii.startsWithIgnoreCase(line, name)) try out.print(self.allocator, " {s}{s}", .{ name, line[name.len..] });
         };
         return out.toOwnedSlice(self.allocator);

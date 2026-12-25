@@ -210,10 +210,14 @@ test "the caret of a field is on its one line, which stands in its middle" {
     const short = try control(&f, "input", style, "abc");
     const long = try control(&f, "input", field(100, 40), comptime many("\u{2022}", 20));
     const empty = try control(&f, "input", field(100, 40), "");
+    const low = try control(&f, "input", field(100, 20), "abc");
     try f.start();
     const x = (try f.rect(short)).x;
     const place = try ask(&f, short, .{ .kind = .offset, .offset = 1 });
-    try testing.expectEqual([2]f64{ x + 80, 10 }, [2]f64{ place.caret.x, place.line.y });
+    // The line is as high as its letters where the field is higher than its line height.
+    try testing.expectEqual([4]f64{ x + 80, 15, 15, 10 }, [4]f64{ place.caret.x, place.caret.y, place.line.y, place.line.height });
+    const in_low = try ask(&f, low, .{ .kind = .offset, .offset = 1 });
+    try testing.expectEqual([3]f64{ 5, 0, 20 }, [3]f64{ in_low.caret.y - (try f.rect(low)).y, in_low.line.y - (try f.rect(low)).y, in_low.line.height });
     try testing.expectEqual(2, (try ask(&f, short, .{ .kind = .point, .point = .{ .x = x + 89, .y = 20 } })).offset);
     try testing.expectEqual(0, (try ask(&f, short, .{ .kind = .point, .point = .{ .x = x + 99, .y = 5 } })).offset);
     try testing.expectEqual(3, (try ask(&f, short, .{ .kind = .point, .point = .{ .x = x, .y = 35 } })).offset);

@@ -3990,7 +3990,7 @@ pub fn call_checkVisibility(instance: *runtime.Instance, options: webidl.Opt(dic
     while (at) |ancestor| : (at = dom.style.engine.flatTreeParentElement(ancestor)) {
         const held = (try dom.style.engine.computedStyle(ancestor, null)) orelse break;
         defer held.release();
-        if (held.style.keyword(.content_visibility) == .hidden) return false;
+        if (dom.style.content_visibility.contentsSkipped(ancestor, held.style)) return false;
         if (check_opacity and opacityOf(held.style) == 0) return false;
     }
     // Step 6.
@@ -4149,6 +4149,8 @@ fn attachShadowRootSteps(instance: *runtime.Instance, internal: *InternalState, 
     // Here, in the step itself, so every attach - scripted and declarative -
     // runs it.
     dom.shadow_hosts.attached(host_base, dom.node_base.ofState(shadow_root.state));
+    // (One that is in no document has no style in it to lose, nor has one with nothing in it: most, when they are made.)
+    if (host_base.is_connected and host_base.firstChild() != null) dom.style.engine.shadowRootAttached(host_base);
     // The two keep each other from here on: script routinely holds only the
     // shadow root (`document.createElement("div").attachShadow(...)`), whose
     // `host` answers for its whole life. They are one host-including tree,

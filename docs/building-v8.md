@@ -14,7 +14,7 @@ Three paths are supported:
 
 ## Prerequisites
 
-- **Pinned Zig:** `0.17.1-dev+77c319a0f0` (0.17.x branch at `77c319a0f00a`), or `0.17.1+` once released. Zig `0.17.0` is refused by `build.zig` ([`tools/zig_toolchain.zig`](../tools/zig_toolchain.zig)).
+- **Pinned Zig:** `0.17.1`. Zig `0.17.0` is refused by `build.zig` ([`tools/zig_toolchain.zig`](../tools/zig_toolchain.zig)).
 - **Targets:** `macos-arm64`, `macos-x86_64`, `linux-x86_64`, and `linux-arm64` (cross-compiled from Linux `x86_64` with Chromium's Debian Bullseye `arm64` sysroot because V8's `DEPS` ships Linux prebuilt clang/rustc/gn for `x64` hosts only; `linux-x86_64` builds against the Bullseye `amd64` sysroot, so both Linux archive sets need glibc 2.31 or newer).
 - **When compiling V8 from source (Options B & C):**
   - `git`, `python3` (with the `lzma` module for unpacking `.tar.xz` GCS packages), `curl`, `tar`
@@ -65,7 +65,7 @@ Steps can also be run individually (`deps`, `checkout`, `profile`, `build`, `rus
 | :--- | :--- | :--- |
 | `V8_ROOT` | `~/v8-15.7.112.43` | gclient checkout and build root |
 | `CRANE_V8` | `~/projects/crane/jsengines/v8` | Install parent directory (installs into `$CRANE_V8/15.7.112.43-3/`) |
-| `ZIG` | `~/crane-toolchains/zig-0.17.1-dev+77c319a0f0/bin/zig` | Pinned Zig used for the `smoke` step |
+| `ZIG` | `~/crane-toolchains/zig-0.17.1/bin/zig` | Pinned Zig used for the `smoke` step |
 | `JOBS` | host CPU count | Parallelism passed to `ninja -j` and to the ThinLTO link |
 | `DEVELOPER_DIR` | `/Applications/Xcode.app/Contents/Developer` | macOS Xcode developer directory |
 
@@ -273,7 +273,7 @@ jsengines/v8/15.7.112.43-3/
 
 ## Troubleshooting
 
-- **`build.zig` refuses Zig version:** Install the pinned Zig `0.17.1-dev+77c319a0f0` (or `0.17.1+`). Zig `0.16.x` and `0.17.0` are explicitly rejected.
+- **`build.zig` refuses Zig version:** Install Zig `0.17.1`. Zig `0.16.x` and `0.17.0` are explicitly rejected.
 - **`no Xcode at DEVELOPER_DIR` on macOS:** Install full Xcode and run `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer` (or export `DEVELOPER_DIR`).
 - **`python3 has no lzma module`:** Install a Python 3 built with `liblzma` / `xz` support so `gclient` can unpack Chromium's `.tar.xz` toolchains.
 - **V8 archive missing at configure time:** Verify the path passed to `-Dv8-dir` contains `libcxx/flags.txt`, `icu/flags.txt`, `system-libs.txt`, and `include/v8-gn.h`, and check `SHA256SUMS`.

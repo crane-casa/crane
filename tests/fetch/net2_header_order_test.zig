@@ -12,8 +12,8 @@
 //! ([ruling net2-10], queue 248-H2).
 //!
 //! Accept is Chrome's string listing only what this build decodes ([ruling
-//! net2-7] Q3): the testing platform's kit decoders take PNG/APNG and SVG but
-//! no JPEG XL, AVIF or WebP, and Crane takes no signed exchanges. The full
+//! net2-7] Q3): the testing platform's kit decoders take PNG/APNG, WebP and SVG
+//! but no JPEG XL or AVIF, and Crane takes no signed exchanges. The full
 //! Chrome strings, for a build with every decoder, are pinned by
 //! fetch_job.zig's acceptFor tests.
 
@@ -101,12 +101,12 @@ test "a navigation leaves in Chrome 157's order: the hints and Upgrade-Insecure-
     try expectNames(started, &.{ "Connection", "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform", "Upgrade-Insecure-Requests", "User-Agent", "Accept", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest", "Accept-Encoding", "Accept-Language" });
     try testing.expectEqualStrings(user_agent.default_user_agent, started.value("User-Agent").?);
     try testing.expectEqualStrings("\"Not-A.Brand\";v=\"99\", \"Crane\";v=\"0\", \"Chromium\";v=\"157\"", started.value("sec-ch-ua").?);
-    try testing.expectEqualStrings("text/html,application/xhtml+xml,application/xml;q=0.9,image/apng,*/*;q=0.8", started.value("Accept").?);
+    try testing.expectEqualStrings("text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8", started.value("Accept").?);
     try testing.expectEqualStrings("gzip, deflate, br, zstd", started.value("Accept-Encoding").?);
 }
 
 test "a document's stylesheet and image: the renderer's map in Blink's bucket order, then the default Accept" {
-    inline for (.{ .{ "https://localhost/r/style.css", fetch.internal.Destination.style, "text/css,*/*;q=0.1" }, .{ "https://localhost/r/img.gif", fetch.internal.Destination.image, "image/apng,image/svg+xml,image/*,*/*;q=0.8" } }) |case| {
+    inline for (.{ .{ "https://localhost/r/style.css", fetch.internal.Destination.style, "text/css,*/*;q=0.1" }, .{ "https://localhost/r/img.gif", fetch.internal.Destination.image, "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8" } }) |case| {
         const request = try documentRequest(case[0]);
         defer request.deinit();
         request.destination = case[1];
