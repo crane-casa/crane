@@ -2585,6 +2585,40 @@ test "what left a size container in the batch has its old box there until the co
     try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
 }
 
+test "what moves into a size container has its new style there, and not in the place that it left beside it, by which the container is as wide as it is (GitHub #1366)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var float = test_tree.block();
+    float.float = .left;
+    const around = try f.tree.element(body, "div", float);
+    const beside = try f.tree.element(around, "div", test_tree.contents());
+    const mover = try ofContainer(&f, beside, 50, sized(test_tree.block(), 200, null));
+    const container = try f.tree.element(around, "div", sizeContainer(null));
+    const elsewhere = try f.tree.element(body, "div", sizeContainer(300));
+    try f.start();
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 200), (try f.rect(container)).width);
+    const told = f.tree.times_told;
+    f.tree.remove(mover);
+    f.removed(beside, mover);
+    try f.tree.insertBefore(container, mover, 0);
+    f.inserted(container, mover);
+    f.restyled(mover);
+    // What it was in goes too, so that its old box stands until that one's leaving is read.
+    f.tree.remove(beside);
+    f.removed(around, beside);
+    try f.tree.insertBefore(elsewhere, beside, 0);
+    f.inserted(elsewhere, beside);
+    f.restyled(beside);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 0), (try f.rect(container)).width);
+    try testing.expectEqual(@as(f64, 0), (try f.rect(mover)).width);
+    // Said once: how wide the container is by what is beside it now.
+    try testing.expectEqual(told + 1, f.tree.times_told);
+    try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
+}
+
 test "a details element that was display: contents elsewhere and is in a select now: what leaves it has the select's labels measured again (GitHub #1050)" {
     var f = try Fixture.init();
     defer f.deinit();
