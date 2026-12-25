@@ -45,9 +45,9 @@ pub const Face = struct {
     line_gap: u16,
     /// How high its small letters and its capitals are: OS/2 sxHeight and
     /// sCapHeight, and in DejaVu's, which have neither, the tops of "x" and "H",
-    /// as Skia takes them.
-    x_height: u16,
-    cap_height: u16,
+    /// as Skia takes them. (Ahem's em is 1,000 units of its own.)
+    x_height: f64,
+    cap_height: f64,
     /// The advance of an average character (OS/2 xAvgCharWidth), and how wide a
     /// box around every glyph is (head xMax less xMin): what a field is sized by
     /// (replaced.zig).
@@ -102,7 +102,7 @@ pub const Font = struct {
 
     /// The x-height (CSS Values 4's ex).
     pub fn xHeight(self: Font) f64 {
-        return @as(f64, @floatFromInt(self.face.x_height)) * self.size / units_per_em;
+        return self.face.x_height * self.size / units_per_em;
     }
 
     /// `line-height: normal` (Blink's LineSpacing: each part rounded).
@@ -373,8 +373,8 @@ pub fn metricsOf(family: []const u8, generic: platform.LayoutGenericFamily, bold
         .ascent = @floatFromInt(face.ascent),
         .descent = @floatFromInt(face.descent),
         .line_gap = @floatFromInt(face.line_gap),
-        .x_height = .of(@floatFromInt(face.x_height)),
-        .cap_height = .of(@floatFromInt(face.cap_height)),
+        .x_height = .of(@floatCast(face.x_height)),
+        .cap_height = .of(@floatCast(face.cap_height)),
         .zero_advance = .of(@floatFromInt(face.advances['0' - 0x20])),
         .zero_vertical_advance = .{},
         .ideographic_advance = if (face.square) .of(2048) else .{},
@@ -412,8 +412,8 @@ pub const ahem: Face = .of(.{
     .ascent = 1638,
     .descent = 410,
     .line_gap = 0,
-    .x_height = 1638,
-    .cap_height = 1638,
+    .x_height = 1638.4,
+    .cap_height = 1638.4,
     .average = 2048,
     .widest = 2048,
     .advances = square: {
@@ -858,6 +858,7 @@ test "the metrics of a family's face are its font's, and there are none of a fam
         .{ "", .monospace, false, .{ 1120, 1493, 1233 } },
         .{ "", .sans_serif, false, .{ 1082, 1409, 1139 } },
         .{ "", .none, false, .{ 940, 1341, 1024 } },
+        .{ "Ahem", .none, false, .{ 1638.4, 1638.4, 2048 } },
     }) |case| {
         const metrics = metricsOf(case[0], case[1], case[2]) orelse return error.NoMetrics;
         try testing.expectEqual(case[3], [_]f32{ metrics.x_height.value, metrics.cap_height.value, metrics.zero_advance.value });
