@@ -1240,7 +1240,11 @@ fn nightlyPackageCheck(c: *Context, short_sha: []const u8, staging: []const u8, 
         return err;
     };
     defer Io.Dir.cwd().deleteFile(io, source) catch {};
-    return packageCheck(c, c.paths.repo, source, engine_dir, try std.fs.path.join(c.arena, &.{ c.paths.caches, "package-check" }), pid);
+    const cache = try std.fs.path.join(c.arena, &.{ c.paths.caches, "package-check" });
+    // Here, and not before the builds begin: 124 GB take a minute to delete,
+    // and nobody but this check waits for that.
+    try cacheUnderCap(c, "package-check", cache);
+    return packageCheck(c, c.paths.repo, source, engine_dir, cache, pid);
 }
 
 /// Tonight's tag: the US Eastern date (retention.nightlyTag).
@@ -1631,22 +1635,13 @@ fn crashReportDsn(c: *Context) ![]const u8 {
     return std.mem.trim(u8, line, " \t\r");
 }
 
-/// The size of everything under `path`, in bytes (0 when it is absent).
-fn treeSize(arena: Allocator, io: Io, path: []const u8) !u64 {
-    var dir = Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch |err| switch (err) {
-        error.FileNotFound => return 0,
-        else => return err,
-    };
-    defer dir.close(io);
-    var walker = try dir.walk(arena);
-    defer walker.deinit();
-    var total: u64 = 0;
-    while (try walker.next(io)) |entry| {
-        if (entry.kind != .file) continue;
-        const stat = entry.dir.statFile(io, entry.basename, .{}) catch continue;
-        total += stat.size;
-    }
-    return total;
+/// A Zig cache only grows: one over the cap is deleted whole before a build
+/// that uses it (tools/release/retention.zig).
+fn cacheUnderCap(c: *Context, name: []const u8, path: []const u8) !void {
+    const kept = try retention.keepUnderCap(c.arena, c.io, path, retention.cache_cap_bytes);
+    if (kept.emptied) {
+        c.log.line("{s}: its Zig cache was {d} MB, over the {d} MB cap: deleted whole (the build fills it again)", .{ name, kept.size >> 20, retention.cache_cap_bytes >> 20 });
+    } else c.log.line("{s}: Zig cache {s}, {d} MB", .{ name, path, kept.size >> 20 });
 }
 
 /// `slot-exec --name=<holder> -- <command...>`: the command, holding a pool
@@ -1819,11 +1814,7 @@ fn prepareTarget(c: *Context, t: targets.Target, what: HostWork.What) !TargetWor
     const io = c.io;
     const a = c.arena;
     const cache = try std.fs.path.join(a, &.{ c.paths.caches, t.name });
-    const size = try treeSize(a, io, cache);
-    if (retention.cacheOverCap(size, retention.cache_cap_bytes)) {
-        c.log.line("{s}: its Zig cache is {d} MB, over the {d} MB cap: deleted whole (the build fills it again)", .{ t.name, size >> 20, retention.cache_cap_bytes >> 20 });
-        try Io.Dir.cwd().deleteTree(io, cache);
-    } else c.log.line("{s}: Zig cache {s}, {d} MB", .{ t.name, cache, size >> 20 });
+    try cacheUnderCap(c, t.name, cache);
     var engine_buffer: [std.fs.max_path_bytes]u8 = undefined;
     const engine_dir = try a.dupe(u8, try targets.engineDir(&engine_buffer, c.paths.engine_root, t));
     const zig_out = try std.fs.path.join(a, &.{ what.repo, "zig-out", t.name });
