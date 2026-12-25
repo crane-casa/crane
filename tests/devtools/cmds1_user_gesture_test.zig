@@ -16,6 +16,8 @@ const Tab = @import("cmds1_tabs.zig").Tab;
 const pages = [_]events.Page{
     .{ "/page", "<!doctype html><title>page</title><iframe src=/frame></iframe>", "" },
     .{ "/frame", "<!doctype html>frame", "" },
+    .{ "/fields", "<!doctype html><title>fields</title><body><script>for (const host of ['127.0.0.1', 'localhost']) { const f = document.createElement('iframe'); f.src = `http://${host}:${location.port}/field`; document.body.append(f) }</script>", "" },
+    .{ "/field", "<!doctype html><input>", "" },
 };
 
 /// Whether the page has a user's activation now, and whether it ever had one.
@@ -86,4 +88,24 @@ test "a page that a client evaluates in writes the clipboard, as with a user's p
     try expectEvaluated("copied", page, "navigator.clipboard.readText()", true, null);
     _ = try Tab.browser(&fx).ok("Browser.grantPermissions", .{ .origin = fx.origin, .permissions = &[_][]const u8{} });
     try expectEvaluated("NotAllowedError", page, "navigator.clipboard.readText().catch(e => e.name)", true, null);
+}
+
+test "a client puts the focus into a frame of another origin, where what it types goes then" {
+    var fx: events.Fixture = .{};
+    try fx.start(.{}, &pages);
+    defer fx.stop();
+    const page: Tab = .first(&fx);
+    try page.go("/fields");
+    const tree = try page.ok("Page.getFrameTree", .{});
+    const field = "document.querySelector('input')";
+    // Playwright's fill(), in one frame and then in the other.
+    var worlds: [2]i64 = undefined;
+    for (cdp.at(tree, "frameTree.childFrames").?.array.items, &worlds, [_][]const u8{ "in", "out" }) |child, *world, text| {
+        world.* = cdp.at(try page.ok("Page.createIsolatedWorld", .{ .frameId = cdp.stringAt(child, "frame.id").? }), "executionContextId").?.integer;
+        const input = cdp.stringAt(try page.ok("Runtime.evaluate", .{ .expression = field, .contextId = world.* }), "result.objectId").?;
+        _ = try page.ok("Runtime.callFunctionOn", .{ .functionDeclaration = "e => e.focus()", .arguments = &[_]struct { objectId: []const u8 }{.{ .objectId = input }}, .executionContextId = world.*, .userGesture = true });
+        _ = try page.ok("Input.insertText", .{ .text = text });
+    }
+    try expectEvaluated("in", page, field ++ ".value", null, worlds[0]);
+    try expectEvaluated("out", page, field ++ ".value", null, worlds[1]);
 }
