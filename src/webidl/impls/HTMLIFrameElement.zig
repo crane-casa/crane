@@ -1226,6 +1226,9 @@ const Navigation = struct {
     /// Mixed Content 4.3 for the source snapshot's fetch client. Captured
     /// by value; a later document must not change this navigation's policy.
     prohibits_mixed_security_contexts: bool = false,
+    /// What the source snapshot params' fetch client may reach of the local
+    /// network (dom.local_network), by value.
+    client_reach: fetch_mod.network.address_space.Reach = .all,
     /// Whether the request is cross-site for cookies whatever its URL
     /// (InternalRequest.client_has_cross_site_ancestor), by value: for a
     /// child navigable, HTML's "has cross-site ancestor" of an environment of
@@ -2060,6 +2063,12 @@ pub const SourceSnapshot = struct {
     /// Mixed Content 4.3's "prohibits mixed security contexts" of the fetch
     /// client; null when its settings have no answer.
     prohibits_mixed_security_contexts: ?bool = null,
+    /// What the fetch client may reach of the local network
+    /// (dom.local_network), for a frame's navigation. A top-level page goes
+    /// where it is sent: "Chromium only applies LNA restrictions to iframe
+    /// navigations currently" (Local Network Access 3), and WPT
+    /// navigate.tentative.https.window.js expects no more.
+    reach: fetch_mod.network.address_space.Reach = .all,
     /// What the navigation's request carries for its cookies' same-site
     /// mode: `crossSiteForCookies` of the target and sourceDocument's origin.
     has_cross_site_ancestor: bool = false,
@@ -2158,6 +2167,7 @@ fn fillSourceSnapshot(snapshot: *SourceSnapshot, source: *runtime.Instance, targ
         if (dom_module.global_settings.of(global)) |settings| {
             if (settings.prohibits_mixed_security_contexts) |prohibits| snapshot.prohibits_mixed_security_contexts = try prohibits(global);
         }
+        if (target.parent != null) snapshot.reach = try dom_module.local_network.reachOf(global);
     }
     if (!options.about_base_url and (options.srcdoc or navigate_steps.matchesAboutBlank(url) or navigate_steps.matchesAboutSrcdoc(url))) {
         snapshot.base_url = documentBaseUrl(source, allocator);
@@ -2566,6 +2576,7 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
         // Step 2's fetch client: Mixed Content 4.3, snapshotted while the
         // source document's settings still described this navigation.
         if (snapshot.prohibits_mixed_security_contexts) |prohibits| record.prohibits_mixed_security_contexts = prohibits;
+        record.client_reach = snapshot.reach;
         // ... and its "has cross-site ancestor", the same way.
         record.client_has_cross_site_ancestor = snapshot.has_cross_site_ancestor;
     }
@@ -3606,6 +3617,7 @@ fn startFetch(record: *Navigation) void {
         // destroy terminates it.
         if (record.csp_reporter) |*reporter| request.csp_violation_reporter = reporter.reporter();
         request.prohibits_mixed_security_contexts = record.prohibits_mixed_security_contexts;
+        request.client_reach = record.client_reach;
         request.client_has_cross_site_ancestor = record.client_has_cross_site_ancestor;
         // UIR 4.1 step 2.1: GET and POST form navigations both qualify.
         request.form_submission = record.csp_navigation_type == .form_submission;
@@ -5141,7 +5153,11 @@ fn navigationParamsPolicyContainer(integration: *IFrameIntegration, record: *Nav
     const PolicyContainer = fetch_mod.internal.PolicyContainer;
     // The inline PDF viewer document's policy container is "a new policy
     // container" (HTML 7.5.7 step 4): the PDF response's headers make none.
-    if (integration.responseIsPdfViewer(response)) return PolicyContainer.init(allocator);
+    if (integration.responseIsPdfViewer(response)) {
+        var viewer = PolicyContainer.init(allocator);
+        viewer.address_space = response.address_space orelse .public;
+        return viewer;
+    }
     const response_url = if (response.final_url.len > 0) response.final_url else record.url;
     // 1. "If historyPolicyContainer is not null": assert that responseURL
     // requires storing the policy container in history, and return a clone
@@ -5218,6 +5234,9 @@ fn navigationParamsPolicyContainer(integration: *IFrameIntegration, record: *Nav
             .coep = cross_origin.coep,
             .coep_report_only = cross_origin.coep_report_only,
             .environment_secure = secure,
+            // Step 3 gave a data: document of a page that page's, and a host's
+            // own markup comes from no server, whatever address it is given.
+            .address_space = if (is_local or record.markup != null) null else response.address_space orelse .public,
         });
         errdefer fetched.deinit();
         // "Create navigation params by fetching" step 21.12.1: a top-level

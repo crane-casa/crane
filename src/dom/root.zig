@@ -118,6 +118,7 @@ pub const script_elements = @import("script_elements.zig");
 pub const activation = @import("activation.zig");
 /// An element's own step for an event before its listeners (Blink's HandleLocalEvents).
 pub const local_event_steps = @import("local_event_steps.zig");
+pub const local_network = @import("local_network.zig");
 pub const form_controls = @import("form_controls.zig");
 pub const saved_form_state = @import("saved_form_state.zig");
 pub const selected_content = @import("selected_content.zig");

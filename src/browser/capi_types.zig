@@ -230,6 +230,17 @@ pub const BrowserOptions = extern struct {
     /// Chrome's --enable-automation; GitHub #165). Read when struct_size
     /// covers it.
     enable_automation: bool = false,
+    /// Every page may ask the network around this machine, and the machine
+    /// itself, without a permission (BrowserConfig.local_network `allow`;
+    /// Local Network Access, GitHub #1168): for an embedder whose pages are
+    /// its own and talk to a device or a program beside it. Read when
+    /// struct_size covers it.
+    allow_local_network: bool = false,
+    /// Addresses whose address space the embedder knows better, in the form
+    /// of Chrome's --ip-address-space-overrides
+    /// (BrowserConfig.address_space_overrides): NULL, the default, none. Read
+    /// when struct_size covers it.
+    address_space_overrides: ?[*:0]const u8 = null,
 };
 
 pub const FocusMode = enum(u32) { every_tab = 0, active_tab = 1 };

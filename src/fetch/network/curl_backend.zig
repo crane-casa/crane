@@ -18,6 +18,7 @@ const std = @import("std");
 const log = std.log.scoped(.curl);
 const Allocator = std.mem.Allocator;
 const backend = @import("backend.zig");
+const address_space = @import("address_space.zig");
 const NetworkBackend = backend.NetworkBackend;
 const NetworkRequest = backend.NetworkRequest;
 const NetworkResponse = backend.NetworkResponse;
@@ -279,11 +280,26 @@ pub const LibcurlBackend = struct {
         tls_seen: u32 = 0,
         tls_started_ns: u64 = 0,
         tls_timed_out: bool = false,
+        /// What the request may connect to (`NetworkRequest.reach`), and an
+        /// operator's words on addresses (BORROWED from the network context).
+        reach: address_space.Reach = .all,
+        overrides: []const address_space.Override = &.{},
+        /// The connection was to an address out of reach (`beforeEachRequest`).
+        out_of_reach: bool = false,
 
         // Strings that must persist until request completes (curl doesn't copy them)
         url_z: ?[:0]u8 = null,
         method_z: ?[:0]u8 = null,
         header_list: ?*curl.curl_slist = null,
+
+        /// The IP address space of the address `ip` that the transfer is
+        /// connected to; null through a proxy, whose own address it is.
+        fn spaceOf(self: *const CallbackContext, ip: [*c]const u8, port: c_long) ?address_space.AddressSpace {
+            var through_proxy: c_long = 0;
+            _ = curl.easy_getinfo(@ptrCast(self.easy orelse return null), curl.c.CURLINFO_USED_PROXY, &through_proxy);
+            if (through_proxy != 0 or ip == null) return null;
+            return address_space.of(std.mem.span(ip), std.math.cast(u16, port) orelse 0, self.overrides);
+        }
 
         fn init(allocator: Allocator, aborted: *std.atomic.Value(bool)) CallbackContext {
             return .{
@@ -546,6 +562,8 @@ pub const LibcurlBackend = struct {
         // CURLE_ABORTED_BY_CALLBACK: a network error, with nothing sent.
         // Every other request keeps falling back to HTTP/1.1.
         ctx.require_http2 = request.require_http2;
+        ctx.reach = request.reach;
+        if (request.network) |context| ctx.overrides = context.address_overrides;
         _ = curl.easy_setopt(handle, curl.c.CURLOPT_PREREQFUNCTION, beforeEachRequest);
         _ = curl.easy_setopt(handle, curl.c.CURLOPT_PREREQDATA, @as(?*anyopaque, @ptrCast(ctx)));
 
@@ -1008,6 +1026,7 @@ pub const Transfer = struct {
             .redirect_count = 0,
             .remote_ip = if (primary_ip != null) allocator.dupe(u8, std.mem.span(primary_ip.?)) catch null else null,
             .remote_port = if (primary_port > 0) @intCast(primary_port) else null,
+            .address_space = self.ctx.spaceOf(primary_ip, primary_port),
             .dns_lookup_time_ms = connection.dns_lookup_time_ms,
             .connect_time_ms = connection.connect_time_ms,
             .app_connect_time_ms = connection.app_connect_time_ms,
@@ -1060,6 +1079,7 @@ pub const Transfer = struct {
     pub fn outcome(self: *Transfer, result: curl.CURLcode) NetworkError!void {
         if (self.ctx.aborted.load(.seq_cst)) return NetworkError.Aborted;
         if (self.ctx.tls_timed_out) return self.tlsHandshakeTimedOut();
+        if (self.ctx.out_of_reach) return NetworkError.LocalNetworkAccess;
         if (self.ctx.decode_failed) return self.decodingFailed();
         if (result == curl.CURLE_OK) return;
         const end = self.ctx.head_end orelse self.ctx.raw_headers.items.len;
@@ -1098,6 +1118,7 @@ pub const Transfer = struct {
         // Check for abort
         if (ctx.aborted.load(.seq_cst)) return NetworkError.Aborted;
         if (ctx.tls_timed_out) return self.tlsHandshakeTimedOut();
+        if (ctx.out_of_reach) return NetworkError.LocalNetworkAccess;
 
         // Parse headers from raw header data. This has to happen before the
         // error check below, which needs the response's framing headers to tell
@@ -1232,6 +1253,7 @@ pub const Transfer = struct {
             .redirect_count = @intCast(redirect_count),
             .remote_ip = remote_ip,
             .remote_port = if (primary_port > 0) @intCast(primary_port) else null,
+            .address_space = self.ctx.spaceOf(primary_ip, primary_port),
             // Resource Timing API fields
             .dns_lookup_time_ms = connection.dns_lookup_time_ms,
             .connect_time_ms = connection.connect_time_ms,
@@ -1567,8 +1589,18 @@ test "the reason-phrase is the status line after its code, whatever it holds" {
 /// goes out is counted (`CallbackContext.requests_sent`). `clientp` is the
 /// transfer's callback context, whose `easy` is its handle (both set by
 /// `Transfer.create` before the request is configured).
-fn beforeEachRequest(clientp: ?*anyopaque, _: [*c]u8, _: [*c]u8, _: c_int, _: c_int) callconv(.c) c_int {
+fn beforeEachRequest(clientp: ?*anyopaque, address: [*c]u8, _: [*c]u8, port: c_int, _: c_int) callconv(.c) c_int {
     const ctx: *LibcurlBackend.CallbackContext = @ptrCast(@alignCast(clientp.?));
+    // "Local Network Access check" (3.1.1), right after "obtain a
+    // connection": a new one's, and one's of the pool. Its answers for each
+    // space were found before the request left its agent.
+    if (ctx.reach != address_space.Reach.all) {
+        const space = ctx.spaceOf(address, port);
+        if (!ctx.reach.has(space orelse .public)) {
+            ctx.out_of_reach = true;
+            return curl.c.CURL_PREREQFUNC_ABORT;
+        }
+    }
     // The connection is made, its TLS handshake done: the TLS cap stops.
     ctx.tls_seen = ctx.handshakes.begun;
     ctx.tls_started_ns = 0;

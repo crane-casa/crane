@@ -84,7 +84,7 @@ const Socket = struct {
     /// ALPN may offer h2 (a wss: URL, a platform with HTTP/2, and no
     /// fallback to HTTP/1.1 yet).
     offer_h2: bool,
-    /// ALPN chose h2: read in curl's pre-request callback (alpnChosen),
+    /// ALPN chose h2: read in curl's pre-request callback (connectionMade),
     /// while the transfer still has its connection - a CONNECT_ONLY transfer
     /// that is done keeps the connection only for curl_easy_send/recv, and
     /// CURLINFO_TLS_SSL_PTR then has no TLS session to report.
@@ -147,6 +147,8 @@ const Network = struct {
     verify_host: bool,
     ca_bundle_path: ?[]u8,
     trust_store: ?*anyopaque,
+    may_reach: @FieldType(platform.WebSocketNetworkOptions, "may_reach"),
+    may_reach_context: ?*anyopaque,
     proxy_url: ?[]u8,
     proxy_username: ?[]u8,
     proxy_password: ?[]u8,
@@ -159,6 +161,8 @@ const Network = struct {
             .verify_host = from.verify_host,
             .ca_bundle_path = null,
             .trust_store = from.trust_store,
+            .may_reach = from.may_reach,
+            .may_reach_context = from.may_reach_context,
             .proxy_url = null,
             .proxy_username = null,
             .proxy_password = null,
@@ -366,8 +370,8 @@ fn startConnection(socket: *Socket) platform.HttpError!void {
         c.curl_easy_setopt(easy, c.CURLOPT_HTTPPROXYTUNNEL, @as(c_long, 1)) != c.CURLE_OK)
         return error.NetworkError;
     socket.alpn_h2 = false;
-    if (socket.offer_h2 and
-        (c.curl_easy_setopt(easy, c.CURLOPT_PREREQFUNCTION, alpnChosen) != c.CURLE_OK or
+    if ((socket.offer_h2 or socket.network.may_reach != null) and
+        (c.curl_easy_setopt(easy, c.CURLOPT_PREREQFUNCTION, connectionMade) != c.CURLE_OK or
             c.curl_easy_setopt(easy, c.CURLOPT_PREREQDATA, @as(*anyopaque, @ptrCast(socket))) != c.CURLE_OK))
         return error.NetworkError;
     var handle_options = socket.network.handleOptions();
@@ -453,10 +457,18 @@ fn mapH2(err: anyerror) platform.HttpError {
 /// CURLOPT_PREREQFUNCTION: curl calls it once the connection (and its TLS
 /// handshake) is up, before it would send a request - for a CONNECT_ONLY
 /// transfer too - while the transfer still holds its connection. `clientp`
-/// is the Socket.
-fn alpnChosen(clientp: ?*anyopaque, _: [*c]u8, _: [*c]u8, _: c_int, _: c_int) callconv(.c) c_int {
+/// is the Socket. What ALPN chose is read, and the caller is asked whether the
+/// server may be reached where it is.
+fn connectionMade(clientp: ?*anyopaque, address: [*c]u8, _: [*c]u8, port: c_int, _: c_int) callconv(.c) c_int {
     const socket: *Socket = @ptrCast(@alignCast(clientp orelse return c.CURL_PREREQFUNC_OK));
-    if (socket.easy) |easy| socket.alpn_h2 = negotiatedH2(easy);
+    const easy = socket.easy orelse return c.CURL_PREREQFUNC_OK;
+    if (socket.offer_h2) socket.alpn_h2 = negotiatedH2(easy);
+    if (socket.network.may_reach) |mayReach| {
+        var through_proxy: c_long = 0;
+        _ = c.curl_easy_getinfo(easy, c.CURLINFO_USED_PROXY, &through_proxy);
+        if (through_proxy == 0 and address != null and
+            !mayReach(socket.network.may_reach_context, .from(std.mem.span(address)), std.math.cast(u16, port) orelse 0)) return c.CURL_PREREQFUNC_ABORT;
+    }
     return c.CURL_PREREQFUNC_OK;
 }
 
