@@ -436,7 +436,7 @@ fn endEvent(instance: *runtime.Instance, did_throw: bool) !bool {
     }
     if (internal.task) |task| {
         // An upgrade that placed no request is complete with its event.
-        if (transaction.state == .inactive and task.pending.items.len == 0) transaction.state = .committing;
+        if (transaction.state == .inactive and !task.hasRequests()) transaction.state = .committing;
         task.commitAhead();
         task.schedule() catch task.failScheduling();
     }
@@ -666,6 +666,13 @@ const TransactionTask = struct {
         if (self.pending.items.len != 0 or self.backend.state != .active) self.schedule() catch self.failScheduling();
     }
 
+    /// Whether the transaction's request list has one left. An index that is
+    /// filled is not a request: no event comes for it.
+    fn hasRequests(self: *const TransactionTask) bool {
+        for (self.pending.items) |*work| if (work.request != null) return true;
+        return false;
+    }
+
     /// ED 5.4 "commit a transaction", for one that is committing: every
     /// request is placed, by commit() or by the end of its last one's event.
     /// What it changes goes to the store in this very task - its requests
@@ -856,7 +863,9 @@ const TransactionTask = struct {
                 internal.aborted = true;
                 try self.backend.abortForError(error.AbortError);
             }
-            if (self.backend.state != .finished and self.pending.items.len == 0) self.backend.state = .committing;
+            // Step 8.3: "If transaction's request list is empty, then run
+            // commit a transaction with transaction."
+            if (self.backend.state != .finished and !self.hasRequests()) self.backend.state = .committing;
         }
     }
     fn abortWith(self: *TransactionTask, reason: anyerror) !void {

@@ -103,7 +103,7 @@ test "a frame that is removed as soon as it called commit() leaves its records" 
         .{ "a cursor that goes on", "openDb(name).then(db => { const [t, s] = begin(db); three(s); let first = true; s.openCursor().onsuccess = e => { if (!first) return; first = false; e.target.result.update({ x: 9 }); e.target.result.continue(); s.put({ x: 4 }, 4); t.commit(); say(); }; });", "4 4 0" },
         // All of it or nothing.
         .{ "an add() among them that fails", "openDb(name).then(db => { const [t, s] = begin(db); s.put({ x: 1 }, 1); s.add({ x: 2 }, 1); s.put({ x: 3 }, 3); t.commit(); say(); });", "0 0 0" },
-        .{ "behind a transaction that is not over", "openDb(name).then(db => { begin(db)[1].put({ x: 1 }, 1); const [t, s] = begin(db); s.put({ x: 2 }, 2); t.commit(); say(); });", "1 1 0" },
+        .{ "behind a transaction that is not over", "openDb(name).then(db => { begin(db)[1].put({ x: 1 }, 1); const [t, s] = begin(db); s.put({ x: 2 }, 2); t.commit(); say(); frameElement.remove(); });", "1 1 0" },
         .{ "behind one that would never be over", "openDb(name).then(db => { const long = begin(db)[1]; let i = 0; const more = () => { long.put({ x: 1 }, 'long' + i++ % 2).onsuccess = more; }; more(); const [t, s] = begin(db); s.put({ x: 2 }, 2); t.commit(); say(); });", "1 1 0" },
         .{ "beside one that would never be over", "openDb(name).then(db => { const long = begin(db)[1]; let i = 0; const more = () => { long.put({ x: 1 }, 'long' + i++ % 2).onsuccess = more; }; more(); const t = db.transaction('other', 'readwrite'); t.objectStore('other').put(2, 2); t.commit(); say(); });", "0 0 1" },
     });
