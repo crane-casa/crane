@@ -794,8 +794,22 @@ pub fn merge(allocator: Allocator, output_dir: []const u8, total: usize) !Merged
 /// The result streams of the runners in `output_dir`, one after the other. The
 /// caller owns them.
 pub fn readStreams(allocator: Allocator, output_dir: []const u8) ![]u8 {
-    _ = output_dir;
-    return allocator.dupe(u8, "");
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    for (0..max_runners) |i| {
+        const sp = try slotStreamPath(allocator, output_dir, i);
+        defer allocator.free(sp);
+        const bytes = host.cwd().readFileAlloc(host.io(), sp, allocator, .limited(1 << 30)) catch |err| switch (err) {
+            // A runner whose children ended before their first result.
+            error.FileNotFound => continue,
+            else => return err,
+        };
+        defer allocator.free(bytes);
+        try out.appendSlice(allocator, bytes);
+        // A crash can cut a stream's last line off.
+        if (bytes.len > 0 and bytes[bytes.len - 1] != '\n') try out.append(allocator, '\n');
+    }
+    return out.toOwnedSlice(allocator);
 }
 
 pub const MergeCounts = struct { records: usize, duplicates: usize, missing: usize };

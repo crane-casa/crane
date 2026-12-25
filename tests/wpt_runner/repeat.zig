@@ -24,6 +24,14 @@
 //! test (tests/wpt/crane/), so ten runs of one read "0 subtests passed in
 //! every run" (lane flk2's finding, lane tl2's fix).
 //!
+//! `--parallel=M` runs the files of a repetition beside each other on M
+//! runners, which claim them from a queue as a sweep's do (`runnersOf`), so a
+//! slow file holds one runner and not the files after it: a verify of 60 files,
+//! five of which ran into their time-outs, took 54 minutes one file after
+//! another (GitHub #1415). The repetitions still follow each other. A file
+//! never runs twice at once against one server (file_lock.zig), so ten runs of
+//! it take ten times its time, however they are arranged.
+//!
 //! A repetition never writes a sweep record. Its child keeps its own journal
 //! and result stream under `<output>/repeat/<k>/` (`Layout`), two levels
 //! below the output directory, where tools/wpt_progress.py never reads (it
@@ -39,6 +47,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const journal = @import("journal.zig");
 const options_mod = @import("options.zig");
+const selection = @import("selection.zig");
 
 /// Which runner a repetition used: this binary, or `--repeat-with`'s.
 pub const Side = enum(u1) {
@@ -60,10 +69,16 @@ pub fn totalRuns(n: usize, alternating: bool) usize {
 }
 
 /// How many runners run the files of one repetition: `requested` is the
-/// series' `--parallel=N`, null without one.
+/// series' `--parallel=N`, null without one (GitHub #1415).
+///
+/// With several, a repetition is a run over the shared queue, as a sweep is
+/// (work_queue.run). With one, it is one child that runs the whole list. So it
+/// is without `--parallel`: one file many times over, on a host that does
+/// nothing else, is what a flake's rate is measured with. And so it is with
+/// `--repeat-with`: the second runner may be from before there was a queue.
 pub fn runnersOf(requested: ?usize, alternating: bool, files: usize, cpu_count: usize) usize {
-    _ = .{ requested, alternating, files, cpu_count };
-    return 1;
+    if (alternating) return 1;
+    return selection.resolveShardCount(requested orelse 1, files, cpu_count);
 }
 
 /// The directory runner binary `exe` runs from: `<root>` for
