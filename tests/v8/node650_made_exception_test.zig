@@ -7,7 +7,9 @@
 //! - one that nobody catches is reported from the same place as before, whatever stood between: a `finally`, a catch that throws it
 //!   again, a getter, a callback of the page's, a job;
 //! - with Error.stackTraceLimit at 0 it has no calls to go by, and V8 is asked for the message;
-//! - a DevTools client that evaluates a call that fails hears where, for V8's inspector has a catch of its own around it.
+//! - a DevTools client that evaluates a call that fails hears where, for V8's inspector has a catch of its own around it;
+//! - and what the page does by itself while a client is there, as in every page that Puppeteer opens, is as without one. So is a page
+//!   whose browser would let a client in, as each does.
 
 const std = @import("std");
 const testing = std.testing;
@@ -24,10 +26,8 @@ fn counter(name: []const u8) !i64 {
     return error.CounterMissing;
 }
 
-test "node650: a page that catches what a member threw has V8 go over its calls once" {
-    var page = try Page.make();
-    defer page.end();
-    // Two kinds of exception, in the frames of each kind of code that V8 has.
+/// Two kinds of exception, in the frames of each kind of code that V8 has.
+fn catchesWithNoMessage(page: *Page) !void {
     const calls = [_][]const u8{ "document.createElement('1')", "document.querySelector('::')", "document.body.appendChild(null)", "document.createTreeWalker()" };
     for (calls) |call| {
         errdefer std.debug.print("{s}\n", .{call});
@@ -36,6 +36,12 @@ test "node650: a page that catches what a member threw has V8 go over its calls 
         try ok(page.realm, try std.fmt.bufPrint(&source, "{{ let n = 0; const f = () => {{ try {{ {s}; }} catch (e) {{ if (e.stack.includes('at f')) n++; }} }}; for (let i = 0; i < 3000; i++) f(); n === 3000 ? 'ok' : String(n) }}", .{call}));
         try testing.expectEqual(before + 3000, try counter("throws_with_no_message"));
     }
+}
+
+test "node650: a page that catches what a member threw has V8 go over its calls once" {
+    var page = try Page.make();
+    defer page.end();
+    try catchesWithNoMessage(&page);
 }
 
 /// What was reported of the last exception.
@@ -124,4 +130,25 @@ test "node650: a DevTools client that evaluates a call that fails hears where it
         try testing.expect(std.mem.indexOf(u8, client.received.items, "\"scriptId\":\"") != null);
         try testing.expect(std.mem.indexOf(u8, client.received.items, "\"columnNumber\":0,") == null);
     }
+}
+
+test "node650: a page of a browser that lets DevTools clients in, and one that has a client, have V8 go over their calls once, too" {
+    if (engine.capabilities.inspector_protocol == .unsupported) return error.SkipZigTest;
+    var page = try Page.make();
+    defer page.end();
+    // What a Browser does with every agent, whether or not anybody comes.
+    engine.installInspectorClient(page.agent, null);
+    try catchesWithNoMessage(&page);
+    var client: Client = .{};
+    defer client.received.deinit(testing.allocator);
+    const session = try engine.inspectorConnect(page.agent, 1, .{ .context = &client, .send = Client.hear });
+    defer engine.inspectorDisconnect(session);
+    _ = try engine.inspectorContextCreated(&.{ .realm = page.realm, .group = 1, .origin = "https://node650.test", .aux_data = "{\"isDefault\":true}", .is_default = true });
+    engine.inspectorDispatch(session, "{\"id\":1,\"method\":\"Runtime.enable\"}");
+    try catchesWithNoMessage(&page);
+    // What the client evaluates is in V8's own catch, and the page's next call is not.
+    const before = try counter("throws_with_no_message");
+    engine.inspectorDispatch(session, "{\"id\":2,\"method\":\"Runtime.evaluate\",\"params\":{\"expression\":\"try { document.createElement('1'); } catch { 1 }\"}}");
+    try testing.expectEqual(before, try counter("throws_with_no_message"));
+    try catchesWithNoMessage(&page);
 }
