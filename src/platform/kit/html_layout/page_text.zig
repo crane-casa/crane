@@ -159,7 +159,8 @@ pub const Asked = struct {
         bottom: f64,
 
         fn of(box: Index, rect: Rect, leading: f64, on_baseline: bool) Leaf {
-            return .{ .box = box, .on_baseline = on_baseline, .left = rect.x, .right = rect.x + rect.width, .top = rect.y - leading / 2, .bottom = rect.y + rect.height + leading / 2 };
+            const top = rect.y - style_mod.leadingAbove(leading);
+            return .{ .box = box, .on_baseline = on_baseline, .left = rect.x, .right = rect.x + rect.width, .top = top, .bottom = top + rect.height + leading };
         }
     };
 
@@ -510,7 +511,7 @@ pub const Asked = struct {
             .node = box.node,
             .offset = @backingInt(side),
             .caret = caret,
-            .line = .{ .x = caret.x, .y = caret.y - leading / 2, .height = caret.height + leading },
+            .line = .{ .x = caret.x, .y = caret.y - style_mod.leadingAbove(leading), .height = caret.height + leading },
             .last = 1,
         };
     }
@@ -528,7 +529,7 @@ pub const Asked = struct {
             .upstream = wraps and offset == line.last,
             .wraps = wraps,
             .caret = .{ .x = lettersOf(line, box.style, text).edgeAt(offset), .y = line.top, .height = line.height },
-            .line = .{ .x = line.left, .y = line.top - leading / 2, .width = line.right - line.left, .height = line.height + leading },
+            .line = .{ .x = line.left, .y = line.top - style_mod.leadingAbove(leading), .width = line.right - line.left, .height = line.height + leading },
             .first = line.first,
             .last = line.last,
         };

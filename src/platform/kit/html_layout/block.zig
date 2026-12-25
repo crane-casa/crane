@@ -902,8 +902,8 @@ const Midway = struct {
             const font = text_metrics.Font.of(style);
             const line_height = style_mod.lineHeight(style, font);
             level.content_height = line_height;
-            const half_leading = (line_height - (font.ascent() + font.descent())) / 2;
-            box.baseline = border[top] + box.padding[top] + half_leading + font.ascent();
+            const over = style_mod.leadingAbove(line_height - (font.ascent() + font.descent()));
+            box.baseline = border[top] + box.padding[top] + over + font.ascent();
         } else if (lines.height <= 0 and !lines.has_lines and level.may_collapse_through) {
             // Line boxes separate the top margin from the bottom one; with
             // none (or only zero-height ones: CSS 2 9.4.2) the box may

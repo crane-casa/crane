@@ -649,14 +649,14 @@ fn keepLines(pieces: []const Piece, lines: []const Line, out: LinesOfText) Alloc
 const Metrics = struct { above: f64, below: f64, ascent: f64, descent: f64 };
 
 /// An inline box's (or the strut's) extent above and below the baseline:
-/// its font's ascent and descent and half the leading each side (CSS 2
-/// 10.8.1).
+/// its font's ascent and descent, and the leading around them (CSS 2 10.8.1;
+/// `leadingAbove`).
 fn metricsOf(style: *const LayoutStyle, font: Font) Metrics {
     const ascent = font.ascent();
     const descent = font.descent();
-    const line_height = style_mod.lineHeight(style, font);
-    const half_leading = (line_height - (ascent + descent)) / 2;
-    return .{ .above = ascent + half_leading, .below = descent + half_leading, .ascent = ascent, .descent = descent };
+    const leading = style_mod.lineHeight(style, font) - (ascent + descent);
+    const over = style_mod.leadingAbove(leading);
+    return .{ .above = ascent + over, .below = descent + leading - over, .ascent = ascent, .descent = descent };
 }
 
 /// Where vertical-align puts box `index` (CSS 2 10.8.1), given its extent

@@ -109,15 +109,43 @@ pub fn baseline(box: *const Box, own: ?platform.NaturalSize, content_height: f64
     const border = box.border();
     const start = border[style_mod.top] + box.padding[style_mod.top];
     const font = text_metrics.Font.of(box.style);
-    const in_the_middle = start + (content_height - font.ascent() - font.descent()) / 2 + font.ascent();
     return switch (box.replaced) {
-        .text_input, .date_input => in_the_middle,
-        .file => start + (naturalOf(box, own).height - font.ascent() - font.descent()) / 2 + font.ascent(),
-        .select => if (own != null and isListBox(own.?)) null else in_the_middle,
+        .text_input, .date_input => start + inTheMiddle(content_height, fieldLine(box.style, font), font),
+        .file => start + fileLine(box.style, font)[0],
+        .select => if (own != null and isListBox(own.?)) null else start + inTheMiddle(content_height, labelHeight(box.style, font), font),
         .color => start + content_height,
         .checkbox, .radio => if (box.style.appearance_none) null else start + content_height + box.padding[style_mod.bottom] + border[style_mod.bottom],
         else => null,
     };
+}
+
+/// The baseline of a line `line` px high in the middle of `height` px.
+fn inTheMiddle(height: f64, line: f64, font: text_metrics.Font) f64 {
+    return (height - line) / 2 + style_mod.leadingAbove(line - font.ascent() - font.descent()) + font.ascent();
+}
+
+/// How high the line of a field is: "no smaller than what the used value would
+/// be for 'line-height: normal'" (HTML 15.5.3).
+fn fieldLine(style: *const platform.LayoutStyle, font: text_metrics.Font) f64 {
+    return @max(style_mod.lineHeight(style, font), font.normalLineHeight());
+}
+
+/// How far the line of a file's control goes above its baseline and below it: its
+/// button's box and its letters are on it.
+fn fileLine(style: *const platform.LayoutStyle, font: text_metrics.Font) [2]f64 {
+    const letters = font.ascent() + font.descent();
+    var line: [2]f64 = .{ 0, 0 };
+    for ([_]f64{ font.normalLineHeight(), style_mod.lineHeight(style, font) }, [_]f64{ file_button_edge, 0 }) |height, edge| {
+        const over = style_mod.leadingAbove(height - letters) + font.ascent();
+        line = .{ @max(line[0], over + edge), @max(line[1], height - over + edge) };
+    }
+    return line;
+}
+
+/// How high what a drop-down box says is. (Without the font's line gap, which
+/// `line-height: normal` has.)
+fn labelHeight(style: *const platform.LayoutStyle, font: text_metrics.Font) f64 {
+    return if (style.line_height.kind == .normal) font.ascent() + font.descent() else style_mod.lineHeight(style, font);
 }
 
 /// The natural size a replaced element is sized from: its own (an image's
@@ -126,9 +154,7 @@ pub fn baseline(box: *const Box, own: ?platform.NaturalSize, content_height: f64
 pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize {
     const font = text_metrics.Font.of(box.style);
     const line = style_mod.lineHeight(box.style, font);
-    // HTML 15.5.3: a field's line is "no smaller than what the used value would
-    // be for 'line-height: normal'".
-    const field_line = @max(line, font.normalLineHeight());
+    const field_line = fieldLine(box.style, font);
     const natural: platform.NaturalSize = own orelse .{};
     return switch (box.replaced) {
         .no => .{},
@@ -145,7 +171,10 @@ pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSi
             break :blk sized(field.characters * font.advance('0') + field.beside, @max(field_line + 2, field.least_height));
         },
         // Room for 34 characters, its button's among them (LayoutFileUploadControl).
-        .file => sized(@ceil(34 * font.advance('0')), @max(line, font.normalLineHeight() + 2 * file_button_edge)),
+        .file => blk: {
+            const over, const under = fileLine(box.style, font);
+            break :blk sized(@ceil(34 * font.advance('0')), over + under);
+        },
         .textarea => sized(@ceil(natural.width * font.advance('0')) + scrollbar, natural.height * line),
         // (`labels` has its width.)
         .select => if (isListBox(natural)) blk: {
@@ -154,8 +183,7 @@ pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSi
             const least = 1.2 * box.style.font_size;
             break :blk sized(natural.width + scrollbar, natural.height * if (natural.width > 0) @max(font.normalLineHeight(), least) + 1 else least);
         } else blk: {
-            // (Without the font's line gap, which `line-height: normal` has.)
-            const label = if (box.style.line_height.kind == .normal) font.ascent() + font.descent() else line;
+            const label = labelHeight(box.style, font);
             break :blk if (box.style.appearance_none) sized(natural.width, label) else sized(natural.width + drop_down_start + drop_down_end, label + 2);
         },
         .checkbox, .radio => sized(13, 13),
