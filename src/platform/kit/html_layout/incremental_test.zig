@@ -2752,6 +2752,34 @@ test "what moves into an element that passed its children on until it got a box 
     try testing.expectEqual(@as(f64, 15), (try f.rect(holder)).height);
 }
 
+test "what the source had no style of when its level was made has a box as soon as there is one, though that is the style that it had in another place (GitHub #1366, #1117)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    f.tree.draws = true;
+    _, const body = try test_tree.page(&f.tree);
+    // A size container, whose foreignObject is made at once, before anybody knows how
+    // large the container is.
+    const drawing = try f.tree.element(body, "svg", sizeContainer(200));
+    f.tree.at(drawing).namespace = .svg;
+    const shown = try f.tree.element(drawing, "foreignObject", test_tree.block());
+    f.tree.at(shown).foreign = .{ .width = 100, .height = 50, .matrix = .{ .a = 1, .b = 0, .c = 0, .d = 1, .e = 0, .f = 0 } };
+    const inside = try ofContainer(&f, shown, 50, test_tree.block());
+    try f.start();
+    try f.expectWhole();
+    try testing.expect(f.doc().tree.of(.{ .id = inside }) != null);
+    // It goes into another container, and has no box until that one is laid out.
+    f.tree.remove(drawing);
+    f.removed(body, drawing);
+    const around = try f.tree.element(body, "div", sizeContainer(300));
+    f.inserted(body, around);
+    try f.tree.insertBefore(around, drawing, 0);
+    f.inserted(around, drawing);
+    try f.expectWhole();
+    try testing.expect(f.doc().tree.of(.{ .id = inside }) != null);
+    try testing.expectEqual(@as(f64, 100), (try f.rect(inside)).width);
+    try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
+}
+
 test "a details element that was display: contents elsewhere and is in a select now: what leaves it has the select's labels measured again (GitHub #1050)" {
     var f = try Fixture.init();
     defer f.deinit();
