@@ -2472,6 +2472,27 @@ pub const LayoutSource = extern struct {
     /// list of functions rather, to go from one to the next: a question for the
     /// first one that does.)
     transform: ?*const fn (context: ?*anyopaque, node: LayoutNode, box: *const TransformBox, out: *BoxTransforms) callconv(.c) bool = null,
+    /// The round corners of `node`'s box, whose border box is `width` by `height` px
+    /// (CSS Borders 4 3; GitHub #1199): made smaller already where two have no room
+    /// beside one another. False: it has none, and `out` stays as it is.
+    ///
+    /// Asked at a hit, of the boxes that are at the point and of those that clip them,
+    /// never for a layout: no layout reads a corner, and no report says that one is
+    /// another. Optional: every corner is a right angle.
+    corners: ?*const fn (context: ?*anyopaque, node: LayoutNode, width: f64, height: f64, out: *BoxCorners) callconv(.c) bool = null,
+};
+
+/// The corners of a box as they are used (LayoutSource.corners): from the top left
+/// round.
+pub const BoxCorners = extern struct {
+    /// How far a corner's curve goes along the top or the bottom of the box, and
+    /// along its side; 0 twice for a right angle.
+    radii: [4][2]f64 = @splat(.{ 0, 0 }),
+    /// How it is curved, the superellipse parameter of `corner-shape` (CSS Borders 4
+    /// 3.7): 1 is a quarter of an ellipse, 0 a straight line, infinity a right angle;
+    /// below zero it is cut into the box, -1 as the quarter of an ellipse around the
+    /// corner and -infinity as a rectangle.
+    shapes: [4]f64 = @splat(1),
 };
 
 /// The box that a transform is about and has its percentages of

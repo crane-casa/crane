@@ -1403,6 +1403,8 @@ test {
     _ = @import("depth_test.zig");
     _ = @import("scroll_test.zig");
     _ = @import("moved_test.zig");
+    _ = @import("corners.zig");
+    _ = @import("corners_test.zig");
     _ = @import("control_text_test.zig");
     _ = @import("page_text.zig");
     _ = @import("page_text_test.zig");

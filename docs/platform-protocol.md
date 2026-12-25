@@ -736,6 +736,13 @@ the smallest rectangle around the corners; `layoutBox`'s offsets are the layout'
 transformed box where it is seen (CSS Overflow 3 3.3). `mapRect` takes a point or a rectangle through them. Crane's side:
 src/dom/layout_source.zig (`Effects`, `boxTransforms`) and src/css/used_transform.zig.
 
+**Round corners** (CSS Borders 4 3; GitHub #1199). No layout reads a corner, but a point outside of its curve is not on the
+box, nor on what the box clips. So `hitTest` asks the source's optional `corners(node, width, height, out)` for the boxes
+that are at the point and for those that clip them: the used `border-radius`, in px of a border box of that size, and the
+curve of `corner-shape`. Nothing reports a change of them, for a renderer that keeps none reads them as they are; one that
+draws asks for each frame. A source that leaves it null has right angles alone. Crane's side: src/dom/layout_source.zig
+(`boxCorners`) and src/css/used_corners.zig.
+
 **A pass that ran out of memory is not kept** (GitHub #635, [ruling lazy635-20]). A read Crane cannot make
 for lack of memory answers as if its node had nothing: a style read answers "no style" (so no box), the
 generated text answers empty, the pseudo-elements answer none. The source's optional

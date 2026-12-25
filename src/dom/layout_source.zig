@@ -351,6 +351,7 @@ pub const Source = struct {
             .containerSized = containerSized,
             .passEnds = passEnds,
             .transform = boxTransforms,
+            .corners = boxCorners,
         };
     }
 };
@@ -1241,6 +1242,23 @@ fn boxTransforms(context: ?*anyopaque, id: LayoutNode, box: *const platform.Tran
     if (own) |matrix| out.own = matrix;
     if (contents) |matrix| out.contents = matrix;
     return own != null or contents != null;
+}
+
+/// The round corners of `id`'s box (LayoutSource.corners).
+fn boxCorners(context: ?*anyopaque, id: LayoutNode, width: f64, height: f64, out: *platform.BoxCorners) callconv(.c) bool {
+    const source = sourceOf(context);
+    const resolved = source.resolveRead(id) orelse return false;
+    const held = ((if (resolved.pseudo == .none) source.heldStyleOf(id, resolved.node) else source.readStyleOf(resolved.node, pseudoName(resolved.pseudo))) catch {
+        noteOutOfMemory(source);
+        return false;
+    }) orelse return false;
+    defer held.release();
+    const used = (css.used_corners.of(source.allocator, held.style, width, height) catch {
+        noteOutOfMemory(source);
+        return false;
+    }) orelse return false;
+    out.* = .{ .radii = used.radii, .shapes = used.shapes };
+    return true;
 }
 
 /// A number for what `style` would answer for the element `id` names, the

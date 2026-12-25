@@ -47,6 +47,8 @@ pub const Node = struct {
     width_given: ?f64 = null,
     /// What moves its box where it is seen (LayoutSource.transform), of a style that says so.
     moves: platform.BoxTransforms = .{},
+    /// Its round corners (LayoutSource.corners), whatever its style.
+    corners: ?platform.BoxCorners = null,
 };
 
 /// Node 1 is the document; ids are indexes + 1.
@@ -106,8 +108,10 @@ pub const TestTree = struct {
     all_told: bool = false,
     /// What a select's text was made in last (`labelsOf`).
     labels: std.ArrayList(u8) = .empty,
-    /// How often a transform was asked for (LayoutSource.transform).
+    /// How often a transform was asked for (LayoutSource.transform), and the corners
+    /// of a box (LayoutSource.corners).
     transforms_asked: u64 = 0,
+    corners_asked: u64 = 0,
 
     pub const document: LayoutNode = .{ .id = 1 };
 
@@ -241,6 +245,7 @@ pub const TestTree = struct {
             .heldBack = heldBackOf,
             .topLayer = topLayerOf,
             .transform = transformOf,
+            .corners = cornersOf,
             .containerSized = containerSizedOf,
             .passEnds = passEndsOf,
         };
@@ -358,6 +363,13 @@ pub const TestTree = struct {
         const self = of(context);
         self.transforms_asked += 1;
         out.* = (self.nodeOf(node) orelse return false).moves;
+        return true;
+    }
+
+    fn cornersOf(context: ?*anyopaque, node: LayoutNode, _: f64, _: f64, out: *platform.BoxCorners) callconv(.c) bool {
+        const self = of(context);
+        self.corners_asked += 1;
+        out.* = (self.nodeOf(node) orelse return false).corners orelse return false;
         return true;
     }
 
