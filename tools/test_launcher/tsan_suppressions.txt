@@ -181,24 +181,3 @@ race:walIndexWriteHdr
 # frame of v8_inspector::, which stands in the same archive. What it gives up is what
 # section 5 gives up. Proved by the integrator, 2026-12-22 (GitHub #818).
 race:v8_inspector::
-#
-# --- 8. V8's builtins: a page of the heap that another agent had before ---
-# Report (tests-v8 oom422_cage_budget_test "busy agents whose budget is soon all
-# promised, and would hold more than twice what they use, all come to their end": six
-# agents on six threads, under -Dsanitize-thread on Linux x86-64, V8 15.7.112.43; 3 of
-# 3 runs): a write of size 8 by one agent's thread - #0 memcpy, #1
-# Builtins_ExtractFastJSArray (Array.prototype.slice), under Crane's call that runs a
-# script - against a previous write of size 8 to the same address by another agent's
-# thread, through the same two functions.
-# Why it is a false positive: the address is on a page of V8's heap. The builtin copies
-# into an array that it has just made in its own isolate's young generation, and two
-# isolates never have one page at a time. The first gave it back to the process's one
-# pool of pages (IsolateGroup::memory_pool, src/heap/memory-pool.cc) and the second took
-# it from there, both under the pool's base::Mutex, an absl::Mutex, which TSAN cannot
-# see (section 5).
-# The builtin is a symbol of C that V8 generates (Torque, CodeStubAssembler), with no
-# "::" for section 5's "race:v8::" to match. One function by its whole name, never the
-# prefix ([ruling rel805-20]): another builtin that shows the same has a line and a
-# report of its own. What it gives up is what section 5 gives up, for this one function.
-# Proved by lane rel805, 2026-12-25.
-race:Builtins_ExtractFastJSArray
